@@ -730,14 +730,16 @@ fn pending_batch(record: &ProposalRecord) -> String {
     }
 }
 
-/// Wire the graph, prove every leaf's title and body, and sync the record.
+/// Prove every leaf's title and body, then wire the graph and sync the record.
+///
+/// The leaves are proven before anything is linked, so a record that names an
+/// unrelated issue as a resolved leaf changes nothing.
 async fn finish_epic(host: &impl GitLabEpicHost, record: &ProposalRecord) -> Result<(), Refusal> {
     let refs = RecordRefs::read(record)?;
     let (project, _) = refs.gitlab()?;
     if project != host.project() {
         return Err(Refusal::new("stale-proposal-record"));
     }
-    wire_epic(host.forge(), &refs, record, host.cancellation()).await?;
     let mut rows = Vec::with_capacity(record.leaves.len());
     for leaf in &record.leaves {
         let iid = parse_iid(&leaf.number).map_err(|_| Refusal::new("incomplete-graph-state"))?;
@@ -752,6 +754,7 @@ async fn finish_epic(host: &impl GitLabEpicHost, record: &ProposalRecord) -> Res
         });
     }
     verify_graph_state(record, &rows)?;
+    wire_epic(host.forge(), &refs, record, host.cancellation()).await?;
     sync_record(host, &refs.epic, record).await
 }
 

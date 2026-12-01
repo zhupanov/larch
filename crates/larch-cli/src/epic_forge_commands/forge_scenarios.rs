@@ -554,6 +554,24 @@ mod epic_forge_scenarios {
     }
 
     #[test]
+    fn a_record_naming_an_unrelated_issue_links_nothing() {
+        let host = FakeHost::gitlab();
+        let (epic, record, _) = created(&host, DEPS);
+        let mut forged = file_all(&host, &record);
+        let stranger = host.file("Stranger", "Not a leaf.");
+        stranger
+            .to_string()
+            .clone_into(&mut forged.leaves[1].number);
+        assert_eq!(
+            block_on(finish_epic(&host, &forged)).map_err(|refusal| refusal.reason),
+            Err("incomplete-graph-state")
+        );
+        let children = block_on(host.forge.list_children(&epic, &NeverCancelled)).expect("graph");
+        // Nothing was linked: no leaf became a child, so no edge was added.
+        assert_eq!(children.leaves.len(), 0);
+    }
+
+    #[test]
     fn a_gitlab_graph_with_a_stranger_or_a_missing_leaf_is_refused() {
         let host = FakeHost::gitlab();
         let (epic, record, _) = created(&host, "");

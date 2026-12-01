@@ -36,7 +36,7 @@ const WORK_ITEM_QUERY: &str = concat!(
 );
 const WORK_ITEM_EDITOR_QUERY: &str = "query($path: ID!, $iid: String!) { \
      namespace(fullPath: $path) { workItem(iid: $iid) { author { id } \
-     widgets { ... on WorkItemWidgetDescription { description lastEditedBy { id } } } } } }";
+     widgets { type ... on WorkItemWidgetDescription { description lastEditedBy { id } } } } } }";
 const GROUP_EPICS_QUERY: &str = concat!(
     "query($path: ID!, $after: String) { group(fullPath: $path) { \
      workItems(types: [EPIC], first: 100, after: $after) { \
@@ -556,10 +556,16 @@ impl GitLabClient {
                 .find_map(|widget| widget.pointer(pointer))
                 .filter(|value| !value.is_null())
         };
-        let description = widget("/description")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        let description = widgets
+            .into_iter()
+            .flatten()
+            .find(|widget| widget.get("type").and_then(Value::as_str) == Some("DESCRIPTION"))
+            .and_then(|widget| match widget.get("description") {
+                Some(Value::Null) => Some(String::new()),
+                Some(Value::String(text)) => Some(text.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| malformed("GitLab returned no description"))?;
         let editor = widget("/lastEditedBy/id")
             .or_else(|| item.pointer("/author/id"))
             .and_then(Value::as_str)

@@ -245,7 +245,9 @@ Require `GRAPH_VERIFIED=true`. Through the epic interface it makes every leaf a 
   --issue-input-output "$EPIC_TMPDIR/issue-input.txt"
 ```
 
-Require `EPIC_RESUMED=true`. The helper trusts the record only when the description's last editor, or its author when nobody has edited it, has the Developer role or higher in the `origin` project. Otherwise it refuses with `untrusted-proposal-record`. It binds each in-flight leaf to the one issue among the 100 newest that has the leaf's exact title and body, or refuses with `ambiguous-in-flight-recovery`. It writes the batch of leaves still to file. With `PENDING_COUNT=0`, run G5. Otherwise show every pending leaf's title and body in one `AskUserQuestion` before filing, even with `--skip-approve`: the record came from the epic's description, which people outside the project can edit, and the editor check cannot show who wrote each line. Otherwise run G4 for that batch with `--no-dep-llm` and no intra-batch dependency file, since G5 applies every recorded edge, then run G5.
+Require `EPIC_RESUMED=true`. The helper trusts the record only when the description's last editor, or its author when nobody has edited it, has the Developer role or higher in the `origin` project. Otherwise it refuses with `untrusted-proposal-record`. It binds each in-flight leaf to the one issue among the 100 newest that has the leaf's exact title and body, or refuses with `ambiguous-in-flight-recovery`. It writes the batch of leaves still to file.
+
+The resumed record came from the epic's description, which people outside the project can edit, and the editor check cannot show who wrote each line. So before G4 or G5, show one `AskUserQuestion` even with `--skip-approve`: every pending leaf's title and body, and every recorded dependency edge by its leaves' titles. On rejection, keep the scratch state and the epic, and stop without claiming success. On approval, when `PENDING_COUNT` is above 0, run G4 for the pending batch with `--no-dep-llm` and no intra-batch dependency file, since G5 applies every recorded edge. Then run G5.
 
 ## Shared epic description
 

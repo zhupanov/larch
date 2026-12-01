@@ -2262,20 +2262,26 @@ mod gitlab_tests {
                     GQL,
                     200,
                     &item(
-                        r#"[{},{"description":"Record.","lastEditedBy":{"id":"gid://gitlab/User/12"}}]"#,
+                        r#"[{},{"type":"DESCRIPTION","description":"Record.","lastEditedBy":{"id":"gid://gitlab/User/12"}}]"#,
                     ),
                 ),
                 Exchange::new(
                     "POST",
                     GQL,
                     200,
-                    &item(r#"[{"description":null,"lastEditedBy":null}]"#),
+                    &item(r#"[{"type":"DESCRIPTION","description":null,"lastEditedBy":null}]"#),
                 ),
                 Exchange::new(
                     "POST",
                     GQL,
                     200,
-                    r#"{"data":{"namespace":{"workItem":{"author":{"id":"gid://gitlab/Group/7"},"widgets":[]}}}}"#,
+                    r#"{"data":{"namespace":{"workItem":{"author":{"id":"gid://gitlab/Group/7"},"widgets":[{"type":"DESCRIPTION","description":""}]}}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"namespace":{"workItem":{"author":{"id":"gid://gitlab/User/7"},"widgets":[]}}}}"#,
                 ),
                 Exchange::new(
                     "POST",
@@ -2297,6 +2303,7 @@ mod gitlab_tests {
             Ok((String::new(), 7))
         );
         for expected in [
+            GitLabErrorKind::MalformedResponse,
             GitLabErrorKind::MalformedResponse,
             GitLabErrorKind::NotFoundOrNoAccess,
         ] {
