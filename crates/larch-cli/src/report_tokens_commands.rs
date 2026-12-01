@@ -497,7 +497,7 @@ fn report(
 
 /// Render the current UTC minute the way Python's report title did.
 fn timestamp() -> String {
-    chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string()
+    larch_core::timestamp::format_utc(jiff::Timestamp::now(), "%Y-%m-%d %H:%M UTC")
 }
 
 /// Render and write the trend charts, reporting a failure without failing.

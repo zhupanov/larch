@@ -16,7 +16,7 @@ use std::{
     time::SystemTime,
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use larch_adapters::{
     ConfinedPath, GixRepository, PathIntent, TemporaryRoot, absolute_lexical,
     assert_no_symlink_path_or_ancestors, atomic_write_utf8, read_kv_raw, write_confined_file,
@@ -34,7 +34,7 @@ use larch_core::report::{
 };
 use larch_core::{
     ParseOptions, RepositoryRead, bounded_ascii_identifier, parse_single_kv_row, python_str,
-    sorted_paths_with_name_prefix,
+    sorted_paths_with_name_prefix, timestamp,
 };
 use serde_json::Value;
 use std::ffi::OsString;
@@ -1541,9 +1541,7 @@ fn ensure_regular_file(path: &Path) -> Result<(), AppendError> {
 }
 
 fn timestamp_utc() -> String {
-    DateTime::<Utc>::from(SystemTime::now())
-        .format("%Y-%m-%dT%H:%M:%SZ")
-        .to_string()
+    timestamp::utc_seconds_z(Timestamp::now())
 }
 
 fn split_ledger(arguments: &[OsString]) -> Result<(Vec<String>, Option<String>), String> {

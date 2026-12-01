@@ -10,7 +10,7 @@ use std::{
     sync::LazyLock,
 };
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use jiff::Timestamp;
 use regex::Regex;
 use serde::Serialize;
 
@@ -612,7 +612,7 @@ struct CurrentAudit<'a> {
     active: &'a [GovernanceIssueSnapshot],
     sources: &'a [GovernanceIssueSnapshot],
     repository: &'a RepositoryName,
-    now: DateTime<Utc>,
+    now: Timestamp,
 }
 
 struct PlanSection<'a> {
@@ -1310,10 +1310,9 @@ fn sections<'a>(lines: &[&'a str], fenced: &BTreeSet<usize>) -> Vec<PlanSection<
         .collect()
 }
 
-fn parse_snapshot_time(value: &str) -> Result<DateTime<Utc>, MigrationAuditDefect> {
-    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%SZ")
-        .map(|time| time.and_utc())
-        .map_err(|_| MigrationAuditDefect::INVALID_SNAPSHOT_TIMESTAMP)
+fn parse_snapshot_time(value: &str) -> Result<Timestamp, MigrationAuditDefect> {
+    crate::timestamp::parse_utc_datetime(value, crate::timestamp::UTC_SECONDS_Z)
+        .ok_or(MigrationAuditDefect::INVALID_SNAPSHOT_TIMESTAMP)
 }
 
 fn sha1_hex(value: &str) -> bool {

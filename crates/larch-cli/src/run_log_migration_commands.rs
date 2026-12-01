@@ -13,12 +13,12 @@ use std::{
     process::ExitCode,
 };
 
-use chrono::{SecondsFormat, Utc};
 use flate2::read::GzDecoder;
 use larch_adapters::{
     absolute_lexical, assert_no_symlink_path_or_ancestors, run_lifecycle, runtime::LarchRuntime,
     s3_storage::S3Storage,
 };
+use larch_core::timestamp::{self, SecondsFormat};
 use larch_core::{
     ObjectStore, ObjectStoreError, OrderedJson, RemoteObject, RunLogSlug, StorageBase,
     parse_storage_base_uri, validate_client_repo,
@@ -1368,13 +1368,13 @@ fn report_row_count(report: &Value) -> Result<usize, String> {
 }
 
 fn now() -> String {
-    let current = Utc::now();
-    let precision = if current.timestamp_subsec_micros() == 0 {
+    let current = jiff::Timestamp::now();
+    let precision = if current.subsec_microsecond() == 0 {
         SecondsFormat::Secs
     } else {
         SecondsFormat::Micros
     };
-    current.to_rfc3339_opts(precision, true)
+    timestamp::rfc3339(current, precision, true)
 }
 
 struct ParsedPlan {

@@ -17,8 +17,9 @@ use std::{
     process::ExitCode,
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use larch_adapters::GixRepository;
+use larch_core::timestamp;
 use larch_core::{
     GitHubIssueBodyMode, GitHubIssueList, GitHubIssueState, GitHubService as _, GitPath, Head,
     ISSUE_DEDUP_LIMIT, RepositoryRead, emit_kv,
@@ -165,7 +166,7 @@ pub fn finalize(arguments: &[OsString]) -> ExitCode {
         Ok(work_dir) => work_dir,
         Err(code) => return code,
     };
-    match rejected_analysis::finalize_artifacts(&work_dir, Utc::now()) {
+    match rejected_analysis::finalize_artifacts(&work_dir, Timestamp::now()) {
         Ok(result) => {
             emit_kv("CONFIRMED_COUNT", &result.confirmed_count.to_string());
             emit_kv(
@@ -370,13 +371,13 @@ fn record_live(request: &RecordRequest) -> Result<rejected_analysis::RecordResul
         request.issue_verified,
         request.issues_failed,
         request.launch_failures,
-        Utc::now(),
+        Timestamp::now(),
     )?;
     analysis_state::with_state_lock(&ledger_path, || {
         rejected_analysis::commit_record_ledger(&plan, &ledger_path)
     })?;
     analysis_state::with_state_lock(&sidecar_path, || {
-        rejected_analysis::commit_record_sidecar(&plan, &sidecar_path, Utc::now())
+        rejected_analysis::commit_record_sidecar(&plan, &sidecar_path, Timestamp::now())
     })?;
     Ok(plan.result().clone())
 }
@@ -515,7 +516,7 @@ fn prepare_live(request: &PrepareRequest) -> Result<PrepareResult, String> {
         request.days,
         verify_cap,
         &issues,
-        Utc::now(),
+        Timestamp::now(),
         |file_path, started_at| file_touched_after(&repo_root, file_path, started_at),
     )
 }
@@ -625,7 +626,7 @@ fn file_touched_after(repo_root: &std::path::Path, file_path: &str, started_at: 
     if file_path.is_empty() || started_at.is_empty() {
         return false;
     }
-    let Some(since) = parse_timestamp(started_at).map(|time| time.timestamp()) else {
+    let Some(since) = parse_timestamp(started_at).map(timestamp::unix_seconds) else {
         return false;
     };
     let Some(repository) = GixRepository::discover(repo_root).ok() else {
@@ -677,10 +678,8 @@ fn file_touched_after(repo_root: &std::path::Path, file_path: &str, started_at: 
     false
 }
 
-fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value.trim())
-        .ok()
-        .map(|value| value.with_timezone(&Utc))
+fn parse_timestamp(value: &str) -> Option<Timestamp> {
+    timestamp::parse_rfc3339(value.trim())
 }
 
 fn commit_time(data: &[u8]) -> Option<i64> {
@@ -1039,7 +1038,7 @@ mod tests {
             "not a timestamp"
         ));
         assert_eq!(
-            parse_timestamp(" 2024-01-01T00:00:00Z ").map(|time| time.timestamp()),
+            parse_timestamp(" 2024-01-01T00:00:00Z ").map(larch_core::timestamp::unix_seconds),
             Some(1_704_067_200)
         );
         assert_eq!(

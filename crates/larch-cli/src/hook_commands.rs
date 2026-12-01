@@ -10,11 +10,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use chrono::Utc;
+use jiff::Timestamp;
 use larch_adapters::{GixRepository, bgjob_registry::find_entry_for_clone, read_first_raw_key};
 use larch_core::{
     Head, ReferenceKind, ReferenceTarget, RepositoryRead as _, StatusOptions, binary_on_path,
-    implement_session_roots,
+    implement_session_roots, timestamp,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -641,7 +641,7 @@ pub fn audit_edit_write(arguments: &[OsString]) -> ExitCode {
         .map(PathBuf::from)
         .or_else(|| env::current_dir().ok());
     if let Some(project_dir) = project_dir {
-        let timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let timestamp = timestamp::utc_seconds_z(Timestamp::now());
         let _ = append_audit_input(&project_dir, &input, &timestamp);
     }
     ExitCode::SUCCESS

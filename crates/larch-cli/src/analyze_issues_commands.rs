@@ -24,7 +24,8 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use larch_core::{
     BlockBoundary, CorpusFilter, DONE_PREFIX, GitHubComment, GitHubIssue, GitHubIssueBodyMode,
     GitHubIssueList, GitHubIssueListMode, GitHubIssueState, GitHubService, GroundTruthCorpusScan,
@@ -34,7 +35,7 @@ use larch_core::{
     categorize, category_breakdown, coverage_stats, issue_number_from_url, ndjson_filed_evidence,
     parse_oos_blocks, realized_alignment_rate,
     report::growth_chart::{self, GrowthRow},
-    scan_ground_truth_corpus, strip_prefixes, version_meets_floor,
+    scan_ground_truth_corpus, strip_prefixes, timestamp, version_meets_floor,
 };
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -1248,7 +1249,7 @@ fn render_growth_chart(
     categories: &larch_core::CategoryIndex,
     span_days: i64,
 ) -> String {
-    let mut dated: Vec<(&IssueSummary, DateTime<Utc>)> = issues
+    let mut dated: Vec<(&IssueSummary, Timestamp)> = issues
         .iter()
         .filter_map(|issue| issue.created_at.map(|created| (issue, created)))
         .collect();
@@ -1256,21 +1257,22 @@ fn render_growth_chart(
         return "## Growth Chart\nNo growth data available.".to_owned();
     }
     dated.sort_by_key(|(_issue, created)| *created);
-    let newest = dated.last().map_or_else(Utc::now, |(_issue, date)| *date);
+    let newest = dated
+        .last()
+        .map_or_else(Timestamp::now, |(_issue, date)| *date);
     let mut oldest = dated.first().map_or(newest, |(_issue, date)| *date);
     if span_days > 0 {
-        let Some(duration) = Duration::try_days(span_days) else {
+        let Some(duration) = span_days.checked_mul(86_400).map(SignedDuration::from_secs) else {
             return growth_chart_limit_message();
         };
-        let Some(window_start) = newest.checked_sub_signed(duration) else {
+        let Ok(window_start) = newest.checked_sub(duration) else {
             return growth_chart_limit_message();
         };
         oldest = window_start;
         dated.retain(|(_issue, created)| *created >= oldest);
     }
-    let span = (newest.date_naive() - oldest.date_naive())
-        .num_days()
-        .max(0);
+    let span =
+        timestamp::days_between(timestamp::utc_date(oldest), timestamp::utc_date(newest)).max(0);
     let weekly = span > 60;
     let step = if weekly { 7 } else { 1 };
     let Ok(bucket_count) = usize::try_from(span / step + 1) else {
@@ -1281,9 +1283,10 @@ fn render_growth_chart(
     }
     let buckets: Vec<String> = (0..bucket_count)
         .map(|index| {
-            (oldest + Duration::days(i64::try_from(index).unwrap_or(0) * step))
-                .date_naive()
-                .to_string()
+            let days = i64::try_from(index).unwrap_or(0) * step;
+            timestamp::iso_date(
+                timestamp::utc_date(oldest).saturating_add(SignedDuration::from_hours(days * 24)),
+            )
         })
         .collect();
     let mut labels: Vec<String> = dated
@@ -1298,7 +1301,9 @@ fn render_growth_chart(
         .collect();
     for (issue, created) in dated {
         let label = categories.label_for(issue.number).label();
-        let index = (created.date_naive() - oldest.date_naive()).num_days() / step;
+        let index =
+            timestamp::days_between(timestamp::utc_date(oldest), timestamp::utc_date(created))
+                / step;
         if let Some(row) = matrix.get_mut(&label)
             && let Some(cell) = usize::try_from(index.max(0))
                 .ok()
@@ -1357,12 +1362,12 @@ fn pattern_observations(
     top_k: usize,
     stats: &larch_core::CoverageStats,
 ) -> String {
-    let mut daily = BTreeMap::<NaiveDate, usize>::new();
+    let mut daily = BTreeMap::<Date, usize>::new();
     let mut paths = BTreeMap::<String, usize>::new();
     let mut automatic = 0_usize;
     for issue in issues {
         if let Some(created) = issue.summary.created_at {
-            *daily.entry(created.date_naive()).or_default() += 1;
+            *daily.entry(timestamp::utc_date(created)).or_default() += 1;
         }
         let text = issue.summary.text();
         for matched in FILE_REFERENCE.find_iter(&text) {
@@ -1378,7 +1383,7 @@ fn pattern_observations(
     } else {
         issues.len() as f64 / daily.len() as f64
     };
-    let mut bursts: Vec<(NaiveDate, usize)> = daily
+    let mut bursts: Vec<(Date, usize)> = daily
         .iter()
         .filter_map(|(date, count)| {
             (mean > 0.0 && *count as f64 >= 2.0 * mean).then_some((*date, *count))
@@ -1396,7 +1401,8 @@ fn pattern_observations(
     } else {
         lines.extend(bursts.into_iter().take(5).map(|(day, count)| {
             format!(
-                "  - {day}: {count} issues ({:.1}x mean)",
+                "  - {}: {count} issues ({:.1}x mean)",
+                timestamp::iso_date(day),
                 count as f64 / mean
             )
         }));
@@ -1453,7 +1459,7 @@ fn wasteful_findings(issues: &[AnalysisIssue], top_k: usize) -> String {
             else {
                 continue;
             };
-            if right - left <= Duration::days(7) {
+            if right.duration_since(left) <= SignedDuration::from_hours(7 * 24) {
                 lines.push(format!(
                     "  - #{} and #{}: {title}",
                     pair[0].summary.number, pair[1].summary.number
@@ -1765,14 +1771,15 @@ fn render_high_risk_oos(issues: &[AnalysisIssue], top_k: usize) -> String {
         lines.push("No open high-risk OOS issues found.".to_owned());
         return lines.join("\n");
     }
-    let today = Utc::now().date_naive();
+    let today = timestamp::utc_date(Timestamp::now());
     lines.extend(rows.into_iter().take(top_k).map(|issue| {
         let (age, created) = issue.summary.created_at.map_or_else(
             || ("unknown".to_owned(), "unknown".to_owned()),
             |value| {
+                let created = timestamp::utc_date(value);
                 (
-                    (today - value.date_naive()).num_days().max(0).to_string(),
-                    value.date_naive().to_string(),
+                    timestamp::days_between(created, today).max(0).to_string(),
+                    timestamp::iso_date(created),
                 )
             },
         );
@@ -2619,17 +2626,15 @@ fn ground_truth_verdict(
         );
         return ExitCode::FAILURE;
     };
-    let Ok(since) = NaiveDate::parse_from_str(&options.since_date, "%Y-%m-%d") else {
+    let Some(since) = timestamp::parse_date(&options.since_date, timestamp::ISO_DATE) else {
         eprintln!(
             "ERROR=invalid --since-date {:?}; expected YYYY-MM-DD",
             options.since_date
         );
         return ExitCode::FAILURE;
     };
-    let since = since.and_hms_opt(0, 0, 0).map(|value| value.and_utc());
-    let minimum_since = NaiveDate::from_ymd_opt(2026, 6, 26)
-        .and_then(|date| date.and_hms_opt(0, 0, 0))
-        .map(|value| value.and_utc());
+    let since = timestamp::utc_midnight(since);
+    let minimum_since = timestamp::utc_midnight(jiff::civil::date(2026, 6, 26));
     if since < minimum_since {
         eprintln!(
             "ERROR=invalid --since-date {}; verdict mode requires >= {DEFAULT_SINCE_DATE}",
@@ -2808,6 +2813,26 @@ mod tests {
             render_growth_chart(&summaries, &categories, i64::MAX)
                 .contains("Growth data exceeds the 10000-bucket safety limit")
         );
+    }
+
+    #[test]
+    fn growth_chart_buckets_stay_in_range_at_the_last_representable_day() {
+        let summaries: Vec<IssueSummary> =
+            [("9999-12-29T23:00:00Z", 1), ("9999-12-30T21:00:00Z", 2)]
+                .into_iter()
+                .filter_map(|(created, number)| {
+                    AnalysisIssue::from_value(&json!({
+                        "number": number,
+                        "title": format!("Fix edge {number}"),
+                        "state": "OPEN",
+                        "createdAt": created,
+                    }))
+                })
+                .map(|issue| issue.summary)
+                .collect();
+        let categories = categorize(&summaries, CategoryMode::Default, 10);
+        let chart = render_growth_chart(&summaries, &categories, 0);
+        assert!(chart.contains("9999-12-29 -> 9999-12-30"), "{chart}");
     }
 
     #[test]

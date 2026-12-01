@@ -14,9 +14,9 @@ name = "integration"
 path = "tests/main.rs"
 
 [dependencies]
-chrono.workspace = true
 csv.workspace = true
 flate2.workspace = true
+jiff.workspace = true
 regex.workspace = true
 num-bigint.workspace = true
 serde.workspace = true

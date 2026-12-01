@@ -6,7 +6,7 @@ use std::{
     sync::LazyLock,
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
@@ -280,7 +280,7 @@ pub struct OwnerAdmissionRequest {
     pub reuse_sources: Vec<GovernanceIssueSnapshot>,
     pub active_issues: Option<Vec<GovernanceIssueSnapshot>>,
     pub open_pr_branches: Option<Vec<String>>,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
     pub repository: RepositoryName,
 }
 
@@ -762,7 +762,7 @@ pub fn audit_stale_implementation_leases(
     repository: &RepositoryName,
     active_issues: &[GovernanceIssueSnapshot],
     open_pr_branches: &[String],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Vec<LeaseAuditFinding> {
     let branches = open_pr_branches.iter().cloned().collect::<BTreeSet<_>>();
     let mut issues = active_issues
@@ -1212,7 +1212,7 @@ fn stale_lease_finding(
     repository: &RepositoryName,
     issue: &GovernanceIssueSnapshot,
     open_pr_branches: &BTreeSet<String>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Option<LeaseAuditFinding> {
     let lease = parse_implementation_lease(&issue.body)?;
     (!open_pr_branches.contains(&lease.branch)).then_some(lease).and_then(|lease| {

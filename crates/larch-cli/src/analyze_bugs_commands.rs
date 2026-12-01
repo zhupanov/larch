@@ -19,13 +19,13 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use larch_adapters::{GixRepository, unified_blob_diff};
 use larch_core::{
     ChangeKind, Commit, ExternalProgram, GitHubIssue, GitHubIssueBodyMode, GitHubIssueList,
     GitHubIssueListMode, GitHubIssueState, GitHubService, GitPath, HostUtilityProgram, PLAN_MARKER,
     ProcessErrorKind, RepositoryRead, Revision, bug_title_match, emit_kv, epoch_now, plan_surface,
-    private_atomic_write, require_enabled_storage, strip_named_block,
+    private_atomic_write, require_enabled_storage, strip_named_block, timestamp,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -3979,7 +3979,7 @@ fn render_report(
             &sweep_state_path(ledger_path)?,
             &json!({
                 "last_sweep_sha": sweep.pinned_tip,
-                "last_sweep_at": Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                "last_sweep_at": timestamp::utc_seconds_z(Timestamp::now()),
                 "schema_version": 1,
                 "pending_shas": sweep.pending_shas,
             }),

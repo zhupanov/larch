@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, env, future::Future, process::ExitCode, time::Duration};
 
 use crate::{github_repository_resolution, test_shards};
-use chrono::Utc;
 use clap::{Args, ValueEnum};
+use jiff::Timestamp;
 use larch_adapters::{
     AddRequest, BranchMutationRequest, CheckoutRequest, CommitMessage, CommitRequest, FetchRequest,
     ForceWithLease, GitCli, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote, GixRepository,
@@ -15,7 +15,7 @@ use larch_core::{
     CiTimingRunSelection, GitHubActionsService, GitHubMutationOutcome, GitHubRepositoryRef, Head,
     MAX_RUST_COVERAGE_SHARDS, RepositoryRead, Revision, StatusOptions, WorkflowDispatchRequest,
     WorkflowRun, WorkflowRunFilters, collect_harness_timing, collect_job_timing,
-    collect_rust_coverage_job_timing, plan_json, verify_json,
+    collect_rust_coverage_job_timing, plan_json, timestamp, verify_json,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -1219,7 +1219,11 @@ fn rust_configured_shard_count(body: &str, prefix: &str, label: &str) -> Result<
 }
 
 fn branch_name(prefix: &str) -> String {
-    format!("{}-{}", prefix, Utc::now().format("%Y%m%d-%H%M%S"))
+    format!(
+        "{}-{}",
+        prefix,
+        timestamp::format_utc(Timestamp::now(), "%Y%m%d-%H%M%S")
+    )
 }
 
 fn commit_subject(kind: RebalanceKind) -> String {

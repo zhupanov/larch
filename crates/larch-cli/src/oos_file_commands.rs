@@ -28,6 +28,7 @@ use std::{
     time::Duration,
 };
 
+use jiff::Timestamp;
 use larch_adapters::github::{IssueMutationOwner, LiveMutationRequest};
 use larch_core::{
     AcceptedBlock, AcceptedSource, FILE_CONFLICT_DEFAULT_CLUSTER_CAP,
@@ -39,7 +40,7 @@ use larch_core::{
     priority_urls, read_universal_newlines, render_blocks, render_oos_ndjson,
     render_recovery_evidence, render_sentinel, sanitize_public_text, sentinel_urls,
     split_persisted_matches, split_to_github_limit, stable_ids_by_combined_item,
-    summarize_to_github_limit, topological_create_order, unsigned_integer,
+    summarize_to_github_limit, timestamp, topological_create_order, unsigned_integer,
     validate_issue_cap_input, working_batch, wrap_oos_body,
 };
 use larch_core::{ChildEnvironment, ExternalProgram, LarchProgram};
@@ -1499,7 +1500,7 @@ fn stamp_manifest(run: &Session, value: bool) -> bool {
         serde_json::Value::Bool(value),
     )];
     if document
-        .apply_updates(&updates, chrono::Utc::now().to_rfc3339())
+        .apply_updates(&updates, timestamp::to_rfc3339(Timestamp::now()))
         .is_err()
     {
         return false;

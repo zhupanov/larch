@@ -11,7 +11,8 @@ use crate::{
     open_confined_read, parent_directory, read_utf8, safe_output_parent, write_confined_file,
     writer_target_allowed,
 };
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
+use larch_core::timestamp;
 use larch_core::{
     IMPLEMENT_SENTINEL_RELATIVE_PATHS, IMPLEMENT_TMPDIR_PREFIX, KvDocument, ParseOptions,
     ProcessBirthIdentity, design_tmpdir_syntax_error, normalize_command_signature,
@@ -558,7 +559,7 @@ fn uncommitted_setup_owner_liveness(
 pub fn append_cleanup_audit(audit_log: &Path, parent_command: &str, target: &str) {
     let record = format!(
         "{} pid={} ppid={} parent={parent_command} dir={target}\n",
-        Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        timestamp::utc_seconds_z(Timestamp::now()),
         std::process::id(),
         parent_process_id(),
     );

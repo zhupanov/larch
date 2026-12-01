@@ -6,7 +6,6 @@
 //! object atomically or report a command failure.
 
 use crate::{TemporaryRoot, atomic_write_utf8_in, read_kv_raw, read_optional_utf8_lossy};
-use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use larch_core::review::{raw_sole_finder_attribution, split_classification_attribution};
 use larch_core::{
@@ -1873,9 +1872,7 @@ fn round_vendor_cost(ledger: Option<&Path>, window: Option<(i64, i64)>) -> Strin
 }
 
 fn parse_timestamp(value: &str) -> Option<i64> {
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|value| value.with_timezone(&Utc).timestamp())
+    larch_core::timestamp::parse_rfc3339(value).map(larch_core::timestamp::unix_seconds)
 }
 
 fn token_count(value: Option<&Value>) -> Result<i64, ()> {
@@ -2860,4 +2857,21 @@ fn pad_left(value: &str, width: usize) -> String {
         "{}{value}",
         " ".repeat(width.saturating_sub(char_len(value)))
     )
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::parse_timestamp;
+
+    #[test]
+    fn phase_timestamps_keep_chrono_unix_seconds() {
+        assert_eq!(parse_timestamp("2024-01-01T00:00:00Z"), Some(1_704_067_200));
+        assert_eq!(
+            parse_timestamp("2024-01-01T01:00:00.9+01:00"),
+            Some(1_704_067_200)
+        );
+        assert_eq!(parse_timestamp("1969-12-31T23:59:59.5Z"), Some(-1));
+        assert_eq!(parse_timestamp("2024-01-01T00:00:00"), None);
+        assert_eq!(parse_timestamp("2024-01-01"), None);
+    }
 }

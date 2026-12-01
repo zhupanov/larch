@@ -34,9 +34,9 @@ pub use release::{
 };
 
 use bytes::Bytes;
-use chrono::{DateTime, SecondsFormat, Utc};
 use http::header::{CONTENT_LENGTH, HeaderName};
 use http_body_util::{BodyExt, Limited};
+use jiff::Timestamp;
 use larch_core::{
     ExternalProcessRunner, GitHubToken, GitHubTransportPolicy, ProcessCancellation,
     RuntimeRedactor, SafeText, acquire_github_token,
@@ -56,8 +56,8 @@ const ACCEPT_VALUE: &str = "application/vnd.github+json";
 const USER_AGENT_VALUE: &str = "larch";
 
 /// Render a GitHub timestamp in the canonical UTC spelling used for freshness identities.
-pub(crate) fn github_utc_timestamp(value: &DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Secs, true)
+pub(crate) fn github_utc_timestamp(value: Timestamp) -> String {
+    larch_core::timestamp::utc_seconds_z(value)
 }
 
 /// Failure to construct the hardened GitHub service.

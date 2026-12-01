@@ -4,10 +4,10 @@ use crate::github::{
     GitHubCompletionError, GitHubOperationError, MergeStateStatus, OctocrabGitHubService,
 };
 use bytes::Buf;
-use chrono::{DateTime, Utc};
 use http::{Response, StatusCode, header};
 use http_body::Body;
 use http_body_util::BodyExt;
+use jiff::Timestamp;
 use larch_core::{
     CheckBucket, CheckRun, GitHubActionsError, GitHubActionsErrorKind, GitHubActionsFuture,
     GitHubActionsService, GitHubMutationOutcome, GitHubRepositoryRef, GitHubService,
@@ -74,8 +74,29 @@ struct JobDto {
     name: String,
     status: String,
     conclusion: Option<String>,
-    started_at: Option<DateTime<Utc>>,
-    completed_at: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "optional_timestamp")]
+    started_at: Option<Timestamp>,
+    #[serde(default, deserialize_with = "optional_timestamp")]
+    completed_at: Option<Timestamp>,
+}
+
+/// Deserialize an optional GitHub timestamp with the relaxed RFC 3339 grammar
+/// `chrono`'s `DateTime<Utc>` serde support accepted.
+fn optional_timestamp<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .map(|text| {
+            larch_core::timestamp::parse_rfc3339_relaxed(&text)
+                .ok_or_else(|| serde::de::Error::custom("invalid GitHub timestamp"))
+        })
+        .transpose()
+}
+
+/// Return the non-negative elapsed time between two GitHub timestamps.
+fn elapsed(started: Timestamp, completed: Timestamp) -> Option<Duration> {
+    Duration::try_from(completed.duration_since(started)).ok()
 }
 
 impl JobDto {
@@ -84,9 +105,7 @@ impl JobDto {
             self.started_at
                 .zip(self.completed_at)
                 .and_then(|(started, completed)| {
-                    (completed - started)
-                        .to_std()
-                        .ok()
+                    elapsed(started, completed)
                         .filter(|duration| !duration.is_zero())
                         .map(|duration| duration.as_secs_f64())
                 });
@@ -141,8 +160,10 @@ struct CheckDto {
     status: String,
     conclusion: Option<String>,
     details_url: Option<String>,
-    started_at: Option<DateTime<Utc>>,
-    completed_at: Option<DateTime<Utc>>,
+    #[serde(default, deserialize_with = "optional_timestamp")]
+    started_at: Option<Timestamp>,
+    #[serde(default, deserialize_with = "optional_timestamp")]
+    completed_at: Option<Timestamp>,
 }
 
 impl CheckDto {
@@ -151,7 +172,7 @@ impl CheckDto {
         let wall_clock_seconds = self
             .started_at
             .zip(self.completed_at)
-            .and_then(|(started, completed)| (completed - started).to_std().ok())
+            .and_then(|(started, completed)| elapsed(started, completed))
             .map(|duration| duration.as_secs());
         CheckRun {
             name: self.name,
@@ -1143,6 +1164,65 @@ mod tests {
             .build()
             .expect("test client");
         OctocrabGitHubService::with_test_client(client)
+    }
+
+    #[test]
+    fn actions_timestamps_keep_the_chrono_serde_grammar() {
+        let job: JobDto = serde_json::from_value(serde_json::json!({
+            "name": "build",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-08-14T12:00:00Z",
+            "completed_at": "2026-08-14 13:01:30.5 +01:00",
+        }))
+        .expect("relaxed RFC 3339 timestamps deserialize");
+        assert_eq!(job.into_core().wall_clock_seconds, Some(90.5));
+
+        let check: CheckDto = serde_json::from_value(serde_json::json!({
+            "name": "lint",
+            "status": "completed",
+            "conclusion": "success",
+            "details_url": null,
+            "started_at": "2026-08-14T12:00:00Z",
+            "completed_at": "2026-08-14T12:00:59.9Z",
+        }))
+        .expect("strict RFC 3339 timestamps deserialize");
+        assert_eq!(check.into_core().wall_clock_seconds, Some(59));
+
+        // A completion before the start has no elapsed time, as chrono's
+        // `to_std()` refused a negative duration.
+        let reversed: CheckDto = serde_json::from_value(serde_json::json!({
+            "name": "lint",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-08-14T12:01:00Z",
+            "completed_at": "2026-08-14T12:00:00Z",
+        }))
+        .expect("missing details_url and reversed times deserialize");
+        assert_eq!(reversed.into_core().wall_clock_seconds, None);
+
+        let missing: JobDto = serde_json::from_value(serde_json::json!({
+            "name": "build",
+            "status": "queued",
+            "conclusion": null,
+            "started_at": null,
+        }))
+        .expect("null and missing timestamps deserialize");
+        assert_eq!(missing.into_core().wall_clock_seconds, None);
+
+        for invalid in [
+            serde_json::json!("2026-08-14T12:00Z"),
+            serde_json::json!("not a time"),
+            serde_json::json!(1_786_708_800),
+        ] {
+            let parsed = serde_json::from_value::<JobDto>(serde_json::json!({
+                "name": "build",
+                "status": "completed",
+                "conclusion": "success",
+                "started_at": invalid,
+            }));
+            assert!(parsed.is_err(), "{invalid}");
+        }
     }
 
     fn response(

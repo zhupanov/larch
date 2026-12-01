@@ -17,7 +17,8 @@ use std::{
     process::ExitCode,
 };
 
-use chrono::{DateTime, Datelike as _, NaiveDate, Timelike as _, Utc};
+use jiff::Timestamp;
+use larch_core::timestamp;
 use larch_core::{
     EraBoundaryDisplay, IssueLifecycle, RunLogCorpus, RunLogRoundSort, VoterCalibrationCorpus,
     render_era_boundary_unavailable, render_voter_calibration_era_report,
@@ -373,7 +374,7 @@ fn read_text(path: &Path) -> String {
 }
 
 fn collect_era_corpora(
-    boundary: DateTime<Utc>,
+    boundary: Timestamp,
     discovered: &[DiscoveredFile],
 ) -> (VoterCalibrationCorpus, VoterCalibrationCorpus, usize) {
     let mut pre = VoterCalibrationCorpus::default();
@@ -395,7 +396,7 @@ fn collect_era_corpora(
 }
 
 struct BoundaryOutcome {
-    boundary: Option<DateTime<Utc>>,
+    boundary: Option<Timestamp>,
     source: &'static str,
     repo: Option<String>,
     reason: String,
@@ -413,16 +414,14 @@ fn resolve_era_boundary(options: &AnalyzeOptions) -> Result<BoundaryOutcome, Exi
     Ok(resolve_era_boundary_auto(&options.repo))
 }
 
-fn parse_era_since_date(value: &str) -> Result<DateTime<Utc>, ExitCode> {
+fn parse_era_since_date(value: &str) -> Result<Timestamp, ExitCode> {
     if !date_shape_matches(value) {
         eprintln!("voter-calibration: --era-since-date must be YYYY-MM-DD");
         return Err(ExitCode::from(2));
     }
-    let parsed = NaiveDate::parse_from_str(value, "%Y-%m-%d")
-        .ok()
+    let parsed = timestamp::parse_date(value, timestamp::ISO_DATE)
         .filter(|date| date.year() >= 1)
-        .and_then(|date| date.and_hms_opt(0, 0, 0))
-        .map(|value| value.and_utc());
+        .and_then(timestamp::utc_midnight);
     let Some(parsed) = parsed else {
         eprintln!("voter-calibration: --era-since-date must be a valid YYYY-MM-DD date");
         return Err(ExitCode::from(2));
@@ -496,11 +495,11 @@ fn resolve_era_boundary_auto(repo_override: &str) -> BoundaryOutcome {
 }
 
 /// Render a UTC timestamp like Python `isoformat().replace("+00:00", "Z")`.
-fn python_isoformat_z(value: DateTime<Utc>) -> String {
-    if value.nanosecond() == 0 {
-        value.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+fn python_isoformat_z(value: Timestamp) -> String {
+    if value.subsec_nanosecond() == 0 {
+        timestamp::utc_seconds_z(value)
     } else {
-        value.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+        timestamp::format_utc(value, "%Y-%m-%dT%H:%M:%S%.6fZ")
     }
 }
 
@@ -769,7 +768,7 @@ mod tests {
     use crate::analyze_issues_commands::AnalysisIssue;
     use crate::argparse_compat::parse_python_int;
     use crate::github_service::with_test_github_service;
-    use chrono::{TimeZone as _, Utc};
+    use jiff::{SignedDuration, Timestamp};
     use larch_adapters::github::OctocrabGitHubService;
     use larch_test_support::{IssueServiceExchange, IssueServiceStub};
     use serde_json::json;
@@ -920,9 +919,9 @@ mod tests {
 
     #[test]
     fn boundary_timestamps_render_like_python_isoformat() {
-        let whole = Utc.with_ymd_and_hms(2026, 6, 26, 0, 0, 0).unwrap();
+        let whole: Timestamp = "2026-06-26T00:00:00Z".parse().unwrap();
         assert_eq!(python_isoformat_z(whole), "2026-06-26T00:00:00Z");
-        let fractional = whole + chrono::Duration::microseconds(250_000);
+        let fractional = whole + SignedDuration::from_micros(250_000);
         assert_eq!(
             python_isoformat_z(fractional),
             "2026-06-26T00:00:00.250000Z"

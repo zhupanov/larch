@@ -33,9 +33,9 @@ use std::{
     sync::LazyLock,
 };
 
-use chrono::{
-    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc, Weekday,
-};
+use jiff::civil::{Date, Weekday};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use larch_adapters::{
     GixRepository,
     github::{
@@ -44,6 +44,7 @@ use larch_adapters::{
     },
     runtime::Cancellation,
 };
+use larch_core::timestamp;
 use larch_core::{
     AssessmentKind, BUG_PREFIX, CompletenessOutcome, GitHubCloseReason, GitHubIssue,
     GitHubIssueBodyMode, GitHubIssueList, GitHubIssueListMode, GitHubIssueSearch,
@@ -364,28 +365,25 @@ pub fn title_match(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-fn parse_utc_instant(raw: &str) -> Option<DateTime<Utc>> {
+fn parse_utc_instant(raw: &str) -> Option<Timestamp> {
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
     }
-    if let Ok(value) = DateTime::parse_from_rfc3339(raw) {
-        return Some(value.with_timezone(&Utc));
+    if let Some(value) = timestamp::parse_rfc3339(raw) {
+        return Some(value);
     }
     for format in [
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M",
-        "%Y-%m-%d %H:%M",
+        timestamp::ISO_DATETIME_FRACTION,
+        timestamp::SPACE_DATETIME_FRACTION,
+        timestamp::ISO_DATETIME_MINUTES,
+        timestamp::SPACE_DATETIME_MINUTES,
     ] {
-        if let Ok(value) = NaiveDateTime::parse_from_str(raw, format) {
-            return Some(Utc.from_utc_datetime(&value));
+        if let Some(value) = timestamp::parse_utc_datetime(raw, format) {
+            return Some(value);
         }
     }
-    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-        .ok()
-        .and_then(|value| value.and_hms_opt(0, 0, 0))
-        .map(|value| Utc.from_utc_datetime(&value))
+    timestamp::parse_date(raw, timestamp::ISO_DATE).and_then(timestamp::utc_midnight)
 }
 
 #[derive(Debug)]
@@ -416,9 +414,9 @@ async fn bugs_backlog_nudge_count_remote(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
     repository: &larch_core::GitHubRepositoryRef,
-    boundary: DateTime<Utc>,
+    boundary: Timestamp,
 ) -> Result<usize, NudgeReadFailure> {
-    let boundary_text = boundary.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let boundary_text = timestamp::utc_seconds_z(boundary);
     let request = GitHubIssueSearch {
         repo: repository.clone(),
         query: format!("{BUG_PREFIX} in:title closed:>{boundary_text}"),
@@ -1212,7 +1210,7 @@ pub fn version_window(arguments: &[OsString]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let bump = match version_window_bump(&repository, after.timestamp()) {
+    let bump = match version_window_bump(&repository, timestamp::unix_seconds(after)) {
         Ok(bump) => bump,
         Err(reason) => {
             println!("VERSION_WINDOW_FAILED=true");
@@ -1567,7 +1565,7 @@ pub fn preflight(arguments: &[OsString]) -> ExitCode {
                 )
                 .await
                 .map_or_default(|listed| listed.issues);
-            let cutoff = (Utc::now() - Duration::minutes(5)).to_rfc3339();
+            let cutoff = timestamp::to_rfc3339(Timestamp::now() - SignedDuration::from_mins(5));
             if issues
                 .iter()
                 .any(|issue| !issue.is_pull_request && issue.created_at > cutoff)
@@ -1602,14 +1600,17 @@ pub fn pacific_timestamp(arguments: &[OsString]) -> ExitCode {
         eprintln!("audit-pacific-timestamp.sh: unexpected argument(s)");
         return ExitCode::FAILURE;
     }
-    println!("PACIFIC_TIMESTAMP={}", render_pacific_timestamp(Utc::now()));
+    println!(
+        "PACIFIC_TIMESTAMP={}",
+        render_pacific_timestamp(Timestamp::now())
+    );
     println!("PACIFIC_TIMESTAMP_SOURCE=tz_america_los_angeles");
     ExitCode::SUCCESS
 }
 
-fn render_pacific_timestamp(now: DateTime<Utc>) -> String {
+fn render_pacific_timestamp(now: Timestamp) -> String {
     let offset_hours = pacific_offset_hours(now);
-    let local = now + Duration::hours(i64::from(offset_hours));
+    let local = Offset::UTC.to_datetime(now + SignedDuration::from_hours(i64::from(offset_hours)));
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}{:+03}:00",
         local.year(),
@@ -1621,29 +1622,30 @@ fn render_pacific_timestamp(now: DateTime<Utc>) -> String {
     )
 }
 
-fn pacific_offset_hours(now: DateTime<Utc>) -> i32 {
+fn pacific_offset_hours(now: Timestamp) -> i32 {
+    let now = Offset::UTC.to_datetime(now);
     let year = now.year();
     let march = second_sunday(year, 3);
     let november = first_sunday(year, 11);
-    let daylight_start = march.and_hms_opt(10, 0, 0).expect("valid DST start");
-    let daylight_end = november.and_hms_opt(9, 0, 0).expect("valid DST end");
-    if now.naive_utc() >= daylight_start && now.naive_utc() < daylight_end {
+    let daylight_start = march.at(10, 0, 0, 0);
+    let daylight_end = november.at(9, 0, 0, 0);
+    if now >= daylight_start && now < daylight_end {
         -7
     } else {
         -8
     }
 }
 
-fn first_sunday(year: i32, month: u32) -> NaiveDate {
-    let first = NaiveDate::from_ymd_opt(year, month, 1).expect("valid calendar month");
-    let days = (7 + Weekday::Sun.num_days_from_sunday() as i64
-        - first.weekday().num_days_from_sunday() as i64)
-        % 7;
-    first + Duration::days(days)
+fn first_sunday(year: i16, month: i8) -> Date {
+    Date::new(year, month, 1)
+        .and_then(|first| first.nth_weekday_of_month(1, Weekday::Sunday))
+        .expect("valid calendar month")
 }
 
-fn second_sunday(year: i32, month: u32) -> NaiveDate {
-    first_sunday(year, month) + Duration::days(7)
+fn second_sunday(year: i16, month: i8) -> Date {
+    Date::new(year, month, 1)
+        .and_then(|first| first.nth_weekday_of_month(2, Weekday::Sunday))
+        .expect("valid calendar month")
 }
 
 #[derive(Debug)]
@@ -2238,8 +2240,8 @@ fn manifest_epoch(run: &Path) -> f64 {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         })
-        .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
-        .map_or(-9e18, |value| value.timestamp() as f64)
+        .and_then(|value| timestamp::parse_rfc3339(&value))
+        .map_or(-9e18, |value| timestamp::unix_seconds(value) as f64)
 }
 
 fn manifest_fields(path: &Path) -> (String, String, String) {
@@ -3496,7 +3498,7 @@ mod tests {
         manifest_fields, pacific_offset_hours, parent_issue_candidates, render_pacific_timestamp,
         step8_reachable, timing_seconds, top_frontmatter, valid_full_instant, version_numbers,
     };
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
     use serde_json::json;
     use std::fs;
     use tempfile::tempdir;
@@ -3504,23 +3506,23 @@ mod tests {
     #[test]
     fn pacific_offset_uses_the_utc_dst_boundaries() {
         assert_eq!(
-            pacific_offset_hours(Utc.with_ymd_and_hms(2026, 3, 8, 9, 59, 0).unwrap()),
+            pacific_offset_hours("2026-03-08T09:59:00Z".parse::<Timestamp>().unwrap()),
             -8
         );
         assert_eq!(
-            pacific_offset_hours(Utc.with_ymd_and_hms(2026, 3, 8, 10, 0, 0).unwrap()),
+            pacific_offset_hours("2026-03-08T10:00:00Z".parse::<Timestamp>().unwrap()),
             -7
         );
         assert_eq!(
-            pacific_offset_hours(Utc.with_ymd_and_hms(2026, 11, 1, 8, 59, 0).unwrap()),
+            pacific_offset_hours("2026-11-01T08:59:00Z".parse::<Timestamp>().unwrap()),
             -7
         );
         assert_eq!(
-            pacific_offset_hours(Utc.with_ymd_and_hms(2026, 11, 1, 9, 0, 0).unwrap()),
+            pacific_offset_hours("2026-11-01T09:00:00Z".parse::<Timestamp>().unwrap()),
             -8
         );
         assert_eq!(
-            render_pacific_timestamp(Utc.with_ymd_and_hms(2026, 3, 8, 10, 0, 0).unwrap()),
+            render_pacific_timestamp("2026-03-08T10:00:00Z".parse::<Timestamp>().unwrap()),
             "2026-03-08T03:00-07:00"
         );
     }

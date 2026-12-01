@@ -14,11 +14,12 @@ use std::{
     sync::LazyLock,
 };
 
-use chrono::{DateTime, NaiveDate};
+use jiff::Timestamp;
 use larch_adapters::git::GixRepository;
 use larch_adapters::path_under;
 #[cfg(test)]
 use larch_core::DONE_PREFIX as DONE_TITLE_PREFIX;
+use larch_core::timestamp::{self, ISO_DATE};
 use larch_core::{
     BUG_PREFIX, FILE_CONFLICT_DEFAULT_CLUSTER_CAP, FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
     GUIDELINE_HEADING_RE, GitHubIssue, GitHubIssueSearch, GitHubIssueSearchSort, GitHubIssueState,
@@ -303,7 +304,7 @@ pub fn prepare(arguments: &[OsString]) -> ExitCode {
     } else {
         GitHubIssueSearchSort::CreatedDescending
     };
-    let scan_started_at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let scan_started_at = timestamp::utc_seconds_z(Timestamp::now());
     let fetched = match fetch_issues(
         &repo,
         &search,
@@ -2874,15 +2875,15 @@ fn render_adoption_summary(proposals: &[CheckedProposal]) -> String {
     if pending.is_empty() {
         lines.push("None.".to_owned());
     } else {
-        let today = chrono::Utc::now().date_naive();
+        let today = timestamp::utc_date(Timestamp::now());
         for proposal in pending.into_iter().take(5) {
             let date = proposal
                 .proposal
                 .run_date
                 .get(..10)
-                .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+                .and_then(|value| timestamp::parse_date(value, ISO_DATE))
                 .unwrap_or(today);
-            let days = today.signed_duration_since(date).num_days().max(0);
+            let days = timestamp::days_between(date, today).max(0);
             lines.push(format!(
                 "- `{}`: {days} days, `{}`",
                 proposal.proposal.id, proposal.proposal.target
@@ -3285,11 +3286,10 @@ fn valid_date(value: &str) -> bool {
         return false;
     }
     if value.contains('T') {
-        DateTime::parse_from_rfc3339(value).is_ok()
-            || DateTime::parse_from_rfc3339(&format!("{}+00:00", value.trim_end_matches('Z')))
-                .is_ok()
+        timestamp::parse_rfc3339(value).is_some()
+            || timestamp::parse_rfc3339(&format!("{}+00:00", value.trim_end_matches('Z'))).is_some()
     } else {
-        NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
+        timestamp::parse_date(value, ISO_DATE).is_some()
     }
 }
 

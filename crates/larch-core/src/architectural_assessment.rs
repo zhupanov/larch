@@ -17,7 +17,8 @@ use std::{
     sync::LazyLock,
 };
 
-use chrono::{SecondsFormat, Utc};
+use crate::timestamp;
+use jiff::Timestamp;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -1198,7 +1199,7 @@ fn write_compose_materialization_metadata(
     knowledge_status: &str,
     knowledge_path: &Path,
 ) -> Result<(), String> {
-    let written_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let written_at = timestamp::utc_seconds_z(Timestamp::now());
     let text = format!(
         "STATUS=present\n\
          HEAD_SHA={}\n\
@@ -2024,7 +2025,7 @@ pub fn write_staged_assessment(
     )
     .map_err(AssessmentWriteError::Other)?;
     write_text_atomic(&diff_path, diff_text).map_err(AssessmentWriteError::Other)?;
-    let written_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let written_at = timestamp::utc_seconds_z(Timestamp::now());
     let mut lines = vec![
         "STATUS=present".to_owned(),
         format!("ASSESSED_HEAD_SHA={}", env_escape(assessed_head_sha)),
@@ -2197,7 +2198,7 @@ fn durable_metadata_text(
     } else {
         covered.clone()
     };
-    let written_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let written_at = timestamp::utc_seconds_z(Timestamp::now());
     let mut lines = vec!["STATUS=present".to_owned()];
     if new_format {
         lines.push(format!("NOTE_STATE={}", env_escape(&note_state)));

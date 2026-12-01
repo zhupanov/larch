@@ -7,7 +7,6 @@ use std::{
     process::ExitCode,
 };
 
-use chrono::Local;
 use larch_adapters::GixRepository;
 use larch_core::report::{
     checks_digest_savings, markdown_cost, ngram_duplication, panel_cost, realized_cost,
@@ -122,8 +121,9 @@ fn run(measurement: Measurement, _arguments: &[OsString]) -> ExitCode {
 
 fn execute(measurement: Measurement) -> Result<PathBuf, String> {
     let repo_root = repository_root()?;
-    let stamp = env::var("LARCH_MEASURE_DATE")
-        .unwrap_or_else(|_| Local::now().format("%Y-%m-%d").to_string());
+    let stamp = env::var("LARCH_MEASURE_DATE").unwrap_or_else(|_| {
+        larch_core::timestamp::format_local(jiff::Timestamp::now(), larch_core::timestamp::ISO_DATE)
+    });
     validate_file_component(&format!("{stamp}.{}", measurement.suffix()))?;
     let relative = format!("{}/{stamp}.{}", measurement.owner(), measurement.suffix());
     let output = analysis_state::marker_path(&repo_root, &relative)?;

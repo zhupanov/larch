@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::Utc;
+use jiff::Timestamp;
 use larch_adapters::{
     GixRepository, PathIntent, TemporaryRoot, assert_no_symlink_path_or_ancestors,
     atomic_write_utf8, github::OctocrabGitHubService, runtime::Cancellation,
@@ -30,7 +30,7 @@ use larch_core::{
     build_command_audit_issue, build_migration_audit_report, declared_scope_paths,
     issue_plan_marker_defect, parse_named_block, parse_native_blocker_refs, parse_owner_block,
     parse_receipt, plan_scope_declarations, python_int, render_command_audit_input,
-    render_migration_audit_json, render_migration_audit_table, validate_plan_facets,
+    render_migration_audit_json, render_migration_audit_table, timestamp, validate_plan_facets,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -268,7 +268,7 @@ where
     let tracked_paths = tracked_paths(&repository)?;
     let github_repository = repository_ref(&arguments.repository)
         .map_err(|()| "--repo must be exactly owner/name".to_owned())?;
-    let timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let timestamp = timestamp::utc_seconds_z(Timestamp::now());
     let transport_policy = GitHubTransportPolicy::migration_audit();
     let remote = with_github_service_policy(transport_policy, async |service, cancellation| {
         Box::pin(collect_remote_snapshot_with_deadline(

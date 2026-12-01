@@ -710,7 +710,7 @@ fn snapshot_from_issue(
             issue.state,
             GitHubIssueState::Open | GitHubIssueState::Closed
         )
-        || chrono::DateTime::parse_from_rfc3339(&issue.updated_at).is_err()
+        || larch_core::timestamp::parse_rfc3339(&issue.updated_at).is_none()
     {
         return Err(IssueMutationError::new("invalid-read-back"));
     }
