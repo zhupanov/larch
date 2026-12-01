@@ -1192,15 +1192,19 @@ fn visible_from(origin: Option<&str>, child: Option<&str>) -> bool {
     rank(child, 0) >= rank(origin, 2)
 }
 
-/// Run one step on the live GitLab host for `origin`.
+/// Run one step on the live GitLab host for `origin`. The host reads
+/// lifecycle state through the configured status and label names, so a
+/// malformed setting refuses the run.
 pub(super) fn on_gitlab<T>(
     origin: &GitLabOrigin,
     step: impl AsyncFnOnce(&LiveAuditHost<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
+    let lifecycle = GitLabLifecycleConfig::from_lookup(|name| std::env::var(name).ok())
+        .map_err(|error| error.to_string())?;
     with_gitlab_client(origin, async |client, cancellation| {
         let host = LiveAuditHost {
             client,
-            owner: GitLabIssueMutationOwner::new(client, GitLabLifecycleConfig::default()),
+            owner: GitLabIssueMutationOwner::new(client, lifecycle),
             forge: GitLabEpicForge::new(client),
             origin,
             project: ForgeProject::GitLab(origin.project.clone()),
