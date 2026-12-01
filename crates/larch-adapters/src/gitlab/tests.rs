@@ -1111,6 +1111,10 @@ mod gitlab_tests {
             "\t```\n/merge\n```",
             "\u{a0}```\n/merge\n```",
             "ok\r/approve",
+            "- x\n  ```\n/merge\n  ```",
+            "<div>\n```\n\n/merge",
+            "<pre>\n\n```\n</pre>\n/merge\n```",
+            ">>>\n```\n>>>\n/merge\n```",
         ] {
             assert_eq!(
                 error_kind(harness.run(client.create_issue_note(
@@ -1686,19 +1690,33 @@ mod gitlab_tests {
     #[test]
     fn host_selection_prefers_the_setting_then_the_origin_remote() {
         let origin = Some("git@gitlab.origin.example:group/project.git");
-        let explicit = std::env::var(larch_core::env::LARCH_GITLAB_HOST)
-            .ok()
-            .filter(|value| !value.trim().is_empty());
-        match explicit {
-            None => assert_eq!(
-                select_gitlab_host(origin).expect("origin host").name(),
+        let setting = |value: Option<&'static str>| {
+            move |name: &str| {
+                assert_eq!(name, larch_core::env::LARCH_GITLAB_HOST);
+                value.map(str::to_owned)
+            }
+        };
+        assert_eq!(
+            select_gitlab_host_with(setting(Some("gitlab.explicit.example")), origin)
+                .expect("explicit host")
+                .name(),
+            "gitlab.explicit.example"
+        );
+        for unset in [None, Some(" ")] {
+            assert_eq!(
+                select_gitlab_host_with(setting(unset), origin)
+                    .expect("origin host")
+                    .name(),
                 "gitlab.origin.example"
-            ),
-            Some(explicit) => assert_eq!(
-                select_gitlab_host(origin).ok(),
-                GitLabHost::parse(&explicit).ok()
-            ),
+            );
         }
+        assert_eq!(
+            select_gitlab_host_with(setting(None), None),
+            Err(GitLabHostError::Missing)
+        );
+        // The process-environment wrapper delegates; its result depends on the
+        // caller's environment, so only exercise it.
+        let _ = select_gitlab_host(origin);
     }
 
     #[test]

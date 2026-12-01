@@ -39,19 +39,26 @@ impl GitLabVersion {
 #[must_use]
 pub fn unfenced_quick_action_line(body: &str) -> Option<usize> {
     let mut fence: Option<(u8, usize)> = None;
+    // After an HTML block or a `>>>` blockquote, a later fence may belong to
+    // that container, so no further opener is trusted.
+    let mut trust_openers = true;
     for (index, line) in markdown_lines(body).enumerate() {
-        // Only up to three ASCII spaces may indent a fence. A tab, four spaces,
-        // or other whitespace makes the line something else, never a fence.
+        // Only up to three ASCII spaces may indent a closing fence. A tab, four
+        // spaces, or other whitespace makes the line something else.
         let spaces = line.bytes().take_while(|byte| *byte == b' ').count();
         let rest = &line[spaces..];
         let fence_line = (spaces < 4).then(|| fence_marker(rest)).flatten();
         match (fence, fence_line) {
-            (None, Some((marker, length))) => {
-                // A backtick fence's info string must not contain a backtick.
-                if marker != b'`' || !rest[length..].contains('`') {
-                    fence = Some((marker, length));
-                    continue;
-                }
+            // Trust an opener only at column 0: no container block that needs a
+            // prefix or indentation (a list item, a quote) can hold it. A
+            // backtick fence's info string must not contain a backtick.
+            (None, Some((marker, length)))
+                if trust_openers
+                    && spaces == 0
+                    && (marker != b'`' || !rest[length..].contains('`')) =>
+            {
+                fence = Some((marker, length));
+                continue;
             }
             (Some((open, open_length)), Some((marker, length)))
                 if open == marker && length >= open_length && rest[length..].trim().is_empty() =>
@@ -61,8 +68,14 @@ pub fn unfenced_quick_action_line(body: &str) -> Option<usize> {
             }
             _ => {}
         }
-        if fence.is_none() && line.trim_start().starts_with('/') {
-            return Some(index + 1);
+        if fence.is_none() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('/') {
+                return Some(index + 1);
+            }
+            if trimmed.starts_with('<') || trimmed.starts_with(">>>") {
+                trust_openers = false;
+            }
         }
     }
     None
@@ -294,6 +307,19 @@ mod tests {
         ] {
             assert_eq!(unfenced_quick_action_line(bypass), Some(2), "{bypass:?}");
         }
+        for (container, line) in [
+            ("- x\n  ```\n/merge\n  ```", 3),
+            ("<div>\n```\n\n/merge", 4),
+            ("<pre>\n\n```\n</pre>\n/merge\n```", 5),
+            (">>>\n```\n>>>\n/merge\n```", 4),
+        ] {
+            assert_eq!(
+                unfenced_quick_action_line(container),
+                Some(line),
+                "{container:?}"
+            );
+        }
+        assert_eq!(unfenced_quick_action_line("- x\n```\n/merge\n```"), None);
         assert_eq!(
             unfenced_quick_action_line("ok\r\n```\r\n/merge\r\n```"),
             None

@@ -54,7 +54,15 @@ const MAX_DETAIL_BYTES: usize = 512;
 /// Returns the host error of the source that was selected, or
 /// [`GitLabHostError::Missing`] when neither is available.
 pub fn select_gitlab_host(origin_url: Option<&str>) -> Result<GitLabHost, GitLabHostError> {
-    let explicit = std::env::var(larch_env::LARCH_GITLAB_HOST).ok();
+    select_gitlab_host_with(|name| std::env::var(name).ok(), origin_url)
+}
+
+/// [`select_gitlab_host`] with an injected environment lookup.
+fn select_gitlab_host_with(
+    lookup: impl Fn(&str) -> Option<String>,
+    origin_url: Option<&str>,
+) -> Result<GitLabHost, GitLabHostError> {
+    let explicit = lookup(larch_env::LARCH_GITLAB_HOST);
     resolve_gitlab_host(explicit.as_deref(), origin_url)
 }
 
