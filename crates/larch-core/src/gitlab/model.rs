@@ -295,6 +295,9 @@ pub struct GitLabProject {
     /// `public`, `internal`, or `private`.
     #[serde(default)]
     pub visibility: Option<String>,
+    /// Who can see the project's issues: `enabled`, `private`, or `disabled`.
+    #[serde(default)]
+    pub issues_access_level: Option<String>,
 }
 
 open_enum!(
@@ -623,6 +626,8 @@ pub struct GitLabWorkItem {
     pub state: GitLabWorkItemState,
     /// The RFC 3339 time of the item's last change, as GitLab reports it.
     pub updated_at: String,
+    /// Whether only members with at least the Planner role can see it.
+    pub confidential: bool,
     pub work_item_type: GitLabWorkItemType,
     /// The full reference, such as `group/project#3` or `group&5`.
     pub reference: Option<String>,

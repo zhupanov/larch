@@ -35,6 +35,8 @@ pub struct TrackedIssue {
     pub notes: Vec<String>,
     /// GitLab: whether the issue is confidential.
     pub confidential: bool,
+    /// GitLab: serve this item as a group epic work item.
+    pub epic: bool,
 }
 
 impl TrackedIssue {
@@ -95,6 +97,7 @@ impl IssueTracker {
                 blocked_by: Vec::new(),
                 notes: Vec::new(),
                 confidential: false,
+                epic: false,
             },
         );
         number
@@ -406,6 +409,7 @@ fn gitlab_handle(tracker: &mut IssueTracker, request: &StubRequest) -> HttpRespo
             &json!({
                 "id": GITLAB_PROJECT_ID, "path_with_namespace": "g/p", "merge_method": "merge",
                 "default_branch": "main", "visibility": "public",
+                "issues_access_level": "enabled",
                 "namespace": { "id": 3, "full_path": "g", "kind": "group" },
             }),
         ),
@@ -518,8 +522,9 @@ fn gitlab_issue_work_item(tracker: &IssueTracker, iid: u64) -> Value {
         "title": issue.title,
         "state": if issue.open { "OPEN" } else { "CLOSED" },
         "updatedAt": "2026-11-30T12:00:00Z",
-        "reference": format!("g/p#{iid}"),
-        "workItemType": { "name": "Issue" },
+        "confidential": issue.confidential,
+        "reference": if issue.epic { format!("g&{iid}") } else { format!("g/p#{iid}") },
+        "workItemType": { "name": if issue.epic { "Epic" } else { "Issue" } },
         "widgets": [
             { "type": "DESCRIPTION", "description": issue.body },
             { "type": "LABELS", "labels": { "nodes": labels } },

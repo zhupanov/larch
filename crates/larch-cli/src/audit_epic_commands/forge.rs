@@ -40,8 +40,8 @@ use larch_core::{
     first_line_opens_leaf,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
-        GitLabIssue, GitLabLifecycleConfig, GitLabReference, GitLabState, GitLabWorkItemState,
-        GitLabWorkItemType, escape_quick_actions,
+        GitLabIssue, GitLabLifecycleConfig, GitLabProject, GitLabReference, GitLabState,
+        GitLabWorkItemState, GitLabWorkItemType, escape_quick_actions,
     },
     has_epic_proposal, mark_audit_graph_in_flight, mark_audit_leaf_in_flight,
     mark_audit_proposal_complete, record_audit_leaf_resolved_at, render_audit_snapshot,
@@ -863,6 +863,10 @@ impl AuditForgeHost for LiveAuditHost<'_> {
         if item.work_item_type != GitLabWorkItemType::Epic || item.iid != *iid {
             return Err(format!("{epic} is not an epic"));
         }
+        // Corrective leaves quote the epic in the `origin` project.
+        if item.confidential {
+            return Err(format!("{epic} is confidential; audit this epic privately"));
+        }
         Ok(AuditIssue {
             number: item.id.number(),
             id: item.id.number(),
@@ -908,12 +912,12 @@ impl AuditForgeHost for LiveAuditHost<'_> {
                 self.client
                     .project(path, self.cancellation)
                     .await
-                    .map(|project| project.visibility)
+                    .map(|project| issue_visibility(&project))
                     .map_err(|error| error.to_string())
             };
             let origin = visibility(&self.origin.project).await?;
             let child = visibility(project).await?;
-            if !visible_from(origin.as_deref(), child.as_deref()) {
+            if !visible_from(origin, child) {
                 return Err(format!(
                     "{item} is in a project less visible than {}; audit this epic privately",
                     self.origin.project
@@ -976,6 +980,21 @@ impl AuditForgeHost for LiveAuditHost<'_> {
         })
         .await
         .map_err(FilingFailure::Unproven)
+    }
+}
+
+/// Return who can see a project's issues: its visibility, or `private` when
+/// its issues are members-only or turned off, or `None` when GitLab did not say.
+fn issue_visibility(project: &GitLabProject) -> Option<&'static str> {
+    match project.issues_access_level.as_deref() {
+        Some("private" | "disabled") => Some("private"),
+        Some("enabled") => match project.visibility.as_deref() {
+            Some("public") => Some("public"),
+            Some("internal") => Some("internal"),
+            Some("private") => Some("private"),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

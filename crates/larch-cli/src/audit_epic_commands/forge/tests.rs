@@ -15,7 +15,7 @@ mod audit_epic_forge_tests {
         audit_epic_label, audit_snapshot_sha256, audit_source_items, build_audit_proposal,
         epic_leaf_opening_text,
         forge::{EpicChildRef, EpicRef},
-        gitlab::{GitLabHost, GitLabNamespacePath, GitLabProjectPath},
+        gitlab::{GitLabHost, GitLabNamespacePath, GitLabProject, GitLabProjectPath},
         render_audit_ledger, render_audit_proposal, render_audit_snapshot,
     };
     use larch_test_support::{
@@ -295,6 +295,45 @@ mod audit_epic_forge_tests {
         assert!(served.snapshot().issues.is_empty());
     }
 
+    /// GitHub `apply` refuses a persisted leaf carrying a live secret before
+    /// any forge contact and leaves the proposal untouched.
+    #[test]
+    fn github_apply_keeps_a_security_sensitive_leaf_private() {
+        let Some((repository, branch, head)) = fixture() else {
+            return;
+        };
+        let session = tempfile::tempdir().expect("session");
+        let root = session.path();
+        let secret = format!(" The token glpat-{} leaked.", "w".repeat(24));
+        let snapshot = github_snapshot_at(&head, &branch);
+        write_gap_draft(root, &snapshot, &secret);
+        let ledger = larch_core::parse_audit_ledger(
+            &fs::read_to_string(root.join("ledger.json")).expect("ledger"),
+        )
+        .expect("parse ledger");
+        let draft: AuditProposalDraft =
+            serde_json::from_str(&fs::read_to_string(root.join("draft.json")).expect("draft"))
+                .expect("parse draft");
+        let proposal = build_audit_proposal(&snapshot, &ledger, &draft).expect("proposal");
+        let text = render_audit_proposal(&proposal).expect("render");
+        fs::write(root.join("proposal.json"), &text).expect("write proposal");
+        let refused = apply(&ApplyArguments {
+            repository: "o/r".to_owned(),
+            repo_root: repository.root().to_path_buf(),
+            root: root.to_path_buf(),
+            snapshot: root.join("snapshot.json"),
+            ledger: root.join("ledger.json"),
+            proposal: root.join("proposal.json"),
+            operator_invoked: true,
+        })
+        .expect_err("security stop");
+        assert_eq!(refused, "security-sensitive leaf 1 must stay private");
+        assert_eq!(
+            fs::read_to_string(root.join("proposal.json")).expect("proposal"),
+            text
+        );
+    }
+
     /// On a GitLab `origin`, persist and apply name only the `origin` project
     /// and hand off a re-baseline before any GitLab contact.
     #[test]
@@ -388,17 +427,53 @@ mod audit_epic_forge_tests {
 
     #[test]
     fn a_confidential_issue_or_a_less_visible_project_is_refused() {
-        let mut tracker = IssueTracker::with_open_issues(2);
+        let mut tracker = IssueTracker::with_open_issues(4);
         tracker.issues.get_mut(&2).expect("issue").confidential = true;
+        for (iid, confidential) in [(3, true), (4, false)] {
+            let epic = tracker.issues.get_mut(&iid).expect("epic");
+            epic.epic = true;
+            epic.confidential = confidential;
+            "<!-- larch:epic-proposal:start -->".clone_into(&mut epic.body);
+        }
         let served = serve_gitlab(tracker).expect("tracker");
+        let epic = |iid| EpicRef::GitLab {
+            group: GitLabNamespacePath::parse("g").expect("group"),
+            iid,
+        };
         with_test_gitlab(origin(), served.stub.base_url(), || {
             let outcome = on_gitlab(&origin(), async |host| {
                 assert!(host.issue(&issue(1)).await.is_ok());
-                Ok(host.issue(&issue(2)).await)
+                let read = host.epic(&epic(4)).await?;
+                assert_eq!(read.reference, "g&4");
+                assert_eq!(read.state, "open");
+                Ok((host.issue(&issue(2)).await, host.epic(&epic(3)).await))
             });
-            let refused = outcome.expect("host").expect_err("confidential");
-            assert!(refused.contains("confidential"), "{refused}");
+            let (issue, epic) = outcome.expect("host");
+            for refused in [issue.expect_err("issue"), epic.expect_err("epic")] {
+                assert!(refused.contains("confidential"), "{refused}");
+            }
         });
+        let project = |visibility: &str, issues: &str| -> GitLabProject {
+            serde_json::from_value(serde_json::json!({
+                "id": 1, "path_with_namespace": "g/q", "merge_method": "merge",
+                "visibility": visibility, "issues_access_level": issues,
+            }))
+            .expect("project")
+        };
+        for (visibility, issues, expected) in [
+            ("public", "enabled", Some("public")),
+            ("internal", "enabled", Some("internal")),
+            ("public", "private", Some("private")),
+            ("public", "disabled", Some("private")),
+            ("public", "unknown", None),
+            ("secret", "enabled", None),
+        ] {
+            assert_eq!(
+                super::super::issue_visibility(&project(visibility, issues)),
+                expected,
+                "{visibility} {issues}"
+            );
+        }
         for (origin, child, visible) in [
             (Some("public"), Some("public"), true),
             (Some("internal"), Some("public"), true),

@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 macro_rules! work_item_fields {
     () => {
-        "fragment WorkItemFields on WorkItem { id iid title state updatedAt reference(full: true) \
+        "fragment WorkItemFields on WorkItem { id iid title state updatedAt confidential reference(full: true) \
          workItemType { name } widgets { type \
          ... on WorkItemWidgetDescription { description } \
          ... on WorkItemWidgetStatus { status { id name } } \
@@ -147,6 +147,8 @@ struct WireWorkItem {
     #[serde(default)]
     updated_at: String,
     #[serde(default)]
+    confidential: bool,
+    #[serde(default)]
     reference: Option<String>,
     work_item_type: WireName,
     #[serde(default)]
@@ -245,6 +247,7 @@ fn convert_work_item(value: Value) -> Result<GitLabWorkItem, GitLabError> {
         title: wire.title,
         state: wire.state,
         updated_at: wire.updated_at,
+        confidential: wire.confidential,
         work_item_type: wire.work_item_type.name,
         reference: wire.reference,
         description: widgets.description,

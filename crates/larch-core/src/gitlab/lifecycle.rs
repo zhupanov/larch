@@ -248,6 +248,7 @@ mod tests {
             title: String::from("Item"),
             state: GitLabWorkItemState::Open,
             updated_at: String::from("2026-12-01T00:00:00Z"),
+            confidential: false,
             work_item_type: GitLabWorkItemType::Issue,
             reference: None,
             description: Some(String::new()),
