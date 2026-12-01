@@ -34,6 +34,7 @@ mod github_auth;
 pub mod gitlab;
 /// `/implement` dispatch shared helpers, recovery paths, and step-checks mapping (#8610).
 pub mod implement;
+pub mod implement_epic;
 mod issue;
 mod issue_mutation;
 mod logging_util;

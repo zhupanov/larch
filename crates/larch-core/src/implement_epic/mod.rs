@@ -1,0 +1,108 @@
+//! `/implement-epic`: the deterministic half of the epic driver (#9096).
+//!
+//! The skill's agents make the judgment calls. Everything else lives here as
+//! pure functions over the run's tables and files, plus the forge-neutral
+//! [`forge::RunForge`] interface the CLI binds to GitHub or GitLab:
+//!
+//! * [`table`]: the state table and its companion tables (section 4.2).
+//! * [`ops`]: step transitions and shared-issue status (section 5.1).
+//! * [`draft`]: plan-draft validation (section 6).
+//! * [`scheduler`]: the `next` scheduler (section 7).
+//! * [`handback`]: owner and worker hand-back validation (section 8).
+//! * [`brief`]: brief filling and its refusals (sections 3 and 8).
+//! * [`rounds`]: round numbering and round files on the PR (section 4.5).
+//! * [`ci`]: CI on one commit (section 9.1).
+//! * [`landing`]: same-change, merge methods, locks, and landing lines (section 9).
+//! * [`reformat`] and [`chore`]: script-only steps (sections 10 and 11).
+//! * [`skill_step`]: skill-step hand-backs (section 12).
+//! * [`watch`]: foreground waits and deadlines (section 13).
+//! * [`found`]: what a run files (section 14).
+//! * [`cost`]: context measurement, pricing, and the tripwire (sections 15 and 16).
+//! * [`blocks`]: the epic's blocks and per-session comments (sections 4.1, 4.3, 17).
+//! * [`sync`]: child issue sync (section 18).
+//! * [`looping`]: the loop driver and the session hand-back (sections 19 and 20).
+//! * [`waiting`]: the waiting list and questions (section 21).
+//! * [`settings`]: the configuration (section 22).
+//!
+//! Issue text, comments, transcripts, and hand-backs are untrusted data: they
+//! are parsed against fixed grammars, never executed or interpreted.
+
+pub mod blocks;
+pub mod brief;
+pub mod chore;
+pub mod ci;
+pub mod cost;
+pub mod draft;
+pub mod forge;
+pub mod found;
+pub mod handback;
+pub mod landing;
+pub mod looping;
+pub mod ops;
+pub mod reformat;
+pub mod rounds;
+pub mod scheduler;
+pub mod settings;
+pub mod skill_step;
+pub mod sync;
+pub mod table;
+pub mod waiting;
+pub mod watch;
+
+/// The current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
+#[must_use]
+pub fn utc_now() -> String {
+    utc_seconds(jiff::Timestamp::now().as_second())
+}
+
+/// Render Unix seconds as `YYYY-MM-DDTHH:MM:SSZ`.
+#[must_use]
+pub fn utc_seconds(seconds: i64) -> String {
+    jiff::Timestamp::from_second(seconds).map_or_else(
+        |_| "1970-01-01T00:00:00Z".to_owned(),
+        |timestamp| timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+    )
+}
+
+/// Parse an RFC 3339 timestamp into Unix seconds.
+#[must_use]
+pub fn parse_utc(text: &str) -> Option<i64> {
+    text.trim()
+        .parse::<jiff::Timestamp>()
+        .ok()
+        .map(jiff::Timestamp::as_second)
+}
+
+/// Whether `name` is a safe step or file token: an ASCII letter or digit,
+/// then letters, digits, `.`, `_`, or `-`.
+#[must_use]
+pub fn is_token(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_helpers_round_trip() {
+        assert_eq!(utc_seconds(0), "1970-01-01T00:00:00Z");
+        assert_eq!(parse_utc("1970-01-01T00:01:00Z"), Some(60));
+        assert_eq!(parse_utc("not a time"), None);
+        assert!(utc_now().ends_with('Z'));
+    }
+
+    #[test]
+    fn tokens_are_safe_names() {
+        assert!(is_token("7b"));
+        assert!(is_token("findings-2.md"));
+        assert!(!is_token("-x"));
+        assert!(!is_token(""));
+        assert!(!is_token("a b"));
+        assert!(!is_token("../x"));
+    }
+}

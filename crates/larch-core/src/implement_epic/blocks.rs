@@ -1,0 +1,563 @@
+//! The epic's blocks and per-session comments (sections 4.1, 4.3, 17, 20).
+//!
+//! Only three bounded blocks live in the epic body: `plan`, `state`, and
+//! `continuation`, each between `<!-- implement-epic:<name>:begin -->` and
+//! `<!-- implement-epic:<name>:end -->`. A checkpoint rewrites only these
+//! blocks and proves the write keeps the shared description contract with
+//! `/epic`'s proposal block. Each session's `timeline`, `anomalies`, and
+//! `costs` go in comments that start with
+//! `<!-- implement-epic:<name>:<session key> -->` and continue at `:2`, `:3`,
+//! ... past 65,000 characters.
+
+use super::reformat::fenced_blocks;
+use super::settings::limits;
+use super::table::{
+    FoundRow, MovedRow, StateTable, StepState, WaitingRow, one_line, parse_found, parse_moved,
+    parse_waiting, render_found, render_moved, render_waiting,
+};
+use crate::{DescriptionWriter, check_shared_description_write};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+/// The body blocks, in body order.
+pub const BODY_BLOCKS: [&str; 3] = ["plan", "state", "continuation"];
+/// The per-session comment names.
+pub const COMMENT_NAMES: [&str; 3] = ["timeline", "anomalies", "costs"];
+/// The state block's `Skill steps: none` line.
+pub const NO_SKILL_STEPS_LINE: &str = "Skill steps: none";
+
+fn begin(name: &str) -> String {
+    format!("<!-- implement-epic:{name}:begin -->")
+}
+
+fn end(name: &str) -> String {
+    format!("<!-- implement-epic:{name}:end -->")
+}
+
+/// The inclusive line span of a block, if present (outside code fences).
+fn span(lines: &[&str], name: &str) -> Option<(usize, usize)> {
+    let fenced = crate::text::balanced_fence_line_indices(lines);
+    let (begin, end) = (begin(name), end(name));
+    let start =
+        (0..lines.len()).find(|index| !fenced.contains(index) && lines[*index].trim() == begin)?;
+    let stop = (start..lines.len())
+        .find(|index| !fenced.contains(index) && lines[*index].trim() == end)?;
+    Some((start, stop))
+}
+
+/// The inner text of a body block.
+#[must_use]
+pub fn read_block(body: &str, name: &str) -> Option<String> {
+    let lines = crate::text::split_lines_keep_ends(body);
+    let (start, stop) = span(&lines, name)?;
+    Some(lines[start + 1..stop].concat())
+}
+
+/// Replace, insert, or (with `None`) remove one block.
+///
+/// Every other byte of the body is kept.
+/// A new block goes before the next block in [`BODY_BLOCKS`]
+/// order, else after the previous one, else before the first larch block,
+/// else at the end.
+///
+/// # Errors
+/// Refuses a write that breaks the shared description contract.
+pub fn write_block(body: &str, name: &str, content: Option<&str>) -> Result<String, String> {
+    let lines = crate::text::split_lines_keep_ends(body);
+    let block = content.map(|content| {
+        let mut inner = content.to_owned();
+        if !inner.is_empty() && !inner.ends_with('\n') {
+            inner.push('\n');
+        }
+        format!("{}\n{inner}{}\n", begin(name), end(name))
+    });
+    let updated = if let Some((start, stop)) = span(&lines, name) {
+        let mut text = lines[..start].concat();
+        text.push_str(block.as_deref().unwrap_or(""));
+        text.push_str(&lines[stop + 1..].concat());
+        text
+    } else if let Some(block) = block {
+        insert(&lines, name, &block)
+    } else {
+        body.to_owned()
+    };
+    check_shared_description_write(body, &updated, DescriptionWriter::ImplementEpic)
+        .map_err(|reason| format!("the body write is refused: {reason}"))?;
+    Ok(updated)
+}
+
+fn insert(lines: &[&str], name: &str, block: &str) -> String {
+    let order = BODY_BLOCKS
+        .iter()
+        .position(|item| *item == name)
+        .unwrap_or(0);
+    let after = BODY_BLOCKS[order + 1..]
+        .iter()
+        .find_map(|later| span(lines, later))
+        .map(|(start, _)| start);
+    let before = BODY_BLOCKS[..order]
+        .iter()
+        .rev()
+        .find_map(|earlier| span(lines, earlier))
+        .map(|(_, stop)| stop + 1);
+    let first_larch = lines.iter().position(|line| {
+        let line = line.trim();
+        line.starts_with("<!-- larch:") || line.starts_with("<!-- implement-epic:")
+    });
+    let at = after.or(before).or(first_larch);
+    let index = at.unwrap_or(lines.len());
+    let mut text = lines[..index].concat();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if at.is_none() && !text.is_empty() && !text.ends_with("\n\n") {
+        text.push('\n');
+    }
+    text.push_str(block);
+    text.push_str(&lines[index..].concat());
+    text
+}
+
+/// The run's durable state: what the `state` block holds.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DurableState {
+    pub table: StateTable,
+    pub waiting: Vec<WaitingRow>,
+    pub found: Vec<FoundRow>,
+    pub moved: Vec<MovedRow>,
+    pub no_skill_steps: bool,
+}
+
+fn fence_for(text: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for character in text.chars() {
+        run = if character == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    "`".repeat(longest.max(2) + 1)
+}
+
+/// Render the `state` block's content.
+#[must_use]
+pub fn render_state(state: &DurableState) -> String {
+    let mut text = String::new();
+    if state.no_skill_steps {
+        text.push_str(NO_SKILL_STEPS_LINE);
+        text.push_str("\n\n");
+    }
+    for (info, table) in [
+        ("state.tsv", state.table.render()),
+        ("waiting.tsv", render_waiting(&state.waiting)),
+        ("found.tsv", render_found(&state.found)),
+        ("moved.tsv", render_moved(&state.moved)),
+    ] {
+        let fence = fence_for(&table);
+        let _ = write!(text, "{fence}{info}\n{table}{fence}\n\n");
+    }
+    text.trim_end().to_owned() + "\n"
+}
+
+/// Parse the `state` block's content. A table an older run did not write is
+/// empty, so a newer version still reads older state.
+///
+/// # Errors
+/// Refuses a malformed table.
+pub fn parse_state(content: &str) -> Result<DurableState, String> {
+    let one = |info: &str| {
+        fenced_blocks(content, info)
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    };
+    Ok(DurableState {
+        table: StateTable::parse(&one("state.tsv"))?,
+        waiting: parse_waiting(&one("waiting.tsv"))?,
+        found: parse_found(&one("found.tsv"))?,
+        moved: parse_moved(&one("moved.tsv"))?,
+        no_skill_steps: content
+            .lines()
+            .any(|line| line.trim() == NO_SKILL_STEPS_LINE),
+    })
+}
+
+/// One row of the human-readable plan table.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlanRow {
+    pub step: String,
+    pub status: String,
+    pub issue: String,
+    pub blocked_by: String,
+    pub what: String,
+}
+
+fn cells(line: &str) -> Option<Vec<String>> {
+    let line = line.trim();
+    let inner = line.strip_prefix('|')?.strip_suffix('|')?;
+    let mut cells = vec![String::new()];
+    let mut escaped = false;
+    for character in inner.chars() {
+        match character {
+            '|' if !escaped => cells.push(String::new()),
+            _ => {
+                if let Some(cell) = cells.last_mut() {
+                    cell.push(character);
+                }
+            }
+        }
+        escaped = character == '\\' && !escaped;
+    }
+    Some(cells.iter().map(|cell| cell.trim().to_owned()).collect())
+}
+
+/// Find the first Markdown table whose first column is `Step`: its line span
+/// and its rows as `step -> what`.
+#[must_use]
+pub fn plan_table(text: &str) -> Option<((usize, usize), BTreeMap<String, String>)> {
+    let lines = crate::text::split_lines_keep_ends(text);
+    let fenced = crate::text::balanced_fence_line_indices(&lines);
+    let start = (0..lines.len()).find(|index| {
+        !fenced.contains(index)
+            && cells(lines[*index]).is_some_and(|row| {
+                row.first()
+                    .is_some_and(|cell| cell.eq_ignore_ascii_case("step"))
+            })
+    })?;
+    let header = cells(lines[start])?;
+    let what_column = header
+        .iter()
+        .position(|cell| cell.eq_ignore_ascii_case("what"))
+        .unwrap_or_else(|| header.len().saturating_sub(1));
+    let mut rows = BTreeMap::new();
+    let mut stop = start;
+    for (index, line) in lines.iter().enumerate().skip(start + 1) {
+        let Some(row) = cells(line) else { break };
+        stop = index;
+        if row
+            .iter()
+            .all(|cell| cell.chars().all(|c| matches!(c, '-' | ':' | ' ')))
+        {
+            continue;
+        }
+        if let (Some(step), Some(what)) = (row.first(), row.get(what_column)) {
+            rows.insert(step.trim_matches('`').to_owned(), what.clone());
+        }
+    }
+    Some(((start, stop), rows))
+}
+
+/// The status a plan row shows.
+#[must_use]
+pub const fn plan_status(state: StepState) -> &'static str {
+    match state {
+        StepState::Todo => "Todo",
+        StepState::Doing | StepState::Review | StepState::Agreed | StepState::Merged => "Doing",
+        StepState::Done | StepState::Dropped => "Done",
+    }
+}
+
+/// Build the plan rows.
+///
+/// No dropped step shows, each row comes after its blockers, else in
+/// table order. `what` holds the text earlier plan tables gave each step and
+/// `titles` the issue titles; a new row falls back to its note.
+#[must_use]
+pub fn plan_rows(
+    table: &StateTable,
+    what: &BTreeMap<String, String>,
+    titles: &BTreeMap<String, String>,
+) -> Vec<PlanRow> {
+    let mut placed: Vec<&str> = Vec::new();
+    let live: Vec<_> = table
+        .steps
+        .iter()
+        .filter(|step| step.state != StepState::Dropped)
+        .collect();
+    while placed.len() < live.len() {
+        let next = live
+            .iter()
+            .find(|step| {
+                !placed.contains(&step.name.as_str())
+                    && step.blocked_by.iter().all(|blocker| {
+                        placed.contains(&blocker.as_str())
+                            || !live.iter().any(|other| &other.name == blocker)
+                    })
+            })
+            .or_else(|| {
+                live.iter()
+                    .find(|step| !placed.contains(&step.name.as_str()))
+            });
+        let Some(step) = next else { break };
+        placed.push(step.name.as_str());
+    }
+    placed
+        .iter()
+        .filter_map(|name| table.get(name))
+        .map(|step| {
+            let text = what.get(&step.name).cloned().or_else(|| {
+                step.issue
+                    .as_ref()
+                    .and_then(|issue| titles.get(issue))
+                    .cloned()
+            });
+            PlanRow {
+                step: step.name.clone(),
+                status: plan_status(step.state).to_owned(),
+                issue: step.issue.clone().unwrap_or_else(|| "-".to_owned()),
+                blocked_by: if step.blocked_by.is_empty() {
+                    "-".to_owned()
+                } else {
+                    step.blocked_by.join(", ")
+                },
+                what: text.unwrap_or_else(|| {
+                    format!("{} (the note: no title yet)", one_line(&step.note))
+                }),
+            }
+        })
+        .collect()
+}
+
+/// Render the plan block's table.
+#[must_use]
+pub fn render_plan(rows: &[PlanRow]) -> String {
+    let mut text =
+        "| Step | Status | Issue | Blocked by | What |\n|---|---|---|---|---|\n".to_owned();
+    for row in rows {
+        let what = one_line(&row.what).replace('|', "\\|");
+        let _ = writeln!(
+            text,
+            "| {} | {} | {} | {} | {what} |",
+            row.step, row.status, row.issue, row.blocked_by
+        );
+    }
+    text
+}
+
+/// What changed between two plans: added, removed, and reblocked steps.
+#[must_use]
+pub fn plan_changes(before: &[PlanRow], after: &[PlanRow]) -> Vec<String> {
+    let mut changes = Vec::new();
+    for row in after {
+        match before.iter().find(|old| old.step == row.step) {
+            None => changes.push(format!("added {}", row.step)),
+            Some(old) if old.blocked_by != row.blocked_by => {
+                changes.push(format!(
+                    "reblocked {}: {} -> {}",
+                    row.step, old.blocked_by, row.blocked_by
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    for row in before {
+        if !after.iter().any(|new| new.step == row.step) {
+            changes.push(format!("removed {}", row.step));
+        }
+    }
+    changes
+}
+
+/// Parse the rows of a rendered plan block.
+#[must_use]
+pub fn parse_plan(content: &str) -> Vec<PlanRow> {
+    content
+        .lines()
+        .skip(2)
+        .filter_map(cells)
+        .filter(|row| row.len() == 5)
+        .map(|row| PlanRow {
+            step: row[0].clone(),
+            status: row[1].clone(),
+            issue: row[2].clone(),
+            blocked_by: row[3].clone(),
+            what: row[4].replace("\\|", "|"),
+        })
+        .collect()
+}
+
+/// Remove the plan's own first `Step` table, for the first checkpoint, which
+/// puts the plan block in its place.
+#[must_use]
+pub fn take_plan_table(body: &str) -> String {
+    let Some(((start, stop), _)) = plan_table(body) else {
+        return body.to_owned();
+    };
+    let lines = crate::text::split_lines_keep_ends(body);
+    let mut text = lines[..start].concat();
+    text.push_str(&begin("plan"));
+    text.push('\n');
+    text.push_str(&end("plan"));
+    text.push('\n');
+    text.push_str(&lines[stop + 1..].concat());
+    text
+}
+
+/// The marker line of one session comment part.
+#[must_use]
+pub fn comment_marker(name: &str, key: &str, part: usize) -> String {
+    if part > 1 {
+        format!("<!-- implement-epic:{name}:{key}:{part} -->")
+    } else {
+        format!("<!-- implement-epic:{name}:{key} -->")
+    }
+}
+
+/// Compose a session comment, split into parts of at most 65,000 characters
+/// on line boundaries.
+#[must_use]
+pub fn compose_comments(name: &str, key: &str, content: &str) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let limit = limits::COMMENT_SPLIT - 200;
+    for line in content.split_inclusive('\n') {
+        for piece in chunk(line, limit) {
+            if current.len() + piece.len() > limit && !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
+            current.push_str(piece);
+        }
+    }
+    parts.push(current);
+    parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let fence = fence_for(part);
+            format!(
+                "{}\n{fence}text\n{part}{}{fence}\n",
+                comment_marker(name, key, index + 1),
+                if part.ends_with('\n') || part.is_empty() {
+                    ""
+                } else {
+                    "\n"
+                }
+            )
+        })
+        .collect()
+}
+
+fn chunk(line: &str, limit: usize) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = line;
+    while rest.len() > limit {
+        let mut cut = limit;
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        pieces.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    pieces.push(rest);
+    pieces
+}
+
+/// Read a session comment's part number and content back, if `body` is one
+/// of `name`'s parts.
+#[must_use]
+pub fn parse_comment(name: &str, body: &str) -> Option<(String, usize, String)> {
+    let mut lines = body.split_inclusive('\n');
+    let first = lines.next()?.trim_end();
+    let inner = first
+        .strip_prefix(&format!("<!-- implement-epic:{name}:"))?
+        .strip_suffix(" -->")?;
+    let (key, part) = match inner.rsplit_once(':') {
+        Some((key, part)) if part.parse::<usize>().is_ok() => (key, part.parse().ok()?),
+        _ => (inner, 1),
+    };
+    let opening = lines.next()?.trim_end();
+    let fence_length = opening.bytes().take_while(|byte| *byte == b'`').count();
+    let fence = "`".repeat(fence_length);
+    let mut content = String::new();
+    for line in lines {
+        if line.trim_end() == fence {
+            return Some((key.to_owned(), part, content));
+        }
+        content.push_str(line);
+    }
+    None
+}
+
+/// The required continuation headings, in order.
+pub const CONTINUATION_HEADINGS: [&str; 3] = [
+    "#### Where the run stands",
+    "#### First",
+    "#### Instructions",
+];
+
+/// Check a `continue.md`: exactly the three headings in order, no level 1 to
+/// 3 heading, no block markers, at most 60 lines.
+///
+/// # Errors
+/// Names the first fault.
+pub fn check_continuation(text: &str) -> Result<(), String> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() > limits::CONTINUATION_LINES {
+        return Err(format!(
+            "{} lines, more than {}",
+            lines.len(),
+            limits::CONTINUATION_LINES
+        ));
+    }
+    if text.contains("<!-- implement-epic:") || text.contains("<!-- larch:") {
+        return Err("it carries block markers".to_owned());
+    }
+    let headings: Vec<&str> = lines
+        .iter()
+        .map(|line| line.trim_end())
+        .filter(|line| line.starts_with('#'))
+        .collect();
+    if let Some(heading) = headings.iter().find(|line| {
+        let level = line.bytes().take_while(|byte| *byte == b'#').count();
+        level <= 3 && line.as_bytes().get(level) == Some(&b' ')
+    }) {
+        return Err(format!("`{heading}` is a level 1 to 3 heading"));
+    }
+    let level_four: Vec<&str> = headings
+        .into_iter()
+        .filter(|line| line.starts_with("#### "))
+        .collect();
+    if level_four != CONTINUATION_HEADINGS {
+        return Err(
+            "the headings are not exactly Where the run stands, First, Instructions".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// The `steps` checkpoint line.
+#[must_use]
+pub fn steps_line(table: &StateTable) -> String {
+    let count = |state: StepState| {
+        table
+            .steps
+            .iter()
+            .filter(|step| step.state == state)
+            .count()
+    };
+    format!(
+        "steps {} {} {} {} {} {} {} {}",
+        table.steps.len(),
+        count(StepState::Done),
+        count(StepState::Merged),
+        count(StepState::Agreed),
+        count(StepState::Review),
+        count(StepState::Doing),
+        count(StepState::Todo),
+        count(StepState::Dropped)
+    )
+}
+
+/// Prepend the done summary's header.
+#[must_use]
+pub fn summary(url: &str, title: &str, children: usize, repos: &[String], text: &str) -> String {
+    let mut header =
+        format!("FYI: Epic done: {url}\n{title}\nChild Issues: {children}\nAffected Repos:\n");
+    for repo in repos {
+        header.push_str(repo);
+        header.push('\n');
+    }
+    format!("{header}Summary: {}\n", text.trim())
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,520 @@
+//! Step transitions (section 5.1) and table edits.
+//!
+//! Every operation works on a copy and keeps it only when the result is a
+//! valid table, so a refused change leaves the table as it was. An operation
+//! also returns the child-issue status it wants, which the caller writes
+//! through the forge: several steps may share one issue, so the status is
+//! computed over every step on that issue.
+
+use super::table::{Review, StateTable, Step, StepKind, StepState, is_sha, list};
+
+/// A step transition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Op {
+    Start,
+    Review,
+    Agreed,
+    Merged,
+    Close,
+    AlreadyDone(String),
+    GiveUp,
+    Drop,
+}
+
+impl Op {
+    /// Parse an operation name and its argument.
+    ///
+    /// # Errors
+    /// Names an unknown operation or a missing PR.
+    pub fn parse(name: &str, argument: Option<&str>) -> Result<Self, String> {
+        Ok(match name {
+            "start" => Self::Start,
+            "review" => Self::Review,
+            "agreed" => Self::Agreed,
+            "merged" => Self::Merged,
+            "close" => Self::Close,
+            "already-done" => Self::AlreadyDone(
+                argument
+                    .ok_or_else(|| "already-done needs the PR that did it".to_owned())?
+                    .to_owned(),
+            ),
+            "give-up" => Self::GiveUp,
+            "drop" => Self::Drop,
+            other => return Err(format!("unknown operation `{other}`")),
+        })
+    }
+
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Review => "review",
+            Self::Agreed => "agreed",
+            Self::Merged => "merged",
+            Self::Close => "close",
+            Self::AlreadyDone(_) => "already-done",
+            Self::GiveUp => "give-up",
+            Self::Drop => "drop",
+        }
+    }
+
+    /// Whether the operation finishes the step for the tripwire.
+    const fn finishes(&self) -> bool {
+        matches!(
+            self,
+            Self::Agreed | Self::Merged | Self::Close | Self::AlreadyDone(_) | Self::Drop
+        )
+    }
+
+    /// Whether the operation leaves the child issue's status unchanged.
+    const fn keeps_child(&self) -> bool {
+        matches!(self, Self::Review | Self::Agreed | Self::Merged)
+    }
+}
+
+/// A child issue's wanted status.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChildStatus {
+    ToDo,
+    InProgress,
+    /// Closed as completed.
+    Done,
+    /// Closed as not planned.
+    NotPlanned,
+}
+
+impl ChildStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ToDo => "todo",
+            Self::InProgress => "in-progress",
+            Self::Done => "done",
+            Self::NotPlanned => "not-planned",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_closed(self) -> bool {
+        matches!(self, Self::Done | Self::NotPlanned)
+    }
+}
+
+/// The run's session lists the operations keep.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RunLists {
+    /// Steps this session started or took back under way.
+    pub started: Vec<String>,
+    /// Steps this session finished.
+    pub finished: Vec<String>,
+    /// Steps with an agent under way now.
+    pub running: Vec<String>,
+}
+
+fn add(list: &mut Vec<String>, name: &str) {
+    if !list.iter().any(|item| item == name) {
+        list.push(name.to_owned());
+    }
+}
+
+/// Remove `name` from `list`.
+pub fn remove(list: &mut Vec<String>, name: &str) {
+    list.retain(|item| item != name);
+}
+
+/// What an operation asks of the forge.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Effect {
+    /// The child issue and its wanted status, when the status may change.
+    pub child: Option<(String, ChildStatus)>,
+    /// `kept <issue> <steps>` when the issue stays open for other steps.
+    pub kept: Option<String>,
+}
+
+/// The wanted status of `issue` over every step that shares it: closed only
+/// with the last of them, In progress once any has begun or has a PR, To do
+/// while none has.
+#[must_use]
+pub fn shared_status(table: &StateTable, issue: &str) -> ChildStatus {
+    let steps = table.sharing(issue);
+    if !steps.is_empty() && steps.iter().all(|step| step.state.is_finished()) {
+        if steps.iter().any(|step| step.state == StepState::Done) {
+            return ChildStatus::Done;
+        }
+        return ChildStatus::NotPlanned;
+    }
+    if steps
+        .iter()
+        .any(|step| step.state != StepState::Todo || !step.mr.is_empty())
+    {
+        ChildStatus::InProgress
+    } else {
+        ChildStatus::ToDo
+    }
+}
+
+/// Move one step's state, refusing a move its state does not allow.
+///
+/// # Errors
+/// Names the refused move.
+pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
+    use StepState::{Agreed, Doing, Done, Dropped, Merged, Review as InReview, Todo};
+    let from = step.state;
+    let side_step = matches!(step.kind, StepKind::Skill | StepKind::Person);
+    let to = match (op, from) {
+        (Op::Start, Todo | Doing) => Doing,
+        (Op::Review, Doing | InReview | Agreed) => InReview,
+        (Op::Agreed, InReview) if !step.mr.is_empty() && !step.head.is_empty() => Agreed,
+        (Op::Agreed, InReview) => return Err(format!("`{}` has no PR or head", step.name)),
+        (Op::Merged, Agreed) => Merged,
+        (Op::Close, Merged | Agreed) => Done,
+        (Op::Close, Todo | Doing) if side_step => Done,
+        (Op::AlreadyDone(_), Todo | Doing) if step.mr.is_empty() => Done,
+        (Op::AlreadyDone(_), Todo | Doing) => {
+            return Err(format!("`{}` has a PR of its own", step.name));
+        }
+        (Op::GiveUp, Doing | InReview) => Todo,
+        (Op::Drop, state) if state != Done => Dropped,
+        _ => return Err(format!("`{}` cannot {} from {from}", step.name, op.name())),
+    };
+    if from == Agreed && to == InReview {
+        step.review = Review::None;
+    }
+    if to == Agreed {
+        step.review = Review::Agreed;
+    }
+    step.state = to;
+    Ok(())
+}
+
+/// Apply one operation to the table and the session lists.
+///
+/// # Errors
+/// Refuses an unknown step or a move its state does not allow; nothing changes.
+pub fn apply(
+    table: &mut StateTable,
+    lists: &mut RunLists,
+    name: &str,
+    op: &Op,
+) -> Result<Effect, String> {
+    let mut copy = table.clone();
+    transition(copy.get_mut(name)?, op)?;
+    copy.validate()?;
+    *table = copy;
+    match op {
+        Op::Start | Op::Review => {
+            add(&mut lists.started, name);
+            add(&mut lists.running, name);
+            remove(&mut lists.finished, name);
+        }
+        Op::GiveUp => remove(&mut lists.running, name),
+        _ => {}
+    }
+    if op.finishes() {
+        add(&mut lists.finished, name);
+    }
+    if matches!(op, Op::Close | Op::AlreadyDone(_) | Op::Drop) {
+        remove(&mut lists.running, name);
+    }
+    Ok(child_effect(table, name, op))
+}
+
+fn child_effect(table: &StateTable, name: &str, op: &Op) -> Effect {
+    let Some(issue) = table.get(name).and_then(|step| step.issue.clone()) else {
+        return Effect::default();
+    };
+    if op.keeps_child() {
+        return Effect::default();
+    }
+    let status = shared_status(table, &issue);
+    let others: Vec<&str> = table
+        .sharing(&issue)
+        .iter()
+        .filter(|step| step.name != name && !step.state.is_finished())
+        .map(|step| step.name.as_str())
+        .collect();
+    let closing = matches!(op, Op::Close | Op::AlreadyDone(_) | Op::Drop);
+    let kept =
+        (closing && !others.is_empty()).then(|| format!("kept {issue} {}", others.join(",")));
+    Effect {
+        child: Some((issue, status)),
+        kept,
+    }
+}
+
+/// Add a step: at the end, or as row 1 with `first`.
+///
+/// # Errors
+/// Refuses a step that would break the table.
+pub fn add_step(table: &mut StateTable, step: Step, first: bool) -> Result<(), String> {
+    let mut copy = table.clone();
+    if first {
+        copy.steps.insert(0, step);
+    } else {
+        copy.steps.push(step);
+    }
+    copy.validate()?;
+    *table = copy;
+    Ok(())
+}
+
+/// Set one column of a step. The state moves only through [`apply`]; an
+/// agreed step's PRs and heads are immutable; the first review's counts never
+/// go down without `force`.
+///
+/// # Errors
+/// Refuses the change and leaves the table as it was.
+pub fn set_field(
+    table: &mut StateTable,
+    name: &str,
+    column: &str,
+    value: &str,
+    force: bool,
+) -> Result<(), String> {
+    let mut copy = table.clone();
+    let step = copy.get_mut(name)?;
+    let frozen = matches!(
+        step.state,
+        StepState::Agreed | StepState::Merged | StepState::Done
+    );
+    let number = || {
+        value
+            .parse::<u32>()
+            .map_err(|_| format!("{column} `{value}` is not a count"))
+    };
+    match column {
+        "kind" => step.kind = StepKind::parse(value).ok_or("unknown kind")?,
+        "issue" => step.issue = (value != "-").then(|| value.to_owned()),
+        "blocked_by" => step.blocked_by = list(value),
+        "merge_after" => step.merge_after = list(value),
+        "mr" | "head" if frozen => {
+            return Err(format!(
+                "`{name}` is {}: take it back to review first",
+                step.state
+            ));
+        }
+        "mr" => step.mr = list(value),
+        "head" => step.head = list(value),
+        "review" => step.review = Review::parse(value).ok_or("unknown review")?,
+        "note" => {
+            step.note = if value == "-" {
+                String::new()
+            } else {
+                value.to_owned()
+            }
+        }
+        "blocking" | "other" => {
+            let number = number()?;
+            let current = if column == "blocking" {
+                &mut step.blocking
+            } else {
+                &mut step.other
+            };
+            if number < *current && !force {
+                return Err(format!("{column} would go down from {current}: pass -f"));
+            }
+            *current = number;
+        }
+        "rounds" => step.rounds = number()?,
+        "capped" => step.capped = number()?,
+        "red_after" => step.red_after = number()?,
+        _ => return Err(format!("column `{column}` cannot be set")),
+    }
+    copy.validate()?;
+    *table = copy;
+    Ok(())
+}
+
+/// Record a landing's last heads: each PR's head is replaced only when the
+/// caller proved it makes the same change.
+///
+/// # Errors
+/// Refuses a head that is no SHA or a PR the step does not have.
+pub fn write_heads(step: &mut Step, heads: &[(String, String)]) -> Result<(), String> {
+    for (pr, head) in heads {
+        if !is_sha(head) {
+            return Err(format!("`{head}` is no commit SHA"));
+        }
+        let index = step
+            .mr
+            .iter()
+            .position(|item| item == pr)
+            .ok_or_else(|| format!("`{pr}` is not a PR of `{}`", step.name))?;
+        if step.head.len() == step.mr.len() {
+            step.head[index].clone_from(head);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> StateTable {
+        let mut a = Step::new("a", StepKind::Issue, Some("o/r#1"));
+        a.mr = vec!["o/r#10".to_owned()];
+        a.head = vec!["abcdef1".to_owned()];
+        let b = Step::new("b", StepKind::Issue, Some("o/r#1"));
+        let c = Step::new("c", StepKind::Person, Some("o/r#2"));
+        StateTable {
+            steps: vec![a, b, c],
+        }
+    }
+
+    #[test]
+    fn every_transition_moves_as_the_table_says() {
+        let mut table = table();
+        let mut lists = RunLists::default();
+        let effect = apply(&mut table, &mut lists, "a", &Op::Start).expect("start");
+        assert_eq!(
+            effect.child,
+            Some(("o/r#1".to_owned(), ChildStatus::InProgress))
+        );
+        assert_eq!(lists.started, ["a"]);
+        assert_eq!(lists.running, ["a"]);
+        apply(&mut table, &mut lists, "a", &Op::Review).expect("review");
+        assert_eq!(
+            apply(&mut table, &mut lists, "a", &Op::Agreed),
+            Ok(Effect::default())
+        );
+        assert_eq!(table.get("a").expect("a").review, Review::Agreed);
+        assert_eq!(lists.finished, ["a"]);
+        apply(&mut table, &mut lists, "a", &Op::Review).expect("back to review");
+        assert_eq!(table.get("a").expect("a").review, Review::None);
+        assert!(
+            lists.finished.is_empty(),
+            "a step taken back leaves finished"
+        );
+        apply(&mut table, &mut lists, "a", &Op::Agreed).expect("agreed");
+        apply(&mut table, &mut lists, "a", &Op::Merged).expect("merged");
+        let effect = apply(&mut table, &mut lists, "a", &Op::Close).expect("close");
+        assert_eq!(effect.kept.as_deref(), Some("kept o/r#1 b"));
+        assert_eq!(
+            effect.child,
+            Some(("o/r#1".to_owned(), ChildStatus::InProgress))
+        );
+        assert_eq!(lists.running.len(), 0);
+        let effect = apply(&mut table, &mut lists, "b", &Op::Drop).expect("drop");
+        assert_eq!(effect.child, Some(("o/r#1".to_owned(), ChildStatus::Done)));
+        assert_eq!(effect.kept, None);
+    }
+
+    #[test]
+    fn refused_moves_change_nothing() {
+        let mut table = table();
+        let mut lists = RunLists::default();
+        let before = table.clone();
+        assert!(apply(&mut table, &mut lists, "b", &Op::Merged).is_err());
+        assert!(apply(&mut table, &mut lists, "b", &Op::Close).is_err());
+        assert!(apply(&mut table, &mut lists, "zz", &Op::Start).is_err());
+        apply(&mut table, &mut lists, "b", &Op::Start).expect("start");
+        apply(&mut table, &mut lists, "b", &Op::Review).expect("review");
+        assert!(
+            apply(&mut table, &mut lists, "b", &Op::Agreed)
+                .unwrap_err()
+                .contains("no PR")
+        );
+        let mut fresh = before.clone();
+        assert!(
+            apply(
+                &mut fresh,
+                &mut lists,
+                "a",
+                &Op::AlreadyDone("o/r#3".into())
+            )
+            .is_err()
+        );
+        assert_eq!(fresh, before);
+    }
+
+    #[test]
+    fn side_steps_close_from_todo_and_give_up_keeps_a_pr_in_progress() {
+        let mut table = table();
+        let mut lists = RunLists::default();
+        let effect = apply(&mut table, &mut lists, "c", &Op::Close).expect("person close");
+        assert_eq!(effect.child, Some(("o/r#2".to_owned(), ChildStatus::Done)));
+        apply(&mut table, &mut lists, "a", &Op::Start).expect("start");
+        let effect = apply(&mut table, &mut lists, "a", &Op::GiveUp).expect("give up");
+        assert_eq!(
+            effect.child,
+            Some(("o/r#1".to_owned(), ChildStatus::InProgress))
+        );
+        assert_eq!(lists.running.len(), 0);
+        let mut solo = StateTable {
+            steps: vec![Step::new("x", StepKind::Issue, Some("o/r#4"))],
+        };
+        apply(&mut solo, &mut lists, "x", &Op::Start).expect("start");
+        let effect = apply(&mut solo, &mut lists, "x", &Op::GiveUp).expect("give up");
+        assert_eq!(effect.child, Some(("o/r#4".to_owned(), ChildStatus::ToDo)));
+        let effect = apply(&mut solo, &mut lists, "x", &Op::AlreadyDone("o/r#9".into()));
+        assert_eq!(
+            effect.expect("done").child,
+            Some(("o/r#4".into(), ChildStatus::Done))
+        );
+        let effect = apply(&mut table, &mut lists, "b", &Op::Drop).expect("drop");
+        assert_eq!(effect.kept.as_deref(), Some("kept o/r#1 a"));
+        assert_eq!(ChildStatus::NotPlanned.as_str(), "not-planned");
+    }
+
+    #[test]
+    fn op_names_parse() {
+        for name in [
+            "start", "review", "agreed", "merged", "close", "give-up", "drop",
+        ] {
+            assert_eq!(Op::parse(name, None).expect(name).name(), name);
+        }
+        assert_eq!(
+            Op::parse("already-done", Some("o/r#1")),
+            Ok(Op::AlreadyDone("o/r#1".to_owned()))
+        );
+        assert!(Op::parse("already-done", None).is_err());
+        assert!(Op::parse("bogus", None).is_err());
+    }
+
+    #[test]
+    fn fields_set_with_guards() {
+        let mut table = table();
+        set_field(&mut table, "b", "blocked_by", "a", false).expect("blocked_by");
+        assert!(
+            set_field(&mut table, "a", "blocked_by", "b", false).is_err(),
+            "cycle"
+        );
+        set_field(&mut table, "b", "blocking", "3", false).expect("blocking");
+        assert!(set_field(&mut table, "b", "blocking", "1", false).is_err());
+        set_field(&mut table, "b", "blocking", "1", true).expect("forced");
+        set_field(&mut table, "b", "note", "commits kept", false).expect("note");
+        set_field(&mut table, "b", "note", "-", false).expect("clear note");
+        assert!(set_field(&mut table, "b", "state", "done", false).is_err());
+        assert!(set_field(&mut table, "b", "rounds", "x", false).is_err());
+        table.get_mut("a").expect("a").state = StepState::Agreed;
+        assert!(set_field(&mut table, "a", "head", "abcdef2", false).is_err());
+        for (column, value) in [
+            ("kind", "chore"),
+            ("issue", "-"),
+            ("merge_after", "-"),
+            ("mr", "o/r#4"),
+            ("head", "abcdef9"),
+            ("review", "disputed"),
+            ("other", "2"),
+            ("rounds", "1"),
+            ("capped", "1"),
+            ("red_after", "1"),
+        ] {
+            set_field(&mut table, "b", column, value, false).expect(column);
+        }
+    }
+
+    #[test]
+    fn heads_are_written_per_pr() {
+        let mut step = table().steps.remove(0);
+        write_heads(&mut step, &[("o/r#10".to_owned(), "1234567".to_owned())]).expect("head");
+        assert_eq!(step.head, ["1234567"]);
+        assert!(write_heads(&mut step, &[("o/r#11".to_owned(), "1234567".to_owned())]).is_err());
+        assert!(write_heads(&mut step, &[("o/r#10".to_owned(), "zz".to_owned())]).is_err());
+        let mut table = table();
+        add_step(&mut table, Step::new("f", StepKind::Issue, None), true).expect("first");
+        assert_eq!(table.steps[0].name, "f");
+        assert!(add_step(&mut table, Step::new("f", StepKind::Issue, None), false).is_err());
+    }
+}

@@ -1,0 +1,177 @@
+use super::*;
+use crate::implement_epic::table::{Step, StepKind, WaitingKind};
+
+const PROPOSAL: &str =
+    "<!-- larch:epic-proposal:start -->\n{\"x\":1}\n<!-- larch:epic-proposal:end -->\n";
+
+fn table() -> StateTable {
+    let mut a = Step::new("1", StepKind::Issue, Some("o/r#1"));
+    a.state = StepState::Merged;
+    let mut b = Step::new("2", StepKind::Issue, Some("o/r#2"));
+    b.blocked_by = vec!["3".to_owned()];
+    let mut c = Step::new("3", StepKind::Issue, Some("o/s#3"));
+    c.note = "split from 1".to_owned();
+    let mut d = Step::new("4", StepKind::Issue, None);
+    d.state = StepState::Dropped;
+    StateTable {
+        steps: vec![a, b, c, d],
+    }
+}
+
+#[test]
+fn blocks_are_written_in_order_and_keep_the_proposal() {
+    let body = format!("Goal.\n\n{PROPOSAL}");
+    let with_state = write_block(&body, "state", Some("S")).expect("state");
+    assert!(with_state.starts_with("Goal.\n\n<!-- implement-epic:state:begin -->\nS\n<!-- implement-epic:state:end -->\n<!-- larch:epic"));
+    let with_plan = write_block(&with_state, "plan", Some("P\n")).expect("plan");
+    assert!(with_plan.find("plan:begin") < with_plan.find("state:begin"));
+    let with_cont = write_block(&with_plan, "continuation", Some("C")).expect("continuation");
+    assert!(with_cont.find("state:end") < with_cont.find("continuation:begin"));
+    assert_eq!(read_block(&with_cont, "state").as_deref(), Some("S\n"));
+    let rewritten = write_block(&with_cont, "state", Some("T")).expect("rewrite");
+    assert_eq!(read_block(&rewritten, "state").as_deref(), Some("T\n"));
+    assert!(
+        rewritten.ends_with(PROPOSAL),
+        "the proposal block is untouched"
+    );
+    let dropped = write_block(&rewritten, "continuation", None).expect("drop");
+    assert_eq!(read_block(&dropped, "continuation"), None);
+    assert_eq!(
+        write_block(&dropped, "continuation", None).as_deref(),
+        Ok(dropped.as_str())
+    );
+    let plain = write_block("Goal.", "state", Some("S")).expect("plain");
+    assert_eq!(
+        plain,
+        "Goal.\n\n<!-- implement-epic:state:begin -->\nS\n<!-- implement-epic:state:end -->\n"
+    );
+    assert!(write_block("<!-- implement-epic:state:begin -->\n", "plan", Some("x")).is_err());
+}
+
+#[test]
+fn the_state_block_round_trips_and_reads_older_state() {
+    let state = DurableState {
+        table: table(),
+        waiting: vec![WaitingRow {
+            kind: WaitingKind::Question,
+            reference: "q1".to_owned(),
+            holds: vec!["2".to_owned()],
+            since: "t".to_owned(),
+            why: "uses ```fences```".to_owned(),
+        }],
+        found: Vec::new(),
+        moved: Vec::new(),
+        no_skill_steps: true,
+    };
+    let rendered = render_state(&state);
+    assert!(rendered.starts_with("Skill steps: none\n\n```state.tsv\n"));
+    assert_eq!(parse_state(&rendered), Ok(state));
+    let older = format!("```state.tsv\n{}```\n", table().render());
+    let parsed = parse_state(&older).expect("older");
+    assert!(parsed.waiting.is_empty() && !parsed.no_skill_steps);
+    assert!(parse_state("```state.tsv\nbad\n```\n").is_err());
+}
+
+#[test]
+fn the_plan_table_orders_rows_after_their_blockers() {
+    let what: BTreeMap<String, String> = [("1".to_owned(), "Original text".to_owned())].into();
+    let titles: BTreeMap<String, String> =
+        [("o/r#2".to_owned(), "Second | title".to_owned())].into();
+    let rows = plan_rows(&table(), &what, &titles);
+    let order: Vec<&str> = rows.iter().map(|row| row.step.as_str()).collect();
+    assert_eq!(order, ["1", "3", "2"]);
+    assert_eq!(rows[0].status, "Doing");
+    assert_eq!(rows[1].what, "split from 1 (the note: no title yet)");
+    let rendered = render_plan(&rows);
+    assert!(rendered.contains("| 2 | Todo | o/r#2 | 3 | Second \\| title |"));
+    assert_eq!(parse_plan(&rendered), rows);
+    let mut later = table();
+    later.steps[1].blocked_by.clear();
+    later
+        .steps
+        .push(Step::new("5", StepKind::Issue, Some("o/r#5")));
+    later.steps[0].state = StepState::Dropped;
+    let changes = plan_changes(&rows, &plan_rows(&later, &what, &titles));
+    assert_eq!(changes, ["reblocked 2: 3 -> -", "added 5", "removed 1"]);
+    assert_eq!(plan_status(StepState::Done), "Done");
+}
+
+#[test]
+fn the_first_checkpoint_replaces_the_plans_own_step_table() {
+    let body = "Intro\n\n| Step | Issue | What |\n|---|---|---|\n| `1` | o/r#1 | Do it |\n| 2 | o/r#2 | Then |\n\nAfter\n";
+    let ((start, stop), rows) = plan_table(body).expect("table");
+    assert_eq!((start, stop), (2, 5));
+    assert_eq!(rows["1"], "Do it");
+    let taken = take_plan_table(body);
+    assert_eq!(
+        taken,
+        "Intro\n\n<!-- implement-epic:plan:begin -->\n<!-- implement-epic:plan:end -->\n\nAfter\n"
+    );
+    let filled = write_block(&taken, "plan", Some("P")).expect("fill");
+    assert!(filled.contains("plan:begin -->\nP\n<!--"));
+    assert_eq!(take_plan_table("no table"), "no table");
+    assert!(plan_table("```\n| Step |\n```\n").is_none());
+}
+
+#[test]
+fn session_comments_split_at_the_cap() {
+    let small = compose_comments("costs", "20260101T000000Z", "row\n");
+    assert_eq!(small.len(), 1);
+    assert!(
+        small[0].starts_with("<!-- implement-epic:costs:20260101T000000Z -->\n```text\nrow\n```\n")
+    );
+    assert_eq!(
+        parse_comment("costs", &small[0]),
+        Some(("20260101T000000Z".to_owned(), 1, "row\n".to_owned()))
+    );
+    let line = "x".repeat(1_000) + "\n";
+    let big = compose_comments("timeline", "k", &line.repeat(130));
+    assert_eq!(big.len(), 3);
+    assert!(big.iter().all(|part| part.len() <= limits::COMMENT_SPLIT));
+    assert!(big[1].starts_with("<!-- implement-epic:timeline:k:2 -->"));
+    assert_eq!(
+        parse_comment("timeline", &big[2]).map(|(_, part, _)| part),
+        Some(3)
+    );
+    let huge = compose_comments("anomalies", "k", &"y".repeat(70_000));
+    assert_eq!(huge.len(), 2);
+    assert_eq!(parse_comment("costs", &big[0]), None);
+    assert_eq!(
+        parse_comment("costs", "<!-- implement-epic:costs:k -->\n```text\nopen\n"),
+        None
+    );
+    let empty = compose_comments("anomalies", "k", "");
+    assert_eq!(
+        parse_comment("anomalies", &empty[0]).map(|(_, _, text)| text),
+        Some(String::new())
+    );
+}
+
+#[test]
+fn continuations_have_a_fixed_form() {
+    let good = "#### Where the run stands\nx\n#### First\nnone.\n#### Instructions\nnone.\n";
+    assert_eq!(check_continuation(good), Ok(()));
+    assert!(check_continuation(&format!("## Status\n{good}")).is_err());
+    assert!(
+        check_continuation("#### First\n#### Where the run stands\n#### Instructions\n").is_err()
+    );
+    assert!(check_continuation(&format!("{good}<!-- implement-epic:state:begin -->\n")).is_err());
+    assert!(check_continuation(&format!("{good}{}", "line\n".repeat(60))).is_err());
+    assert!(check_continuation(&format!("{good}#hashtag\n")).is_ok());
+}
+
+#[test]
+fn checkpoint_and_summary_lines() {
+    assert_eq!(steps_line(&table()), "steps 4 0 1 0 0 0 2 1");
+    let text = summary(
+        "U",
+        "[EPIC] Fix it",
+        4,
+        &["https://x/o/r".to_owned()],
+        " Done. ",
+    );
+    assert_eq!(
+        text,
+        "FYI: Epic done: U\n[EPIC] Fix it\nChild Issues: 4\nAffected Repos:\nhttps://x/o/r\nSummary: Done.\n"
+    );
+}
