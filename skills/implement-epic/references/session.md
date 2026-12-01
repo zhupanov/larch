@@ -41,7 +41,7 @@ Run `start-run --scratch {{scratch}} --epic {{epic}} --session {{session}}`. It 
 - `close <step>`: close it once its Done-when holds (`step close`); else `set <step> note=left: <what>`.
 - `person <step>`: `waiting-add --kind person --reference <step>`.
 - `chore <step>`: `chore`; on a refusal nothing was done and a question row holds the step. After the actions, close the step with `step close` once its Done-when holds.
-- `reformat <step>`: start each scripted job once; while it runs the step is on the running list (no agent slot) and `next` does not print it again. `reformat-do`, then `reformat-record --file <its output>`: `next check <step>` run `reformat-check` and `reformat-record` again; `next land <step>` land it; `fallback <step> <why>` the step is now an issue step (in review with its PR, else todo) for the next `next`; `held <ref> ...` a question row holds it.
+- `reformat <step>`: start each scripted job once; while it runs, its `script.lock` holds the step (no agent slot) and `next` does not print it again; recording a `held ...` output changes nothing. `reformat-do`, then `reformat-record --file <its output>`: `next check <step>` run `reformat-check` and `reformat-record` again; `next land <step>` land it; `fallback <step> <why>` the step is now an issue step (in review with its PR, else todo) for the next `next`; `held <ref> ...` a question row holds it.
 - `post-merge` prints `pipeline <verdict> ...`: a red on the default branch is a bug of the step (`found --kind bug --bug-of <step>`).
 - Verdicts: `go` act; `wait` watch; `blocked` end blocked; `drain <n>` wait for hand-backs and landings, then end with `next` at `drain 0`; `done` finish.
 

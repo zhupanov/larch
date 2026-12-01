@@ -418,21 +418,30 @@ async fn trusted_body(
 ///
 /// # Errors
 /// Names the file that could not be written.
-pub fn claim_script(run: &Run, name: &str) -> Result<bool, String> {
-    let mut lists = run.lists();
-    if lists.running.iter().any(|item| item == name) {
-        return Ok(false);
+pub fn claim_script(run: &Run, name: &str) -> Result<Option<ScriptClaim>, String> {
+    let path = run.step_dir(name)?.join(SCRIPT_LOCK);
+    let line =
+        larch_core::implement_epic::landing::lock_line(std::process::id(), name, &run.epic());
+    if super::landing::try_lock(&path, &line)? {
+        Ok(Some(ScriptClaim { path, line }))
+    } else {
+        Ok(None)
     }
-    larch_core::implement_epic::ops::add(&mut lists.running, name);
-    run.save_lists(&lists)?;
-    Ok(true)
 }
 
-/// Release a scripted job's mark once its output is recorded.
-fn release_script(run: &Run, name: &str) -> Result<(), String> {
-    let mut lists = run.lists();
-    larch_core::implement_epic::ops::remove(&mut lists.running, name);
-    run.save_lists(&lists)
+/// The per-step lock file of a running scripted job.
+pub const SCRIPT_LOCK: &str = "script.lock";
+
+/// A held scripted-job claim, released on every exit path when dropped.
+pub struct ScriptClaim {
+    path: PathBuf,
+    line: String,
+}
+
+impl Drop for ScriptClaim {
+    fn drop(&mut self) {
+        super::landing::unlock(&self.path, &self.line);
+    }
 }
 
 /// Make a reformat step's PR (section 10, `do`).
@@ -446,9 +455,9 @@ pub async fn reformat_make(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
-    if !claim_script(run, name)? {
+    let Some(_claim) = claim_script(run, name)? else {
         return Ok(vec!["held running".to_owned()]);
-    }
+    };
     let (issue, item) = match trusted_body(forge, run, name).await? {
         Ok(found) => found,
         Err(held) => return Ok(vec![held]),
@@ -550,9 +559,9 @@ pub async fn reformat_recheck(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
-    if !claim_script(run, name)? {
+    let Some(_claim) = claim_script(run, name)? else {
         return Ok(vec!["held running".to_owned()]);
-    }
+    };
     let (_, item) = match trusted_body(forge, run, name).await? {
         Ok(found) => found,
         Err(held) => return Ok(vec![held]),
@@ -646,8 +655,11 @@ pub async fn reformat_settle(
     name: &str,
     output: &str,
 ) -> Result<Vec<String>, String> {
-    release_script(run, name)?;
     let last = super::landing::last_line(output);
+    if last.starts_with("held ") {
+        // A held job recorded nothing: a question or a running job holds it.
+        return Ok(vec![format!("held {name}")]);
+    }
     let verdict = Verdict::parse(last).ok_or_else(|| format!("`{last}` is no reformat verdict"))?;
     let green = output
         .lines()

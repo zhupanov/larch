@@ -244,12 +244,25 @@ pub fn add(args: &AddArgs) -> Verb {
 pub fn next(run: &Run) -> Verb {
     let table = run.table()?;
     let waiting = run.waiting()?;
-    let lists = run.lists();
+    let mut running = run.lists().running;
+    // A scripted job of a live process holds its step without an agent.
+    for step in &table.steps {
+        let lock = run
+            .dir
+            .join("steps")
+            .join(&step.name)
+            .join(super::scripted::SCRIPT_LOCK);
+        let holder = fs::read_to_string(lock).unwrap_or_default();
+        if larch_core::implement_epic::landing::lock_pid(&holder).is_some_and(super::landing::alive)
+        {
+            larch_core::implement_epic::ops::add(&mut running, &step.name);
+        }
+    }
     let settings = Run::settings()?;
     let lines = scheduler::next(scheduler::Inputs {
         table: &table,
         waiting: &waiting,
-        running: &lists.running,
+        running: &running,
         agents: settings.agents,
         draining: run.exists("draining"),
         no_skill_steps: run.exists("no-skill-steps"),

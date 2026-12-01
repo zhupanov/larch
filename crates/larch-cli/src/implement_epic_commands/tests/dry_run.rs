@@ -719,4 +719,62 @@ mod dry_run_tests {
             "a rewrite request is refused"
         );
     }
+
+    #[test]
+    fn a_scripted_job_holds_its_step_only_while_it_runs() {
+        let fixture = Fixture::setup(ForgeKind::GitLab);
+        let run = &fixture.world.run;
+        let draft = run.dir.join("draft.tsv");
+        std::fs::write(&draft, fixture.draft()).expect("draft");
+        lines(steps::draft(&DraftArgs {
+            run: run.dir.clone(),
+            file: draft,
+            no_skill_steps: false,
+        }));
+        let n = names(ForgeKind::GitLab);
+        fixture.world.forge.state().settings.remove(n.app);
+        let workspace = FakeWorkspace::default();
+        let failed = block_on(reformat_make(
+            fixture.world.dyn_forge(),
+            &fixture.world.pace,
+            run,
+            &workspace,
+            "r1",
+        ));
+        assert!(failed.is_err(), "the forge error surfaces");
+        assert!(
+            fixture.next().contains(&"reformat r1".to_owned()),
+            "a failed job leaves the step schedulable"
+        );
+        let lock = run
+            .step_dir("r1")
+            .expect("dir")
+            .join(crate::implement_epic_commands::scripted::SCRIPT_LOCK);
+        std::fs::write(&lock, format!("{} r1 of {}\n", std::process::id(), n.epic)).expect("lock");
+        assert!(
+            !fixture.next().contains(&"reformat r1".to_owned()),
+            "a running job is not started twice"
+        );
+        let held = block_on(reformat_make(
+            fixture.world.dyn_forge(),
+            &fixture.world.pace,
+            run,
+            &workspace,
+            "r1",
+        ))
+        .expect("held");
+        assert_eq!(held, ["held running"]);
+        let settled = block_on(reformat_settle(
+            fixture.world.dyn_forge(),
+            run,
+            "r1",
+            "held running",
+        ))
+        .expect("noop");
+        assert_eq!(settled, ["held r1"]);
+        assert!(
+            lock.exists(),
+            "recording a held output keeps the running job's claim"
+        );
+    }
 }
