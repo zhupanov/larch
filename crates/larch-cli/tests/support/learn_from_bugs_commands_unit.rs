@@ -1678,3 +1678,91 @@ fn remaining_pure_branches_keep_zone_state_and_proposal_failures_explicit() {
     .unwrap();
     assert_eq!(written.0.proposals[0].status, "pending");
 }
+
+fn targeted(kind: &str, target: &str) -> Proposal {
+    Proposal {
+        kind: kind.to_owned(),
+        target: target.to_owned(),
+        ..proposal("target-check", "pending", None)
+    }
+}
+
+fn adoption_root() -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    for (relative, contents) in [
+        (
+            "docs/ARCH.md",
+            "# Rules\n\n## I-Gate-1: A gate never disarms\n\n```\n## I-Fenced-1: inside a fence\n```\n",
+        ),
+        ("crates/x/src/lib.rs", "pub fn needle_symbol() {}\n"),
+        ("tests/test_mod.py", "def test_thing():\n    pass\n"),
+        (
+            "crates/larch-lint/src/rules/rule.rs",
+            "const NAME: &str = \"adopted-rule\";\ncrate::register_rule!(Rule);\n",
+        ),
+        (
+            "hooks/hooks.json",
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/scripts/guard.sh --strict"}]}]}}"#,
+        ),
+    ] {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    (directory, root)
+}
+
+#[test]
+fn proposal_targets_are_adopted_only_by_matching_repository_evidence() {
+    let (_directory, root) = adoption_root();
+    let adopted =
+        |kind: &str, target: &str| proposal_target_adopted(&targeted(kind, target), &root);
+    for (kind, target, expected) in [
+        ("fix", "docs/ARCH.md#I-Gate-1", false),
+        ("unknown", "docs/ARCH.md#I-Gate-1", false),
+        ("lint", "check:crates/x/src/lib.rs#needle_symbol", true),
+        ("lint", "check:crates/x/src/lib.rs#absent_symbol", false),
+        ("lint", "check:crates/missing.rs#needle_symbol", false),
+        ("lint", "module:crates/x/src/lib.rs", false),
+        ("lint", "registration:adopted-rule", true),
+        ("lint", "registration:other-rule", false),
+        ("invariant", "docs/ARCH.md#I-Gate-1", true),
+        (
+            "guideline",
+            "docs/ARCH.md#I-Gate-1: A gate never disarms",
+            true,
+        ),
+        ("invariant", "docs/ARCH.md#I-Fenced-1", false),
+        ("invariant", "docs/MISSING.md#I-Gate-1", false),
+        ("invariant", "../docs/ARCH.md#I-Gate-1", false),
+        ("hook", "hook:Bash", true),
+        ("hook", "hook:scripts/guard.sh", true),
+        ("hook", "hook:scripts/other.sh", false),
+        ("test", "tests/test_mod.py::test_thing", true),
+        ("test", "tests/test_mod.py::test_other", false),
+        ("test", "tests/test_mod.py", true),
+        ("test", "crates/x/src/lib.rs::needle_symbol", true),
+        ("test", "tests/missing.py::test_thing", false),
+    ] {
+        assert_eq!(adopted(kind, target), Ok(expected), "{kind} {target}");
+    }
+    assert!(
+        adopted("lint", "check:no-fragment")
+            .unwrap_err()
+            .starts_with("invalid check target")
+    );
+    assert!(
+        adopted("invariant", "docs/ARCH.md")
+            .unwrap_err()
+            .starts_with("invalid architectural target")
+    );
+    fs::write(root.join("hooks/hooks.json"), "{not json").unwrap();
+    assert!(
+        adopted("hook", "hook:Bash")
+            .unwrap_err()
+            .starts_with("invalid hooks configuration")
+    );
+    fs::remove_file(root.join("hooks/hooks.json")).unwrap();
+    assert_eq!(adopted("hook", "hook:Bash"), Ok(false));
+}

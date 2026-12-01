@@ -732,3 +732,238 @@ fn output_detail(output: &ProcessOutput) -> String {
     }
     "run-log manifest failed".to_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsString, fs, path::Path};
+
+    use crate::argparse_compat::parse_required_with_help;
+
+    use super::{
+        SEED_HELP, SEED_OPTIONS, SEED_PROGRAM, SEED_USAGE, append_private_bytes,
+        checkpoint_bookkeeping, patch_ship_state_keys, private_input_safe,
+        resolve_disposition_run_id, resolve_seed_durable, seed_initial_argv,
+    };
+
+    fn owned_root() -> (tempfile::TempDir, std::path::PathBuf) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = fs::canonicalize(directory.path()).expect("canonical root");
+        (directory, root)
+    }
+
+    fn argv_value(argv: &[OsString], flag: &str) -> String {
+        let index = argv
+            .iter()
+            .position(|value| value == flag)
+            .unwrap_or_else(|| panic!("{flag} is present"));
+        argv[index + 1].to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn seed_identity_names_the_first_missing_durable_input() {
+        let (_directory, root) = owned_root();
+        let bootstrap = root.join("bootstrap-routing.env");
+        let error = |root: &Path| resolve_seed_durable(root).err().unwrap_or_default();
+        assert!(error(&root).contains("BRANCH_NAME is required"));
+        fs::write(&bootstrap, "BRANCH_NAME=feature\nISSUE_NUMBER=12a\n").expect("bootstrap");
+        assert!(error(&root).contains("ISSUE_NUMBER must be a non-empty digit value"));
+        fs::write(&bootstrap, "BRANCH_NAME=feature\nISSUE_NUMBER=12\n").expect("bootstrap");
+        assert!(error(&root).contains("RUN_ID is required"));
+        fs::write(root.join("session-env.sh"), "LARCH_RUN_ID=run-1\n").expect("session");
+        assert!(error(&root).contains("REPO is required"));
+    }
+
+    #[test]
+    fn seed_argv_prefers_cli_then_seed_file_then_defaults() {
+        let (_directory, root) = owned_root();
+        fs::write(
+            root.join("bootstrap-routing.env"),
+            "BRANCH_NAME=feature\nISSUE_NUMBER=12\ncoder=codex\nDEFERRED=true\n",
+        )
+        .expect("bootstrap");
+        fs::write(
+            root.join("session-env.sh"),
+            "LARCH_RUN_ID=run-1\nREPO=owner/repo\nFORKED_TARGET=true\n",
+        )
+        .expect("session");
+        fs::write(
+            root.join("ship-seed-input.env"),
+            "MERGE=true\nDRAFT=true\nMANIFEST_PATH=/seed/manifest.json\n",
+        )
+        .expect("seed input");
+        fs::write(root.join("session-id"), "session-7\n").expect("session id");
+        let durable = resolve_seed_durable(&root).expect("durable inputs");
+        let parsed = parse_required_with_help(
+            &[
+                OsString::from("--draft"),
+                OsString::from("false"),
+                OsString::from("--stall-step"),
+                OsString::from("8"),
+            ],
+            SEED_PROGRAM,
+            SEED_USAGE,
+            SEED_HELP,
+            &SEED_OPTIONS,
+            &[],
+            &[],
+        )
+        .expect("seed arguments");
+        let argv = seed_initial_argv(&root, root.join("ship-pr-state.sh"), &parsed, &durable);
+        assert_eq!(argv_value(&argv, "--branch"), "feature");
+        assert_eq!(argv_value(&argv, "--issue"), "12");
+        assert_eq!(argv_value(&argv, "--run-id"), "run-1");
+        assert_eq!(argv_value(&argv, "--repo"), "owner/repo");
+        assert_eq!(argv_value(&argv, "--tool-label"), "Codex");
+        assert_eq!(argv_value(&argv, "--merge"), "true");
+        assert_eq!(argv_value(&argv, "--draft"), "false");
+        assert_eq!(argv_value(&argv, "--manifest-path"), "/seed/manifest.json");
+        assert_eq!(argv_value(&argv, "--forked"), "true");
+        assert_eq!(argv_value(&argv, "--deferred"), "true");
+        assert_eq!(argv_value(&argv, "--repo-unavailable"), "false");
+        assert_eq!(argv_value(&argv, "--no-admin-fallback"), "false");
+        assert_eq!(argv_value(&argv, "--expected-session-id"), "session-7");
+        assert_eq!(argv_value(&argv, "--stall-tracking"), "false");
+        assert_eq!(argv_value(&argv, "--stall-step"), "8");
+
+        for (coder, label) in [("cursor", "Cursor"), ("other", "claude")] {
+            fs::write(
+                root.join("bootstrap-routing.env"),
+                format!("BRANCH_NAME=feature\nISSUE_NUMBER=12\ncoder={coder}\n"),
+            )
+            .expect("bootstrap");
+            let durable = resolve_seed_durable(&root).expect("durable inputs");
+            let argv = seed_initial_argv(&root, root.join("ship-pr-state.sh"), &parsed, &durable);
+            assert_eq!(argv_value(&argv, "--tool-label"), label);
+        }
+    }
+
+    #[test]
+    fn ship_state_patches_refuse_unsafe_or_absent_state() {
+        let (_directory, root) = owned_root();
+        let state = root.join("ship-pr-state.sh");
+        let patch = |path: &Path| {
+            patch_ship_state_keys(path, &[("OOS_PENDING", "false".to_owned())], &[])
+                .err()
+                .unwrap_or_default()
+        };
+        assert!(patch(&state).starts_with("cannot patch ship state:"));
+        fs::write(&state, "UNRELATED=1\n").expect("unrelated state");
+        assert!(patch(&state).starts_with("refusing patch-only ship state write:"));
+        let directory_state = root.join("directory-state.sh");
+        fs::create_dir(&directory_state).expect("directory state");
+        assert!(patch(&directory_state).starts_with("refusing patch-only ship state write:"));
+        #[cfg(unix)]
+        {
+            let linked = root.join("linked-state.sh");
+            std::os::unix::fs::symlink(&state, &linked).expect("state symlink");
+            assert!(patch(&linked).starts_with("refusing to write symlinked ship state path:"));
+            fs::write(&state, "PHASE=checks\n").expect("state");
+            std::os::unix::fs::symlink(root.join("elsewhere"), root.join("ship-pr-state.sh.tmp"))
+                .expect("temporary symlink");
+            assert!(patch(&state).starts_with("refusing to write symlinked ship state path:"));
+        }
+    }
+
+    #[test]
+    fn ship_state_patches_update_and_remove_only_reviewed_keys() {
+        let (_directory, root) = owned_root();
+        let state = root.join("ship-pr-state.sh");
+        fs::write(&state, "PHASE=checks\nOOS_PENDING=true\nREBASE_COUNT=1\n").expect("state");
+        assert_eq!(
+            patch_ship_state_keys(&state, &[("NOT_A_KEY", "1".to_owned())], &[]).err(),
+            Some("invalid ship state patch field: NOT_A_KEY".to_owned())
+        );
+        assert_eq!(
+            patch_ship_state_keys(&state, &[], &["NOT_A_KEY"]).err(),
+            Some("invalid ship state patch field: NOT_A_KEY".to_owned())
+        );
+        assert!(patch_ship_state_keys(&state, &[("PHASE", "a\nREPO=x".to_owned())], &[]).is_err());
+        assert_eq!(
+            fs::read_to_string(&state).expect("unchanged state"),
+            "PHASE=checks\nOOS_PENDING=true\nREBASE_COUNT=1\n"
+        );
+        patch_ship_state_keys(
+            &state,
+            &[("OOS_PENDING", "false".to_owned())],
+            &["REBASE_COUNT"],
+        )
+        .expect("patched state");
+        assert_eq!(
+            fs::read_to_string(&state).expect("patched state"),
+            "PHASE=checks\nOOS_PENDING=false\n"
+        );
+    }
+
+    #[test]
+    fn disposition_run_id_resolution_follows_the_durable_precedence() {
+        let (_directory, root) = owned_root();
+        assert_eq!(resolve_disposition_run_id(&root), "");
+        let runs = root.join("larch-logs/implement");
+        for run in ["run-a", "run-b"] {
+            fs::create_dir_all(runs.join(run)).expect("run directory");
+            fs::write(runs.join(run).join("oos-issues.ndjson"), "").expect("oos ledger");
+        }
+        assert_eq!(
+            resolve_disposition_run_id(&root),
+            "",
+            "two candidates are ambiguous"
+        );
+        fs::remove_file(runs.join("run-b/oos-issues.ndjson")).expect("drop one ledger");
+        assert_eq!(resolve_disposition_run_id(&root), "run-a");
+        fs::write(root.join("session-id"), "session-run\n").expect("session id");
+        assert_eq!(resolve_disposition_run_id(&root), "session-run");
+        fs::write(root.join("ship-pr-state.sh"), "RUN_ID=ship-run\n").expect("ship state");
+        assert_eq!(resolve_disposition_run_id(&root), "ship-run");
+        fs::write(
+            root.join("finalize-state.sh"),
+            "RUN_ID=old\nRUN_ID=final-run\n",
+        )
+        .expect("finalize state");
+        assert_eq!(resolve_disposition_run_id(&root), "final-run");
+    }
+
+    #[test]
+    fn checkpoint_bookkeeping_rolls_back_statistics_when_the_manifest_is_absent() {
+        let (_directory, root) = owned_root();
+        assert_eq!(
+            checkpoint_bookkeeping(&root).err().as_deref(),
+            Some("cannot resolve canonical run id")
+        );
+        fs::write(root.join("finalize-state.sh"), "RUN_ID=run-1\n").expect("finalize state");
+        let run = root.join("larch-logs/implement/run-1");
+        fs::create_dir_all(&run).expect("run directory");
+        let stats = run.join("run-statistics.md");
+        assert_eq!(
+            checkpoint_bookkeeping(&root).err().as_deref(),
+            Some("manifest stamp returned false")
+        );
+        assert!(
+            !stats.exists(),
+            "a failed stamp removes statistics it created"
+        );
+        fs::write(&stats, "prior statistics\n").expect("prior statistics");
+        assert_eq!(
+            checkpoint_bookkeeping(&root).err().as_deref(),
+            Some("manifest stamp returned false")
+        );
+        assert!(
+            stats.exists(),
+            "pre-existing statistics survive the rollback"
+        );
+    }
+
+    #[test]
+    fn private_diagnostic_appends_refuse_non_regular_targets() {
+        let (_directory, root) = owned_root();
+        let log = root.join("stderr.log");
+        assert!(private_input_safe(&log));
+        assert!(append_private_bytes(&log, b"first\n", &root));
+        assert!(append_private_bytes(&log, b"second\n", &root));
+        assert_eq!(fs::read_to_string(&log).expect("log"), "first\nsecond\n");
+        assert!(private_input_safe(&log));
+        let directory_log = root.join("directory.log");
+        fs::create_dir(&directory_log).expect("directory log");
+        assert!(!private_input_safe(&directory_log));
+        assert!(!append_private_bytes(&directory_log, b"x", &root));
+    }
+}

@@ -3256,6 +3256,21 @@ mod tests {
                 .cloned()
                 .expect("memory store object")
         }
+
+        fn put(&self, key: &str, value: Vec<u8>) {
+            self.objects
+                .lock()
+                .expect("memory store lock")
+                .insert(key.to_owned(), value);
+        }
+
+        fn delete(&self, key: &str) {
+            self.objects
+                .lock()
+                .expect("memory store lock")
+                .remove(key)
+                .expect("memory store object to delete");
+        }
     }
 
     impl ObjectStore for MemoryStore {
@@ -4140,11 +4155,18 @@ mod tests {
         assert!(validate_member_path("archive-manifest.json").is_err());
     }
 
-    #[allow(clippy::too_many_lines)] // One in-memory transaction fixture binds plan, apply, and verify.
-    #[test]
-    fn layout_plan_apply_verify_is_create_only_and_resumable() {
+    struct LayoutFixture {
+        directory: tempfile::TempDir,
+        store: MemoryStore,
+        mappings: Vec<LayoutMapping>,
+        legacy_content: &'static [u8],
+        legacy_archive: Vec<u8>,
+        larch_archive: Vec<u8>,
+    }
+
+    fn layout_fixture() -> LayoutFixture {
         let directory = tempfile::tempdir().expect("temporary directory");
-        let legacy_content = b"legacy\n";
+        let legacy_content: &'static [u8] = b"legacy\n";
         let legacy_archive = legacy_archive(legacy_content);
         let larch_archive = modern_archive(directory.path(), "issue", "modern-run", b"larch\n");
         let agent_archive = modern_archive(directory.path(), "triage", "agent-run", b"agent\n");
@@ -4221,6 +4243,27 @@ mod tests {
             ),
             ("larch/migration/inventory.json".to_owned(), inventory),
         ]));
+        LayoutFixture {
+            directory,
+            store,
+            mappings,
+            legacy_content,
+            legacy_archive,
+            larch_archive,
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // One in-memory transaction fixture binds plan, apply, and verify.
+    #[test]
+    fn layout_plan_apply_verify_is_create_only_and_resumable() {
+        let LayoutFixture {
+            directory,
+            store,
+            mappings,
+            legacy_content,
+            legacy_archive,
+            larch_archive,
+        } = layout_fixture();
         let plan_path = directory.path().join("plan.json");
         let report_path = directory.path().join("report.json");
         let final_path = directory.path().join("final.json");
@@ -4314,5 +4357,539 @@ mod tests {
             64
         );
         assert!(store.has("larch/larch/migration-reports/final.json"));
+    }
+
+    fn plan_fixture(fixture: &LayoutFixture, runtime: &LarchRuntime) -> Value {
+        runtime
+            .block_on(plan_layout(
+                &fixture.store,
+                &fixture.mappings,
+                &fixture.directory.path().join("plan.json"),
+                &fixture.directory.path().join("work"),
+                "test-operator",
+                "test",
+                &"a".repeat(40),
+            ))
+            .expect("plan")
+    }
+
+    fn apply_fixture(fixture: &LayoutFixture, runtime: &LarchRuntime) -> Result<Value, String> {
+        let root = fixture.directory.path();
+        runtime.block_on(apply_layout(
+            &fixture.store,
+            &root.join("plan.json"),
+            &root.join("report.json"),
+            &root.join("work"),
+        ))
+    }
+
+    fn verify_fixture(fixture: &LayoutFixture, runtime: &LarchRuntime, key: &str) -> String {
+        let root = fixture.directory.path();
+        runtime
+            .block_on(verify_layout(
+                &fixture.store,
+                &root.join("plan.json"),
+                &root.join("report.json"),
+                &root.join("final.json"),
+                &root.join("work"),
+                key,
+            ))
+            .expect_err("verification must refuse the tampered state")
+    }
+
+    fn mutated(value: &Value, mutate: impl FnOnce(&mut Value)) -> Value {
+        let mut value = value.clone();
+        mutate(&mut value);
+        value
+    }
+
+    fn push_row(rows: &mut Value, row: Value) {
+        rows.as_array_mut().expect("JSON row list").push(row);
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table pins every plan rejection message next to its tampering"
+    )]
+    #[test]
+    fn verified_plan_names_each_tampered_field() {
+        let runtime = LarchRuntime::current_thread().expect("test runtime");
+        let fixture = layout_fixture();
+        let plan = plan_fixture(&fixture, &runtime);
+        let signed = |mutate: fn(&mut Value)| {
+            super::self_hashed(&mutated(&plan, mutate), "plan_sha256").expect("re-signed plan")
+        };
+        let cases = [
+            (json!([]), "migration JSON root must be an object"),
+            (
+                signed(|plan| plan["extra"] = json!(1)),
+                "migration plan schema is invalid",
+            ),
+            (
+                signed(|plan| plan["schema"] = json!("other")),
+                "migration plan schema is invalid",
+            ),
+            (
+                mutated(&plan, |plan| plan["plan_sha256"] = json!("ABC")),
+                "migration plan digest is invalid",
+            ),
+            (
+                mutated(&plan, |plan| plan["plan_sha256"] = json!("0".repeat(64))),
+                "migration plan digest does not match content",
+            ),
+            (
+                signed(|plan| plan["source_commit"] = json!("abc")),
+                "migration plan source commit is invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"] = json!([])),
+                "migration plan mappings are invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"] = json!("larch")),
+                "migration plan mappings are invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][1] = plan["mappings"][0].clone()),
+                "migration plan mappings contain duplicate clients",
+            ),
+            (
+                signed(|plan| plan["mappings"][0] = json!(1)),
+                "migration plan mapping is invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][0]["extra"] = json!(1)),
+                "migration plan mapping is invalid",
+            ),
+            (
+                signed(|plan| {
+                    plan["mappings"][0]["source_run_logs_uri"] = json!("s3://zhupanov/larch/x/");
+                }),
+                "migration plan mapping run-log roots are invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][0]["legacy_descriptor"] = json!(1)),
+                "legacy descriptor is invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][0]["legacy_descriptor"] = json!({})),
+                "legacy descriptor fields are invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][0]["legacy_descriptor"] = Value::Null),
+                "larch mapping requires a legacy descriptor",
+            ),
+            (
+                signed(|plan| {
+                    plan["mappings"][1]["legacy_descriptor"] =
+                        plan["mappings"][0]["legacy_descriptor"].clone();
+                }),
+                "only the larch mapping may use a legacy descriptor",
+            ),
+            (
+                signed(|plan| plan["mappings"][0]["target_existing_keys"] = json!("x")),
+                "migration plan target inventory is invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][0]["target_existing_keys"] = json!([1])),
+                "migration plan target inventory is invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][0]["archives"] = json!("x")),
+                "migration plan archive rows are invalid",
+            ),
+            (
+                signed(|plan| {
+                    let row = plan["mappings"][0]["archives"][0].clone();
+                    plan["mappings"][0]["archives"][1] = row;
+                }),
+                "migration plan archive key is invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][0]["archives"][0] = json!(1)),
+                "migration plan archive row is invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][0]["archives"][0]["archive_kind"] = json!("other")),
+                "migration row archive kind is invalid",
+            ),
+            (
+                signed(|plan| {
+                    plan["mappings"][1]["archives"][0]["transformation"] =
+                        json!("normalize-manifest");
+                }),
+                "migration row transformation is invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][1]["archives"][0]["run_id"] = json!("other-run")),
+                "migration row identity is invalid",
+            ),
+            (
+                signed(|plan| plan["mappings"][1]["archives"][0]["source_size"] = json!("7")),
+                "migration row field is invalid: source_size",
+            ),
+            (
+                signed(|plan| plan["mappings"][1]["archives"][0]["source_etag"] = json!(7)),
+                "migration row field is invalid: source_etag",
+            ),
+        ];
+        let path = fixture.directory.path().join("tampered-plan.json");
+        for (tampered, expected) in cases {
+            super::write_json_atomic(&path, &tampered).expect("tampered plan");
+            assert_eq!(
+                super::verified_plan(&path).err().as_deref(),
+                Some(expected),
+                "{tampered}"
+            );
+        }
+        assert!(super::verified_plan(&fixture.directory.path().join("plan.json")).is_ok());
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table pins every inventory rejection message next to its tampering"
+    )]
+    #[test]
+    fn legacy_inventory_parser_names_each_rejected_row() {
+        let (descriptor, root, encoded) = legacy_inventory_fixture();
+        let payload: Value = serde_json::from_slice(&encoded).expect("fixture value");
+        let residual = json!({
+            "archive_bytes": 1,
+            "kind": "residual",
+            "member_count": 1,
+            "object_key": "larch/migration/residual.tar.gz",
+            "run_id": Value::Null,
+            "sha256": "6".repeat(64),
+            "skill": Value::Null,
+            "uncompressed_bytes": 1,
+        });
+        let cases: Vec<(Value, &str)> = vec![
+            (json!([]), "migration inventory must be an object"),
+            (
+                mutated(&payload, |value| value["extra"] = json!(1)),
+                "migration inventory has invalid fields",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["source_commit"] = json!("9".repeat(40));
+                }),
+                "migration inventory is not pinned by the repository",
+            ),
+            (
+                mutated(&payload, |value| value["archives"] = json!({})),
+                "migration inventory archive and source-file rows must be lists",
+            ),
+            (
+                mutated(&payload, |value| value["source_files"] = json!({})),
+                "migration inventory archive and source-file rows must be lists",
+            ),
+            (
+                mutated(&payload, |value| value["archives"] = json!([])),
+                "migration inventory archive count is outside limits",
+            ),
+            (
+                mutated(&payload, |value| value["source_files"] = json!([])),
+                "migration inventory source-file count is outside limits",
+            ),
+            (
+                mutated(&payload, |value| value["archives"][0] = json!(1)),
+                "migration inventory archive row must be an object",
+            ),
+            (
+                mutated(&payload, |value| value["archives"][0]["extra"] = json!(1)),
+                "migration inventory archive row has invalid fields",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["archives"][0]["archive_bytes"] = json!(0);
+                }),
+                "migration inventory archive limits are invalid",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["archives"][0]["sha256"] = json!("XYZ");
+                }),
+                "migration inventory archive digest is malformed",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["archives"][0]["run_id"] = Value::Null;
+                }),
+                "migration inventory run archive identity is invalid",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["archives"][0]["run_id"] = json!("other-run");
+                }),
+                "migration inventory run archive identity is invalid",
+            ),
+            (
+                mutated(&payload, |value| {
+                    let mut row = residual.clone();
+                    row["skill"] = json!("design");
+                    push_row(&mut value["archives"], row);
+                }),
+                "migration inventory residual archive identity is invalid",
+            ),
+            (
+                mutated(&payload, |value| {
+                    let row = value["archives"][0].clone();
+                    push_row(&mut value["archives"], row);
+                }),
+                "duplicate or case-colliding migration archive keys",
+            ),
+            (
+                mutated(&payload, |value| value["source_files"][0] = json!(1)),
+                "migration inventory source-file row must be an object",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["source_files"][0]["extra"] = json!(1);
+                }),
+                "migration inventory source-file row has invalid fields",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["source_files"][0]["archive_object_key"] =
+                        json!("larch/run-logs/design/other.tar.gz");
+                }),
+                "migration inventory source file references an unknown archive",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["source_files"][0]["path"] = json!("larch-logs/design/other/result.txt");
+                }),
+                "migration inventory source path does not match archive identity",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["source_files"][0]["sha256"] = json!("short");
+                }),
+                "migration inventory digest is malformed",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["source_files"][0]["mode"] = json!("120000");
+                }),
+                "migration inventory source-file mode is unsupported",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["source_files"][0]["bytes"] = json!(u64::MAX);
+                }),
+                "migration inventory source file exceeds member-size limit",
+            ),
+            (
+                mutated(&payload, |value| {
+                    let row = value["source_files"][0].clone();
+                    push_row(&mut value["source_files"], row);
+                }),
+                "duplicate or case-colliding migration members",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["archives"][0]["member_count"] = json!(2);
+                }),
+                "migration inventory per-archive totals are inconsistent",
+            ),
+            (
+                mutated(&payload, |value| value["totals"] = json!(1)),
+                "migration inventory totals must be an object",
+            ),
+            (
+                mutated(&payload, |value| value["totals"]["extra"] = json!(1)),
+                "migration inventory totals have invalid fields",
+            ),
+            (
+                mutated(&payload, |value| {
+                    value["totals"]["archive_bytes"] = json!("100");
+                }),
+                "migration inventory field is invalid: archive_bytes",
+            ),
+        ];
+        for (tampered, expected) in cases {
+            let encoded = serde_json::to_vec(&tampered).expect("tampered inventory JSON");
+            assert_eq!(
+                parse_legacy_inventory(&encoded, &descriptor, &root)
+                    .err()
+                    .as_deref(),
+                Some(expected),
+                "{tampered}"
+            );
+        }
+        assert_eq!(
+            parse_legacy_inventory(&[0xff], &descriptor, &root)
+                .err()
+                .as_deref(),
+            Some("migration inventory is not valid UTF-8 JSON")
+        );
+    }
+
+    #[test]
+    fn apply_refuses_source_and_target_drift_after_planning() {
+        let runtime = LarchRuntime::current_thread().expect("test runtime");
+        let added_source = layout_fixture();
+        plan_fixture(&added_source, &runtime);
+        added_source.store.put(
+            "larch/run-logs/issue/late-run.tar.gz",
+            added_source.larch_archive.clone(),
+        );
+        assert_eq!(
+            apply_fixture(&added_source, &runtime).err().as_deref(),
+            Some("source inventory changed after planning")
+        );
+
+        let resized_source = layout_fixture();
+        plan_fixture(&resized_source, &runtime);
+        let mut grown = resized_source.larch_archive.clone();
+        grown.push(0);
+        resized_source
+            .store
+            .put("larch/run-logs/issue/modern-run.tar.gz", grown);
+        assert_eq!(
+            apply_fixture(&resized_source, &runtime).err().as_deref(),
+            Some("source size changed after planning")
+        );
+
+        let unplanned_target = layout_fixture();
+        plan_fixture(&unplanned_target, &runtime);
+        unplanned_target.store.put(
+            "larch/larch/run-logs/issue/late-run.tar.gz",
+            unplanned_target.larch_archive.clone(),
+        );
+        assert_eq!(
+            apply_fixture(&unplanned_target, &runtime).err().as_deref(),
+            Some("target contains an unplanned archive")
+        );
+
+        let foreign_target = layout_fixture();
+        let plan = plan_fixture(&foreign_target, &runtime);
+        let agent_size = plan["mappings"][1]["archives"][0]["source_size"]
+            .as_u64()
+            .and_then(|size| usize::try_from(size).ok())
+            .expect("agent source size");
+        foreign_target.store.put(
+            "larch/agent-lint/run-logs/triage/agent-run.tar.gz",
+            vec![0; agent_size],
+        );
+        assert_eq!(
+            apply_fixture(&foreign_target, &runtime).err().as_deref(),
+            Some("target digest differs from candidate")
+        );
+        foreign_target.store.put(
+            "larch/agent-lint/run-logs/triage/agent-run.tar.gz",
+            vec![0; agent_size + 1],
+        );
+        assert_eq!(
+            apply_fixture(&foreign_target, &runtime).err().as_deref(),
+            Some("target size differs from candidate")
+        );
+    }
+
+    #[test]
+    fn apply_refuses_an_incompatible_existing_report() {
+        let runtime = LarchRuntime::current_thread().expect("test runtime");
+        let fixture = layout_fixture();
+        plan_fixture(&fixture, &runtime);
+        let report = fixture.directory.path().join("report.json");
+        for (existing, expected) in [
+            (json!([]), "existing migration report is incompatible"),
+            (
+                json!({"schema": "other"}),
+                "existing migration report is incompatible",
+            ),
+        ] {
+            super::write_json_atomic(&report, &existing).expect("existing report");
+            assert_eq!(
+                apply_fixture(&fixture, &runtime).err().as_deref(),
+                Some(expected)
+            );
+        }
+        let plan = read_json(&fixture.directory.path().join("plan.json")).expect("plan");
+        let duplicate_row =
+            json!({"client_repo": "larch", "source_key": "run-logs/issue/modern-run.tar.gz"});
+        super::write_json_atomic(
+            &report,
+            &json!({
+                "plan_sha256": plan["plan_sha256"],
+                "rows": [duplicate_row, duplicate_row],
+                "schema": super::REPORT_SCHEMA,
+            }),
+        )
+        .expect("duplicate report");
+        assert_eq!(
+            apply_fixture(&fixture, &runtime).err().as_deref(),
+            Some("existing migration report has duplicate rows")
+        );
+    }
+
+    #[test]
+    fn verify_refuses_reports_and_targets_that_disagree() {
+        let runtime = LarchRuntime::current_thread().expect("test runtime");
+        let fixture = layout_fixture();
+        plan_fixture(&fixture, &runtime);
+        let final_key = "migration-reports/final.json";
+        for key in [
+            "other/final.json",
+            "migration-reports/",
+            "migration-reports/final.txt",
+        ] {
+            assert_eq!(
+                verify_fixture(&fixture, &runtime, key),
+                "published report key is invalid"
+            );
+        }
+        assert_eq!(
+            verify_fixture(&fixture, &runtime, final_key),
+            "migration JSON path is not a regular file"
+        );
+        let report_path = fixture.directory.path().join("report.json");
+        let report = apply_fixture(&fixture, &runtime).expect("apply");
+        let incomplete = mutated(&report, |report| report["completed_at"] = Value::Null);
+        super::write_json_atomic(&report_path, &incomplete).expect("incomplete report");
+        assert_eq!(
+            verify_fixture(&fixture, &runtime, final_key),
+            "migration report is incomplete or incompatible"
+        );
+        let unverified = mutated(&report, |report| {
+            report["rows"][0]["verified"] = json!(false);
+        });
+        super::write_json_atomic(&report_path, &unverified).expect("unverified report");
+        assert_eq!(
+            verify_fixture(&fixture, &runtime, final_key),
+            "migration report lacks a verified row"
+        );
+        let resized = mutated(&report, |report| {
+            report["rows"][0]["target_size"] = json!(1);
+        });
+        super::write_json_atomic(&report_path, &resized).expect("resized report");
+        assert_eq!(
+            verify_fixture(&fixture, &runtime, final_key),
+            "target size differs from migration report"
+        );
+        let redigested = mutated(&report, |report| {
+            report["rows"][0]["target_sha256"] = json!("0".repeat(64));
+        });
+        super::write_json_atomic(&report_path, &redigested).expect("redigested report");
+        assert_eq!(
+            verify_fixture(&fixture, &runtime, final_key),
+            "target digest differs from migration report"
+        );
+        let recounted = mutated(&report, |report| {
+            report["rows"][0]["target_member_count"] = json!(99);
+        });
+        super::write_json_atomic(&report_path, &recounted).expect("recounted report");
+        assert_eq!(
+            verify_fixture(&fixture, &runtime, final_key),
+            "target materialization differs from migration report"
+        );
+        super::write_json_atomic(&report_path, &report).expect("restored report");
+        fixture
+            .store
+            .delete("larch/agent-lint/run-logs/triage/agent-run.tar.gz");
+        assert_eq!(
+            verify_fixture(&fixture, &runtime, final_key),
+            "target inventory differs from plan"
+        );
     }
 }
