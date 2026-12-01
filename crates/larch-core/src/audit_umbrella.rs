@@ -6,7 +6,7 @@
 //! requirement ledger, and corrective batch the audit produced.
 
 use crate::timestamp::parse_rfc3339_with_offset;
-use crate::{OrderedJson, bounded_ascii_identifier, issue::umbrella_leaf_opening_text};
+use crate::{OrderedJson, bounded_ascii_identifier, issue::first_line_opens_leaf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1441,8 +1441,7 @@ fn diagnose_leaf_draft(
             title: leaf.title.clone(),
         });
     }
-    if leaf.body.lines().next() != Some(umbrella_leaf_opening_text(&umbrella.to_string()).as_str())
-    {
+    if !first_line_opens_leaf(&leaf.body, &umbrella.to_string()) {
         return Err(AuditProposalViolation::LeafOpening {
             leaf: leaf_index,
             title: leaf.title.clone(),
@@ -1935,6 +1934,7 @@ fn normalized_strings(values: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::issue::{epic_leaf_opening_text, umbrella_leaf_opening_text};
 
     fn issue(number: u64, title: &str, body: &str) -> AuditIssue {
         AuditIssue {
@@ -2429,6 +2429,43 @@ mod tests {
             },
         ];
         assert_eq!(render_audit_proposal(&cyclic), Err(INVALID_AUDIT_PROPOSAL));
+    }
+
+    #[test]
+    fn a_corrective_leaf_may_open_in_the_legacy_or_the_epic_form() {
+        let snapshot = snapshot();
+        let ledger = ledger(&snapshot);
+        let draft_with = |opening: String| AuditProposalDraft {
+            version: AUDIT_PROPOSAL_VERSION,
+            leaves: vec![AuditLeafDraft {
+                title: "[LEAF OF 40] Close the audited gap".to_owned(),
+                body: format!(
+                    "{opening}\n\n## Program context\n\nEvidence at {}.\n\n## Problem\n\nGap.\n\n## Scope\n\n1. Fix it.\n\n## Acceptance\n\n- Covered.\n",
+                    snapshot.audited_sha,
+                ),
+                gap_ids: ledger
+                    .entries
+                    .iter()
+                    .map(|entry| entry.id.clone())
+                    .collect(),
+            }],
+            dependencies: Vec::new(),
+            remove_dependencies: Vec::new(),
+        };
+        for opening in [
+            umbrella_leaf_opening_text("40"),
+            epic_leaf_opening_text("40"),
+        ] {
+            build_audit_proposal(&snapshot, &ledger, &draft_with(opening)).expect("proposal");
+        }
+        assert!(matches!(
+            diagnose_audit_proposal(
+                &snapshot,
+                &ledger,
+                &draft_with(epic_leaf_opening_text("41"))
+            ),
+            Err(AuditProposalViolation::LeafOpening { .. })
+        ));
     }
 
     #[test]

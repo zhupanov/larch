@@ -1,7 +1,8 @@
 //! Golden fixtures for the pure migration-audit report core.
 
 use larch_core::{
-    CommandAuditKey, DONE_PREFIX, DependencySnapshot, ImplementationLease, MigrationAuditDefect,
+    CommandAuditKey, DONE_PREFIX, DependencySnapshot, IMPLEMENTING_PREFIX, ImplementationLease,
+    MigrationAuditDefect,
     MigrationAuditRequest, MigrationAuditSnapshot, MigrationIssueSnapshot, PlanAuditEvidence,
     PlanReceipt, RepositoryAuditFinding, RepositoryFindingSource, RustLineBudgetDeviation,
     ScopeFile, ScopeSnapshot, build_command_audit_issue, build_migration_audit_report,
@@ -408,6 +409,44 @@ fn historical_evidence_is_report_only_and_inherits_the_chief() {
     }
     assert_eq!(report.findings, [] as [larch_core::AggregateFinding; 0]);
     assert_eq!(report.issues.len(), 4);
+}
+
+/// Build the closed historical fixtures in one wording: `umbrella` or `epic`.
+fn historical_report_in(word: &str) -> larch_core::MigrationAuditReport {
+    let upper = word.to_ascii_uppercase();
+    let chief = format!("Chief {word}: #7687.\n");
+    let closed = vec![
+        closed(12, "Direct", chief.clone()),
+        closed(13, "Reversed", format!("Owned by #7687 chief {word}.\n")),
+        closed(
+            14,
+            "Inherited",
+            format!("This is a leaf of {word} #7779. Read the {word} in full before acting.\n"),
+        ),
+        closed(
+            15,
+            "Planned",
+            format!("{chief}{}", compose_named_block("plan", &plan())),
+        ),
+    ];
+    let parent = issue(
+        7779,
+        &format!("{IMPLEMENTING_PREFIX}[{upper}] Fixture"),
+        "open",
+        format!("This {word} is part of #7687, **[CHIEF {upper}] Fixture**.\n"),
+    );
+    build_migration_audit_report(&request(snapshot(vec![parent], vec![], closed), vec![])).unwrap()
+}
+
+#[test]
+fn legacy_and_epic_wordings_audit_identically() {
+    let legacy = historical_report_in("umbrella");
+    assert_eq!(historical_report_in("epic"), legacy);
+    assert!(
+        render_migration_audit_json(&legacy).contains("\"historical_managed_leaves\":4"),
+        "{}",
+        render_migration_audit_json(&legacy)
+    );
 }
 
 #[test]

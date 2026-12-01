@@ -80,8 +80,9 @@ idle and `[DESIGNED]` titles are unchanged by that reset. A resulting
 `[DESIGNED] [LEAF OF N]` title is excluded from `/complete-umbrella` candidacy
 like `[DESIGNING]`, `[IMPLEMENTING]`, and open `[DONE]`.
 
-For a parent whose body declares a `#<N> [CHIEF UMBRELLA]` relationship, the
-ship driver also applies the following read-only Rust line-budget advisory.
+For a parent whose body declares a `#<N> [CHIEF UMBRELLA]` or
+`#<N> [CHIEF EPIC]` relationship, the ship driver also applies the following
+read-only Rust line-budget advisory.
 
 Immediately before that driver submits a queued or direct merge, it measures
 `git merge-base origin/main HEAD` to `HEAD` with

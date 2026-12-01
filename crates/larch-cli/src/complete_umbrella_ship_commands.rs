@@ -115,7 +115,7 @@ const STATE_KEYS: [&str; 14] = [
 ];
 
 static ISSUE_REFERENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#[1-9][0-9]*").expect("issue reference expression"));
-static CHIEF_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\[CHIEF[ \t]+UMBRELLA\]").expect("chief umbrella expression"));
+static CHIEF_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\[CHIEF[ \t]+(?:UMBRELLA|EPIC)\]").expect("chief umbrella expression"));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ShipMode {
@@ -1716,6 +1716,7 @@ mod tests {
     #[test]
     fn chief_marker_requires_a_complete_nearby_issue_reference() {
         assert!(chief_umbrella_reference("#7687 owns [CHIEF UMBRELLA] work"));
+        assert!(chief_umbrella_reference("#7687 owns [CHIEF EPIC] work"));
         assert!(!chief_umbrella_reference(&format!("#7687{}[CHIEF UMBRELLA]", "x".repeat(161))));
         assert!(!chief_umbrella_reference("[CHIEF UMBRELLA] without issue"));
     }

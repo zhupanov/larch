@@ -201,6 +201,11 @@ larch-logs/                 # session staging only
 
 `<RUN_ID>` is the UUID assigned at the start of each `/implement` session. Batch payload files under a run directory are redacted for secrets and tmpdir paths before archive publication. Universal lifecycle schema version 3 records publication mode and resolution identity. The underlying run-log manifest schema remains version 2 and keeps `operator_cwd` / `operator_repo_root` only as stable redacted placeholders (`"<OPERATOR_CWD>"`, `"<REPO_ROOT>"`) so durable logs preserve schema shape without exposing operator-local absolute paths. `scripts/larch.sh run-log manifest` is the single atomic schema-v2 manifest mutation path; see [Run-log CLI contract](run-log-cli.md#rust-owned-manifest-updates).
 
+The token-measurement reports treat the `umbrella` and `epic` skill
+directories as one skill, and `audit-umbrella` and `audit-epic` as another.
+They group each pair under the epic name. `complete-umbrella` runs keep their
+own name.
+
 Bgjob result envs and daemon logs are session-local routing inputs before
 run-log capture. They record `BGJOB_RC`, step-specific KVs, stdout, stderr, and
 registry state under the session tmpdir. Ship and publish steps render durable

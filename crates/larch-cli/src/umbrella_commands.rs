@@ -46,12 +46,12 @@ use larch_adapters::{
 use larch_core::{
     ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel, GitHubIssueState, GitHubService,
     ISSUE_DEDUP_LIMIT, IssueMutationField, IssueMutationRequest, ProposalRecord, RemoteLeaf,
-    ResolvedLeaf, UMBRELLA_PROPOSAL_TOKEN, UmbrellaSnapshot, check_leaf_cap,
-    classify_umbrella_source, completion_sentinel_for_record, emit_kv,
-    expected_completion_sentinel, is_managed_partition_title, is_positive_decimal,
-    is_umbrella_title, mark_leaf_in_flight, parse_drafted_proposal, parse_proposal,
-    prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved, render_proposal,
-    render_snapshot, validate_final_umbrella, verify_graph_state,
+    ResolvedLeaf, UmbrellaSnapshot, check_leaf_cap, classify_umbrella_source,
+    completion_sentinel_for_record, emit_kv, expected_completion_sentinel, has_proposal_token,
+    is_managed_partition_title, is_positive_decimal, is_umbrella_title, mark_leaf_in_flight,
+    parse_drafted_proposal, parse_proposal, prepare_proposal_from_batch, reconcile_in_flight,
+    record_leaf_resolved, render_proposal, render_snapshot, validate_final_umbrella,
+    verify_graph_state,
 };
 use serde_json::Value;
 use std::{
@@ -291,7 +291,7 @@ async fn read_source_snapshot(
     }
     let adoption_safe = subject.state == GitHubIssueState::Open
         && is_umbrella_title(&subject.title)
-        && !subject.body.contains(UMBRELLA_PROPOSAL_TOKEN)
+        && !has_proposal_token(&subject.body)
         && adoption_graph_is_unambiguous(service, cancellation, reference, number).await?;
     Ok(SnapshotRead {
         snapshot: UmbrellaSnapshot {

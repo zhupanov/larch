@@ -19,7 +19,7 @@ hooks:
 
 **MANDATORY: READ ENTIRE FILE before composing user-facing prose: `${CLAUDE_PLUGIN_ROOT}/skills/shared/readability-style.md`.**
 
-Complete one existing flat `[UMBRELLA]` issue without operator questions. Run its direct leaves serially in fresh dependency order. After all direct leaves close, audit the combined implementation inline. File and attach one new leaf for each concrete gap, then repeat until a fresh audit passes.
+Complete one existing flat `[UMBRELLA]` or `[EPIC]` issue without operator questions. Run its direct leaves serially in fresh dependency order. After all direct leaves close, audit the combined implementation inline. File and attach one new leaf for each concrete gap, then repeat until a fresh audit passes.
 
 **Anti-halt continuation reminder.** After every numbered-step `Bash` helper call returns, IMMEDIATELY continue with this skill's next numbered step or explicit loop-back. Do not end the turn on child output or helper stdout. The rule is subordinate to this file's hard-failure and loop directives. → shared/subskill-invocation.md#anti-halt
 

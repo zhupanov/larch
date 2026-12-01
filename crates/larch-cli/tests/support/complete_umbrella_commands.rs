@@ -1,7 +1,14 @@
 use super::*;
 use crate::github_service::with_test_github_service;
 use larch_adapters::github::OctocrabGitHubService;
-use larch_core::{is_transient_claude_api_error, parse_claude_envelope};
+use larch_core::{
+    epic_leaf_opening_text, is_transient_claude_api_error, parse_claude_envelope,
+    umbrella_leaf_opening_text,
+};
+
+fn umbrella_leaf_opening(umbrella: u64) -> String {
+    umbrella_leaf_opening_text(&umbrella.to_string())
+}
 use larch_test_support::{GitFixture, GitRepository, IssueServiceExchange, IssueServiceStub};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, sync::Arc};
@@ -3172,6 +3179,75 @@ async fn next_graph_reports_an_open_non_leaf_parent_blocker_separately() {
         ]
     );
     server.join().expect("orphan graph stub completed");
+}
+
+#[tokio::test]
+async fn mixed_legacy_and_epic_graphs_are_admitted() {
+    let legacy_opening = umbrella_leaf_opening(UMBRELLA);
+    let epic_opening = epic_leaf_opening_text(&UMBRELLA.to_string());
+    for (parent_title, opening) in [
+        ("[IMPLEMENTING] [UMBRELLA] Ship it", &epic_opening),
+        ("[IMPLEMENTING] [EPIC] Ship it", &legacy_opening),
+        ("[IMPLEMENTING] [EPIC] Ship it", &epic_opening),
+    ] {
+        let parent = issue_json(UMBRELLA, 400, parent_title, PROPOSAL_BODY, "open", BEFORE);
+        let leaf = issue_json(
+            LEAF,
+            410,
+            "[LEAF OF 40] Implement it",
+            &format!("{opening}\n\nWork remains."),
+            "open",
+            BEFORE,
+        );
+        let (client, server) = service(open_graph(&parent, &leaf));
+        let graph = read_graph(
+            &client,
+            &Cancellation::new(),
+            &repository(),
+            UMBRELLA,
+            &NetSignal::new(),
+        )
+        .await
+        .expect("a mixed-form graph is admitted");
+        assert_eq!(graph.leaves.len(), 1, "{parent_title}");
+        server.join().expect("mixed graph stub completed");
+    }
+
+    let parent = issue_json(
+        UMBRELLA,
+        400,
+        "[IMPLEMENTING] [UMBRELLA] Ship it",
+        PROPOSAL_BODY,
+        "open",
+        BEFORE,
+    );
+    let nested = issue_json(
+        99,
+        990,
+        "[EPIC] Nested child",
+        PROPOSAL_BODY,
+        "open",
+        BEFORE,
+    );
+    let (client, server) = service(vec![
+        response(200, &parent),
+        response(200, refs(&[(99, 990, "open")])),
+        response(200, refs(&[(99, 990, "open")])),
+        response(200, &nested),
+    ]);
+    let Err(error) = read_graph(
+        &client,
+        &Cancellation::new(),
+        &repository(),
+        UMBRELLA,
+        &NetSignal::new(),
+    )
+    .await
+    else {
+        panic!("an [EPIC] child must refuse as a nested umbrella");
+    };
+    assert_eq!(error, "nested umbrellas are not supported");
+    server.join().expect("nested epic stub completed");
 }
 
 #[tokio::test]

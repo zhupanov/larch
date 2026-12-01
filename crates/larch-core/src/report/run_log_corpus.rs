@@ -251,6 +251,35 @@ impl fmt::Display for RunLogTimeWindowError {
     }
 }
 impl Error for RunLogTimeWindowError {}
+/// Run-log skill names that are one skill: the legacy umbrella name, then the
+/// epic name. `complete-umbrella` is not renamed and keeps its own name.
+const RUN_LOG_SKILL_ALIASES: [[&str; 2]; 2] =
+    [["umbrella", "epic"], ["audit-umbrella", "audit-epic"]];
+
+/// Return every run-log skill directory name that holds runs of `skill`,
+/// `skill` itself first.
+#[must_use]
+pub fn run_log_skill_names(skill: &str) -> Vec<&str> {
+    let mut names = vec![skill];
+    if let Some(pair) = RUN_LOG_SKILL_ALIASES
+        .iter()
+        .find(|pair| pair.contains(&skill))
+    {
+        names.extend(pair.iter().copied().filter(|name| *name != skill));
+    }
+    names
+}
+
+/// Return the one name analyzers group a run-log skill under: the epic name
+/// for an umbrella/epic pair, otherwise `skill` itself.
+#[must_use]
+pub fn canonical_run_log_skill(skill: &str) -> &str {
+    RUN_LOG_SKILL_ALIASES
+        .iter()
+        .find(|pair| pair.contains(&skill))
+        .map_or(skill, |pair| pair[1])
+}
+
 /// Typed filters for [`RunLogCorpus::select`].
 #[derive(Clone, Debug, Default)]
 pub struct RunLogSelection {
@@ -1343,6 +1372,30 @@ mod timestamp_tests {
         assert_eq!(
             parse_timestamp("2026-08-14T12:00:00.9Z").map(utc_seconds_z),
             Some("2026-08-14T12:00:00Z".to_owned())
+        );
+    }
+}
+#[cfg(test)]
+mod alias_tests {
+    use super::{canonical_run_log_skill, run_log_skill_names};
+
+    #[test]
+    fn umbrella_and_epic_names_are_one_skill() {
+        assert_eq!(
+            run_log_skill_names("audit-epic"),
+            ["audit-epic", "audit-umbrella"]
+        );
+        assert_eq!(run_log_skill_names("umbrella"), ["umbrella", "epic"]);
+        assert_eq!(
+            run_log_skill_names("complete-umbrella"),
+            ["complete-umbrella"]
+        );
+        assert_eq!(canonical_run_log_skill("audit-umbrella"), "audit-epic");
+        assert_eq!(canonical_run_log_skill("umbrella"), "epic");
+        assert_eq!(canonical_run_log_skill("epic"), "epic");
+        assert_eq!(
+            canonical_run_log_skill("complete-umbrella"),
+            "complete-umbrella"
         );
     }
 }

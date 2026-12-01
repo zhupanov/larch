@@ -2,7 +2,7 @@
 
 use crate::{
     DESIGNED_PREFIX, DONE_PREFIX, GitHubIssue, GitHubIssueState, IMPLEMENTING_PREFIX,
-    UMBRELLA_PREFIX, UMBRELLA_PROPOSAL_MARKER,
+    first_line_opens_leaf, has_proposal_marker, strip_epic_title_prefix,
 };
 
 /// Open-leaf title prefix written while `/design` is in flight.
@@ -96,13 +96,16 @@ pub fn select_complete_umbrella_leaf(
 /// Return the exact active title for a managed umbrella.
 ///
 /// # Errors
-/// Rejects every title except a plain or already-active managed umbrella.
+/// Rejects every title except a plain or already-active managed umbrella. The
+/// `[UMBRELLA]` and `[EPIC]` identity prefixes are both accepted and kept.
 pub fn complete_umbrella_start_title(title: &str) -> Result<String, &'static str> {
-    let active = format!("{IMPLEMENTING_PREFIX}{UMBRELLA_PREFIX}");
-    if title.starts_with(&active) && title.len() > active.len() {
+    if title
+        .strip_prefix(IMPLEMENTING_PREFIX)
+        .is_some_and(has_epic_title_payload)
+    {
         return Ok(title.to_owned());
     }
-    if title.starts_with(UMBRELLA_PREFIX) && title.len() > UMBRELLA_PREFIX.len() {
+    if has_epic_title_payload(title) {
         return Ok(format!("{IMPLEMENTING_PREFIX}{title}"));
     }
     Err("parent title is not a managed umbrella")
@@ -112,23 +115,31 @@ pub fn complete_umbrella_start_title(title: &str) -> Result<String, &'static str
 ///
 /// # Errors
 /// Rejects every title except an active or already-completed managed umbrella.
+/// The `[UMBRELLA]` and `[EPIC]` identity prefixes are both accepted and kept.
 pub fn complete_umbrella_done_title(title: &str) -> Result<String, &'static str> {
-    let active = format!("{IMPLEMENTING_PREFIX}{UMBRELLA_PREFIX}");
-    let done = format!("{DONE_PREFIX}{UMBRELLA_PREFIX}");
-    if title.starts_with(&done) && title.len() > done.len() {
+    if title
+        .strip_prefix(DONE_PREFIX)
+        .is_some_and(has_epic_title_payload)
+    {
         return Ok(title.to_owned());
     }
     title
-        .strip_prefix(&active)
-        .filter(|rest| !rest.is_empty())
-        .map(|rest| format!("{done}{rest}"))
+        .strip_prefix(IMPLEMENTING_PREFIX)
+        .filter(|rest| has_epic_title_payload(rest))
+        .map(|rest| format!("{DONE_PREFIX}{rest}"))
         .ok_or("parent title is not an active managed umbrella")
 }
 
-/// Validate the durable `/umbrella` identity carried by the parent body.
+/// Report whether `title` is an epic identity prefix followed by a non-empty payload.
+fn has_epic_title_payload(title: &str) -> bool {
+    strip_epic_title_prefix(title).is_some_and(|rest| !rest.is_empty())
+}
+
+/// Validate the durable `/umbrella` identity carried by the parent body, in
+/// either the legacy umbrella or the new epic marker form.
 #[must_use]
 pub fn has_umbrella_proposal(body: &str) -> bool {
-    body.contains(UMBRELLA_PROPOSAL_MARKER)
+    has_proposal_marker(body)
 }
 
 /// Wire token for a child that died on a transient Claude API / connectivity blip.
@@ -293,12 +304,6 @@ pub fn complete_umbrella_relaunch_title(
     Err("leaf title is not an active, designed, or idle managed leaf")
 }
 
-/// Exact first body line required for one direct leaf.
-#[must_use]
-pub fn umbrella_leaf_opening(umbrella: u64) -> String {
-    format!("This is a leaf of umbrella #{umbrella}. Read the umbrella in full before acting.")
-}
-
 /// Validate the lifecycle identity of one umbrella parent.
 ///
 /// # Errors
@@ -357,8 +362,7 @@ pub fn validate_complete_umbrella_leaf(issue: &GitHubIssue, umbrella: u64) -> Re
             issue.number
         ));
     }
-    let opening = umbrella_leaf_opening(umbrella);
-    if issue.body.lines().next() != Some(opening.as_str()) {
+    if !first_line_opens_leaf(&issue.body, &umbrella.to_string()) {
         return Err(format!(
             "direct leaf #{} violates the exact first-line body invariant",
             issue.number
@@ -403,6 +407,11 @@ pub fn complete_umbrella_child_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{EPIC_PREFIX, UMBRELLA_PREFIX, epic_leaf_opening_text, umbrella_leaf_opening_text};
+
+    fn umbrella_leaf_opening(umbrella: u64) -> String {
+        umbrella_leaf_opening_text(&umbrella.to_string())
+    }
 
     fn leaf(title: &str, state: GitHubIssueState) -> GitHubIssue {
         GitHubIssue {
@@ -810,5 +819,36 @@ mod tests {
         assert!(validate_complete_umbrella_parent(&parent, false).is_ok());
         parent.title = "[BUG] Ship it".to_owned();
         assert!(validate_complete_umbrella_parent(&parent, false).is_err());
+    }
+
+    #[test]
+    fn epic_parents_and_leaves_are_admitted_like_legacy_ones() {
+        for prefix in [UMBRELLA_PREFIX, EPIC_PREFIX] {
+            let original = format!("{prefix}Ship it");
+            let active = complete_umbrella_start_title(&original).expect("start title");
+            assert_eq!(active, format!("{IMPLEMENTING_PREFIX}{original}"));
+            assert_eq!(complete_umbrella_start_title(&active), Ok(active.clone()));
+            let done = complete_umbrella_done_title(&active).expect("done title");
+            assert_eq!(done, format!("{DONE_PREFIX}{original}"));
+            assert_eq!(complete_umbrella_done_title(&done), Ok(done.clone()));
+            for title in [&original, &active, &done] {
+                let parent = leaf(title, GitHubIssueState::Open);
+                assert!(validate_complete_umbrella_parent(&parent, true).is_ok());
+            }
+            assert!(complete_umbrella_start_title(prefix).is_err());
+            assert!(complete_umbrella_done_title(&original).is_err());
+        }
+        assert!(has_umbrella_proposal("<!-- larch:umbrella-proposal v1 -->"));
+        assert!(has_umbrella_proposal("<!-- larch:epic-proposal v1 -->"));
+        assert!(!has_umbrella_proposal("larch:epic-proposal"));
+
+        for opening in [umbrella_leaf_opening(5), epic_leaf_opening_text("5")] {
+            let mut child = leaf("[LEAF OF 5] Task", GitHubIssueState::Open);
+            child.body = format!("{opening}\nDetails");
+            assert_eq!(validate_complete_umbrella_leaf(&child, 5), Ok(()));
+        }
+        let mut foreign = leaf("[LEAF OF 5] Task", GitHubIssueState::Open);
+        foreign.body = format!("{}\nDetails", epic_leaf_opening_text("6"));
+        assert!(validate_complete_umbrella_leaf(&foreign, 5).is_err());
     }
 }

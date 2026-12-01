@@ -12,11 +12,13 @@ use regex::Regex;
 
 use crate::{
     GitHubIssue, GitHubIssueState, GitHubRepositoryRef, MANAGED_PREFIXES, UMBRELLA_PREFIX,
-    has_managed_prefix, redact, redact_secrets,
+    has_managed_prefix, redact, redact_secrets, strip_epic_title_prefix,
 };
 
 /// Marker proving that `/umbrella` persisted its proposal in the parent body.
 pub const UMBRELLA_PROPOSAL_MARKER: &str = "<!-- larch:umbrella-proposal";
+/// Marker proving that the parent body carries its proposal in the new epic form.
+pub const EPIC_PROPOSAL_MARKER: &str = "<!-- larch:epic-proposal";
 const IMPLEMENTATION_LEASE_MARKER: &str = "implementation-lease";
 const PLAN_MARKER: &str = "plan";
 
@@ -457,7 +459,7 @@ fn validate_umbrella_conversion(
         || source_title.trim().is_empty()
         || requested_title != Some(expected_title.as_str())
         || redacted_title != requested_title
-        || !body.contains(UMBRELLA_PROPOSAL_MARKER)
+        || !has_proposal_marker(body)
         || (!before.body.is_empty() && !body.contains(&before.body))
     {
         return Err(IssueMutationError::new("invalid-umbrella-conversion"));
@@ -473,20 +475,26 @@ fn validate_umbrella_adoption(
 ) -> Result<(), IssueMutationError> {
     let requested_title = request.title.as_deref();
     let redacted_title = redacted.title.as_deref();
-    let Some(source_title) = before.title.strip_prefix(UMBRELLA_PREFIX) else {
+    let Some(source_title) = strip_epic_title_prefix(&before.title) else {
         return Err(IssueMutationError::new("invalid-umbrella-adoption"));
     };
     if before.state != GitHubIssueState::Open
         || source_title.trim().is_empty()
-        || before.body.contains(UMBRELLA_PROPOSAL_MARKER)
+        || has_proposal_marker(&before.body)
         || requested_title != Some(before.title.as_str())
         || redacted_title != requested_title
-        || !body.contains(UMBRELLA_PROPOSAL_MARKER)
+        || !has_proposal_marker(body)
         || (!before.body.is_empty() && !body.contains(&before.body))
     {
         return Err(IssueMutationError::new("invalid-umbrella-adoption"));
     }
     Ok(())
+}
+
+/// Report whether `body` carries the proposal record marker in either form.
+#[must_use]
+pub fn has_proposal_marker(body: &str) -> bool {
+    body.contains(UMBRELLA_PROPOSAL_MARKER) || body.contains(EPIC_PROPOSAL_MARKER)
 }
 
 fn umbrella_source_title(title: &str) -> Option<&str> {
@@ -986,6 +994,49 @@ mod tests {
                 .reason(),
             "invalid-umbrella-adoption"
         );
+    }
+
+    #[test]
+    fn umbrella_adoption_reads_epic_titles_and_both_proposal_markers() {
+        for (title, marker) in [
+            ("[EPIC] External split", "<!-- larch:epic-proposal v1 -->\n"),
+            (
+                "[EPIC] External split",
+                "<!-- larch:umbrella-proposal v1 -->\n",
+            ),
+            (
+                "[UMBRELLA] External split",
+                "<!-- larch:epic-proposal v1 -->\n",
+            ),
+        ] {
+            let mut before = snapshot();
+            before.title = String::from(title);
+            before.body = String::from("External context\n");
+            let mut request = title_request();
+            request.fields = BTreeSet::from([
+                IssueMutationField::Title,
+                IssueMutationField::Body,
+                IssueMutationField::UmbrellaAdoption,
+            ]);
+            request.title = Some(before.title.clone());
+            request.body = Some(format!("{}{marker}", before.body));
+            let redacted = request.clone();
+            assert_eq!(
+                verify_authorized_body_change(&request, &redacted, &before)
+                    .expect("the guarded adoption is valid"),
+                request.body,
+                "{title} {marker}"
+            );
+
+            let mut recorded = before;
+            recorded.body.push_str(marker);
+            assert_eq!(
+                verify_authorized_body_change(&redacted, &redacted, &recorded)
+                    .expect_err("a recorded epic resumes instead of adopting")
+                    .reason(),
+                "invalid-umbrella-adoption"
+            );
+        }
     }
 
     #[test]

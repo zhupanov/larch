@@ -64,7 +64,7 @@ static LEAF_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static DIRECT_LEAF_OPENING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^This is a leaf of umbrella #([1-9][0-9]*)\. Read the umbrella in full before acting\.$",
+        r"^This is a leaf of (?:umbrella #([1-9][0-9]*)\. Read the umbrella|epic #([1-9][0-9]*)\. Read the epic) in full before acting\.$",
     )
     .expect("direct leaf expression is valid")
 });
@@ -96,15 +96,15 @@ static FINDING_ISSUE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\bissue=#([1-9][0-9]*)\b").expect("finding issue expression is valid")
 });
 static CHIEF_DIRECT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"chief[ \t]+umbrella:[ \t]*#([1-9][0-9]*)")
+    Regex::new(r"chief[ \t]+(?:umbrella|epic):[ \t]*#([1-9][0-9]*)")
         .expect("chief direct expression is valid")
 });
 static CHIEF_REVERSED_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"#([1-9][0-9]*)[ \t]+chief[ \t]+umbrella")
+    Regex::new(r"#([1-9][0-9]*)[ \t]+chief[ \t]+(?:umbrella|epic)")
         .expect("chief reversed expression is valid")
 });
 static PARENT_CHIEF_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"#([1-9][0-9]*)[^\r\n]{0,160}\[chief[ \t]+umbrella\]")
+    Regex::new(r"#([1-9][0-9]*)[^\r\n]{0,160}\[chief[ \t]+(?:umbrella|epic)\]")
         .expect("parent chief expression is valid")
 });
 
@@ -801,7 +801,10 @@ fn historical_leaves(
         .collect()
 }
 
-fn is_chief_migration_leaf(issue: &MigrationIssueSnapshot, chief_issue: u64) -> bool {
+/// Report whether `issue` is a `[LEAF OF N]` whose body names `chief_issue` as
+/// its chief umbrella or chief epic, in either reference order.
+#[must_use]
+pub fn is_chief_migration_leaf(issue: &MigrationIssueSnapshot, chief_issue: u64) -> bool {
     LEAF_TITLE_RE.is_match(&issue.title.to_ascii_lowercase())
         && chief_reference_present(&issue.body, chief_issue)
 }
@@ -842,7 +845,7 @@ fn direct_parent_umbrella(body: &str) -> Option<u64> {
     let first = crate::split_text_lines(body).into_iter().next()?;
     DIRECT_LEAF_OPENING_RE
         .captures(first)
-        .and_then(|captures| captures.get(1))
+        .and_then(|captures| captures.get(1).or_else(|| captures.get(2)))
         .and_then(|capture| capture.as_str().parse().ok())
 }
 
