@@ -172,4 +172,88 @@ mod github_run_forge_tests {
             FailureKind::Other
         );
     }
+
+    /// A service whose answers depend only on the method and path; `graphql`
+    /// is the answer to every GraphQL request.
+    fn routed(graphql: &'static str) -> OctocrabGitHubService {
+        use http_body_util::Full;
+        let client = octocrab::OctocrabBuilder::new_empty()
+            .with_service(tower::service_fn(move |request: http::Request<octocrab::OctoBody>| {
+                let path = request.uri().path().to_owned();
+                let (status, body): (u16, String) = match (request.method().as_str(), path.as_str()) {
+                    (_, "/graphql") => (200, graphql.to_owned()),
+                    ("GET", "/repos/o/r/issues/7") => (200, json!({
+                        "repository_url": "https://api.github.com/repos/o/r", "number": 7, "title": "T",
+                        "body": "```reformat\nmake fmt\n```\n", "state": "open", "author_association": "MEMBER",
+                        "labels": [], "html_url": "u"
+                    }).to_string()),
+                    ("GET", "/repos/o/r/pulls/7") => (200, json!({
+                        "state": "open", "merged": false, "head": {"sha": "abc1234", "ref": "b"},
+                        "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
+                    }).to_string()),
+                    ("GET", "/repos/o/r/compare/main...abc1234") => (200, json!({
+                        "behind_by": 2, "merge_base_commit": {"sha": "base123"}, "files": []
+                    }).to_string()),
+                    ("PUT", "/repos/o/r/pulls/7/merge") => (403, json!({"message": "Resource not accessible"}).to_string()),
+                    _ => (404, "{}".to_owned()),
+                };
+                std::future::ready(Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(Full::new(bytes::Bytes::from(body)))
+                        .expect("response"),
+                ))
+            }))
+            .with_auth(octocrab::AuthState::None)
+            .build()
+            .expect("client");
+        OctocrabGitHubService::with_test_client(client)
+    }
+
+    #[test]
+    fn trust_fails_closed_a_stale_base_is_behind_and_a_denied_merge_is_denied() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(routed_checks());
+    }
+
+    async fn routed_checks() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let failing = routed(r#"{"errors":[{"message":"no access"}]}"#);
+        let forge = GitHubRunForge::new(&failing, &cancellation);
+        let issue = forge.read_issue("o/r#7").await.expect("issue");
+        assert!(issue.author_trusted, "a member author is trusted");
+        assert!(
+            !issue.editor_trusted,
+            "a failed editor lookup leaves the edit untrusted"
+        );
+        let change = forge.read_change("o/r#7").await.expect("change");
+        assert_eq!(
+            change.mergeable,
+            Mergeability::Behind,
+            "the base is ahead of the head"
+        );
+        assert_eq!(change.merge_base.as_deref(), Some("base123"));
+        let denied = forge
+            .merge("o/r#7", "abc1234", MergeMethod::Squash)
+            .await
+            .expect_err("denied");
+        assert_eq!(denied.kind, FailureKind::Denied);
+        let never_edited = routed(r#"{"data":{"repository":{"issue":{"editor":null}}}}"#);
+        let forge = GitHubRunForge::new(&never_edited, &cancellation);
+        assert!(
+            forge
+                .read_issue("o/r#7")
+                .await
+                .expect("issue")
+                .editor_trusted,
+            "an unedited issue is the author's"
+        );
+        assert_eq!(
+            editor_login(&json!({"repository": {"issue": {"editor": {"login": "eve"}}}}))
+                .as_deref(),
+            Some("eve")
+        );
+    }
 }

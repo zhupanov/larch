@@ -1,5 +1,11 @@
 # Skill step: {{description}}
 
+**Consumer**: The skill-step agent (level 3) the session agent starts for a skill step.
+
+**Contract**: Run one named skill end to end and hand back what it merged, waits on, stopped, and filed.
+
+**When to load**: Filled by `implement-epic brief --role skill`.
+
 You run one skill end to end for step {{step}}, with all the skill's own guards. {{note_line}}
 
 Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.

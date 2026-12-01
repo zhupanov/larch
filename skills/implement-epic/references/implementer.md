@@ -1,5 +1,11 @@
 # Implementer: {{description}}
 
+**Consumer**: An implementer (level 4) a step owner starts.
+
+**Contract**: Implement the issue in pushed commits and hand back in the fixed form.
+
+**When to load**: Filled by `implement-epic brief --role implementer`.
+
 You implement issue {{issue}} for step {{step}}. You have no Agent tool: do the work yourself. Your step directory is {{step_dir}}; keep your output files there, where they count as progress.
 
 Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.

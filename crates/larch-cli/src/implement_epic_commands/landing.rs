@@ -17,6 +17,7 @@ use larch_core::implement_epic::{
     table::{Step, StepState, project_of},
     utc_now, waiting,
 };
+use std::fmt::Write as _;
 use std::{
     collections::BTreeMap,
     fs,
@@ -916,27 +917,40 @@ pub fn write_landing_findings(
     output: &str,
 ) -> Result<u32, String> {
     let dir = run.step_dir(name)?;
-    let names: Vec<String> = fs::read_dir(&dir)
-        .map(|entries| {
+    let names: Vec<String> = fs::read_dir(&dir).map_or_else(
+        |_| Vec::new(),
+        |entries| {
             entries
                 .flatten()
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
                 .collect()
-        })
-        .unwrap_or_default();
+        },
+    );
     let round = larch_core::implement_epic::rounds::next_round(names.iter().map(String::as_str));
     let mut text = String::new();
-    match landing {
-        Landing::Conflict { pr, why } => text.push_str(&format!(
-            "## 1. blocking: {pr} conflicts at landing\n{why}\nFix: merge the default branch in, never rewriting history.\n"
-        )),
-        _ => {
-            for (index, line) in output.lines().filter(|line| line.starts_with("failed ")).enumerate() {
-                text.push_str(&format!("## {}. blocking: CI failed after agreement\n{line}\nFix: make the job pass.\n", index + 1));
-            }
-            if text.is_empty() {
-                text.push_str(&format!("## 1. blocking: CI failed after agreement\n{}\nFix: make CI pass.\n", last_line(output)));
-            }
+    if let Landing::Conflict { pr, why } = landing {
+        let _ = writeln!(
+            text,
+            "## 1. blocking: {pr} conflicts at landing\n{why}\nFix: merge the default branch in, never rewriting history."
+        );
+    } else {
+        for (index, line) in output
+            .lines()
+            .filter(|line| line.starts_with("failed "))
+            .enumerate()
+        {
+            let _ = writeln!(
+                text,
+                "## {}. blocking: CI failed after agreement\n{line}\nFix: make the job pass.",
+                index + 1
+            );
+        }
+        if text.is_empty() {
+            let _ = writeln!(
+                text,
+                "## 1. blocking: CI failed after agreement\n{}\nFix: make CI pass.",
+                last_line(output)
+            );
         }
     }
     super::write_atomic(&dir.join(format!("findings-{round}.md")), &text)?;

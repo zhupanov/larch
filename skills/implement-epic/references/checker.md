@@ -1,5 +1,11 @@
 # Checker: {{description}}
 
+**Consumer**: A checker (level 4) a step owner starts after a fix.
+
+**Contract**: Judge the fix's answers and write what is still open.
+
+**When to load**: Filled by `implement-epic brief --role checker`.
+
 You check the fix of round {{round}} for step {{step}} (issue {{issue}}) on PRs {{prs}}, now at {{heads}}. You have no Agent tool: check it yourself, in a fresh clone. Keep scratch files in the clone's `.git/scratch/`, never in {{step_dir}}.
 
 Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.

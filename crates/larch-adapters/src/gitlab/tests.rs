@@ -1405,7 +1405,7 @@ mod gitlab_tests {
             .expect("closed");
         let epic = GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id");
         let read = harness
-            .run(client.work_item_notes(epic.clone(), &NeverCancelled))
+            .run(client.work_item_notes(epic, &NeverCancelled))
             .expect("notes");
         assert_eq!(read.len(), 1, "system notes are skipped");
         assert_eq!((read[0].author_id, read[0].body.as_str()), (3, "hi"));
@@ -1425,6 +1425,67 @@ mod gitlab_tests {
             harness
                 .run(client.update_issue_note(&project(), 3, 12, " ", &NeverCancelled))
                 .is_err()
+        );
+        harness.finish();
+    }
+
+    #[test]
+    fn the_run_forge_fails_closed_on_editor_lookups_and_flags_a_stale_base() {
+        use larch_core::implement_epic::forge::{Mergeability, RunForge};
+        let issue = r#"{"id":1003,"iid":3,"project_id":42,"title":"Issue 3","description":"b",
+            "state":"closed","labels":[],"author":{"id":1,"username":"ann"},
+            "web_url":"https://gitlab.example.com/group/sub/project/-/issues/3"}"#;
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &format!("{P}/issues/3"), 200, issue),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/members/all/1"),
+                    200,
+                    r#"{"id":1,"username":"ann","access_level":30}"#,
+                ),
+                Exchange::new("POST", GQL, 200, r#"{"errors":[{"message":"no access"}]}"#),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("abc", "mergeable", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    r#"{"id":42,"path_with_namespace":"group/sub/project","default_branch":"main","merge_method":"merge"}"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/repository/branches/main"),
+                    200,
+                    r#"{"name":"main","commit":{"id":"tip"}}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let read = harness
+            .run(forge.read_issue("group/sub/project#3"))
+            .expect("issue");
+        assert!(read.author_trusted, "a Developer author is trusted");
+        assert!(
+            !read.editor_trusted,
+            "a failed editor lookup leaves the edit untrusted"
+        );
+        let change = harness
+            .run(forge.read_change("group/sub/project!7"))
+            .expect("change");
+        assert_eq!(
+            change.mergeable,
+            Mergeability::Behind,
+            "the base moved past the head"
         );
         harness.finish();
     }
