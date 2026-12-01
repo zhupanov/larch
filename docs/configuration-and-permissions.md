@@ -28,6 +28,7 @@ Residual non-Rust Git owners are listed in
 ```json
 "Skill(alias)",
 "Skill(audit-epic)",
+"Skill(audit-implement-epic)",
 "Skill(audit-umbrella)",
 "Skill(block-issue)",
 "Skill(bug)",
@@ -43,6 +44,7 @@ Residual non-Rust Git owners are listed in
 "Skill(issue)",
 "Skill(larch:alias)",
 "Skill(larch:audit-epic)",
+"Skill(larch:audit-implement-epic)",
 "Skill(larch:audit-umbrella)",
 "Skill(larch:block-issue)",
 "Skill(larch:bug)",
@@ -75,6 +77,8 @@ Strict-permissions consumers invoking `/rejected-analysis` also need `Skill(issu
 Strict-permissions consumers invoking `/debate` need `Skill(issue)` and `Skill(larch:issue)` for free-form source creation and proposal filing. They must also expose the Agent and `SendMessage` tool surfaces for the persistent Claude seat. Missing `SendMessage` is a pre-title hard failure, not a fresh-agent fallback.
 
 `/audit-epic` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, `Write`, `Grep`, and `Glob` permission surfaces. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
+
+`/audit-implement-epic` has no child Skill invocation either. It needs its own paired Skill entries plus `Bash`, `Read`, and `Write`. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
 
 The legacy `/umbrella`, `/audit-umbrella`, and `/complete-umbrella` aliases forward to `/epic`, `/audit-epic`, and `/implement-epic` through the Skill tool, so a consumer that keeps using them needs the paired Skill entries for both the alias and its target.
 

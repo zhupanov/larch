@@ -1696,6 +1696,21 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "loop-answer",
     ),
     CleanInstallCase::new(
+        "clean-install-audit-implement-epic-collect",
+        "audit-implement-epic",
+        "collect",
+    ),
+    CleanInstallCase::new(
+        "clean-install-audit-implement-epic-rounds",
+        "audit-implement-epic",
+        "rounds",
+    ),
+    CleanInstallCase::new(
+        "clean-install-audit-implement-epic-check",
+        "audit-implement-epic",
+        "check",
+    ),
+    CleanInstallCase::new(
         "clean-install-untrusted-content-block",
         "untrusted",
         "content-block",

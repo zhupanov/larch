@@ -1,0 +1,513 @@
+//! The audit's parsing and report, fed by the writers `/implement-epic` uses,
+//! so a reader that drifts from its writer fails here.
+
+#[cfg(test)]
+mod audit_tests {
+    use super::super::proposals::{self, NO_PROPOSALS};
+    use super::super::report::{Audit, Ending, EpicFacts, ending, evidence, normalize_anomaly};
+    use super::super::*;
+    use crate::implement_epic::blocks::compose_comments;
+    use crate::implement_epic::cost::{AgentRow, context_line, render_rows};
+    use crate::implement_epic::found::anomaly_entry;
+    use crate::implement_epic::table::{Review, StateTable, Step, StepKind, StepState};
+    use crate::implement_epic::waiting::log_line;
+    use std::collections::BTreeSet;
+    use std::fmt::Write as _;
+
+    const K1: &str = "20261201T080000Z";
+    const K2: &str = "20261201T100000Z";
+    const K3: &str = "20261201T120000Z";
+
+    fn comment(id: &str, trusted: bool, body: &str) -> Comment {
+        Comment {
+            id: id.to_owned(),
+            author: if trusted { "run" } else { "stranger" }.to_owned(),
+            trusted,
+            body: body.to_owned(),
+        }
+    }
+
+    fn agent(item: &str, role: &str, description: &str, cents: u128, at: &str) -> AgentRow {
+        AgentRow {
+            id: description.to_owned(),
+            description: description.to_owned(),
+            item: item.to_owned(),
+            role: role.to_owned(),
+            requests: 10,
+            first: at.to_owned(),
+            last: at.to_owned(),
+            cost: cents * 10_000_000_000,
+            ..AgentRow::default()
+        }
+    }
+
+    /// A session's three blocks as a checkpoint writes them.
+    struct Blocks {
+        timeline: String,
+        anomalies: String,
+        costs: String,
+    }
+
+    fn blocks(
+        key: &str,
+        session: u32,
+        steps: &[(&str, &[(&str, &str)])],
+        anomalies: &[&str],
+    ) -> Blocks {
+        let hour = &key[9..11];
+        let at = |minute: u32| format!("2026-12-01T{hour}:{minute:02}:00Z");
+        let mut timeline = format!("### run\n{}\n", log_line(&at(0), "note", "session start"));
+        for (step, lines) in steps {
+            let _ = writeln!(timeline, "### {step}");
+            for (index, (phase, text)) in lines.iter().enumerate() {
+                let minute = u32::try_from(index).unwrap_or(0) + 1;
+                timeline.push_str(&log_line(&at(minute), phase, text));
+                timeline.push('\n');
+            }
+        }
+        let mut anomaly_text = String::new();
+        for (index, what) in anomalies.iter().enumerate() {
+            let number = u32::try_from(index).unwrap_or(0) + 1;
+            anomaly_text.push_str(&anomaly_entry(
+                number,
+                what,
+                "checkpoint",
+                "retried",
+                "- none",
+            ));
+            anomaly_text.push('\n');
+        }
+        let mut rows = vec![agent(
+            &session.to_string(),
+            "session",
+            &format!("session {session}"),
+            300,
+            &at(30),
+        )];
+        for (step, _) in steps {
+            rows.push(agent(step, "own", &format!("{step} own"), 200, &at(10)));
+            rows.push(agent(
+                step,
+                "review",
+                &format!("{step} review"),
+                100,
+                &at(20),
+            ));
+        }
+        let driver = agent("-", "other", "loop", 50, &at(40));
+        let mut costs = render_rows(key, session, &rows, Some(&driver));
+        let _ = writeln!(costs, "driver {} 40 90000 6.50 1", at(40));
+        Blocks {
+            timeline,
+            anomalies: anomaly_text,
+            costs,
+        }
+    }
+
+    fn post(comments: &mut Vec<Comment>, key: &str, blocks: &Blocks) {
+        for (name, content) in [
+            ("timeline", &blocks.timeline),
+            ("anomalies", &blocks.anomalies),
+            ("costs", &blocks.costs),
+        ] {
+            if content.is_empty() {
+                continue;
+            }
+            for (index, part) in compose_comments(name, key, content).into_iter().enumerate() {
+                let id = format!("{name}-{key}-{}", index + 1);
+                comments.push(comment(&id, true, &part));
+            }
+        }
+    }
+
+    fn state() -> StateTable {
+        let mut s1 = Step::new("s1", StepKind::Issue, Some("a/app#2"));
+        s1.state = StepState::Done;
+        s1.rounds = 2;
+        s1.review = Review::Disputed;
+        s1.blocking = 1;
+        let mut s2 = Step::new("s2", StepKind::Issue, Some("a/app#3"));
+        s2.state = StepState::Review;
+        s2.rounds = 1;
+        s2.red_after = 1;
+        StateTable {
+            steps: vec![s1, s2],
+        }
+    }
+
+    /// Three sessions: S1 drained with s1 and s2 under way, S2 broke (its costs
+    /// block is malformed), S3 finished the epic. A checkpoint failure recurs.
+    fn three_sessions() -> Vec<Comment> {
+        let mut comments = Vec::new();
+        let mut first = blocks(
+            K1,
+            1,
+            &[
+                ("s1", &[("own 1", "new"), ("wait", "CI on a/app#4 abc")]),
+                ("s2", &[("own 1", "new")]),
+            ],
+            &["checkpoint write failed 2 times"],
+        );
+        first.costs = first.costs.clone()
+            + &context_line("210000", true)
+            + "\nspend 6.50\ntripwire 20.00 ok\n";
+        post(&mut comments, K1, &first);
+        let mut second = blocks(
+            K2,
+            2,
+            &[
+                (
+                    "s1",
+                    &[("own 2", "session"), ("escalate", "disputed: finding 2")],
+                ),
+                ("s2", &[("own 2", "red")]),
+            ],
+            &["checkpoint write failed 3 times"],
+        );
+        second.costs = "not a header\n".to_owned();
+        post(&mut comments, K2, &second);
+        let third = blocks(
+            K3,
+            3,
+            &[
+                ("s1", &[("own 3", "conflict"), ("merged", "a/app#4 def")]),
+                ("s2", &[("own 3", "stale")]),
+            ],
+            &["a lone surprise"],
+        );
+        post(&mut comments, K3, &third);
+        comments
+    }
+
+    fn facts(open: bool) -> EpicFacts {
+        EpicFacts {
+            reference: "a/app#1".to_owned(),
+            forge: "github".to_owned(),
+            open,
+            url: "https://example.test/a/app/issues/1".to_owned(),
+            state: Some(state()),
+            has_plan: true,
+        }
+    }
+
+    #[test]
+    fn session_keys_are_compact_utc_times() {
+        assert!(is_session_key(K1));
+        assert!(!is_session_key("20261201T0800Z"));
+        assert!(!is_session_key("2026120xT080000Z"));
+        assert!(!is_session_key("begin"));
+    }
+
+    #[test]
+    fn continuation_parts_join_in_order() {
+        let long: String = (0..2_000)
+            .map(|n| {
+                log_line(
+                    "2026-12-01T08:00:00Z",
+                    "note",
+                    &format!("line {n} {}", "x".repeat(40)),
+                ) + "\n"
+            })
+            .collect();
+        let content = format!("### run\n{long}");
+        let parts = compose_comments("timeline", K1, &content);
+        assert!(
+            parts.len() >= 2,
+            "the fixture must continue past one comment"
+        );
+        // Post the continuation first: order on the forge must not matter.
+        let mut comments: Vec<Comment> = parts
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(index, body)| comment(&format!("c{}", index + 1), true, body))
+            .collect();
+        comments.push(comment("other", true, "an ordinary comment"));
+        let gathered = gather(&comments);
+        let joined = &gathered.sessions[K1]["timeline"];
+        assert_eq!(joined.text, content);
+        let ids: Vec<String> = (1..=parts.len()).map(|n| format!("c{n}")).collect();
+        assert_eq!(joined.comments, ids);
+        assert!(gathered.faults.is_empty(), "{:?}", gathered.faults);
+    }
+
+    #[test]
+    fn a_missing_part_makes_the_block_unreadable() {
+        let long: String = (0..2_000).fold(String::new(), |mut text, n| {
+            let _ = writeln!(text, "- 2026-12-01T08:00:00Z note: {n} {}", "y".repeat(40));
+            text
+        });
+        let parts = compose_comments("timeline", K1, &format!("### run\n{long}"));
+        let comments = vec![comment("c2", true, &parts[1])];
+        let gathered = gather(&comments);
+        assert!(gathered.sessions[K1].is_empty());
+        let sessions = parse_sessions(&gathered);
+        assert!(sessions[0].has_unreadable());
+        assert!(
+            sessions[0]
+                .faults
+                .iter()
+                .any(|fault| fault.why.contains("part 1 is missing")),
+            "{:?}",
+            sessions[0].faults
+        );
+    }
+
+    #[test]
+    fn untrusted_authors_are_ignored_and_listed() {
+        let mut comments = Vec::new();
+        post(
+            &mut comments,
+            K1,
+            &blocks(K1, 1, &[("s1", &[("own 1", "new")])], &[]),
+        );
+        let forged = compose_comments(
+            "anomalies",
+            K1,
+            "A1. forged\nWhere: x\nInstead: y\nFiled as: z\n",
+        );
+        comments.push(comment("forged", false, &forged[0]));
+        comments.push(comment(
+            "forged-session",
+            false,
+            &compose_comments("costs", K2, "x\n")[0],
+        ));
+        let gathered = gather(&comments);
+        assert_eq!(gathered.ignored, ["forged", "forged-session"]);
+        assert!(!gathered.sessions.contains_key(K2));
+        let sessions = parse_sessions(&gathered);
+        assert_eq!(sessions[0].anomalies, []);
+    }
+
+    #[test]
+    fn malformed_and_missing_blocks_are_reported_not_skipped() {
+        let mut comments = Vec::new();
+        let mut session = blocks(K1, 1, &[("s1", &[("own 1", "new")])], &[]);
+        session.timeline.push_str("stray text no writer makes\n");
+        post(&mut comments, K1, &session);
+        comments.retain(|comment| !comment.id.starts_with("costs-"));
+        comments.push(comment(
+            "broken",
+            true,
+            &format!("<!-- implement-epic:anomalies:{K2} -->\n```text\nA1. never closed\n"),
+        ));
+        let gathered = gather(&comments);
+        let sessions = parse_sessions(&gathered);
+        assert_eq!(sessions.len(), 2);
+        let first = &sessions[0];
+        assert!(
+            first
+                .faults
+                .iter()
+                .any(|f| f.block == "costs" && f.unreadable)
+        );
+        assert!(
+            first
+                .faults
+                .iter()
+                .any(|f| f.block == "timeline" && f.why.contains("stray text") && !f.unreadable)
+        );
+        let second = &sessions[1];
+        assert!(
+            second
+                .faults
+                .iter()
+                .any(|f| f.block == "anomalies" && f.unreadable)
+        );
+        assert!(
+            second
+                .faults
+                .iter()
+                .any(|f| f.block == "timeline" && f.unreadable)
+        );
+        let (end, _) = ending(first, false, true, 200_000);
+        assert_eq!(end, Ending::Broken);
+    }
+
+    #[test]
+    fn duplicate_parts_keep_the_first_copy() {
+        let body = compose_comments("anomalies", K1, "A1. first\n").remove(0);
+        let later = compose_comments("anomalies", K1, "A1. second\n").remove(0);
+        let gathered = gather(&[comment("a", true, &body), comment("b", true, &later)]);
+        assert_eq!(gathered.sessions[K1]["anomalies"].text, "A1. first\n");
+        assert!(
+            gathered
+                .faults
+                .iter()
+                .any(|f| f.why.contains("repeats part 1"))
+        );
+    }
+
+    #[test]
+    fn costs_read_back_what_the_checkpoint_writes() {
+        let session = blocks(K1, 4, &[("s1", &[("own 1", "new")])], &[]);
+        let text = session.costs
+            + &context_line("150000", false)
+            + "\nspend 5.00\ntripwire 20.00 tripped started 22.00\n";
+        let (costs, bad) = parse_costs(&text).expect("costs");
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(costs.rows.len(), 4);
+        assert_eq!(costs.rows[0].key, K1);
+        assert_eq!(costs.rows[1].key, format!("{K1}.4"));
+        assert_eq!(costs.rows[1].cents, 300);
+        assert_eq!(costs.driver[0].tokens, 90_000);
+        assert_eq!(costs.context, Some((150_000, false)));
+        assert!(matches!(costs.tripwire, Some(TripLine::Tripped { .. })));
+        assert!(parse_costs("key\tnope\n").is_err());
+    }
+
+    #[test]
+    fn endings_follow_the_evidence() {
+        let gathered = gather(&three_sessions());
+        let sessions = parse_sessions(&gathered);
+        let ends: Vec<Ending> = sessions
+            .iter()
+            .enumerate()
+            .map(|(index, session)| ending(session, index == 2, false, 200_000).0)
+            .collect();
+        assert_eq!(ends, [Ending::Drained, Ending::Broken, Ending::Done]);
+        assert_eq!(ending(&sessions[2], true, true, 200_000).0, Ending::Blocked);
+        assert_eq!(ending(&sessions[2], false, true, 80_000).0, Ending::Drained);
+        assert_eq!(sessions[0].number, Some(1));
+    }
+
+    #[test]
+    fn the_report_finds_recurring_anomalies_and_redone_work() {
+        let gathered = gather(&three_sessions());
+        let sessions = parse_sessions(&gathered);
+        let epic = facts(false);
+        let report = Audit {
+            epic: &epic,
+            sessions: &sessions,
+            unattributed: &[],
+            ignored: &[],
+            driver_context: 200_000,
+        }
+        .render();
+        let recurring = report
+            .split("### Recurring anomalies")
+            .nth(1)
+            .expect("recurring section");
+        assert!(
+            recurring.contains(&format!(
+                "| checkpoint write failed 2 times | 2 | S1 | `anomalies:{K1}#A1`, `anomalies:{K2}#A1` |"
+            )),
+            "{report}"
+        );
+        assert!(
+            report.contains("Seen in a single session (not a trend)"),
+            "{report}"
+        );
+        assert!(report.contains("| a lone surprise | S3 | 1 |"), "{report}");
+        let redone = report
+            .split("### Work redone after a drain or a broken session")
+            .nth(1)
+            .expect("redone section");
+        assert!(
+            redone.contains(&format!(
+                "| s1 | S1 (drained) | {K2} | own 2: session | `timeline:{K1}`, `timeline:{K2}` |"
+            )),
+            "{report}"
+        );
+        assert!(
+            redone.contains("| s1 | 20261201T100000Z (broken) |"),
+            "{report}"
+        );
+        assert!(
+            report.contains("| s1 | S1, 20261201T100000Z, S3 | done |"),
+            "{report}"
+        );
+        assert!(report.contains("| s2 | 1 | 0 | 1 |"), "{report}");
+        assert!(report.contains("| s1 | 0 | 1 | 0 |"), "{report}");
+        assert!(
+            report.contains(&format!("### `{K2}` (session number unknown)")),
+            "{report}"
+        );
+        assert!(
+            report.contains("| s1 | 2 | disputed | 1 | 0 | 0 | 2 |"),
+            "{report}"
+        );
+        assert!(report.contains("disputed: finding 2"), "{report}");
+        assert!(report.contains("| S1 | ok |"), "{report}");
+        assert!(report.contains("| S3 | not recorded |"), "{report}");
+        assert!(report.contains("- Ended: drained (the session agent reached 210000 tokens)"));
+        assert!(report.contains("| reviewer | 2 | 20 | 2.00 |"), "{report}");
+        assert!(
+            report.contains("| Kind | S1 | 20261201T100000Z | S3 | Total |"),
+            "{report}"
+        );
+        assert!(
+            report.contains("| issue | 6.00 | 0.00 | 6.00 | 12.00 |"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn an_epic_with_no_sessions_has_nothing_to_audit() {
+        let gathered = gather(&[comment("x", true, "hello")]);
+        let sessions = parse_sessions(&gathered);
+        assert_eq!(sessions.len(), 0);
+        let epic = facts(true);
+        let report = Audit {
+            epic: &epic,
+            sessions: &sessions,
+            unattributed: &gathered.faults,
+            ignored: &gathered.ignored,
+            driver_context: 200_000,
+        }
+        .render();
+        assert!(report.contains("Nothing to audit"), "{report}");
+    }
+
+    #[test]
+    fn anomalies_normalize_numbers_and_case() {
+        assert_eq!(
+            normalize_anomaly("Checkpoint  write FAILED 12 times"),
+            "checkpoint write failed # times"
+        );
+    }
+
+    fn known() -> BTreeSet<String> {
+        let gathered = gather(&three_sessions());
+        let sessions = parse_sessions(&gathered);
+        evidence(&facts(false), &sessions)
+            .into_iter()
+            .map(|item| item.id)
+            .collect()
+    }
+
+    #[test]
+    fn proposals_cite_known_session_comments() {
+        let known = known();
+        assert!(known.contains(&format!("anomalies:{K2}#A1")));
+        assert!(known.contains("state"));
+        let good = format!(
+            "# Proposals\n\n## P1. Retry checkpoint writes\n\nProblem: writes fail.\nSources: `anomalies:{K1}#A1`, `anomalies:{K2}#A1`\nChange: `crates/larch-cli/src/implement_epic_commands/checkpoint.rs`\nEffect: fewer failures.\nScope: trend\n\n## P2. Explain the surprise\n\nProblem: once.\nSources: `anomalies:{K3}#A1`, `state`\nChange: `skills/implement-epic/references/session.md`\nEffect: clarity.\nScope: single session\n"
+        );
+        assert_eq!(proposals::check(&good, &known), Ok(2));
+        assert_eq!(proposals::check(NO_PROPOSALS, &known), Ok(0));
+        assert!(proposals::check("", &known).is_err());
+    }
+
+    #[test]
+    fn proposals_without_citations_or_with_a_wrong_scope_are_refused() {
+        let known = known();
+        let bad = format!(
+            "## P1. No sources\n\nProblem: x\nSources: `state`\nChange: `skills/implement-epic/SKILL.md`\nEffect: y\nScope: trend\n\n## P3. Wrong scope\n\nProblem: x\nSources: `timeline:{K1}`, `timeline:20991231T000000Z`\nChange: README.md\nEffect: y\nScope: trend\n\n```text\n## P9. inside a fence is not a proposal\n```\n"
+        );
+        let faults = proposals::check(&bad, &known).expect_err("refused");
+        let all = faults.join("\n");
+        assert!(all.contains("P1 cites no session comment"), "{all}");
+        assert!(all.contains("expected `## P2.`"), "{all}");
+        assert!(
+            all.contains("`timeline:20991231T000000Z`, which is not in the evidence"),
+            "{all}"
+        );
+        assert!(
+            all.contains("its scope is `single session`, not `trend`"),
+            "{all}"
+        );
+        assert!(all.contains("P2's change names no path"), "{all}");
+        assert!(!all.contains("P9"), "{all}");
+    }
+}

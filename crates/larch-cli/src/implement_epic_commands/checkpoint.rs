@@ -10,7 +10,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
-    cost::{measure, render_rows, tripwire},
+    cost::{context_line, measure, render_rows, tripwire},
     forge::{ChangeState, Closer, ForgeKind, Mergeability, RunForge},
     ops::Op,
     scheduler::waiting_line,
@@ -302,6 +302,14 @@ fn costs(
     let mut costs_text = render_rows(&key, session, &rows, driver.as_ref());
     costs_text.push_str(&history.join("\n"));
     costs_text.push('\n');
+    // The session agent's context and the price lines stay on the epic, so
+    // `/audit-implement-epic` can tell a drain or a tripped tripwire later.
+    costs_text.push_str(&context_line(tokens, over));
+    costs_text.push('\n');
+    for line in lines.iter().skip(1) {
+        costs_text.push_str(line);
+        costs_text.push('\n');
+    }
     (costs_text, lines, exit)
 }
 

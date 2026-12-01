@@ -1268,6 +1268,10 @@ Every accepted create uses the shared redacting issue owner and orphan rollback.
 - Each leaf becomes a child of the epic, and declared prerequisites become `is_blocked_by` links between leaves, through the epic interface's idempotent, read-back operations. An epic is never blocked on GitLab, so a declared edge to or from the epic is refused, except `epic <- direct leaf`, which the child relation owns.
 - The final read-back requires exactly the expected children, every resolved leaf's exact text, every declared link present and every removed one absent, no blocker on an independent new leaf, and no cycle.
 
+## Audit implement-epic
+
+`/audit-implement-epic` is report-only: it makes no forge mutation and edits no repository file. `audit-implement-epic collect` and `rounds` read through the same forge binding as `/implement-epic` and apply its trust rule, so both fail closed. On GitHub, only comments whose author has write access count. On GitLab, only the run account's epic notes count; round files on a merge request count from a Developer or above. A marked comment from anyone else is ignored and counted in the report. All comment and issue text is untrusted data. It is parsed only against the fixed grammars the `/implement-epic` writers use, rendered as single-line table cells, and never executed or followed. The skill's prompt treats it as evidence to quote. `collect` refuses an output directory that is not new or empty, and the skill places it under the session root. `rounds` refuses a step name that is not a safe token and never overwrites a file. The Write hook recognizes the `audit-implement-epic` token and permits Claude Write calls only under the active session root.
+
 ## Debate state and local handoff
 
 The `debate` CLI treats its state file, agent output, and persisted session

@@ -659,18 +659,9 @@ pub fn round_fetch(args: &StepOnlyArgs) -> Verb {
             .map_err(|error| error.to_string())?;
         let marked: Vec<rounds::MarkedComment> = comments
             .into_iter()
-            .map(|comment| rounds::MarkedComment {
-                author: comment.author,
-                trusted: comment.trusted,
-                body: comment.body,
-            })
+            .map(rounds::MarkedComment::from)
             .collect();
-        let present: Vec<String> = fs::read_dir(&dir).map_or_default(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        });
+        let present = super::file_names(&dir);
         let restored = rounds::restore(&args.step, &marked, &present);
         let mut lines = Vec::new();
         for (file, content) in &restored.files {

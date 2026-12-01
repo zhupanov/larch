@@ -267,6 +267,28 @@ mod cost_tests {
             1,
         );
         assert_eq!(finished.lines[4], "tripwire 10.00 tripped finished 20.00");
+        assert_eq!(
+            parse_trip_line(&finished.lines[4]),
+            Some(TripLine::Tripped {
+                which: "finished".to_owned(),
+                figure: "20.00".to_owned()
+            })
+        );
+        assert_eq!(parse_trip_line("tripwire 20.00 ok"), Some(TripLine::Ok));
+        assert_eq!(parse_trip_line("tripwire 20.00 maybe"), None);
+    }
+
+    #[test]
+    fn context_lines_round_trip() {
+        assert_eq!(context_line("210000", true), "context 210000 over");
+        assert_eq!(
+            parse_context_line("context 210000 over"),
+            Some((210_000, true))
+        );
+        assert_eq!(parse_context_line("context 5 ok"), Some((5, false)));
+        assert_eq!(parse_context_line("context x ok"), None);
+        assert_eq!(parse_context_line("context 5 maybe"), None);
+        assert_eq!(parse_context_line("driver 5 ok"), None);
     }
 
     #[test]
