@@ -463,7 +463,7 @@ GitLab adds these rules:
 
 - **No lifecycle title prefixes.** A title that starts with a managed prefix
   such as `[IMPLEMENTING]` or `[DONE]`, or with `[DESIGNED]`, is refused.
-  So are the umbrella conversion and adoption transitions: a GitLab epic is a
+  So are the epic conversion and adoption transitions: a GitLab epic is a
   group work item made through the epic interface, never a retitled issue.
 - **Lifecycle lives in the status or labels.** An item with the status widget
   carries its lifecycle in its status. Any other item carries it in labels.
