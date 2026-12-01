@@ -1202,7 +1202,7 @@ mod tests {
             BTreeSet::from([
                 IssueMutationField::Title,
                 IssueMutationField::Body,
-                IssueMutationField::UmbrellaConversion,
+                IssueMutationField::EpicConversion,
             ]),
             Some("[EPIC] Split"),
             Some(converted),
@@ -1219,7 +1219,7 @@ mod tests {
             larch_core::verify_authorized_body_change(&invalid, &invalid, &before)
                 .expect_err("conversion must preserve its source title")
                 .reason(),
-            "invalid-umbrella-conversion"
+            "invalid-epic-conversion"
         );
         let requests = server.finish().expect("stub finished");
         let edit: Value = serde_json::from_slice(&requests[2].body.bytes).expect("edit JSON");
@@ -1237,7 +1237,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recordless_umbrella_adoption_is_atomic_and_keeps_the_external_title() {
+    async fn recordless_epic_adoption_is_atomic_and_keeps_the_external_title() {
         let original = "External context\n";
         let adopted = "External context\n<!-- larch:epic-proposal v1 -->\n";
         let title = "[UMBRELLA] External split";
@@ -1255,7 +1255,7 @@ mod tests {
             BTreeSet::from([
                 IssueMutationField::Title,
                 IssueMutationField::Body,
-                IssueMutationField::UmbrellaAdoption,
+                IssueMutationField::EpicAdoption,
             ]),
             Some(title),
             Some(adopted),

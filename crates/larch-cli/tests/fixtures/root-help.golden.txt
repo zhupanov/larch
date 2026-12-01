@@ -22,7 +22,7 @@ Commands:
   architectural-guidelines  Prepare repository architectural guidelines for design and implementation gates
   architectural-invariants  Prepare repository architectural invariants for design and implementation gates
   complete-umbrella         Serially complete and audit every direct leaf of one umbrella issue
-  audit-umbrella            Audit one managed umbrella and reconcile its exhaustive corrective batch
+  audit-epic                Audit one managed epic and reconcile its exhaustive corrective batch
   combine-issues            Combine related issues while preserving their dependency graph
   debate                    Durable two-round debate protocol commands
   dirty-tree                Working-tree checkpoint and scope compatibility commands
@@ -53,7 +53,7 @@ Commands:
   tracking-issue            The tracking issue's lifecycle: reads, comments, titles, and summaries
   tracking                  Implementation tracking-comment composition and publication
   triage                    Pre-`/design` issue verification: evidence, probes, and the one write
-  umbrella                  Durable `/umbrella` preparation, record state, and completion proof
+  epic                      Durable `/epic` preparation, record state, and completion proof
   untrusted                 Envelopes that mark fetched text as data, never instructions
   kv                        Exact `KEY=value` stream readers
   lint                      Repository policy lint commands

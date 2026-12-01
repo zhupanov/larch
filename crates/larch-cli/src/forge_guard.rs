@@ -23,7 +23,7 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
             | Domain::AnalyzeBugs(_)
             | Domain::AnalyzeIssues(_)
             | Domain::AuditRuns(_)
-            | Domain::AuditUmbrella(_)
+            | Domain::AuditEpic(_)
             | Domain::Blocker(_)
             | Domain::BlockIssue(_)
             | Domain::Clarify(_)
@@ -56,7 +56,7 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
             | Domain::Tracking(_)
             | Domain::TrackingIssue(_)
             | Domain::Triage(_)
-            | Domain::Umbrella(_)
+            | Domain::Epic(_)
             | Domain::VoterCalibration(_)
     )
 }
@@ -97,7 +97,7 @@ mod tests {
     fn forge_families_are_guarded_and_local_families_are_not() {
         for arguments in [
             ["issue", "state"].as_slice(),
-            &["umbrella", "verify"],
+            &["epic", "verify"],
             &["push", "branch"],
             &["design", "step0-parse"],
         ] {

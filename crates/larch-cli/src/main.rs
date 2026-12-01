@@ -28,8 +28,8 @@ mod analyze_issues_commands;
 mod architectural_assessment_commands;
 mod architectural_preparation_commands;
 mod argparse_compat;
+mod audit_epic_commands;
 mod audit_runs_commands;
-mod audit_umbrella_commands;
 mod bgjob_adapt;
 mod bgjob_commands;
 mod blocker_commands;
@@ -162,6 +162,7 @@ mod session_artifact_support;
 mod validate_merged_commands;
 #[rustfmt::skip]
 mod run_log_flush_commands;
+mod epic_commands;
 mod eval_commands;
 mod ledger_append;
 mod report_tokens_commands;
@@ -196,14 +197,13 @@ mod token_commands;
 mod token_measurement_commands;
 mod tracking_issue_commands;
 mod triage_commands;
-mod umbrella_commands;
 mod voter_calibration_commands;
 mod voter_dispatch_commands;
 mod voting_commands;
 mod waterfall_commands;
 
 use agent_commands::AgentCommand;
-use audit_umbrella_commands::AuditUmbrellaCommand;
+use audit_epic_commands::AuditEpicCommand;
 use ci_selection::CiCommand;
 use ci_timing::CiTimingCommand;
 use complete_umbrella_commands::CompleteUmbrellaCommand;
@@ -293,9 +293,9 @@ enum Domain {
     /// Serially complete and audit every direct leaf of one umbrella issue.
     #[command(subcommand)]
     CompleteUmbrella(CompleteUmbrellaCommand),
-    /// Audit one managed umbrella and reconcile its exhaustive corrective batch.
-    #[command(subcommand, name = "audit-umbrella")]
-    AuditUmbrella(AuditUmbrellaCommand),
+    /// Audit one managed epic and reconcile its exhaustive corrective batch.
+    #[command(subcommand, name = "audit-epic", alias = "audit-umbrella")]
+    AuditEpic(AuditEpicCommand),
     /// Combine related issues while preserving their dependency graph.
     #[command(subcommand, name = "combine-issues")]
     CombineIssues(CombineIssuesCommand),
@@ -385,9 +385,9 @@ enum Domain {
     /// Pre-`/design` issue verification: evidence, probes, and the one write.
     #[command(subcommand)]
     Triage(TriageCommand),
-    /// Durable `/umbrella` preparation, record state, and completion proof.
-    #[command(subcommand)]
-    Umbrella(UmbrellaCommand),
+    /// Durable `/epic` preparation, record state, and completion proof.
+    #[command(subcommand, alias = "umbrella")]
+    Epic(EpicCommand),
     /// Envelopes that mark fetched text as data, never instructions.
     #[command(subcommand)]
     Untrusted(UntrustedCommand),
@@ -1908,7 +1908,7 @@ enum TriageCommand {
 }
 
 #[derive(Subcommand)]
-enum UmbrellaCommand {
+enum EpicCommand {
     /// Validate one source issue and publish its bounded snapshot.
     #[command(disable_help_flag = true)]
     Prepare(RawCompatibilityArguments),
@@ -1924,7 +1924,7 @@ enum UmbrellaCommand {
     /// Bind one in-flight leaf to the single remote issue carrying it.
     #[command(name = "reconcile-in-flight", disable_help_flag = true)]
     ReconcileInFlight(RawCompatibilityArguments),
-    /// Convert the source issue into its final `[UMBRELLA]` title and body.
+    /// Convert the source issue into its final `[EPIC]` title and body.
     #[command(disable_help_flag = true)]
     Mutate(RawCompatibilityArguments),
     /// Prove the recorded graph landed, then publish the completion sentinel.
@@ -3068,7 +3068,7 @@ fn run(
                 )
             }
         }),
-        Domain::AuditUmbrella(command) => Ok(audit_umbrella_commands::run(command)),
+        Domain::AuditEpic(command) => Ok(audit_epic_commands::run(command)),
         Domain::CompleteUmbrella(command) => Ok(complete_umbrella_commands::run(command)),
         Domain::Net(command) => Ok(net_commands::run(command)),
         Domain::DirtyTree(command) => Ok(match command {
@@ -3623,24 +3623,24 @@ fn run(
             TriageCommand::Probe(arguments) => triage_commands::probe(&arguments.arguments),
             TriageCommand::Apply(arguments) => triage_commands::apply(&arguments.arguments),
         }),
-        Domain::Umbrella(command) => Ok(match command {
-            UmbrellaCommand::Prepare(arguments) => umbrella_commands::prepare(&arguments.arguments),
-            UmbrellaCommand::PersistProposal(arguments) => {
-                umbrella_commands::persist_proposal(&arguments.arguments)
+        Domain::Epic(command) => Ok(match command {
+            EpicCommand::Prepare(arguments) => epic_commands::prepare(&arguments.arguments),
+            EpicCommand::PersistProposal(arguments) => {
+                epic_commands::persist_proposal(&arguments.arguments)
             }
-            UmbrellaCommand::MarkInFlight(arguments) => {
-                umbrella_commands::mark_in_flight(&arguments.arguments)
+            EpicCommand::MarkInFlight(arguments) => {
+                epic_commands::mark_in_flight(&arguments.arguments)
             }
-            UmbrellaCommand::RecordResolved(arguments) => {
-                umbrella_commands::record_resolved(&arguments.arguments)
+            EpicCommand::RecordResolved(arguments) => {
+                epic_commands::record_resolved(&arguments.arguments)
             }
-            UmbrellaCommand::ReconcileInFlight(arguments) => {
-                umbrella_commands::reconcile_in_flight_command(&arguments.arguments)
+            EpicCommand::ReconcileInFlight(arguments) => {
+                epic_commands::reconcile_in_flight_command(&arguments.arguments)
             }
-            UmbrellaCommand::Mutate(arguments) => umbrella_commands::mutate(&arguments.arguments),
-            UmbrellaCommand::Verify(arguments) => umbrella_commands::verify(&arguments.arguments),
-            UmbrellaCommand::VerifyCompletion(arguments) => {
-                umbrella_commands::verify_completion(&arguments.arguments)
+            EpicCommand::Mutate(arguments) => epic_commands::mutate(&arguments.arguments),
+            EpicCommand::Verify(arguments) => epic_commands::verify(&arguments.arguments),
+            EpicCommand::VerifyCompletion(arguments) => {
+                epic_commands::verify_completion(&arguments.arguments)
             }
         }),
         Domain::Untrusted(command) => Ok(match command {

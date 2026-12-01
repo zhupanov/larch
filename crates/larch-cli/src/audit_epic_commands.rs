@@ -1,4 +1,4 @@
-//! Rust composition root for `/audit-umbrella`.
+//! Rust composition root for `/audit-epic`.
 //!
 //! The skill performs the evidence review inline. This module owns the
 //! bounded GitHub/Git snapshot, durable artifacts, and every live graph
@@ -34,8 +34,8 @@ use larch_core::{
     GitHubTransportPolicy, IMPLEMENTING_PREFIX, ISSUE_DEDUP_LIMIT, IssueCreateRequest,
     MAX_AUDIT_SOURCES, RepositoryRead, Revision, audit_issue_fingerprint, audit_leaf_prefix,
     audit_proposal_existing_numbers, audit_snapshot_sha256, diagnose_audit_ledger,
-    diagnose_audit_proposal, emit_kv, first_line_opens_leaf, has_umbrella_proposal,
-    is_controlling_umbrella_title, leaf_opening_texts, mark_audit_graph_in_flight,
+    diagnose_audit_proposal, emit_kv, first_line_opens_leaf, has_epic_proposal,
+    is_controlling_epic_title, leaf_opening_texts, mark_audit_graph_in_flight,
     mark_audit_leaf_in_flight, mark_audit_proposal_complete, parse_audit_ledger,
     parse_audit_proposal, parse_audit_snapshot, record_audit_leaf_resolved, render_audit_proposal,
     render_audit_snapshot, replace_audit_issue_fingerprints, reset_audit_leaf_pending,
@@ -60,7 +60,7 @@ static ISSUE_REFERENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The typed verbs behind the public audit skill.
 #[derive(Subcommand)]
-pub enum AuditUmbrellaCommand {
+pub enum AuditEpicCommand {
     /// Parse the public skill's one issue-number argument without shell policy.
     Parse(ParseArguments),
     /// Compute a proposal-safe identity from confined leaf title and body files.
@@ -169,28 +169,28 @@ pub struct RemoveWorktreeArguments {
     worktree: PathBuf,
 }
 
-pub fn run(command: AuditUmbrellaCommand) -> ExitCode {
+pub fn run(command: AuditEpicCommand) -> ExitCode {
     let result = match command {
-        AuditUmbrellaCommand::Parse(arguments) => parse(&arguments),
-        AuditUmbrellaCommand::LeafIdentity(arguments) => leaf_identity(&arguments),
-        AuditUmbrellaCommand::Snapshot(arguments) => snapshot(&arguments),
-        AuditUmbrellaCommand::ValidateLedger(arguments) => validate_ledger(&arguments),
-        AuditUmbrellaCommand::PersistProposal(arguments) => persist_proposal(&arguments),
-        AuditUmbrellaCommand::Apply(arguments) => apply(&arguments),
-        AuditUmbrellaCommand::RemoveWorktree(arguments) => remove_worktree(&arguments),
+        AuditEpicCommand::Parse(arguments) => parse(&arguments),
+        AuditEpicCommand::LeafIdentity(arguments) => leaf_identity(&arguments),
+        AuditEpicCommand::Snapshot(arguments) => snapshot(&arguments),
+        AuditEpicCommand::ValidateLedger(arguments) => validate_ledger(&arguments),
+        AuditEpicCommand::PersistProposal(arguments) => persist_proposal(&arguments),
+        AuditEpicCommand::Apply(arguments) => apply(&arguments),
+        AuditEpicCommand::RemoveWorktree(arguments) => remove_worktree(&arguments),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("audit-umbrella: {error}");
+            eprintln!("audit-epic: {error}");
             ExitCode::FAILURE
         }
     }
 }
 
 fn parse(arguments: &ParseArguments) -> Result<(), String> {
-    let issue = parse_umbrella_argument(&arguments.arguments)?;
-    emit_kv("AUDIT_UMBRELLA", &issue.to_string());
+    let issue = parse_epic_argument(&arguments.arguments)?;
+    emit_kv("AUDIT_EPIC", &issue.to_string());
     Ok(())
 }
 
@@ -315,7 +315,7 @@ fn validate_ledger(arguments: &ValidateLedgerArguments) -> Result<(), String> {
                 _ => String::new(),
             };
             eprintln!(
-                "audit-umbrella: ledger-violation constraint={}{entry}{coverage}",
+                "audit-epic: ledger-violation constraint={}{entry}{coverage}",
                 violation.constraint()
             );
             return Err(violation.refusal().reason().to_owned());
@@ -450,10 +450,7 @@ fn persist_proposal(arguments: &PersistProposalArguments) -> Result<(), String> 
     let mut proposal = match diagnose_audit_proposal(&snapshot, &ledger, &draft) {
         Ok(proposal) => proposal,
         Err(violation) => {
-            eprintln!(
-                "audit-umbrella: {}",
-                proposal_violation_diagnostic(&violation)
-            );
+            eprintln!("audit-epic: {}", proposal_violation_diagnostic(&violation));
             return Err(violation.refusal().reason().to_owned());
         }
     };
@@ -464,12 +461,12 @@ fn persist_proposal(arguments: &PersistProposalArguments) -> Result<(), String> 
     let (current, open_history) = with_github_service_policy(
         GitHubTransportPolicy::migration_audit(),
         async |service, cancellation| {
-            eprintln!("audit-umbrella: persist-proposal verifying snapshot");
+            eprintln!("audit-epic: persist-proposal verifying snapshot");
             verify_snapshot_unchanged(service, cancellation, &repository, &snapshot).await?;
-            eprintln!("audit-umbrella: persist-proposal reading live proposal issues");
+            eprintln!("audit-epic: persist-proposal reading live proposal issues");
             let current =
                 read_live_proposal_issues(service, cancellation, &repository, &proposal).await?;
-            eprintln!("audit-umbrella: persist-proposal listing recent open issues for dedup");
+            eprintln!("audit-epic: persist-proposal listing recent open issues for dedup");
             let history = list_recent_dedup_issues(service, cancellation, &repository).await?;
             Ok((current, history))
         },
@@ -538,7 +535,7 @@ fn apply(arguments: &ApplyArguments) -> Result<(), String> {
     )
     .map_err(ServiceFailure::into_detail)?;
     emit_kv("AUDIT_APPLIED", "true");
-    emit_kv("AUDIT_UMBRELLA", &proposal.umbrella.to_string());
+    emit_kv("AUDIT_EPIC", &proposal.epic.to_string());
     emit_kv("AUDIT_LEAF_COUNT", &proposal.leaves.len().to_string());
     Ok(())
 }
@@ -578,14 +575,13 @@ fn audit_search_limit(service: &OctocrabGitHubService) -> usize {
     AUDIT_ISSUE_SEARCH_LIMIT.min(service.transport_policy().limits().items())
 }
 
-fn audit_title_search_query(umbrella: u64) -> String {
-    format!(r#""{}" in:title state:all"#, audit_leaf_prefix(umbrella))
+fn audit_title_search_query(epic: u64) -> String {
+    format!(r#""{}" in:title state:all"#, audit_leaf_prefix(epic))
 }
 
 /// Return one body search per accepted leaf opening: legacy first, then epic.
-fn audit_body_search_queries(umbrella: u64) -> [String; 2] {
-    leaf_opening_texts(&umbrella.to_string())
-        .map(|opening| format!(r#""{opening}" in:body state:all"#))
+fn audit_body_search_queries(epic: u64) -> [String; 2] {
+    leaf_opening_texts(&epic.to_string()).map(|opening| format!(r#""{opening}" in:body state:all"#))
 }
 
 fn require_complete_audit_search(
@@ -624,24 +620,24 @@ fn require_complete_audit_search(
     Ok(())
 }
 
-fn is_audit_leaf_candidate(issue: &GitHubIssue, umbrella: u64) -> bool {
+fn is_audit_leaf_candidate(issue: &GitHubIssue, epic: u64) -> bool {
     if issue.is_pull_request {
         return false;
     }
-    if has_exact_leaf_title(&issue.title, umbrella) {
+    if has_exact_leaf_title(&issue.title, epic) {
         return true;
     }
-    first_line_opens_leaf(&issue.body, &umbrella.to_string())
+    first_line_opens_leaf(&issue.body, &epic.to_string())
 }
 
 fn merge_audit_search_issues(
     title_hits: Vec<GitHubIssue>,
     body_hits: Vec<GitHubIssue>,
-    umbrella: u64,
+    epic: u64,
 ) -> Result<BTreeMap<u64, GitHubIssue>, String> {
     let mut issues = BTreeMap::new();
     for issue in title_hits.into_iter().chain(body_hits) {
-        if !is_audit_leaf_candidate(&issue, umbrella) {
+        if !is_audit_leaf_candidate(&issue, epic) {
             continue;
         }
         if let Some(existing) = issues.get(&issue.number) {
@@ -725,7 +721,7 @@ async fn collect_snapshot_remote(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
     repository: &GitHubRepositoryRef,
-    umbrella: u64,
+    epic: u64,
     expected_branch: &str,
     audited_sha: &str,
 ) -> Result<AuditSnapshot, String> {
@@ -737,17 +733,12 @@ async fn collect_snapshot_remote(
         return Err("repository default branch changed during snapshot".to_owned());
     }
     let parent = service
-        .issue(repository, umbrella, cancellation)
+        .issue(repository, epic, cancellation)
         .await
-        .map_err(|_error| "cannot read umbrella issue".to_owned())?;
+        .map_err(|_error| "cannot read epic issue".to_owned())?;
     validate_audit_parent(&parent)?;
     let direct = service
-        .list_sub_issues(
-            cancellation,
-            repository.owner(),
-            repository.name(),
-            umbrella,
-        )
+        .list_sub_issues(cancellation, repository.owner(), repository.name(), epic)
         .await
         .map_err(|_error| "cannot read direct native leaf graph".to_owned())?;
     let mut direct_numbers = BTreeSet::new();
@@ -758,38 +749,38 @@ async fn collect_snapshot_remote(
     }
     let referenced_numbers = issue_references(&parent.body);
     if referenced_numbers.len() > MAX_AUDIT_SOURCES {
-        return Err("umbrella has too many issue references for one audit".to_owned());
+        return Err("epic has too many issue references for one audit".to_owned());
     }
     let explicit_numbers = explicit_leaf_references(&parent.body);
     let title_hits = search_audit_issues(
         service,
         cancellation,
         repository,
-        audit_title_search_query(umbrella),
+        audit_title_search_query(epic),
         "title",
     )
     .await?;
     let mut body_hits = Vec::new();
-    for query in audit_body_search_queries(umbrella) {
+    for query in audit_body_search_queries(epic) {
         body_hits
             .extend(search_audit_issues(service, cancellation, repository, query, "body").await?);
     }
-    let mut issues = merge_audit_search_issues(title_hits, body_hits, umbrella)?;
+    let mut issues = merge_audit_search_issues(title_hits, body_hits, epic)?;
     match issues.insert(parent.number, parent.clone()) {
         Some(previous) if previous != parent => {
-            return Err("umbrella changed during issue-history snapshot".to_owned());
+            return Err("epic changed during issue-history snapshot".to_owned());
         }
         _ => {}
     }
     for number in &direct_numbers {
-        if *number == umbrella {
+        if *number == epic {
             continue;
         }
         fetch_canonical_issue(service, cancellation, repository, &mut issues, *number).await?;
     }
-    require_no_nested_umbrella_children(&issues, &direct_numbers)?;
+    require_no_nested_epic_children(&issues, &direct_numbers)?;
     for number in &referenced_numbers {
-        if *number == umbrella || direct_numbers.contains(number) {
+        if *number == epic || direct_numbers.contains(number) {
             continue;
         }
         fetch_canonical_issue(service, cancellation, repository, &mut issues, *number).await?;
@@ -819,7 +810,7 @@ async fn verify_snapshot_unchanged(
         service,
         cancellation,
         repository,
-        snapshot.umbrella.number,
+        snapshot.epic.number,
         &snapshot.default_branch,
         &snapshot.audited_sha,
     )
@@ -854,19 +845,19 @@ fn build_snapshot(selection: SnapshotSelection<'_>) -> Result<AuditSnapshot, Str
         explicit_numbers,
         referenced_numbers,
     } = selection;
-    let umbrella = parent.number.to_string();
+    let epic = parent.number.to_string();
     let mut roles = BTreeMap::<u64, BTreeSet<String>>::new();
     let _ = roles
         .entry(parent.number)
         .or_default()
-        .insert("umbrella".to_owned());
+        .insert("epic".to_owned());
     let mut historical = BTreeSet::new();
     let mut controls = BTreeSet::new();
     for (number, issue) in issues {
         if *number == parent.number {
             continue;
         }
-        let is_control = referenced_numbers.contains(number) && is_controlling_umbrella(issue);
+        let is_control = referenced_numbers.contains(number) && is_controlling_epic(issue);
         if is_control {
             let _ = controls.insert(*number);
             let _ = roles
@@ -893,7 +884,7 @@ fn build_snapshot(selection: SnapshotSelection<'_>) -> Result<AuditSnapshot, Str
             let _ = historical.insert(*number);
             let _ = roles.entry(*number).or_default().insert("title".to_owned());
         }
-        if first_line_opens_leaf(&issue.body, &umbrella) {
+        if first_line_opens_leaf(&issue.body, &epic) {
             let _ = historical.insert(*number);
             let _ = roles
                 .entry(*number)
@@ -913,7 +904,7 @@ fn build_snapshot(selection: SnapshotSelection<'_>) -> Result<AuditSnapshot, Str
             .get(&number)
             .ok_or_else(|| "selected audit source disappeared".to_owned())?;
         let source_id = if number == parent.number {
-            format!("umbrella:{number}")
+            format!("epic:{number}")
         } else if historical.contains(&number) {
             format!("leaf:{number}")
         } else {
@@ -931,7 +922,7 @@ fn build_snapshot(selection: SnapshotSelection<'_>) -> Result<AuditSnapshot, Str
         repository: format!("{}/{}", repository.owner(), repository.name()),
         default_branch: default_branch.to_owned(),
         audited_sha: audited_sha.to_owned(),
-        umbrella: audit_issue(parent)?,
+        epic: audit_issue(parent)?,
         sources,
         historical_leaf_numbers: historical.into_iter().collect(),
     };
@@ -947,7 +938,7 @@ fn issue_references(body: &str) -> BTreeSet<u64> {
         .collect()
 }
 
-/// Select exact issue references that the umbrella presents as leaf-list
+/// Select exact issue references that the epic presents as leaf-list
 /// entries. Generic prose references remain available for control-context
 /// discovery, but never become relationship-mutation targets.
 fn explicit_leaf_references(body: &str) -> BTreeSet<u64> {
@@ -984,26 +975,26 @@ fn explicit_leaf_references(body: &str) -> BTreeSet<u64> {
     values
 }
 
-fn has_exact_leaf_title(title: &str, umbrella: u64) -> bool {
+fn has_exact_leaf_title(title: &str, epic: u64) -> bool {
     let title = title
         .strip_prefix(IMPLEMENTING_PREFIX)
         .or_else(|| title.strip_prefix(DONE_PREFIX))
         .unwrap_or(title);
-    let prefix = audit_leaf_prefix(umbrella);
+    let prefix = audit_leaf_prefix(epic);
     title
         .strip_prefix(&prefix)
         .is_some_and(|rest| !rest.trim().is_empty())
 }
 
-fn is_controlling_umbrella(issue: &GitHubIssue) -> bool {
-    is_controlling_umbrella_title(&issue.title)
+fn is_controlling_epic(issue: &GitHubIssue) -> bool {
+    is_controlling_epic_title(&issue.title)
 }
 
-/// Refuse an audit target whose direct native children are themselves umbrellas.
+/// Refuse an audit target whose direct native children are themselves epics.
 ///
-/// Having a parent (for example the chief program umbrella) is allowed. A tree
+/// Having a parent (for example the chief program epic) is allowed. A tree
 /// whose direct leaves carry `[UMBRELLA]` or `[CHIEF UMBRELLA]` titles is not.
-fn require_no_nested_umbrella_children(
+fn require_no_nested_epic_children(
     issues: &BTreeMap<u64, GitHubIssue>,
     direct_numbers: &BTreeSet<u64>,
 ) -> Result<(), String> {
@@ -1013,8 +1004,8 @@ fn require_no_nested_umbrella_children(
                 "direct child #{number} is missing from the audit snapshot"
             ));
         };
-        if is_controlling_umbrella(child) {
-            return Err("nested umbrellas are not supported".to_owned());
+        if is_controlling_epic(child) {
+            return Err("nested epics are not supported".to_owned());
         }
     }
     Ok(())
@@ -1028,8 +1019,8 @@ fn audit_issue_title<'a>(
     if let Some(issue) = current.get(&number) {
         return Some(issue.title.as_str());
     }
-    if snapshot.umbrella.number == number {
-        return Some(snapshot.umbrella.title.as_str());
+    if snapshot.epic.number == number {
+        return Some(snapshot.epic.title.as_str());
     }
     snapshot
         .sources
@@ -1038,7 +1029,7 @@ fn audit_issue_title<'a>(
         .map(|source| source.issue.title.as_str())
 }
 
-fn require_no_nested_umbrella_titles(
+fn require_no_nested_epic_titles(
     snapshot: &AuditSnapshot,
     current: &BTreeMap<u64, AuditIssue>,
     direct_numbers: &BTreeSet<u64>,
@@ -1049,8 +1040,8 @@ fn require_no_nested_umbrella_titles(
                 "direct child #{number} is missing from the audit binding"
             ));
         };
-        if is_controlling_umbrella_title(title) {
-            return Err("umbrella became nested after the audit snapshot".to_owned());
+        if is_controlling_epic_title(title) {
+            return Err("epic became nested after the audit snapshot".to_owned());
         }
     }
     Ok(())
@@ -1058,10 +1049,10 @@ fn require_no_nested_umbrella_titles(
 
 fn validate_audit_parent(parent: &GitHubIssue) -> Result<(), String> {
     if parent.is_pull_request {
-        return Err("umbrella target is a pull request".to_owned());
+        return Err("epic target is a pull request".to_owned());
     }
     if parent.state != GitHubIssueState::Open {
-        return Err("umbrella target is not open".to_owned());
+        return Err("epic target is not open".to_owned());
     }
     let title = parent
         .title
@@ -1069,17 +1060,17 @@ fn validate_audit_parent(parent: &GitHubIssue) -> Result<(), String> {
         .or_else(|| parent.title.strip_prefix(DONE_PREFIX))
         .unwrap_or(&parent.title);
     if strip_epic_title_prefix(title).is_none()
-        || !(has_umbrella_proposal(&parent.body) || is_legacy_managed_umbrella(&parent.body))
+        || !(has_epic_proposal(&parent.body) || is_legacy_managed_epic(&parent.body))
     {
-        return Err("umbrella target is not a managed umbrella".to_owned());
+        return Err("epic target is not a managed epic".to_owned());
     }
     Ok(())
 }
 
-/// Older managed umbrellas predate the durable proposal marker, but still
+/// Older managed epics predate the durable proposal marker, but still
 /// carry the convention's explicit leaf section.  A title alone is never an
 /// authority to mutate an issue graph.
-fn is_legacy_managed_umbrella(body: &str) -> bool {
+fn is_legacy_managed_epic(body: &str) -> bool {
     body.lines().any(|line| {
         let trimmed = line.trim_start();
         let heading = trimmed.trim_start_matches('#');
@@ -1200,7 +1191,7 @@ async fn prepare_remote_apply(
         verify_snapshot_sources_fresh(context.snapshot, &current)?;
         verify_expected_fingerprints(proposal, &current)?;
     }
-    verify_live_umbrella(
+    verify_live_epic(
         context.service,
         context.cancellation,
         context.repository,
@@ -1229,7 +1220,7 @@ async fn enter_graph_reconciliation(
     .await?;
     verify_snapshot_sources_fresh(context.snapshot, &current)?;
     verify_expected_fingerprints(proposal, &current)?;
-    verify_live_umbrella(
+    verify_live_epic(
         context.service,
         context.cancellation,
         context.repository,
@@ -1268,7 +1259,7 @@ async fn reconcile_leaf_relationships(
             context.service,
             context.cancellation,
             context.repository,
-            proposal.umbrella,
+            proposal.epic,
             old_leaf.number,
             old_leaf.id,
             context.authorization,
@@ -1281,7 +1272,7 @@ async fn reconcile_leaf_relationships(
             context.service,
             context.cancellation,
             context.repository,
-            proposal.umbrella,
+            proposal.epic,
             &leaf,
             context.authorization,
         )
@@ -1520,7 +1511,7 @@ async fn list_recent_dedup_issues(
         .map_err(|error| format!("cannot reconcile recent open issue window: {error}"))?;
     if listed.truncated {
         eprintln!(
-            "WARN: audit-umbrella dedup snapshot was capped at the {ISSUE_DEDUP_LIMIT} most recent open issues; older open issues were omitted"
+            "WARN: audit-epic dedup snapshot was capped at the {ISSUE_DEDUP_LIMIT} most recent open issues; older open issues were omitted"
         );
     }
     Ok(listed.issues)
@@ -1581,7 +1572,7 @@ async fn refresh_fingerprints(
     Ok(current)
 }
 
-async fn verify_live_umbrella(
+async fn verify_live_epic(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
     repository: &GitHubRepositoryRef,
@@ -1591,15 +1582,15 @@ async fn verify_live_umbrella(
     require_fresh_fingerprints: bool,
 ) -> Result<(), String> {
     let parent = service
-        .issue(repository, proposal.umbrella, cancellation)
+        .issue(repository, proposal.epic, cancellation)
         .await
-        .map_err(|_error| "cannot re-read umbrella before mutation".to_owned())?;
+        .map_err(|_error| "cannot re-read epic before mutation".to_owned())?;
     validate_audit_parent(&parent)?;
     let current_parent = current
-        .get(&proposal.umbrella)
-        .ok_or_else(|| "umbrella is missing from the audit binding".to_owned())?;
+        .get(&proposal.epic)
+        .ok_or_else(|| "epic is missing from the audit binding".to_owned())?;
     if audit_issue(&parent)? != *current_parent {
-        return Err("umbrella changed during the pre-mutation graph check".to_owned());
+        return Err("epic changed during the pre-mutation graph check".to_owned());
     }
     let native = native_leaf_numbers(snapshot);
     let historical_direct = historical_direct_leaf_numbers(snapshot);
@@ -1608,7 +1599,7 @@ async fn verify_live_umbrella(
             cancellation,
             repository.owner(),
             repository.name(),
-            proposal.umbrella,
+            proposal.epic,
         )
         .await
         .map_err(|_error| "cannot re-read direct native leaf graph".to_owned())?
@@ -1626,7 +1617,7 @@ async fn verify_live_umbrella(
             "direct native leaf graph changed outside the persisted audit batch".to_owned(),
         );
     }
-    require_no_nested_umbrella_titles(snapshot, current, &direct)?;
+    require_no_nested_epic_titles(snapshot, current, &direct)?;
     if require_fresh_fingerprints && fingerprints(current) != proposal.expected_issues {
         return Err("audit-bound issue changed before mutation".to_owned());
     }
@@ -1637,7 +1628,7 @@ async fn attach_leaf(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
     repository: &GitHubRepositoryRef,
-    umbrella: u64,
+    epic: u64,
     leaf: &larch_core::AuditLeaf,
     authorization: &LiveMutationRequest<'_>,
 ) -> Result<(), String> {
@@ -1648,7 +1639,7 @@ async fn attach_leaf(
         service,
         cancellation,
         repository,
-        umbrella,
+        epic,
         leaf.number,
         leaf.issue_id,
         authorization,
@@ -1660,7 +1651,7 @@ async fn attach_issue(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
     repository: &GitHubRepositoryRef,
-    umbrella: u64,
+    epic: u64,
     leaf_number: u64,
     leaf_id: u64,
     authorization: &LiveMutationRequest<'_>,
@@ -1674,8 +1665,8 @@ async fn attach_issue(
         )
         .await
         .map_err(|_error| "cannot check audit leaf parent relation".to_owned())?;
-    if parent.is_some_and(|parent| parent.issue_number() != umbrella) {
-        return Err("audit leaf already belongs to another umbrella".to_owned());
+    if parent.is_some_and(|parent| parent.issue_number() != epic) {
+        return Err("audit leaf already belongs to another epic".to_owned());
     }
     service
         .add_sub_issue(
@@ -1684,7 +1675,7 @@ async fn attach_issue(
             SubIssueEdge {
                 owner: repository.owner(),
                 repo: repository.name(),
-                parent_issue: umbrella,
+                parent_issue: epic,
                 sub_issue_id: leaf_id,
             },
         )
@@ -1697,14 +1688,14 @@ async fn attach_issue(
             DependencyEdge {
                 owner: repository.owner(),
                 repo: repository.name(),
-                client_issue: umbrella,
+                client_issue: epic,
                 blocker_id: leaf_id,
                 expected_updated_at: None,
                 security_check: DependencySecurityCheck::SkipKeywordTriage,
             },
         )
         .await
-        .map_err(|_error| "cannot attach audit leaf as an umbrella blocker".to_owned())?;
+        .map_err(|_error| "cannot attach audit leaf as an epic blocker".to_owned())?;
     Ok(())
 }
 
@@ -1738,7 +1729,7 @@ async fn apply_dependencies(
             repository,
             &DependencyMutation {
                 node_map: &node_map,
-                umbrella: proposal.umbrella,
+                epic: proposal.epic,
                 dependency,
                 authorization,
                 add: false,
@@ -1747,11 +1738,11 @@ async fn apply_dependencies(
         .await?;
     }
     for dependency in &proposal.dependencies {
-        // Native attach already wires umbrella <- every direct leaf and
+        // Native attach already wires epic <- every direct leaf and
         // verify_parent_blockers re-proves those edges. Skipping them here
-        // keeps resume idempotent on managed umbrellas that the operator-
+        // keeps resume idempotent on managed epics that the operator-
         // facing protected-target mutator would otherwise refuse forever.
-        if is_native_owned_umbrella_blocker(proposal, dependency) {
+        if is_native_owned_epic_blocker(proposal, dependency) {
             continue;
         }
         mutate_dependency(
@@ -1760,7 +1751,7 @@ async fn apply_dependencies(
             repository,
             &DependencyMutation {
                 node_map: &node_map,
-                umbrella: proposal.umbrella,
+                epic: proposal.epic,
                 dependency,
                 authorization,
                 add: true,
@@ -1771,14 +1762,11 @@ async fn apply_dependencies(
     Ok(())
 }
 
-/// Declared edges whose dependent is the audited umbrella and whose
+/// Declared edges whose dependent is the audited epic and whose
 /// prerequisite is a direct audit leaf. The native-graph phase owns these.
-fn is_native_owned_umbrella_blocker(
-    proposal: &AuditProposal,
-    dependency: &AuditDependency,
-) -> bool {
+fn is_native_owned_epic_blocker(proposal: &AuditProposal, dependency: &AuditDependency) -> bool {
     match &dependency.dependent {
-        AuditDependencyNode::Existing { number } if *number == proposal.umbrella => {}
+        AuditDependencyNode::Existing { number } if *number == proposal.epic => {}
         _ => return false,
     }
     match &dependency.prerequisite {
@@ -1799,7 +1787,7 @@ fn is_native_owned_umbrella_blocker(
 
 struct DependencyMutation<'a> {
     node_map: &'a BTreeMap<String, (u64, u64)>,
-    umbrella: u64,
+    epic: u64,
     dependency: &'a AuditDependency,
     authorization: &'a LiveMutationRequest<'a>,
     add: bool,
@@ -1820,12 +1808,12 @@ async fn mutate_dependency(
     if current.id != dependent.1 || current.state != GitHubIssueState::Open {
         return Err("dependency target changed before mutation".to_owned());
     }
-    // Audit-internal mutations on the audited umbrella use the same trusted
-    // path as attach_issue (`expected_updated_at: None`). Managed umbrellas
+    // Audit-internal mutations on the audited epic use the same trusted
+    // path as attach_issue (`expected_updated_at: None`). Managed epics
     // always carry lifecycle titles and larch HTML markers, so the operator-
     // facing protected-target precondition would refuse both fresh adds and
     // AlreadyInDesiredState resumes.
-    let expected_updated_at = if dependent.0 == mutation.umbrella {
+    let expected_updated_at = if dependent.0 == mutation.epic {
         None
     } else {
         Some(current.updated_at.as_str())
@@ -1894,9 +1882,9 @@ async fn verify_final_graph(
     current: &BTreeMap<u64, AuditIssue>,
 ) -> Result<(), String> {
     let parent = service
-        .issue(repository, proposal.umbrella, cancellation)
+        .issue(repository, proposal.epic, cancellation)
         .await
-        .map_err(|_error| "cannot read umbrella during final verification".to_owned())?;
+        .map_err(|_error| "cannot read epic during final verification".to_owned())?;
     validate_audit_parent(&parent)?;
     verify_snapshot_source_content(snapshot, current)?;
     verify_expected_fingerprints(proposal, current)?;
@@ -1929,8 +1917,8 @@ async fn verify_final_graph(
             .map_err(|_error| {
                 "cannot read audit leaf parent during final verification".to_owned()
             })?;
-        if leaf_parent.is_none_or(|relation| relation.issue_number() != proposal.umbrella) {
-            return Err("audit leaf is not a direct native child of its umbrella".to_owned());
+        if leaf_parent.is_none_or(|relation| relation.issue_number() != proposal.epic) {
+            return Err("audit leaf is not a direct native child of its epic".to_owned());
         }
     }
     let direct = service
@@ -1938,7 +1926,7 @@ async fn verify_final_graph(
             cancellation,
             repository.owner(),
             repository.name(),
-            proposal.umbrella,
+            proposal.epic,
         )
         .await
         .map_err(|_error| "cannot read final native sub-issue graph".to_owned())?
@@ -1952,7 +1940,7 @@ async fn verify_final_graph(
         service,
         cancellation,
         repository,
-        proposal.umbrella,
+        proposal.epic,
         &expected_direct,
     )
     .await?;
@@ -1965,23 +1953,18 @@ async fn verify_parent_blockers(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
     repository: &GitHubRepositoryRef,
-    umbrella: u64,
+    epic: u64,
     expected_direct: &BTreeSet<u64>,
 ) -> Result<(), String> {
     let blockers = service
-        .list_blocked_by(
-            cancellation,
-            repository.owner(),
-            repository.name(),
-            umbrella,
-        )
+        .list_blocked_by(cancellation, repository.owner(), repository.name(), epic)
         .await
-        .map_err(|_error| "cannot read umbrella blockers".to_owned())?
+        .map_err(|_error| "cannot read epic blockers".to_owned())?
         .into_iter()
         .map(|reference| reference.issue_number())
         .collect::<BTreeSet<_>>();
     if !expected_direct.is_subset(&blockers) {
-        return Err("every direct audit leaf must block its umbrella".to_owned());
+        return Err("every direct audit leaf must block its epic".to_owned());
     }
     Ok(())
 }
@@ -2282,16 +2265,16 @@ fn require_issue(issue: u64, option: &str) -> Result<(), String> {
     }
 }
 
-fn parse_umbrella_argument(value: &str) -> Result<u64, String> {
+fn parse_epic_argument(value: &str) -> Result<u64, String> {
     let number = value.strip_prefix('#').unwrap_or(value);
     if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("expected exactly one positive umbrella issue number".to_owned());
+        return Err("expected exactly one positive epic issue number".to_owned());
     }
     let issue = number
         .parse::<u64>()
-        .map_err(|_error| "expected exactly one positive umbrella issue number".to_owned())?;
+        .map_err(|_error| "expected exactly one positive epic issue number".to_owned())?;
     if issue == 0 {
-        Err("expected exactly one positive umbrella issue number".to_owned())
+        Err("expected exactly one positive epic issue number".to_owned())
     } else {
         Ok(issue)
     }
@@ -2428,16 +2411,16 @@ fn run_worktree_request(repo_root: &Path, request: WorktreeRequest) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::{
-        ApplyArguments, ApplyContext, AuditBaselineAction, AuditUmbrellaCommand,
-        LeafIdentityArguments, ParseArguments, PersistProposalArguments, RemoveWorktreeArguments,
-        SnapshotArguments, SnapshotSelection, ValidateLedgerArguments, apply_dependencies,
-        apply_remote, audit_baseline_action, audit_issue, build_snapshot, collect_snapshot_remote,
+        ApplyArguments, ApplyContext, AuditBaselineAction, AuditEpicCommand, LeafIdentityArguments,
+        ParseArguments, PersistProposalArguments, RemoveWorktreeArguments, SnapshotArguments,
+        SnapshotSelection, ValidateLedgerArguments, apply_dependencies, apply_remote,
+        audit_baseline_action, audit_issue, build_snapshot, collect_snapshot_remote,
         count_open_duplicate_leaves, dependency_mutation_error, exact_open_leaf_matches,
         explicit_leaf_references, fingerprints, has_exact_leaf_title,
-        historical_direct_leaf_numbers, is_controlling_umbrella, is_legacy_managed_umbrella,
-        is_native_owned_umbrella_blocker, issue_references, native_leaf_numbers,
-        number_graph_has_cycle, operator_authorization, parse_proposal_draft, parse_repository,
-        parse_umbrella_argument, paths_overlap, persist_refreshed_proposal, prepare_remote_apply,
+        historical_direct_leaf_numbers, is_controlling_epic, is_legacy_managed_epic,
+        is_native_owned_epic_blocker, issue_references, native_leaf_numbers,
+        number_graph_has_cycle, operator_authorization, parse_epic_argument, parse_proposal_draft,
+        parse_repository, paths_overlap, persist_refreshed_proposal, prepare_remote_apply,
         proposal_node_map, proposal_violation_diagnostic, reconcile_audit_leaves,
         reconcile_leaf_relationships, require_issue, require_operator, resolve_node, run,
         temporary_root, validate_audit_parent, verify_expected_fingerprints, verify_final_graph,
@@ -2458,8 +2441,8 @@ mod tests {
         mark_audit_proposal_complete, record_audit_leaf_resolved, umbrella_leaf_opening_text,
     };
 
-    fn umbrella_leaf_opening(umbrella: u64) -> String {
-        umbrella_leaf_opening_text(&umbrella.to_string())
+    fn epic_leaf_opening(epic: u64) -> String {
+        umbrella_leaf_opening_text(&epic.to_string())
     }
     use larch_test_support::{
         GitFixture, GitFixtureError, GitRepository, HttpResponseBuilder, IssueServiceExchange,
@@ -2505,7 +2488,7 @@ mod tests {
         AuditProposal {
             version: AUDIT_PROPOSAL_VERSION,
             repository: "o/r".to_owned(),
-            umbrella: 10,
+            epic: 10,
             audited_sha: "a".repeat(40),
             snapshot_sha256: "b".repeat(64),
             ledger_sha256: "c".repeat(64),
@@ -2543,7 +2526,7 @@ mod tests {
             issue(
                 11,
                 "[LEAF OF 10] Existing leaf",
-                &format!("{}\n\nExisting scope.\n", umbrella_leaf_opening(10)),
+                &format!("{}\n\nExisting scope.\n", epic_leaf_opening(10)),
                 GitHubIssueState::Open,
             ),
         );
@@ -2708,7 +2691,7 @@ mod tests {
             11,
             111,
             "[LEAF OF 10] Existing leaf",
-            &format!("{}\n\nExisting scope.\n", umbrella_leaf_opening(10)),
+            &format!("{}\n\nExisting scope.\n", epic_leaf_opening(10)),
             "open",
             updated_at,
         )
@@ -2856,16 +2839,13 @@ mod tests {
     fn gap_proposal(snapshot: &AuditSnapshot, ledger: &AuditLedger) -> AuditProposal {
         let body = format!(
             "{}\n\n## Program context\n\nEvidence at {}.\n\n## Problem\n\nA gap remains.\n\n## Scope\n\n1. Repair the audited boundary.\n\n## Acceptance\n\n- The audit gap is covered.\n",
-            epic_leaf_opening_text(&snapshot.umbrella.number.to_string()),
+            epic_leaf_opening_text(&snapshot.epic.number.to_string()),
             snapshot.audited_sha,
         );
         let draft = AuditProposalDraft {
             version: AUDIT_PROPOSAL_VERSION,
             leaves: vec![AuditLeafDraft {
-                title: format!(
-                    "[LEAF OF {}] Repair the audit gap",
-                    snapshot.umbrella.number
-                ),
+                title: format!("[LEAF OF {}] Repair the audit gap", snapshot.epic.number),
                 body,
                 gap_ids: ledger
                     .entries
@@ -2920,11 +2900,11 @@ mod tests {
     }
 
     #[test]
-    fn title_only_umbrella_is_not_a_managed_audit_target() {
+    fn title_only_epic_is_not_a_managed_audit_target() {
         let parent = issue(
             10,
             "[UMBRELLA] Ordinary tracking issue",
-            "This issue has no durable managed-umbrella identity.",
+            "This issue has no durable managed-epic identity.",
             GitHubIssueState::Open,
         );
         assert!(validate_audit_parent(&parent).is_err());
@@ -3089,23 +3069,23 @@ mod tests {
 
     #[test]
     fn public_argument_accepts_one_positive_number_and_optional_hash() {
-        assert_eq!(parse_umbrella_argument("72"), Ok(72));
-        assert_eq!(parse_umbrella_argument("#72"), Ok(72));
-        assert!(parse_umbrella_argument("72 extra").is_err());
-        assert!(parse_umbrella_argument("#0").is_err());
-        assert!(parse_umbrella_argument("#-72").is_err());
+        assert_eq!(parse_epic_argument("72"), Ok(72));
+        assert_eq!(parse_epic_argument("#72"), Ok(72));
+        assert!(parse_epic_argument("72 extra").is_err());
+        assert!(parse_epic_argument("#0").is_err());
+        assert!(parse_epic_argument("#-72").is_err());
     }
 
     #[test]
     fn command_dispatch_rejects_each_untrusted_input_before_remote_work() {
         assert_eq!(
-            run(AuditUmbrellaCommand::Parse(ParseArguments {
+            run(AuditEpicCommand::Parse(ParseArguments {
                 arguments: "not-an-issue".to_owned(),
             })),
             ExitCode::FAILURE
         );
         assert_eq!(
-            run(AuditUmbrellaCommand::LeafIdentity(LeafIdentityArguments {
+            run(AuditEpicCommand::LeafIdentity(LeafIdentityArguments {
                 root: PathBuf::from("relative"),
                 title: PathBuf::from("title"),
                 body: PathBuf::from("body"),
@@ -3113,7 +3093,7 @@ mod tests {
             ExitCode::FAILURE
         );
         assert_eq!(
-            run(AuditUmbrellaCommand::Snapshot(SnapshotArguments {
+            run(AuditEpicCommand::Snapshot(SnapshotArguments {
                 repository: "o/r".to_owned(),
                 issue: 0,
                 repo_root: PathBuf::from("missing"),
@@ -3124,17 +3104,15 @@ mod tests {
             ExitCode::FAILURE
         );
         assert_eq!(
-            run(AuditUmbrellaCommand::ValidateLedger(
-                ValidateLedgerArguments {
-                    root: PathBuf::from("relative"),
-                    snapshot: PathBuf::from("snapshot.json"),
-                    ledger: PathBuf::from("ledger.json"),
-                }
-            )),
+            run(AuditEpicCommand::ValidateLedger(ValidateLedgerArguments {
+                root: PathBuf::from("relative"),
+                snapshot: PathBuf::from("snapshot.json"),
+                ledger: PathBuf::from("ledger.json"),
+            })),
             ExitCode::FAILURE
         );
         assert_eq!(
-            run(AuditUmbrellaCommand::PersistProposal(
+            run(AuditEpicCommand::PersistProposal(
                 PersistProposalArguments {
                     repository: "not/a/valid/repository".to_owned(),
                     repo_root: PathBuf::from("missing"),
@@ -3148,7 +3126,7 @@ mod tests {
             ExitCode::FAILURE
         );
         assert_eq!(
-            run(AuditUmbrellaCommand::Apply(ApplyArguments {
+            run(AuditEpicCommand::Apply(ApplyArguments {
                 repository: "o/r".to_owned(),
                 repo_root: PathBuf::from("missing"),
                 root: PathBuf::from("relative"),
@@ -3160,13 +3138,11 @@ mod tests {
             ExitCode::FAILURE
         );
         assert_eq!(
-            run(AuditUmbrellaCommand::RemoveWorktree(
-                RemoveWorktreeArguments {
-                    repo_root: PathBuf::from("missing"),
-                    root: PathBuf::from("relative"),
-                    worktree: PathBuf::from("worktree"),
-                }
-            )),
+            run(AuditEpicCommand::RemoveWorktree(RemoveWorktreeArguments {
+                repo_root: PathBuf::from("missing"),
+                root: PathBuf::from("relative"),
+                worktree: PathBuf::from("worktree"),
+            })),
             ExitCode::FAILURE
         );
     }
@@ -3180,7 +3156,7 @@ mod tests {
             GitHubIssueState::Open,
         );
         assert!(validate_audit_parent(&managed).is_ok());
-        assert!(is_controlling_umbrella(&managed));
+        assert!(is_controlling_epic(&managed));
         for (title, body) in [
             ("[EPIC] Fixture", "<!-- larch:epic-proposal v1 -->"),
             (
@@ -3207,14 +3183,14 @@ mod tests {
             ))
             .is_err()
         );
-        assert!(is_controlling_umbrella(&issue(
+        assert!(is_controlling_epic(&issue(
             12,
             "[DONE] [CHIEF UMBRELLA] Program",
             "context",
             GitHubIssueState::Open,
         )));
-        assert!(is_legacy_managed_umbrella("## Leaf issues\n\n- #11\n"));
-        assert!(!is_legacy_managed_umbrella("## Context\n\n- #11\n"));
+        assert!(is_legacy_managed_epic("## Leaf issues\n\n- #11\n"));
+        assert!(!is_legacy_managed_epic("## Context\n\n- #11\n"));
 
         let mut closed = managed.clone();
         closed.state = GitHubIssueState::Closed;
@@ -3275,7 +3251,7 @@ mod tests {
 
         let mut proposal = pending_proposal(
             "[LEAF OF 10] Repair the audit gap",
-            &format!("{}\n\nScope.\n", umbrella_leaf_opening(10)),
+            &format!("{}\n\nScope.\n", epic_leaf_opening(10)),
         );
         proposal.expected_issues = fingerprints(&current);
         assert!(verify_expected_fingerprints(&proposal, &current).is_ok());
@@ -3284,7 +3260,7 @@ mod tests {
 
     #[test]
     fn proposal_graph_helpers_require_resolved_unique_nodes() {
-        let body = format!("{}\n\nScope.\n", umbrella_leaf_opening(10));
+        let body = format!("{}\n\nScope.\n", epic_leaf_opening(10));
         let mut proposal = pending_proposal("[LEAF OF 10] Repair the audit gap", &body);
         assert!(proposal_node_map(&proposal).is_err());
         proposal.leaves[0].state = AuditLeafState::Resolved;
@@ -3338,7 +3314,7 @@ mod tests {
             version: AUDIT_PROPOSAL_VERSION,
             leaves: vec![AuditLeafDraft {
                 title: "[LEAF OF 10] Repair the audit gap".to_owned(),
-                body: format!("{}\n\nScope.\n", umbrella_leaf_opening(10)),
+                body: format!("{}\n\nScope.\n", epic_leaf_opening(10)),
                 gap_ids: vec!["R-1".to_owned()],
             }],
             dependencies: Vec::new(),
@@ -3493,10 +3469,7 @@ mod tests {
         );
         assert_eq!(title_query.matches("is:issue").count(), 1, "{title_query}");
         assert!(
-            body_query.contains(&format!(
-                r#""{}" in:body state:all"#,
-                umbrella_leaf_opening(10)
-            )),
+            body_query.contains(&format!(r#""{}" in:body state:all"#, epic_leaf_opening(10))),
             "{body_query}"
         );
         assert_eq!(body_query.matches("is:issue").count(), 1, "{body_query}");
@@ -3607,7 +3580,7 @@ mod tests {
                     *number,
                     *id,
                     &format!("[LEAF OF 10] Existing leaf {number}"),
-                    &format!("{}\n\nExisting scope.\n", umbrella_leaf_opening(10)),
+                    &format!("{}\n\nExisting scope.\n", epic_leaf_opening(10)),
                     "open",
                 )
             })
@@ -3646,7 +3619,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remote_snapshot_refuses_direct_umbrella_children() {
+    async fn remote_snapshot_refuses_direct_epic_children() {
         let parent = remote_parent();
         let nested = issue_json(
             11,
@@ -3674,8 +3647,8 @@ mod tests {
             &"a".repeat(40),
         )
         .await
-        .expect_err("umbrella children must refuse");
-        assert_eq!(error, "nested umbrellas are not supported");
+        .expect_err("epic children must refuse");
+        assert_eq!(error, "nested epics are not supported");
         assert_eq!(server.finish().expect("stub completed").len(), 7);
     }
 
@@ -3778,7 +3751,7 @@ mod tests {
             11,
             111,
             "Existing leaf without a leaf prefix",
-            &format!("{}\n\nExisting scope.\n", umbrella_leaf_opening(10)),
+            &format!("{}\n\nExisting scope.\n", epic_leaf_opening(10)),
             "open",
         );
         let control = remote_control();
@@ -3839,7 +3812,7 @@ mod tests {
             11,
             111,
             "Existing leaf without a leaf prefix",
-            &format!("{}\n\nExisting scope.\n", umbrella_leaf_opening(10)),
+            &format!("{}\n\nExisting scope.\n", epic_leaf_opening(10)),
             "open",
         );
         let (service, server) = service(vec![
@@ -3896,7 +3869,7 @@ mod tests {
             11,
             111,
             "[LEAF OF 10] Historical closed leaf",
-            &format!("{}\n\nHistorical scope.\n", umbrella_leaf_opening(10)),
+            &format!("{}\n\nHistorical scope.\n", epic_leaf_opening(10)),
             "closed",
         );
         let (service, server) = service(vec![
@@ -3927,7 +3900,7 @@ mod tests {
             11,
             111,
             "[LEAF OF 10] Stale search copy",
-            &format!("{}\n\nStale scope.\n", umbrella_leaf_opening(10)),
+            &format!("{}\n\nStale scope.\n", epic_leaf_opening(10)),
             "open",
         );
         let leaf = remote_leaf();
@@ -3983,7 +3956,7 @@ mod tests {
             11,
             111,
             "[LEAF OF 10] Different copy",
-            &format!("{}\n\nExisting scope.\n", umbrella_leaf_opening(10)),
+            &format!("{}\n\nExisting scope.\n", epic_leaf_opening(10)),
             "open",
         );
         let (service, server) = service(vec![
@@ -4024,7 +3997,7 @@ mod tests {
             200,
             2000,
             "[LEAF OF 10] Pull request",
-            &format!("{}\n\nExisting scope.\n", umbrella_leaf_opening(10)),
+            &format!("{}\n\nExisting scope.\n", epic_leaf_opening(10)),
         );
         let (service, server) = service(vec![
             response(200, repository_json("main")),
@@ -4056,7 +4029,7 @@ mod tests {
             11,
             111,
             "[IMPLEMENTING] [LEAF OF 10] Existing leaf",
-            &format!("{}\n\nExisting scope.\n", umbrella_leaf_opening(10)),
+            &format!("{}\n\nExisting scope.\n", epic_leaf_opening(10)),
             "open",
         );
         let (service, server) = service(snapshot_exchanges(
@@ -4779,7 +4752,7 @@ mod tests {
     }
 
     #[test]
-    fn native_owned_umbrella_blockers_are_skipped_from_declared_edges() {
+    fn native_owned_epic_blockers_are_skipped_from_declared_edges() {
         let snapshot = audit_snapshot();
         let ledger = gap_ledger(&snapshot);
         let mut proposal = gap_proposal(&snapshot, &ledger);
@@ -4789,13 +4762,13 @@ mod tests {
         proposal.leaves[0].issue_id = 113;
         proposal.leaves[0].url = "https://github.com/o/r/issues/13".to_owned();
 
-        let umbrella_to_new = AuditDependency {
+        let epic_to_new = AuditDependency {
             dependent: AuditDependencyNode::Existing { number: 10 },
             prerequisite: AuditDependencyNode::New {
                 identity: identity.clone(),
             },
         };
-        let umbrella_to_old = AuditDependency {
+        let epic_to_old = AuditDependency {
             dependent: AuditDependencyNode::Existing { number: 10 },
             prerequisite: AuditDependencyNode::Existing { number: 11 },
         };
@@ -4803,15 +4776,9 @@ mod tests {
             dependent: AuditDependencyNode::Existing { number: 11 },
             prerequisite: AuditDependencyNode::New { identity },
         };
-        assert!(is_native_owned_umbrella_blocker(
-            &proposal,
-            &umbrella_to_new
-        ));
-        assert!(is_native_owned_umbrella_blocker(
-            &proposal,
-            &umbrella_to_old
-        ));
-        assert!(!is_native_owned_umbrella_blocker(&proposal, &leaf_to_leaf));
+        assert!(is_native_owned_epic_blocker(&proposal, &epic_to_new));
+        assert!(is_native_owned_epic_blocker(&proposal, &epic_to_old));
+        assert!(!is_native_owned_epic_blocker(&proposal, &leaf_to_leaf));
     }
 
     #[test]
@@ -4841,11 +4808,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn declared_umbrella_blockers_are_idempotent_on_managed_umbrellas() {
-        // Reproduces #8560: a managed umbrella carries a lifecycle title and
+    async fn declared_epic_blockers_are_idempotent_on_managed_epics() {
+        // Reproduces #8560: a managed epic carries a lifecycle title and
         // larch HTML marker, so the operator-facing protected-target mutator
         // refuses both fresh adds and AlreadyInDesiredState resumes. Declared
-        // umbrella <- direct-leaf edges must therefore be owned by native
+        // epic <- direct-leaf edges must therefore be owned by native
         // attach and skipped here.
         let snapshot = audit_snapshot();
         let ledger = gap_ledger(&snapshot);
@@ -4881,12 +4848,12 @@ mod tests {
             &authorization,
         )
         .await
-        .expect("native-owned declared umbrella blockers skip without remote work");
+        .expect("native-owned declared epic blockers skip without remote work");
         assert_eq!(server.finish().expect("stub completed").len(), 0);
     }
 
     #[tokio::test]
-    async fn audit_umbrella_dependency_removals_use_the_trusted_mutation_path() {
+    async fn audit_epic_dependency_removals_use_the_trusted_mutation_path() {
         let snapshot = audit_snapshot();
         let ledger = satisfied_ledger(&snapshot);
         let draft = AuditProposalDraft {
@@ -4925,7 +4892,7 @@ mod tests {
             &authorization,
         )
         .await
-        .expect("audit-owned umbrella removals bypass protected-target rules");
+        .expect("audit-owned epic removals bypass protected-target rules");
         let requests = server.finish().expect("stub completed");
         assert_eq!(requests.len(), 4);
         assert!(requests.iter().any(|request| {
@@ -4956,7 +4923,7 @@ mod tests {
             "[IMPLEMENTING] [LEAF OF 10] Existing leaf",
             &format!(
                 "<!-- larch:plan -->\n{}\n\nExisting scope.\n",
-                umbrella_leaf_opening(10)
+                epic_leaf_opening(10)
             ),
             "open",
         );
@@ -5004,7 +4971,7 @@ mod tests {
             "[LEAF OF 10] Preserve secret-scrub guarantees",
             &format!(
                 "{}\n\nDocument credential redaction.\n",
-                umbrella_leaf_opening(10)
+                epic_leaf_opening(10)
             ),
             "open",
         );
@@ -5014,7 +4981,7 @@ mod tests {
             "[LEAF OF 10] Preserve secret-scrub guarantees",
             &format!(
                 "{}\n\nDocument credential redaction.\n",
-                umbrella_leaf_opening(10)
+                epic_leaf_opening(10)
             ),
             "open",
             "2026-08-11T00:01:00Z",

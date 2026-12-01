@@ -171,7 +171,7 @@ network endpoint. Fixture code must not call `set_current_dir`, `set_var`, or
 `IssueGraph::builder` creates an owned graph under a private temporary root;
 the named `Absent`, `Partial`, `Conflicting`, and `Committed` cases cover
 plain and wire-bearing bodies, comments, labels, sub-issue trees, blocked-by
-edges, OOS manifests, tracking records, and umbrella proposals.
+edges, OOS manifests, tracking records, and epic proposals.
 
 `IssueGraphSnapshot::capture` records bounded, stable issue semantics:
 numbers, titles, bodies, states, labels, comments, and both edge sets. It
@@ -751,7 +751,7 @@ nextest runs completed, but each coverage report failed the unchanged baseline.
 
 These are intentionally described as current-main-derived candidate samples,
 not `main`-ref samples: GitHub dispatch executes the workflow from the pull
-request ref before it can merge. Do not treat them as the umbrella issue's
+request ref before it can merge. Do not treat them as the epic issue's
 final `main` evidence or declare a final winner from them. After merge, collect
 three comparable successful `main`-ref samples of the configured profile before
 making that final claim.

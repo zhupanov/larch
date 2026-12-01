@@ -4,7 +4,7 @@ mod admission;
 pub mod architectural_assessment;
 mod architectural_guidelines;
 mod attestation;
-mod audit_umbrella;
+mod audit_epic;
 mod bgjob;
 mod bgjob_daemon;
 mod ci_failure;
@@ -110,21 +110,20 @@ pub use attestation::{
     ImmutableReleaseAttestationRequest, ReleaseAssetSubject, ReleaseSourceCommit, ReleaseTag,
     VerifiedArtifactAttestation, VerifiedReleaseAttestation,
 };
-pub use audit_umbrella::{
+pub use audit_epic::{
     AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AUDIT_SNAPSHOT_VERSION, AuditDependency,
-    AuditDependencyNode, AuditGraphState, AuditIssue, AuditIssueFingerprint, AuditLeaf,
-    AuditLeafDraft, AuditLeafState, AuditLedger, AuditLedgerEntry, AuditLedgerSummary,
+    AuditDependencyNode, AuditEpicRefusal, AuditGraphState, AuditIssue, AuditIssueFingerprint,
+    AuditLeaf, AuditLeafDraft, AuditLeafState, AuditLedger, AuditLedgerEntry, AuditLedgerSummary,
     AuditLedgerViolation, AuditProposal, AuditProposalDraft, AuditProposalViolation, AuditSnapshot,
-    AuditSource, AuditSourceItem, AuditUmbrellaRefusal, INVALID_AUDIT_LEDGER,
-    INVALID_AUDIT_PROPOSAL, INVALID_AUDIT_SNAPSHOT, MAX_AUDIT_ARTIFACT_BYTES,
-    MAX_AUDIT_LEAF_BODY_BYTES, MAX_AUDIT_LEAF_TITLE_BYTES, MAX_AUDIT_PROPOSAL_LEAVES,
-    MAX_AUDIT_REQUIREMENTS, MAX_AUDIT_SOURCES, RequirementStatus, STALE_AUDIT_PROPOSAL,
-    audit_issue_fingerprint, audit_leaf_identity, audit_leaf_prefix, audit_ledger_sha256,
-    audit_proposal_existing_numbers, audit_snapshot_sha256, audit_source_items,
-    build_audit_proposal, diagnose_audit_ledger, diagnose_audit_proposal,
-    mark_audit_graph_in_flight, mark_audit_leaf_in_flight, mark_audit_proposal_complete,
-    parse_audit_ledger, parse_audit_proposal, parse_audit_snapshot, record_audit_leaf_resolved,
-    render_audit_ledger, render_audit_proposal, render_audit_snapshot,
+    AuditSource, AuditSourceItem, INVALID_AUDIT_LEDGER, INVALID_AUDIT_PROPOSAL,
+    INVALID_AUDIT_SNAPSHOT, MAX_AUDIT_ARTIFACT_BYTES, MAX_AUDIT_LEAF_BODY_BYTES,
+    MAX_AUDIT_LEAF_TITLE_BYTES, MAX_AUDIT_PROPOSAL_LEAVES, MAX_AUDIT_REQUIREMENTS,
+    MAX_AUDIT_SOURCES, RequirementStatus, STALE_AUDIT_PROPOSAL, audit_issue_fingerprint,
+    audit_leaf_identity, audit_leaf_prefix, audit_ledger_sha256, audit_proposal_existing_numbers,
+    audit_snapshot_sha256, audit_source_items, build_audit_proposal, diagnose_audit_ledger,
+    diagnose_audit_proposal, mark_audit_graph_in_flight, mark_audit_leaf_in_flight,
+    mark_audit_proposal_complete, parse_audit_ledger, parse_audit_proposal, parse_audit_snapshot,
+    record_audit_leaf_resolved, render_audit_ledger, render_audit_proposal, render_audit_snapshot,
     replace_audit_issue_fingerprints, reset_audit_leaf_pending, validate_audit_ledger,
     validate_audit_proposal_binding,
 };
@@ -181,7 +180,7 @@ pub use complete_umbrella::{
     complete_umbrella_active_leaf_title, complete_umbrella_child_prompt,
     complete_umbrella_done_leaf_title, complete_umbrella_done_title,
     complete_umbrella_leaf_non_candidate, complete_umbrella_relaunch_title,
-    complete_umbrella_start_title, has_umbrella_proposal, parse_complete_umbrella_numstat,
+    complete_umbrella_start_title, has_epic_proposal, parse_complete_umbrella_numstat,
     select_complete_umbrella_leaf, umbrella_leaf_prefix, validate_complete_umbrella_leaf,
     validate_complete_umbrella_parent,
 };
@@ -354,24 +353,22 @@ pub use issue::{
 pub use issue::{
     ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE,
     CLOSED_INPUT, COMPLETION_SENTINEL_VERSION, CandidateIssue, CompletionSentinel, DependencyEdge,
-    ExpectedLeaf, IDENTITY_MISMATCH, INCOMPATIBLE_INPUT, INCOMPATIBLE_MANAGED_PARTITION,
-    INCOMPATIBLE_UMBRELLA, INCOMPLETE_GRAPH_STATE, INVALID_COMPLETION_SENTINEL,
-    INVALID_FINAL_UMBRELLA, INVALID_LEAF_NUMBER, INVALID_PREPARED_DEPENDENCIES,
-    INVALID_PREPARED_PARTITION, INVALID_PROPOSAL_RECORD, INVALID_RESOLVED_LEAF,
-    INVALID_UMBRELLA_NUMBER, LEAF_ALREADY_RESOLVED, LEAF_CAP_EXCEEDED, LeafState,
-    MANAGED_PARTITION_PREFIXES, MAX_PREPARED_DEPS_BYTES, MAX_PREPARED_INPUT_BYTES,
-    MAX_UMBRELLA_LEAVES, MIN_PREPARED_LEAVES, MISSING_LEAF_OPENING, MISSING_LEAF_PREFIX,
-    PREPARED_DEPENDENCY_CYCLE, PREPARED_PARTITION_TOO_LARGE, ProposalRecord, RemoteLeaf,
-    ResolvedLeaf, STALE_COMPLETION_SENTINEL, STALE_PREPARED_PARTITION, UMBRELLA_PROPOSAL_TOKEN,
-    UNKNOWN_LEAF_IDENTITY, UmbrellaRefusal, UmbrellaSnapshot, UmbrellaSourceKind, check_leaf_cap,
-    classify_umbrella_source, completion_sentinel_for_record, epic_leaf_opening_text,
-    expected_completion_sentinel, first_line_opens_leaf, first_line_opens_new_leaf,
-    has_proposal_token, is_controlling_umbrella_title, is_managed_partition_title,
-    is_umbrella_leaf_title, is_umbrella_title, leaf_identity, leaf_opening_texts,
+    EpicRefusal, EpicSnapshot, EpicSourceKind, ExpectedLeaf, IDENTITY_MISMATCH, INCOMPATIBLE_EPIC,
+    INCOMPATIBLE_INPUT, INCOMPATIBLE_MANAGED_PARTITION, INCOMPLETE_GRAPH_STATE,
+    INVALID_COMPLETION_SENTINEL, INVALID_EPIC_REF, INVALID_FINAL_EPIC, INVALID_LEAF_NUMBER,
+    INVALID_PREPARED_DEPENDENCIES, INVALID_PREPARED_PARTITION, INVALID_PROPOSAL_RECORD,
+    INVALID_RESOLVED_LEAF, LEAF_ALREADY_RESOLVED, LEAF_CAP_EXCEEDED, LeafState,
+    MANAGED_PARTITION_PREFIXES, MAX_EPIC_LEAVES, MAX_PREPARED_DEPS_BYTES, MAX_PREPARED_INPUT_BYTES,
+    MIN_PREPARED_LEAVES, MISSING_LEAF_OPENING, MISSING_LEAF_PREFIX, PREPARED_DEPENDENCY_CYCLE,
+    PREPARED_PARTITION_TOO_LARGE, ProposalRecord, RemoteLeaf, ResolvedLeaf,
+    STALE_COMPLETION_SENTINEL, STALE_PREPARED_PARTITION, UMBRELLA_PROPOSAL_TOKEN,
+    UNKNOWN_LEAF_IDENTITY, check_leaf_cap, classify_epic_source, completion_sentinel_for_record,
+    epic_leaf_opening_text, expected_completion_sentinel, first_line_opens_leaf,
+    first_line_opens_new_leaf, has_proposal_token, is_controlling_epic_title, is_epic_leaf_title,
+    is_epic_title, is_managed_partition_title, leaf_identity, leaf_opening_texts,
     mark_leaf_in_flight, parse_drafted_proposal, parse_proposal, prepare_proposal_from_batch,
     reconcile_in_flight, record_leaf_resolved, render_proposal, render_snapshot,
-    strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_umbrella,
-    verify_graph_state,
+    strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_epic, verify_graph_state,
 };
 pub use issue::{
     ALLOWED_NAMED_BLOCK_MARKERS, ARCHIVAL_JQ_FILTER, BUG_PREFIX, BUG_TITLE_LIFECYCLE_PREFIXES,

@@ -54,12 +54,12 @@ const ACTIVATION_TTL: Duration = Duration::from_hours(6);
 const ACTIVATION_SCAN_LIMIT: usize = 4_096;
 pub const DENY_EDIT_WRITE_TOKENS: &[&str] = &[
     "research",
-    "audit-umbrella",
+    "audit-epic",
     "file-bug",
     "complete-umbrella",
     "debate",
     "triage",
-    "umbrella",
+    "epic",
 ];
 const DENY_EDIT_WRITE_REASON: &str = "The active skill is read-only-repo -- Edit/Write/NotebookEdit outside /tmp or the larch session cache is not permitted.";
 const BLOCK_READ_STDIN_REASON: &str =
@@ -1879,12 +1879,12 @@ mod tests {
         ));
 
         for token in [
-            "audit-umbrella",
+            "audit-epic",
             "file-bug",
             "complete-umbrella",
             "debate",
             "triage",
-            "umbrella",
+            "epic",
         ] {
             let path = activation.join(format!("{token}-1"));
             fs::write(&path, "").expect("token sentinel");

@@ -27,6 +27,7 @@ Residual non-Rust Git owners are listed in
 
 ```json
 "Skill(alias)",
+"Skill(audit-epic)",
 "Skill(audit-umbrella)",
 "Skill(block-issue)",
 "Skill(bug)",
@@ -35,10 +36,12 @@ Residual non-Rust Git owners are listed in
 "Skill(debate)",
 "Skill(design)",
 "Skill(difficulty-calibration)",
+"Skill(epic)",
 "Skill(im)",
 "Skill(implement)",
 "Skill(issue)",
 "Skill(larch:alias)",
+"Skill(larch:audit-epic)",
 "Skill(larch:audit-umbrella)",
 "Skill(larch:block-issue)",
 "Skill(larch:bug)",
@@ -47,6 +50,7 @@ Residual non-Rust Git owners are listed in
 "Skill(larch:debate)",
 "Skill(larch:design)",
 "Skill(larch:difficulty-calibration)",
+"Skill(larch:epic)",
 "Skill(larch:im)",
 "Skill(larch:implement)",
 "Skill(larch:issue)",
@@ -70,7 +74,9 @@ Strict-permissions consumers invoking `/debate` need `Skill(issue)` and `Skill(l
 
 Strict-permissions consumers invoking `/complete-umbrella` also need `Skill(issue)` and `Skill(larch:issue)` for audit-gap filing. Its leaf subprocess uses the fixed Claude CLI tool list `Bash,Read,Edit,Write,Glob,Grep,Agent`; slash commands are disabled, so no child Skill permission is used. `Agent` is available only to the leaf orchestrator for the recon/design admission context and, on the normal implementation path, the remaining three serial phase contexts. The ship phase may add a conditional CI fixer. The top-level skill does not call `Agent`. The original `workflow-write` profile remains unchanged without `Agent`.
 
-`/audit-umbrella` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, `Write`, `Grep`, and `Glob` permission surfaces. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
+`/audit-epic` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, `Write`, `Grep`, and `Glob` permission surfaces. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
+
+The legacy `/umbrella` and `/audit-umbrella` aliases forward to `/epic` and `/audit-epic` through the Skill tool, so a consumer that keeps using them needs the paired Skill entries for both the alias and its target.
 
 Note the ordering: because `Skill(larch:...)` begins with `l` followed by `a`, all `larch:`-prefixed entries sort **before** `Skill(research)` and `Skill(review)` (whose first letters are `r` and `r`). Sort the whole block with `sort -u` to verify if you extend it. This section reflects currently-documented Claude Code behavior; consult the upstream docs above if matching semantics change in a future release.
 

@@ -578,7 +578,7 @@ reason = "Larch centralizes installation and runtime prerequisites in docs/insta
 [[lint.overrides]]
 files = [
   "skills/alias/SKILL.md",
-  "skills/audit-umbrella/SKILL.md",
+  "skills/audit-epic/SKILL.md",
   "skills/block-issue/SKILL.md",
   "skills/file-bug/SKILL.md",
   "skills/combine-issues/SKILL.md",
@@ -600,7 +600,7 @@ files = [
   "skills/review/SKILL.md",
   "skills/set-up-forked-open-source-repo/SKILL.md",
   "skills/triage/SKILL.md",
-  "skills/umbrella/SKILL.md",
+  "skills/epic/SKILL.md",
   "skills/voter-calibration/SKILL.md",
 ]
 suppress = ["body-no-default"]
@@ -613,7 +613,7 @@ files = [
   ".claude/skills/audit-runs/SKILL.md",
   ".claude/skills/rebalance-tests/SKILL.md",
   ".claude/skills/release/SKILL.md",
-  "skills/audit-umbrella/SKILL.md",
+  "skills/audit-epic/SKILL.md",
   "skills/combine-issues/SKILL.md",
   "skills/debate/SKILL.md",
   "skills/deps/SKILL.md",
@@ -672,7 +672,7 @@ files = [
   "agents/reviewer-structure.md",
   "agents/reviewer-testing.md",
   "skills/alias/SKILL.md",
-  "skills/audit-umbrella/SKILL.md",
+  "skills/audit-epic/SKILL.md",
   "skills/file-bug/SKILL.md",
   "skills/cleanup/SKILL.md",
   "skills/combine-issues/SKILL.md",
@@ -731,7 +731,7 @@ files = [
   ".claude/skills/release/SKILL.md",
   ".claude/skills/validate-merged/SKILL.md",
   "skills/alias/SKILL.md",
-  "skills/audit-umbrella/SKILL.md",
+  "skills/audit-epic/SKILL.md",
   "skills/block-issue/SKILL.md",
   "skills/file-bug/SKILL.md",
   "skills/cleanup/SKILL.md",
@@ -753,7 +753,7 @@ files = [
   "skills/set-up-forked-open-source-repo/SKILL.md",
   "skills/status/SKILL.md",
   "skills/triage/SKILL.md",
-  "skills/umbrella/SKILL.md",
+  "skills/epic/SKILL.md",
   "skills/upgrade-larch/SKILL.md",
   "skills/voter-calibration/SKILL.md",
 ]
@@ -770,6 +770,7 @@ reason = "These lifecycle skills require dynamic Bash operations whose valid arg
 [[lint.overrides]]
 files = [
   "skills/alias/SKILL.md",
+  "skills/audit-epic/SKILL.md",
   "skills/audit-umbrella/SKILL.md",
   "skills/block-issue/SKILL.md",
   "skills/file-bug/SKILL.md",
@@ -795,6 +796,7 @@ files = [
   "skills/set-up-forked-open-source-repo/SKILL.md",
   "skills/status/SKILL.md",
   "skills/triage/SKILL.md",
+  "skills/epic/SKILL.md",
   "skills/umbrella/SKILL.md",
   "skills/upgrade-larch/SKILL.md",
   "skills/voter-calibration/SKILL.md",
@@ -891,7 +893,7 @@ conditional-sources = [
   "skills/implement/references/phantom-probe.md",
   "skills/implement/references/conflict-resolution.md",
   "skills/implement/references/stall-recovery.md",
-  "skills/implement/references/umbrella-partition.md",
+  "skills/implement/references/epic-partition.md",
 ]
 # Issue #7942: current implement root content is smaller than the prior
 # reviewed cap. These values match the pinned v4.0.2 report exactly.

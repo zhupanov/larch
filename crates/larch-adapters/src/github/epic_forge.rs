@@ -3,7 +3,7 @@
 //!
 //! An epic is a repository issue titled `[EPIC] <title>` (or a legacy
 //! `[UMBRELLA]` form). Its children are native sub-issues, and each child also
-//! blocks the epic, as `/umbrella` and `/complete-umbrella` already require.
+//! blocks the epic, as `/epic` and `/complete-umbrella` already require.
 //! Creation and closing go through [`IssueMutationOwner`], the centralized
 //! issue-mutation owner.
 
@@ -21,7 +21,7 @@ use larch_core::{
         wrong_forge,
     },
     forge::{EpicChildRef, EpicRef},
-    is_controlling_umbrella_title,
+    is_controlling_epic_title,
 };
 use std::collections::BTreeSet;
 
@@ -67,7 +67,7 @@ impl<'a> GitHubEpicForge<'a> {
     ) -> Result<(GitHubRepositoryRef, GitHubIssue), EpicForgeError> {
         let (repository, number) = epic_parts(epic)?;
         let issue = self.service.issue(repository, number, cancellation).await?;
-        if issue.is_pull_request || !is_controlling_umbrella_title(&issue.title) {
+        if issue.is_pull_request || !is_controlling_epic_title(&issue.title) {
             return Err(EpicForgeError::new(
                 EpicForgeErrorKind::NotAnEpic,
                 epic.to_string(),
@@ -104,7 +104,7 @@ impl<'a> GitHubEpicForge<'a> {
                     format!("sub-issue #{number} is not an issue of {epic}'s repository"),
                 ));
             }
-            if is_controlling_umbrella_title(&issue.title) {
+            if is_controlling_epic_title(&issue.title) {
                 children.nested_epics.push(EpicRef::GitHub {
                     repository: repository.clone(),
                     number,
@@ -248,7 +248,7 @@ impl<'a> GitHubEpicForge<'a> {
                 format!("{child} is a pull request"),
             ));
         }
-        if is_controlling_umbrella_title(&issue.title) {
+        if is_controlling_epic_title(&issue.title) {
             return Err(EpicForgeError::new(
                 EpicForgeErrorKind::NestedEpic,
                 format!("{child} is an epic"),
