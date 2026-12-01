@@ -151,9 +151,7 @@ pub enum GitHubOperationErrorKind {
     Transport,
     /// The request never reached GitHub: DNS failure, connect timeout, or a
     /// refused or reset connection. Distinct from `Transport`, which also
-    /// covers HTTP 5xx and other post-connection transport faults, so an
-    /// offline-aware caller can retry this class while leaving HTTP-level
-    /// failures fail-closed.
+    /// covers HTTP 5xx and other post-connection transport faults.
     Unreachable,
     AmbiguousMutation,
     Cancelled,

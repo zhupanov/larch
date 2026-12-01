@@ -113,6 +113,12 @@ pub fn with_forge<T>(
     }
 }
 
+/// The issue number of a bare epic argument, `<n>` or `#<n>`.
+fn bare_epic_number(text: &str) -> Option<&str> {
+    let number = text.strip_prefix('#').unwrap_or(text);
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(number)
+}
+
 /// Normalize an epic argument: `owner/repo#n`, `<n>` or `#<n>` in the current
 /// GitHub repository, `group&iid`, or a URL of either.
 ///
@@ -131,8 +137,7 @@ pub fn normalize_epic(text: &str) -> Result<String, String> {
             .map(|epic| epic.to_string())
             .map_err(|error| error.to_string());
     }
-    let number = text.strip_prefix('#').unwrap_or(text);
-    if number.bytes().all(|byte| byte.is_ascii_digit()) && !number.is_empty() {
+    if let Some(number) = bare_epic_number(text) {
         let repo = crate::github_repository_resolution::ambient_repo()
             .ok_or("cannot resolve the origin repository for a bare epic number")?;
         return Ok(format!("{repo}#{number}"));
@@ -148,14 +153,16 @@ pub fn normalize_epic(text: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_epic;
+    use super::bare_epic_number;
 
     #[test]
-    fn a_leading_hash_on_a_bare_number_is_the_same_epic() {
-        assert_eq!(normalize_epic("#42"), normalize_epic("42"));
-        assert_eq!(normalize_epic(" #42 "), normalize_epic("42"));
-        assert!(normalize_epic("#").is_err());
-        assert!(normalize_epic("##42").is_err());
-        assert!(normalize_epic("#4x").is_err());
+    fn a_bare_epic_number_may_lead_with_one_hash() {
+        assert_eq!(bare_epic_number("42"), Some("42"));
+        assert_eq!(bare_epic_number("#42"), Some("42"));
+        assert_eq!(bare_epic_number("#"), None);
+        assert_eq!(bare_epic_number(""), None);
+        assert_eq!(bare_epic_number("##42"), None);
+        assert_eq!(bare_epic_number("#4x"), None);
+        assert_eq!(bare_epic_number("o/r#42"), None);
     }
 }
