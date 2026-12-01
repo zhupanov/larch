@@ -517,11 +517,11 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn ok(lines: Vec<String>) -> Self {
+    const fn ok(lines: Vec<String>) -> Self {
         Self { lines, code: 0 }
     }
 
-    fn with_code(lines: Vec<String>, code: u8) -> Self {
+    const fn with_code(lines: Vec<String>, code: u8) -> Self {
         Self { lines, code }
     }
 }

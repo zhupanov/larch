@@ -58,7 +58,7 @@ pub async fn ci_wait(
         .map_err(|error| error.to_string())?;
     let start = pace.now();
     let mut retries: BTreeMap<String, u32> = BTreeMap::new();
-    let mut retried = Vec::new();
+    let mut rerun = Vec::new();
     loop {
         let change = forge
             .read_change(pr)
@@ -90,14 +90,7 @@ pub async fn ci_wait(
                     .await
                     .unwrap_or_default();
                 let fetch_changed = diff.keys().any(|path| fetch_related(path));
-                let lines = ci::render(
-                    verdict,
-                    &checks,
-                    &retried,
-                    &base,
-                    &change.url,
-                    fetch_changed,
-                );
+                let lines = ci::render(verdict, &checks, &rerun, &base, &change.url, fetch_changed);
                 return Ok(CiResult { verdict, lines });
             }
             Decision::Retry(jobs) => {
@@ -107,7 +100,7 @@ pub async fn ci_wait(
                         .await
                         .map_err(|error| error.to_string())?;
                     *retries.entry(job.label()).or_default() += 1;
-                    retried.push(job);
+                    rerun.push(job);
                 }
             }
             Decision::Wait => {}
@@ -388,7 +381,7 @@ impl Lander<'_> {
         Ok(Next::Again)
     }
 
-    async fn try_merge(&mut self, attempt: &mut Attempt, queue: bool) -> Result<Next, String> {
+    async fn try_merge(&self, attempt: &mut Attempt, queue: bool) -> Result<Next, String> {
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
         let repo = self
             .forge

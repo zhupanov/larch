@@ -20,6 +20,7 @@ use larch_core::implement_epic::{
     utc_now, waiting,
 };
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 fn compact(now: &str) -> String {
     now.replace(['-', ':'], "")
@@ -105,14 +106,11 @@ async fn compose_body(
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
     let (base, previous, what) = if first {
-        let what = blocks::plan_table(body)
-            .map(|(_, rows)| rows)
-            .unwrap_or_default();
+        let what = blocks::plan_table(body).map_or_default(|(_, rows)| rows);
         (blocks::take_plan_table(body), Vec::new(), what)
     } else {
-        let previous = blocks::read_block(body, "plan")
-            .map(|text| blocks::parse_plan(&text))
-            .unwrap_or_default();
+        let previous =
+            blocks::read_block(body, "plan").map_or_default(|text| blocks::parse_plan(&text));
         let what = previous
             .iter()
             .filter(|row| !row.what.ends_with("(the note: no title yet)"))
@@ -195,7 +193,7 @@ fn timeline(run: &Run) -> String {
         if let Ok(log) = std::fs::read_to_string(path)
             && !log.trim().is_empty()
         {
-            text.push_str(&format!("### {label}\n{log}"));
+            let _ = write!(text, "### {label}\n{log}");
             if !log.ends_with('\n') {
                 text.push('\n');
             }
@@ -302,10 +300,10 @@ fn costs(
     if history.last() != Some(&driver_line) {
         history.push(driver_line);
     }
-    let mut content = render_rows(&key, session, &rows, driver.as_ref());
-    content.push_str(&history.join("\n"));
-    content.push('\n');
-    (content, lines, exit)
+    let mut costs_text = render_rows(&key, session, &rows, driver.as_ref());
+    costs_text.push_str(&history.join("\n"));
+    costs_text.push('\n');
+    (costs_text, lines, exit)
 }
 
 /// Run one checkpoint (section 17).
@@ -403,7 +401,7 @@ async fn plan_note(
     }
     let mut note = queued;
     if !changes.is_empty() {
-        note.push_str(&format!("- {}: {}\n", utc_now(), changes.join("; ")));
+        let _ = writeln!(note, "- {}: {}", utc_now(), changes.join("; "));
     }
     let body = format!("The /implement-epic plan changed:\n\n{note}");
     match forge.post_comment(epic, &body).await {

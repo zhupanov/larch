@@ -78,7 +78,7 @@ pub struct World {
     pub forge: Arc<FakeRunForge>,
     pub run: Run,
     pub pace: Pace,
-    _scratch: tempfile::TempDir,
+    scratch_dir: tempfile::TempDir,
 }
 
 impl World {
@@ -96,7 +96,7 @@ impl World {
             forge,
             run,
             pace: Pace::fake(1_000_000),
-            _scratch: scratch,
+            scratch_dir: scratch,
         }
     }
 
@@ -105,7 +105,7 @@ impl World {
     }
 
     pub fn scratch(&self) -> &Path {
-        self._scratch.path()
+        self.scratch_dir.path()
     }
 }
 

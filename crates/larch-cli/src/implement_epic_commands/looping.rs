@@ -13,6 +13,7 @@ use larch_core::implement_epic::{
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
     table::{WaitingKind, parse_waiting},
 };
+use std::fmt::Write as _;
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -136,7 +137,7 @@ pub fn prepare(
     let brief_path = dir.join(format!("session-{session}-brief.md"));
     write_atomic(&brief_path, &filled)?;
     let mut recorded = read(dir, "sessions");
-    recorded.push_str(&format!("{session}\n"));
+    let _ = writeln!(recorded, "{session}");
     write_atomic(&dir.join("sessions"), &recorded)?;
     Ok(vec![
         format!("loop {}", dir.display()),
@@ -167,13 +168,9 @@ pub fn conclude(dir: &Path) -> Result<Vec<String>, String> {
         parse_session(&text, session)
     };
     let previous_broken = dir.join("broken").exists();
-    let waiting = parsed
-        .as_ref()
-        .ok()
-        .map(|handback| {
-            parse_waiting(&read(Path::new(&handback.run), "waiting.tsv")).unwrap_or_default()
-        })
-        .unwrap_or_default();
+    let waiting = parsed.as_ref().ok().map_or_default(|handback| {
+        parse_waiting(&read(Path::new(&handback.run), "waiting.tsv")).unwrap_or_default()
+    });
     let summary = parsed
         .as_ref()
         .ok()
@@ -195,11 +192,19 @@ pub fn conclude(dir: &Path) -> Result<Vec<String>, String> {
         }
         End::Ask { .. } => {
             let _ = fs::remove_file(dir.join("broken"));
-            let asked: String = waiting
+            let mut asked = String::new();
+            for row in waiting
                 .iter()
                 .filter(|row| row.kind == WaitingKind::Question)
-                .map(|row| format!("{}\t{}\t{}\n", row.reference, row.holds.join(","), row.why))
-                .collect();
+            {
+                let _ = writeln!(
+                    asked,
+                    "{}\t{}\t{}",
+                    row.reference,
+                    row.holds.join(","),
+                    row.why
+                );
+            }
             write_atomic(&dir.join("asked.tsv"), &asked)?;
             write_atomic(
                 &dir.join("next-continuation"),

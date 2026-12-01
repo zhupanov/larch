@@ -204,7 +204,7 @@ fn a_new_head_lands_only_with_the_same_change() {
             &lines.join("\n"),
         ))
         .expect("record");
-        assert!(!recorded.is_empty());
+        assert_ne!(recorded, [] as [std::string::String; 0]);
         assert_eq!(
             world
                 .run

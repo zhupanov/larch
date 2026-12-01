@@ -102,8 +102,7 @@ pub fn agent_files(dir: &Path) -> Vec<AgentFile> {
     {
         let id = path
             .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|stem| stem.to_string_lossy().into_owned());
         let (description, tool_use) = description_of(&path.with_extension("meta.json"));
         let transcript = fs::read_to_string(path).unwrap_or_default();
         files.push(AgentFile {

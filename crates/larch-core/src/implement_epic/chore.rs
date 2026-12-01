@@ -319,6 +319,17 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn branch_and_issue_guards_refuse_what_the_spec_names() {
+        let actions = parse_block(BODY).expect("actions");
+        let closing = closing_prs(&actions);
+        let pr = |open, branch: &str, draft| Fact::Pr {
+            open,
+            branch: branch.to_owned(),
+            draft,
+        };
         let branch = |exists, protected, default, prs: &[&str]| Fact::Branch {
             exists,
             protected,

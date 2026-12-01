@@ -31,7 +31,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn issue(&self, project: &str, number: u32) -> String {
+    fn issue(project: &str, number: u32) -> String {
         format!("{project}#{number}")
     }
 
@@ -69,7 +69,7 @@ impl Fixture {
             (n.app, 9, "Sign the release"),
         ];
         for (project, number, body) in bodies {
-            let reference = fixture.issue(project, number);
+            let reference = Self::issue(project, number);
             fixture.world.forge.add_issue(
                 &reference,
                 &format!("Issue {number}"),
@@ -102,14 +102,14 @@ impl Fixture {
         };
         [
             header,
-            row("s1", "issue", self.issue(n.lib, 2), "-", "-"),
-            row("s2", "issue", self.issue(n.app, 3), "s1", "-"),
-            row("s3", "issue", self.issue(n.lib, 4), "s1", "s2"),
-            row("s4", "issue", self.issue(n.app, 5), "s2,s3", "-"),
-            row("r1", "reformat", self.issue(n.app, 6), "-", "-"),
-            row("r2", "reformat", self.issue(n.lib, 7), "-", "-"),
-            row("c1", "chore", self.issue(n.app, 8), "-", "-"),
-            row("p1", "person", self.issue(n.app, 9), "-", "-"),
+            row("s1", "issue", Self::issue(n.lib, 2), "-", "-"),
+            row("s2", "issue", Self::issue(n.app, 3), "s1", "-"),
+            row("s3", "issue", Self::issue(n.lib, 4), "s1", "s2"),
+            row("s4", "issue", Self::issue(n.app, 5), "s2,s3", "-"),
+            row("r1", "reformat", Self::issue(n.app, 6), "-", "-"),
+            row("r2", "reformat", Self::issue(n.lib, 7), "-", "-"),
+            row("c1", "chore", Self::issue(n.app, 8), "-", "-"),
+            row("p1", "person", Self::issue(n.app, 9), "-", "-"),
         ]
         .join("\n")
             + "\n"
@@ -203,7 +203,7 @@ fn session_one(fixture: &Fixture) {
         no_skill_steps: false,
     }));
     assert!(
-        drafted.contains(&format!("chore-child {}", fixture.issue(n.app, 8))),
+        drafted.contains(&format!("chore-child {}", Fixture::issue(n.app, 8))),
         "{drafted:?}"
     );
     let next = fixture.next();
@@ -224,7 +224,11 @@ fn session_one(fixture: &Fixture) {
         holds: "-".to_owned(),
         why: "sign the release".to_owned(),
     }));
+}
 
+fn session_one_scripted(fixture: &Fixture) {
+    let n = names(fixture.kind);
+    let run = &fixture.world.run;
     // The chore runs by script, all guards first.
     let chore = block_on(run_chore(fixture.world.dyn_forge(), run, "c1")).expect("chore");
     assert_eq!(
@@ -321,7 +325,11 @@ fn session_one(fixture: &Fixture) {
             .note,
         "reformat: no block"
     );
+}
 
+fn session_one_owners(fixture: &Fixture) {
+    let n = names(fixture.kind);
+    let run = &fixture.world.run;
     // s1: agreed and landed by its owner's hand-back.
     fixture.op("start", "s1");
     fixture.agree("s1", n.lib, 11, "a1a1a1a");
@@ -390,7 +398,11 @@ fn session_one(fixture: &Fixture) {
             .name
             .starts_with('b')
     );
+}
 
+fn session_one_landing(fixture: &Fixture) {
+    let n = names(fixture.kind);
+    let run = &fixture.world.run;
     // s3 waits to merge after s2; its landing conflicts.
     fixture.op("start", "s3");
     let pr3 = fixture.agree("s3", n.lib, 13, "c3c3c3c");
@@ -500,6 +512,9 @@ fn dry_run(kind: ForgeKind) {
     assert_eq!(started[2], "continuation epic");
 
     session_one(&fixture);
+    session_one_scripted(&fixture);
+    session_one_owners(&fixture);
+    session_one_landing(&fixture);
     checkpoint_and_hand_back(&fixture, "next", &loop_dir, 1);
     let ended = conclude(&loop_dir).expect("end");
     assert!(ended[0].starts_with("start "), "{ended:?}");
@@ -525,7 +540,7 @@ fn dry_run(kind: ForgeKind) {
     assert!(restarted[2].ends_with("continue.md"), "{restarted:?}");
 
     // The person step's issue closes: the waiting check settles and closes it.
-    let p1 = fixture.issue(n.app, 9);
+    let p1 = Fixture::issue(n.app, 9);
     fixture
         .world
         .forge
@@ -542,6 +557,11 @@ fn dry_run(kind: ForgeKind) {
     );
     assert_eq!(fixture.state("p1"), StepState::Done);
 
+    blocked_and_answered(&fixture, &loop_dir);
+}
+
+fn blocked_and_answered(fixture: &Fixture, loop_dir: &std::path::Path) {
+    let n = names(fixture.kind);
     // A blocked ending with a question, answered through the loop driver.
     lines(steps::waiting_add(&WaitingAddArgs {
         run: fixture.world.run.dir.clone(),
@@ -550,8 +570,8 @@ fn dry_run(kind: ForgeKind) {
         holds: "s4".to_owned(),
         why: "Which API?".to_owned(),
     }));
-    checkpoint_and_hand_back(&fixture, "blocked", &loop_dir, 2);
-    let asked = conclude(&loop_dir).expect("ask");
+    checkpoint_and_hand_back(fixture, "blocked", loop_dir, 2);
+    let asked = conclude(loop_dir).expect("ask");
     assert_eq!(asked[0], "ask blocked blocked");
     assert!(
         asked
@@ -561,12 +581,12 @@ fn dry_run(kind: ForgeKind) {
     );
     let reference = asked[1].split(' ').nth(1).expect("ref").to_owned();
     assert_eq!(
-        record_answer(&loop_dir, &reference, "Use v2.").expect("answer"),
+        record_answer(loop_dir, &reference, "Use v2.").expect("answer"),
         [format!("answered {reference}")]
     );
-    assert!(record_answer(&loop_dir, "q99", "x").is_err());
+    assert!(record_answer(loop_dir, "q99", "x").is_err());
     let third = prepare(
-        &loop_dir,
+        loop_dir,
         n.epic,
         None,
         "steps 1",
@@ -577,12 +597,13 @@ fn dry_run(kind: ForgeKind) {
     assert!(third[3].ends_with("answers-3.md"), "{third:?}");
 
     // A closed child whose step is under way is reopened when a PR closed it.
-    let s4 = fixture.issue(n.app, 5);
+    let s4 = Fixture::issue(n.app, 5);
     {
         let mut state = fixture.world.forge.state();
         let issue = state.issues.get_mut(&s4).expect("s4");
         issue.open = false;
         issue.closer = Some(Closer::Change("pr-url".to_owned()));
+        drop(state);
     }
     let synced = lines(crate::implement_epic_commands::checkpoint::sync_verb(
         &RunArgs {

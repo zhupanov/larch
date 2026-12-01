@@ -131,8 +131,7 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     let mut table = run.table()?;
     let mut lists = run.lists();
     let issue = table.get(name).and_then(|step| step.issue.clone());
-    let mut comment = None;
-    if let Op::AlreadyDone(pr) = op {
+    let comment = if let Op::AlreadyDone(pr) = op {
         let change = forge
             .read_change(pr)
             .await
@@ -141,10 +140,12 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
             return Err(format!("{pr} is not merged"));
         }
         let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
-        comment = Some(format!(
+        Some(format!(
             "Done already by {pr} (merge commit {commit}); step `{name}` of the epic records it."
-        ));
-    }
+        ))
+    } else {
+        None
+    };
     let effect = apply(&mut table, &mut lists, name, op)?;
     if *op == Op::Start {
         run.step_dir(name)?;
@@ -187,7 +188,7 @@ pub fn add(args: &AddArgs) -> Verb {
     let mut step = Step::new(&args.step, kind, args.issue.as_deref());
     step.blocked_by = list(args.blocked_by.as_deref().unwrap_or("-"));
     step.merge_after = list(args.merge_after.as_deref().unwrap_or("-"));
-    step.note = args.note.as_deref().map(one_line).unwrap_or_default();
+    step.note = args.note.as_deref().map_or_default(one_line);
     if kind == StepKind::Skill && run.exists("no-skill-steps") {
         return Err("the run is marked as having no skill steps".to_owned());
     }
@@ -262,6 +263,61 @@ fn land_line(run: &Run, step: &Step) -> String {
     )
 }
 
+fn dashed(items: &[String]) -> String {
+    if items.is_empty() {
+        "-".to_owned()
+    } else {
+        items.join(",")
+    }
+}
+
+/// The values every brief template may use.
+fn builtins(
+    run: &Run,
+    step: &Step,
+    dir: &Path,
+    description: &str,
+    round: u32,
+    context: Option<&str>,
+) -> [(&'static str, String); 13] {
+    let context_line = context.map_or_else(String::new, |text| {
+        format!("\n**Context**: {}", one_line(text))
+    });
+    let note = if step.note.is_empty() {
+        "-"
+    } else {
+        &step.note
+    };
+    [
+        ("step", step.name.clone()),
+        ("epic", run.epic()),
+        ("run", run.dir.display().to_string()),
+        ("step_dir", dir.display().to_string()),
+        (
+            "issue",
+            step.issue.clone().unwrap_or_else(|| "-".to_owned()),
+        ),
+        (
+            "repo",
+            step.issue
+                .as_deref()
+                .and_then(project_of)
+                .unwrap_or("-")
+                .to_owned(),
+        ),
+        ("prs", dashed(&step.mr)),
+        ("heads", dashed(&step.head)),
+        ("description", description.to_owned()),
+        ("round", round.to_string()),
+        (
+            "note_line",
+            format!("**The step's note**: {note}{context_line}"),
+        ),
+        ("start_line", start_line(step, round)),
+        ("land_line", land_line(run, step)),
+    ]
+}
+
 pub fn brief(args: &BriefArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let role =
@@ -296,68 +352,14 @@ pub fn brief(args: &BriefArgs) -> Verb {
         (args.number.unwrap_or(1), None)
     };
     let description = brief::description(&args.step, role, number);
-    let names: Vec<String> = fs::read_dir(&dir)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    let round = rounds::next_round(names.iter().map(String::as_str));
-    let context_line = context.as_deref().map_or_else(String::new, |text| {
-        format!("\n**Context**: {}", one_line(text))
+    let names: Vec<String> = fs::read_dir(&dir).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
     });
-    let builtins = [
-        ("step", args.step.clone()),
-        ("epic", run.epic()),
-        ("run", run.dir.display().to_string()),
-        ("step_dir", dir.display().to_string()),
-        (
-            "issue",
-            step.issue.clone().unwrap_or_else(|| "-".to_owned()),
-        ),
-        (
-            "repo",
-            step.issue
-                .as_deref()
-                .and_then(project_of)
-                .unwrap_or("-")
-                .to_owned(),
-        ),
-        (
-            "prs",
-            if step.mr.is_empty() {
-                "-".to_owned()
-            } else {
-                step.mr.join(",")
-            },
-        ),
-        (
-            "heads",
-            if step.head.is_empty() {
-                "-".to_owned()
-            } else {
-                step.head.join(",")
-            },
-        ),
-        ("description", description.clone()),
-        ("round", round.to_string()),
-        (
-            "note_line",
-            format!(
-                "**The step's note**: {}{context_line}",
-                if step.note.is_empty() {
-                    "-"
-                } else {
-                    &step.note
-                }
-            ),
-        ),
-        ("start_line", start_line(step, round)),
-        ("land_line", land_line(&run, step)),
-    ];
-    for (key, value) in builtins {
+    let round = rounds::next_round(names.iter().map(String::as_str));
+    for (key, value) in builtins(&run, step, &dir, &description, round, context.as_deref()) {
         if template.contains(&format!("{{{{{key}}}}}")) {
             values.entry(key.to_owned()).or_insert(value);
         }
@@ -568,14 +570,12 @@ pub fn round_fetch(args: &StepOnlyArgs) -> Verb {
                 body: comment.body,
             })
             .collect();
-        let present: Vec<String> = fs::read_dir(&dir)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let present: Vec<String> = fs::read_dir(&dir).map_or_default(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        });
         let restored = rounds::restore(&args.step, &marked, &present);
         let mut lines = Vec::new();
         for (file, content) in &restored.files {
@@ -686,7 +686,7 @@ async fn file_found(
             &mut rows,
             WaitingKind::Question,
             "",
-            &[args.step.clone()],
+            std::slice::from_ref(&args.step),
             &why,
             &utc_now(),
             questions_given(run),

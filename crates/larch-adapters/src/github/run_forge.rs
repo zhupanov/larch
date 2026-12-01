@@ -164,8 +164,9 @@ pub fn issue_view(value: &Value) -> Issue {
         labels: value
             .get("labels")
             .and_then(Value::as_array)
-            .map(|labels| labels.iter().map(|label| text(label, "name")).collect())
-            .unwrap_or_default(),
+            .map_or_else(Vec::new, |labels| {
+                labels.iter().map(|label| text(label, "name")).collect()
+            }),
         url: text(value, "html_url"),
         author_trusted: trusted,
         editor_trusted: trusted,
@@ -366,7 +367,7 @@ impl<'a> GitHubRunForge<'a> {
         Ok(value.get("data").cloned().unwrap_or(Value::Null))
     }
 
-    fn owner(&self) -> IssueMutationOwner<'a> {
+    const fn owner(&self) -> IssueMutationOwner<'a> {
         IssueMutationOwner::new(self.service)
     }
 

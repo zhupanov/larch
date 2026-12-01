@@ -29,7 +29,7 @@ use larch_core::{
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 
 /// A boxed local-work future.
-pub type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + 'a>>;
+pub type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
 /// What formatting a branch did.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -40,7 +40,7 @@ pub struct Formatted {
 }
 
 /// Work in private clones.
-pub trait Workspace {
+pub trait Workspace: Send + Sync {
     /// Merge `base` into `branch` and push it when the merge is clean.
     fn merge_in<'a>(
         &'a self,
