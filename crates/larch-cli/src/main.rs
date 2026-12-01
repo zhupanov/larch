@@ -163,6 +163,7 @@ mod validate_merged_commands;
 #[rustfmt::skip]
 mod run_log_flush_commands;
 mod epic_commands;
+mod epic_forge_commands;
 mod eval_commands;
 mod ledger_append;
 mod report_tokens_commands;
@@ -1939,6 +1940,24 @@ enum EpicCommand {
     /// Prove one child's completion sentinel against the approved partition.
     #[command(name = "verify-completion", disable_help_flag = true)]
     VerifyCompletion(RawCompatibilityArguments),
+    /// Wire the recorded leaves and edges through the epic interface and read them back.
+    #[command(disable_help_flag = true)]
+    Wire(RawCompatibilityArguments),
+    /// Check a GitLab source issue and the epic group, and publish a snapshot.
+    #[command(name = "gitlab-prepare", disable_help_flag = true)]
+    GitlabPrepare(RawCompatibilityArguments),
+    /// Create a GitLab group epic, record its leaves, and close the source.
+    #[command(name = "gitlab-create", disable_help_flag = true)]
+    GitlabCreate(RawCompatibilityArguments),
+    /// Write the local record into the GitLab epic's description.
+    #[command(name = "gitlab-sync", disable_help_flag = true)]
+    GitlabSync(RawCompatibilityArguments),
+    /// Resume a GitLab epic from the trusted record in its description.
+    #[command(name = "gitlab-resume", disable_help_flag = true)]
+    GitlabResume(RawCompatibilityArguments),
+    /// Wire and prove a GitLab epic's graph and every leaf.
+    #[command(name = "gitlab-finish", disable_help_flag = true)]
+    GitlabFinish(RawCompatibilityArguments),
 }
 
 #[derive(Subcommand)]
@@ -3653,6 +3672,22 @@ fn run(
             EpicCommand::Verify(arguments) => epic_commands::verify(&arguments.arguments),
             EpicCommand::VerifyCompletion(arguments) => {
                 epic_commands::verify_completion(&arguments.arguments)
+            }
+            EpicCommand::Wire(arguments) => epic_forge_commands::wire(&arguments.arguments),
+            EpicCommand::GitlabPrepare(arguments) => {
+                epic_forge_commands::gitlab_prepare(&arguments.arguments)
+            }
+            EpicCommand::GitlabCreate(arguments) => {
+                epic_forge_commands::gitlab_create(&arguments.arguments)
+            }
+            EpicCommand::GitlabSync(arguments) => {
+                epic_forge_commands::gitlab_sync(&arguments.arguments)
+            }
+            EpicCommand::GitlabResume(arguments) => {
+                epic_forge_commands::gitlab_resume(&arguments.arguments)
+            }
+            EpicCommand::GitlabFinish(arguments) => {
+                epic_forge_commands::gitlab_finish(&arguments.arguments)
             }
         }),
         Domain::Untrusted(command) => Ok(match command {

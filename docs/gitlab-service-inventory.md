@@ -118,6 +118,7 @@ work-item-linked-items	crates/larch-adapters/src/gitlab/graphql.rs	graphql	linke
 epic-capabilities	crates/larch-adapters/src/gitlab/graphql.rs	graphql	epic_capabilities	epic_creation_capabilities_and_project_groups_follow_the_documented_shapes
 work-item-hierarchy	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item_children	work_items_detect_widgets_and_page_connections
 work-item-statuses	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item_statuses	work_items_detect_widgets_and_page_connections
+work-item-editor	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item_editor	the_description_editor_is_the_last_editor_or_else_the_author
 labels	crates/larch-adapters/src/gitlab/graphql.rs	graphql	namespace_label	labels_resolve_by_exact_title_and_work_items_carry_labels_and_update_times
 merge-request-drafts	crates/larch-adapters/src/gitlab/graphql.rs	graphql	set_merge_request_draft	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures
 ```

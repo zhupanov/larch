@@ -25,6 +25,7 @@ use crate::{
         MalformedLinePolicy, ParseOptions, WhitespacePolicy,
     },
     forge::{EpicRef, Forge},
+    gitlab::{GitLabReference, escape_quick_actions as gitlab_escape_quick_actions},
     issue::{
         DONE_PREFIX, EPIC_PREFIX, IMPLEMENTING_PREFIX, UMBRELLA_PREFIX,
         input::{InputMode, parse_issue_input},
@@ -397,17 +398,36 @@ fn github_epic_ref(repository: &str, number: &str) -> Result<String, EpicRefusal
     }
 }
 
+/// Return how a leaf names its epic: `#N` for a GitHub issue number, and the
+/// full `group&iid` reference for a GitLab group epic, whose leaves live in a
+/// project rather than beside the epic.
+fn leaf_epic_reference(epic: &str) -> String {
+    if is_positive_decimal(epic) {
+        format!("#{epic}")
+    } else {
+        epic.to_owned()
+    }
+}
+
 /// Return the legacy umbrella-form first body line a direct leaf of `epic` carries.
 /// Readers still accept it; writers emit [`epic_leaf_opening_text`].
 #[must_use]
 pub fn umbrella_leaf_opening_text(epic: &str) -> String {
-    format!("This is a leaf of umbrella #{epic}. Read the umbrella in full before acting.")
+    format!(
+        "This is a leaf of umbrella {}. Read the umbrella in full before acting.",
+        leaf_epic_reference(epic)
+    )
 }
 
 /// Return the exact first body line every new direct leaf of `epic` carries.
+///
+/// `epic` is a GitHub issue number or a GitLab `group&iid` epic reference.
 #[must_use]
 pub fn epic_leaf_opening_text(epic: &str) -> String {
-    format!("This is a leaf of epic #{epic}. Read the epic in full before acting.")
+    format!(
+        "This is a leaf of epic {}. Read the epic in full before acting.",
+        leaf_epic_reference(epic)
+    )
 }
 
 /// Return both first body lines a reader accepts for a direct leaf of `epic`,
@@ -646,6 +666,36 @@ fn expected_leaf(value: &Value) -> Result<ExpectedLeaf, EpicRefusal> {
 /// Returns [`INVALID_PROPOSAL_RECORD`] for any malformed or self-inconsistent
 /// record and [`INVALID_EPIC_REF`] for a non-positive epic number.
 pub fn parse_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
+    parse_proposal_with(text, is_positive_decimal)
+}
+
+/// Read one durable proposal record of a GitLab group epic.
+///
+/// The record has the GitHub record's grammar, but its `epic` is the epic's
+/// full `group&iid` reference and its `repository` is the project path the
+/// leaves are filed in. The caller validates the project path.
+///
+/// # Errors
+/// As [`parse_proposal`], with [`INVALID_EPIC_REF`] for an `epic` that is not
+/// a GitLab epic reference in its canonical spelling.
+pub fn parse_gitlab_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
+    parse_proposal_with(text, is_canonical_gitlab_epic_ref)
+}
+
+/// Report whether `text` is a GitLab group epic reference, `group/sub&iid`,
+/// in its one canonical spelling.
+#[must_use]
+pub fn is_canonical_gitlab_epic_ref(text: &str) -> bool {
+    matches!(
+        GitLabReference::parse(text),
+        Ok(GitLabReference::Epic { group, iid }) if format!("{group}&{iid}") == text
+    )
+}
+
+fn parse_proposal_with(
+    text: &str,
+    epic_is_valid: impl Fn(&str) -> bool,
+) -> Result<ProposalRecord, EpicRefusal> {
     let value: Value = serde_json::from_str(text).map_err(|_| INVALID_PROPOSAL_RECORD)?;
     let row = value.as_object().ok_or(INVALID_PROPOSAL_RECORD)?;
     let epic = match (
@@ -702,7 +752,7 @@ pub fn parse_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
     {
         return Err(INVALID_PROPOSAL_RECORD);
     }
-    if !is_positive_decimal(&epic) {
+    if !epic_is_valid(&epic) {
         return Err(INVALID_EPIC_REF);
     }
     Ok(ProposalRecord {
@@ -1034,15 +1084,48 @@ pub fn prepare_proposal_from_batch(
         input_text,
         deps_text,
         &epic_leaf_opening_text(&snapshot.number),
+        false,
+    )
+}
+
+/// Compose the leaves of a GitLab group epic from one drafted batch.
+///
+/// `snapshot.number` is the epic's `group&iid` reference and
+/// `snapshot.repository` the project the leaves are filed in. Each leaf is
+/// titled `[LEAF OF group&iid] <title>` and opens with
+/// [`epic_leaf_opening_text`]. A body line GitLab would run as a quick action
+/// gets the backslash `/issue` adds on GitLab before the identity is hashed,
+/// so the recorded body is the exact body GitLab stores.
+///
+/// # Errors
+/// As [`prepare_proposal_from_batch`], plus [`INVALID_EPIC_REF`] when
+/// `snapshot.number` is not a GitLab epic reference.
+pub fn prepare_gitlab_proposal(
+    snapshot: &EpicSnapshot,
+    input_text: &str,
+    deps_text: &str,
+) -> Result<(ProposalRecord, String), EpicRefusal> {
+    if !is_canonical_gitlab_epic_ref(&snapshot.number) {
+        return Err(INVALID_EPIC_REF);
+    }
+    prepare_proposal_with_opening(
+        snapshot,
+        input_text,
+        deps_text,
+        &epic_leaf_opening_text(&snapshot.number),
+        true,
     )
 }
 
 /// Convert one partition into leaf records that open with `opening`.
+///
+/// `escape_quick_actions` applies GitLab's quick-action escape to each leaf body.
 fn prepare_proposal_with_opening(
     snapshot: &EpicSnapshot,
     input_text: &str,
     deps_text: &str,
     opening: &str,
+    escape_quick_actions: bool,
 ) -> Result<(ProposalRecord, String), EpicRefusal> {
     if input_text.len() > MAX_PREPARED_INPUT_BYTES || deps_text.len() > MAX_PREPARED_DEPS_BYTES {
         return Err(PREPARED_PARTITION_TOO_LARGE);
@@ -1069,10 +1152,12 @@ fn prepare_proposal_with_opening(
     for item in &parsed.items {
         let base_title = item.title.trim_matches(is_python_whitespace);
         let leaf_title = format!("[LEAF OF {}] {base_title}", snapshot.number);
-        let leaf_body = format!(
-            "{opening}\n\n{}",
-            item.body.trim_matches(is_python_whitespace)
-        );
+        let item_body = item.body.trim_matches(is_python_whitespace);
+        let leaf_body = if escape_quick_actions {
+            format!("{opening}\n\n{}", gitlab_escape_quick_actions(item_body))
+        } else {
+            format!("{opening}\n\n{item_body}")
+        };
         batch_parts.push(format!("### {base_title}\n\n{leaf_body}"));
         leaves.push(ExpectedLeaf {
             identity: leaf_identity(&leaf_title, &leaf_body),
@@ -1360,6 +1445,7 @@ pub fn completion_sentinel_for_record(
             input_text,
             deps_text,
             &umbrella_leaf_opening_text(&record.epic),
+            false,
         )?;
         same_immutable_shape(record, &legacy)
     };
@@ -1430,10 +1516,10 @@ mod tests {
         ProposalRecord, RemoteLeaf, ResolvedLeaf, STALE_PREPARED_PARTITION, UNKNOWN_LEAF_IDENTITY,
         classify_epic_source, completion_sentinel_for_record, epic_leaf_opening_text,
         expected_completion_sentinel, has_proposal_token, is_controlling_epic_title, leaf_identity,
-        mark_leaf_in_flight, parse_drafted_proposal, parse_proposal, prepare_proposal_from_batch,
-        reconcile_in_flight, record_leaf_resolved, render_proposal, render_snapshot,
-        strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_epic,
-        verify_graph_state,
+        mark_leaf_in_flight, parse_drafted_proposal, parse_gitlab_proposal, parse_proposal,
+        prepare_gitlab_proposal, prepare_proposal_from_batch, reconcile_in_flight,
+        record_leaf_resolved, render_proposal, render_snapshot, strip_epic_title_prefix,
+        umbrella_leaf_opening_text, validate_final_epic, verify_graph_state,
     };
 
     fn snapshot() -> EpicSnapshot {
@@ -2261,5 +2347,65 @@ mod tests {
         for graph in [&prepared, &legacy_prepared, &mixed] {
             assert_eq!(verify_graph_state(graph, &remote_rows(graph)), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_gitlab_epic_records_leaves_that_name_its_group_reference() {
+        let gitlab = EpicSnapshot {
+            repository: String::from("group/sub/project"),
+            number: String::from("group/sub&5"),
+            ..snapshot()
+        };
+        let (record, issue_input) = prepare_gitlab_proposal(
+            &gitlab,
+            "### First\n\nRun /close here.\n/close\n\n### Second\n\nSecond body.\n",
+            "1\t2\n",
+        )
+        .expect("prepares a GitLab epic");
+        assert_eq!(record.leaves[0].title, "[LEAF OF group/sub&5] First");
+        assert_eq!(
+            record.leaves[0].body,
+            "This is a leaf of epic group/sub&5. Read the epic in full before acting.\n\n\
+             Run /close here.\n\\/close"
+        );
+        assert!(issue_input.contains("\\/close"));
+        assert_eq!(record.epic, "group/sub&5");
+        let text = render_proposal(&record);
+        assert_eq!(parse_gitlab_proposal(&text), Ok(record.clone()));
+        assert_eq!(parse_proposal(&text), Err(INVALID_EPIC_REF));
+        assert_eq!(
+            parse_gitlab_proposal(&render_proposal(&prepared_record())),
+            Err(INVALID_EPIC_REF)
+        );
+        let resolved = record_leaf_resolved(
+            &mark_leaf_in_flight(&record, &record.leaves[0].identity).expect("in flight"),
+            &ResolvedLeaf {
+                identity: record.leaves[0].identity.clone(),
+                number: String::from("7"),
+                url: String::from("https://gitlab.example.com/group/sub/project/-/issues/7"),
+                issue_id: String::new(),
+            },
+        )
+        .expect("resolved");
+        assert_eq!(resolved.leaves[0].state, LeafState::Resolved);
+        for epic in ["5", "group#5", "group&05", "group&0", ""] {
+            let snapshot = EpicSnapshot {
+                number: epic.to_owned(),
+                ..gitlab.clone()
+            };
+            assert_eq!(
+                prepare_gitlab_proposal(&snapshot, "### A\n\nA.\n\n### B\n\nB.\n", ""),
+                Err(INVALID_EPIC_REF),
+                "{epic}"
+            );
+        }
+        assert_eq!(
+            epic_leaf_opening_text("12"),
+            "This is a leaf of epic #12. Read the epic in full before acting."
+        );
+        assert_eq!(
+            umbrella_leaf_opening_text("g&3"),
+            "This is a leaf of umbrella g&3. Read the umbrella in full before acting."
+        );
     }
 }

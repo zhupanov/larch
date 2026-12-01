@@ -2247,4 +2247,78 @@ mod gitlab_tests {
             json!({"id":"gid://gitlab/WorkItem/1","workItemsIds":["gid://gitlab/WorkItem/2"]})
         );
     }
+
+    #[test]
+    fn the_description_editor_is_the_last_editor_or_else_the_author() {
+        let item = |widgets: &str| {
+            format!(
+                r#"{{"data":{{"namespace":{{"workItem":{{"author":{{"id":"gid://gitlab/User/7"}},"widgets":{widgets}}}}}}}}}"#
+            )
+        };
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &item(
+                        r#"[{},{"type":"DESCRIPTION","description":"Record.","lastEditedBy":{"id":"gid://gitlab/User/12"}}]"#,
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &item(r#"[{"type":"DESCRIPTION","description":null,"lastEditedBy":null}]"#),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"namespace":{"workItem":{"author":{"id":"gid://gitlab/Group/7"},"widgets":[{"type":"DESCRIPTION","description":""}]}}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"namespace":{"workItem":{"author":{"id":"gid://gitlab/User/7"},"widgets":[]}}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"namespace":{"workItem":null}}}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let group = GitLabNamespacePath::parse("group").expect("group");
+        assert_eq!(
+            harness.run(client.work_item_editor(&group, 5, &NeverCancelled)),
+            Ok((String::from("Record."), 12))
+        );
+        assert_eq!(
+            harness.run(client.work_item_editor(&group, 5, &NeverCancelled)),
+            Ok((String::new(), 7))
+        );
+        for expected in [
+            GitLabErrorKind::MalformedResponse,
+            GitLabErrorKind::MalformedResponse,
+            GitLabErrorKind::NotFoundOrNoAccess,
+        ] {
+            assert_eq!(
+                error_kind(harness.run(client.work_item_editor(&group, 5, &NeverCancelled))),
+                expected
+            );
+        }
+        let recorded = harness.finish();
+        let body: Value = serde_json::from_str(&recorded[0].body).expect("graphql body");
+        assert_eq!(body["variables"], json!({"path":"group","iid":"5"}));
+        assert!(
+            body["query"]
+                .as_str()
+                .is_some_and(|query| query.contains("lastEditedBy { id }"))
+        );
+    }
 }

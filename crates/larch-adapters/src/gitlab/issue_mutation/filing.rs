@@ -12,7 +12,7 @@
 //! the GitLab epic interface's linked-item operations, which are idempotent
 //! and proven by read-back.
 
-use super::{GitLabIssueMutationOwner, authorize, refuse_github_only_title};
+use super::{GitLabIssueMutationOwner, authorize, gitlab_error, refuse_github_only_title};
 use crate::{
     github::{IssueCreateFailure, LiveMutationRequest},
     gitlab::{GitLabEpicForge, GitLabIssueCreate},
@@ -172,6 +172,54 @@ impl GitLabIssueMutationOwner<'_> {
             Ok(())
         } else {
             Err(String::from("close-read-back-failed"))
+        }
+    }
+
+    /// Close one open project issue after posting `note` on it, and read the
+    /// issue back closed. An issue that is already closed is left as it is,
+    /// with no second note.
+    ///
+    /// # Errors
+    ///
+    /// Returns `unauthorized-mutation:<reason>` before contacting GitLab,
+    /// `redaction-failed`, `read-failed`, `note-failed`, `close-failed`, or
+    /// `close-read-back-failed`.
+    pub async fn close_with_note(
+        &self,
+        cancellation: &dyn ProcessCancellation,
+        authorization: &LiveMutationRequest<'_>,
+        project: &GitLabProjectPath,
+        iid: u64,
+        note: &str,
+    ) -> Result<(), IssueMutationError> {
+        authorize(authorization)?;
+        let note = escape_quick_actions(&redact_issue_text_outbound(note)?);
+        let _mutation = self.client.mutation_lock.lock().await;
+        let issue = self
+            .client
+            .issue(project, iid, cancellation)
+            .await
+            .map_err(|error| gitlab_error("read-failed", &error))?;
+        if issue.state == GitLabState::Closed {
+            return Ok(());
+        }
+        self.client
+            .create_issue_note(project, iid, &note, cancellation)
+            .await
+            .map_err(|error| gitlab_error("note-failed", &error))?;
+        let update = crate::gitlab::GitLabIssueUpdate {
+            state_event: Some(GitLabStateEventInput::Close),
+            ..crate::gitlab::GitLabIssueUpdate::default()
+        };
+        let closed: GitLabIssue = self
+            .client
+            .update_issue(project, iid, &update, cancellation)
+            .await
+            .map_err(|error| gitlab_error("close-failed", &error))?;
+        if closed.state == GitLabState::Closed {
+            Ok(())
+        } else {
+            Err(IssueMutationError::new("close-read-back-failed"))
         }
     }
 

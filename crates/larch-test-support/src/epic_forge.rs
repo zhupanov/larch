@@ -168,6 +168,8 @@ pub struct FakeEpicForge {
     forge: Forge,
     capabilities: EpicCapabilities,
     personal_projects: BTreeSet<String>,
+    /// GitLab: the group epics live in instead of each project's own group.
+    epic_group: Option<GitLabNamespacePath>,
     state: Mutex<FakeState>,
 }
 
@@ -182,6 +184,7 @@ impl FakeEpicForge {
                 blocking_links: true,
             },
             personal_projects: BTreeSet::new(),
+            epic_group: None,
             state: Mutex::new(FakeState {
                 next_number: 100,
                 ..FakeState::default()
@@ -229,6 +232,46 @@ impl FakeEpicForge {
     pub fn with_personal_project(mut self, project: &GitLabProjectPath) -> Self {
         self.personal_projects.insert(project.to_string());
         self
+    }
+
+    /// GitLab: create epics in `group`, as `GitLabEpicForge::in_group` does,
+    /// so a project in a personal namespace is no obstacle.
+    #[must_use]
+    pub fn with_epic_group(mut self, group: GitLabNamespacePath) -> Self {
+        self.epic_group = Some(group);
+        self
+    }
+
+    /// Add an open issue that belongs to no epic.
+    pub fn add_issue(&self, reference: &EpicChildRef) {
+        self.insert_item(reference, ItemState::Open, None);
+    }
+
+    /// Return an epic's stored description, or `None` for an unknown epic.
+    ///
+    /// # Panics
+    /// When the state lock is poisoned.
+    #[must_use]
+    pub fn epic_body(&self, epic: &EpicRef) -> Option<String> {
+        self.with_state(|state| {
+            state
+                .epics
+                .get(&epic.to_string())
+                .map(|epic| epic.body.clone())
+        })
+    }
+
+    /// Replace an epic's stored description, as an edit through the
+    /// issue-mutation owner would.
+    ///
+    /// # Panics
+    /// When the state lock is poisoned.
+    pub fn set_epic_body(&self, epic: &EpicRef, body: &str) {
+        self.with_state(|state| {
+            if let Some(epic) = state.epics.get_mut(&epic.to_string()) {
+                body.clone_into(&mut epic.body);
+            }
+        });
     }
 
     /// Return the items that block an epic. Only GitHub records any.
@@ -385,17 +428,19 @@ impl FakeEpicForge {
                 number: self.with_state(|state| next(&mut state.next_number)),
             },
             (Forge::GitLab(_), ForgeProject::GitLab(path)) => {
-                if self.personal_projects.contains(&path.to_string()) {
+                let group = if let Some(group) = &self.epic_group {
+                    group.clone()
+                } else if self.personal_projects.contains(&path.to_string()) {
                     return Err(EpicForgeError::new(
                         EpicForgeErrorKind::PersonalNamespace,
                         path.to_string(),
                     ));
-                }
-                let group = path
-                    .as_str()
-                    .rsplit_once('/')
-                    .and_then(|(group, _)| GitLabNamespacePath::parse(group).ok())
-                    .ok_or_else(|| wrong_forge(project))?;
+                } else {
+                    path.as_str()
+                        .rsplit_once('/')
+                        .and_then(|(group, _)| GitLabNamespacePath::parse(group).ok())
+                        .ok_or_else(|| wrong_forge(project))?
+                };
                 EpicRef::GitLab {
                     group,
                     iid: self.with_state(|state| next(&mut state.next_number)),
@@ -568,7 +613,9 @@ impl EpicForge for FakeEpicForge {
             match (&self.forge, project) {
                 (Forge::GitHub, ForgeProject::GitHub(_)) => Ok(self.capabilities),
                 (Forge::GitLab(_), ForgeProject::GitLab(path)) => {
-                    if self.personal_projects.contains(&path.to_string()) {
+                    if self.epic_group.is_none()
+                        && self.personal_projects.contains(&path.to_string())
+                    {
                         Err(EpicForgeError::new(
                             EpicForgeErrorKind::PersonalNamespace,
                             path.to_string(),

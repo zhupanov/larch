@@ -31,6 +31,8 @@ pub struct TrackedIssue {
     pub open: bool,
     /// Issues that block this one.
     pub blocked_by: Vec<u64>,
+    /// GitLab: the bodies of the notes posted on this issue, oldest first.
+    pub notes: Vec<String>,
 }
 
 impl TrackedIssue {
@@ -89,6 +91,7 @@ impl IssueTracker {
                 assignees,
                 open: true,
                 blocked_by: Vec::new(),
+                notes: Vec::new(),
             },
         );
         number
@@ -454,6 +457,20 @@ fn gitlab_issue_route(
             }
             response(200, &gitlab_issue(iid, issue))
         }
+        ("POST", ["notes"]) => {
+            let body = request_json(request)["body"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let issue = tracker.issues.get_mut(&iid).expect("issue");
+            issue.notes.push(body.clone());
+            response(
+                201,
+                &json!({ "id": 100 + issue.notes.len(), "body": body,
+                         "author": { "id": TRACKER_USER_ID, "username": TRACKER_USER },
+                         "system": false, "created_at": "2026-11-30T11:00:00Z" }),
+            )
+        }
         ("GET", ["notes"]) => response(
             200,
             &json!([
@@ -474,6 +491,33 @@ fn gitlab_work_item(tracker: &IssueTracker, iid: u64) -> Value {
         "state": if tracker.issues[&iid].open { "OPEN" } else { "CLOSED" },
         "reference": format!("g/p#{iid}"),
         "workItemType": { "name": "Issue" },
+    })
+}
+
+/// One project issue as a full work item, with its description and labels
+/// widgets and no status widget, so its lifecycle comes from its labels.
+fn gitlab_issue_work_item(tracker: &IssueTracker, iid: u64) -> Value {
+    let issue = &tracker.issues[&iid];
+    let labels: Vec<Value> = issue
+        .labels
+        .iter()
+        .enumerate()
+        .map(|(index, title)| {
+            json!({ "id": format!("gid://gitlab/ProjectLabel/{}", index + 1), "title": title })
+        })
+        .collect();
+    json!({
+        "id": gitlab_gid(iid),
+        "iid": iid.to_string(),
+        "title": issue.title,
+        "state": if issue.open { "OPEN" } else { "CLOSED" },
+        "updatedAt": "2026-11-30T12:00:00Z",
+        "reference": format!("g/p#{iid}"),
+        "workItemType": { "name": "Issue" },
+        "widgets": [
+            { "type": "DESCRIPTION", "description": issue.body },
+            { "type": "LABELS", "labels": { "nodes": labels } },
+        ],
     })
 }
 
@@ -572,6 +616,14 @@ fn gitlab_graphql(tracker: &mut IssueTracker, query: &str, variables: &Value) ->
             .into_iter()
             .collect();
         return json!({ "project": { "workItems": { "nodes": nodes } } });
+    }
+    if query.contains("workItem(iid: $iid) { ...WorkItemFields") {
+        let item = variables["iid"]
+            .as_str()
+            .and_then(|iid| iid.parse::<u64>().ok())
+            .filter(|iid| tracker.issues.contains_key(iid))
+            .map(|iid| gitlab_issue_work_item(tracker, iid));
+        return json!({ "namespace": { "workItem": item } });
     }
     Value::Null
 }
