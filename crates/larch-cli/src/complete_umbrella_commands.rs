@@ -3308,16 +3308,18 @@ fn read_expected_audit_leaf(
     if expected_body.is_empty() {
         return Err("expected leaf body must not be empty".to_owned());
     }
-    let opens = match opening {
-        GapLeafOpening::Epic => {
-            larch_core::first_line_opens_new_leaf(&expected_body, &umbrella.to_string())
-        }
-        GapLeafOpening::AnyAccepted => {
-            larch_core::first_line_opens_leaf(&expected_body, &umbrella.to_string())
-        }
+    let (opens, missing) = match opening {
+        GapLeafOpening::Epic => (
+            larch_core::first_line_opens_new_leaf(&expected_body, &umbrella.to_string()),
+            "expected leaf body lacks the exact epic leaf opening",
+        ),
+        GapLeafOpening::AnyAccepted => (
+            larch_core::first_line_opens_leaf(&expected_body, &umbrella.to_string()),
+            "expected leaf body lacks an accepted leaf opening",
+        ),
     };
     if !opens {
-        return Err("expected leaf body lacks the exact epic leaf opening".to_owned());
+        return Err(missing.to_owned());
     }
     if triage_text_is_security_sensitive(&format!("{expected_title}\n{expected_body}")) {
         return Err("security-sensitive audit gaps must remain private".to_owned());

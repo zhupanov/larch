@@ -2253,6 +2253,10 @@ fn expected_paths_and_leaf_files_fail_closed() {
     assert!(read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::Epic).is_err());
     fs::write(&body_file, "Wrong umbrella opening\n").expect("body fixture");
     assert!(read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::Epic).is_err());
+    assert_eq!(
+        read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::AnyAccepted).err(),
+        Some("expected leaf body lacks an accepted leaf opening".to_owned())
+    );
 
     let exact_body = format!(
         "{}\n\nClose the audited gap.\n",
