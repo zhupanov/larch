@@ -46,8 +46,8 @@ const CURSOR_OUTPUT_RATE_PER_M: f64 = 2.75;
 
 const PLAN_SCHEMA: &str = "larch-run-log-layout-plan-v1";
 const REPORT_SCHEMA: &str = "larch-run-log-layout-report-v1";
-const FINAL_REPORT_SCHEMA: &str = "larch-run-log-layout-final-report-v1";
-const RUN_LOG_PREFIX: &str = "run-logs/";
+pub const FINAL_REPORT_SCHEMA: &str = "larch-run-log-layout-final-report-v1";
+pub const RUN_LOG_PREFIX: &str = "run-logs/";
 const PLAN_OPTIONS: &[&str] = &[
     "--larch-source-uri",
     "--larch-target-uri",
@@ -85,6 +85,7 @@ const MAX_ARCHIVE_MEMBERS: usize = 10_000;
 const MAX_ARCHIVE_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ARCHIVE_EXPANDED_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: u64 = 1_000;
+const MAX_LIST_PAGES: usize = 10_000;
 
 /// Execute the one-time v3 session-transcript sweep.
 pub fn retro_v3_sweep(arguments: &[OsString]) -> ExitCode {
@@ -192,13 +193,13 @@ pub fn retro_fix_cursor(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-fn has_help(arguments: &[OsString]) -> bool {
+pub fn has_help(arguments: &[OsString]) -> bool {
     arguments
         .iter()
         .any(|argument| matches!(argument.to_str(), Some("-h" | "--help")))
 }
 
-fn retro_argument_failure(command: &str, usage: &str, message: &str) -> ExitCode {
+pub fn retro_argument_failure(command: &str, usage: &str, message: &str) -> ExitCode {
     eprintln!("{usage}");
     eprintln!("cli.py run-log {command}: error: {message}");
     ExitCode::from(2)
@@ -784,7 +785,7 @@ fn migrate_plan(arguments: &[OsString]) -> ExitCode {
         return migrate_argument_failure(PLAN_USAGE, &error);
     }
     let required = PLAN_OPTIONS;
-    let values = match required_values(&parsed, required, PLAN_USAGE) {
+    let values = match required_values(&parsed, required, "migrate-layout", PLAN_USAGE) {
         Ok(values) => values,
         Err(code) => return code,
     };
@@ -833,7 +834,7 @@ fn migrate_apply(arguments: &[OsString]) -> ExitCode {
     if let Some(error) = parsed.error() {
         return migrate_argument_failure(APPLY_USAGE, &error);
     }
-    let values = match required_values(&parsed, APPLY_OPTIONS, APPLY_USAGE) {
+    let values = match required_values(&parsed, APPLY_OPTIONS, "migrate-layout", APPLY_USAGE) {
         Ok(values) => values,
         Err(code) => return code,
     };
@@ -869,7 +870,7 @@ fn migrate_verify(arguments: &[OsString]) -> ExitCode {
     if let Some(error) = parsed.error() {
         return migrate_argument_failure(VERIFY_USAGE, &error);
     }
-    let values = match required_values(&parsed, VERIFY_OPTIONS, VERIFY_USAGE) {
+    let values = match required_values(&parsed, VERIFY_OPTIONS, "migrate-layout", VERIFY_USAGE) {
         Ok(values) => values,
         Err(code) => return code,
     };
@@ -916,9 +917,10 @@ fn migrate_verify(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-fn required_values(
+pub fn required_values(
     parsed: &ParsedCommandLine,
     required: &[&str],
+    command: &str,
     usage: &str,
 ) -> Result<BTreeMap<String, String>, ExitCode> {
     let missing: Vec<&str> = required
@@ -927,7 +929,8 @@ fn required_values(
         .filter(|option| parsed.value(option).is_none())
         .collect();
     if !missing.is_empty() {
-        return Err(migrate_argument_failure(
+        return Err(retro_argument_failure(
+            command,
             usage,
             &format!(
                 "the following arguments are required: {}",
@@ -938,7 +941,8 @@ fn required_values(
     let mut values = BTreeMap::new();
     for option in required {
         let Some(value) = parsed.value(option).and_then(|value| value.to_str()) else {
-            return Err(migrate_argument_failure(
+            return Err(retro_argument_failure(
+                command,
                 usage,
                 &format!("argument {option} must be valid UTF-8"),
             ));
@@ -949,9 +953,7 @@ fn required_values(
 }
 
 fn migrate_argument_failure(usage: &str, message: &str) -> ExitCode {
-    eprintln!("{usage}");
-    eprintln!("cli.py run-log migrate-layout: error: {message}");
-    ExitCode::from(2)
+    retro_argument_failure("migrate-layout", usage, message)
 }
 
 fn migrate_failure(error: &str) -> ExitCode {
@@ -962,7 +964,7 @@ fn migrate_failure(error: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn with_s3_store<T>(
+pub fn with_s3_store<T>(
     operation: impl FnOnce(&LarchRuntime, &S3Storage) -> Result<T, String>,
 ) -> Result<T, String> {
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
@@ -974,22 +976,22 @@ fn with_s3_store<T>(
 }
 
 #[derive(Clone)]
-struct StorageRoot {
-    base: StorageBase,
+pub struct StorageRoot {
+    pub base: StorageBase,
 }
 
 impl StorageRoot {
-    fn parse(uri: &str) -> Result<Self, String> {
+    pub fn parse(uri: &str) -> Result<Self, String> {
         parse_storage_base_uri(uri)
             .map(|base| Self { base })
             .map_err(|error| error.to_string())
     }
 
-    fn uri(&self) -> String {
+    pub fn uri(&self) -> String {
         self.base.uri()
     }
 
-    fn key(&self, relative: &str) -> Result<String, String> {
+    pub fn key(&self, relative: &str) -> Result<String, String> {
         let prefix = relative.strip_suffix('/');
         validate_object_relative(prefix.unwrap_or(relative))?;
         Ok(if self.base.prefix.is_empty() {
@@ -999,7 +1001,7 @@ impl StorageRoot {
         })
     }
 
-    fn relative_key(&self, raw: &str) -> Result<String, String> {
+    pub fn relative_key(&self, raw: &str) -> Result<String, String> {
         let relative = if self.base.prefix.is_empty() {
             raw
         } else {
@@ -1012,24 +1014,24 @@ impl StorageRoot {
 }
 
 #[derive(Clone)]
-struct LegacyDescriptor {
-    schema: String,
-    source_commit: String,
-    storage_root: String,
-    inventory_key: String,
-    inventory_sha256: String,
+pub struct LegacyDescriptor {
+    pub schema: String,
+    pub source_commit: String,
+    pub storage_root: String,
+    pub inventory_key: String,
+    pub inventory_sha256: String,
 }
 
 #[derive(Clone)]
-struct LayoutMapping {
-    client_repo: String,
-    source: StorageRoot,
-    target: StorageRoot,
-    legacy_descriptor: Option<LegacyDescriptor>,
+pub struct LayoutMapping {
+    pub client_repo: String,
+    pub source: StorageRoot,
+    pub target: StorageRoot,
+    pub legacy_descriptor: Option<LegacyDescriptor>,
 }
 
 impl LayoutMapping {
-    fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         if validate_client_repo(&self.client_repo).map_err(|error| error.to_string())?
             != self.client_repo
         {
@@ -1073,7 +1075,7 @@ impl LayoutMapping {
     }
 }
 
-fn live_mappings(values: &BTreeMap<String, String>) -> Result<Vec<LayoutMapping>, String> {
+pub fn live_mappings(values: &BTreeMap<String, String>) -> Result<Vec<LayoutMapping>, String> {
     let required = |name| {
         values
             .get(name)
@@ -1112,55 +1114,71 @@ fn live_mappings(values: &BTreeMap<String, String>) -> Result<Vec<LayoutMapping>
 }
 
 #[derive(Clone)]
-struct RemoteArchive {
-    key: String,
-    skill: String,
-    run_id: String,
-    remote: RemoteObject,
+pub struct RemoteArchive {
+    pub key: String,
+    pub skill: String,
+    pub run_id: String,
+    pub remote: RemoteObject,
 }
 
-async fn list_archives(
+/// List every object under `prefix`, refusing a repeated page token and
+/// bounding the number of pages.
+pub async fn list_objects(
+    store: &dyn ObjectStore,
+    bucket: &str,
+    prefix: &str,
+) -> Result<Vec<RemoteObject>, String> {
+    let mut page_token: Option<String> = None;
+    let mut seen_tokens = BTreeSet::new();
+    let mut objects = Vec::new();
+    for _ in 0..MAX_LIST_PAGES {
+        let page = store
+            .list_page(bucket, prefix, page_token.as_deref())
+            .await
+            .map_err(|error| store_error("list", error))?;
+        objects.extend(page.objects);
+        page_token = page.next_page_token;
+        let Some(token) = page_token.as_ref() else {
+            return Ok(objects);
+        };
+        if !seen_tokens.insert(token.clone()) {
+            return Err("remote run-log listing repeated a page token".to_owned());
+        }
+    }
+    Err("remote run-log listing exceeded its page limit".to_owned())
+}
+
+pub async fn list_archives(
     store: &dyn ObjectStore,
     root: &StorageRoot,
 ) -> Result<BTreeMap<String, RemoteArchive>, String> {
     let prefix = root.key(RUN_LOG_PREFIX)?;
-    let mut page_token = None;
     let mut archives = BTreeMap::new();
     let mut local_names = BTreeSet::new();
-    loop {
-        let page = store
-            .list_page(&root.base.bucket, &prefix, page_token.as_deref())
-            .await
-            .map_err(|error| store_error("list", error))?;
-        for remote in page.objects {
-            let relative = root.relative_key(&remote.key)?;
-            let (skill, run_id) = parse_archive_key(&relative)?;
-            if remote.size == 0 || archives.contains_key(&relative) {
-                return Err("remote run-log inventory is invalid".to_owned());
-            }
-            let identity = format!("{}\0{}", skill.to_lowercase(), run_id.to_lowercase());
-            if !local_names.insert(identity) {
-                return Err("remote run-log inventory is invalid".to_owned());
-            }
-            archives.insert(
-                relative.clone(),
-                RemoteArchive {
-                    key: relative,
-                    skill,
-                    run_id,
-                    remote,
-                },
-            );
+    for remote in list_objects(store, &root.base.bucket, &prefix).await? {
+        let relative = root.relative_key(&remote.key)?;
+        let (skill, run_id) = parse_archive_key(&relative)?;
+        if remote.size == 0 || archives.contains_key(&relative) {
+            return Err("remote run-log inventory is invalid".to_owned());
         }
-        page_token = page.next_page_token;
-        if page_token.is_none() {
-            break;
+        let identity = format!("{}\0{}", skill.to_lowercase(), run_id.to_lowercase());
+        if !local_names.insert(identity) {
+            return Err("remote run-log inventory is invalid".to_owned());
         }
+        archives.insert(
+            relative.clone(),
+            RemoteArchive {
+                key: relative,
+                skill,
+                run_id,
+                remote,
+            },
+        );
     }
     Ok(archives)
 }
 
-fn parse_archive_key(key: &str) -> Result<(String, String), String> {
+pub fn parse_archive_key(key: &str) -> Result<(String, String), String> {
     let relative = key
         .strip_prefix(RUN_LOG_PREFIX)
         .ok_or_else(|| "remote run-log inventory is invalid".to_owned())?;
@@ -1177,7 +1195,7 @@ fn parse_archive_key(key: &str) -> Result<(String, String), String> {
     Ok((skill.to_owned(), run_id.to_owned()))
 }
 
-fn validate_object_relative(value: &str) -> Result<(), String> {
+pub fn validate_object_relative(value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.starts_with('/')
         || value.ends_with('/')
@@ -1195,11 +1213,11 @@ fn validate_object_relative(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn store_error(operation: &str, _error: ObjectStoreError) -> String {
+pub fn store_error(operation: &str, _error: ObjectStoreError) -> String {
     format!("S3 object-store {operation} failed")
 }
 
-fn ensure_work_dir(path: &Path) -> Result<(), String> {
+pub fn ensure_work_dir(path: &Path) -> Result<(), String> {
     let absolute = absolute_lexical(path);
     assert_no_symlink_path_or_ancestors(&absolute)?;
     fs::create_dir_all(&absolute)
@@ -1213,7 +1231,7 @@ fn ensure_work_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn safe_snapshot_path(
+pub fn safe_snapshot_path(
     work_dir: &Path,
     area: &str,
     client: &str,
@@ -1249,7 +1267,7 @@ async fn ensure_snapshot(
     download_fresh(store, root, &remote.key, destination, remote.remote.size).await
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub fn sha256_file(path: &Path) -> Result<String, String> {
     if !is_regular_nonsymlink(path) {
         return Err("migration archive is not a regular file".to_owned());
     }
@@ -1269,14 +1287,14 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(larch_core::hex_lower(&digest.finalize()))
 }
 
-fn canonical_json(value: &Value) -> Result<Vec<u8>, String> {
+pub fn canonical_json(value: &Value) -> Result<Vec<u8>, String> {
     let mut encoded = serde_json::to_vec(value)
         .map_err(|error| format!("could not encode migration JSON: {error}"))?;
     encoded.push(b'\n');
     Ok(encoded)
 }
 
-fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
+pub fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
     let bytes = canonical_json(value)?;
     let absolute = absolute_lexical(path);
     assert_no_symlink_path_or_ancestors(&absolute)?;
@@ -1305,7 +1323,7 @@ fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
+pub fn read_json(path: &Path) -> Result<Value, String> {
     if !is_regular_nonsymlink(path) {
         return Err("migration JSON path is not a regular file".to_owned());
     }
@@ -1315,7 +1333,7 @@ fn read_json(path: &Path) -> Result<Value, String> {
     parse_unique_json(text, "migration JSON is invalid")
 }
 
-fn parse_unique_json(text: &str, error: &str) -> Result<Value, String> {
+pub fn parse_unique_json(text: &str, error: &str) -> Result<Value, String> {
     let ordered = OrderedJson::parse_unique(text).map_err(|_| error.to_owned())?;
     serde_json::to_value(ordered).map_err(|_| error.to_owned())
 }
@@ -1367,8 +1385,11 @@ fn report_row_count(report: &Value) -> Result<usize, String> {
         .ok_or_else(|| "migration report rows are invalid".to_owned())
 }
 
-fn now() -> String {
-    let current = jiff::Timestamp::now();
+pub fn now() -> String {
+    utc_text(jiff::Timestamp::now())
+}
+
+pub fn utc_text(current: jiff::Timestamp) -> String {
     let precision = if current.subsec_microsecond() == 0 {
         SecondsFormat::Secs
     } else {
@@ -1518,7 +1539,7 @@ fn parse_planned_mapping(value: &Value) -> Result<PlannedMapping, String> {
     })
 }
 
-fn descriptor_from_value(value: &Value) -> Result<Option<LegacyDescriptor>, String> {
+pub fn descriptor_from_value(value: &Value) -> Result<Option<LegacyDescriptor>, String> {
     if value.is_null() {
         return Ok(None);
     }
@@ -1968,7 +1989,7 @@ async fn verify_target(
     Ok((metadata, digest, check))
 }
 
-async fn download_fresh(
+pub async fn download_fresh(
     store: &dyn ObjectStore,
     root: &StorageRoot,
     key: &str,
@@ -2055,7 +2076,7 @@ fn report_aggregates(rows: &[Value]) -> Result<Value, String> {
     ]))
 }
 
-fn update_aggregate(
+pub fn update_aggregate(
     values: &mut BTreeMap<String, u64>,
     source: u64,
     target: u64,
@@ -2075,7 +2096,7 @@ fn update_aggregate(
     Ok(())
 }
 
-fn aggregate_map_value(values: BTreeMap<String, BTreeMap<String, u64>>) -> Value {
+pub fn aggregate_map_value(values: BTreeMap<String, BTreeMap<String, u64>>) -> Value {
     Value::Object(
         values
             .into_iter()
@@ -2093,7 +2114,7 @@ fn aggregate_map_value(values: BTreeMap<String, BTreeMap<String, u64>>) -> Value
     )
 }
 
-fn nested_aggregate_map_value(
+pub fn nested_aggregate_map_value(
     values: BTreeMap<String, BTreeMap<String, BTreeMap<String, u64>>>,
 ) -> Value {
     Value::Object(
@@ -2301,7 +2322,7 @@ async fn verify_layout(
     Ok(final_report)
 }
 
-fn verify_legacy_target(
+pub fn verify_legacy_target(
     archive: &Path,
     remote: &RemoteArchive,
     legacy: &LegacyArchive,
@@ -2381,7 +2402,7 @@ fn unix_mode(_metadata: &fs::Metadata) -> u32 {
     0o644
 }
 
-async fn publish_final_report(
+pub async fn publish_final_report(
     store: &dyn ObjectStore,
     target: &StorageRoot,
     key: &str,
@@ -2422,21 +2443,21 @@ struct LegacyMember {
 }
 
 #[derive(Clone)]
-struct LegacyArchive {
-    archive_size: u64,
-    archive_sha256: String,
+pub struct LegacyArchive {
+    pub archive_size: u64,
+    pub archive_sha256: String,
     member_count: usize,
     expanded_size: u64,
     members: Vec<LegacyMember>,
 }
 
 #[derive(Default)]
-struct LegacyInventory {
-    archives: BTreeMap<String, LegacyArchive>,
+pub struct LegacyInventory {
+    pub archives: BTreeMap<String, LegacyArchive>,
 }
 
 impl LegacyInventory {
-    fn archive_for(&self, key: &str) -> Option<&LegacyArchive> {
+    pub fn archive_for(&self, key: &str) -> Option<&LegacyArchive> {
         self.archives.get(key)
     }
 }
@@ -2576,7 +2597,7 @@ async fn plan_layout(
     Ok(plan)
 }
 
-fn descriptor_value(descriptor: Option<&LegacyDescriptor>) -> Value {
+pub fn descriptor_value(descriptor: Option<&LegacyDescriptor>) -> Value {
     descriptor.map_or(Value::Null, |descriptor| {
         json_object([
             (
@@ -2600,7 +2621,7 @@ fn descriptor_value(descriptor: Option<&LegacyDescriptor>) -> Value {
     })
 }
 
-fn json_object<const N: usize>(entries: [(&str, Value); N]) -> Value {
+pub fn json_object<const N: usize>(entries: [(&str, Value); N]) -> Value {
     Value::Object(
         entries
             .into_iter()
@@ -2609,7 +2630,7 @@ fn json_object<const N: usize>(entries: [(&str, Value); N]) -> Value {
     )
 }
 
-fn self_hashed(value: &Value, field: &str) -> Result<Value, String> {
+pub fn self_hashed(value: &Value, field: &str) -> Result<Value, String> {
     let mut object = value
         .as_object()
         .cloned()
@@ -2623,19 +2644,19 @@ fn self_hashed(value: &Value, field: &str) -> Result<Value, String> {
     Ok(Value::Object(object))
 }
 
-fn is_lower_hex(value: &str, length: usize) -> bool {
+pub fn is_lower_hex(value: &str, length: usize) -> bool {
     value.len() == length
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-struct MaterializedCheck {
-    member_count: usize,
-    expanded_size: u64,
+pub struct MaterializedCheck {
+    pub member_count: usize,
+    pub expanded_size: u64,
 }
 
-fn materialize_modern_for_check(
+pub fn materialize_modern_for_check(
     archive: &Path,
     remote: &RemoteArchive,
     work_dir: &Path,
@@ -2655,7 +2676,7 @@ fn materialize_modern_for_check(
     })
 }
 
-async fn load_legacy_inventory(
+pub async fn load_legacy_inventory(
     store: &dyn ObjectStore,
     mapping: &LayoutMapping,
     work_dir: &Path,
@@ -3014,13 +3035,17 @@ fn parse_inventory_archive(raw: &Value, root: &StorageRoot) -> Result<InventoryA
     })
 }
 
-fn exact_fields(object: &Map<String, Value>, expected: &[&str], error: &str) -> Result<(), String> {
+pub fn exact_fields(
+    object: &Map<String, Value>,
+    expected: &[&str],
+    error: &str,
+) -> Result<(), String> {
     (object.len() == expected.len() && expected.iter().all(|field| object.contains_key(*field)))
         .then_some(())
         .ok_or_else(|| error.to_owned())
 }
 
-fn value_at_string(object: &Map<String, Value>, field: &str) -> Result<String, String> {
+pub fn value_at_string(object: &Map<String, Value>, field: &str) -> Result<String, String> {
     object
         .get(field)
         .and_then(Value::as_str)
@@ -3028,7 +3053,7 @@ fn value_at_string(object: &Map<String, Value>, field: &str) -> Result<String, S
         .ok_or_else(|| format!("migration inventory field is invalid: {field}"))
 }
 
-fn value_at_u64(object: &Map<String, Value>, field: &str) -> Result<u64, String> {
+pub fn value_at_u64(object: &Map<String, Value>, field: &str) -> Result<u64, String> {
     object
         .get(field)
         .and_then(Value::as_u64)
@@ -3043,7 +3068,7 @@ fn validate_member_path(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn sha256_bytes(bytes: &[u8]) -> String {
+pub fn sha256_bytes(bytes: &[u8]) -> String {
     larch_core::hex_lower(&Sha256::digest(bytes))
 }
 
@@ -3210,7 +3235,7 @@ fn set_legacy_mode(_path: &Path, _mode: u32) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::{
         LayoutMapping, LegacyDescriptor, StorageRoot, apply_layout, cursor_cost, decimal_after,
         live_mappings, migrate_layout, parse_legacy_inventory, plan_layout, read_json,
@@ -3368,7 +3393,7 @@ mod tests {
         }
     }
 
-    fn modern_archive(root: &Path, skill: &str, run_id: &str, content: &[u8]) -> Vec<u8> {
+    pub fn modern_archive(root: &Path, skill: &str, run_id: &str, content: &[u8]) -> Vec<u8> {
         let staging = root.join(format!("staging-{run_id}"));
         let output = root.join(format!("output-{run_id}"));
         fs::create_dir_all(&staging).expect("staging directory");
@@ -3378,7 +3403,7 @@ mod tests {
         fs::read(archive.archive_path).expect("modern archive bytes")
     }
 
-    fn legacy_archive(content: &[u8]) -> Vec<u8> {
+    pub fn legacy_archive(content: &[u8]) -> Vec<u8> {
         legacy_archive_with_mtime(content, 0)
     }
 

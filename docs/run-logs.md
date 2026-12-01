@@ -61,6 +61,19 @@ and verification gates pass. See the
 [2026-07-24 operational record](run-log-layout-migration-2026-07-24.md) for
 the final plan, report, corpus totals, cache validation, and cutover evidence.
 
+### Old prefix cleanup
+
+Issue #7957 (originally `character-ai/larch#7967`) owns
+`run-log cleanup-old-prefixes plan|apply|verify`, the operator command that
+deletes the two old `run-logs/` prefixes after the retention gate. It deletes
+only exact keys named by a reviewed, self-hashed plan, using ETag-conditional
+deletes. It retains every target object, the migration reports, the legacy
+inventory, and the residual archive as audit provenance. Bucket versioning is
+off, so a completed cleanup removes rollback to the old layout. Local legacy
+caches and state are outside this remote cleanup. The operational record will
+link the published cleanup report. See the
+[Run-log CLI contract](run-log-cli.md#old-run-log-prefix-cleanup).
+
 ## Universal skill lifecycle
 
 `skills/shared/run-lifecycle.md` defines the shared start and terminal contract,

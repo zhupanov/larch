@@ -378,7 +378,9 @@ operator-only `run-log cleanup-implement-logs` command is the narrow exception:
 it may remove only redundant files inside a manifest-accepted, completed local
 implement run. A present durability marker must be committed, and publication
 configured runs require that marker. It never deletes a run directory, archive,
-cache entry, or external path.
+cache entry, or external path. The operator-only
+`run-log cleanup-old-prefixes` command described below is the only remote
+deletion exception.
 
 Calibration replay treats synchronized run logs and committed calibration
 fixtures as read-only evidence. Its Rust owner validates manifest bindings and
@@ -396,6 +398,18 @@ hashes, sizes, aggregate counts, and fixed status tokens. It excludes
 credentials, provider diagnostics, archive contents, and local absolute paths.
 The retained old prefixes remain rollback evidence until the separate cleanup
 issue passes its retention gates.
+
+The Rust-owned, operator-only `run-log cleanup-old-prefixes` command (#7957)
+is that cleanup. Its destructive `apply` phase deletes only exact keys named
+by a reviewed, self-hashed plan under `s3://zhupanov/larch/run-logs/` and
+`s3://zhupanov/agent-lint/run-logs/`. Each delete carries the planned ETag as
+an `If-Match` condition. A guard refuses any key outside those prefixes,
+including retained targets and migration provenance. Apply requires the plan
+digest plus the separate `--authorize-old-prefix-deletion` and
+`--confirm-rollback-not-required` flags. Its audit lines and published report
+contain keys, sizes, ETags, digests, counts, timestamps, operator identities,
+and fixed error tokens. They exclude credentials, provider diagnostics,
+archive contents, and local absolute paths.
 
 The shared Rust run lifecycle, reached only through `scripts/larch.sh`, is the
 sole terminal archive publisher. Specialized

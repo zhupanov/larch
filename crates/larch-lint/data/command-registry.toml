@@ -4640,6 +4640,15 @@ clean_install_test = "clean-install-run-log-cleanup-implement-logs"
 
 [[commands]]
 domain = "run-log"
+verb = "cleanup-old-prefixes"
+machine_stdout = true
+owner = "rust"
+planning_issue = 7957
+migration_issue = 7957
+clean_install_test = "clean-install-run-log-cleanup-old-prefixes"
+
+[[commands]]
+domain = "run-log"
 verb = "exists"
 machine_stdout = false
 owner = "rust"
