@@ -3,7 +3,7 @@
 //! Every GitLab enum keeps an unknown wire value as `Other(String)`: GitLab adds
 //! values, and an unknown value must never be a parse error.
 
-use super::reference::{GitLabStatusId, GitLabWorkItemId};
+use super::reference::{GitLabLabelId, GitLabStatusId, GitLabWorkItemId};
 use serde::Deserialize;
 
 macro_rules! open_enum {
@@ -591,6 +591,13 @@ pub struct GitLabStatus {
     pub name: String,
 }
 
+/// A label on a work item, from its labels widget.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitLabLabel {
+    pub id: GitLabLabelId,
+    pub title: String,
+}
+
 /// A work item (epic, issue, task). Widgets are detected, never assumed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitLabWorkItem {
@@ -598,6 +605,8 @@ pub struct GitLabWorkItem {
     pub iid: u64,
     pub title: String,
     pub state: GitLabWorkItemState,
+    /// The RFC 3339 time of the item's last change, as GitLab reports it.
+    pub updated_at: String,
     pub work_item_type: GitLabWorkItemType,
     /// The full reference, such as `group/project#3` or `group&5`.
     pub reference: Option<String>,
@@ -609,6 +618,8 @@ pub struct GitLabWorkItem {
     /// Whether the item has the hierarchy widget.
     pub has_hierarchy_widget: bool,
     pub parent: Option<GitLabWorkItemId>,
+    /// `None` when the item has no labels widget.
+    pub labels: Option<Vec<GitLabLabel>>,
 }
 
 /// One child from a work item's hierarchy widget: an issue in any project
@@ -659,6 +670,9 @@ pub struct GitLabWorkItemUpdate {
     /// `Some(None)` detaches the item from its parent.
     pub parent: Option<Option<GitLabWorkItemId>>,
     pub status: Option<GitLabStatusId>,
+    /// Labels to add and remove through the labels widget. Other labels stay.
+    pub add_labels: Vec<GitLabLabelId>,
+    pub remove_labels: Vec<GitLabLabelId>,
 }
 
 impl GitLabWorkItemUpdate {
@@ -672,6 +686,8 @@ impl GitLabWorkItemUpdate {
             state_event: None,
             parent: None,
             status: None,
+            add_labels: Vec::new(),
+            remove_labels: Vec::new(),
         }
     }
 
@@ -694,6 +710,8 @@ impl GitLabWorkItemUpdate {
             && self.state_event.is_none()
             && self.parent.is_none()
             && self.status.is_none()
+            && self.add_labels.is_empty()
+            && self.remove_labels.is_empty()
         {
             return Some("a work item update must change at least one field");
         }

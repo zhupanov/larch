@@ -29,8 +29,21 @@ GitLab client owner, refuses `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, and
 The credential and transport contract lives in
 [`supply-chain-credentials-and-services.md`](security/supply-chain-credentials-and-services.md#gitlab-credential-and-transport-boundary).
 
-Forge selection (#9105) reads the GitLab login. The epic interface below is
-the adapter's first consumer. GitLab issue workflows (#9110) build on both.
+Forge selection (#9105) reads the GitLab login. The epic interface and the
+issue-mutation owner below are the adapter's consumers.
+
+## Issue-mutation owner
+
+`crates/larch-adapters/src/gitlab/issue_mutation.rs` is the GitLab twin of the
+GitHub issue-mutation owner. It reads and writes issue and epic titles,
+descriptions, and labels through the work item operations below, with the
+shared request shapes, redaction, compare-and-swap, protected-body rules, and
+read-back proof from `larch_core::issue_mutation`. It also moves an item's
+lifecycle through its status widget or, without one, through labels, with the
+status and label names from `larch_core::gitlab::GitLabLifecycleConfig`. The
+[GitLab issue mutation and lifecycle contract](security/workflow-trust-and-mutations.md#gitlab-issue-mutation-and-lifecycle)
+holds its rules. Its tests run against a stateful fake GitLab in
+`crates/larch-adapters/src/gitlab/issue_mutation/tests.rs`.
 
 ## Epic interface
 
@@ -88,12 +101,13 @@ merge-request-reads	crates/larch-adapters/src/gitlab/rest.rs	rest	merge_request_
 merge-request-notes	crates/larch-adapters/src/gitlab/rest.rs	rest	merge_request_notes,create_merge_request_note	merge_request_operations_use_the_documented_rest_paths,posted_bodies_never_start_a_quick_action_outside_a_fence
 ci	crates/larch-adapters/src/gitlab/rest.rs	rest	head_pipeline,pipelines_for_sha,pipeline_jobs,pipeline_bridges,retry_job,job_trace,commit_tags	head_pipeline_matching_covers_branch_merged_results_and_missing,ci_branch_and_membership_operations_use_the_documented_rest_paths
 branches	crates/larch-adapters/src/gitlab/rest.rs	rest	branches,branch,delete_branch,protected_branches,protected_branch	ci_branch_and_membership_operations_use_the_documented_rest_paths
-work-items	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item,group_epics,issue_work_item_id,update_work_item	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures,epic_creation_capabilities_and_project_groups_follow_the_documented_shapes
+work-items	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item,group_epics,issue_work_item_id,update_work_item	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures,epic_creation_capabilities_and_project_groups_follow_the_documented_shapes,labels_resolve_by_exact_title_and_work_items_carry_labels_and_update_times
 work-item-create	crates/larch-adapters/src/gitlab/graphql.rs	graphql	create_group_epic	epic_creation_capabilities_and_project_groups_follow_the_documented_shapes,linked_items_page_keep_unknown_link_types_and_fail_closed
 work-item-linked-items	crates/larch-adapters/src/gitlab/graphql.rs	graphql	linked_items,add_linked_items,remove_linked_items	linked_items_page_keep_unknown_link_types_and_fail_closed
 epic-capabilities	crates/larch-adapters/src/gitlab/graphql.rs	graphql	epic_capabilities	epic_creation_capabilities_and_project_groups_follow_the_documented_shapes
 work-item-hierarchy	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item_children	work_items_detect_widgets_and_page_connections
 work-item-statuses	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item_statuses	work_items_detect_widgets_and_page_connections
+labels	crates/larch-adapters/src/gitlab/graphql.rs	graphql	namespace_label	labels_resolve_by_exact_title_and_work_items_carry_labels_and_update_times
 merge-request-drafts	crates/larch-adapters/src/gitlab/graphql.rs	graphql	set_merge_request_draft	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures
 ```
 <!-- gitlab-service-ownership:end -->

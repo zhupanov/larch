@@ -90,6 +90,7 @@ mod git_command_runtime;
 mod git_commands;
 mod github_repository_resolution;
 mod github_service;
+mod gitlab_service;
 mod gitleaks;
 mod hook_commands;
 mod html;

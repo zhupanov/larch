@@ -536,6 +536,9 @@ fn run_setup(
                 .cloned()
                 .unwrap_or_else(|| "false".to_owned()),
         )
+    } else if let Some(origin) = crate::gitlab_service::current_gitlab_origin() {
+        // A GitLab repository's identity is its host and project path.
+        (origin.identity(), "false".to_owned())
     } else {
         let repo = github_repository_resolution::ambient_repo().unwrap_or_default();
         let unavailable = if repo.is_empty() { "true" } else { "false" };

@@ -1,9 +1,11 @@
-//! Fail-closed request validation for GitHub issue field mutations.
+//! Fail-closed request validation for issue field mutations on GitHub and GitLab.
 //!
-//! The concrete GitHub adapter owns reads and writes. This module owns the
+//! The concrete forge adapters own reads and writes. This module owns the
 //! typed request shape, redaction, compare-and-swap checks, protected-body
 //! rules, and exact postconditions that every adapter-backed issue mutation
-//! must share.
+//! must share. Requests and snapshots are generic over the project type: a
+//! GitHub [`GitHubRepositoryRef`] by default, or a GitLab namespace path. The
+//! open-or-closed lifecycle uses [`GitHubIssueState`] on both forges.
 
 use std::{collections::BTreeSet, error::Error, fmt, sync::LazyLock};
 
@@ -64,8 +66,8 @@ pub struct IssueMutationLease {
 
 /// One freshness-checked request to mutate an issue's allowed fields.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IssueMutationRequest {
-    pub repository: GitHubRepositoryRef,
+pub struct IssueMutationRequest<P = GitHubRepositoryRef> {
+    pub repository: P,
     pub issue: u64,
     pub expected_updated_at: String,
     pub expected_state: GitHubIssueState,
@@ -77,10 +79,10 @@ pub struct IssueMutationRequest {
     pub lease: Option<IssueMutationLease>,
 }
 
-impl IssueMutationRequest {
+impl<P: Clone> IssueMutationRequest<P> {
     /// Build a labels-only freshness-checked mutation from a live snapshot.
     #[must_use]
-    pub fn replace_labels(snapshot: &IssueMutationSnapshot, labels: BTreeSet<String>) -> Self {
+    pub fn replace_labels(snapshot: &IssueMutationSnapshot<P>, labels: BTreeSet<String>) -> Self {
         Self {
             repository: snapshot.repository.clone(),
             issue: snapshot.issue,
@@ -96,10 +98,10 @@ impl IssueMutationRequest {
     }
 }
 
-/// The canonical GitHub state used by a compare-and-swap mutation.
+/// The canonical forge state used by a compare-and-swap mutation.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IssueMutationSnapshot {
-    pub repository: GitHubRepositoryRef,
+pub struct IssueMutationSnapshot<P = GitHubRepositoryRef> {
+    pub repository: P,
     pub issue: u64,
     pub title: String,
     pub body: String,
@@ -110,9 +112,9 @@ pub struct IssueMutationSnapshot {
 
 /// Verified before-and-after state returned by a successful owner mutation.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VerifiedIssueMutation {
-    pub before: IssueMutationSnapshot,
-    pub after: IssueMutationSnapshot,
+pub struct VerifiedIssueMutation<P = GitHubRepositoryRef> {
+    pub before: IssueMutationSnapshot<P>,
+    pub after: IssueMutationSnapshot<P>,
     pub fields: BTreeSet<IssueMutationField>,
 }
 
@@ -172,8 +174,8 @@ impl Error for IssueMutationError {}
 ///
 /// Returns a stable protected-mutation reason when the requested identity,
 /// freshness precondition, or field combination is invalid.
-pub fn validate_issue_mutation_request(
-    request: &IssueMutationRequest,
+pub fn validate_issue_mutation_request<P>(
+    request: &IssueMutationRequest<P>,
 ) -> Result<(), IssueMutationError> {
     if request.issue == 0 {
         return Err(IssueMutationError::new("invalid-identity"));
@@ -189,7 +191,7 @@ pub fn validate_issue_mutation_request(
     validate_field_values(request)
 }
 
-fn validate_special_shape(request: &IssueMutationRequest) -> Result<(), IssueMutationError> {
+fn validate_special_shape<P>(request: &IssueMutationRequest<P>) -> Result<(), IssueMutationError> {
     let has_lease = request
         .fields
         .contains(&IssueMutationField::ImplementationLease);
@@ -246,7 +248,7 @@ fn validate_special_shape(request: &IssueMutationRequest) -> Result<(), IssueMut
     Ok(())
 }
 
-fn validate_field_values(request: &IssueMutationRequest) -> Result<(), IssueMutationError> {
+fn validate_field_values<P>(request: &IssueMutationRequest<P>) -> Result<(), IssueMutationError> {
     let has_named_block = request.fields.contains(&IssueMutationField::NamedBlock);
     let has_lease = request
         .fields
@@ -385,9 +387,9 @@ pub fn verify_created_issue(issue: &GitHubIssue) -> Result<CreatedIssue, IssueMu
 ///
 /// Returns `redaction-failed` when a known secret survives the verification
 /// pass or when redaction had to truncate an unterminated private-key block.
-pub fn redact_issue_mutation_request(
-    request: &IssueMutationRequest,
-) -> Result<IssueMutationRequest, IssueMutationError> {
+pub fn redact_issue_mutation_request<P: Clone>(
+    request: &IssueMutationRequest<P>,
+) -> Result<IssueMutationRequest<P>, IssueMutationError> {
     let mut redacted = request.clone();
     redacted.title = request
         .title
@@ -407,7 +409,9 @@ fn redact_outbound(value: &str) -> Result<String, IssueMutationError> {
     Ok(value)
 }
 
-/// Verify that a redacted request is allowed to replace the selected body.
+/// Verify that a redacted GitHub request is allowed to replace the selected body.
+///
+/// On GitHub a lifecycle title prefix marks an issue a larch run owns.
 ///
 /// # Errors
 ///
@@ -417,6 +421,25 @@ pub fn verify_authorized_body_change(
     request: &IssueMutationRequest,
     redacted: &IssueMutationRequest,
     before: &IssueMutationSnapshot,
+) -> Result<Option<String>, IssueMutationError> {
+    verify_authorized_body_change_for(request, redacted, before, has_managed_prefix(&before.title))
+}
+
+/// Verify that a redacted request is allowed to replace the selected body.
+///
+/// `managed` says whether the forge's lifecycle marks the item as owned by a
+/// larch run: a lifecycle title prefix on GitHub, or a lifecycle status or
+/// label on GitLab. A managed item's body changes only through its run's lease.
+///
+/// # Errors
+///
+/// Returns a stable refusal when a protected body, named block, lease, or
+/// managed-to-umbrella conversion does not prove its required shape.
+pub fn verify_authorized_body_change_for<P>(
+    request: &IssueMutationRequest<P>,
+    redacted: &IssueMutationRequest<P>,
+    before: &IssueMutationSnapshot<P>,
+    managed: bool,
 ) -> Result<Option<String>, IssueMutationError> {
     let Some(body) = redacted.body.as_deref() else {
         return Ok(None);
@@ -435,10 +458,10 @@ pub fn verify_authorized_body_change(
         .fields
         .contains(&IssueMutationField::ImplementationLease)
     {
-        validate_lease_change(request, before, body)?;
+        validate_lease_change(request, before, body, managed)?;
     } else if request.fields.contains(&IssueMutationField::NamedBlock) {
-        validate_named_block_change(request, before, body)?;
-    } else if has_managed_prefix(&before.title) {
+        validate_named_block_change(request, before, body, managed)?;
+    } else if managed {
         return Err(IssueMutationError::new("protected-body"));
     }
     Ok(Some(body.to_owned()))
@@ -446,10 +469,10 @@ pub fn verify_authorized_body_change(
 
 /// A managed source becomes `[EPIC] <source title>` whose body keeps the prior
 /// body and carries the epic proposal marker.
-fn validate_umbrella_conversion(
-    request: &IssueMutationRequest,
-    redacted: &IssueMutationRequest,
-    before: &IssueMutationSnapshot,
+fn validate_umbrella_conversion<P>(
+    request: &IssueMutationRequest<P>,
+    redacted: &IssueMutationRequest<P>,
+    before: &IssueMutationSnapshot<P>,
     body: &str,
 ) -> Result<(), IssueMutationError> {
     let Some(source_title) = umbrella_source_title(&before.title) else {
@@ -472,10 +495,10 @@ fn validate_umbrella_conversion(
 
 /// A record-less `[UMBRELLA]` or `[EPIC]` keeps its exact title, and its new
 /// body keeps the prior body and carries the epic proposal marker.
-fn validate_umbrella_adoption(
-    request: &IssueMutationRequest,
-    redacted: &IssueMutationRequest,
-    before: &IssueMutationSnapshot,
+fn validate_umbrella_adoption<P>(
+    request: &IssueMutationRequest<P>,
+    redacted: &IssueMutationRequest<P>,
+    before: &IssueMutationSnapshot<P>,
     body: &str,
 ) -> Result<(), IssueMutationError> {
     let requested_title = request.title.as_deref();
@@ -508,10 +531,11 @@ fn umbrella_source_title(title: &str) -> Option<&str> {
         .find_map(|prefix| title.strip_prefix(prefix))
 }
 
-fn validate_lease_change(
-    request: &IssueMutationRequest,
-    before: &IssueMutationSnapshot,
+fn validate_lease_change<P>(
+    request: &IssueMutationRequest<P>,
+    before: &IssueMutationSnapshot<P>,
     body: &str,
+    managed: bool,
 ) -> Result<(), IssueMutationError> {
     let Some(lease) = request.lease.as_ref() else {
         return Err(IssueMutationError::new(
@@ -532,16 +556,17 @@ fn validate_lease_change(
     {
         return Err(IssueMutationError::new("foreign-lease-body-change"));
     }
-    if has_managed_prefix(&before.title) && old_run_id.is_none() {
+    if managed && old_run_id.is_none() {
         return Err(IssueMutationError::new("missing-lease"));
     }
     Ok(())
 }
 
-fn validate_named_block_change(
-    request: &IssueMutationRequest,
-    before: &IssueMutationSnapshot,
+fn validate_named_block_change<P>(
+    request: &IssueMutationRequest<P>,
+    before: &IssueMutationSnapshot<P>,
     body: &str,
+    managed: bool,
 ) -> Result<(), IssueMutationError> {
     let Some(marker) = request.marker.as_deref() else {
         return Err(IssueMutationError::new("invalid-named-block-request"));
@@ -549,7 +574,7 @@ fn validate_named_block_change(
     if !only_named_block_changed(&before.body, body, marker) {
         return Err(IssueMutationError::new("foreign-marker-or-body-change"));
     }
-    if has_managed_prefix(&before.title) && request.lease.is_none() {
+    if managed && request.lease.is_none() {
         return Err(IssueMutationError::new("missing-lease"));
     }
     if let (Some(lease), Some(owning_run)) = (
@@ -564,18 +589,18 @@ fn validate_named_block_change(
 
 /// Return whether the snapshot still matches the request's CAS identity.
 #[must_use]
-pub fn same_mutation_identity(
-    snapshot: &IssueMutationSnapshot,
-    request: &IssueMutationRequest,
+pub fn same_mutation_identity<P>(
+    snapshot: &IssueMutationSnapshot<P>,
+    request: &IssueMutationRequest<P>,
 ) -> bool {
     snapshot.updated_at == request.expected_updated_at && snapshot.state == request.expected_state
 }
 
 /// Return whether the sanitized request changes any requested field.
 #[must_use]
-pub fn mutation_would_change(
-    before: &IssueMutationSnapshot,
-    request: &IssueMutationRequest,
+pub fn mutation_would_change<P>(
+    before: &IssueMutationSnapshot<P>,
+    request: &IssueMutationRequest<P>,
     body: Option<&str>,
 ) -> bool {
     request.fields.contains(&IssueMutationField::Title)
@@ -587,10 +612,10 @@ pub fn mutation_would_change(
 
 /// Return whether a fresh snapshot proves exactly the requested fields changed.
 #[must_use]
-pub fn mutation_postcondition(
-    before: &IssueMutationSnapshot,
-    after: &IssueMutationSnapshot,
-    request: &IssueMutationRequest,
+pub fn mutation_postcondition<P: PartialEq>(
+    before: &IssueMutationSnapshot<P>,
+    after: &IssueMutationSnapshot<P>,
+    request: &IssueMutationRequest<P>,
     body: Option<&str>,
 ) -> bool {
     after.repository == before.repository
@@ -615,9 +640,9 @@ pub fn mutation_postcondition(
 
 /// Return whether `after` has a strictly newer valid timestamp than `before`.
 #[must_use]
-pub fn snapshot_is_strictly_newer(
-    before: &IssueMutationSnapshot,
-    after: &IssueMutationSnapshot,
+pub fn snapshot_is_strictly_newer<P>(
+    before: &IssueMutationSnapshot<P>,
+    after: &IssueMutationSnapshot<P>,
 ) -> bool {
     let Some(before_time) = parse_rfc3339(&before.updated_at) else {
         return false;
@@ -628,7 +653,7 @@ pub fn snapshot_is_strictly_newer(
     after_time > before_time
 }
 
-fn body_field_requested(request: &IssueMutationRequest) -> bool {
+fn body_field_requested<P>(request: &IssueMutationRequest<P>) -> bool {
     request.fields.contains(&IssueMutationField::Body)
         || request.fields.contains(&IssueMutationField::NamedBlock)
         || request
@@ -1207,7 +1232,7 @@ mod tests {
         request.body = Some(before.body.clone());
         request.marker = Some(String::from("plan"));
         assert_eq!(
-            validate_named_block_change(&request, &before, &before.body)
+            validate_named_block_change(&request, &before, &before.body, true)
                 .expect_err("managed title needs a lease")
                 .reason(),
             "missing-lease"
@@ -1216,11 +1241,11 @@ mod tests {
             run_id: String::from("run-7"),
             marker: String::from("plan"),
         });
-        validate_named_block_change(&request, &before, &before.body)
+        validate_named_block_change(&request, &before, &before.body, true)
             .expect("owning run may write the block");
         request.lease.as_mut().expect("lease").run_id = String::from("other-run");
         assert_eq!(
-            validate_named_block_change(&request, &before, &before.body)
+            validate_named_block_change(&request, &before, &before.body, true)
                 .expect_err("foreign run must fail")
                 .reason(),
             "lease-run-mismatch"

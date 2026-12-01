@@ -577,7 +577,8 @@ impl<'service> IssueMutationOwner<'service> {
     }
 }
 
-fn authorize(authorization: &LiveMutationRequest<'_>) -> Result<(), IssueMutationError> {
+/// Run the live-mutation gate every issue-mutation owner applies first.
+pub fn authorize(authorization: &LiveMutationRequest<'_>) -> Result<(), IssueMutationError> {
     match check_live_mutation_auth(authorization) {
         LiveMutationDecision::Authorized(_) => Ok(()),
         LiveMutationDecision::Refused(reason) => Err(IssueMutationError::new(reason)),
@@ -1028,6 +1029,70 @@ mod tests {
         assert!(edit.get("labels").is_none());
         assert_eq!(requests[3].method, "DELETE");
         assert_eq!(requests[4].method, "POST");
+    }
+
+    #[tokio::test]
+    async fn body_and_named_block_writes_follow_the_protected_body_rules() {
+        let plan = "Intro\n<!-- larch:plan:start -->\nold\n<!-- larch:plan:end -->\n";
+        let written = plan.replace("\nold\n", "\nnew\n");
+        let (github, server) = service(vec![
+            issue_response("Regular", plan, &[], "2026-07-19T00:00:00Z"),
+            issue_response("Regular", plan, &[], "2026-07-19T00:00:00Z"),
+            issue_response("Regular", &written, &[], "2026-07-19T00:00:01Z"),
+            issue_response("Regular", &written, &[], "2026-07-19T00:00:01Z"),
+            issue_response("Regular", &written, &[], "2026-07-19T00:00:01Z"),
+            issue_response("Regular", "Replaced\n", &[], "2026-07-19T00:00:02Z"),
+            issue_response("Regular", "Replaced\n", &[], "2026-07-19T00:00:02Z"),
+            issue_response("[IMPLEMENTING] Owned", plan, &[], "2026-07-19T00:00:03Z"),
+        ]);
+        let owner = IssueMutationOwner::new(&github);
+        let cancellation = Cancellation::new();
+        let before = snapshot(&owner, &cancellation).await;
+        let mut block = mutation_request(
+            &before,
+            BTreeSet::from([IssueMutationField::NamedBlock]),
+            None,
+            Some(&written),
+            None,
+        );
+        block.marker = Some(String::from("plan"));
+        let verified = owner
+            .apply(&cancellation, &operator_authorization(), &block)
+            .await
+            .expect("named block");
+        assert_eq!(verified.after.body, written);
+
+        let body = mutation_request(
+            &verified.after,
+            BTreeSet::from([IssueMutationField::Body]),
+            None,
+            Some("Replaced\n"),
+            None,
+        );
+        let verified = owner
+            .apply(&cancellation, &operator_authorization(), &body)
+            .await
+            .expect("body");
+        assert_eq!(verified.after.body, "Replaced\n");
+
+        let mut protected = mutation_request(
+            &verified.after,
+            BTreeSet::from([IssueMutationField::Body]),
+            None,
+            Some("Again\n"),
+            None,
+        );
+        "2026-07-19T00:00:03Z".clone_into(&mut protected.expected_updated_at);
+        let error = owner
+            .apply(&cancellation, &operator_authorization(), &protected)
+            .await
+            .expect_err("a managed title protects the body");
+        assert_eq!(reason(error), "protected-body");
+        let requests = server.finish().expect("stub finished");
+        let edit: Value = serde_json::from_slice(&requests[2].body.bytes).expect("edit JSON");
+        assert_eq!(edit["body"], written);
+        assert!(edit.get("title").is_none());
+        assert_eq!(requests.len(), 8);
     }
 
     #[tokio::test]

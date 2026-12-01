@@ -8,10 +8,10 @@ use super::{GRAPHQL_PATH, GitLabClient, Idempotency, Request, guard_body, limit_
 use larch_core::{
     ProcessCancellation,
     gitlab::{
-        GitLabEpicCapabilities, GitLabError, GitLabErrorKind, GitLabIssueLinkType,
-        GitLabLinkedWorkItem, GitLabNamespacePath, GitLabProjectPath, GitLabStateEventInput,
-        GitLabStatus, GitLabStatusId, GitLabWorkItem, GitLabWorkItemChild, GitLabWorkItemId,
-        GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
+        GitLabEpicCapabilities, GitLabError, GitLabErrorKind, GitLabIssueLinkType, GitLabLabel,
+        GitLabLabelId, GitLabLinkedWorkItem, GitLabNamespacePath, GitLabProjectPath,
+        GitLabStateEventInput, GitLabStatus, GitLabStatusId, GitLabWorkItem, GitLabWorkItemChild,
+        GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
     },
 };
 use reqwest::Method;
@@ -20,10 +20,11 @@ use serde_json::{Map, Value, json};
 
 macro_rules! work_item_fields {
     () => {
-        "fragment WorkItemFields on WorkItem { id iid title state reference(full: true) \
+        "fragment WorkItemFields on WorkItem { id iid title state updatedAt reference(full: true) \
          workItemType { name } widgets { type \
          ... on WorkItemWidgetDescription { description } \
          ... on WorkItemWidgetStatus { status { id name } } \
+         ... on WorkItemWidgetLabels { labels { nodes { id title } } } \
          ... on WorkItemWidgetHierarchy { parent { id } } } }"
     };
 }
@@ -71,6 +72,11 @@ const REMOVE_LINKED_ITEMS: &str = "mutation($input: WorkItemRemoveLinkedItemsInp
      workItemRemoveLinkedItems(input: $input) { message errors } }";
 const AVAILABLE_FEATURES_QUERY: &str = "query($path: ID!) { namespace(fullPath: $path) { \
      availableFeatures { hasEpicsFeature hasBlockedIssuesFeature } } }";
+const LABELS_QUERY: &str = "query($path: ID!, $search: String!, $after: String) { \
+     group(fullPath: $path) { labels(searchTerm: $search, includeAncestorGroups: true, \
+     first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id title } } } \
+     project(fullPath: $path) { labels(searchTerm: $search, includeAncestorGroups: true, \
+     first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id title } } } }";
 const MERGE_REQUEST_SET_DRAFT: &str = "mutation($path: ID!, $iid: String!, $draft: Boolean!) { \
      mergeRequestSetDraft(input: { projectPath: $path, iid: $iid, draft: $draft }) { \
      mergeRequest { draft } errors } }";
@@ -102,6 +108,18 @@ struct WireStatus {
 }
 
 #[derive(Deserialize)]
+struct WireLabel {
+    id: String,
+    title: String,
+}
+
+#[derive(Deserialize)]
+struct WireLabels {
+    #[serde(default)]
+    nodes: Vec<WireLabel>,
+}
+
+#[derive(Deserialize)]
 struct WireWidget {
     #[serde(rename = "type", default)]
     kind: Option<String>,
@@ -111,6 +129,8 @@ struct WireWidget {
     status: Option<WireStatus>,
     #[serde(default)]
     parent: Option<WireId>,
+    #[serde(default)]
+    labels: Option<WireLabels>,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +141,8 @@ struct WireWorkItem {
     #[serde(default)]
     title: String,
     state: GitLabWorkItemState,
+    #[serde(default)]
+    updated_at: String,
     #[serde(default)]
     reference: Option<String>,
     work_item_type: WireName,
@@ -152,12 +174,21 @@ fn status(wire: Option<WireStatus>) -> Result<Option<GitLabStatus>, GitLabError>
     wire.map(convert_status).transpose()
 }
 
+fn convert_label(wire: WireLabel) -> Result<GitLabLabel, GitLabError> {
+    Ok(GitLabLabel {
+        id: GitLabLabelId::parse(&wire.id)
+            .map_err(|_| malformed("GitLab returned an invalid label id"))?,
+        title: wire.title,
+    })
+}
+
 struct Widgets {
     description: Option<String>,
     has_status: bool,
     status: Option<GitLabStatus>,
     has_hierarchy: bool,
     parent: Option<GitLabWorkItemId>,
+    labels: Option<Vec<GitLabLabel>>,
 }
 
 fn widgets(wire: Vec<WireWidget>) -> Result<Widgets, GitLabError> {
@@ -167,6 +198,7 @@ fn widgets(wire: Vec<WireWidget>) -> Result<Widgets, GitLabError> {
         status: None,
         has_hierarchy: false,
         parent: None,
+        labels: None,
     };
     for widget in wire {
         match widget.kind.as_deref() {
@@ -184,6 +216,16 @@ fn widgets(wire: Vec<WireWidget>) -> Result<Widgets, GitLabError> {
                     .map(|parent| work_item_id(&parent.id))
                     .transpose()?;
             }
+            Some("LABELS") => {
+                widgets.labels = Some(
+                    widget
+                        .labels
+                        .map_or_else(Vec::new, |labels| labels.nodes)
+                        .into_iter()
+                        .map(convert_label)
+                        .collect::<Result<_, _>>()?,
+                );
+            }
             _ => {}
         }
     }
@@ -199,6 +241,7 @@ fn convert_work_item(value: Value) -> Result<GitLabWorkItem, GitLabError> {
         iid: parse_iid(&wire.iid).map_err(|_| malformed("GitLab returned an invalid iid"))?,
         title: wire.title,
         state: wire.state,
+        updated_at: wire.updated_at,
         work_item_type: wire.work_item_type.name,
         reference: wire.reference,
         description: widgets.description,
@@ -206,6 +249,7 @@ fn convert_work_item(value: Value) -> Result<GitLabWorkItem, GitLabError> {
         status: widgets.status,
         has_hierarchy_widget: widgets.has_hierarchy,
         parent: widgets.parent,
+        labels: widgets.labels,
     })
 }
 
@@ -348,6 +392,21 @@ fn update_input(update: &GitLabWorkItemUpdate) -> Value {
         input.insert(
             "statusWidget".to_owned(),
             json!({ "status": status.as_str() }),
+        );
+    }
+    if !update.add_labels.is_empty() || !update.remove_labels.is_empty() {
+        let ids = |labels: &[GitLabLabelId]| -> Vec<String> {
+            labels
+                .iter()
+                .map(|label| label.as_str().to_owned())
+                .collect()
+        };
+        input.insert(
+            "labelsWidget".to_owned(),
+            json!({
+                "addLabelIds": ids(&update.add_labels),
+                "removeLabelIds": ids(&update.remove_labels),
+            }),
         );
     }
     Value::Object(input)
@@ -569,7 +628,43 @@ impl GitLabClient {
             .collect()
     }
 
-    /// `workItemUpdate`: title, description, state, parent, or status. Returns the item
+    /// Find the label titled exactly `title` that items in `namespace` (a group
+    /// or a project) can carry, including labels of ancestor groups.
+    ///
+    /// # Errors
+    /// Returns not-found-or-no-access when the namespace is neither a visible
+    /// group nor a visible project.
+    pub async fn namespace_label(
+        &self,
+        namespace: &GitLabNamespacePath,
+        title: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Option<GitLabLabel>, GitLabError> {
+        let nodes = self
+            .graphql_connection(
+                LABELS_QUERY,
+                json!({ "path": namespace.as_str(), "search": title, "after": null }),
+                |data| {
+                    ["/group/labels", "/project/labels"]
+                        .iter()
+                        .find_map(|pointer| data.pointer(pointer).filter(|found| !found.is_null()))
+                        .map(Some)
+                        .ok_or_else(|| not_found("GitLab returned no such group or project"))
+                },
+                cancellation,
+            )
+            .await?;
+        for node in nodes {
+            let label: WireLabel = serde_json::from_value(node)
+                .map_err(|_| malformed("GitLab returned an invalid label"))?;
+            if label.title == title {
+                return convert_label(label).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    /// `workItemUpdate`: title, description, state, parent, status, or labels. Returns the item
     /// as GitLab reads it back, so a status that closed it shows in `state`.
     ///
     /// # Errors

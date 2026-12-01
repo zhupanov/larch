@@ -142,12 +142,7 @@ pub fn with_github_service_policy<T>(
                 .map_err(ServiceFailure::Operation)
         });
     }
-    let working_directory = env::current_dir().map_err(|error| {
-        ServiceFailure::Setup(format!("cannot resolve current directory: {error}"))
-    })?;
-    let runtime = LarchRuntime::new().map_err(|error| {
-        ServiceFailure::Setup(format!("cannot initialize larch runtime: {error}"))
-    })?;
+    let (working_directory, runtime) = service_setup()?;
     runtime.block_on(async {
         let runner = TokioProcessRunner::default();
         let cancellation = Cancellation::new();
@@ -163,6 +158,21 @@ pub fn with_github_service_policy<T>(
             .await
             .map_err(ServiceFailure::Operation)
     })
+}
+
+/// Resolve the working directory and start the larch runtime a forge service
+/// runs on.
+///
+/// # Errors
+/// Returns [`ServiceFailure::Setup`] when either cannot be built.
+pub fn service_setup() -> Result<(std::path::PathBuf, LarchRuntime), ServiceFailure> {
+    let working_directory = env::current_dir().map_err(|error| {
+        ServiceFailure::Setup(format!("cannot resolve current directory: {error}"))
+    })?;
+    let runtime = LarchRuntime::new().map_err(|error| {
+        ServiceFailure::Setup(format!("cannot initialize larch runtime: {error}"))
+    })?;
+    Ok((working_directory, runtime))
 }
 
 /// Run one command-unit-test action with a loopback-only GitHub service.

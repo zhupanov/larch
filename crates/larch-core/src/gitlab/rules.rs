@@ -77,7 +77,14 @@ pub fn unfenced_quick_action_line(body: &str) -> Option<usize> {
             if trimmed.starts_with('/') {
                 return Some(index + 1);
             }
-            if trimmed.starts_with('<') || trimmed.starts_with(">>>") {
+            // An HTML comment that opens and closes on one line is a finished
+            // HTML block (CommonMark type 2 ends on the line holding `-->`),
+            // so a later fence is a real fence. larch's own block markers
+            // (`<!-- larch:plan:start -->`) are such lines.
+            let finished_comment = trimmed
+                .strip_prefix("<!--")
+                .is_some_and(|rest| rest.contains("-->") || rest.starts_with('>'));
+            if (trimmed.starts_with('<') && !finished_comment) || trimmed.starts_with(">>>") {
                 trust_openers = false;
             }
         }
@@ -302,6 +309,14 @@ mod tests {
         );
         assert_eq!(unfenced_quick_action_line("````\n```\n/merge\n````"), None);
         assert_eq!(unfenced_quick_action_line("    ```\n/merge\n```"), Some(2));
+        // A one-line HTML comment, like larch's block markers, ends its HTML
+        // block, so the fence after it still disarms a slash line.
+        let plan = "Intro\n<!-- larch:plan:start -->\n```rust\n// a comment\n```\n<!-- larch:plan:end -->\n";
+        assert_eq!(unfenced_quick_action_line(plan), None);
+        assert_eq!(
+            unfenced_quick_action_line("<!-- open\n```\n-->\n/merge\n```"),
+            Some(4)
+        );
         for bypass in [
             "```a`b\n/merge\n```",
             "\t```\n/merge\n```",

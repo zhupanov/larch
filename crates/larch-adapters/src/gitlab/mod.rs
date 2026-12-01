@@ -8,6 +8,7 @@
 
 mod epic_forge;
 mod graphql;
+mod issue_mutation;
 mod rest;
 
 #[cfg(test)]
@@ -16,6 +17,9 @@ mod fake;
 mod tests;
 
 pub use epic_forge::GitLabEpicForge;
+pub use issue_mutation::{
+    GitLabIssueMutationOwner, GitLabMutationRequest, GitLabMutationSnapshot, VerifiedLifecycle,
+};
 pub use rest::{
     GitLabHeadPipelineState, GitLabIssueCreate, GitLabIssueUpdate, GitLabMergeOptions,
     GitLabMergeRequestCreate, GitLabMergeStatusWait, GitLabPoll, GitLabRebaseOutcome,
@@ -134,6 +138,8 @@ pub struct GitLabClient {
     // Deliberately a bare String behind a lock: never Debug, never logged.
     token: Mutex<String>,
     redactor: Mutex<RuntimeRedactor>,
+    /// Serializes this client's issue mutations, as the GitHub runtime does.
+    mutation_lock: tokio::sync::Mutex<()>,
 }
 
 impl GitLabClient {
@@ -213,6 +219,7 @@ impl GitLabClient {
             source,
             token: Mutex::new(token.expose().to_owned()),
             redactor: Mutex::new(redactor),
+            mutation_lock: tokio::sync::Mutex::new(()),
         })
     }
 

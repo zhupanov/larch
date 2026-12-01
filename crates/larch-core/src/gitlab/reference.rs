@@ -258,19 +258,43 @@ impl GitLabStatusId {
     /// # Errors
     /// Rejects text that is not a GitLab global id.
     pub fn parse(text: &str) -> Result<Self, GitLabReferenceError> {
-        let valid = text.strip_prefix(GID_PREFIX).is_some_and(|rest| {
-            !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_graphic())
-        });
-        if valid {
-            Ok(Self(text.to_owned()))
-        } else {
-            Err(GitLabReferenceError::InvalidGlobalId)
-        }
+        global_id(text).map(Self)
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// A project or group label global id, such as `gid://gitlab/ProjectLabel/3`.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct GitLabLabelId(String);
+
+impl GitLabLabelId {
+    /// Parse any `gid://gitlab/...` label id.
+    ///
+    /// # Errors
+    /// Rejects text that is not a GitLab global id.
+    pub fn parse(text: &str) -> Result<Self, GitLabReferenceError> {
+        global_id(text).map(Self)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Accept any `gid://gitlab/<class>/<id>` text of printable ASCII.
+fn global_id(text: &str) -> Result<String, GitLabReferenceError> {
+    let valid = text
+        .strip_prefix(GID_PREFIX)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_graphic()));
+    if valid {
+        Ok(text.to_owned())
+    } else {
+        Err(GitLabReferenceError::InvalidGlobalId)
     }
 }
 
@@ -457,6 +481,12 @@ mod tests {
         );
         assert_eq!(
             GitLabStatusId::parse("gid://gitlab/"),
+            Err(GitLabReferenceError::InvalidGlobalId)
+        );
+        let label = GitLabLabelId::parse("gid://gitlab/GroupLabel/7").expect("label id");
+        assert_eq!(label.as_str(), "gid://gitlab/GroupLabel/7");
+        assert_eq!(
+            GitLabLabelId::parse("gid://gitlab/Group Label/7"),
             Err(GitLabReferenceError::InvalidGlobalId)
         );
         assert_eq!(parse_iid("+1"), Err(GitLabReferenceError::InvalidIid));

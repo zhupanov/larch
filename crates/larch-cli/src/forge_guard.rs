@@ -44,10 +44,8 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
             | Domain::Issue(_)
             | Domain::LearnFromBugs(_)
             | Domain::Merge(_)
-            | Domain::NamedBlock(_)
             | Domain::Oos(_)
             | Domain::Plan(_)
-            | Domain::PlanBlock(_)
             | Domain::PlanReceipt(_)
             | Domain::Pr(_)
             | Domain::Push(_)
@@ -108,6 +106,16 @@ mod tests {
         for arguments in [
             ["hook", "anti-read-poll"].as_slice(),
             &["session", "setup"],
+            &["plan-block", "read", "--issue", "1", "--output", "plan.md"],
+            &[
+                "named-block",
+                "write",
+                "--marker",
+                "plan",
+                "--issue",
+                "1",
+                "--delete",
+            ],
             &["progress", "statusline"],
             &["kv", "get", "--key", "KEY"],
         ] {

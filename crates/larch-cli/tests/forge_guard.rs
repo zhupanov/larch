@@ -2,7 +2,8 @@
 //!
 //! On a GitLab `origin`, one skill command per forge command family stops with
 //! the unsupported-forge error before larch asks `gh` for a credential, so no
-//! forge state can be read or mutated. A GitHub `origin` is never refused.
+//! forge state can be read or mutated. A GitHub `origin` is never refused. The
+//! plan-block and named-block families are ported: they select GitLab instead.
 
 use assert_cmd::Command;
 use larch_test_support::{GitFixture, GitRepository, GitRepositoryBuilder};
@@ -55,10 +56,8 @@ const FAMILIES: &[&[&str]] = &[
     &["issue", "state"],
     &["learn-from-bugs", "prepare"],
     &["merge", "pr"],
-    &["named-block", "write"],
     &["oos", "file"],
     &["plan", "validate"],
-    &["plan-block", "read"],
     &["plan-receipt", "refresh"],
     &["pr", "create"],
     &["push", "branch"],
@@ -172,4 +171,55 @@ fn github_and_unknown_origins_keep_the_github_path() {
             assert!(!stderr.contains("unsupported forge"), "{origin} {arguments:?}: {stderr}");
         }
     }
+}
+
+#[test]
+fn plan_and_named_block_commands_select_gitlab_instead_of_refusing() {
+    let repository = repository_with_origin(GITLAB_ORIGIN);
+    let tools = tools(false);
+    let output_file = repository.root().join("plan.md");
+    let content_file = repository.root().join("content.md");
+    fs::write(&content_file, "Plan\n").expect("content");
+    let output_path = output_file.to_str().expect("path");
+    let content_path = content_file.to_str().expect("path");
+    for arguments in [
+        vec!["plan-block", "read", "--issue", "3", "--output", output_path],
+        vec!["plan-block", "read", "--issue", "group&5", "--output", output_path],
+        vec![
+            "named-block", "write", "--marker", "plan", "--issue", "group/project#3",
+            "--content-file", content_path,
+        ],
+        vec!["plan-block", "write", "--issue", "3", "--content-file", content_path],
+    ] {
+        let output = run(&arguments, &repository, &tools, Some("gitlab.example.com"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("unsupported forge"), "{arguments:?}: {stderr}");
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {stdout}{stderr}");
+        assert!(stdout.contains("FAILED=true\n"), "{arguments:?}: {stdout}");
+        assert!(
+            stdout.contains("glab auth login --hostname gitlab.example.com"),
+            "{arguments:?}: {stdout}"
+        );
+        assert!(!gh_was_called(&tools), "{arguments:?} asked gh for a token");
+    }
+    assert_eq!(fs::read_to_string(&output_file).expect("plan artifact"), "");
+
+    let repo = run(
+        &["plan-block", "read", "--issue", "3", "--output", output_path, "--repo", "owner/repo"],
+        &repository,
+        &tools,
+        Some("gitlab.example.com"),
+    );
+    assert_eq!(repo.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&repo.stdout).contains("ERROR=invalid-repo"));
+    let issue = run(
+        &["named-block", "write", "--marker", "plan", "--issue", "group/project!3", "--delete"],
+        &repository,
+        &tools,
+        Some("gitlab.example.com"),
+    );
+    assert_eq!(issue.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&issue.stderr).contains("GitLab `group/project#iid`"));
+    assert!(!gh_was_called(&tools));
 }

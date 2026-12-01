@@ -28,20 +28,16 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_origin("https://github.com/acme/client.git")
+    }
+
+    fn with_origin(origin: &str) -> Self {
         let temp = TempDir::new().expect("tempdir");
         let root = temp.path().canonicalize().expect("canonical tempdir");
         let repo = root.join("repo");
         fs::create_dir(&repo).expect("repo directory");
         git(&repo, &["init", "-b", "main"]);
-        git(
-            &repo,
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/acme/client.git",
-            ],
-        );
+        git(&repo, &["remote", "add", "origin", origin]);
         Self {
             _temp: temp,
             root,
@@ -73,6 +69,98 @@ fn output_value(output: &Output, key: &str) -> String {
         .find_map(|line| line.strip_prefix(&format!("{key}=")))
         .unwrap_or_else(|| panic!("missing {key} in stdout"))
         .to_owned()
+}
+
+#[test]
+fn a_gitlab_origin_session_starts_writes_its_run_log_and_finishes() {
+    // An SSH port on the GitLab `origin` is the SSH daemon's; the run log is
+    // still named for the project, and no GitLab or GitHub request is made.
+    let harness = Harness::with_origin("ssh://git@gitlab.example.com:2222/group/sub/project.git");
+    let repo = harness.repo.to_str().expect("UTF-8 repo path");
+    let tmp = harness.root.join("tmp");
+    fs::create_dir_all(&tmp).expect("tmp");
+    let gitlab = |arguments: &[&str]| {
+        harness
+            .command(arguments)
+            .env("LARCH_GITLAB_HOST", "gitlab.example.com")
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", &tmp)
+            .env_remove("REPO")
+            .env_remove("REPO_UNAVAILABLE")
+            .output()
+            .expect("larch should run")
+    };
+
+    let setup = gitlab(&["session", "setup", "--prefix", "claude-gitlab", "--skip-preflight"]);
+    assert!(
+        setup.status.success(),
+        "setup failed: {}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    assert_eq!(
+        output_value(&setup, "REPO"),
+        "gitlab.example.com/group/sub/project"
+    );
+    assert_eq!(output_value(&setup, "REPO_UNAVAILABLE"), "false");
+
+    let started = gitlab(&[
+        "run-log",
+        "lifecycle-start",
+        "--repo-root",
+        repo,
+        "--skill",
+        "review",
+        "--run-id",
+        "gitlab-session",
+    ]);
+    assert!(
+        started.status.success(),
+        "start failed: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert_eq!(output_value(&started, "CLIENT_REPO"), "project");
+    assert_eq!(output_value(&started, "LIFECYCLE_STARTED"), "true");
+    let run_dir = PathBuf::from(output_value(&started, "RUN_DIR"));
+    assert!(run_dir.join("manifest.json").is_file());
+    fs::write(run_dir.join("transcript.md"), "GitLab session\n").expect("run log entry");
+
+    let finished = gitlab(&[
+        "run-log",
+        "lifecycle-finalize",
+        "--repo-root",
+        repo,
+        "--skill",
+        "review",
+        "--run-id",
+        "gitlab-session",
+    ]);
+    assert!(
+        finished.status.success(),
+        "finalize failed: {}",
+        String::from_utf8_lossy(&finished.stderr)
+    );
+    assert_eq!(output_value(&finished, "OUTCOME"), "success");
+    assert_eq!(output_value(&finished, "LIFECYCLE_TERMINALIZED"), "true");
+    assert!(!run_dir.exists());
+
+    // A credential-bearing HTTPS `origin` stays refused.
+    let leaky = Harness::with_origin("https://user:secret@gitlab.example.com:8443/group/project.git");
+    let refused = leaky
+        .command(&[
+            "run-log",
+            "lifecycle-start",
+            "--repo-root",
+            leaky.repo.to_str().expect("UTF-8 repo path"),
+            "--skill",
+            "review",
+            "--run-id",
+            "gitlab-leaky",
+        ])
+        .env("LARCH_GITLAB_HOST", "gitlab.example.com:8443")
+        .output()
+        .expect("larch should run");
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(!String::from_utf8_lossy(&refused.stderr).contains("secret"));
 }
 
 #[test]
