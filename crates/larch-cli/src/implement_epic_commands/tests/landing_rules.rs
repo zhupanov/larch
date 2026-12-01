@@ -1,0 +1,438 @@
+//! The landing rules (section 9.3) on both forges.
+
+use super::{FakeWorkspace, World, block_on, check, names};
+use crate::implement_epic_commands::landing::{ci_wait, land, record_landing};
+use larch_core::implement_epic::{
+    ci::{CheckState, Conclusion},
+    forge::{ForgeKind, MergeResult, Mergeability, UpdateResult},
+    landing::{Change, FileChange},
+    table::{StateTable, Step, StepKind, StepState},
+};
+
+fn change_of(line: &str) -> Change {
+    Change::from([(
+        "src/lib.rs".to_owned(),
+        FileChange {
+            added: vec![line.to_owned()],
+            removed: Vec::new(),
+        },
+    )])
+}
+
+/// A world with one agreed step on one PR at `abcdef1`, green CI.
+fn agreed(kind: ForgeKind, repo: &str) -> (World, String) {
+    let names = names(kind);
+    let world = World::new(kind, names.epic);
+    let project = format!("{}-{repo}", names.lib);
+    let pr = format!("{project}{}7", names.change);
+    world.forge.add_project(&project);
+    world.forge.add_change(&pr, "feature", "abcdef1");
+    world.forge.add_issue(&format!("{project}#2"), "Do it", "");
+    world
+        .forge
+        .state()
+        .diffs
+        .insert("abcdef1".to_owned(), change_of("x"));
+    world.forge.script_checks(
+        &project,
+        "abcdef1",
+        vec![vec![check("test", Conclusion::Success)]],
+    );
+    let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{project}#2")));
+    step.state = StepState::Agreed;
+    step.mr = vec![pr.clone()];
+    step.head = vec!["abcdef1".to_owned()];
+    world
+        .run
+        .save_table(&StateTable { steps: vec![step] })
+        .expect("table");
+    (world, pr)
+}
+
+fn landed(world: &World) -> Vec<String> {
+    block_on(land(
+        world.dyn_forge(),
+        &world.pace,
+        &world.run,
+        &FakeWorkspace::default(),
+        "s1",
+    ))
+    .expect("land")
+}
+
+#[test]
+fn a_green_pr_merges_and_records() {
+    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+        let (world, pr) = agreed(kind, "green");
+        let lines = landed(&world);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("merged s1"),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(&format!("head {pr} abcdef1 ")))
+        );
+        let recorded = block_on(record_landing(
+            world.dyn_forge(),
+            &world.run,
+            "s1",
+            &lines.join("\n"),
+        ))
+        .expect("record");
+        assert!(
+            recorded.iter().any(|line| line.starts_with("landed ")),
+            "{recorded:?}"
+        );
+        assert_eq!(
+            world
+                .run
+                .table()
+                .expect("table")
+                .get("s1")
+                .expect("s1")
+                .state,
+            StepState::Merged
+        );
+        let again = landed(&world);
+        assert_eq!(
+            again.last().map(String::as_str),
+            Some("blocked s1 is merged")
+        );
+    }
+}
+
+#[test]
+fn a_stale_base_is_brought_in_and_a_second_timeout_conflicts() {
+    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+        let (world, pr) = agreed(kind, "stale");
+        world
+            .forge
+            .state()
+            .changes
+            .get_mut(&pr)
+            .expect("pr")
+            .mergeable = Mergeability::Behind;
+        let project = pr.split(['#', '!']).next().expect("project").to_owned();
+        world.forge.script_checks(
+            &project,
+            "abcdefe",
+            vec![vec![check("test", Conclusion::Success)]],
+        );
+        let lines = landed(&world);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("merged s1"),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(&format!("head {pr} abcdefe "))),
+            "{lines:?}"
+        );
+        let calls = world.forge.state().calls.clone();
+        let rebase = kind == ForgeKind::GitLab;
+        assert!(
+            calls
+                .iter()
+                .any(|call| call == &format!("update {pr} abcdef1 rebase={rebase}")),
+            "{calls:?}"
+        );
+
+        let (world, pr) = agreed(kind, "timeout");
+        world
+            .forge
+            .state()
+            .changes
+            .get_mut(&pr)
+            .expect("pr")
+            .mergeable = Mergeability::Behind;
+        world.forge.state().updates.insert(
+            pr.clone(),
+            [UpdateResult::Timeout, UpdateResult::Timeout].into(),
+        );
+        let lines = landed(&world);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some(format!("conflict {pr} the update timed out twice").as_str())
+        );
+    }
+}
+
+#[test]
+fn a_new_head_lands_only_with_the_same_change() {
+    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+        let (world, pr) = agreed(kind, "pushed");
+        world.forge.state().changes.get_mut(&pr).expect("pr").head = "1234567".to_owned();
+        world
+            .forge
+            .state()
+            .diffs
+            .insert("1234567".to_owned(), change_of("y"));
+        let lines = landed(&world);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some(format!("conflict {pr} someone pushed").as_str())
+        );
+
+        let (world, pr) = agreed(kind, "adopted");
+        world.forge.state().changes.get_mut(&pr).expect("pr").head = "1234567".to_owned();
+        world
+            .forge
+            .state()
+            .diffs
+            .insert("1234567".to_owned(), change_of("x"));
+        let project = pr.split(['#', '!']).next().expect("project").to_owned();
+        world.forge.script_checks(
+            &project,
+            "1234567",
+            vec![vec![check("test", Conclusion::Success)]],
+        );
+        let lines = landed(&world);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("merged s1"),
+            "{lines:?}"
+        );
+        let recorded = block_on(record_landing(
+            world.dyn_forge(),
+            &world.run,
+            "s1",
+            &lines.join("\n"),
+        ))
+        .expect("record");
+        assert!(!recorded.is_empty());
+        assert_eq!(
+            world
+                .run
+                .table()
+                .expect("table")
+                .get("s1")
+                .expect("s1")
+                .head,
+            ["1234567"]
+        );
+    }
+}
+
+#[test]
+fn drafts_keep_commits_no_ci_and_review_rules() {
+    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+        let (world, pr) = agreed(kind, "draft");
+        world.forge.state().changes.get_mut(&pr).expect("pr").draft = true;
+        assert_eq!(landed(&world).last().map(String::as_str), Some("merged s1"));
+        assert!(
+            world
+                .forge
+                .state()
+                .calls
+                .iter()
+                .any(|call| call == &format!("ready {pr}"))
+        );
+
+        let (world, pr) = agreed(kind, "keep");
+        let mut table = world.run.table().expect("table");
+        table.steps[0].note = "commits kept".to_owned();
+        world.run.save_table(&table).expect("table");
+        let project = pr.split(['#', '!']).next().expect("project").to_owned();
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(&project)
+            .expect("settings")
+            .methods = vec![larch_core::implement_epic::settings::MergeMethod::Squash];
+        assert_eq!(
+            landed(&world).last().map(String::as_str),
+            Some("blocked the repo allows no merge commit and the step keeps its commits")
+        );
+
+        let (world, pr) = agreed(kind, "noci");
+        let project = pr.split(['#', '!']).next().expect("project").to_owned();
+        world
+            .forge
+            .script_checks(&project, "abcdef1", vec![Vec::new()]);
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(&project)
+            .expect("settings")
+            .requires_checks = false;
+        assert_eq!(
+            landed(&world).last().map(String::as_str),
+            Some(
+                format!("review-required {pr} no CI and the repo does not merge without checks")
+                    .as_str()
+            )
+        );
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(&project)
+            .expect("settings")
+            .merge_without_checks = true;
+        assert_eq!(landed(&world).last().map(String::as_str), Some("merged s1"));
+
+        let (world, pr) = agreed(kind, "review");
+        world
+            .forge
+            .state()
+            .changes
+            .get_mut(&pr)
+            .expect("pr")
+            .mergeable = Mergeability::ReviewRequired("code owner".to_owned());
+        assert_eq!(
+            landed(&world).last().map(String::as_str),
+            Some(format!("review-required {pr} code owner").as_str())
+        );
+        let recorded = block_on(record_landing(
+            world.dyn_forge(),
+            &world.run,
+            "s1",
+            &format!("review-required {pr} code owner"),
+        ))
+        .expect("record");
+        assert_eq!(recorded, [format!("approval {pr}")]);
+    }
+}
+
+#[test]
+fn red_ci_conflicts_and_queues() {
+    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+        let (world, pr) = agreed(kind, "red");
+        let project = pr.split(['#', '!']).next().expect("project").to_owned();
+        world.forge.script_checks(
+            &project,
+            "abcdef1",
+            vec![vec![check("test", Conclusion::Failure)]],
+        );
+        let lines = landed(&world);
+        assert!(
+            lines
+                .last()
+                .expect("last")
+                .starts_with(&format!("red {pr} failed ")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("failed test-1 ci/test failure")),
+            "{lines:?}"
+        );
+        let recorded = block_on(record_landing(
+            world.dyn_forge(),
+            &world.run,
+            "s1",
+            &lines.join("\n"),
+        ))
+        .expect("record");
+        assert!(
+            recorded.contains(&"owner s1 why=red".to_owned()),
+            "{recorded:?}"
+        );
+        let step = world
+            .run
+            .table()
+            .expect("table")
+            .get("s1")
+            .expect("s1")
+            .clone();
+        assert_eq!((step.state, step.red_after), (StepState::Review, 1));
+
+        let (world, pr) = agreed(kind, "conflict");
+        world.forge.state().merges.insert(
+            pr.clone(),
+            [MergeResult::Conflict("dirty".to_owned())].into(),
+        );
+        assert_eq!(
+            landed(&world).last().map(String::as_str),
+            Some(format!("conflict {pr} dirty").as_str())
+        );
+
+        let (world, pr) = agreed(kind, "queue");
+        world.forge.state().changes.get_mut(&pr).expect("pr").queue = true;
+        assert_eq!(landed(&world).last().map(String::as_str), Some("merged s1"));
+        assert!(
+            world
+                .forge
+                .state()
+                .calls
+                .iter()
+                .any(|call| call == &format!("enqueue {pr}"))
+        );
+    }
+}
+
+#[test]
+fn locks_block_a_second_landing_and_take_over_a_dead_one() {
+    let (world, pr) = agreed(ForgeKind::GitHub, "locks");
+    let dir = world.run.step_dir("s1").expect("dir");
+    std::fs::write(
+        dir.join("landing.lock"),
+        format!("{} s1 of a/app#1\n", std::process::id()),
+    )
+    .expect("lock");
+    assert_eq!(
+        landed(&world).last().map(String::as_str),
+        Some("blocked a landing of this step runs")
+    );
+    std::fs::write(dir.join("landing.lock"), "999999999 s1 of a/app#1\n").expect("dead lock");
+    assert_eq!(landed(&world).last().map(String::as_str), Some("merged s1"));
+    assert!(
+        !dir.join("landing.lock").exists(),
+        "a landing removes its own lock"
+    );
+    let _ = pr;
+}
+
+#[test]
+fn merge_after_blocks_and_ci_waits_retry_infrastructure() {
+    let (world, pr) = agreed(ForgeKind::GitLab, "after");
+    let mut table = world.run.table().expect("table");
+    table.steps.push(Step::new("s0", StepKind::Issue, None));
+    table.steps[0].merge_after = vec!["s0".to_owned()];
+    world.run.save_table(&table).expect("table");
+    assert_eq!(
+        landed(&world).last().map(String::as_str),
+        Some("blocked merge_after s0")
+    );
+
+    let project = pr.split(['#', '!']).next().expect("project").to_owned();
+    let mut infra = check("build", Conclusion::Failure);
+    infra.infra = Some("runner_system_failure".to_owned());
+    let mut running = check("build", Conclusion::Success);
+    running.state = CheckState::Running;
+    world.forge.script_checks(
+        &project,
+        "abcdef1",
+        vec![
+            vec![infra],
+            vec![running],
+            vec![check("build", Conclusion::Success)],
+        ],
+    );
+    let result = block_on(ci_wait(world.dyn_forge(), &world.pace, &pr, "abcdef1")).expect("ci");
+    assert!(
+        result.lines[0].starts_with("green success"),
+        "{:?}",
+        result.lines
+    );
+    assert!(
+        result
+            .lines
+            .iter()
+            .any(|line| line.starts_with("retried build-1 ci/build")),
+        "{:?}",
+        result.lines
+    );
+    assert!(
+        block_on(ci_wait(world.dyn_forge(), &world.pace, &pr, "0000000")).is_err(),
+        "a moved head fails"
+    );
+}

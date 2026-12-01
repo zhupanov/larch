@@ -160,7 +160,10 @@ pub fn shared_status(table: &StateTable, issue: &str) -> ChildStatus {
 pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
     use StepState::{Agreed, Doing, Done, Dropped, Merged, Review as InReview, Todo};
     let from = step.state;
-    let side_step = matches!(step.kind, StepKind::Skill | StepKind::Person);
+    let side_step = matches!(
+        step.kind,
+        StepKind::Skill | StepKind::Person | StepKind::Chore
+    );
     let to = match (op, from) {
         (Op::Start, Todo | Doing) => Doing,
         (Op::Review, Doing | InReview | Agreed) => InReview,

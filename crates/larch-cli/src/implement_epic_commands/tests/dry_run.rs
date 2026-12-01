@@ -1,1 +1,618 @@
-//! The end-to-end dry runs (acceptance criterion 4).
+//! The end-to-end dry runs (acceptance criterion 4), once per forge, on a
+//! fixture epic: two repos, a diamond, a `merge_after`, a reformat that
+//! matches and one that falls back, a chore, a person step, a red CI, a
+//! conflict at landing, a disputed finding, a found bug, a drain into a second
+//! session, and a blocked-with-question ending answered through the loop
+//! driver. The agents' judgment is played by the test; every deterministic
+//! step runs through the verbs.
+
+use super::{FakeWorkspace, World, block_on, check, lines, names};
+use crate::implement_epic_commands::{
+    DraftArgs, FoundArgs, RunArgs, StepArgs, StepOnlyArgs, WaitingAddArgs,
+    checkpoint::{check_waiting, checkpoint, finish_epic, start_run},
+    landing::{ci_wait, land, record_landing},
+    looping::{conclude, prepare, record_answer},
+    scripted::{Formatted, reformat_make, reformat_recheck, reformat_settle, run_chore},
+    steps,
+};
+use larch_core::implement_epic::{
+    blocks,
+    ci::Conclusion,
+    forge::{Closer, ForgeKind, MergeResult},
+    landing::{Change, FileChange},
+    table::StepState,
+};
+
+const SESSION_TEMPLATE: &str = "Session {{session}} of {{epic}}; continuation {{continuation}}; answers {{answers}}; hand back to {{handback}}.\n";
+
+struct Fixture {
+    world: World,
+    kind: ForgeKind,
+}
+
+impl Fixture {
+    fn issue(&self, project: &str, number: u32) -> String {
+        format!("{project}#{number}")
+    }
+
+    fn change(&self, project: &str, number: u32) -> String {
+        format!("{project}{}{number}", names(self.kind).change)
+    }
+
+    fn setup(kind: ForgeKind) -> Self {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        let forge = &world.forge;
+        for project in [n.app, n.lib] {
+            forge.add_project(project);
+        }
+        let epic_title = if kind == ForgeKind::GitHub {
+            "[EPIC] Ship it"
+        } else {
+            "Ship it"
+        };
+        let plan = "Plan.\n\n| Step | Issue | What |\n|---|---|---|\n| s1 | - | Base |\n\n## Exit\n- all closed\n";
+        forge.add_issue(n.epic, epic_title, plan);
+        let fixture = Self { world, kind };
+        let bodies = [
+            (n.lib, 2, "Base"),
+            (n.app, 3, "Left"),
+            (n.lib, 4, "Right"),
+            (n.app, 5, "Join"),
+            (n.app, 6, "Format app\n```reformat\nmake fmt\n```\n"),
+            (n.lib, 7, "Format lib, no block"),
+            (
+                n.app,
+                8,
+                "<!-- implement-epic:chore -->\n```chore\ndelete-branch REPO old\n```\n",
+            ),
+            (n.app, 9, "Sign the release"),
+        ];
+        for (project, number, body) in bodies {
+            let reference = fixture.issue(project, number);
+            fixture.world.forge.add_issue(
+                &reference,
+                &format!("Issue {number}"),
+                &body.replace("REPO", n.app),
+            );
+            fixture
+                .world
+                .forge
+                .state()
+                .issues
+                .get_mut(&reference)
+                .expect("issue")
+                .parent = Some(n.epic.to_owned());
+        }
+        fixture.world.forge.state().branches.insert(
+            format!("{}:old", n.app),
+            larch_core::implement_epic::forge::Branch {
+                protected: false,
+                default: false,
+            },
+        );
+        fixture
+    }
+
+    fn draft(&self) -> String {
+        let n = names(self.kind);
+        let header = larch_core::implement_epic::table::STATE_COLUMNS.join("\t");
+        let row = |step: &str, kind: &str, issue: String, blocked: &str, after: &str| {
+            format!("{step}\t{kind}\t{issue}\t{blocked}\t{after}\ttodo\t-\t-\t-\t0\t0\t0\t0\t0\t-")
+        };
+        [
+            header,
+            row("s1", "issue", self.issue(n.lib, 2), "-", "-"),
+            row("s2", "issue", self.issue(n.app, 3), "s1", "-"),
+            row("s3", "issue", self.issue(n.lib, 4), "s1", "s2"),
+            row("s4", "issue", self.issue(n.app, 5), "s2,s3", "-"),
+            row("r1", "reformat", self.issue(n.app, 6), "-", "-"),
+            row("r2", "reformat", self.issue(n.lib, 7), "-", "-"),
+            row("c1", "chore", self.issue(n.app, 8), "-", "-"),
+            row("p1", "person", self.issue(n.app, 9), "-", "-"),
+        ]
+        .join("\n")
+            + "\n"
+    }
+
+    fn op(&self, operation: &str, step: &str) -> Vec<String> {
+        lines(steps::step(&StepArgs {
+            run: self.world.run.dir.clone(),
+            operation: operation.to_owned(),
+            step: step.to_owned(),
+            argument: None,
+        }))
+    }
+
+    /// Play an owner: a PR at `head`, green CI, an agreed hand-back.
+    fn agree(&self, step: &str, project: &str, number: u32, head: &str) -> String {
+        let pr = self.change(project, number);
+        self.world
+            .forge
+            .add_change(&pr, &format!("{step}-branch"), head);
+        self.world.forge.state().diffs.insert(
+            head.to_owned(),
+            Change::from([(
+                format!("{step}.rs"),
+                FileChange {
+                    added: vec![step.to_owned()],
+                    removed: Vec::new(),
+                },
+            )]),
+        );
+        self.world.forge.script_checks(
+            project,
+            head,
+            vec![vec![check("test", Conclusion::Success)]],
+        );
+        let handback = format!(
+            "step: {step}\nverdict: agreed\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 1\nother: 0\ncapped: 0\nescalate: none\nfound: none\n"
+        );
+        let dir = self.world.run.step_dir(step).expect("dir");
+        std::fs::write(dir.join("handback.md"), handback).expect("handback");
+        let recorded = lines(steps::record(&StepOnlyArgs {
+            run: self.world.run.dir.clone(),
+            step: step.to_owned(),
+        }));
+        assert_eq!(recorded.last().map(String::as_str), Some("next agreed"));
+        pr
+    }
+
+    fn land(&self, step: &str) -> Vec<String> {
+        let world = &self.world;
+        let output = block_on(land(
+            world.dyn_forge(),
+            &world.pace,
+            &world.run,
+            &FakeWorkspace::default(),
+            step,
+        ))
+        .expect("land");
+        block_on(record_landing(
+            world.dyn_forge(),
+            &world.run,
+            step,
+            &output.join("\n"),
+        ))
+        .expect("record")
+    }
+
+    fn state(&self, step: &str) -> StepState {
+        self.world
+            .run
+            .table()
+            .expect("table")
+            .get(step)
+            .expect("step")
+            .state
+    }
+
+    fn next(&self) -> Vec<String> {
+        lines(steps::next(&self.world.run))
+    }
+}
+
+fn session_one(fixture: &Fixture) {
+    let n = names(fixture.kind);
+    let run = &fixture.world.run;
+    let draft = run.dir.join("draft.tsv");
+    std::fs::write(&draft, fixture.draft()).expect("draft");
+    let drafted = lines(steps::draft(&DraftArgs {
+        run: run.dir.clone(),
+        file: draft,
+        no_skill_steps: false,
+    }));
+    assert!(
+        drafted.contains(&format!("chore-child {}", fixture.issue(n.app, 8))),
+        "{drafted:?}"
+    );
+    let next = fixture.next();
+    assert!(
+        next.contains(&"start s1 issue".to_owned()) && next.contains(&"reformat r1".to_owned()),
+        "{next:?}"
+    );
+    assert!(
+        next.contains(&"chore c1".to_owned()) && next.contains(&"person p1".to_owned()),
+        "{next:?}"
+    );
+
+    // The person step goes on the waiting list.
+    lines(steps::waiting_add(&WaitingAddArgs {
+        run: run.dir.clone(),
+        kind: "person".to_owned(),
+        reference: "p1".to_owned(),
+        holds: "-".to_owned(),
+        why: "sign the release".to_owned(),
+    }));
+
+    // The chore runs by script, all guards first.
+    let chore = block_on(run_chore(fixture.world.dyn_forge(), run, "c1")).expect("chore");
+    assert_eq!(
+        chore.lines.last().map(String::as_str),
+        Some("chore c1 1 0"),
+        "{:?}",
+        chore.lines
+    );
+    let again = block_on(run_chore(fixture.world.dyn_forge(), run, "c1")).expect("rerun");
+    assert_eq!(again.lines.last().map(String::as_str), Some("chore c1 0 1"));
+    fixture.op("close", "c1");
+
+    // One reformat matches; the other has no block and falls back.
+    let workspace = FakeWorkspace {
+        formatted: Formatted {
+            changed: true,
+            files: 3,
+            lines: 40,
+        },
+        ..FakeWorkspace::default()
+    };
+    fixture.world.forge.script_checks(
+        n.app,
+        "c0ffee1",
+        vec![vec![check("test", Conclusion::Success)]],
+    );
+    let made = block_on(reformat_make(
+        fixture.world.dyn_forge(),
+        &fixture.world.pace,
+        run,
+        &workspace,
+        "r1",
+    ))
+    .expect("do");
+    assert!(
+        made.last().expect("verdict").starts_with("agreed "),
+        "{made:?}"
+    );
+    let settled = block_on(reformat_settle(
+        fixture.world.dyn_forge(),
+        run,
+        "r1",
+        &made.join("\n"),
+    ))
+    .expect("record do");
+    assert!(settled[0].starts_with("next check"));
+    let checked = block_on(reformat_recheck(
+        fixture.world.dyn_forge(),
+        &fixture.world.pace,
+        run,
+        &workspace,
+        "r1",
+    ))
+    .expect("check");
+    assert!(
+        checked.last().expect("verdict").starts_with("match "),
+        "{checked:?}"
+    );
+    let agreed = block_on(reformat_settle(
+        fixture.world.dyn_forge(),
+        run,
+        "r1",
+        &checked.join("\n"),
+    ))
+    .expect("record check");
+    assert_eq!(agreed.last().map(String::as_str), Some("next land r1"));
+    assert_eq!(fixture.state("r1"), StepState::Agreed);
+    assert_eq!(fixture.land("r1")[0], "step r1 merged");
+    let fallback = block_on(reformat_make(
+        fixture.world.dyn_forge(),
+        &fixture.world.pace,
+        run,
+        &workspace,
+        "r2",
+    ))
+    .expect("do r2");
+    assert_eq!(fallback, ["full no block"]);
+    let fell = block_on(reformat_settle(
+        fixture.world.dyn_forge(),
+        run,
+        "r2",
+        "full no block",
+    ))
+    .expect("fallback");
+    assert_eq!(fell, ["fallback r2 no block"]);
+    assert_eq!(
+        fixture
+            .world
+            .run
+            .table()
+            .expect("table")
+            .get("r2")
+            .expect("r2")
+            .note,
+        "reformat: no block"
+    );
+
+    // s1: agreed and landed by its owner's hand-back.
+    fixture.op("start", "s1");
+    fixture.agree("s1", n.lib, 11, "a1a1a1a");
+    assert_eq!(fixture.land("s1")[0], "step s1 merged");
+    fixture.op("close", "s1");
+
+    // s2: a red CI first, then a disputed finding, then agreement.
+    fixture.op("start", "s2");
+    let pr2 = fixture.change(n.app, 12);
+    fixture.world.forge.add_change(&pr2, "s2-branch", "b2b2b2b");
+    fixture.world.forge.script_checks(
+        n.app,
+        "b2b2b2b",
+        vec![vec![check("test", Conclusion::Failure)]],
+    );
+    let red = block_on(ci_wait(
+        fixture.world.dyn_forge(),
+        &fixture.world.pace,
+        &pr2,
+        "b2b2b2b",
+    ))
+    .expect("ci");
+    assert!(red.lines[0].starts_with("red failed"), "{:?}", red.lines);
+    let disputed = "step: s2\nverdict: escalate\nmr: PR\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 2\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-3.md 2\nfound: none\n".replace("PR", &pr2);
+    std::fs::write(
+        run.step_dir("s2").expect("dir").join("handback.md"),
+        disputed,
+    )
+    .expect("handback");
+    let recorded = lines(steps::record(&StepOnlyArgs {
+        run: run.dir.clone(),
+        step: "s2".to_owned(),
+    }));
+    assert_eq!(
+        recorded,
+        ["escalate disputed findings-3.md 2", "next escalate"]
+    );
+    let body = run.dir.join("finding.md");
+    std::fs::write(&body, "Both readings of finding 2.").expect("body");
+    let person = lines(steps::found(&FoundArgs {
+        run: run.dir.clone(),
+        kind: "person".to_owned(),
+        step: "s2".to_owned(),
+        project: n.app.to_owned(),
+        title: "Decide finding 2".to_owned(),
+        body_file: body.clone(),
+        bug_of: None,
+        holds: Some("s2".to_owned()),
+    }));
+    assert!(person[0].starts_with("found person "), "{person:?}");
+
+    // A found bug of the merged step s1 becomes a step at once, first.
+    let bug = lines(steps::found(&FoundArgs {
+        run: run.dir.clone(),
+        kind: "bug".to_owned(),
+        step: "s2".to_owned(),
+        project: n.lib.to_owned(),
+        title: "Base leaks".to_owned(),
+        body_file: body,
+        bug_of: Some("s1".to_owned()),
+        holds: None,
+    }));
+    assert!(bug[0].starts_with("found bug "), "{bug:?}");
+    assert!(
+        fixture.world.run.table().expect("table").steps[0]
+            .name
+            .starts_with('b')
+    );
+
+    // s3 waits to merge after s2; its landing conflicts.
+    fixture.op("start", "s3");
+    let pr3 = fixture.agree("s3", n.lib, 13, "c3c3c3c");
+    assert!(
+        !fixture.next().contains(&"land s3".to_owned()),
+        "merge_after holds the landing"
+    );
+    let mut table = run.table().expect("table");
+    table.get_mut("s3").expect("s3").merge_after.clear();
+    run.save_table(&table).expect("table");
+    fixture
+        .world
+        .forge
+        .state()
+        .merges
+        .insert(pr3, [MergeResult::Conflict("conflict".to_owned())].into());
+    let conflicted = fixture.land("s3");
+    assert!(
+        conflicted.contains(&"owner s3 why=conflict".to_owned()),
+        "{conflicted:?}"
+    );
+    assert_eq!(fixture.state("s3"), StepState::Review);
+
+    // Drain: the driver's context is over its limit.
+    run.write("draining", "\n").expect("drain");
+    let drained = fixture.next();
+    assert!(
+        drained.last().expect("verdict").starts_with("drain "),
+        "{drained:?}"
+    );
+    assert!(
+        !drained.iter().any(|line| line.starts_with("start ")),
+        "{drained:?}"
+    );
+}
+
+fn checkpoint_and_hand_back(
+    fixture: &Fixture,
+    verdict: &str,
+    loop_dir: &std::path::Path,
+    session: u32,
+) {
+    let run = &fixture.world.run;
+    let transcripts = fixture.world.scratch().join("transcripts");
+    std::fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
+    let continuation =
+        "#### Where the run stands\nDraining.\n#### First\nnone.\n#### Instructions\nnone.\n";
+    let file = run.dir.join("continue-draft.md");
+    std::fs::write(&file, continuation).expect("continuation");
+    lines(steps::continuation(
+        &crate::implement_epic_commands::FileArgs {
+            run: run.dir.clone(),
+            file,
+        },
+    ));
+    let outcome = block_on(checkpoint(
+        fixture.world.dyn_forge(),
+        run,
+        Some(&transcripts),
+        false,
+        false,
+    ))
+    .expect("checkpoint");
+    assert!(
+        outcome.lines[0].starts_with("checkpoint "),
+        "{:?}",
+        outcome.lines
+    );
+    assert!(
+        outcome
+            .lines
+            .iter()
+            .any(|line| line.starts_with("children ")),
+        "{:?}",
+        outcome.lines
+    );
+    let epic = run.epic();
+    let body = fixture.world.forge.state().issues[&epic].body.clone();
+    assert!(
+        blocks::read_block(&body, "state").is_some() && blocks::read_block(&body, "plan").is_some()
+    );
+    let handback = format!(
+        "session: {session}\nverdict: {verdict}\nrun: {}\ncontinuation: {}\nsummary: none\nwhy: {verdict}\n",
+        run.dir.display(),
+        run.dir.join("continue.md").display()
+    );
+    std::fs::write(loop_dir.join(format!("session-{session}.md")), handback)
+        .expect("session handback");
+}
+
+fn dry_run(kind: ForgeKind) {
+    let fixture = Fixture::setup(kind);
+    let n = names(kind);
+    let loop_dir = fixture.world.scratch().join("loop");
+    std::fs::create_dir_all(&loop_dir).expect("loop");
+    std::fs::write(loop_dir.join("epic"), format!("{}\n", n.epic)).expect("epic");
+    let started = prepare(
+        &loop_dir,
+        n.epic,
+        None,
+        "steps none",
+        SESSION_TEMPLATE,
+        fixture.world.scratch(),
+    )
+    .expect("start");
+    assert_eq!(started[1], "session 1");
+    assert_eq!(started[2], "continuation epic");
+
+    session_one(&fixture);
+    checkpoint_and_hand_back(&fixture, "next", &loop_dir, 1);
+    let ended = conclude(&loop_dir).expect("end");
+    assert!(ended[0].starts_with("start "), "{ended:?}");
+
+    // Session 2 starts fresh from the epic alone.
+    let second = fixture.world.scratch().join("second");
+    let loaded = lines(start_run(&crate::implement_epic_commands::StartRunArgs {
+        scratch: second,
+        epic: n.epic.to_owned(),
+        session: 2,
+    }));
+    assert!(loaded.contains(&"state loaded".to_owned()), "{loaded:?}");
+    let restarted = prepare(
+        &loop_dir,
+        n.epic,
+        None,
+        "steps 1",
+        SESSION_TEMPLATE,
+        fixture.world.scratch(),
+    )
+    .expect("start 2");
+    assert_eq!(restarted[1], "session 2");
+    assert!(restarted[2].ends_with("continue.md"), "{restarted:?}");
+
+    // The person step's issue closes: the waiting check settles and closes it.
+    let p1 = fixture.issue(n.app, 9);
+    fixture
+        .world
+        .forge
+        .state()
+        .issues
+        .get_mut(&p1)
+        .expect("p1")
+        .open = false;
+    let settled =
+        block_on(check_waiting(fixture.world.dyn_forge(), &fixture.world.run)).expect("check");
+    assert!(
+        settled.contains(&"settled p1 closed".to_owned()),
+        "{settled:?}"
+    );
+    assert_eq!(fixture.state("p1"), StepState::Done);
+
+    // A blocked ending with a question, answered through the loop driver.
+    lines(steps::waiting_add(&WaitingAddArgs {
+        run: fixture.world.run.dir.clone(),
+        kind: "question".to_owned(),
+        reference: String::new(),
+        holds: "s4".to_owned(),
+        why: "Which API?".to_owned(),
+    }));
+    checkpoint_and_hand_back(&fixture, "blocked", &loop_dir, 2);
+    let asked = conclude(&loop_dir).expect("ask");
+    assert_eq!(asked[0], "ask blocked blocked");
+    assert!(
+        asked
+            .iter()
+            .any(|line| line.starts_with("question q") && line.ends_with("Which API?")),
+        "{asked:?}"
+    );
+    let reference = asked[1].split(' ').nth(1).expect("ref").to_owned();
+    assert_eq!(
+        record_answer(&loop_dir, &reference, "Use v2.").expect("answer"),
+        [format!("answered {reference}")]
+    );
+    assert!(record_answer(&loop_dir, "q99", "x").is_err());
+    let third = prepare(
+        &loop_dir,
+        n.epic,
+        None,
+        "steps 1",
+        SESSION_TEMPLATE,
+        fixture.world.scratch(),
+    )
+    .expect("start 3");
+    assert!(third[3].ends_with("answers-3.md"), "{third:?}");
+
+    // A closed child whose step is under way is reopened when a PR closed it.
+    let s4 = fixture.issue(n.app, 5);
+    {
+        let mut state = fixture.world.forge.state();
+        let issue = state.issues.get_mut(&s4).expect("s4");
+        issue.open = false;
+        issue.closer = Some(Closer::Change("pr-url".to_owned()));
+    }
+    let synced = lines(crate::implement_epic_commands::checkpoint::sync_verb(
+        &RunArgs {
+            run: fixture.world.run.dir.clone(),
+        },
+    ));
+    assert!(
+        synced
+            .iter()
+            .any(|line| line.contains("closed, step is todo")),
+        "{synced:?}"
+    );
+    assert!(fixture.world.forge.state().issues[&s4].open, "reopened");
+
+    // Finishing refuses while steps are open.
+    let finish = block_on(finish_epic(
+        fixture.world.dyn_forge(),
+        &fixture.world.run,
+        "Shipped.",
+    ))
+    .expect("finish");
+    assert_eq!(finish.code, 1);
+}
+
+#[test]
+fn the_dry_run_completes_on_github() {
+    dry_run(ForgeKind::GitHub);
+}
+
+#[test]
+fn the_dry_run_completes_on_gitlab() {
+    dry_run(ForgeKind::GitLab);
+}
