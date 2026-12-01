@@ -27,7 +27,7 @@ mod issue_forge_scenarios {
     use larch_test_support::{
         IssueTracker, ServedTracker, TRACKER_USER, serve_github, serve_gitlab,
     };
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::{collections::BTreeMap, process::ExitCode, sync::Arc};
 
     #[derive(Clone, Copy, Debug)]
     enum Forge {
@@ -158,6 +158,45 @@ mod issue_forge_scenarios {
             );
             served.stub.finish().expect("stub");
         }
+    }
+
+    #[test]
+    fn the_create_and_cleanup_commands_run_end_to_end_on_gitlab() {
+        let served = Forge::GitLab.serve(IssueTracker::with_open_issues(1));
+        let arguments = |values: &[&str]| {
+            values
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let codes = Forge::GitLab.run(&served, || {
+            [
+                crate::issue_create_commands::create_one(&arguments(&[
+                    "--title",
+                    "Filed",
+                    "--repo",
+                    "g/p",
+                    "--assign-authenticated-user",
+                    "--operator-invoked",
+                ])),
+                crate::issue_create_commands::create_one(&arguments(&[
+                    "--title",
+                    "Elsewhere",
+                    "--repo",
+                    "other/p",
+                    "--operator-invoked",
+                ])),
+                crate::issue_create_commands::cleanup_failed(&arguments(&["--issue-number", "2"])),
+            ]
+        });
+        assert_eq!(
+            codes,
+            [ExitCode::SUCCESS, ExitCode::from(2), ExitCode::SUCCESS]
+        );
+        let tracker = served.snapshot();
+        assert_eq!(tracker.issues.len(), 2);
+        assert!(!tracker.issues[&2].open);
+        served.stub.finish().expect("stub");
     }
 
     #[test]

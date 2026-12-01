@@ -1511,8 +1511,9 @@ mod gitlab_tests {
     use super::{
         BLOCK_ISSUE_EXIT_POSTCONDITION, BLOCK_ISSUE_EXIT_PRECONDITION, BLOCK_ISSUE_EXIT_TRANSPORT,
         BLOCK_ISSUE_EXIT_UNAUTHORIZED, BLOCK_ISSUE_EXIT_USAGE, BlockIssueArguments,
-        EdgeAuthorization, apply_blocked_by, apply_sub_issue, gitlab_block_issue_failure,
-        in_process_edge_with_id, mutate_block_issue, resolve_block_issue_repo,
+        EdgeAuthorization, add_blocked_by, apply_blocked_by, apply_sub_issue, block_issue_add,
+        block_issue_remove, gitlab_block_issue_failure, in_process_edge_with_id,
+        mutate_block_issue, resolve_block_issue_repo,
     };
     use crate::{gitlab_service::with_test_gitlab, issue_create_commands::FilingTarget};
     use larch_adapters::forge::GitLabOrigin;
@@ -1521,6 +1522,7 @@ mod gitlab_tests {
         gitlab::{GitLabHost, GitLabProjectPath},
     };
     use larch_test_support::{IssueTracker, ServedTracker, serve_gitlab};
+    use std::process::ExitCode;
 
     fn origin() -> GitLabOrigin {
         GitLabOrigin {
@@ -1637,6 +1639,60 @@ mod gitlab_tests {
             failure.error
         );
         unavailable.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn the_gitlab_link_commands_run_end_to_end_and_refuse_another_project() {
+        let served = serve_tracker(true);
+        let arguments = |values: &[&str]| {
+            values
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let codes = with_test_gitlab(origin(), served.stub.base_url(), || {
+            [
+                add_blocked_by(&arguments(&[
+                    "--client-issue",
+                    "3",
+                    "--blocker-issue",
+                    "1",
+                    "--operator-invoked",
+                ])),
+                add_blocked_by(&arguments(&[
+                    "--client-issue",
+                    "3",
+                    "--blocker-issue",
+                    "1",
+                    "--repo",
+                    "other/p",
+                    "--operator-invoked",
+                ])),
+                block_issue_add(&arguments(&["2", "1", "--operator-invoked"])),
+                block_issue_remove(&arguments(&["2", "1", "--operator-invoked"])),
+                block_issue_add(&arguments(&[
+                    "2",
+                    "1",
+                    "--repo",
+                    "other/p",
+                    "--operator-invoked",
+                ])),
+            ]
+        });
+        assert_eq!(
+            codes,
+            [
+                ExitCode::SUCCESS,
+                ExitCode::from(2),
+                ExitCode::SUCCESS,
+                ExitCode::SUCCESS,
+                ExitCode::from(BLOCK_ISSUE_EXIT_USAGE),
+            ]
+        );
+        let tracker = served.snapshot();
+        assert_eq!(tracker.issues[&3].blocked_by, [1]);
+        assert_eq!(tracker.issues[&2].blocked_by, [] as [u64; 0]);
+        served.stub.finish().expect("stub");
     }
 
     #[test]

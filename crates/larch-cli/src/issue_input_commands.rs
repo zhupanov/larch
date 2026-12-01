@@ -1647,8 +1647,9 @@ mod tests {
 #[cfg(test)]
 mod gitlab_tests {
     use super::{
-        ProbeFailure, gitlab_snapshot_rows, parse_probe_arguments, probe_gitlab_issue,
-        read_gitlab_issue_detail, single_line,
+        ProbeFailure, fetch_issue_details, gitlab_snapshot_rows, list_issues,
+        parse_probe_arguments, probe_blocker, probe_gitlab_issue, read_gitlab_issue_detail,
+        resolve_repo, single_line,
     };
     use crate::gitlab_service::with_test_gitlab;
     use larch_adapters::forge::GitLabOrigin;
@@ -1657,7 +1658,7 @@ mod gitlab_tests {
         gitlab::{GitLabHost, GitLabProjectPath},
     };
     use larch_test_support::{IssueTracker, ServedTracker, TrackedIssue, serve_gitlab};
-    use std::ffi::OsString;
+    use std::{ffi::OsString, process::ExitCode};
 
     fn origin() -> GitLabOrigin {
         GitLabOrigin {
@@ -1733,6 +1734,58 @@ mod gitlab_tests {
         assert_eq!(missing, Err(ProbeFailure::NotFound));
         served.stub.finish().expect("stub");
         assert_eq!(single_line("a\tb\r\nc"), "abc");
+    }
+
+    #[test]
+    fn the_gitlab_commands_run_end_to_end_and_refuse_another_project() {
+        let served = served();
+        let directory = tempfile::tempdir().expect("directory");
+        let corpus = directory.path().join("candidates.md");
+        let arguments = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
+        let corpus_path = corpus.to_str().expect("path").to_owned();
+        let codes = with_test_gitlab(origin(), served.stub.base_url(), || {
+            [
+                resolve_repo(&arguments(&[])),
+                resolve_repo(&arguments(&["--help"])),
+                resolve_repo(&arguments(&["extra"])),
+                probe_blocker(&arguments(&["--number", "1", "--repo", "g/p"])),
+                probe_blocker(&arguments(&["--number", "99"])),
+                probe_blocker(&arguments(&["--number", "1", "--repo", "other/p"])),
+                probe_blocker(&arguments(&["--help"])),
+                probe_blocker(&arguments(&["--number"])),
+                list_issues(&arguments(&["--repo", "g/p"])),
+                list_issues(&arguments(&["--repo", "other/p"])),
+                fetch_issue_details(&arguments(&[
+                    "--numbers",
+                    "1,99",
+                    "--output",
+                    &corpus_path,
+                    "--repo",
+                    "g/p",
+                ])),
+            ]
+        });
+        assert_eq!(
+            codes,
+            [
+                ExitCode::SUCCESS,
+                ExitCode::SUCCESS,
+                ExitCode::from(1),
+                ExitCode::SUCCESS,
+                ExitCode::from(1),
+                ExitCode::from(1),
+                ExitCode::SUCCESS,
+                ExitCode::from(1),
+                ExitCode::SUCCESS,
+                ExitCode::SUCCESS,
+                ExitCode::SUCCESS,
+            ]
+        );
+        let written = std::fs::read_to_string(&corpus).expect("corpus");
+        assert!(written.contains("fetched from GitLab."), "{written}");
+        assert!(written.contains("<external_issue_1>"), "{written}");
+        assert!(!written.contains("<external_issue_99>"), "{written}");
+        served.stub.finish().expect("stub");
     }
 
     #[test]
