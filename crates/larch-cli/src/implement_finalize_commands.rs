@@ -16,7 +16,7 @@ use std::{
     process::ExitCode,
 };
 
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use larch_adapters::{
     BranchMutationRequest, CheckoutRequest, FetchMode, FetchRequest, GitCliError, GitCliResult,
     GitLsRemoteTarget, GitRef, GitRefspec, GitRemote, GixRepository, LsRemoteRequest, PullRequest,
@@ -28,6 +28,7 @@ use larch_core::{
     DuplicateInputPolicy, DuplicatePolicy, GitHubIssueState, KeyPolicy, KvDocument, KvRow,
     ParseOptions, ProcessOutput, RepositoryRead as _, Revision, StatusOptions,
     allowed_session_roots, has_live_entry, kill_session_background_processes, private_atomic_write,
+    timestamp::{self, SecondsFormat},
     validate_progress_run_id,
 };
 
@@ -868,7 +869,7 @@ fn auto_stash(repo_root: &Path, context: &Context) -> String {
         } else {
             &context.stall_step
         },
-        Utc::now().format("%Y%m%dT%H%M%SZ")
+        timestamp::format_utc(Timestamp::now(), "%Y%m%dT%H%M%SZ")
     );
     let Ok(git) = Git::new(repo_root) else {
         return "git-stash-failed".to_owned();
@@ -933,7 +934,7 @@ fn write_stalled_sentinel(
             &context.stall_step
         },
         stash_ref,
-        Utc::now().to_rfc3339_opts(SecondsFormat::AutoSi, false),
+        timestamp::rfc3339(Timestamp::now(), SecondsFormat::AutoSi, false),
     );
     private_atomic_write(&git_dir.join("larch-stalled-run.txt"), &contents, &git_dir)
         .map(|()| true)

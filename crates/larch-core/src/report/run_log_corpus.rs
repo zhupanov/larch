@@ -1,8 +1,9 @@
 //! Typed, streaming run-log corpus readers.
 //! Rust owns production batch and corpus selection with byte-compatible
 //! behavior for the retired Python readers.
+use crate::timestamp;
 use crate::{ManifestRecord, RunLogLayout, RunLogSlug};
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{Map, Value};
 use std::{
     collections::VecDeque,
@@ -216,16 +217,16 @@ pub fn parse_preterminal_outcome_label(text: &str) -> Option<String> {
 /// A closed timestamp range used to select committed runs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunLogTimeWindow {
-    start: Option<DateTime<Utc>>,
-    end: Option<DateTime<Utc>>,
+    start: Option<Timestamp>,
+    end: Option<Timestamp>,
 }
 impl RunLogTimeWindow {
     /// Create a closed time window.
     /// # Errors
     /// Returns [`RunLogTimeWindowError`] when start falls after end.
     pub fn new(
-        start: Option<DateTime<Utc>>,
-        end: Option<DateTime<Utc>>,
+        start: Option<Timestamp>,
+        end: Option<Timestamp>,
     ) -> Result<Self, RunLogTimeWindowError> {
         if start
             .as_ref()
@@ -236,7 +237,7 @@ impl RunLogTimeWindow {
         }
         Ok(Self { start, end })
     }
-    fn contains(&self, timestamp: DateTime<Utc>) -> bool {
+    fn contains(&self, timestamp: Timestamp) -> bool {
         self.start.as_ref().is_none_or(|start| timestamp >= *start)
             && self.end.as_ref().is_none_or(|end| timestamp <= *end)
     }
@@ -581,7 +582,7 @@ impl RunLogRun {
         &self,
         allow_updated_at_fallback: bool,
         continue_on_empty: bool,
-    ) -> Option<DateTime<Utc>> {
+    ) -> Option<Timestamp> {
         for metadata in self.metadata_candidates() {
             let started = metadata.timestamp(&["started_at"]);
             if let TimestampRead::Value(value) = started {
@@ -607,7 +608,7 @@ impl RunLogRun {
     }
     /// Return the first valid ended/completed/updated timestamp from metadata candidates.
     #[must_use]
-    pub fn ended_at(&self, continue_on_empty: bool) -> Option<DateTime<Utc>> {
+    pub fn ended_at(&self, continue_on_empty: bool) -> Option<Timestamp> {
         for metadata in self.metadata_candidates() {
             let ended = metadata.timestamp(&["ended_at", "completed_at"]);
             if let TimestampRead::Value(value) = ended {
@@ -956,7 +957,7 @@ fn manifest_only_string_field(run_dir: &Path, key: &str) -> String {
 /// continue_on_empty=True)` shape the voter-calibration era segmentation needs
 /// for pre-manifest corpora.
 #[must_use]
-pub fn run_started_at_strict(run_dir: &Path) -> Option<DateTime<Utc>> {
+pub fn run_started_at_strict(run_dir: &Path) -> Option<Timestamp> {
     for name in ["manifest.json", "run-manifest.json"] {
         let Some(metadata) = load_metadata_candidate(&run_dir.join(name)) else {
             continue;
@@ -970,7 +971,7 @@ pub fn run_started_at_strict(run_dir: &Path) -> Option<DateTime<Utc>> {
 
 /// Read a historical run's start time without requiring a modern manifest.
 #[must_use]
-pub fn run_started_at_without_manifest(run_dir: &Path) -> Option<DateTime<Utc>> {
+pub fn run_started_at_without_manifest(run_dir: &Path) -> Option<Timestamp> {
     for name in ["manifest.json", "run-manifest.json"] {
         let Some(metadata) = load_metadata_candidate(&run_dir.join(name)) else {
             continue;
@@ -1169,7 +1170,7 @@ pub(super) fn safe_child_directories(root: &Path) -> ChildDirectoryScan {
 }
 #[derive(Clone, Copy)]
 enum TimestampRead {
-    Value(DateTime<Utc>),
+    Value(Timestamp),
     Empty,
     Invalid,
 }
@@ -1226,26 +1227,13 @@ fn positive_float_to_u64(value: f64) -> Option<u64> {
     }
     value.trunc().to_string().parse().ok()
 }
-fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|value| value.with_timezone(&Utc))
-        .or_else(|_| {
-            NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
-                .map(|value| value.and_utc())
+fn parse_timestamp(value: &str) -> Option<Timestamp> {
+    timestamp::parse_rfc3339(value)
+        .or_else(|| timestamp::parse_utc_datetime(value, timestamp::ISO_DATETIME_FRACTION))
+        .or_else(|| timestamp::parse_utc_datetime(value, timestamp::SPACE_DATETIME_FRACTION))
+        .or_else(|| {
+            timestamp::parse_date(value, timestamp::ISO_DATE).and_then(timestamp::utc_midnight)
         })
-        .or_else(|_| {
-            NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f")
-                .map(|value| value.and_utc())
-        })
-        .or_else(|_| {
-            NaiveDate::parse_from_str(value, "%Y-%m-%d").map(|value| {
-                value
-                    .and_hms_opt(0, 0, 0)
-                    .expect("midnight is always a valid time")
-                    .and_utc()
-            })
-        })
-        .ok()
 }
 fn valid_larch_version(value: &str) -> bool {
     let value = value.strip_prefix(['v', 'V']).unwrap_or(value);
@@ -1324,5 +1312,37 @@ fn sort_classification_paths(paths: &mut [PathBuf], sort: RunLogRoundSort) {
                 right,
             ))
         }),
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::parse_timestamp;
+    use crate::timestamp::{parse_rfc3339, utc_seconds_z};
+
+    #[test]
+    fn run_log_timestamps_keep_every_chrono_spelling() {
+        for (text, expected) in [
+            ("2026-08-14T13:00:00+01:00", "2026-08-14T12:00:00Z"),
+            ("2026-08-14T12:00:00.25", "2026-08-14T12:00:00.25Z"),
+            ("2026-08-14 12:00:00", "2026-08-14T12:00:00Z"),
+            ("2026-08-14", "2026-08-14T00:00:00Z"),
+            // chrono's strftime fields skip leading whitespace.
+            (" 2026-08-14", "2026-08-14T00:00:00Z"),
+        ] {
+            assert_eq!(parse_timestamp(text), parse_rfc3339(expected), "{text}");
+        }
+        for text in [
+            "2026-08-14T12:00",
+            "2026-08-14T12:00:00Z ",
+            "2026-08-14 ",
+            "",
+        ] {
+            assert_eq!(parse_timestamp(text), None, "{text:?}");
+        }
+        assert_eq!(
+            parse_timestamp("2026-08-14T12:00:00.9Z").map(utc_seconds_z),
+            Some("2026-08-14T12:00:00Z".to_owned())
+        );
     }
 }

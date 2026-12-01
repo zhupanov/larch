@@ -4,6 +4,7 @@ use crate::github::{
     GitHubCompletionError, OctocrabGitHubService, collect_bounded_response, github_utc_timestamp,
     octocrab_is_unreachable, octocrab_status,
 };
+use jiff::Timestamp;
 use larch_core::{
     GitHubCloseReason, GitHubComment, GitHubFuture, GitHubIssue, GitHubIssueBodyMode,
     GitHubIssueCreate, GitHubIssueEdit, GitHubIssueList, GitHubIssueListMode,
@@ -1106,6 +1107,18 @@ fn issue_from_list_model(
     for text in [&value.title, &body, &url, &value.user.login] {
         validate_string(text, policy)?;
     }
+    let created_at = octocrab_timestamp(
+        value.created_at.timestamp(),
+        value.created_at.timestamp_subsec_nanos(),
+    )?;
+    let closed_at = value
+        .closed_at
+        .map(|closed| octocrab_timestamp(closed.timestamp(), closed.timestamp_subsec_nanos()))
+        .transpose()?;
+    let updated_at = octocrab_timestamp(
+        value.updated_at.timestamp(),
+        value.updated_at.timestamp_subsec_nanos(),
+    )?;
     Ok(GitHubIssue {
         id: value.id.into_inner(),
         number: value.number,
@@ -1118,12 +1131,9 @@ fn issue_from_list_model(
         assignees,
         labels,
         comments: value.comments,
-        created_at: github_utc_timestamp(&value.created_at),
-        closed_at: value
-            .closed_at
-            .as_ref()
-            .map_or_default(github_utc_timestamp),
-        updated_at: github_utc_timestamp(&value.updated_at),
+        created_at: github_utc_timestamp(created_at),
+        closed_at: closed_at.map_or_default(github_utc_timestamp),
+        updated_at: github_utc_timestamp(updated_at),
         is_pull_request: value.pull_request.is_some(),
     })
 }
@@ -1138,13 +1148,22 @@ fn comment_from_model(
     validate_string(&value.user.login, policy)?;
     let url = value.html_url.to_string();
     validate_string(&url, policy)?;
+    let created_at = octocrab_timestamp(
+        value.created_at.timestamp(),
+        value.created_at.timestamp_subsec_nanos(),
+    )?;
+    let updated_at = value
+        .updated_at
+        .map(|updated| octocrab_timestamp(updated.timestamp(), updated.timestamp_subsec_nanos()))
+        .transpose()?
+        .unwrap_or(created_at);
     Ok(GitHubComment {
         id: value.id.into_inner(),
         body,
         url,
         author: value.user.login,
-        created_at: github_utc_timestamp(&value.created_at),
-        updated_at: github_utc_timestamp(value.updated_at.as_ref().unwrap_or(&value.created_at)),
+        created_at: github_utc_timestamp(created_at),
+        updated_at: github_utc_timestamp(updated_at),
     })
 }
 
@@ -1337,6 +1356,20 @@ fn operation_error(
     GitHubOperationError::new(kind, None, None, detail)
 }
 
+/// Convert an octocrab timestamp to `jiff` at the adapter boundary.
+///
+/// octocrab models carry `chrono::DateTime<Utc>`. Callers pass its
+/// `timestamp()` and `timestamp_subsec_nanos()` so larch never names a
+/// `chrono` type. A leap second's extra second of nanoseconds is clamped to
+/// `:59.999999999`; a value outside `jiff`'s range is a malformed response.
+fn octocrab_timestamp(seconds: i64, subsec_nanos: u32) -> Result<Timestamp, GitHubOperationError> {
+    let nanos = i32::try_from(subsec_nanos)
+        .unwrap_or(i32::MAX)
+        .min(999_999_999);
+    Timestamp::new(seconds, nanos)
+        .map_err(|_| malformed("GitHub response contained an out-of-range timestamp"))
+}
+
 fn malformed(detail: impl AsRef<str>) -> GitHubOperationError {
     operation_error(GitHubOperationErrorKind::MalformedResponse, detail)
 }
@@ -1398,6 +1431,28 @@ mod tests {
         thread,
     };
     use tower::service_fn;
+
+    #[test]
+    fn octocrab_timestamps_convert_at_the_adapter_boundary() {
+        let converted = octocrab_timestamp(1_786_708_800, 250_000_000).expect("in range");
+        assert_eq!(
+            larch_core::timestamp::rfc3339(
+                converted,
+                larch_core::timestamp::SecondsFormat::AutoSi,
+                true
+            ),
+            "2026-08-14T12:00:00.250Z"
+        );
+        assert_eq!(github_utc_timestamp(converted), "2026-08-14T12:00:00Z");
+        // chrono encodes a leap second as an extra second of nanoseconds.
+        let leap = octocrab_timestamp(1_786_708_799, 1_500_000_000).expect("leap second");
+        assert_eq!(github_utc_timestamp(leap), "2026-08-14T11:59:59Z");
+        assert_eq!(leap.subsec_nanosecond(), 999_999_999);
+        assert!(matches!(
+            octocrab_timestamp(i64::MAX, 0),
+            Err(error) if error.kind() == GitHubOperationErrorKind::MalformedResponse
+        ));
+    }
 
     fn stub_service(
         responses: Vec<(u16, String)>,

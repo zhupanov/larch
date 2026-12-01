@@ -12,7 +12,6 @@ use super::{
     check_live_mutation_auth, collect_bounded_response, github_utc_timestamp,
     octocrab_is_unreachable, octocrab_status,
 };
-use chrono::{DateTime, Utc};
 use http::header::LINK;
 use http_body_util::{BodyExt, Limited};
 use larch_core::{
@@ -2820,11 +2819,11 @@ fn normalize_utc_rfc3339_timestamp(value: &str) -> Option<String> {
     if value.is_empty() {
         return None;
     }
-    let timestamp = DateTime::parse_from_rfc3339(value).ok()?;
-    if timestamp.offset().local_minus_utc() != 0 {
+    let (timestamp, offset) = larch_core::timestamp::parse_rfc3339_with_offset(value)?;
+    if offset.seconds() != 0 {
         return None;
     }
-    Some(github_utc_timestamp(&timestamp.with_timezone(&Utc)))
+    Some(github_utc_timestamp(timestamp))
 }
 
 fn parse_pull_request(
@@ -2892,7 +2891,7 @@ fn parse_audit_pull_request(
     let merged_at = optional_str(object, "merged_at", limits, "audit pull request merged_at")?;
     if merged_at
         .as_deref()
-        .is_some_and(|timestamp| DateTime::parse_from_rfc3339(timestamp).is_err())
+        .is_some_and(|timestamp| larch_core::timestamp::parse_rfc3339(timestamp).is_none())
     {
         return Err(GitHubOperationError::Malformed(
             "audit pull request merged_at",

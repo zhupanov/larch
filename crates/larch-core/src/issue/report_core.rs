@@ -7,7 +7,9 @@
 //! while waste-signature and reviewer/persona sections stay with their command
 //! owners.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use crate::timestamp;
+use jiff::civil::Date;
+use jiff::{SignedDuration, Timestamp};
 use regex::Regex;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -287,8 +289,8 @@ pub struct IssueSummary {
     pub state_reason: String,
     pub state_reason_degraded: bool,
     pub labels: Vec<String>,
-    pub created_at: Option<DateTime<Utc>>,
-    pub closed_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
+    pub closed_at: Option<Timestamp>,
     pub closed_by_pull_requests: Vec<String>,
 }
 
@@ -460,23 +462,23 @@ fn pull_request_ref_id(reference: &Value) -> String {
 /// Parse an ISO-8601 timestamp into UTC, tolerating a trailing `Z`, a missing
 /// offset, and a bare calendar date.
 #[must_use]
-pub fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
+pub fn parse_timestamp(value: &str) -> Option<Timestamp> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) {
-        return Some(parsed.with_timezone(&Utc));
+    if let Some(parsed) = timestamp::parse_rfc3339(trimmed) {
+        return Some(parsed);
     }
-    for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
-        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, format) {
-            return Some(naive.and_utc());
+    for format in [
+        timestamp::ISO_DATETIME_FRACTION,
+        timestamp::SPACE_DATETIME_FRACTION,
+    ] {
+        if let Some(parsed) = timestamp::parse_utc_datetime(trimmed, format) {
+            return Some(parsed);
         }
     }
-    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
-        .ok()
-        .and_then(|date| date.and_hms_opt(0, 0, 0))
-        .map(|naive| naive.and_utc())
+    timestamp::parse_date(trimmed, timestamp::ISO_DATE).and_then(timestamp::utc_midnight)
 }
 
 /// Return the linearly interpolated percentile of `values`.
@@ -521,8 +523,8 @@ pub struct CoverageStats {
     pub total: usize,
     pub open: usize,
     pub closed: usize,
-    pub oldest: Option<NaiveDate>,
-    pub newest: Option<NaiveDate>,
+    pub oldest: Option<Date>,
+    pub newest: Option<Date>,
     pub p25_close_days: Option<f64>,
     pub median_close_days: Option<f64>,
     pub p75_close_days: Option<f64>,
@@ -533,9 +535,9 @@ pub struct CoverageStats {
 /// Compute the coverage index. The result depends only on the issue records.
 #[must_use]
 pub fn coverage_stats(issues: &[IssueSummary]) -> CoverageStats {
-    let created: Vec<NaiveDate> = issues
+    let created: Vec<Date> = issues
         .iter()
-        .filter_map(|issue| issue.created_at.map(|value| value.date_naive()))
+        .filter_map(|issue| issue.created_at.map(timestamp::utc_date))
         .collect();
     let mut close_durations: Vec<f64> = Vec::new();
     let mut pr_closed = 0_usize;
@@ -551,7 +553,7 @@ pub fn coverage_stats(issues: &[IssueSummary]) -> CoverageStats {
         if let (Some(created_at), Some(closed_at)) = (issue.created_at, issue.closed_at)
             && closed_at >= created_at
         {
-            close_durations.push(duration_days(closed_at - created_at));
+            close_durations.push(duration_days(closed_at.duration_since(created_at)));
         }
     }
     #[expect(
@@ -588,11 +590,8 @@ pub fn coverage_stats(issues: &[IssueSummary]) -> CoverageStats {
     clippy::cast_precision_loss,
     reason = "issue lifetimes stay far below the f64 integer range"
 )]
-fn duration_days(delta: chrono::TimeDelta) -> f64 {
-    let seconds = delta.num_microseconds().map_or_else(
-        || delta.num_seconds() as f64,
-        |micros| micros as f64 / 1_000_000.0,
-    );
+fn duration_days(delta: SignedDuration) -> f64 {
+    let seconds = delta.as_micros() as f64 / 1_000_000.0;
     seconds / 86_400.0
 }
 
@@ -758,4 +757,62 @@ pub fn category_breakdown(
         .collect();
     rows.sort_by_key(|row| std::cmp::Reverse(row.count));
     rows
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::{IssueLifecycle, IssueSummary, coverage_stats, parse_timestamp};
+    use crate::timestamp::{parse_rfc3339, utc_seconds_z};
+
+    fn summary(created: &str, closed: &str) -> IssueSummary {
+        IssueSummary {
+            number: 1,
+            title: String::new(),
+            body: String::new(),
+            state: IssueLifecycle::Closed,
+            state_reason: String::new(),
+            state_reason_degraded: false,
+            labels: Vec::new(),
+            created_at: parse_timestamp(created),
+            closed_at: parse_timestamp(closed),
+            closed_by_pull_requests: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn issue_timestamps_keep_chrono_parsing_and_day_arithmetic() {
+        for (text, expected) in [
+            (" 2026-08-14T13:00:00+01:00 ", "2026-08-14T12:00:00Z"),
+            ("2026-08-14T12:00:00.5", "2026-08-14T12:00:00.5Z"),
+            ("2026-08-14 12:00:00", "2026-08-14T12:00:00Z"),
+            ("2026-08-14", "2026-08-14T00:00:00Z"),
+        ] {
+            assert_eq!(parse_timestamp(text), parse_rfc3339(expected), "{text}");
+        }
+        for text in ["", "   ", "2026-08-14T12:00", "14/08/2026"] {
+            assert_eq!(parse_timestamp(text), None, "{text}");
+        }
+        assert_eq!(
+            parse_timestamp("2026-08-14T12:00:00Z").map(utc_seconds_z),
+            Some("2026-08-14T12:00:00Z".to_owned())
+        );
+        let stats = coverage_stats(&[
+            summary("2026-08-14T23:00:00-02:00", "2026-08-16T13:00:00Z"),
+            summary("2026-08-10T00:00:00Z", "2026-08-10T00:00:00.000001Z"),
+        ]);
+        assert_eq!(
+            stats.oldest.map(crate::timestamp::iso_date).as_deref(),
+            Some("2026-08-10")
+        );
+        assert_eq!(
+            stats.newest.map(crate::timestamp::iso_date).as_deref(),
+            Some("2026-08-15")
+        );
+        // Durations keep microseconds: 1.5 days and one microsecond.
+        assert!(stats.p25_close_days.is_some_and(|days| days > 0.0));
+        assert_eq!(
+            stats.median_close_days.map(|days| (days * 1e6).round()),
+            Some(750_000.0)
+        );
+    }
 }

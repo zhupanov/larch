@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::LazyLock,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use larch_core::review::{finding_scope_set, focus_area_set};
@@ -1676,10 +1676,7 @@ fn harness_commit(root: &Path) -> Option<String> {
 }
 
 fn utc_timestamp() -> String {
-    let now = SystemTime::now();
-    chrono::DateTime::<chrono::Utc>::from(now)
-        .format("%Y-%m-%dT%H:%M:%SZ")
-        .to_string()
+    larch_core::timestamp::utc_seconds_z(jiff::Timestamp::now())
 }
 
 const EVAL_VALUE_FLAGS: [&str; 6] = [

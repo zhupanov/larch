@@ -27,7 +27,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use jiff::Timestamp;
 use larch_adapters::GixRepository;
+use larch_core::timestamp;
 use larch_core::{RepositoryRead, emit_kv, file_line_regex, split_text_lines, universal_newlines};
 use regex::Regex;
 
@@ -409,7 +411,7 @@ fn first_nonblank_line(path: &Path) -> Option<String> {
 
 /// Render the current instant as the Python `%Y-%m-%dT%H:%M:%SZ` UTC stamp.
 fn utc_timestamp() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    timestamp::utc_seconds_z(Timestamp::now())
 }
 
 // ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@
 
 use std::{collections::BTreeSet, error::Error, fmt, sync::LazyLock};
 
-use chrono::DateTime;
+use crate::timestamp::parse_rfc3339;
 use regex::Regex;
 
 use crate::{
@@ -606,10 +606,10 @@ pub fn snapshot_is_strictly_newer(
     before: &IssueMutationSnapshot,
     after: &IssueMutationSnapshot,
 ) -> bool {
-    let Ok(before_time) = DateTime::parse_from_rfc3339(&before.updated_at) else {
+    let Some(before_time) = parse_rfc3339(&before.updated_at) else {
         return false;
     };
-    let Ok(after_time) = DateTime::parse_from_rfc3339(&after.updated_at) else {
+    let Some(after_time) = parse_rfc3339(&after.updated_at) else {
         return false;
     };
     after_time > before_time
@@ -628,7 +628,7 @@ const fn is_concrete_state(state: GitHubIssueState) -> bool {
 }
 
 fn valid_timestamp(value: &str) -> bool {
-    DateTime::parse_from_rfc3339(value).is_ok()
+    parse_rfc3339(value).is_some()
 }
 
 fn only_named_block_changed(before: &str, after: &str, marker: &str) -> bool {
@@ -1088,6 +1088,14 @@ mod tests {
         after.updated_at = String::from("2026-07-19T00:00:01Z");
         assert!(snapshot_is_strictly_newer(&before, &after));
         assert!(!snapshot_is_strictly_newer(&after, &before));
+
+        // Offsets compare as instants, exactly as chrono's `DateTime<FixedOffset>` did.
+        after.updated_at = String::from("2026-07-19T01:00:00+01:00");
+        assert!(!snapshot_is_strictly_newer(&before, &after));
+        after.updated_at = String::from("2026-07-18T23:00:00.5-01:00");
+        assert!(snapshot_is_strictly_newer(&before, &after));
+        after.updated_at = String::from("2026-07-19T00:00:01");
+        assert!(!snapshot_is_strictly_newer(&before, &after));
     }
 
     #[test]

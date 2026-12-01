@@ -10,7 +10,6 @@ use crate::{
     ensure_directory_chain,
     progress_state::{self, ProgressPaths},
 };
-use chrono::{DateTime, Local};
 use larch_core::{
     DEFAULT_HIDE_AFTER_S, DEFAULT_STALE_AFTER_S, MAX_STATUSLINE_LINES, RUN_BREADCRUMB_FILENAME,
     StalenessDecision, apply_statusline, chained_user_command, classify_staleness,
@@ -283,9 +282,10 @@ fn local_stamp(seconds: f64) -> String {
         clippy::cast_possible_truncation,
         reason = "Unix seconds fit an i64 for every representable statusline stamp"
     )]
-    let stamp =
-        DateTime::from_timestamp(seconds.trunc() as i64, 0).map(|utc| utc.with_timezone(&Local));
-    stamp.map_or_else(String::new, |local| local.format("%H:%M").to_string())
+    let stamp = jiff::Timestamp::from_second(seconds.trunc() as i64).ok();
+    stamp.map_or_else(String::new, |stamp| {
+        larch_core::timestamp::format_local(stamp, "%H:%M")
+    })
 }
 
 fn safe_existing_file(path: &Path) -> bool {
@@ -337,11 +337,20 @@ fn write_confined(path: &Path, text: &str, mode: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        InstallOutcome, InstallRefusal, StatuslineEnvironment, install, render, session_reset,
+        InstallOutcome, InstallRefusal, StatuslineEnvironment, install, local_stamp, render,
+        session_reset,
     };
     use crate::progress_state::{self, activate_run};
     use std::{fs, path::PathBuf};
     use tempfile::TempDir;
+
+    #[test]
+    fn local_stamps_render_host_minutes_or_nothing() {
+        let stamp = local_stamp(1_786_708_800.9);
+        assert_eq!(stamp.len(), 5, "{stamp}");
+        assert_eq!(stamp.as_bytes()[2], b':', "{stamp}");
+        assert_eq!(local_stamp(f64::MAX), "");
+    }
 
     fn environment(cache_home: &std::path::Path, now: &str) -> StatuslineEnvironment {
         StatuslineEnvironment {

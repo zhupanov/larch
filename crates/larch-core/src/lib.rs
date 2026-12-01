@@ -68,6 +68,7 @@ mod telemetry;
 mod test_shards;
 mod text;
 mod time;
+pub mod timestamp;
 mod upgrade_larch;
 mod vendor;
 mod vendor_diagnostics;

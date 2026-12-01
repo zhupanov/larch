@@ -4,7 +4,8 @@
 //! compare it through the issue parity oracle. Corpus cases build isolated
 //! run-log trees and read them through the shared run-log walker.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use larch_core::{
     CategoryMode, CorpusFilter, EvidenceIndex, EvidenceOrdering, EvidenceSource, GateFailure,
     GroundTruthEvidence, GroundTruthMode, GroundTruthRow, GroundTruthVoter, IncentiveEra,
@@ -23,14 +24,13 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
-fn timestamp(value: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(value)
-        .expect("fixture timestamp should parse")
-        .with_timezone(&Utc)
+fn timestamp(value: &str) -> Timestamp {
+    larch_core::timestamp::parse_rfc3339(value).expect("fixture timestamp should parse")
 }
 
-fn date(value: &str) -> NaiveDate {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("fixture date should parse")
+fn date(value: &str) -> Date {
+    larch_core::timestamp::parse_date(value, larch_core::timestamp::ISO_DATE)
+        .expect("fixture date should parse")
 }
 
 /// Build the analysis population from an issue-domain fixture graph, giving

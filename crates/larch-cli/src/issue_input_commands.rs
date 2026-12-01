@@ -27,13 +27,12 @@ use crate::{
     github_repository_resolution::repository_ref,
     github_service::with_github_service,
 };
-use chrono::{Days, NaiveDate, Utc};
 use larch_adapters::{PathIntent, TemporaryRoot, atomic_write_utf8, ensure_directory_chain};
 use larch_core::{
     GitHubComment, GitHubIssue, GitHubIssueBodyMode, GitHubIssueList, GitHubIssueListResult,
     GitHubIssueState, GitHubOperationErrorKind, GitHubRepositoryRef, GitHubService,
     ISSUE_DEDUP_LIMIT, ParsedItem, allocate_candidates as allocate, emit_kv, parse_issue_input,
-    title_is_archival, unsigned_integer,
+    timestamp, title_is_archival, unsigned_integer,
 };
 use std::{
     env,
@@ -523,12 +522,17 @@ fn snapshot_row(issue: &GitHubIssue, closed_window: u64, cutoff: &str) -> Option
 /// UTC `closedAt` date, so the boundary already mixed zones. This owner compares
 /// UTC to UTC; the two can differ by one day at the edge of a 90-day window.
 fn closed_window_cutoff(closed_window: u64) -> String {
-    Utc::now()
-        .date_naive()
-        .checked_sub_days(Days::new(closed_window))
-        .unwrap_or(NaiveDate::MIN)
-        .format("%Y-%m-%d")
-        .to_string()
+    let today = timestamp::utc_date(jiff::Timestamp::now());
+    let cutoff = i64::try_from(closed_window)
+        .ok()
+        .and_then(|days| days.checked_mul(86_400))
+        .and_then(|seconds| {
+            today
+                .checked_sub(jiff::SignedDuration::from_secs(seconds))
+                .ok()
+        })
+        .unwrap_or(jiff::civil::Date::MIN);
+    timestamp::iso_date(cutoff)
 }
 
 /// Publish the fail-open envelope every `/issue` snapshot consumer parses.

@@ -11,7 +11,8 @@
 //! line binds a run, and a body carrying two of them binds nobody.
 
 use crate::text::{balanced_fence_line_indices, split_lines_keep_ends};
-use chrono::{DateTime, NaiveDateTime, Utc};
+use crate::timestamp::{UTC_SECONDS_Z, parse_civil_datetime, parse_utc_datetime};
+use jiff::Timestamp;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -89,17 +90,14 @@ pub fn parse_implementation_lease(body: &str) -> Option<ImplementationLease> {
 
 /// Return a lease's age in whole hours at `now`.
 #[must_use]
-pub fn implementation_lease_age_hours(
-    lease: &ImplementationLease,
-    now: DateTime<Utc>,
-) -> Option<i64> {
-    let updated = NaiveDateTime::parse_from_str(&lease.updated_at, "%Y-%m-%dT%H:%M:%SZ").ok()?;
-    Some((now - updated.and_utc()).num_seconds().div_euclid(3600))
+pub fn implementation_lease_age_hours(lease: &ImplementationLease, now: Timestamp) -> Option<i64> {
+    let updated = parse_utc_datetime(&lease.updated_at, UTC_SECONDS_Z)?;
+    Some(now.duration_since(updated).as_secs().div_euclid(3600))
 }
 
 /// Return whether a lease is old enough for the single runner to reacquire.
 #[must_use]
-pub fn implementation_lease_is_expired(lease: &ImplementationLease, now: DateTime<Utc>) -> bool {
+pub fn implementation_lease_is_expired(lease: &ImplementationLease, now: Timestamp) -> bool {
     implementation_lease_age_hours(lease, now)
         .is_some_and(|age| age >= IMPLEMENTATION_LEASE_STALE_AFTER_HOURS)
 }
@@ -198,7 +196,7 @@ fn valid_branch(branch: &str) -> bool {
 /// The expression above already fixes the shape, so this only rejects a
 /// well-shaped impossibility such as month 13, exactly as `strptime` did.
 fn valid_timestamp(value: &str) -> bool {
-    chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%SZ").is_ok()
+    parse_civil_datetime(value, UTC_SECONDS_Z).is_some()
 }
 
 #[cfg(test)]
@@ -208,7 +206,7 @@ mod tests {
         implementation_lease_is_expired, parse_implementation_lease, render_implementation_lease,
         upsert_implementation_lease,
     };
-    use chrono::{TimeZone as _, Utc};
+    use jiff::Timestamp;
 
     fn lease() -> ImplementationLease {
         ImplementationLease {
@@ -298,10 +296,7 @@ mod tests {
 
     #[test]
     fn lease_expiry_uses_the_shared_twelve_hour_boundary() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 8, 19, 12, 0, 0)
-            .single()
-            .expect("valid instant");
+        let now: Timestamp = "2026-08-19T12:00:00Z".parse().expect("valid instant");
         let mut candidate = lease();
         candidate.updated_at = "2026-08-19T00:00:01Z".to_owned();
         assert_eq!(implementation_lease_age_hours(&candidate, now), Some(11));

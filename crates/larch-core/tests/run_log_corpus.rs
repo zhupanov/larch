@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use larch_core::{
     RunLogCorpus, RunLogCorpusEvent, RunLogCorpusWarningKind, RunLogRoundSort, RunLogRun,
     RunLogSelection, RunLogSlug, RunLogTimeWindow, parse_preterminal_outcome_label,
@@ -11,10 +11,8 @@ fn write_file(root: &Path, relative: &str, body: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, body).unwrap();
 }
-fn timestamp(value: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(value)
-        .unwrap()
-        .with_timezone(&Utc)
+fn timestamp(value: &str) -> Timestamp {
+    larch_core::timestamp::parse_rfc3339(value).unwrap()
 }
 fn run_paths(events: &[RunLogCorpusEvent]) -> Vec<String> {
     events

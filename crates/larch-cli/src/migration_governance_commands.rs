@@ -12,7 +12,7 @@ use std::{
     process::ExitCode,
 };
 
-use chrono::Utc;
+use jiff::Timestamp;
 use larch_adapters::{
     ExactDiffRequest, GitPath as GitCliPath, GitRef, GixRepository, PathIntent, RepositoryRoot,
     TemporaryRoot, assert_no_symlink_path_or_ancestors, atomic_write_utf8,
@@ -285,7 +285,7 @@ async fn collect_owner_evidence(
             reuse_sources: Vec::new(),
             active_issues: Some(Vec::new()),
             open_pr_branches: Some(Vec::new()),
-            now: Utc::now(),
+            now: Timestamp::now(),
             repository,
         });
     }
@@ -336,7 +336,7 @@ async fn collect_owner_evidence(
         reuse_sources,
         active_issues,
         open_pr_branches,
-        now: Utc::now(),
+        now: Timestamp::now(),
         repository,
     })
 }

@@ -11,8 +11,9 @@ use std::{
     sync::LazyLock,
 };
 
-use chrono::{SecondsFormat, Utc};
 use flate2::{Compression, GzBuilder, read::GzDecoder};
+use jiff::Timestamp;
+use larch_core::timestamp::{self, SecondsFormat};
 use larch_core::{
     LIFECYCLE_CONTEXT_BASENAME, LIFECYCLE_SCHEMA_VERSION, LifecycleContext, LifecycleError,
     LifecycleOutcome, ManifestDocument, ManifestUpdate, ManifestV2Seed, ObjectStore,
@@ -3462,11 +3463,11 @@ fn hex_digest(bytes: &[u8]) -> String {
 }
 
 fn now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+    timestamp::utc_seconds_z(Timestamp::now())
 }
 
 fn now_precise() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
+    timestamp::rfc3339(Timestamp::now(), SecondsFormat::Micros, true)
 }
 
 #[allow(clippy::needless_pass_by_value)] // `Result::map_err` supplies owned I/O errors.

@@ -8,7 +8,7 @@
 //! realized-outcome classification, the voter metrics, and the corpus scan that
 //! feeds them.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -145,8 +145,8 @@ pub struct GroundTruthEvidence {
     pub run_id: String,
     pub run_dir_key: String,
     pub round_num: u32,
-    pub started_at: Option<DateTime<Utc>>,
-    pub created_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
+    pub created_at: Option<Timestamp>,
     pub title: String,
     pub text: String,
     pub category: String,
@@ -162,8 +162,8 @@ pub struct GroundTruthRow {
     /// Log-root-relative run directory, as [`run_dir_key`] returns it.
     pub run_dir_key: String,
     pub round_num: u32,
-    pub started_at: Option<DateTime<Utc>>,
-    pub run_ended_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
+    pub run_ended_at: Option<Timestamp>,
     pub multi_round: bool,
     pub finding_id: String,
     pub title: String,
@@ -1038,7 +1038,7 @@ pub enum GroundTruthMode {
 /// Corpus selection inputs for a verdict-mode ground-truth scan.
 #[derive(Clone, Debug, Default)]
 pub struct CorpusFilter {
-    pub since_date: Option<DateTime<Utc>>,
+    pub since_date: Option<Timestamp>,
     pub min_larch_version: Option<String>,
 }
 
@@ -1051,8 +1051,8 @@ pub struct ClassificationSource {
     pub run_dir_key: String,
     pub run_id: String,
     pub round_num: u32,
-    pub started_at: Option<DateTime<Utc>>,
-    pub run_ended_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
+    pub run_ended_at: Option<Timestamp>,
     pub multi_round: bool,
 }
 

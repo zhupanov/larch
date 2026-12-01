@@ -32,6 +32,7 @@ use crate::{
     run_log_commands::run_log_reference,
     run_log_entry_commands::plugin_version,
 };
+use jiff::Timestamp;
 use larch_adapters::{
     PathIntent, TemporaryRoot,
     github::{IssueMutationOwner, OctocrabGitHubService},
@@ -45,7 +46,7 @@ use larch_core::{
     cleanup_cache_sessions_root, compose_tracking_metadata, detect_lifecycle_prefix, emit_kv,
     implementation_lease_is_expired, insert_signal_marker, parse_implementation_lease,
     parse_named_block, parse_receipt, receipt_marker_present, redact_run_log_payload,
-    strip_lifecycle_prefix, upsert_implementation_lease,
+    strip_lifecycle_prefix, timestamp, upsert_implementation_lease,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -842,10 +843,10 @@ fn initial_lease_mutation(
             lease_mutation_request(before, reference, issue, &before.body, request.run_id, None);
         return Ok((mutation, existing, title));
     }
-    let expected_updated_at = chrono::DateTime::parse_from_rfc3339(request.expected_updated_at)
-        .map_err(|_| "stale-identity".to_owned())?;
-    let current_updated_at = chrono::DateTime::parse_from_rfc3339(&before.updated_at)
-        .map_err(|_| "stale-identity".to_owned())?;
+    let expected_updated_at = timestamp::parse_rfc3339(request.expected_updated_at)
+        .ok_or_else(|| "stale-identity".to_owned())?;
+    let current_updated_at =
+        timestamp::parse_rfc3339(&before.updated_at).ok_or_else(|| "stale-identity".to_owned())?;
     if before.state != larch_core::GitHubIssueState::Open
         || current_updated_at < expected_updated_at
         || sha256_text(&before.body) != request.expected_body_sha256
@@ -860,7 +861,7 @@ fn initial_lease_mutation(
     // stale state that the admitted runner must be able to reacquire.
     if let Some(existing) = parse_implementation_lease(&before.body)
         && (existing.run_id != request.run_id || existing.branch != request.branch)
-        && !implementation_lease_is_expired(&existing, chrono::Utc::now())
+        && !implementation_lease_is_expired(&existing, Timestamp::now())
     {
         return Err("implementation-lease-run-mismatch".to_owned());
     }
@@ -869,7 +870,7 @@ fn initial_lease_mutation(
         branch: request.branch.to_owned(),
         base,
         plan,
-        updated_at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        updated_at: timestamp::utc_seconds_z(Timestamp::now()),
     };
     let body = upsert_implementation_lease(&before.body, &lease)
         .map_err(|defect| defect.reason().to_owned())?;
@@ -1232,7 +1233,7 @@ fn rename_with(
         if branch.is_empty()
             || head.len() != 40
             || !head.chars().all(|character| character.is_ascii_hexdigit())
-            || chrono::DateTime::parse_from_rfc3339(expected).is_err()
+            || timestamp::parse_rfc3339(expected).is_none()
             || !valid_sha256(body_sha256)
             || !valid_sha256(title_sha256)
             || !valid_sha256(labels_sha256)
@@ -1347,7 +1348,7 @@ fn refreshed_lease(body: &str, run_id: &str) -> Result<ImplementationLease, Refu
         .filter(|lease| lease.run_id == run_id)
         .ok_or_else(|| unexpected("implementation-lease-run-mismatch"))?;
     Ok(ImplementationLease {
-        updated_at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        updated_at: timestamp::utc_seconds_z(Timestamp::now()),
         ..existing
     })
 }
@@ -3308,7 +3309,7 @@ mod tests {
             branch: "feature/work".to_owned(),
             base: "a".repeat(40),
             plan: "b".repeat(64),
-            updated_at: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            updated_at: larch_core::timestamp::utc_seconds_z(jiff::Timestamp::now()),
         };
         let receipt = format!(
             "<!-- larch:plan-receipt v1 plan_sha256={} base_sha={} blockers_sha256={} owners_sha256={} -->\n",

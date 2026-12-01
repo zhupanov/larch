@@ -1,8 +1,9 @@
 [advisories]
 # chrono is unmaintained (RUSTSEC-2026-0543) but carries no known vulnerability.
-# octocrab 0.54.9, the latest release, still depends on it, so the advisory
-# cannot be cleared from this workspace alone. Remove this exception once
-# octocrab and larch's own crates no longer depend on chrono.
+# larch's own crates use jiff instead (#9098), but octocrab 0.54.9, the latest
+# release, still depends on chrono, so the advisory cannot be cleared from this
+# workspace alone. Remove this exception once octocrab no longer depends on
+# chrono.
 ignore = [
     { id = "RUSTSEC-2026-0543", reason = "unmaintained chrono is still required by the latest octocrab" },
 ]

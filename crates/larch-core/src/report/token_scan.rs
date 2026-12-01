@@ -27,6 +27,7 @@ use crate::report::run_log_corpus::{
     RunLogCorpus, RunLogCorpusEvent, RunLogCorpusIter, RunLogRun, RunLogSelection,
 };
 use crate::text::python_str as truthy_text;
+use crate::timestamp;
 use crate::vendor_model::{
     CLAUDE_FABLE_5_MODEL, CLAUDE_HAIKU_4_5_MODEL, CLAUDE_OPUS_4_8_MODEL, CLAUDE_SONNET_4_6_MODEL,
     CODEX_DEFAULT_MODEL, CODEX_FIX_MODEL_DEFAULT, CODEX_LEGACY_SOL_MODEL,
@@ -35,7 +36,6 @@ use crate::vendor_model::{
 };
 use crate::vendor_usage::json_usage_number;
 use crate::{OrderedJson, ensure_ascii_json, python_json_dumps};
-use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -566,17 +566,12 @@ fn parse_epoch_text(text: &str) -> Option<f64> {
         return Some(seconds);
     }
     let normalized = text.replace('Z', "+00:00");
-    DateTime::parse_from_rfc3339(&normalized)
-        .map(|value| value.with_timezone(&Utc))
-        .ok()
-        .or_else(|| {
-            NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f")
-                .map(|value| value.and_utc())
-                .ok()
-        })
+    timestamp::parse_rfc3339(&normalized)
+        .or_else(|| timestamp::parse_utc_datetime(&normalized, timestamp::ISO_DATETIME_FRACTION))
         .map(|value| {
-            let nanos = f64::from(value.timestamp_subsec_nanos());
-            let seconds = i64_to_f64(value.timestamp());
+            // chrono split an instant into floored seconds plus non-negative nanoseconds.
+            let nanos = f64::from(value.subsec_nanosecond().rem_euclid(1_000_000_000));
+            let seconds = i64_to_f64(timestamp::unix_seconds(value));
             seconds + nanos / 1_000_000_000.0
         })
 }
@@ -1807,5 +1802,32 @@ impl Iterator for TokenCorpusScan {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::parse_epoch_text;
+
+    #[test]
+    fn epoch_text_keeps_chrono_seconds_and_fraction() {
+        // Goldens are chrono 0.4.45 `timestamp()` plus subsecond nanoseconds.
+        assert_eq!(parse_epoch_text("1704067200.5"), Some(1_704_067_200.5));
+        assert_eq!(
+            parse_epoch_text("2024-01-01T00:00:00Z"),
+            Some(1_704_067_200.0)
+        );
+        assert_eq!(
+            parse_epoch_text("2024-01-01T01:00:00.25+01:00"),
+            Some(1_704_067_200.25)
+        );
+        assert_eq!(
+            parse_epoch_text("2024-01-01T00:00:00.5"),
+            Some(1_704_067_200.5)
+        );
+        assert_eq!(parse_epoch_text("1969-12-31T23:59:59.5Z"), Some(-0.5));
+        assert_eq!(parse_epoch_text(""), None);
+        assert_eq!(parse_epoch_text("2024-01-01"), None);
+        assert_eq!(parse_epoch_text("2024-01-01 00:00:00"), None);
     }
 }

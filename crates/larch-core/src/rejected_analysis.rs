@@ -19,7 +19,7 @@ use std::{
     sync::LazyLock,
 };
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use regex::Regex;
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
@@ -27,7 +27,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{
     RunLogCorpus, RunLogFileIter,
     env_file::{DuplicatePolicy, KvDocument, ParseOptions},
-    private_atomic_write, untrusted_content_block,
+    private_atomic_write, timestamp, untrusted_content_block,
 };
 
 const LEDGER_SCHEMA_VERSION: &str = "1";
@@ -340,7 +340,7 @@ pub fn prepare_artifacts<F>(
     days: i64,
     verify_cap: usize,
     open_issues: &[OpenIssue],
-    now: DateTime<Utc>,
+    now: Timestamp,
     touched_after: F,
 ) -> Result<PrepareResult, String>
 where
@@ -354,6 +354,10 @@ where
     }
     let committed_hashes = read_ledger_hashes(&state_root.join(LEDGER_RELATIVE));
     let triaged_at = now_iso(now);
+    // chrono reached further back than jiff; an earlier cutoff skips nothing.
+    let cutoff = now
+        .checked_sub(SignedDuration::from_secs(days.saturating_mul(86_400)))
+        .unwrap_or(Timestamp::MIN);
     let mut all_findings = Vec::new();
     let mut ledger_entries = Vec::new();
     for source in ["implement", "review"] {
@@ -364,7 +368,7 @@ where
             let Some(started) = parse_timestamp(&started_at) else {
                 continue;
             };
-            if started < now - Duration::days(days) {
+            if started < cutoff {
                 continue;
             }
             let (findings, drops) = join_run_findings(&run_dir, source, &started_at, &triaged_at);
@@ -555,22 +559,19 @@ fn metadata_timestamp(object: &Map<String, Value>, key: &str) -> (Option<String>
     }
 }
 
-fn parse_timestamp(value: &str) -> Option<DateTime<Utc>> {
+fn parse_timestamp(value: &str) -> Option<Timestamp> {
     let value = value.trim();
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|value| value.with_timezone(&Utc))
+    timestamp::parse_rfc3339(value)
         .or_else(|| {
-            ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"]
-                .into_iter()
-                .find_map(|format| NaiveDateTime::parse_from_str(value, format).ok())
-                .map(|value| DateTime::from_naive_utc_and_offset(value, Utc))
+            [
+                timestamp::ISO_DATETIME_FRACTION,
+                timestamp::SPACE_DATETIME_FRACTION,
+            ]
+            .into_iter()
+            .find_map(|format| timestamp::parse_utc_datetime(value, format))
         })
         .or_else(|| {
-            NaiveDate::parse_from_str(value, "%Y-%m-%d")
-                .ok()
-                .and_then(|value| value.and_hms_opt(0, 0, 0))
-                .map(|value| DateTime::from_naive_utc_and_offset(value, Utc))
+            timestamp::parse_date(value, timestamp::ISO_DATE).and_then(timestamp::utc_midnight)
         })
 }
 
@@ -1412,7 +1413,7 @@ fn finding_hash(file_path: &str, concern: &str) -> String {
 }
 
 fn finding_sort_key(finding: &Finding) -> (u8, u8, i64, String) {
-    let timestamp = parse_timestamp(&finding.started_at).map_or(0, |value| value.timestamp());
+    let timestamp = parse_timestamp(&finding.started_at).map_or(0, timestamp::unix_seconds);
     (
         u8::from(finding.vote_split.high_severity),
         u8::from(!finding.demoted_later_touched),
@@ -1629,8 +1630,8 @@ fn row_json(values: &BTreeMap<String, String>) -> Value {
     )
 }
 
-fn now_iso(now: DateTime<Utc>) -> String {
-    now.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+fn now_iso(now: Timestamp) -> String {
+    timestamp::utc_seconds_z(now)
 }
 
 fn sanitize_field(value: &str) -> String {
@@ -2209,7 +2210,7 @@ struct IngestStatusRow {
 /// # Errors
 ///
 /// Returns an error when a work artifact cannot be confined and written.
-pub fn finalize_artifacts(work_dir: &Path, now: DateTime<Utc>) -> Result<FinalizeResult, String> {
+pub fn finalize_artifacts(work_dir: &Path, now: Timestamp) -> Result<FinalizeResult, String> {
     let candidates = load_candidates(work_dir);
     let status_map = load_ingest_status_map(work_dir)?;
     let verdicts = load_verdicts(work_dir);
@@ -2603,7 +2604,7 @@ pub fn record_plan(
     issue_verified: Option<bool>,
     mut issues_failed: i64,
     launch_failures: i64,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<RecordPlan, String> {
     let pending_rows = merge_ledger_rows(read_ledger_rows(&work_dir.join("ledger-pending.tsv")));
     let status_map = load_ingest_status_map(work_dir)?;
@@ -2722,7 +2723,7 @@ pub fn commit_record_ledger(plan: &RecordPlan, ledger_path: &Path) -> Result<(),
 pub fn commit_record_sidecar(
     plan: &RecordPlan,
     sidecar_path: &Path,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<(), String> {
     let verdicts = load_verdicts(&plan.work_dir);
     let statuses = load_ingest_status_map(&plan.work_dir)?;
@@ -2951,7 +2952,8 @@ mod tests {
         record_plan, render_prompt, run_started_at, safe_regular_files, usize_value, value_truthy,
         vote_split, write_path_in_work_dir, write_pending_ledger,
     };
-    use chrono::{DateTime, Utc};
+    use crate::timestamp;
+    use jiff::Timestamp;
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
@@ -2968,10 +2970,8 @@ mod tests {
         "body_severity\tscope"
     );
 
-    fn test_now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-08-14T12:00:00Z")
-            .expect("fixed timestamp")
-            .with_timezone(&Utc)
+    fn test_now() -> Timestamp {
+        timestamp::parse_rfc3339("2026-08-14T12:00:00Z").expect("fixed timestamp")
     }
 
     fn write_fixture_run(
@@ -2990,7 +2990,8 @@ mod tests {
         fs::create_dir_all(&round).expect("fixture round directory");
         fs::write(
             run.join("manifest.json"),
-            json!({"started_at": test_now().to_rfc3339(), "skill": "implement"}).to_string(),
+            json!({"started_at": timestamp::to_rfc3339(test_now()), "skill": "implement"})
+                .to_string(),
         )
         .expect("fixture manifest");
         fs::write(
@@ -3909,7 +3910,7 @@ mod tests {
         fs::create_dir_all(run.join("round-2")).expect("second round");
         fs::write(
             run.join("manifest.json"),
-            json!({"started_at": test_now().to_rfc3339()}).to_string(),
+            json!({"started_at": timestamp::to_rfc3339(test_now())}).to_string(),
         )
         .expect("manifest");
         fs::write(

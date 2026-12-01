@@ -9,7 +9,7 @@ use crate::{
     issue_mutation_support::{format_mutation_refusal_reason, format_reporter_mutation_refusal},
     stall_recovery_file_report::{FileReportArguments, execute as execute_file_report},
 };
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use larch_adapters::github::{LiveMutationRequest, check_live_mutation_auth};
 use larch_adapters::stall_recovery::{
     STALL_RECOVERY_EVIDENCE_NAMES, build_sensitive_corpus_from_evidence,
@@ -19,7 +19,9 @@ use larch_adapters::stall_recovery::{
 use larch_adapters::{GixRepository, PathIntent, TemporaryRoot, atomic_write_utf8_in};
 use larch_core::{
     BUG_TITLE_PREFIX, KvDocument, ParseOptions, RepositoryRead, artifact_prefix_valid,
-    public_text_is_sensitive, redact, safe_phase, safe_step, token_valid,
+    public_text_is_sensitive, redact, safe_phase, safe_step,
+    timestamp::{self, SecondsFormat},
+    token_valid,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -109,7 +111,7 @@ pub fn compose(globals: &Options, options: &Options, force_chat_print: bool) -> 
             return report_error("--attempts-file invalid");
         }
     } else if write_path_allowed(&root, &paths.attempts) {
-        let created = Utc::now().to_rfc3339_opts(SecondsFormat::AutoSi, true);
+        let created = timestamp::rfc3339(Timestamp::now(), SecondsFormat::AutoSi, true);
         if write_text(
             &root,
             &paths.attempts,

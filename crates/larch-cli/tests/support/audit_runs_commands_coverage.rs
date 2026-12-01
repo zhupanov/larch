@@ -6,7 +6,6 @@
 
 use super::*;
 use crate::github_service::with_test_github_service;
-use chrono::{TimeZone, Utc};
 use larch_adapters::github::OctocrabGitHubService;
 use larch_core::GitHubTransportPolicy;
 use larch_test_support::{HttpResponseBuilder, IssueServiceExchange, IssueServiceStub};
@@ -178,11 +177,11 @@ fn compatibility_helpers_keep_parser_and_mapping_boundaries() {
     assert_eq!(explicit_pr_number("42"), None);
 
     assert_eq!(
-        render_pacific_timestamp(Utc.with_ymd_and_hms(2026, 3, 8, 10, 0, 0).unwrap()),
+        render_pacific_timestamp("2026-03-08T10:00:00Z".parse::<Timestamp>().unwrap()),
         "2026-03-08T03:00-07:00"
     );
     assert_eq!(
-        pacific_offset_hours(Utc.with_ymd_and_hms(2026, 11, 1, 9, 0, 0).unwrap()),
+        pacific_offset_hours("2026-11-01T09:00:00Z".parse::<Timestamp>().unwrap()),
         -8
     );
     assert_eq!(first_sunday(2026, 3).day(), 1);
@@ -247,7 +246,7 @@ fn audit_title_helpers_keep_the_python_title_and_matching_boundaries() {
     ));
     assert_eq!(
         parse_utc_instant("2026-08-09"),
-        Some(Utc.with_ymd_and_hms(2026, 8, 9, 0, 0, 0).unwrap())
+        Some("2026-08-09T00:00:00Z".parse::<Timestamp>().unwrap())
     );
 }
 

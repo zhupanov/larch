@@ -11,7 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use chrono::{Duration as ChronoDuration, NaiveDate, NaiveDateTime, TimeZone};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp};
 use regex::Regex;
 use serde_json::{Map, Value};
 
@@ -32,7 +34,7 @@ use crate::run_log::{
 /// A timestamp parsed with Python `datetime.fromisoformat` semantics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PyTimestamp {
-    naive: NaiveDateTime,
+    naive: DateTime,
     offset_seconds: Option<i32>,
 }
 
@@ -48,19 +50,18 @@ impl PyTimestamp {
 
     fn from_epoch_utc(seconds: f64) -> Option<Self> {
         // Mirrors `datetime.fromtimestamp(mtime, tz=timezone.utc)`.
-        #[allow(clippy::cast_possible_truncation)] // Bounded by the chrono range check below.
+        #[allow(clippy::cast_possible_truncation)] // Bounded by the jiff range check below.
         let micros = (seconds * 1_000_000.0).round() as i64;
-        let naive = chrono::DateTime::from_timestamp_micros(micros)?.naive_utc();
+        let naive = Offset::UTC.to_datetime(Timestamp::from_microsecond(micros).ok()?);
         Some(Self {
             naive,
             offset_seconds: Some(0),
         })
     }
 
-    fn utc_key(self) -> NaiveDateTime {
-        self.offset_seconds.map_or(self.naive, |offset| {
-            self.naive - ChronoDuration::seconds(i64::from(offset))
-        })
+    fn utc_key(self) -> DateTime {
+        self.offset_seconds
+            .map_or(self.naive, |offset| shift_back(self.naive, offset))
     }
 
     /// Return the Python `datetime.timestamp()` value in float seconds.
@@ -70,20 +71,68 @@ impl PyTimestamp {
     #[must_use]
     pub fn epoch_seconds(self) -> f64 {
         let utc_naive = self.offset_seconds.map_or_else(
-            || {
-                chrono::Local
-                    .from_local_datetime(&self.naive)
-                    .earliest()
-                    .map_or(self.naive, |local| local.naive_utc())
-            },
-            |offset| self.naive - ChronoDuration::seconds(i64::from(offset)),
+            || local_naive_to_utc(self.naive, &TimeZone::system()),
+            |offset| shift_back(self.naive, offset),
         );
+        // Floor to whole seconds plus non-negative microseconds, as chrono's
+        // `timestamp()` and `timestamp_subsec_micros()` split the instant.
+        let nanos = utc_naive
+            .duration_since(DateTime::constant(1970, 1, 1, 0, 0, 0, 0))
+            .as_nanos();
+        let seconds = nanos.div_euclid(1_000_000_000);
+        let micros = nanos.rem_euclid(1_000_000_000) / 1_000;
         #[allow(clippy::cast_precision_loss)] // Sub-second precision matches Python floats.
         {
-            utc_naive.and_utc().timestamp() as f64
-                + f64::from(utc_naive.and_utc().timestamp_subsec_micros()) / 1_000_000.0
+            seconds as f64 + micros as f64 / 1_000_000.0
         }
     }
+}
+
+/// Subtract a UTC offset from a civil datetime.
+///
+/// Saturates at `jiff`'s civil range; `chrono` reached further, but only for
+/// inputs whose year is outside 0 through 9999.
+fn shift_back(naive: DateTime, offset_seconds: i32) -> DateTime {
+    naive.saturating_sub(SignedDuration::from_secs(i64::from(offset_seconds)))
+}
+
+/// Read a naive datetime in the host time zone and return its UTC civil value.
+///
+/// Time-zone decision for the `chrono` to `jiff` migration (#9098): this keeps
+/// host local time. `jiff`'s `TimeZone::system()` honors `TZ` (an IANA name, a
+/// `TZif` path, or a POSIX rule) and otherwise reads `/etc/localtime`, the same
+/// sources `chrono::Local` used, and falls back to UTC when neither resolves.
+/// A fixed `jiff` tzdb zone would change results for operators outside that
+/// zone, so it was rejected.
+///
+/// Ambiguity reproduces `chrono::Local`'s `from_local_datetime(..).earliest()`,
+/// which compared whole local seconds:
+/// - A repeated wall time takes the smaller offset, which is the later
+///   instant. `chrono` ordered the ambiguous pair by offset, so `earliest()`
+///   did not pick the earlier instant.
+/// - The first whole second of a skipped range keeps the pre-gap offset.
+///   `chrono` read that one second as UTC only for southern-hemisphere zones
+///   resolved through a POSIX rule; that inconsistency is not reproduced.
+/// - Any later skipped wall time is read as UTC.
+fn local_naive_to_utc(naive: DateTime, zone: &TimeZone) -> DateTime {
+    let offset = match zone.to_ambiguous_timestamp(naive).offset() {
+        AmbiguousOffset::Unambiguous { offset } => offset,
+        AmbiguousOffset::Fold { before, after } => before.min(after),
+        AmbiguousOffset::Gap { before, .. } => {
+            let whole = naive.saturating_sub(SignedDuration::from_nanos(i64::from(
+                naive.subsec_nanosecond(),
+            )));
+            let previous = whole.saturating_sub(SignedDuration::from_secs(1));
+            if matches!(
+                zone.to_ambiguous_timestamp(previous).offset(),
+                AmbiguousOffset::Gap { .. }
+            ) {
+                return naive;
+            }
+            before
+        }
+    };
+    shift_back(naive, offset.seconds())
 }
 
 /// Parse a timestamp with Python 3.11 `datetime.fromisoformat` semantics.
@@ -100,7 +149,7 @@ pub fn parse_python_isoformat(text: &str) -> Option<PyTimestamp> {
     let date = parse_iso_date(date_text)?;
     if rest.is_empty() {
         return Some(PyTimestamp {
-            naive: date.and_hms_opt(0, 0, 0)?,
+            naive: date.to_datetime(Time::midnight()),
             offset_seconds: None,
         });
     }
@@ -108,29 +157,35 @@ pub fn parse_python_isoformat(text: &str) -> Option<PyTimestamp> {
     let time_text = rest.get(1..)?;
     let (time_of_day, offset_seconds) = parse_iso_time(time_text)?;
     Some(PyTimestamp {
-        naive: date.and_time(time_of_day),
+        naive: date.to_datetime(time_of_day),
         offset_seconds,
     })
 }
 
-fn parse_iso_date(text: &str) -> Option<NaiveDate> {
+fn parse_iso_date(text: &str) -> Option<Date> {
     let bytes = text.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
-    let year: i32 = parse_ascii_digits(&text[..4])?;
-    let month: u32 = parse_ascii_digits(&text[5..7])?;
-    let day: u32 = parse_ascii_digits(&text[8..10])?;
-    NaiveDate::from_ymd_opt(year, month, day)
+    let year: i16 = parse_ascii_digits(&text[..4])?;
+    let month: i8 = parse_ascii_digits(&text[5..7])?;
+    let day: i8 = parse_ascii_digits(&text[8..10])?;
+    Date::new(year, month, day).ok()
 }
 
-fn parse_iso_time(text: &str) -> Option<(chrono::NaiveTime, Option<i32>)> {
+fn parse_iso_time(text: &str) -> Option<(Time, Option<i32>)> {
     let (clock_text, offset) = split_iso_offset(text)?;
     let mut parts = clock_text.splitn(3, ':');
     let hour: u32 = parse_ascii_digits(parts.next()?)?;
     let minute: u32 = parts.next().map_or(Some(0), parse_ascii_digits)?;
     let (second, micro) = parts.next().map_or(Some((0, 0)), parse_iso_seconds)?;
-    let time = chrono::NaiveTime::from_hms_micro_opt(hour, minute, second, micro)?;
+    let time = Time::new(
+        i8::try_from(hour).ok()?,
+        i8::try_from(minute).ok()?,
+        i8::try_from(second).ok()?,
+        i32::try_from(micro).ok()? * 1_000,
+    )
+    .ok()?;
     Some((time, offset))
 }
 
@@ -3010,4 +3065,124 @@ only if it covers a new, uncovered, risk-bearing path this feature introduces.",
         out.push("_(No strong fluff signal at the current thresholds / sample size.)_".to_owned());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+    use jiff::tz::TimeZone;
+
+    use super::{
+        PyTimestamp, local_naive_to_utc, parse_cutoff_text, parse_python_isoformat, period_of,
+    };
+
+    fn pacific() -> TimeZone {
+        TimeZone::posix("PST8PDT,M3.2.0,M11.1.0").expect("valid POSIX rule")
+    }
+
+    #[test]
+    fn aware_timestamps_match_chrono_epoch_seconds() {
+        let cases = [
+            ("2026-08-14T12:00:00Z", 1_786_708_800.0),
+            ("2026-08-14T13:30:00+01:30", 1_786_708_800.0),
+            ("2026-08-14T12:00:00.25-00:00", 1_786_708_800.25),
+            ("2026-08-14 12:00:00.1234567+00:00", 1_786_708_800.123_456),
+            ("1969-12-31T23:59:59.5+00:00", -0.5),
+        ];
+        for (text, expected) in cases {
+            let parsed = parse_python_isoformat(text).expect("aware timestamp parses");
+            assert!(parsed.is_aware(), "{text}");
+            assert!(
+                (parsed.epoch_seconds() - expected).abs() < 1e-6,
+                "{text}: {}",
+                parsed.epoch_seconds()
+            );
+        }
+    }
+
+    #[test]
+    fn naive_local_time_matches_chrono_local_resolution() {
+        // Goldens are chrono 0.4.45 `Local` results under
+        // TZ=PST8PDT,M3.2.0,M11.1.0.
+        let zone = pacific();
+        let cases = [
+            // Unambiguous standard and daylight time.
+            (
+                date(2026, 1, 15).at(8, 0, 0, 0),
+                date(2026, 1, 15).at(16, 0, 0, 0),
+            ),
+            (
+                date(2026, 7, 1).at(12, 0, 0, 250_000_000),
+                date(2026, 7, 1).at(19, 0, 0, 250_000_000),
+            ),
+            // A repeated wall time takes the smaller offset, the later instant.
+            (
+                date(2026, 11, 1).at(1, 30, 0, 0),
+                date(2026, 11, 1).at(9, 30, 0, 0),
+            ),
+            // The first whole second of a skipped range keeps the pre-gap offset.
+            (
+                date(2026, 3, 8).at(2, 0, 0, 500_000_000),
+                date(2026, 3, 8).at(10, 0, 0, 500_000_000),
+            ),
+            // Later skipped wall times are read as UTC.
+            (
+                date(2026, 3, 8).at(2, 0, 1, 0),
+                date(2026, 3, 8).at(2, 0, 1, 0),
+            ),
+            (
+                date(2026, 3, 8).at(2, 30, 0, 0),
+                date(2026, 3, 8).at(2, 30, 0, 0),
+            ),
+        ];
+        for (naive, expected) in cases {
+            assert_eq!(local_naive_to_utc(naive, &zone), expected, "{naive}");
+        }
+    }
+
+    #[test]
+    fn python_isoformat_strictness_is_unchanged() {
+        for text in [
+            "2026-08-14",
+            "2026-08-14T12",
+            "2026-08-14T12:30",
+            "2026-08-14x12:30:45.5",
+            "0000-01-01T00:00:00",
+            "2026-08-14T12:00:00+0530",
+        ] {
+            assert!(parse_python_isoformat(text).is_some(), "{text}");
+        }
+        for text in [
+            "2026-08-1",
+            "2026-13-01",
+            "2026-02-30",
+            "2026-08-14T24:00",
+            "2026-08-14T12:60",
+            "2026-08-14T12:00:60",
+            "2026-08-14T12:00:00.",
+            "2026-08-14T12:00:00+24:00",
+            "2026-08-14T12:00:00-",
+            "2026-08-14T12:00:00\u{e9}",
+        ] {
+            assert!(parse_python_isoformat(text).is_none(), "{text}");
+        }
+        assert_eq!(
+            parse_python_isoformat("2026-08-14"),
+            parse_python_isoformat("2026-08-14T00:00:00")
+        );
+    }
+
+    #[test]
+    fn cutoff_periods_compare_on_the_utc_key() {
+        let cutoff = parse_cutoff_text("2026-08-14T12:00:00Z");
+        assert_eq!(period_of(cutoff, "2026-08-14T13:00:00+01:00", None), "post");
+        assert_eq!(period_of(cutoff, "2026-08-14T12:59:59+01:00", None), "pre");
+        assert_eq!(period_of(cutoff, "2026-08-14T12:00:00", None), "post");
+        assert_eq!(period_of(cutoff, "", Some(1_786_708_800.0)), "post");
+        assert_eq!(period_of(cutoff, "", Some(1_786_708_799.999_999)), "pre");
+        assert_eq!(period_of(cutoff, "", Some(f64::MAX)), "unknown");
+        assert_eq!(period_of(cutoff, "garbage", None), "unknown");
+        assert_eq!(period_of(None, "garbage", None), "all");
+        assert!(PyTimestamp::from_epoch_utc(1e300).is_none());
+    }
 }

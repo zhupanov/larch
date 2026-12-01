@@ -15,7 +15,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use larch_core::private_atomic_write;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -632,7 +632,7 @@ fn timestamp(value: &str, label: &str) -> Result<String, String> {
 }
 
 fn now_utc() -> String {
-    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    larch_core::timestamp::utc_seconds_z(Timestamp::now())
 }
 
 fn replace_row(rows: &mut [(String, String)], key: &str, value: String) {

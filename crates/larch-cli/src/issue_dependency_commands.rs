@@ -26,7 +26,6 @@ use crate::{
         flat_error, format_mutation_refusal_reason,
     },
 };
-use chrono::DateTime;
 use larch_adapters::{
     github::{
         DependencyEdge, DependencySecurityCheck, GitHubOperationError, OctocrabGitHubService,
@@ -814,7 +813,7 @@ fn resolve_block_issue_repo(
 /// the adapter re-validates it before it reads the target, so an unusable
 /// timestamp is refused at the command line rather than at the first request.
 fn is_rfc3339_timestamp(value: &str) -> bool {
-    value.ends_with('Z') && DateTime::parse_from_rfc3339(value).is_ok()
+    value.ends_with('Z') && larch_core::timestamp::parse_rfc3339(value).is_some()
 }
 
 /// Apply one `/block-issue` mutation and return the fresh target timestamp.
@@ -904,13 +903,30 @@ mod tests {
     use super::{
         BLOCKED_BY_OPTIONS, BlockIssueArguments, EdgeArguments, EdgeAuthorization, EdgeFailure,
         RETRY_PAUSES, SUB_ISSUE_OPTIONS, add_blocked_by, add_sub_issue, apply_blocked_by,
-        block_issue_failure_from, edge_failure_from, in_process_edge, parse_block_issue_arguments,
-        parse_edge_arguments, pause_before, plan_edge, transient, with_retries,
+        block_issue_failure_from, edge_failure_from, in_process_edge, is_rfc3339_timestamp,
+        parse_block_issue_arguments, parse_edge_arguments, pause_before, plan_edge, transient,
+        with_retries,
     };
     use larch_adapters::github::GitHubOperationError;
     use larch_core::GitHubRepositoryRef;
     use std::{cell::Cell, ffi::OsString, process::ExitCode, time::Duration};
     use tokio::time::Instant;
+
+    #[test]
+    fn expected_updated_at_requires_a_zulu_rfc3339_instant() {
+        for value in ["2026-08-14T12:00:00Z", "2026-08-14 12:00:00.5Z"] {
+            assert!(is_rfc3339_timestamp(value), "{value}");
+        }
+        for value in [
+            "2026-08-14T12:00:00z",
+            "2026-08-14T12:00:00+00:00",
+            "2026-08-14T12:00Z",
+            "2026-02-30T12:00:00Z",
+            "",
+        ] {
+            assert!(!is_rfc3339_timestamp(value), "{value}");
+        }
+    }
 
     fn arguments(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()

@@ -5,7 +5,8 @@
 //! [`crate::atomic_write_utf8_in`], whose same-directory write, sync, rename,
 //! and parent-directory sync protocol is the manifest durability contract.
 
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
+use larch_core::timestamp;
 use larch_core::{ManifestDocument, ManifestUpdate, ManifestWriteError, RunLogLayout};
 use std::{
     error::Error,
@@ -158,7 +159,7 @@ impl ManifestStore {
 /// Return the UTC timestamp shape written by the retired Python selector.
 #[must_use]
 pub fn utc_now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+    timestamp::utc_seconds_z(Timestamp::now())
 }
 
 #[cfg(test)]

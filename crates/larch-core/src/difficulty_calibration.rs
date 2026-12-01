@@ -11,8 +11,8 @@ use crate::{
     },
     review::code_review_classification_required_fields,
     run_log::python_string,
+    timestamp,
 };
-use chrono::{DateTime, Datelike as _, NaiveDate, NaiveDateTime, Utc};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -711,16 +711,17 @@ fn sidecar(state_root: &Path, state: &mut State) -> SidecarIndex {
 
 fn started_month(value: Option<&Value>) -> Option<String> {
     let text = legacy_text(value).trim().replace('Z', "+00:00");
-    let date = DateTime::parse_from_rfc3339(&text)
-        .map(|value| value.with_timezone(&Utc).date_naive())
-        .or_else(|_| {
-            NaiveDateTime::parse_from_str(&text, "%Y-%m-%dT%H:%M:%S%.f").map(|value| value.date())
+    let date = timestamp::parse_rfc3339(&text)
+        .map(timestamp::utc_date)
+        .or_else(|| {
+            timestamp::parse_civil_datetime(&text, timestamp::ISO_DATETIME_FRACTION)
+                .map(jiff::civil::DateTime::date)
         })
-        .or_else(|_| {
-            NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S%.f").map(|value| value.date())
+        .or_else(|| {
+            timestamp::parse_civil_datetime(&text, timestamp::SPACE_DATETIME_FRACTION)
+                .map(jiff::civil::DateTime::date)
         })
-        .or_else(|_| NaiveDate::parse_from_str(&text, "%Y-%m-%d"))
-        .ok()?;
+        .or_else(|| timestamp::parse_date(&text, timestamp::ISO_DATE))?;
     Some(format!("{:04}-{:02}", date.year(), date.month()))
 }
 
@@ -1156,4 +1157,32 @@ pub fn difficulty_calibration_report(
 ) -> String {
     let (records, counters) = collect(log_root, state_root, environment);
     render(&records, &counters)
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::started_month;
+    use serde_json::json;
+
+    #[test]
+    fn started_month_reads_every_chrono_spelling() {
+        for (value, expected) in [
+            ("2026-08-31T23:30:00-01:00", Some("2026-09")),
+            ("2026-08-31T23:30:00Z", Some("2026-08")),
+            ("2026-08-31T23:30:00.5", Some("2026-08")),
+            ("2026-08-31 23:30:00", Some("2026-08")),
+            ("2026-08-31", Some("2026-08")),
+            ("9999-12-31T23:30:00", Some("9999-12")),
+            ("0001-01-01", Some("0001-01")),
+            ("2026-08", None),
+            ("2026-02-30", None),
+            ("not a date", None),
+        ] {
+            assert_eq!(
+                started_month(Some(&json!(value))).as_deref(),
+                expected,
+                "{value}"
+            );
+        }
+    }
 }

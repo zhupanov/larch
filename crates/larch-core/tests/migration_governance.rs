@@ -1,6 +1,6 @@
 //! Golden fixtures for the effect-free migration-governance admission core.
 
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 use larch_core::{
     BlockerSnapshotRow, FreshnessVerdict, GovernanceIssueSnapshot, ImplementationLease,
     OwnerAdmissionRequest, OwnerAdmissionVerdict, ParityVerdict, PlanReceipt, PlanScopeDeclaration,
@@ -225,7 +225,7 @@ fn ownership_admission_handles_reuse_conflicts_and_stale_leases() {
             body: active_body,
         }]),
         open_pr_branches: Some(vec![]),
-        now: Utc.with_ymd_and_hms(2026, 7, 19, 13, 0, 0).unwrap(),
+        now: "2026-07-19T13:00:00Z".parse::<Timestamp>().unwrap(),
         repository: RepositoryName::parse("owner/repo").unwrap(),
     };
     let verdict = evaluate_owner_admission(&request);
@@ -294,7 +294,7 @@ fn owner_reuse_accepts_missing_receipts_only_for_valid_source_plans() {
         reuse_sources: vec![source.clone()],
         active_issues: Some(vec![]),
         open_pr_branches: Some(vec![]),
-        now: Utc.with_ymd_and_hms(2026, 7, 19, 13, 0, 0).unwrap(),
+        now: "2026-07-19T13:00:00Z".parse::<Timestamp>().unwrap(),
         repository: RepositoryName::parse("owner/repo").unwrap(),
     };
     assert_eq!(evaluate_owner_admission(&request).reasons, [] as [std::string::String; 0]);
@@ -593,7 +593,7 @@ fn assert_owner_admission_fails_closed_without_complete_evidence() {
             reuse_sources: Vec::new(),
             active_issues,
             open_pr_branches: None,
-            now: Utc.with_ymd_and_hms(2026, 7, 19, 0, 0, 0).unwrap(),
+            now: "2026-07-19T00:00:00Z".parse::<Timestamp>().unwrap(),
             repository: RepositoryName::parse("owner/repo").unwrap(),
         };
     assert!(
@@ -624,7 +624,7 @@ fn assert_owner_admission_fails_closed_without_complete_evidence() {
 
 #[test]
 fn reuse_and_active_owner_evidence_require_valid_snapshots_not_title_heuristics() {
-    let now = Utc.with_ymd_and_hms(2026, 7, 19, 0, 0, 0).unwrap();
+    let now = "2026-07-19T00:00:00Z".parse::<Timestamp>().unwrap();
     let repository = RepositoryName::parse("owner/repo").unwrap();
     let reuse_body = format!(
         "Native blocker: #8.\n{}{}",

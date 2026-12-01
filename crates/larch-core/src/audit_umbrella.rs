@@ -5,8 +5,8 @@
 //! a later mutation prove it is acting on the exact repository snapshot,
 //! requirement ledger, and corrective batch the audit produced.
 
+use crate::timestamp::parse_rfc3339_with_offset;
 use crate::{OrderedJson, bounded_ascii_identifier, issue::umbrella_leaf_opening_text};
-use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1876,8 +1876,7 @@ fn valid_branch(value: &str) -> bool {
 
 fn valid_timestamp(value: &str) -> bool {
     !value.contains(['\r', '\n'])
-        && DateTime::parse_from_rfc3339(value)
-            .is_ok_and(|timestamp| timestamp.offset().local_minus_utc() == 0)
+        && parse_rfc3339_with_offset(value).is_some_and(|(_, offset)| offset.seconds() == 0)
 }
 
 fn valid_source_id(value: &str) -> bool {
@@ -3368,7 +3367,9 @@ mod tests {
         assert!(!valid_branch("-main"));
         assert!(valid_timestamp("2026-08-11T12:00:00.000Z"));
         assert!(valid_timestamp("2026-08-11T12:00:00+00:00"));
+        assert!(valid_timestamp("2026-08-11T12:00:00-00:00"));
         assert!(!valid_timestamp("2026-08-11T12:00:00+01:00"));
+        assert!(!valid_timestamp("2026-08-11T12:00:00+00:01"));
         assert!(!valid_timestamp("2026-99-11T12:00:00Z"));
         assert!(!valid_timestamp("not-a-timestamp"));
         assert!(valid_source_id("leaf:41"));

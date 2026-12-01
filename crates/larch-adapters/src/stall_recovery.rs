@@ -5,7 +5,8 @@ use crate::{
     atomic_write_bytes_in, atomic_write_utf8_in, ensure_directory_chain, lock_private_file,
     open_confined_read, resolve_allow_missing,
 };
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
+use larch_core::timestamp::{self, SecondsFormat};
 use larch_core::{
     Classification, ClassifyTextInput, CommentPolicy, CrStrip, DuplicatePolicy, FileFailureReport,
     IssueNormalization, KvDocument, NormalizeOutcomeInput, ParseOptions, RegistryEntry,
@@ -817,7 +818,7 @@ fn append_escalation_tool_failure(root: &TemporaryRoot, reason: &str) {
     }
     let entry = format!(
         "\n## Tool Failure: record-escalation\n\n- utc: `{}`\n- helper: `scripts/larch.sh stall-recovery record-escalation`\n- reason: `{reason}`\n",
-        Utc::now().format("%Y-%m-%dT%H:%M:%SZ")
+        timestamp::utc_seconds_z(Timestamp::now())
     );
     let _ = append_execution_issue(root, &path, &entry);
 }
@@ -2515,7 +2516,7 @@ fn open_regular_nofollow(path: &Path) -> Option<fs::File> {
 }
 
 #[rustfmt::skip]
-fn utc_now() -> String { Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false) }
+fn utc_now() -> String { timestamp::rfc3339(Timestamp::now(), SecondsFormat::Micros, false) }
 
 /// Build the default artifact path beneath a caller-validated temporary root.
 #[must_use]

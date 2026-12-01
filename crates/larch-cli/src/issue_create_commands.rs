@@ -33,7 +33,7 @@ use crate::{
         is_mutation_refusal_reason, sanitized_line,
     },
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use larch_adapters::{
     PathIntent, TemporaryRoot, atomic_write_utf8, ensure_directory_chain,
     github::{IssueCreateFailure, IssueMutationOwner},
@@ -41,7 +41,7 @@ use larch_adapters::{
 };
 use larch_core::{
     CreatedIssue, GitHubRepositoryRef, GitHubService, IssueCreateRequest, emit_kv,
-    normalize_title_prefix, redact_issue_text_outbound, unsigned_integer,
+    normalize_title_prefix, redact_issue_text_outbound, timestamp, unsigned_integer,
 };
 use std::{
     ffi::OsString,
@@ -536,7 +536,7 @@ pub fn write_sentinel(arguments: &[OsString]) -> ExitCode {
         request.created,
         request.deduplicated,
         request.failed,
-        Utc::now().format("%Y-%m-%dT%H:%M:%SZ")
+        timestamp::utc_seconds_z(Timestamp::now())
     );
     if let Err(detail) = publish_sentinel(&request.path, &document) {
         return sentinel_error(&detail);
