@@ -349,7 +349,8 @@ GitHub. A host that matches `LARCH_GITLAB_HOST`, or one `glab` is logged in to,
 means GitLab. No command supports GitLab yet: on a GitLab `origin`, every
 command that reads or changes issues, pull requests, or branches stops with an
 `unsupported forge` error before it changes anything. A malformed
-`LARCH_GITLAB_HOST` stops them too, unless `origin` is on github.com. These
+`LARCH_GITLAB_HOST` stops them too when `origin` is an ssh or https URL on a
+host other than github.com. These
 commands treat any other `origin` as GitHub, as before, so a self-managed
 GitLab needs `LARCH_GITLAB_HOST` or a `glab` login to be recognized.
 

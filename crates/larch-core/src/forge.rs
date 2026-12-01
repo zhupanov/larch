@@ -154,7 +154,7 @@ impl Error for ForgeGuardError {}
 /// Decide whether a command that still works only on GitHub may run.
 ///
 /// A GitLab `origin` is refused, and so is a malformed `LARCH_GITLAB_HOST` next
-/// to an `origin` off github.com. A missing, malformed, or unknown `origin`
+/// to an ssh or https `origin` on a host other than github.com. A missing, malformed, or unknown `origin`
 /// keeps the GitHub path, which resolves only github.com repositories; its
 /// typed error is for commands ported to GitLab.
 ///

@@ -889,7 +889,8 @@ check runs the same closed token lookup, once per process, and only tests that
 a token exists; the token is dropped unused. Until a command family is ported
 to GitLab, it stops with the unsupported-forge error before it reads or
 mutates forge state when `origin` is a recognized GitLab host, or when
-`LARCH_GITLAB_HOST` is malformed and `origin` is off github.com. The GitHub
+`LARCH_GITLAB_HOST` is malformed and `origin` is an ssh or https URL on a host
+other than github.com. The GitHub
 client repeats the check before it asks `gh` for a token, so no GitHub request
 is made for a recognized GitLab repository. Any other `origin` keeps the
 unchanged GitHub path, whose repository resolution accepts only github.com.
