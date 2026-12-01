@@ -30,7 +30,10 @@ The credential and transport contract lives in
 [`supply-chain-credentials-and-services.md`](security/supply-chain-credentials-and-services.md#gitlab-credential-and-transport-boundary).
 
 Forge selection (#9105) reads the GitLab login. The epic interface and the
-issue-mutation owner below are the adapter's consumers.
+issue-mutation owner below are the adapter's consumers. `/audit-epic` on GitLab
+reads epics and issues, files corrective leaves through the same filing owner
+as `/issue`, and links them through the epic interface
+(`crates/larch-cli/src/audit_epic_commands/forge.rs`).
 
 ## Issue-mutation owner
 

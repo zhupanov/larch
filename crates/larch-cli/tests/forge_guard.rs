@@ -3,8 +3,9 @@
 //! On a GitLab `origin`, one skill command per forge command family stops with
 //! the unsupported-forge error before larch asks `gh` for a credential, so no
 //! forge state can be read or mutated. A GitHub `origin` is never refused. The
-//! plan-block, named-block, and block-issue families and the `/issue` verbs of
-//! the issue family are ported: they select GitLab instead.
+//! plan-block, named-block, and block-issue families, the `/issue` verbs of
+//! the issue family, and the `/epic` and `/audit-epic` verbs that run on
+//! GitLab are ported: they select GitLab instead.
 
 use assert_cmd::Command;
 use larch_test_support::{GitFixture, GitRepository, GitRepositoryBuilder};
@@ -293,5 +294,37 @@ fn plan_and_named_block_commands_select_gitlab_instead_of_refusing() {
     );
     assert_eq!(issue.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&issue.stderr).contains("GitLab `group/project#iid`"));
+    assert!(!gh_was_called(&tools));
+}
+
+#[test]
+fn the_gitlab_audit_epic_commands_select_gitlab_instead_of_refusing() {
+    let repository = repository_with_origin(GITLAB_ORIGIN);
+    let tools = tools(false);
+    let parse = run(
+        &["audit-epic", "parse", "--arguments", "group&5"],
+        &repository,
+        &tools,
+        Some("gitlab.example.com"),
+    );
+    assert_eq!(parse.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&parse.stdout),
+        "AUDIT_EPIC=group&5\nAUDIT_FORGE=gitlab\n"
+    );
+    let snapshot = run(
+        &[
+            "audit-epic", "gitlab-snapshot", "--epic", "group&5", "--repo-root", "/nonexistent",
+            "--output-root", "/nonexistent", "--output", "/nonexistent/snapshot.json",
+            "--worktree", "/nonexistent/worktree",
+        ],
+        &repository,
+        &tools,
+        Some("gitlab.example.com"),
+    );
+    let stderr = String::from_utf8_lossy(&snapshot.stderr);
+    assert!(!stderr.contains("unsupported forge"), "{stderr}");
+    assert_eq!(snapshot.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("--repo-root must exist"), "{stderr}");
     assert!(!gh_was_called(&tools));
 }

@@ -327,6 +327,9 @@ pub struct GitLabIssue {
     /// When the issue was closed, for a closed issue.
     #[serde(default)]
     pub closed_at: Option<String>,
+    /// The RFC 3339 time of the issue's last change.
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 /// An issue or merge request note (comment).

@@ -365,6 +365,7 @@ fn gitlab_issue(iid: u64, issue: &TrackedIssue) -> Value {
         "labels": issue.labels,
         "assignees": assignees,
         "closed_at": if issue.open { Value::Null } else { json!("2026-11-30T12:00:00Z") },
+        "updated_at": "2026-11-30T12:00:00.000Z",
         "web_url": format!("https://gitlab.example.com/g/p/-/issues/{iid}"),
     })
 }
@@ -400,6 +401,7 @@ fn gitlab_handle(tracker: &mut IssueTracker, request: &StubRequest) -> HttpRespo
             200,
             &json!({
                 "id": GITLAB_PROJECT_ID, "path_with_namespace": "g/p", "merge_method": "merge",
+                "default_branch": "main",
                 "namespace": { "id": 3, "full_path": "g", "kind": "group" },
             }),
         ),

@@ -4,10 +4,13 @@
 //! bounded GitHub/Git snapshot, durable artifacts, and every live graph
 //! mutation so model-authored data cannot turn into an unchecked public write.
 
+mod forge;
+
 use crate::{
     git_command_runtime::GitCommandRuntime,
     github_repository_resolution::repository_ref,
     github_service::{ServiceFailure, with_github_service, with_github_service_policy},
+    gitlab_service::current_gitlab_origin,
     issue_mutation_support::{create_with_rollback, flat_error},
     session_artifact_support::{
         canonical_directory, confine_session_path, read_expected_file, temporary_root,
@@ -15,7 +18,6 @@ use crate::{
     },
 };
 use clap::{Args, Subcommand};
-use larch_adapters::git::WorktreePath;
 use larch_adapters::{
     FetchRequest, GitRef, GitRefspec, GitRemote, GixRepository, PathIntent, TemporaryRoot,
     WorktreeRequest,
@@ -25,6 +27,7 @@ use larch_adapters::{
     },
     runtime::Cancellation,
 };
+use larch_adapters::{forge::GitLabOrigin, git::WorktreePath};
 use larch_core::{
     AUDIT_PROPOSAL_VERSION, AuditDependency, AuditDependencyNode, AuditGraphState, AuditIssue,
     AuditIssueFingerprint, AuditLeafState, AuditLedger, AuditLedgerViolation, AuditProposal,
@@ -33,13 +36,14 @@ use larch_core::{
     GitHubIssueSearchSort, GitHubIssueState, GitHubRepositoryRef, GitHubService,
     GitHubTransportPolicy, IMPLEMENTING_PREFIX, ISSUE_DEDUP_LIMIT, IssueCreateRequest,
     MAX_AUDIT_SOURCES, RepositoryRead, Revision, audit_issue_fingerprint, audit_leaf_prefix,
-    audit_proposal_existing_numbers, audit_snapshot_sha256, diagnose_audit_ledger,
-    diagnose_audit_proposal, emit_kv, first_line_opens_leaf, has_epic_proposal,
-    is_controlling_epic_title, leaf_opening_texts, mark_audit_graph_in_flight,
-    mark_audit_leaf_in_flight, mark_audit_proposal_complete, parse_audit_ledger,
-    parse_audit_proposal, parse_audit_snapshot, record_audit_leaf_resolved, render_audit_proposal,
-    render_audit_snapshot, replace_audit_issue_fingerprints, reset_audit_leaf_pending,
-    strip_epic_title_prefix, validate_audit_proposal_binding,
+    audit_leaf_requiring_redaction, audit_proposal_epic_label, audit_proposal_existing_numbers,
+    audit_snapshot_sha256, diagnose_audit_ledger, diagnose_audit_proposal, emit_kv,
+    first_line_opens_leaf, gitlab::GitLabReference, has_epic_proposal, is_controlling_epic_title,
+    leaf_opening_texts, mark_audit_graph_in_flight, mark_audit_leaf_in_flight,
+    mark_audit_proposal_complete, parse_audit_ledger, parse_audit_proposal, parse_audit_snapshot,
+    record_audit_leaf_resolved, render_audit_proposal, render_audit_snapshot,
+    replace_audit_issue_fingerprints, reset_audit_leaf_pending, strip_epic_title_prefix,
+    validate_audit_proposal_binding,
 };
 use regex::Regex;
 use std::{
@@ -79,6 +83,9 @@ pub enum AuditEpicCommand {
     /// Remove the detached audit worktree after the audit reaches a terminal state.
     #[command(name = "remove-worktree")]
     RemoveWorktree(RemoveWorktreeArguments),
+    /// Build one immutable snapshot of a GitLab group epic and its children.
+    #[command(name = "gitlab-snapshot")]
+    GitlabSnapshot(forge::GitlabSnapshotArguments),
 }
 
 #[derive(Args)]
@@ -178,6 +185,7 @@ pub fn run(command: AuditEpicCommand) -> ExitCode {
         AuditEpicCommand::PersistProposal(arguments) => persist_proposal(&arguments),
         AuditEpicCommand::Apply(arguments) => apply(&arguments),
         AuditEpicCommand::RemoveWorktree(arguments) => remove_worktree(&arguments),
+        AuditEpicCommand::GitlabSnapshot(arguments) => forge::gitlab_snapshot(&arguments),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -189,9 +197,31 @@ pub fn run(command: AuditEpicCommand) -> ExitCode {
 }
 
 fn parse(arguments: &ParseArguments) -> Result<(), String> {
+    if current_gitlab_origin().is_some() {
+        let epic = parse_gitlab_epic_argument(&arguments.arguments)?;
+        emit_kv("AUDIT_EPIC", &epic);
+        emit_kv("AUDIT_FORGE", "gitlab");
+        return Ok(());
+    }
     let issue = parse_epic_argument(&arguments.arguments)?;
     emit_kv("AUDIT_EPIC", &issue.to_string());
+    emit_kv("AUDIT_FORGE", "github");
     Ok(())
+}
+
+/// Accept exactly one GitLab epic reference, `group&iid`, on a GitLab `origin`.
+fn parse_gitlab_epic_argument(value: &str) -> Result<String, String> {
+    match GitLabReference::parse(value) {
+        Ok(GitLabReference::Epic { group, iid }) => {
+            let epic = format!("{group}&{iid}");
+            if epic == value {
+                Ok(epic)
+            } else {
+                Err("expected exactly one GitLab epic reference group&iid".to_owned())
+            }
+        }
+        _ => Err("expected exactly one GitLab epic reference group&iid".to_owned()),
+    }
 }
 
 fn leaf_identity(arguments: &LeafIdentityArguments) -> Result<(), String> {
@@ -223,13 +253,11 @@ fn leaf_identity(arguments: &LeafIdentityArguments) -> Result<(), String> {
 fn snapshot(arguments: &SnapshotArguments) -> Result<(), String> {
     require_issue(arguments.issue, "--issue")?;
     let repository = parse_repository(&arguments.repository)?;
-    let repo_root = canonical_directory(&arguments.repo_root, "--repo-root")?;
-    let root = temporary_root(&arguments.output_root, "--output-root")?;
-    ensure_snapshot_paths_are_disjoint(
+    let output = SnapshotOutput::confine(
+        &arguments.repo_root,
+        &arguments.output_root,
         &arguments.output,
         &arguments.worktree,
-        &arguments.output_root,
-        &root,
     )?;
 
     let default_branch = with_github_service(async |service, cancellation| {
@@ -240,44 +268,95 @@ fn snapshot(arguments: &SnapshotArguments) -> Result<(), String> {
             .map_err(|_error| "cannot read repository default branch".to_owned())
     })
     .map_err(ServiceFailure::into_detail)?;
-    let audited_sha = fetch_default_sha(&repo_root, &default_branch)?;
-    let audited_commit = resolve_object_id(&repo_root, &audited_sha)?;
-    let audit = with_github_service_policy(
-        GitHubTransportPolicy::migration_audit(),
-        async |service, cancellation| {
-            collect_snapshot_remote(
-                service,
-                cancellation,
-                &repository,
-                arguments.issue,
-                &default_branch,
-                &audited_sha,
-            )
-            .await
-        },
-    )
-    .map_err(ServiceFailure::into_detail)?;
-    let snapshot_text = render_audit_snapshot(&audit).map_err(|error| error.reason().to_owned())?;
+    output.publish(&default_branch, |audited_sha| {
+        with_github_service_policy(
+            GitHubTransportPolicy::migration_audit(),
+            async |service, cancellation| {
+                collect_snapshot_remote(
+                    service,
+                    cancellation,
+                    &repository,
+                    arguments.issue,
+                    &default_branch,
+                    audited_sha,
+                )
+                .await
+            },
+        )
+        .map_err(ServiceFailure::into_detail)
+    })
+}
 
-    create_detached_worktree(
-        &repo_root,
-        &root,
-        &arguments.output_root,
-        &arguments.worktree,
-        &audited_sha,
-    )?;
-    verify_worktree_matches_audit(&arguments.worktree, &audited_commit)?;
-    write_private_file(
-        &arguments.output,
-        &snapshot_text,
-        &arguments.output_root,
-        &root,
-    )?;
-    emit_kv("AUDIT_SNAPSHOT_WRITTEN", "true");
-    emit_kv("AUDIT_SNAPSHOT_SHA256", &audit_snapshot_sha256(&audit));
-    emit_kv("AUDIT_DEFAULT_SHA", &audited_sha);
-    emit_kv("AUDIT_WORKTREE", &arguments.worktree.display().to_string());
-    Ok(())
+/// The checked paths one snapshot run writes on either forge.
+struct SnapshotOutput<'a> {
+    repo_root: PathBuf,
+    root: TemporaryRoot,
+    output_root: &'a Path,
+    output: &'a Path,
+    worktree: &'a Path,
+}
+
+impl<'a> SnapshotOutput<'a> {
+    fn confine(
+        repo_root: &Path,
+        output_root: &'a Path,
+        output: &'a Path,
+        worktree: &'a Path,
+    ) -> Result<Self, String> {
+        let repo_root = canonical_directory(repo_root, "--repo-root")?;
+        let root = temporary_root(output_root, "--output-root")?;
+        ensure_snapshot_paths_are_disjoint(output, worktree, output_root, &root)?;
+        Ok(Self {
+            repo_root,
+            root,
+            output_root,
+            output,
+            worktree,
+        })
+    }
+
+    /// Fetch the default branch, collect the snapshot at its SHA, create the
+    /// detached worktree there, and publish the snapshot and its bindings.
+    fn publish(
+        &self,
+        default_branch: &str,
+        collect: impl FnOnce(&str) -> Result<AuditSnapshot, String>,
+    ) -> Result<(), String> {
+        let audited_sha = fetch_default_sha(&self.repo_root, default_branch)?;
+        let audited_commit = resolve_object_id(&self.repo_root, &audited_sha)?;
+        let audit = collect(&audited_sha)?;
+        let snapshot_text =
+            render_audit_snapshot(&audit).map_err(|error| error.reason().to_owned())?;
+        create_detached_worktree(
+            &self.repo_root,
+            &self.root,
+            self.output_root,
+            self.worktree,
+            &audited_sha,
+        )?;
+        verify_worktree_matches_audit(self.worktree, &audited_commit)?;
+        write_private_file(self.output, &snapshot_text, self.output_root, &self.root)?;
+        emit_kv("AUDIT_SNAPSHOT_WRITTEN", "true");
+        emit_kv("AUDIT_SNAPSHOT_SHA256", &audit_snapshot_sha256(&audit));
+        emit_kv("AUDIT_DEFAULT_SHA", &audited_sha);
+        emit_kv("AUDIT_WORKTREE", &self.worktree.display().to_string());
+        Ok(())
+    }
+}
+
+/// The forge one persist or apply run talks to: the GitHub repository
+/// `--repository` names, or the GitLab `origin` project it must name.
+enum AuditTarget {
+    GitHub(GitHubRepositoryRef),
+    GitLab(GitLabOrigin),
+}
+
+fn audit_target(repository: &str) -> Result<AuditTarget, String> {
+    match current_gitlab_origin() {
+        Some(origin) if origin.project.as_str() == repository => Ok(AuditTarget::GitLab(origin)),
+        Some(_) => Err("--repository does not name the GitLab origin project".to_owned()),
+        None => parse_repository(repository).map(AuditTarget::GitHub),
+    }
 }
 
 fn verify_worktree_matches_audit(
@@ -426,7 +505,7 @@ fn emit_audit_rebaseline(stage: &str, previous_sha: &str, current_sha: &str) {
 }
 
 fn persist_proposal(arguments: &PersistProposalArguments) -> Result<(), String> {
-    let repository = parse_repository(&arguments.repository)?;
+    let target = audit_target(&arguments.repository)?;
     let repo_root = canonical_directory(&arguments.repo_root, "--repo-root")?;
     let root = temporary_root(&arguments.root, "--root")?;
     let snapshot = read_snapshot(&arguments.snapshot, &arguments.root, &root)?;
@@ -457,25 +536,16 @@ fn persist_proposal(arguments: &PersistProposalArguments) -> Result<(), String> 
     if proposal.repository != arguments.repository {
         return Err("proposal repository does not match --repository".to_owned());
     }
+    if let Some((leaf, _)) = audit_leaf_requiring_redaction(&proposal) {
+        emit_kv("AUDIT_SECURITY_STOP", "true");
+        emit_kv("AUDIT_SECURITY_LEAF", &leaf.to_string());
+        return Ok(());
+    }
 
-    let (current, open_history) = with_github_service_policy(
-        GitHubTransportPolicy::migration_audit(),
-        async |service, cancellation| {
-            eprintln!("audit-epic: persist-proposal verifying snapshot");
-            verify_snapshot_unchanged(service, cancellation, &repository, &snapshot).await?;
-            eprintln!("audit-epic: persist-proposal reading live proposal issues");
-            let current =
-                read_live_proposal_issues(service, cancellation, &repository, &proposal).await?;
-            eprintln!("audit-epic: persist-proposal listing recent open issues for dedup");
-            let history = list_recent_dedup_issues(service, cancellation, &repository).await?;
-            Ok((current, history))
-        },
-    )
-    .map_err(ServiceFailure::into_detail)?;
-    verify_snapshot_sources_fresh(&snapshot, &current)?;
-    let reused = count_open_duplicate_leaves(&proposal, &open_history)?;
-    replace_audit_issue_fingerprints(&mut proposal, fingerprints(&current))
-        .map_err(|error| error.reason().to_owned())?;
+    let reused = match &target {
+        AuditTarget::GitHub(repository) => persist_on_github(repository, &snapshot, &mut proposal)?,
+        AuditTarget::GitLab(origin) => forge::persist_on_gitlab(origin, &snapshot, &mut proposal)?,
+    };
     validate_audit_proposal_binding(&proposal, &snapshot, &ledger)
         .map_err(|error| error.reason().to_owned())?;
     write_proposal(&arguments.proposal, &arguments.root, &root, &proposal)?;
@@ -492,13 +562,41 @@ fn persist_proposal(arguments: &PersistProposalArguments) -> Result<(), String> 
     Ok(())
 }
 
+/// Bind a checked batch to live GitHub state, returning how many pending
+/// leaves an exact open issue already files.
+fn persist_on_github(
+    repository: &GitHubRepositoryRef,
+    snapshot: &AuditSnapshot,
+    proposal: &mut AuditProposal,
+) -> Result<usize, String> {
+    let (current, open_history) = with_github_service_policy(
+        GitHubTransportPolicy::migration_audit(),
+        async |service, cancellation| {
+            eprintln!("audit-epic: persist-proposal verifying snapshot");
+            verify_snapshot_unchanged(service, cancellation, repository, snapshot).await?;
+            eprintln!("audit-epic: persist-proposal reading live proposal issues");
+            let current =
+                read_live_proposal_issues(service, cancellation, repository, proposal).await?;
+            eprintln!("audit-epic: persist-proposal listing recent open issues for dedup");
+            let history = list_recent_dedup_issues(service, cancellation, repository).await?;
+            Ok((current, history))
+        },
+    )
+    .map_err(ServiceFailure::into_detail)?;
+    verify_snapshot_sources_fresh(snapshot, &current)?;
+    let reused = count_open_duplicate_leaves(proposal, &open_history)?;
+    replace_audit_issue_fingerprints(proposal, fingerprints(&current))
+        .map_err(|error| error.reason().to_owned())?;
+    Ok(reused)
+}
+
 fn apply(arguments: &ApplyArguments) -> Result<(), String> {
     require_operator(arguments.operator_invoked)?;
     let authorization = operator_authorization();
     if !check_live_mutation_auth(&authorization).is_authorized() {
         return Err("live mutation authorization was refused".to_owned());
     }
-    let repository = parse_repository(&arguments.repository)?;
+    let target = audit_target(&arguments.repository)?;
     let repo_root = canonical_directory(&arguments.repo_root, "--repo-root")?;
     let root = temporary_root(&arguments.root, "--root")?;
     let snapshot = read_snapshot(&arguments.snapshot, &arguments.root, &root)?;
@@ -516,26 +614,34 @@ fn apply(arguments: &ApplyArguments) -> Result<(), String> {
         return Ok(());
     }
 
-    with_github_service_policy(
-        GitHubTransportPolicy::migration_audit(),
-        async |service, cancellation| {
-            let context = ApplyContext {
-                service,
-                cancellation,
-                repository: &repository,
-                snapshot: &snapshot,
-                ledger: &ledger,
-                proposal_path: &arguments.proposal,
-                supplied_root: &arguments.root,
-                root: &root,
-                authorization: &authorization,
+    match &target {
+        AuditTarget::GitHub(repository) => with_github_service_policy(
+            GitHubTransportPolicy::migration_audit(),
+            async |service, cancellation| {
+                let context = ApplyContext {
+                    service,
+                    cancellation,
+                    repository,
+                    snapshot: &snapshot,
+                    ledger: &ledger,
+                    proposal_path: &arguments.proposal,
+                    supplied_root: &arguments.root,
+                    root: &root,
+                    authorization: &authorization,
+                };
+                apply_remote(&context, &mut proposal).await
+            },
+        )
+        .map_err(ServiceFailure::into_detail)?,
+        AuditTarget::GitLab(origin) => {
+            let save = |proposal: &AuditProposal| {
+                write_proposal(&arguments.proposal, &arguments.root, &root, proposal)
             };
-            apply_remote(&context, &mut proposal).await
-        },
-    )
-    .map_err(ServiceFailure::into_detail)?;
+            forge::apply_on_gitlab(origin, (&snapshot, &ledger), &mut proposal, &save)?;
+        }
+    }
     emit_kv("AUDIT_APPLIED", "true");
-    emit_kv("AUDIT_EPIC", &proposal.epic.to_string());
+    emit_kv("AUDIT_EPIC", &audit_proposal_epic_label(&proposal));
     emit_kv("AUDIT_LEAF_COUNT", &proposal.leaves.len().to_string());
     Ok(())
 }
@@ -1097,6 +1203,7 @@ fn audit_issue(issue: &GitHubIssue) -> Result<AuditIssue, String> {
         state: state.to_owned(),
         updated_at: issue.updated_at.clone(),
         url: issue.url.clone(),
+        reference: String::new(),
     })
 }
 
@@ -2484,11 +2591,13 @@ mod tests {
             state: "open".to_owned(),
             updated_at: "2026-08-11T00:00:00Z".to_owned(),
             url: "https://github.com/o/r/issues/10".to_owned(),
+            reference: String::new(),
         };
         AuditProposal {
             version: AUDIT_PROPOSAL_VERSION,
             repository: "o/r".to_owned(),
             epic: 10,
+            epic_reference: String::new(),
             audited_sha: "a".repeat(40),
             snapshot_sha256: "b".repeat(64),
             ledger_sha256: "c".repeat(64),
@@ -2504,6 +2613,7 @@ mod tests {
                 number: 0,
                 issue_id: 0,
                 url: String::new(),
+                reference: String::new(),
             }],
             dependencies: Vec::new(),
             remove_dependencies: Vec::new(),
