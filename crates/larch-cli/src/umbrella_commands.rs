@@ -2321,11 +2321,6 @@ mod tests {
             "body.md",
             "Context\n<!-- larch:epic-proposal v1 -->\n",
         );
-        let legacy = write(
-            &sandbox,
-            "legacy.md",
-            "Context\n<!-- larch:umbrella-proposal v1 -->\n",
-        );
         let bare = write(&sandbox, "bare.md", "Context only\n");
         let sink = RecordingMutation(RefCell::new(Vec::new()));
 
@@ -2357,30 +2352,6 @@ mod tests {
                 UmbrellaMutationMode::AdoptedUmbrella,
             ),
             Ok(())
-        );
-        // A writer never emits the legacy title or marker on a new epic.
-        for (title, body) in [("[UMBRELLA] Split", &body), ("[EPIC] Split", &legacy)] {
-            for mode in [
-                UmbrellaMutationMode::Standard,
-                UmbrellaMutationMode::ManagedPartition,
-            ] {
-                assert_eq!(
-                    mutate_with(&sink, "owner/repo", "12", title, body, mode),
-                    Err("invalid-final-umbrella"),
-                    "{title} {mode:?}"
-                );
-            }
-        }
-        assert_eq!(
-            mutate_with(
-                &sink,
-                "owner/repo",
-                "12",
-                "[UMBRELLA] External split",
-                &legacy,
-                UmbrellaMutationMode::AdoptedUmbrella,
-            ),
-            Err("invalid-final-umbrella")
         );
         assert_eq!(
             mutate_with(
@@ -2428,6 +2399,47 @@ mod tests {
         );
         // Only the two accepted contracts reached the sink.
         assert_eq!(sink.0.borrow().len(), 2);
+    }
+
+    #[test]
+    fn finalization_never_writes_the_legacy_form() {
+        let directory = TempDir::new().expect("temporary directory");
+        let sandbox = root(&directory);
+        let body = write(
+            &sandbox,
+            "body.md",
+            "Context\n<!-- larch:epic-proposal v1 -->\n",
+        );
+        let legacy = write(
+            &sandbox,
+            "legacy.md",
+            "Context\n<!-- larch:umbrella-proposal v1 -->\n",
+        );
+        let sink = RecordingMutation(RefCell::new(Vec::new()));
+        for (title, body) in [("[UMBRELLA] Split", &body), ("[EPIC] Split", &legacy)] {
+            for mode in [
+                UmbrellaMutationMode::Standard,
+                UmbrellaMutationMode::ManagedPartition,
+            ] {
+                assert_eq!(
+                    mutate_with(&sink, "owner/repo", "12", title, body, mode),
+                    Err("invalid-final-umbrella"),
+                    "{title} {mode:?}"
+                );
+            }
+        }
+        assert_eq!(
+            mutate_with(
+                &sink,
+                "owner/repo",
+                "12",
+                "[UMBRELLA] External split",
+                &legacy,
+                UmbrellaMutationMode::AdoptedUmbrella,
+            ),
+            Err("invalid-final-umbrella")
+        );
+        assert!(sink.0.borrow().is_empty());
     }
 
     #[test]
