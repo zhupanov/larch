@@ -40,7 +40,7 @@ ancestors, and repository-local output outside a child of `target/`. The
 repo-local `plugin/` target uses the repository confinement guard.
 
 The projection also includes `ARCHITECTURE.md`, its linked Rust references, the
-Git, GitHub, and Google service inventories, and the operator documents linked
+Git, GitHub, GitLab, and Google service inventories, and the operator documents linked
 by the focused security references. Those links therefore resolve in both a
 source checkout and an installed plugin.
 
