@@ -24,6 +24,15 @@ pub struct GitLabIssueCreate {
     pub title: String,
     pub description: Option<String>,
     pub labels: Vec<String>,
+    /// Users to assign, by GitLab user id.
+    pub assignee_ids: Vec<u64>,
+}
+
+/// The newest issues of a project and whether older ones were left out.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitLabIssuePage {
+    pub issues: Vec<GitLabIssue>,
+    pub truncated: bool,
 }
 
 /// An issue edit. `add_labels` and `remove_labels` never clobber other labels.
@@ -234,6 +243,46 @@ impl GitLabClient {
         .await
     }
 
+    /// `GET projects/:id/issues`: the `limit` most recently created issues,
+    /// open and closed, newest first, in one page.
+    ///
+    /// # Errors
+    /// Refuses a limit of zero or above one page; else a typed error.
+    pub async fn newest_issues(
+        &self,
+        project: &GitLabProjectPath,
+        limit: usize,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabIssuePage, GitLabError> {
+        if limit == 0 || limit > 100 {
+            return Err(invalid("a GitLab issue page holds 1 to 100 issues"));
+        }
+        let per_page = limit.to_string();
+        let url = self.rest_url(
+            &["projects", project.as_str(), "issues"],
+            &[
+                ("state", "all"),
+                ("issue_type", "issue"),
+                ("order_by", "created_at"),
+                ("sort", "desc"),
+                ("per_page", &per_page),
+            ],
+        );
+        let response = self
+            .checked(&Request::read(url.clone()), cancellation)
+            .await?;
+        let issues: Vec<GitLabIssue> = self.parse(&response.body)?;
+        if issues.len() > limit {
+            return Err(GitLabError::new(
+                GitLabErrorKind::LimitExceeded,
+                None,
+                "GitLab returned more issues than one page holds",
+            ));
+        }
+        let truncated = self.next_page(&response.headers, &url)?.is_some();
+        Ok(GitLabIssuePage { issues, truncated })
+    }
+
     /// `POST projects/:id/issues`.
     ///
     /// # Errors
@@ -258,6 +307,9 @@ impl GitLabClient {
                 "labels".to_owned(),
                 Value::String(labels_field(&issue.labels)?),
             );
+        }
+        if !issue.assignee_ids.is_empty() {
+            body.insert("assignee_ids".to_owned(), json!(issue.assignee_ids));
         }
         self.write_json(
             Method::POST,

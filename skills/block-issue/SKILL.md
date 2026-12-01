@@ -2,7 +2,7 @@
 
 # larch-run-lifecycle: shared-v1 skill=block-issue
 name: block-issue
-description: "Use when expressing a native GitHub blocked-by relationship between two issues. Takes the blocked issue number and the blocking issue number as arguments."
+description: "Use when expressing a native GitHub or GitLab blocked-by relationship between two issues. Takes the blocked issue number and the blocking issue number as arguments."
 argument-hint: "<ISSUE_A> <ISSUE_B> [--repo owner/name] --operator-invoked [--triage-controlled --expected-updated-at TIMESTAMP]"
 allowed-tools: Bash
 ---
@@ -13,7 +13,9 @@ allowed-tools: Bash
 
 **MANDATORY: READ ENTIRE FILE before composing user-facing prose: `${CLAUDE_PLUGIN_ROOT}/skills/shared/readability-style.md`.**
 
-Express a native GitHub blocking relationship: issue ISSUE_A is blocked by issue ISSUE_B.
+Express a native blocking relationship: issue ISSUE_A is blocked by issue ISSUE_B.
+
+On a GitLab `origin`, ISSUE_A and ISSUE_B are issue iids of the `origin` project and the relationship is a GitLab `is_blocked_by` link. `--repo` may only name that project. A project whose group does not offer blocking links, or a GitLab older than 18.3, which cannot report it, is refused with `ERROR=blocking-links-unavailable: ...` and exit 4 before any write. `--triage-controlled` is GitHub-only, because `/triage` is, and no `UPDATED_AT` is published.
 
 ## Arguments
 

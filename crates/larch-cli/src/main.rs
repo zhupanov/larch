@@ -1430,6 +1430,12 @@ enum IssueCommand {
     /// Parse one batch-input file into per-item rows and body files.
     #[command(name = "parse-input", disable_help_flag = true)]
     ParseInput(RawCompatibilityArguments),
+    /// Read the `--blocked-by-issue` target's state, id, title, and URL.
+    #[command(name = "probe-blocker", disable_help_flag = true)]
+    ProbeBlocker(RawCompatibilityArguments),
+    /// Print the project `/issue` files into, on GitHub or GitLab.
+    #[command(name = "resolve-repo", disable_help_flag = true)]
+    ResolveRepo(RawCompatibilityArguments),
     /// Find one open design or implementation issue that names a path.
     #[command(name = "search-implementing", disable_help_flag = true)]
     SearchImplementing(RawCompatibilityArguments),
@@ -3489,6 +3495,12 @@ fn run(
             }
             IssueCommand::ParseInput(arguments) => {
                 issue_input_commands::parse_input(&arguments.arguments)
+            }
+            IssueCommand::ProbeBlocker(arguments) => {
+                issue_input_commands::probe_blocker(&arguments.arguments)
+            }
+            IssueCommand::ResolveRepo(arguments) => {
+                issue_input_commands::resolve_repo(&arguments.arguments)
             }
             IssueCommand::SearchImplementing(arguments) => {
                 issue_commands::search_implementing(&arguments.arguments)

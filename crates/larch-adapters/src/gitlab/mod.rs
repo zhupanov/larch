@@ -18,11 +18,13 @@ mod tests;
 
 pub use epic_forge::GitLabEpicForge;
 pub use issue_mutation::{
-    GitLabIssueMutationOwner, GitLabMutationRequest, GitLabMutationSnapshot, VerifiedLifecycle,
+    GitLabIssueCreateRequest, GitLabIssueMutationOwner, GitLabMutationRequest,
+    GitLabMutationSnapshot, VerifiedLifecycle,
 };
 pub use rest::{
-    GitLabHeadPipelineState, GitLabIssueCreate, GitLabIssueUpdate, GitLabMergeOptions,
-    GitLabMergeRequestCreate, GitLabMergeStatusWait, GitLabPoll, GitLabRebaseOutcome,
+    GitLabHeadPipelineState, GitLabIssueCreate, GitLabIssuePage, GitLabIssueUpdate,
+    GitLabMergeOptions, GitLabMergeRequestCreate, GitLabMergeStatusWait, GitLabPoll,
+    GitLabRebaseOutcome,
 };
 
 use larch_core::{
@@ -224,14 +226,21 @@ impl GitLabClient {
     }
 
     /// Build a client against a loopback fake server without the version check.
-    #[cfg(test)]
-    async fn for_test(
+    ///
+    /// # Errors
+    /// Returns the credential source's error.
+    ///
+    /// # Panics
+    /// Panics when `base` is not a URL.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn for_test(
         base: &str,
         source: Box<dyn GitLabCredentialSource>,
         policy: GitLabTransportPolicy,
     ) -> Result<Self, GitLabError> {
         let origin = Url::parse(base).expect("test origin");
-        Self::build(source, policy, origin, &larch_test_support::NeverCancelled).await
+        Self::build(source, policy, origin, &crate::runtime::Cancellation::new()).await
     }
 
     /// Return the transport policy this client enforces.

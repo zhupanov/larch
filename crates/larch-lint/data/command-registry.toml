@@ -3138,6 +3138,24 @@ clean_install_test = "clean-install-issue-parse-input"
 
 [[commands]]
 domain = "issue"
+verb = "probe-blocker"
+machine_stdout = true
+owner = "rust"
+planning_issue = 9111
+migration_issue = 9111
+clean_install_test = "clean-install-issue-probe-blocker"
+
+[[commands]]
+domain = "issue"
+verb = "resolve-repo"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9111
+migration_issue = 9111
+clean_install_test = "clean-install-issue-resolve-repo"
+
+[[commands]]
+domain = "issue"
 verb = "search-implementing"
 machine_stdout = true
 owner = "rust"
@@ -6910,7 +6928,7 @@ rust = ["final-report write"]
 [[callers]]
 path = "skills/issue/SKILL.md"
 kind = "skill"
-rust = ["gh resolve-repo", "issue add-blocked-by", "issue allocate-candidates", "issue cleanup-failed", "issue create-batch", "issue create-one", "issue fetch-issue-details", "issue list-issues", "issue parse-input", "issue write-sentinel", "oos file-conflict-deps", "redact secrets", "session setup", "verify skill-called"]
+rust = ["issue add-blocked-by", "issue allocate-candidates", "issue cleanup-failed", "issue create-batch", "issue create-one", "issue fetch-issue-details", "issue list-issues", "issue parse-input", "issue probe-blocker", "issue resolve-repo", "issue write-sentinel", "oos file-conflict-deps", "session setup", "verify skill-called"]
 
 [[callers]]
 path = "skills/learn-from-bugs/SKILL.md"

@@ -18,7 +18,31 @@ use larch_core::gitlab::{
     GitLabLifecycleConfig, GitLabNamespacePath, GitLabProjectPath, GitLabReference,
     GitLabTransportPolicy, parse_iid,
 };
+#[cfg(test)]
+use std::cell::RefCell;
 use std::{env, path::Path, sync::Arc, thread};
+
+#[cfg(test)]
+std::thread_local! {
+    /// Per-test substitute for the `origin` remote and the GitLab it names:
+    /// the origin and the loopback base URL a fake GitLab listens on.
+    static TEST_GITLAB: RefCell<Option<(GitLabOrigin, String)>> = const { RefCell::new(None) };
+}
+
+/// Run one command-unit-test action against a loopback GitLab at `base_url`,
+/// as if `origin` were on GitLab.
+#[cfg(test)]
+pub fn with_test_gitlab<T>(origin: GitLabOrigin, base_url: &str, action: impl FnOnce() -> T) -> T {
+    TEST_GITLAB.with(|slot| {
+        assert!(
+            slot.replace(Some((origin, base_url.to_owned()))).is_none(),
+            "a command test cannot nest GitLab substitutes"
+        );
+        let outcome = action();
+        let _ = slot.replace(None);
+        outcome
+    })
+}
 
 /// Return the GitLab `origin` of the repository at `working_directory`.
 ///
@@ -51,9 +75,29 @@ pub fn gitlab_origin(working_directory: &Path) -> Option<GitLabOrigin> {
 /// Return the GitLab `origin` of the current directory's repository.
 #[must_use]
 pub fn current_gitlab_origin() -> Option<GitLabOrigin> {
+    #[cfg(test)]
+    if let Some((origin, _)) = TEST_GITLAB.with(|slot| slot.borrow().clone()) {
+        return Some(origin);
+    }
     env::current_dir()
         .ok()
         .and_then(|directory| gitlab_origin(&directory))
+}
+
+/// Check that a `--repo` value names the `origin` project, as `issue
+/// resolve-repo` prints it. An empty value names it implicitly.
+///
+/// # Errors
+/// Returns a refusal naming both projects for any other value.
+pub fn require_origin_project(origin: &GitLabOrigin, repo: &str) -> Result<(), String> {
+    if repo.is_empty() || repo == origin.project.as_str() {
+        Ok(())
+    } else {
+        Err(format!(
+            "--repo {repo} does not name the GitLab origin project {}",
+            origin.project
+        ))
+    }
 }
 
 /// Resolve `--issue` on GitLab: a bare iid names an issue in the `origin`
@@ -91,22 +135,81 @@ pub fn with_gitlab_owner<T>(
 ) -> Result<T, ServiceFailure> {
     let lifecycle = GitLabLifecycleConfig::from_lookup(|name| env::var(name).ok())
         .map_err(|error| ServiceFailure::Setup(error.to_string()))?;
+    with_gitlab_client(origin, async |client, cancellation| {
+        operation(
+            &GitLabIssueMutationOwner::new(client, lifecycle),
+            cancellation,
+        )
+        .await
+    })
+}
+
+/// Run one `/issue` filing operation on the GitLab issue-mutation owner.
+///
+/// Filing reads and writes no lifecycle state, so the lifecycle settings are
+/// not consulted and a malformed one does not stop it.
+///
+/// # Errors
+/// As [`with_gitlab_owner`], without the lifecycle-settings refusal.
+pub fn with_gitlab_filing<T>(
+    origin: &GitLabOrigin,
+    operation: impl AsyncFnOnce(&GitLabIssueMutationOwner<'_>, &Cancellation) -> Result<T, String>,
+) -> Result<T, ServiceFailure> {
+    with_gitlab_client(origin, async |client, cancellation| {
+        let owner = GitLabIssueMutationOwner::new(client, GitLabLifecycleConfig::default());
+        operation(&owner, cancellation).await
+    })
+}
+
+/// Run one operation on the single GitLab client for `origin`'s host.
+pub fn with_gitlab_client<T>(
+    origin: &GitLabOrigin,
+    operation: impl AsyncFnOnce(&GitLabClient, &Cancellation) -> Result<T, String>,
+) -> Result<T, ServiceFailure> {
     let (working_directory, runtime) = service_setup()?;
     runtime.block_on(async {
         let cancellation = Cancellation::new();
+        let policy = GitLabTransportPolicy::for_host(origin.host.clone());
+        #[cfg(test)]
+        if let Some((_, base_url)) = TEST_GITLAB.with(|slot| slot.borrow().clone()) {
+            let client = test_client(&base_url, &working_directory, policy).await?;
+            return operation(&client, &cancellation)
+                .await
+                .map_err(ServiceFailure::Operation);
+        }
         let client = GitLabClient::connect_with_glab(
             Arc::new(TokioProcessRunner::default()),
             &working_directory,
-            GitLabTransportPolicy::for_host(origin.host.clone()),
+            policy,
             &cancellation,
         )
         .await
         .map_err(|error| ServiceFailure::Setup(error.to_string()))?;
-        let owner = GitLabIssueMutationOwner::new(&client, lifecycle);
-        operation(&owner, &cancellation)
+        operation(&client, &cancellation)
             .await
             .map_err(ServiceFailure::Operation)
     })
+}
+
+/// Build a client for the loopback GitLab a command test substituted.
+#[cfg(test)]
+async fn test_client(
+    base_url: &str,
+    working_directory: &Path,
+    policy: GitLabTransportPolicy,
+) -> Result<GitLabClient, ServiceFailure> {
+    use larch_test_support::{FakeProcessRunner, ProcessOutputBuilder};
+    let runner = FakeProcessRunner::new([Ok(ProcessOutputBuilder::success()
+        .stdout(b"glpat-command\n".to_vec())
+        .build())]);
+    let source = larch_adapters::gitlab::GlabCredentialSource::new(
+        Arc::new(runner),
+        working_directory,
+        policy.host().clone(),
+    );
+    GitLabClient::for_test(base_url, Box::new(source), policy)
+        .await
+        .map_err(|error| ServiceFailure::Setup(error.to_string()))
 }
 
 #[cfg(test)]

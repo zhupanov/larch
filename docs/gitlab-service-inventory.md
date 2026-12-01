@@ -45,6 +45,17 @@ status and label names from `larch_core::gitlab::GitLabLifecycleConfig`. The
 holds its rules. Its tests run against a stateful fake GitLab in
 `crates/larch-adapters/src/gitlab/issue_mutation/tests.rs`.
 
+The owner also files issues for `/issue` and links them for `/block-issue`
+(`crates/larch-adapters/src/gitlab/issue_mutation/filing.rs`): it creates a
+project issue with the authenticated user assigned and reads it back, closes an
+orphan, keeps only labels the project defines, probes blocking-link capability,
+and adds or removes `is_blocked_by` links through the epic interface. The
+duplicate snapshot reads `newest_issues`, one page of the 100 newest project
+issues. `larch_test_support::serve_gitlab` and `serve_github` serve one
+stateful issue tracker as either forge, so the `/issue` command tests in
+`crates/larch-cli/src/issue_batch_create_commands/forge_scenarios.rs` run the
+same scenarios on both.
+
 ## Epic interface
 
 `larch_core::epic_forge::EpicForge` is one epic interface for both forges. It
@@ -90,7 +101,7 @@ operation	adapter_owner	api	adapter_methods	fake_server_tests
 version	crates/larch-adapters/src/gitlab/mod.rs	rest	require_supported_version	version_check_rejects_instances_older_than_18_1
 membership	crates/larch-adapters/src/gitlab/rest.rs	rest	current_user,member	ci_branch_and_membership_operations_use_the_documented_rest_paths,unauthorized_with_an_unchanged_token_checks_the_user_first
 projects	crates/larch-adapters/src/gitlab/rest.rs	rest	project,project_group,ci_configured_at,repository_file_exists	head_pipeline_matching_covers_branch_merged_results_and_missing,ci_branch_and_membership_operations_use_the_documented_rest_paths,epic_creation_capabilities_and_project_groups_follow_the_documented_shapes
-issues	crates/larch-adapters/src/gitlab/rest.rs	rest	issue,create_issue,update_issue	issue_operations_use_the_documented_rest_paths,requests_carry_a_bearer_token_and_errors_redact_it,insufficient_scope_is_a_credential_error_naming_the_scope
+issues	crates/larch-adapters/src/gitlab/rest.rs	rest	issue,newest_issues,create_issue,update_issue	issue_operations_use_the_documented_rest_paths,newest_issues_reads_one_newest_first_page_and_reports_older_ones,requests_carry_a_bearer_token_and_errors_redact_it,insufficient_scope_is_a_credential_error_naming_the_scope
 issue-notes	crates/larch-adapters/src/gitlab/rest.rs	rest	issue_notes,create_issue_note	paged_reads_follow_link_and_next_page_headers_on_one_origin,posted_bodies_never_start_a_quick_action_outside_a_fence,rate_limited_reads_back_off_and_writes_report_retry_after
 issue-state-events	crates/larch-adapters/src/gitlab/rest.rs	rest	issue_state_events	issue_operations_use_the_documented_rest_paths
 issue-links	crates/larch-adapters/src/gitlab/rest.rs	rest	issue_links,create_issue_link,delete_issue_link	issue_operations_use_the_documented_rest_paths

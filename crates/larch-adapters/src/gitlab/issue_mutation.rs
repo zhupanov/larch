@@ -374,14 +374,19 @@ fn refuse_github_only_shape(request: &GitLabMutationRequest) -> Result<(), Issue
     {
         return Err(IssueMutationError::new("unsupported-transition"));
     }
-    if request
+    request
         .title
         .as_deref()
-        .is_some_and(|title| has_managed_prefix(title) || has_designed_prefix(title))
-    {
-        return Err(IssueMutationError::new("lifecycle-title-prefix"));
+        .map_or(Ok(()), refuse_github_only_title)
+}
+
+/// Refuse a title that carries a GitHub lifecycle prefix.
+fn refuse_github_only_title(title: &str) -> Result<(), IssueMutationError> {
+    if has_managed_prefix(title) || has_designed_prefix(title) {
+        Err(IssueMutationError::new("lifecycle-title-prefix"))
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 /// Keep the stable reason and mark a failure that never reached GitLab.
@@ -393,5 +398,8 @@ const fn gitlab_error(reason: &'static str, error: &GitLabError) -> IssueMutatio
     }
 }
 
+mod filing;
 #[cfg(test)]
 mod tests;
+
+pub use filing::GitLabIssueCreateRequest;

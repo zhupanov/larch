@@ -85,7 +85,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><a href="docs/skills.md#block-issue"><code>/block-issue</code></a></td>
       <td><code>&lt;ISSUE_A&gt; &lt;ISSUE_B&gt; [--repo owner/name] --operator-invoked [--triage-controlled --expected-updated-at TIMESTAMP]</code></td>
     </tr>
-    <tr><td colspan="2">Express and verify a native GitHub blocked-by relationship between two issues using the <code>addBlockedBy</code> GraphQL mutation. Live mutation requires explicit operator invocation. Triage-controlled calls add exact target freshness, protected-state, security, relation read-back, and fresh-timestamp checks.</td></tr>
+    <tr><td colspan="2">Express and verify a native blocked-by relationship between two issues: GitHub's <code>addBlockedBy</code> GraphQL mutation, or a GitLab <code>is_blocked_by</code> link on a GitLab <code>origin</code>. Live mutation requires explicit operator invocation. Triage-controlled calls add exact target freshness, protected-state, security, relation read-back, and fresh-timestamp checks.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#file-bug"><code>/file-bug</code></a></td>
@@ -163,7 +163,7 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><a href="docs/skills.md#issue"><code>/issue</code></a></td>
       <td><code>[--input-file FILE] [--intra-batch-deps-file FILE] [--blocked-by-issue N] [--title-prefix PREFIX] [--label LABEL]... [--body-file FILE] [--dry-run] [--no-dedup] [--no-dep-llm] [--sentinel-file PATH] [&lt;issue description or title&gt;]</code></td>
     </tr>
-    <tr><td colspan="2">Create one or more GitHub issues with LLM-based semantic duplicate detection and inter-issue blocker-dependency analysis over at most the 100 newest issue records. Every new issue is assigned to the GitHub user authenticated in <code>gh</code>. <code>--no-dedup</code> skips both passes; <code>--no-dep-llm</code> keeps dedup but skips the LLM dependency pass. One Rust batch owner handles deterministic ordering, creates, dependency wiring, rollback, transitive skips, and counters. Batch/wiring flags (<code>--input-file</code>, <code>--body-file</code>, <code>--blocked-by-issue</code>, <code>--intra-batch-deps-file</code>, <code>--sentinel-file</code>) are used mainly by calling skills.</td></tr>
+    <tr><td colspan="2">Create one or more GitHub or GitLab issues with LLM-based semantic duplicate detection and inter-issue blocker-dependency analysis over at most the 100 newest issue records. Every new issue is assigned to the user authenticated in <code>gh</code> (or <code>glab</code> on a GitLab <code>origin</code>), and a GitLab project without blocking links refuses dependency edges before anything is created. <code>--no-dedup</code> skips both passes; <code>--no-dep-llm</code> keeps dedup but skips the LLM dependency pass. One Rust batch owner handles deterministic ordering, creates, dependency wiring, rollback, transitive skips, and counters. Batch/wiring flags (<code>--input-file</code>, <code>--body-file</code>, <code>--blocked-by-issue</code>, <code>--intra-batch-deps-file</code>, <code>--sentinel-file</code>) are used mainly by calling skills.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#epic"><code>/epic</code></a></td>

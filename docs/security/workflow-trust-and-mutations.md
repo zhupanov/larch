@@ -500,6 +500,30 @@ credential-free `https://<host>/<project>.git` form. Every other refusal,
 such as a credential-bearing `origin`, stands. Tests use a stateful
 fake GitLab only.
 
+`/issue` and `/block-issue` also run on a GitLab `origin` through this owner,
+in `crates/larch-adapters/src/gitlab/issue_mutation/filing.rs`:
+
+- **Creating an issue** follows the GitHub create contract. Authorization
+  runs before any GitLab contact. The title, description, and labels are
+  redacted. A lifecycle title prefix and a description with an unfenced quick
+  action are refused before anything is sent. A label the project does not
+  define is dropped, because GitLab would create it. The authenticated `glab`
+  user is assigned when asked. The read-back must show the exact title,
+  description, labels, assignees, open state, and `web_url` on the client's
+  host. An issue whose answer or read-back cannot be proven is closed again as
+  an orphan.
+- **Blocking links** are `is_blocked_by` links between issues of the `origin`
+  project, written through the epic interface's linked-item operations, which
+  are idempotent and proven by read-back. Before a link, or before the first
+  create of a batch that has one, the owner proves the project's group offers
+  blocking links from its available features. GitLab 18.1 and 18.2 cannot
+  answer, and a project in a personal namespace has no group to ask. Every
+  answer other than a proven yes fails closed with `blocking-links-unavailable`,
+  so no batch is filed without the links it was promised.
+- **`--repo` names only the `origin` project.** Every `/issue` helper refuses
+  any other project, so a GitHub slug or a second GitLab project is never
+  written to by mistake.
+
 ### Local mutation safety
 
 Wire files use closed key sets, single-line values, explicit size limits,
@@ -1012,7 +1036,7 @@ older tail is explicitly reported as omitted from deduplication and dependency
 analysis. A refused fetch names its real class, including the transport-limit
 case, and never mislabels the transport bound as a network, authentication, or
 rate-limit failure. Deduplication runs through a
-read-only verdict agent that cannot mutate the repository or GitHub. Issue
+read-only verdict agent that cannot mutate the repository or the forge. Issue
 creation uses the scoped live-mutation gate and outbound redaction. Public issue
 text still requires prompt-level removal of internal URLs, PII, and sensitive
 context that token-pattern redaction does not cover.
