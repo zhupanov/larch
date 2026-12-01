@@ -218,7 +218,7 @@ fn rust_coverage_merges_every_report_with_a_prefetched_pinned_lcov_runtime() {
     assert_contains_all(
         &coverage,
         &[
-            "RUST_COVERAGE_MIN_LINES: \"88.000\"",
+            "RUST_COVERAGE_MIN_LINES: \"87.300\"",
             "pattern: rust-coverage-lcov-*",
             "tool_root=\"$RUNNER_TEMP/rust-coverage-shards/rust-coverage-lcov-tools\"",
             "sha256sum --check --strict SHA256SUMS",

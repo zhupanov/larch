@@ -1794,9 +1794,74 @@ const fn config_scope(source: gix::config::Source) -> ConfigScope {
 
 #[cfg(test)]
 mod tests {
-    use super::map_open_error;
+    use super::{map_open_error, map_status_error};
     use larch_core::RepositoryErrorKind;
     use std::path::PathBuf;
+
+    fn config_key_error() -> gix::Error {
+        gix::error::validation("Invalid configuration value")
+            .with("key", "core.bare")
+            .validation_error()
+    }
+
+    #[test]
+    fn open_errors_map_by_concrete_cause_before_class() {
+        let untrusted =
+            gix::Error::from_error(gix::discover::upwards::Error::NoTrustedGitRepository {
+                path: PathBuf::from("/work"),
+                candidate: PathBuf::from("/work/.git"),
+                required: gix::sec::Trust::Full,
+                trust: gix::sec::Trust::Reduced,
+            });
+        assert_eq!(
+            map_open_error(&untrusted).kind(),
+            RepositoryErrorKind::UntrustedRepository
+        );
+        let missing = gix::Error::from_error(gix::discover::upwards::Error::NoGitRepository {
+            path: PathBuf::from("/work"),
+        });
+        assert_eq!(
+            map_open_error(&missing).kind(),
+            RepositoryErrorKind::NotRepository
+        );
+        assert_eq!(
+            map_open_error(&config_key_error()).kind(),
+            RepositoryErrorKind::MalformedConfig
+        );
+        assert_eq!(
+            map_open_error(&gix::error::not_found("not a repository").not_found_error()).kind(),
+            RepositoryErrorKind::NotRepository
+        );
+    }
+
+    #[test]
+    fn native_io_classes_do_not_masquerade_as_repository_verdicts() {
+        for kind in [
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Other,
+        ] {
+            let failure = gix::Error::from_error(std::io::Error::from(kind));
+            assert_eq!(
+                map_open_error(&failure).kind(),
+                RepositoryErrorKind::Io,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_errors_separate_configuration_from_content_failures() {
+        assert_eq!(
+            map_status_error(&config_key_error()).kind(),
+            RepositoryErrorKind::MalformedConfig
+        );
+        let corrupt = gix::Error::from_error(std::io::Error::other("truncated index"));
+        assert_eq!(
+            map_status_error(&corrupt).kind(),
+            RepositoryErrorKind::CorruptRepository
+        );
+    }
 
     #[test]
     fn unsafe_repository_errors_do_not_render_the_path() {

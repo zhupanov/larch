@@ -329,8 +329,11 @@ follows:
   in one artifact operation. It verifies the tool checksum, archive paths,
   runtime version, exact report paths, and report count. The prepared LCOV 2.0
   merger combines the reports with five-way parallelism, then the job applies
-  the unchanged 88% line threshold to the canonical `LF`/`LH` totals in that
-  merged report without parsing the input set a second time.
+  the 87.3% line threshold to the canonical `LF`/`LH` totals in that
+  merged report without parsing the input set a second time. The threshold
+  was 88% until Rust 1.100 stopped counting error-closure and
+  closing-delimiter lines as covered by their executed call, which lowered
+  the measured rate of unchanged code by about 0.7 points.
   After coverage-target pruning, an exact cache miss in a successful
   `merge_group` full lane stages and verifies a policy-cache candidate from
   the locally prepared policy bundle. The trusted main publisher may promote
@@ -604,7 +607,7 @@ A manual dispatch with `rust_phase_overlap_benchmark=true` runs the
 `rust-phase-overlap-benchmark` matrix: three `sequential` control samples and
 three `parallel` candidate samples at one commit on `ubuntu-24.04`. Every cell
 uses the same pinned coverage tools, dependency-cache policy, test profile,
-`NEXTEST_TEST_THREADS=16`, and 88.000% line threshold. The matrix is
+`NEXTEST_TEST_THREADS=16`, and 87.300% line threshold. The matrix is
 observational and cannot mutate the protected full-mode producers. A reviewed
 workflow change is required to promote a proven phase mode.
 
@@ -884,9 +887,11 @@ merge-group candidate can be staged. Pull requests do not publish that target
 cache. The coverage execution lane caches only its pruned dependency-only
 `target/llvm-cov-target` directory, never broad `target/`.
 
-The current CI floor is 88.000% lines. It is a no-regression floor, not a
+The current CI floor is 87.300% lines. It is a no-regression floor, not a
 chosen repository target. Raise it when coverage improves. Lower it only with
-a documented reason and issue. Coverage excludes
+a documented reason and issue. The floor moved from 88.000% when Rust 1.100
+changed line counting for unchanged code; #9099 tracks the tests that restore
+88%. Coverage excludes
 the shared test-support crate, `tests/` and `fixtures/` trees, and build scripts.
 Keep that exclusion expression in the CI workflow so the coverage job stays
 reproducible.
