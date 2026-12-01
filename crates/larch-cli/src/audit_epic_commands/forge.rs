@@ -3,27 +3,27 @@
 //! On a GitLab `origin` the audit snapshots through its own verb,
 //! `gitlab-snapshot`, which reads a group epic and its direct children, in any
 //! project of the group. `persist-proposal` and `apply` select GitLab from the
-//! `origin` remote and hand their remote work to [`persist_on_gitlab`] and
-//! [`apply_on_gitlab`]: apply files every new leaf in the `origin` project with
+//! `origin` remote and run their remote work on [`on_gitlab`]'s host: apply files every new leaf in the `origin` project with
 //! the authenticated user assigned, makes it a child of the epic, applies the
 //! batch's blocking links, and proves the whole graph by read-back.
 //!
 //! The engine below runs on any [`EpicForge`] through an [`AuditForgeHost`],
-//! so the same scenarios run on GitHub's and GitLab's in-memory forges. On
+//! so the same scenarios run on GitHub's and GitLab's in-memory forges, and
+//! the live GitHub `persist-proposal` and `apply` run through it too. On
 //! GitLab an issue's `number` is its global id, because iids repeat across a
 //! group's projects, and its `reference` names it. Issue text, ledger and
 //! proposal JSON, and forge answers are untrusted data: they are hashed,
 //! compared, and re-rendered, never interpreted.
 
 use super::{
-    SnapshotOutput, fingerprints, number_graph_has_cycle, operator_authorization,
-    proposal_violation_diagnostic, verify_expected_fingerprints, verify_snapshot_source_content,
-    verify_snapshot_sources_fresh,
+    SnapshotOutput, fingerprints, is_legacy_managed_epic, number_graph_has_cycle,
+    operator_authorization, proposal_violation_diagnostic, verify_expected_fingerprints,
+    verify_snapshot_source_content, verify_snapshot_sources_fresh,
 };
 use crate::{
     github_service::ServiceFailure,
     gitlab_service::{current_gitlab_origin, with_gitlab_client},
-    issue_mutation_support::create_gitlab_with_rollback,
+    issue_mutation_support::{CreateRollback, create_gitlab_with_rollback},
 };
 use clap::Args;
 use larch_adapters::{
@@ -33,19 +33,20 @@ use larch_adapters::{
 };
 use larch_core::{
     AuditDependency, AuditDependencyNode, AuditGraphState, AuditIssue, AuditLeaf, AuditLeafState,
-    AuditLedger, AuditProposal, AuditSnapshot, AuditSource, MAX_AUDIT_SOURCES, ProcessCancellation,
-    audit_epic_label, audit_leaf_prefix, audit_leaf_requiring_redaction,
-    audit_proposal_existing_numbers,
-    epic_forge::{EpicChildren, EpicForge, ForgeProject},
+    AuditLedger, AuditProposal, AuditSnapshot, AuditSource, DONE_PREFIX, IMPLEMENTING_PREFIX,
+    MAX_AUDIT_SOURCES, ProcessCancellation, audit_epic_label, audit_leaf_prefix,
+    audit_leaf_requiring_redaction, audit_proposal_existing_numbers,
+    epic_forge::{EpicChildren, EpicForge, EpicForgeErrorKind, ForgeProject},
     first_line_opens_leaf,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
         GitLabIssue, GitLabLifecycleConfig, GitLabProject, GitLabReference, GitLabState,
         GitLabWorkItemState, GitLabWorkItemType, escape_quick_actions,
     },
-    has_proposal_marker, mark_audit_graph_in_flight, mark_audit_leaf_in_flight,
-    mark_audit_proposal_complete, record_audit_leaf_resolved_at, render_audit_snapshot,
-    replace_audit_issue_fingerprints, reset_audit_leaf_pending, validate_audit_proposal_binding,
+    has_proposal_marker, is_protected_dependency_target, mark_audit_graph_in_flight,
+    mark_audit_leaf_in_flight, mark_audit_proposal_complete, record_audit_leaf_resolved_at,
+    render_audit_snapshot, replace_audit_issue_fingerprints, reset_audit_leaf_pending,
+    validate_audit_proposal_binding,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -55,6 +56,10 @@ use std::{
 
 /// How many newest `origin` issues deduplication and recovery read, as on GitHub.
 const DEDUP_CANDIDATES: usize = 100;
+
+/// The refusal for a leaf-to-leaf edge whose dependent is protected.
+pub(super) const PROTECTED_TARGET: &str =
+    "dependency mutation refused: protected dependency target";
 
 #[derive(Args)]
 pub struct GitlabSnapshotArguments {
@@ -80,9 +85,32 @@ pub(super) enum FilingFailure {
     Unproven(String),
 }
 
+/// An issue read just before a dependency mutation on it.
+pub(super) struct DependencyTarget {
+    pub issue: AuditIssue,
+    pub labels: Vec<String>,
+    /// A larch run owns the item through a lifecycle the forge records
+    /// outside its title: a GitLab work-item status or lifecycle label.
+    pub managed: bool,
+}
+
+/// Classify a failed create: nothing was sent when only the authenticated
+/// user could not be read and no orphan was left; anything else is unproven.
+pub(super) fn filing_failure((failure, rollback): CreateRollback) -> FilingFailure {
+    let detail = format!("{}: {}", failure.error.reason(), failure.detail);
+    if failure.error.reason() == "assignee-read-failed"
+        && failure.orphan.is_none()
+        && rollback.is_none()
+    {
+        FilingFailure::NotStarted(detail)
+    } else {
+        FilingFailure::Unproven(detail)
+    }
+}
+
 /// Everything the audit needs from one forge beyond the epic interface.
 ///
-/// The live GitLab host reads and files through the GitLab client and the
+/// The live hosts read and file through each forge's client and
 /// issue-mutation owner; the scenario tests use in-memory hosts on both forges.
 pub(super) trait AuditForgeHost: Sync {
     fn forge(&self) -> &dyn EpicForge;
@@ -91,11 +119,32 @@ pub(super) trait AuditForgeHost: Sync {
     fn cancellation(&self) -> &dyn ProcessCancellation;
     /// Read the project's default branch.
     fn default_branch(&self) -> impl Future<Output = Result<String, String>> + Send;
+    /// Collect the audit snapshot of `epic` the way the `snapshot` verb did,
+    /// so persist and apply can prove it unchanged before a public mutation.
+    fn snapshot(
+        &self,
+        epic: &EpicRef,
+        default_branch: &str,
+        audited_sha: &str,
+    ) -> impl Future<Output = Result<AuditSnapshot, String>> + Send;
     /// Read the epic as an audit source.
     fn epic(&self, epic: &EpicRef) -> impl Future<Output = Result<AuditIssue, String>> + Send;
+    /// Read the issues that keep `epic` from closing, as forge references,
+    /// or `None` where the hierarchy itself gates the close. On GitHub every
+    /// child blocks its epic; GitLab's close guard refuses while a child is open.
+    fn epic_blockers(
+        &self,
+        epic: &EpicRef,
+    ) -> impl Future<Output = Result<Option<BTreeSet<String>>, String>> + Send;
     /// Read one issue in any project of the epic's group.
     fn issue(&self, item: &EpicChildRef)
     -> impl Future<Output = Result<AuditIssue, String>> + Send;
+    /// Read one issue, its labels, and its lifecycle before a dependency
+    /// mutation on it.
+    fn dependency_target(
+        &self,
+        item: &EpicChildRef,
+    ) -> impl Future<Output = Result<DependencyTarget, String>> + Send;
     /// Read the open issues among the project's newest, at most 100.
     fn newest_open_issues(&self) -> impl Future<Output = Result<Vec<AuditIssue>, String>> + Send;
     /// File one issue in the project with the authenticated user assigned,
@@ -124,7 +173,8 @@ pub(super) enum Unpublishable {
 /// quick action would be escaped and stored differently, so it is refused for
 /// a redraft. The epic interface links leaves only, so an edge to or from the
 /// epic is refused too, except `epic <- direct leaf`, which the child
-/// relation already owns.
+/// relation already owns, and so is an edge to or from any other issue that
+/// is neither a historical nor a new leaf, such as a GitHub control epic.
 pub(super) fn check_publishable(proposal: &AuditProposal) -> Result<(), Unpublishable> {
     if let Some((index, _)) = audit_leaf_requiring_redaction(proposal) {
         return Err(Unpublishable::SecuritySensitive(index));
@@ -151,6 +201,26 @@ pub(super) fn check_publishable(proposal: &AuditProposal) -> Result<(), Unpublis
     {
         return Err(Unpublishable::Refused(format!(
             "proposal-violation constraint=epic-dependency dependency={}",
+            index + 1
+        )));
+    }
+    let leaf = |node: &AuditDependencyNode| match node {
+        AuditDependencyNode::Existing { number } => {
+            proposal.historical_leaf_numbers.contains(number)
+        }
+        AuditDependencyNode::New { .. } => true,
+    };
+    if let Some(index) = proposal
+        .dependencies
+        .iter()
+        .chain(&proposal.remove_dependencies)
+        .position(|edge| {
+            !is_epic_child_edge(proposal, edge)
+                && (!leaf(&edge.dependent) || !leaf(&edge.prerequisite))
+        })
+    {
+        return Err(Unpublishable::Refused(format!(
+            "proposal-violation constraint=non-leaf-dependency dependency={}",
             index + 1
         )));
     }
@@ -271,19 +341,27 @@ impl ItemRefs {
     }
 }
 
-/// Refuse an epic that is closed or that `/epic` does not manage.
-fn validate_epic(epic: &AuditIssue) -> Result<(), String> {
+/// Refuse an epic that is closed or that `/epic` does not manage. A GitHub
+/// epic that predates the proposal marker is managed when it lists its
+/// leaves; GitLab epics never predate it.
+fn validate_epic(host: &impl AuditForgeHost, epic: &AuditIssue) -> Result<(), String> {
     if epic.state != "open" {
         return Err("epic target is not open".to_owned());
     }
-    if !has_proposal_marker(&epic.body) {
+    let legacy =
+        matches!(host.project(), ForgeProject::GitHub(_)) && is_legacy_managed_epic(&epic.body);
+    if !has_proposal_marker(&epic.body) && !legacy {
         return Err("epic target is not a managed epic".to_owned());
     }
     Ok(())
 }
 
-fn title_names_leaf(title: &str, epic: &str) -> bool {
+/// Report whether `title` names a leaf of `epic`, behind any lifecycle prefix.
+pub(super) fn title_names_leaf(title: &str, epic: &str) -> bool {
     title
+        .strip_prefix(IMPLEMENTING_PREFIX)
+        .or_else(|| title.strip_prefix(DONE_PREFIX))
+        .unwrap_or(title)
         .strip_prefix(&audit_leaf_prefix(epic))
         .is_some_and(|rest| !rest.trim().is_empty())
 }
@@ -312,7 +390,7 @@ pub(super) async fn collect_snapshot(
         return Err("repository default branch changed during snapshot".to_owned());
     }
     let parent = host.epic(epic).await?;
-    validate_epic(&parent)?;
+    validate_epic(host, &parent)?;
     let children = read_children(host, epic).await?;
     if children.leaves.len() >= MAX_AUDIT_SOURCES {
         return Err("audit history exceeds the bounded source contract".to_owned());
@@ -367,8 +445,9 @@ async fn verify_snapshot_unchanged(
         snapshot.epic.number,
         &snapshot.epic.reference,
     )?;
-    let live =
-        collect_snapshot(host, &epic, &snapshot.default_branch, &snapshot.audited_sha).await?;
+    let live = host
+        .snapshot(&epic, &snapshot.default_branch, &snapshot.audited_sha)
+        .await?;
     if live == *snapshot {
         Ok(())
     } else {
@@ -471,6 +550,9 @@ impl<H: AuditForgeHost> ApplyRun<'_, H> {
             }
             Unpublishable::Refused(detail) => detail,
         })?;
+        if proposal.graph_state == AuditGraphState::Pending {
+            self.guard_existing_dependents(proposal).await?;
+        }
         for leaf in proposal.leaves.clone() {
             match leaf.state {
                 AuditLeafState::Pending => self.file_pending(proposal, &leaf).await?,
@@ -522,7 +604,7 @@ impl<H: AuditForgeHost> ApplyRun<'_, H> {
     ) -> Result<(), String> {
         let refs = self.refs(proposal)?;
         let parent = self.host.epic(&refs.epic).await?;
-        validate_epic(&parent)?;
+        validate_epic(self.host, &parent)?;
         if current.get(&proposal.epic) != Some(&parent) {
             return Err("epic changed during the pre-mutation graph check".to_owned());
         }
@@ -682,6 +764,8 @@ impl<H: AuditForgeHost> ApplyRun<'_, H> {
             }
             let dependent = refs.node(proposal, &edge.dependent)?;
             let prerequisite = refs.node(proposal, &edge.prerequisite)?;
+            self.guard_dependency_target(proposal, &edge.dependent, &dependent)
+                .await?;
             let forge = self.host.forge();
             let result = if add {
                 forge
@@ -692,21 +776,83 @@ impl<H: AuditForgeHost> ApplyRun<'_, H> {
                     .remove_leaf_blocker(&dependent, &prerequisite, self.host.cancellation())
                     .await
             };
-            let _ = result.map_err(|error| format!("dependency mutation failed: {error}"))?;
+            let _ = result.map_err(|error| {
+                if error.kind() == EpicForgeErrorKind::Ambiguous {
+                    "dependency mutation was not proven by read-back".to_owned()
+                } else {
+                    format!("dependency mutation failed: {error}")
+                }
+            })?;
         }
         Ok(())
     }
 
-    /// Prove the final graph by read-back: exactly the expected children,
-    /// every resolved leaf's text, every declared link present and every
-    /// removed one absent, no blocker on an independent new leaf, and no cycle.
+    /// Refuse to rewire a leaf that changed identity, closed, or is being
+    /// designed, implemented, or clarified, whether its forge records that
+    /// in the title, a label, a status, or a body marker.
+    async fn guard_dependency_target(
+        &self,
+        proposal: &AuditProposal,
+        node: &AuditDependencyNode,
+        item: &EpicChildRef,
+    ) -> Result<(), String> {
+        let expected_id = match node {
+            AuditDependencyNode::Existing { number } => proposal
+                .expected_issues
+                .iter()
+                .find(|issue| issue.number == *number)
+                .map(|issue| issue.id),
+            AuditDependencyNode::New { identity } => proposal
+                .leaves
+                .iter()
+                .find(|leaf| leaf.identity == *identity)
+                .map(|leaf| leaf.issue_id),
+        };
+        let target = self.host.dependency_target(item).await?;
+        let issue = &target.issue;
+        if expected_id != Some(issue.id) || issue.state != "open" {
+            return Err("dependency target changed before mutation".to_owned());
+        }
+        if target.managed
+            || is_protected_dependency_target(true, &target.labels, &issue.title, &issue.body)
+        {
+            return Err(PROTECTED_TARGET.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Check every existing dependent of the batch before anything is filed,
+    /// so a protected leaf refuses the batch before its first public mutation.
+    async fn guard_existing_dependents(&self, proposal: &AuditProposal) -> Result<(), String> {
+        let refs = self.refs(proposal)?;
+        for edge in proposal
+            .remove_dependencies
+            .iter()
+            .chain(&proposal.dependencies)
+        {
+            if is_epic_child_edge(proposal, edge)
+                || !matches!(edge.dependent, AuditDependencyNode::Existing { .. })
+            {
+                continue;
+            }
+            let item = refs.node(proposal, &edge.dependent)?;
+            self.guard_dependency_target(proposal, &edge.dependent, &item)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Prove the final graph by read-back: exactly the expected children, each
+    /// gating the epic's close, every resolved leaf's text, every declared
+    /// link present and every removed one absent, no blocker on an
+    /// independent new leaf, and no cycle.
     async fn verify_final(
         &self,
         proposal: &AuditProposal,
         current: &BTreeMap<u64, AuditIssue>,
     ) -> Result<(), String> {
         let refs = self.refs(proposal)?;
-        validate_epic(&self.host.epic(&refs.epic).await?)?;
+        validate_epic(self.host, &self.host.epic(&refs.epic).await?)?;
         verify_snapshot_source_content(self.snapshot, current)?;
         verify_expected_fingerprints(proposal, current)?;
         let mut expected = BTreeSet::new();
@@ -736,6 +882,11 @@ impl<H: AuditForgeHost> ApplyRun<'_, H> {
             .collect::<BTreeMap<_, _>>();
         if blockers.keys().cloned().collect::<BTreeSet<_>>() != expected {
             return Err("the epic's final children differ from the persisted batch".to_owned());
+        }
+        if let Some(gate) = self.host.epic_blockers(&refs.epic).await?
+            && !expected.is_subset(&gate)
+        {
+            return Err("every direct audit leaf must block its epic".to_owned());
         }
         let blocks = |edge: &AuditDependency| -> Result<bool, String> {
             let dependent = refs.node(proposal, &edge.dependent)?.to_string();
@@ -799,7 +950,7 @@ impl<H: AuditForgeHost> ApplyRun<'_, H> {
 }
 
 /// The live GitLab host for one `origin`.
-struct LiveAuditHost<'a> {
+pub(super) struct LiveAuditHost<'a> {
     client: &'a GitLabClient,
     owner: GitLabIssueMutationOwner<'a>,
     forge: GitLabEpicForge<'a>,
@@ -809,6 +960,48 @@ struct LiveAuditHost<'a> {
 }
 
 impl LiveAuditHost<'_> {
+    /// Read one issue with its labels, refusing one less visible than `origin`.
+    async fn read(&self, item: &EpicChildRef) -> Result<(AuditIssue, Vec<String>), String> {
+        let EpicChildRef::GitLab { project, iid } = item else {
+            return Err("not a GitLab issue".to_owned());
+        };
+        let issue = self
+            .client
+            .issue(project, *iid, self.cancellation)
+            .await
+            .map_err(|error| error.to_string())?;
+        if issue.iid != *iid {
+            return Err(format!("GitLab answered {item} with another issue"));
+        }
+        // Corrective leaves quoting this issue are filed in the `origin`
+        // project, so its text must already be visible to everyone who can
+        // read that project.
+        if issue.confidential {
+            return Err(format!("{item} is confidential; audit this epic privately"));
+        }
+        if *project != self.origin.project {
+            let visibility = async |path| {
+                self.client
+                    .project(path, self.cancellation)
+                    .await
+                    .map(|project| issue_visibility(&project))
+                    .map_err(|error| error.to_string())
+            };
+            let origin = visibility(&self.origin.project).await?;
+            let child = visibility(project).await?;
+            if !visible_from(origin, child) {
+                return Err(format!(
+                    "{item} is in a project less visible than {}; audit this epic privately",
+                    self.origin.project
+                ));
+            }
+        }
+        let labels = issue.labels.clone();
+        let mut audited = self.audit_issue(issue);
+        audited.reference = item.to_string();
+        Ok((audited, labels))
+    }
+
     fn audit_issue(&self, issue: GitLabIssue) -> AuditIssue {
         AuditIssue {
             number: issue.id,
@@ -851,6 +1044,22 @@ impl AuditForgeHost for LiveAuditHost<'_> {
             .ok_or_else(|| "GitLab reported no default branch".to_owned())
     }
 
+    async fn snapshot(
+        &self,
+        epic: &EpicRef,
+        default_branch: &str,
+        audited_sha: &str,
+    ) -> Result<AuditSnapshot, String> {
+        collect_snapshot(self, epic, default_branch, audited_sha).await
+    }
+
+    fn epic_blockers(
+        &self,
+        _epic: &EpicRef,
+    ) -> impl Future<Output = Result<Option<BTreeSet<String>>, String>> + Send {
+        std::future::ready(Ok(None))
+    }
+
     async fn epic(&self, epic: &EpicRef) -> Result<AuditIssue, String> {
         let EpicRef::GitLab { group, iid } = epic else {
             return Err("not a GitLab epic".to_owned());
@@ -890,43 +1099,25 @@ impl AuditForgeHost for LiveAuditHost<'_> {
     }
 
     async fn issue(&self, item: &EpicChildRef) -> Result<AuditIssue, String> {
+        Ok(self.read(item).await?.0)
+    }
+
+    async fn dependency_target(&self, item: &EpicChildRef) -> Result<DependencyTarget, String> {
         let EpicChildRef::GitLab { project, iid } = item else {
             return Err("not a GitLab issue".to_owned());
         };
-        let issue = self
-            .client
-            .issue(project, *iid, self.cancellation)
+        let (issue, labels) = self.read(item).await?;
+        let managed = self
+            .owner
+            .read_lifecycle(project.as_namespace(), *iid, self.cancellation)
             .await
-            .map_err(|error| error.to_string())?;
-        if issue.iid != *iid {
-            return Err(format!("GitLab answered {item} with another issue"));
-        }
-        // Corrective leaves quoting this issue are filed in the `origin`
-        // project, so its text must already be visible to everyone who can
-        // read that project.
-        if issue.confidential {
-            return Err(format!("{item} is confidential; audit this epic privately"));
-        }
-        if *project != self.origin.project {
-            let visibility = async |path| {
-                self.client
-                    .project(path, self.cancellation)
-                    .await
-                    .map(|project| issue_visibility(&project))
-                    .map_err(|error| error.to_string())
-            };
-            let origin = visibility(&self.origin.project).await?;
-            let child = visibility(project).await?;
-            if !visible_from(origin, child) {
-                return Err(format!(
-                    "{item} is in a project less visible than {}; audit this epic privately",
-                    self.origin.project
-                ));
-            }
-        }
-        let mut audited = self.audit_issue(issue);
-        audited.reference = item.to_string();
-        Ok(audited)
+            .map_err(|error| format!("cannot read {item}'s lifecycle: {}", error.reason()))?
+            .is_managed();
+        Ok(DependencyTarget {
+            issue,
+            labels,
+            managed,
+        })
     }
 
     async fn newest_open_issues(&self) -> Result<Vec<AuditIssue>, String> {
@@ -963,17 +1154,7 @@ impl AuditForgeHost for LiveAuditHost<'_> {
             &request,
         )
         .await
-        .map_err(|(failure, rollback)| {
-            let detail = format!("{}: {}", failure.error.reason(), failure.detail);
-            if failure.error.reason() == "assignee-read-failed"
-                && failure.orphan.is_none()
-                && rollback.is_none()
-            {
-                FilingFailure::NotStarted(detail)
-            } else {
-                FilingFailure::Unproven(detail)
-            }
-        })?;
+        .map_err(filing_failure)?;
         self.issue(&EpicChildRef::GitLab {
             project: self.origin.project.clone(),
             iid: created.number,
@@ -1011,15 +1192,19 @@ fn visible_from(origin: Option<&str>, child: Option<&str>) -> bool {
     rank(child, 0) >= rank(origin, 2)
 }
 
-/// Run one step on the live GitLab host for `origin`.
-fn on_gitlab<T>(
+/// Run one step on the live GitLab host for `origin`. The host reads
+/// lifecycle state through the configured status and label names, so a
+/// malformed setting refuses the run.
+pub(super) fn on_gitlab<T>(
     origin: &GitLabOrigin,
     step: impl AsyncFnOnce(&LiveAuditHost<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
+    let lifecycle = GitLabLifecycleConfig::from_lookup(|name| std::env::var(name).ok())
+        .map_err(|error| error.to_string())?;
     with_gitlab_client(origin, async |client, cancellation| {
         let host = LiveAuditHost {
             client,
-            owner: GitLabIssueMutationOwner::new(client, GitLabLifecycleConfig::default()),
+            owner: GitLabIssueMutationOwner::new(client, lifecycle),
             forge: GitLabEpicForge::new(client),
             origin,
             project: ForgeProject::GitLab(origin.project.clone()),
@@ -1058,40 +1243,21 @@ pub(super) fn gitlab_snapshot(arguments: &GitlabSnapshotArguments) -> Result<(),
     })
 }
 
-/// Bind a checked batch to the live GitLab epic, returning how many pending
-/// leaves an exact open issue already files.
-pub(super) fn persist_on_gitlab(
-    origin: &GitLabOrigin,
-    snapshot: &AuditSnapshot,
-    proposal: &mut AuditProposal,
-) -> Result<usize, String> {
-    if let Err(Unpublishable::Refused(detail)) = check_publishable(proposal) {
-        eprintln!("audit-epic: {detail}");
-        return Err("invalid-audit-proposal".to_owned());
-    }
-    eprintln!("audit-epic: persist-proposal verifying snapshot and reading open issues");
-    on_gitlab(origin, async |host| {
-        persist_remote(host, snapshot, proposal).await
-    })
-}
-
-/// Apply one persisted batch to the live GitLab epic.
-pub(super) fn apply_on_gitlab(
-    origin: &GitLabOrigin,
+/// Apply one persisted batch through `host`, saving the proposal after each step.
+pub(super) async fn apply_batch(
+    host: &impl AuditForgeHost,
     (snapshot, ledger): (&AuditSnapshot, &AuditLedger),
     proposal: &mut AuditProposal,
     save: &(dyn Fn(&AuditProposal) -> Result<(), String> + Sync),
 ) -> Result<(), String> {
-    on_gitlab(origin, async |host| {
-        ApplyRun {
-            host,
-            snapshot,
-            ledger,
-            save,
-        }
-        .apply(proposal)
-        .await
-    })
+    ApplyRun {
+        host,
+        snapshot,
+        ledger,
+        save,
+    }
+    .apply(proposal)
+    .await
 }
 
 #[cfg(test)]

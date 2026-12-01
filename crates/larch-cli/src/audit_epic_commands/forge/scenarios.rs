@@ -1,23 +1,28 @@
 //! `/audit-epic` on both forges against the in-memory epic forge.
 //!
-//! Every scenario runs on GitHub and on GitLab through the same engine: a
-//! passing audit, a corrective batch, deduplication against an open leaf, and
-//! a refused security-sensitive gap. GitLab scenarios also cover a child in
-//! another project of the group, the GitLab-only drafting refusals, and
-//! recovery of a leaf whose filing never started or was never proven.
+//! Every shared scenario runs on GitHub and on GitLab through the same engine
+//! and asserts the same outcome: a passing audit, a corrective batch,
+//! deduplication against an open leaf, a refused security-sensitive gap,
+//! refused out-of-scope edges, a protected leaf that keeps its dependencies,
+//! and recovery after a partial apply (pending, in-flight, and resolved
+//! leaves). Where the forges' models differ, the scenario names the
+//! difference: on GitHub every child also blocks its epic, while GitLab's
+//! hierarchy and close guard gate the epic. GitLab scenarios also cover a
+//! child in another project of the group and the GitLab-only quick-action
+//! refusal.
 
 #[cfg(test)]
 mod audit_epic_forge_scenarios {
     use super::super::{
-        ApplyRun, AuditForgeHost, FilingFailure, Unpublishable, check_publishable,
-        collect_snapshot, persist_remote,
+        ApplyRun, AuditForgeHost, DependencyTarget, FilingFailure, PROTECTED_TARGET, Unpublishable,
+        check_publishable, collect_snapshot, persist_remote,
     };
     use larch_core::{
         AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AuditDependency, AuditDependencyNode,
         AuditGraphState, AuditIssue, AuditLeafDraft, AuditLeafState, AuditLedger, AuditLedgerEntry,
-        AuditProposal, AuditProposalDraft, AuditSnapshot, ProcessCancellation, RequirementStatus,
-        audit_epic_label, audit_leaf_identity, audit_snapshot_sha256, audit_source_items,
-        diagnose_audit_proposal,
+        AuditProposal, AuditProposalDraft, AuditSnapshot, IMPLEMENTING_PREFIX, ProcessCancellation,
+        RequirementStatus, audit_epic_label, audit_leaf_identity, audit_snapshot_sha256,
+        audit_source_items, diagnose_audit_proposal,
         epic_forge::{EpicForge, ForgeProject},
         epic_leaf_opening_text,
         forge::{EpicChildRef, EpicRef},
@@ -25,7 +30,7 @@ mod audit_epic_forge_scenarios {
     };
     use larch_test_support::{EpicScenarioWorld, FakeEpicForge, NeverCancelled};
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         future::{Future, ready},
         sync::{
             Mutex,
@@ -48,6 +53,7 @@ mod audit_epic_forge_scenarios {
         world: EpicScenarioWorld,
         gitlab: bool,
         issues: Mutex<BTreeMap<String, AuditIssue>>,
+        labels: Mutex<BTreeMap<String, Vec<String>>>,
         /// Every issue filed with the authenticated user assigned.
         assigned: Mutex<Vec<String>>,
         assignee_unreadable: AtomicBool,
@@ -63,6 +69,7 @@ mod audit_epic_forge_scenarios {
                 world,
                 gitlab,
                 issues: Mutex::new(BTreeMap::new()),
+                labels: Mutex::new(BTreeMap::new()),
                 assigned: Mutex::new(Vec::new()),
                 assignee_unreadable: AtomicBool::new(false),
                 unproven: AtomicBool::new(false),
@@ -170,6 +177,28 @@ mod audit_epic_forge_scenarios {
             item
         }
 
+        fn label_issue(&self, item: &EpicChildRef, label: &str) {
+            self.labels
+                .lock()
+                .expect("lock")
+                .insert(item.to_string(), vec![label.to_owned()]);
+        }
+
+        /// The epic's children that also block it: every child on GitHub,
+        /// none on GitLab, whose hierarchy gates the epic instead.
+        fn epic_gate(&self) -> Vec<String> {
+            self.forge.epic_blocked_by(&self.world.epic)
+        }
+
+        fn children(&self) -> BTreeSet<String> {
+            block_on(self.forge.list_children(&self.world.epic, &NeverCancelled))
+                .expect("children")
+                .leaves
+                .iter()
+                .map(|leaf| leaf.reference.to_string())
+                .collect()
+        }
+
         fn child_count(&self) -> usize {
             block_on(self.forge.list_children(&self.world.epic, &NeverCancelled))
                 .expect("children")
@@ -193,6 +222,53 @@ mod audit_epic_forge_scenarios {
 
         fn default_branch(&self) -> impl Future<Output = Result<String, String>> + Send {
             ready(Ok("main".to_owned()))
+        }
+
+        async fn snapshot(
+            &self,
+            epic: &EpicRef,
+            default_branch: &str,
+            audited_sha: &str,
+        ) -> Result<AuditSnapshot, String> {
+            collect_snapshot(self, epic, default_branch, audited_sha).await
+        }
+
+        fn epic_blockers(
+            &self,
+            epic: &EpicRef,
+        ) -> impl Future<Output = Result<Option<BTreeSet<String>>, String>> + Send {
+            ready(Ok((!self.gitlab).then(|| {
+                self.forge.epic_blocked_by(epic).into_iter().collect()
+            })))
+        }
+
+        /// A GitLab item a larch run owns carries the `larch::implementing`
+        /// lifecycle label; a GitHub one carries the title prefix instead.
+        fn dependency_target(
+            &self,
+            item: &EpicChildRef,
+        ) -> impl Future<Output = Result<DependencyTarget, String>> + Send {
+            let labels = self
+                .labels
+                .lock()
+                .expect("lock")
+                .get(&item.to_string())
+                .cloned()
+                .unwrap_or_default();
+            ready(
+                self.issues
+                    .lock()
+                    .expect("lock")
+                    .get(&item.to_string())
+                    .cloned()
+                    .map(|issue| DependencyTarget {
+                        issue,
+                        managed: self.gitlab
+                            && labels.iter().any(|label| label == "larch::implementing"),
+                        labels,
+                    })
+                    .ok_or_else(|| format!("no issue {item}")),
+            )
         }
 
         async fn epic(&self, epic: &EpicRef) -> Result<AuditIssue, String> {
@@ -370,6 +446,38 @@ mod audit_epic_forge_scenarios {
         (outcome, saved.into_inner().expect("lock"))
     }
 
+    /// Apply `proposal` with a save that fails after `saves` succeed, as an
+    /// interrupted run would, returning the outcome and the last saved proposal.
+    fn apply_interrupted(
+        host: &FakeHost,
+        snapshot: &AuditSnapshot,
+        ledger: &AuditLedger,
+        proposal: &mut AuditProposal,
+        saves: usize,
+    ) -> (Result<(), String>, Option<AuditProposal>) {
+        let record = Mutex::new((0, None));
+        let save = |current: &AuditProposal| {
+            let mut guard = record.lock().expect("lock");
+            if guard.0 == saves {
+                return Err("interrupted".to_owned());
+            }
+            guard.0 += 1;
+            guard.1 = Some(current.clone());
+            drop(guard);
+            Ok(())
+        };
+        let outcome = block_on(
+            ApplyRun {
+                host,
+                snapshot,
+                ledger,
+                save: &save,
+            }
+            .apply(proposal),
+        );
+        (outcome, record.into_inner().expect("lock").1)
+    }
+
     fn both_forges(scenario: impl Fn(FakeHost)) {
         scenario(FakeHost::github());
         scenario(FakeHost::gitlab());
@@ -390,6 +498,15 @@ mod audit_epic_forge_scenarios {
             assert!(proposal.complete);
             assert!(host.assigned.lock().expect("lock").is_empty());
             assert_eq!(host.child_count(), 3);
+            let gate: BTreeSet<String> = host.epic_gate().into_iter().collect();
+            assert_eq!(
+                gate,
+                if host.gitlab {
+                    BTreeSet::new()
+                } else {
+                    host.children()
+                }
+            );
             // A completed proposal only re-proves the graph.
             assert_eq!(apply(&host, &snapshot, &ledger, &mut proposal).0, Ok(()));
         });
@@ -410,10 +527,17 @@ mod audit_epic_forge_scenarios {
                     dependent: new_node(&second),
                     prerequisite: new_node(&first),
                 },
-                // The child relation owns this edge, so it is skipped.
+                // The child relation owns both edges, so they are skipped
+                // even on a managed epic a lifecycle precondition would refuse.
+                AuditDependency {
+                    dependent: epic.clone(),
+                    prerequisite: new_node(&first),
+                },
                 AuditDependency {
                     dependent: epic,
-                    prerequisite: new_node(&first),
+                    prerequisite: AuditDependencyNode::Existing {
+                        number: snapshot.historical_leaf_numbers[0],
+                    },
                 },
             ];
             let (mut proposal, reused) = persist(
@@ -457,6 +581,15 @@ mod audit_epic_forge_scenarios {
             };
             assert_eq!(blockers(&filed[0]), Vec::<String>::new());
             assert_eq!(blockers(&filed[1]), [filed[0].clone()]);
+            let gate: BTreeSet<String> = host.epic_gate().into_iter().collect();
+            assert_eq!(
+                gate,
+                if host.gitlab {
+                    BTreeSet::new()
+                } else {
+                    host.children()
+                }
+            );
             // A second run finds the transaction complete and files nothing.
             assert_eq!(apply(&host, &snapshot, &ledger, &mut proposal).0, Ok(()));
             assert_eq!(host.assigned.lock().expect("lock").len(), 2);
@@ -597,6 +730,17 @@ mod audit_epic_forge_scenarios {
             block_on(collect_snapshot(&host, &host.world.epic, "main", SHA)),
             Err("epic target is not a managed epic".to_owned())
         );
+        // A leaf list without the proposal record marks only a GitHub epic
+        // that predates the record; GitLab epics never do.
+        let legacy = "## Leaf issues\n\n- #3\n";
+        host.forge.set_epic_body(&host.world.epic, legacy);
+        assert_eq!(
+            block_on(collect_snapshot(&host, &host.world.epic, "main", SHA)),
+            Err("epic target is not a managed epic".to_owned())
+        );
+        let github = FakeHost::github();
+        github.forge.set_epic_body(&github.world.epic, legacy);
+        assert!(block_on(collect_snapshot(&github, &github.world.epic, "main", SHA)).is_ok());
         assert_eq!(
             block_on(collect_snapshot(&host, &host.world.epic, "develop", SHA)),
             Err("repository default branch changed during snapshot".to_owned())
@@ -604,52 +748,264 @@ mod audit_epic_forge_scenarios {
     }
 
     #[test]
-    fn a_changed_snapshot_stops_the_batch_before_mutation() {
-        let host = FakeHost::gitlab();
-        let snapshot = snapshot(&host);
-        let ledger = ledger(&snapshot, 1);
-        let only = leaf(&snapshot, "Add the parser", "", 0);
-        let (mut proposal, _) =
-            persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new())).expect("persist");
-        host.put(&host.world.open_leaf, "Retitled", "Body.", true);
-        assert_eq!(
-            apply(&host, &snapshot, &ledger, &mut proposal).0,
-            Err("audit snapshot changed before public mutation".to_owned())
-        );
-        assert!(host.assigned.lock().expect("lock").is_empty());
+    fn a_changed_snapshot_stops_the_batch_before_mutation_on_both_forges() {
+        both_forges(|host| {
+            let snapshot = snapshot(&host);
+            let ledger = ledger(&snapshot, 1);
+            let only = leaf(&snapshot, "Add the parser", "", 0);
+            let (mut proposal, _) =
+                persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new()))
+                    .expect("persist");
+            host.put(&host.world.open_leaf, "Retitled", "Body.", true);
+            assert_eq!(
+                apply(&host, &snapshot, &ledger, &mut proposal).0,
+                Err("audit snapshot changed before public mutation".to_owned())
+            );
+            assert!(host.assigned.lock().expect("lock").is_empty());
+        });
     }
 
     #[test]
-    fn an_unstarted_filing_resets_to_pending_and_an_unproven_one_recovers() {
-        let host = FakeHost::gitlab();
-        let snapshot = snapshot(&host);
-        let ledger = ledger(&snapshot, 1);
-        let only = leaf(&snapshot, "Add the parser", "", 0);
-        let (mut proposal, _) =
-            persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new())).expect("persist");
-        host.assignee_unreadable.store(true, Ordering::SeqCst);
-        let (outcome, saved) = apply(&host, &snapshot, &ledger, &mut proposal);
-        assert!(
-            outcome
-                .expect_err("not started")
-                .contains("reset to pending")
-        );
-        assert_eq!(
-            saved.expect("saved").leaves[0].state,
-            AuditLeafState::Pending
-        );
-        host.assignee_unreadable.store(false, Ordering::SeqCst);
-        host.unproven.store(true, Ordering::SeqCst);
-        let (outcome, saved) = apply(&host, &snapshot, &ledger, &mut proposal);
-        assert!(outcome.expect_err("unproven").contains("remains in-flight"));
-        assert_eq!(
-            saved.expect("saved").leaves[0].state,
-            AuditLeafState::InFlight
-        );
-        // The resumed run binds the one exact issue the unproven create left.
-        host.unproven.store(false, Ordering::SeqCst);
-        assert_eq!(apply(&host, &snapshot, &ledger, &mut proposal).0, Ok(()));
-        assert!(proposal.complete);
-        assert_eq!(host.child_count(), 4);
+    fn an_unstarted_filing_resets_to_pending_and_an_unproven_one_recovers_on_both_forges() {
+        both_forges(|host| {
+            let snapshot = snapshot(&host);
+            let ledger = ledger(&snapshot, 1);
+            let only = leaf(&snapshot, "Add the parser", "", 0);
+            let (mut proposal, _) =
+                persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new()))
+                    .expect("persist");
+            host.assignee_unreadable.store(true, Ordering::SeqCst);
+            let (outcome, saved) = apply(&host, &snapshot, &ledger, &mut proposal);
+            assert!(
+                outcome
+                    .expect_err("not started")
+                    .contains("reset to pending")
+            );
+            assert_eq!(
+                saved.expect("saved").leaves[0].state,
+                AuditLeafState::Pending
+            );
+            host.assignee_unreadable.store(false, Ordering::SeqCst);
+            host.unproven.store(true, Ordering::SeqCst);
+            let (outcome, saved) = apply(&host, &snapshot, &ledger, &mut proposal);
+            assert!(outcome.expect_err("unproven").contains("remains in-flight"));
+            assert_eq!(
+                saved.expect("saved").leaves[0].state,
+                AuditLeafState::InFlight
+            );
+            // The resumed run binds the one exact issue the unproven create left.
+            host.unproven.store(false, Ordering::SeqCst);
+            assert_eq!(apply(&host, &snapshot, &ledger, &mut proposal).0, Ok(()));
+            assert!(proposal.complete);
+            assert_eq!(host.child_count(), 4);
+            assert!(host.assigned.lock().expect("lock").is_empty());
+        });
+    }
+
+    #[test]
+    fn a_run_interrupted_after_filing_resumes_without_filing_again_on_both_forges() {
+        both_forges(|host| {
+            let snapshot = snapshot(&host);
+            let ledger = ledger(&snapshot, 1);
+            let only = leaf(&snapshot, "Add the parser", "", 0);
+            let (mut proposal, _) =
+                persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new()))
+                    .expect("persist");
+            // Saves: in flight, resolved; the third, entering the graph, fails.
+            let (outcome, saved) = apply_interrupted(&host, &snapshot, &ledger, &mut proposal, 2);
+            assert_eq!(outcome, Err("interrupted".to_owned()));
+            let mut resumed = saved.expect("saved");
+            assert_eq!(resumed.leaves[0].state, AuditLeafState::Resolved);
+            assert_eq!(resumed.graph_state, AuditGraphState::Pending);
+            assert_eq!(host.assigned.lock().expect("lock").len(), 1);
+            assert_eq!(apply(&host, &snapshot, &ledger, &mut resumed).0, Ok(()));
+            assert!(resumed.complete);
+            assert_eq!(host.assigned.lock().expect("lock").len(), 1);
+            assert_eq!(host.child_count(), 4);
+            // A run interrupted while wiring the graph resumes the same way.
+            let snapshot = self::snapshot(&host);
+            let ledger = self::ledger(&snapshot, 1);
+            let again = leaf(&snapshot, "Add the lexer", "", 0);
+            let (mut proposal, _) =
+                persist(&host, &snapshot, &ledger, &draft(vec![again], Vec::new()))
+                    .expect("persist");
+            let (outcome, saved) = apply_interrupted(&host, &snapshot, &ledger, &mut proposal, 4);
+            assert_eq!(outcome, Err("interrupted".to_owned()));
+            let mut resumed = saved.expect("saved");
+            assert_eq!(resumed.graph_state, AuditGraphState::InFlight);
+            assert_eq!(apply(&host, &snapshot, &ledger, &mut resumed).0, Ok(()));
+            assert!(resumed.complete);
+            assert_eq!(host.assigned.lock().expect("lock").len(), 2);
+            assert_eq!(host.child_count(), 5);
+        });
+    }
+
+    #[test]
+    fn a_protected_leaf_keeps_its_dependencies_on_both_forges() {
+        for protect in ["lifecycle", "marker", "label"] {
+            both_forges(|host| {
+                let label = host.label();
+                let target = host.world.open_leaf.clone();
+                let opening = epic_leaf_opening_text(&label);
+                match protect {
+                    // Each forge records a run that owns a leaf its own way.
+                    "lifecycle" if host.gitlab => {
+                        host.label_issue(&target, "larch::implementing");
+                    }
+                    "lifecycle" => host.put(
+                        &target,
+                        &format!("{IMPLEMENTING_PREFIX}[LEAF OF {label}] Part 1"),
+                        &format!("{opening}\n\nDo part 1."),
+                        true,
+                    ),
+                    "marker" => host.put(
+                        &target,
+                        &format!("[LEAF OF {label}] Part 1"),
+                        &format!("{opening}\n\n<!-- larch:plan -->\nDo part 1."),
+                        true,
+                    ),
+                    _ => host.label_issue(&target, "needs-clarification"),
+                }
+                let snapshot = snapshot(&host);
+                let ledger = ledger(&snapshot, 1);
+                let only = leaf(&snapshot, "Add the parser", "", 0);
+                let edge = AuditDependency {
+                    dependent: AuditDependencyNode::Existing {
+                        number: FakeHost::number(&target),
+                    },
+                    prerequisite: new_node(&only),
+                };
+                let (mut proposal, _) =
+                    persist(&host, &snapshot, &ledger, &draft(vec![only], vec![edge]))
+                        .expect("persist");
+                let (outcome, _) = apply(&host, &snapshot, &ledger, &mut proposal);
+                assert_eq!(outcome, Err(PROTECTED_TARGET.to_owned()), "{protect}");
+                // The refusal comes before the batch's first public mutation.
+                assert!(!proposal.complete);
+                assert!(host.assigned.lock().expect("lock").is_empty(), "{protect}");
+                assert_eq!(host.child_count(), 3, "{protect}");
+                let children =
+                    block_on(host.forge.list_children(&host.world.epic, &NeverCancelled))
+                        .expect("children");
+                let protected = children
+                    .leaves
+                    .iter()
+                    .find(|leaf| leaf.reference == target)
+                    .expect("leaf");
+                assert!(protected.blockers.is_empty(), "{protect}");
+            });
+        }
+    }
+
+    #[test]
+    fn security_words_on_a_leaf_never_stop_its_rewiring_on_both_forges() {
+        both_forges(|host| {
+            let label = host.label();
+            let target = host.world.open_leaf.clone();
+            host.put(
+                &target,
+                &format!("[LEAF OF {label}] Preserve secret-scrub guarantees"),
+                &format!(
+                    "{}\n\nDocument credential redaction.",
+                    epic_leaf_opening_text(&label)
+                ),
+                true,
+            );
+            let snapshot = snapshot(&host);
+            let ledger = ledger(&snapshot, 1);
+            let only = leaf(&snapshot, "Add the parser", "", 0);
+            let edge = AuditDependency {
+                dependent: AuditDependencyNode::Existing {
+                    number: FakeHost::number(&target),
+                },
+                prerequisite: new_node(&only),
+            };
+            let (mut proposal, _) =
+                persist(&host, &snapshot, &ledger, &draft(vec![only], vec![edge]))
+                    .expect("persist");
+            assert_eq!(apply(&host, &snapshot, &ledger, &mut proposal).0, Ok(()));
+            assert!(proposal.complete);
+        });
+    }
+
+    #[test]
+    fn edges_outside_the_leaf_graph_are_refused_on_both_forges() {
+        both_forges(|host| {
+            let snapshot = snapshot(&host);
+            let ledger = ledger(&snapshot, 1);
+            let only = leaf(&snapshot, "Add the parser", "", 0);
+            let epic = AuditDependencyNode::Existing {
+                number: snapshot.epic.number,
+            };
+            let historical = AuditDependencyNode::Existing {
+                number: snapshot.historical_leaf_numbers[0],
+            };
+            // A leaf never blocks on the epic.
+            let blocked_epic = draft(
+                vec![only.clone()],
+                vec![AuditDependency {
+                    dependent: new_node(&only),
+                    prerequisite: epic.clone(),
+                }],
+            );
+            // The child relation owns `epic <- leaf`, so the audit never removes it.
+            let mut removal = draft(vec![only], Vec::new());
+            removal.remove_dependencies = vec![AuditDependency {
+                dependent: epic,
+                prerequisite: historical,
+            }];
+            for refused in [blocked_epic, removal] {
+                let error = persist(&host, &snapshot, &ledger, &refused).expect_err("epic edge");
+                assert!(error.contains("epic-dependency"), "{error}");
+            }
+            assert!(host.assigned.lock().expect("lock").is_empty());
+        });
+    }
+
+    #[test]
+    fn an_edge_to_an_issue_outside_the_leaf_graph_is_refused() {
+        both_forges(|host| {
+            let snapshot = snapshot(&host);
+            let ledger = ledger(&snapshot, 1);
+            let only = leaf(&snapshot, "Add the parser", "", 0);
+            let mut proposal =
+                diagnose_audit_proposal(&snapshot, &ledger, &draft(vec![only.clone()], Vec::new()))
+                    .expect("draft");
+            // An issue the snapshot holds that is not a leaf, such as a GitHub
+            // control epic, never takes part in the leaf graph.
+            proposal.historical_leaf_numbers.remove(0);
+            proposal.dependencies = vec![AuditDependency {
+                dependent: new_node(&only),
+                prerequisite: AuditDependencyNode::Existing {
+                    number: snapshot.historical_leaf_numbers[0],
+                },
+            }];
+            assert_eq!(
+                check_publishable(&proposal),
+                Err(Unpublishable::Refused(
+                    "proposal-violation constraint=non-leaf-dependency dependency=1".to_owned()
+                ))
+            );
+        });
+    }
+
+    #[test]
+    fn a_github_epic_gate_drift_is_refused_and_gitlab_has_no_gate_to_drift() {
+        both_forges(|host| {
+            let snapshot = snapshot(&host);
+            let ledger = ledger(&snapshot, 0);
+            let (mut proposal, _) =
+                persist(&host, &snapshot, &ledger, &draft(Vec::new(), Vec::new()))
+                    .expect("persist");
+            assert_eq!(apply(&host, &snapshot, &ledger, &mut proposal).0, Ok(()));
+            host.forge
+                .drop_epic_blocker(&host.world.epic, &host.world.open_leaf);
+            let expected = if host.gitlab {
+                Ok(())
+            } else {
+                Err("every direct audit leaf must block its epic".to_owned())
+            };
+            assert_eq!(apply(&host, &snapshot, &ledger, &mut proposal).0, expected);
+        });
     }
 }

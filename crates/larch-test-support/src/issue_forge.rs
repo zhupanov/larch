@@ -5,7 +5,9 @@
 //! defines, and the blocking links between its issues. [`serve_github`] and
 //! [`serve_gitlab`] answer the REST and GraphQL requests larch's adapters send
 //! to create, read, list, close, and link issues, in the shapes each forge's
-//! API documentation gives. GitHub serves repository `o/r`; GitLab serves
+//! API documentation gives. GitHub also answers native sub-issue, repository,
+//! and issue-search reads; its search returns every issue, a valid recall
+//! superset the caller must filter. GitHub serves repository `o/r`; GitLab serves
 //! project `g/p` on `gitlab.example.com`, in group `g`.
 
 use crate::{HttpResponse, HttpResponseBuilder, IssueServiceStub, StubRequest};
@@ -37,6 +39,8 @@ pub struct TrackedIssue {
     pub confidential: bool,
     /// GitLab: serve this item as a group epic work item.
     pub epic: bool,
+    /// GitHub: the issue this one is a native sub-issue of.
+    pub parent: Option<u64>,
 }
 
 impl TrackedIssue {
@@ -63,6 +67,8 @@ pub struct IssueTracker {
     pub blocking_links: bool,
     /// GitLab: answer like GitLab 18.1, whose schema lacks `availableFeatures`.
     pub before_18_3: bool,
+    /// GitHub: the repository's default branch, `main` when empty.
+    pub default_branch: String,
 }
 
 impl IssueTracker {
@@ -98,6 +104,7 @@ impl IssueTracker {
                 notes: Vec::new(),
                 confidential: false,
                 epic: false,
+                parent: None,
             },
         );
         number
@@ -231,6 +238,60 @@ fn github_handle(tracker: &mut IssueTracker, request: &StubRequest) -> HttpRespo
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     match (request.method.as_str(), segments.as_slice()) {
         ("GET", ["user"]) => response(200, &github_user(TRACKER_USER)),
+        ("GET", ["repos", "o", "r"]) => response(
+            200,
+            &json!({
+                "id": 1,
+                "name": "r",
+                "full_name": "o/r",
+                "private": false,
+                "html_url": "https://github.com/o/r",
+                "url": "https://example.invalid/repos/o/r",
+                "default_branch": if tracker.default_branch.is_empty() {
+                    "main"
+                } else {
+                    tracker.default_branch.as_str()
+                },
+            }),
+        ),
+        ("GET", ["repos", "o", "r", "issues"]) => {
+            let state = request
+                .path
+                .split_once('?')
+                .and_then(|(_, query)| {
+                    query
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix("state="))
+                })
+                .unwrap_or("open");
+            let issues: Vec<Value> = tracker
+                .issues
+                .iter()
+                .rev()
+                .filter(|(_, issue)| match state {
+                    "all" => true,
+                    "closed" => !issue.open,
+                    _ => issue.open,
+                })
+                .map(|(number, issue)| github_issue(*number, issue))
+                .collect();
+            response(200, &Value::Array(issues))
+        }
+        ("GET", ["search", "issues"]) => {
+            let items: Vec<Value> = tracker
+                .issues
+                .iter()
+                .map(|(number, issue)| github_issue(*number, issue))
+                .collect();
+            response(
+                200,
+                &json!({
+                    "total_count": items.len(),
+                    "incomplete_results": false,
+                    "items": items,
+                }),
+            )
+        }
         ("GET", ["repos", "o", "r", "labels"]) => {
             let template = github_fixture()["labels"][0].clone();
             let labels: Vec<Value> = tracker
@@ -293,6 +354,39 @@ fn github_issue_route(
             response(200, &github_issue(number, issue))
         }
         ("GET", ["comments"]) => response(200, &json!([])),
+        ("GET", ["sub_issues"]) => {
+            let children: Vec<Value> = tracker
+                .issues
+                .iter()
+                .filter(|(_, issue)| issue.parent == Some(number))
+                .map(|(child, _)| reference(tracker, *child))
+                .collect();
+            response(200, &Value::Array(children))
+        }
+        ("POST", ["sub_issues"]) => {
+            let id = request_json(request)["sub_issue_id"]
+                .as_u64()
+                .unwrap_or_default();
+            let Some(child) = tracker
+                .issues
+                .keys()
+                .copied()
+                .find(|candidate| github_id(*candidate) == id)
+            else {
+                return response(422, &json!({ "message": "Validation Failed" }));
+            };
+            let issue = tracker.issues.get_mut(&child).expect("issue");
+            if issue.parent.is_some_and(|parent| parent != number) {
+                return response(422, &json!({ "message": "Validation Failed" }));
+            }
+            issue.parent = Some(number);
+            response(201, &github_issue(number, &tracker.issues[&number]))
+        }
+        ("GET", ["parent"]) => tracker.issues[&number]
+            .parent
+            .map_or_else(not_found, |parent| {
+                response(200, &reference(tracker, parent))
+            }),
         ("GET", ["dependencies", "blocked_by"]) => {
             let references: Vec<Value> = tracker.issues[&number]
                 .blocked_by

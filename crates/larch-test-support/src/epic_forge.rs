@@ -288,6 +288,19 @@ impl FakeEpicForge {
         })
     }
 
+    /// Drop `item` from the items that block an epic, as a person editing
+    /// the epic's dependencies by hand would.
+    ///
+    /// # Panics
+    /// When the state lock is poisoned.
+    pub fn drop_epic_blocker(&self, epic: &EpicRef, item: &EpicChildRef) {
+        self.with_state(|state| {
+            if let Some(epic) = state.epics.get_mut(&epic.to_string()) {
+                epic.blocked_by.remove(&item.to_string());
+            }
+        });
+    }
+
     fn with_state<T>(&self, action: impl FnOnce(&mut FakeState) -> T) -> T {
         action(&mut self.state.lock().expect("fake epic forge state lock"))
     }
@@ -506,7 +519,16 @@ impl FakeEpicForge {
         let key = epic.to_string();
         let parent = self.with_state(|state| state.items[&child.to_string()].parent.clone());
         match parent {
-            Some(parent) if parent == key => Ok(EpicMutation::AlreadyInDesiredState),
+            // GitHub re-adds a missing child-blocks-epic edge, as
+            // `GitHubEpicForge` does on every attach.
+            Some(parent) if parent == key => Ok(self.with_state(|state| {
+                let epic = state.epics.get_mut(&key).expect("checked epic");
+                if self.forge == Forge::GitHub && epic.blocked_by.insert(child.to_string()) {
+                    EpicMutation::Applied
+                } else {
+                    EpicMutation::AlreadyInDesiredState
+                }
+            })),
             Some(parent) => Err(EpicForgeError::new(
                 EpicForgeErrorKind::ChildOfAnotherEpic,
                 format!("{child} belongs to {parent}"),
