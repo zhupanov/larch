@@ -36,7 +36,7 @@ const WORK_ITEM_QUERY: &str = concat!(
 );
 const WORK_ITEM_EDITOR_QUERY: &str = "query($path: ID!, $iid: String!) { \
      namespace(fullPath: $path) { workItem(iid: $iid) { author { id } \
-     widgets { ... on WorkItemWidgetDescription { lastEditedBy { id } } } } } }";
+     widgets { ... on WorkItemWidgetDescription { description lastEditedBy { id } } } } } }";
 const GROUP_EPICS_QUERY: &str = concat!(
     "query($path: ID!, $after: String) { group(fullPath: $path) { \
      workItems(types: [EPIC], first: 100, after: $after) { \
@@ -522,8 +522,10 @@ impl GitLabClient {
         convert_work_item(item)
     }
 
-    /// Return the id of the user who last edited a work item's description,
-    /// or of its author when nobody has edited it since creation.
+    /// Return a work item's description with the id of the user who last
+    /// edited it, or of the item's author when nobody has edited it since
+    /// creation. One query answers both, so the editor is the editor of
+    /// exactly this description.
     ///
     /// # Errors
     /// Returns not-found-or-no-access when GitLab answers with no item, and a
@@ -533,7 +535,7 @@ impl GitLabClient {
         namespace: &GitLabNamespacePath,
         iid: u64,
         cancellation: &dyn ProcessCancellation,
-    ) -> Result<u64, GitLabError> {
+    ) -> Result<(String, u64), GitLabError> {
         let data = self
             .graphql(
                 WORK_ITEM_EDITOR_QUERY,
@@ -546,19 +548,25 @@ impl GitLabClient {
             .pointer("/namespace/workItem")
             .filter(|item| !item.is_null())
             .ok_or_else(|| not_found("GitLab returned no such work item"))?;
-        let last_editor = item
-            .get("widgets")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find_map(|widget| widget.pointer("/lastEditedBy/id"))
-            .filter(|id| !id.is_null());
-        last_editor
+        let widgets = item.get("widgets").and_then(Value::as_array);
+        let widget = |pointer: &str| {
+            widgets
+                .into_iter()
+                .flatten()
+                .find_map(|widget| widget.pointer(pointer))
+                .filter(|value| !value.is_null())
+        };
+        let description = widget("/description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let editor = widget("/lastEditedBy/id")
             .or_else(|| item.pointer("/author/id"))
             .and_then(Value::as_str)
             .and_then(|gid| gid.strip_prefix("gid://gitlab/User/"))
             .and_then(|id| id.parse().ok())
-            .ok_or_else(|| malformed("GitLab returned no usable description editor"))
+            .ok_or_else(|| malformed("GitLab returned no usable description editor"))?;
+        Ok((description, editor))
     }
 
     /// List a group's epics, every page. Epics need Premium or Ultimate.

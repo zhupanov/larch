@@ -196,12 +196,16 @@ fn texts(blocks: &[Block]) -> Vec<&str> {
     blocks.iter().map(|block| block.text.as_str()).collect()
 }
 
-/// Report whether `text` has a line that bounds an `/implement-epic` block.
+/// Report whether `text` has a line outside balanced code fences that bounds
+/// an `/implement-epic` block.
 #[must_use]
 pub fn has_implement_epic_marker(text: &str) -> bool {
-    split_lines_keep_ends(text)
+    let lines = split_lines_keep_ends(text);
+    let fenced = balanced_fence_line_indices(&lines);
+    lines
         .iter()
-        .any(|line| boundary(line).is_some())
+        .enumerate()
+        .any(|(index, line)| !fenced.contains(&index) && boundary(line).is_some())
 }
 
 /// Compose the description a new GitLab group epic is created with.
@@ -373,6 +377,9 @@ mod tests {
         }
         assert!(has_implement_epic_marker(
             "x\n  <!--implement-epic:plan:end-->  \r\n"
+        ));
+        assert!(!has_implement_epic_marker(
+            "```\n<!-- implement-epic:plan:begin -->\n```\n"
         ));
     }
 

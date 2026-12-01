@@ -136,12 +136,25 @@ mod epic_forge_command_tests {
                 ..TrackedIssue::open("Split the work")
             },
         );
+        tracker.issues.insert(
+            4,
+            TrackedIssue {
+                labels: vec![String::from("larch::implementing")],
+                ..TrackedIssue::open("Under way")
+            },
+        );
         tracker.blocking_links = false;
         let served = serve_gitlab(tracker).expect("tracker");
         let directory = tempfile::tempdir().expect("directory");
         let output = directory.path().join("snapshot.json");
         let output_text = output.display().to_string();
         with_test_gitlab(origin(), served.stub.base_url(), || {
+            // An issue a larch run owns is never turned into an epic.
+            assert_eq!(
+                gitlab_prepare(&arguments(&["--issue", "4", "--output", &output_text])),
+                ExitCode::from(2)
+            );
+            assert!(!output.exists());
             assert_eq!(
                 gitlab_prepare(&arguments(&["--issue", "3", "--output", &output_text])),
                 ExitCode::SUCCESS

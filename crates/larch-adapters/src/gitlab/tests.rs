@@ -2261,9 +2261,16 @@ mod gitlab_tests {
                     "POST",
                     GQL,
                     200,
-                    &item(r#"[{},{"lastEditedBy":{"id":"gid://gitlab/User/12"}}]"#),
+                    &item(
+                        r#"[{},{"description":"Record.","lastEditedBy":{"id":"gid://gitlab/User/12"}}]"#,
+                    ),
                 ),
-                Exchange::new("POST", GQL, 200, &item(r#"[{"lastEditedBy":null}]"#)),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &item(r#"[{"description":null,"lastEditedBy":null}]"#),
+                ),
                 Exchange::new(
                     "POST",
                     GQL,
@@ -2283,11 +2290,11 @@ mod gitlab_tests {
         let group = GitLabNamespacePath::parse("group").expect("group");
         assert_eq!(
             harness.run(client.work_item_editor(&group, 5, &NeverCancelled)),
-            Ok(12)
+            Ok((String::from("Record."), 12))
         );
         assert_eq!(
             harness.run(client.work_item_editor(&group, 5, &NeverCancelled)),
-            Ok(7)
+            Ok((String::new(), 7))
         );
         for expected in [
             GitLabErrorKind::MalformedResponse,

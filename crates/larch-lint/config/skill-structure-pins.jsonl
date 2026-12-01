@@ -1874,7 +1874,7 @@
 {"id":"status renders disabled run-log storage","path":"skills/status/SKILL.md","kind":"contains","needle":"Run-log storage: disabled (<RUN_LOG_STORAGE_REASON>)"}
 {"id":"triage replacement calls retain the bug title prefix","path":"skills/triage/SKILL.md","kind":"contains","needle":"For every replacement call, pass `--title-prefix \"[BUG] [TRIAGED]\"`"}
 {"id":"triage replacement routing excludes valid verdicts","path":"skills/triage/SKILL.md","kind":"contains","needle":"from a non-bug or a `valid` verdict"}
-{"id":"epic: degraded issue filing must recover every persisted dependency edge","path":"skills/epic/SKILL.md","kind":"contains","needle":"apply every recorded edge directly with `issue add-blocked-by`"}
+{"id":"epic: degraded issue filing must recover every persisted dependency edge","path":"skills/epic/SKILL.md","kind":"contains","needle":"applies every recorded edge from the proposal and proves each by read-back"}
 {"id":"epic: final verify must compose fresh read-back leaves","path":"skills/epic/SKILL.md","kind":"contains","needle":"as a JSON array of `number`, `title`, and `body` rows"}
 {"id":"epic: prepared completion sentinel must bind live inputs","path":"skills/epic/SKILL.md","kind":"contains","needle":"--sentinel-file \"$COMPLETION_SENTINEL\" \\\n  --sentinel-root \"$PREPARED_ROOT\" \\\n  --prepared-input \"$PREPARED_INPUT_FILE\" \\\n  --prepared-deps \"$PREPARED_DEPS_FILE\""}
 {"id":"epic: prepared handoff must persist dependency copy through epic owner","path":"skills/epic/SKILL.md","kind":"contains","needle":"--deps-output \"$EPIC_TMPDIR/prepared-deps.tsv\""}

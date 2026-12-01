@@ -27,14 +27,14 @@ use crate::{
         RECORD_MODE, StandardRoot, has_required, help_requested, load_record, parse_values,
         persist_record, publish, refuse_with_usage,
     },
-    github_repository_resolution::repository_ref,
+    github_repository_resolution::{RemoteRepoResult, repository_ref, resolve_remote_repo},
     github_service::{ServiceFailure, with_github_service},
     gitlab_service::{current_gitlab_origin, with_gitlab_client},
     issue_mutation_support::authorization_request,
     issue_wire_commands::named_block_mutation_request,
 };
 use larch_adapters::{
-    ConfinedPath, PathIntent, atomic_write_utf8,
+    ConfinedPath, GixRepository, PathIntent, atomic_write_utf8,
     forge::GitLabOrigin,
     github::GitHubEpicForge,
     gitlab::{GitLabClient, GitLabEpicForge, GitLabIssueMutationOwner},
@@ -42,16 +42,17 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::{
-    CandidateIssue, EPIC_PROPOSAL_BLOCK_MARKER, EpicSnapshot, ExpectedLeaf, LeafState,
-    ProcessCancellation, ProposalRecord, RemoteLeaf, compose_gitlab_epic_description, emit_kv,
+    CandidateIssue, DescriptionWriter, EPIC_PROPOSAL_BLOCK_MARKER, EpicSnapshot, ExpectedLeaf,
+    LeafState, ProcessCancellation, ProposalRecord, RemoteLeaf, check_shared_description_write,
+    compose_gitlab_epic_description, emit_kv,
     epic_forge::{
         EpicChildren, EpicForge, EpicForgeError, EpicForgeErrorKind, ForgeProject, ItemState,
     },
     epic_proposal_block, first_line_opens_leaf,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
-        GitLabAccessLevel, GitLabLifecycleConfig, GitLabNamespacePath, GitLabProjectPath,
-        GitLabReference, GitLabState, parse_iid,
+        GitLabAccessLevel, GitLabLifecycle, GitLabLifecycleConfig, GitLabNamespacePath,
+        GitLabProjectPath, GitLabReference, GitLabState, parse_iid,
     },
     has_implement_epic_marker, has_proposal_token, is_epic_leaf_title, parse_gitlab_proposal,
     prepare_gitlab_proposal, reconcile_in_flight, record_leaf_resolved, redact, render_proposal,
@@ -73,6 +74,8 @@ const FINISH_USAGE: &str = "Usage: epic gitlab-finish --proposal PATH";
 const PLAN_BLOCK_TOKEN: &str = "<!-- larch:plan";
 /// The snapshot grammar version `gitlab-prepare` writes.
 const SNAPSHOT_VERSION: u64 = 1;
+/// The most characters GitLab stores in one description.
+const GITLAB_DESCRIPTION_LIMIT: usize = 1_048_576;
 /// How many newest project issues in-flight recovery reads, as on GitHub.
 const RECOVERY_CANDIDATES: usize = 100;
 
@@ -331,8 +334,18 @@ pub fn wire(arguments: &[OsString]) -> ExitCode {
 
 /// Wire a GitHub epic through the GitHub epic forge, as the operator.
 fn wire_github(refs: &RecordRefs, record: &ProposalRecord) -> Result<(), Refusal> {
-    if !matches!(refs.project, ForgeProject::GitHub(_)) {
+    let ForgeProject::GitHub(repository) = &refs.project else {
         return Err(Refusal::new("not-gitlab-origin"));
+    };
+    let origin = env::current_dir()
+        .ok()
+        .and_then(|directory| GixRepository::discover(&directory).ok())
+        .map(|local| resolve_remote_repo("origin", Some(&local)));
+    let Some(RemoteRepoResult::Ok { repo }) = origin else {
+        return Err(Refusal::new("invalid-identity"));
+    };
+    if !repo.eq_ignore_ascii_case(&format!("{}/{}", repository.owner(), repository.name())) {
+        return Err(Refusal::new("stale-proposal-record"));
     }
     let outcome = with_github_service(async |service, cancellation| {
         let forge = GitHubEpicForge::new(service, authorization_request("", "", "", true));
@@ -376,10 +389,16 @@ trait GitLabEpicHost: Sync {
         before: &str,
         after: &str,
     ) -> impl Future<Output = Result<(), String>> + Send;
-    /// Report whether the description's last editor (or, unedited, its
-    /// author) may author a trusted proposal record: a member of the project
-    /// with the Developer role or higher.
-    fn editor_trusted(&self, epic: &EpicRef) -> impl Future<Output = Result<bool, String>> + Send;
+    /// Read an epic's description together with its last editor (or, when
+    /// unedited, its author) in one answer, and return the description only
+    /// when that user may author a trusted proposal record: a member of the
+    /// project with the Developer role or higher.
+    fn trusted_description(
+        &self,
+        epic: &EpicRef,
+    ) -> impl Future<Output = Result<Option<String>, String>> + Send;
+    /// Report whether an issue's lifecycle marks it as owned by a larch run.
+    fn issue_managed(&self, iid: u64) -> impl Future<Output = Result<bool, String>> + Send;
     /// Post `note` on an issue of the project and close it.
     fn close_source(&self, iid: u64, note: &str)
     -> impl Future<Output = Result<(), String>> + Send;
@@ -449,12 +468,15 @@ impl GitLabSource {
     }
 
     /// The snapshot the leaf composer reads, for the epic `epic`.
+    ///
+    /// The record's common context stays empty: on GitLab the context is the
+    /// epic's description itself, so the record does not repeat it.
     fn snapshot(&self, epic: &str) -> EpicSnapshot {
         EpicSnapshot {
             repository: self.project.as_str().to_owned(),
             number: epic.to_owned(),
             title: self.title.clone(),
-            body: self.body.clone(),
+            body: String::new(),
             state: String::from("OPEN"),
             updated_at: String::new(),
             adopted_epic: false,
@@ -474,6 +496,13 @@ async fn prepare_source(
         .map_err(|detail| Refusal::with_detail("read-failed", detail))?;
     if !source.open {
         return Err(Refusal::new("closed-input"));
+    }
+    if host
+        .issue_managed(issue)
+        .await
+        .map_err(|detail| Refusal::with_detail("read-failed", detail))?
+    {
+        return Err(Refusal::new("incompatible-input"));
     }
     let title = source.title.trim();
     if title.is_empty()
@@ -523,10 +552,17 @@ struct Created {
 async fn create_epic(
     host: &impl GitLabEpicHost,
     source: &GitLabSource,
-    batch: &str,
-    deps: &str,
+    (batch, deps): (&str, &str),
+    mark: impl FnOnce() -> Result<(), &'static str> + Send,
     persist: impl FnOnce(&ProposalRecord, &str) -> Result<(), &'static str> + Send,
 ) -> Result<Created, Refusal> {
+    let current = host
+        .issue(source.issue)
+        .await
+        .map_err(|detail| Refusal::with_detail("read-failed", detail))?;
+    if !current.open || current.title.trim() != source.title || current.body != source.body {
+        return Err(Refusal::new("stale-snapshot"));
+    }
     // Every later description write redacts sensitive paths as well as
     // secrets, so the context is published already redacted, and a record
     // that redaction would change is refused before anything exists.
@@ -540,9 +576,10 @@ async fn create_epic(
     }
     let description = compose_gitlab_epic_description(&source.body)?;
     let preview = with_epic_proposal_block(&description, &render_proposal(&draft))?;
-    if redact(&preview).text() != preview {
+    if preview.chars().count() > GITLAB_DESCRIPTION_LIMIT || redact(&preview).text() != preview {
         return Err(Refusal::new("record-not-publishable"));
     }
+    mark()?;
     let project = ForgeProject::GitLab(source.project.clone());
     let created = host
         .forge()
@@ -560,8 +597,10 @@ async fn create_epic(
     emit_kv("EPIC_REF", &epic.to_string());
     let (record, issue_input) =
         prepare_gitlab_proposal(&source.snapshot(&epic.to_string()), batch, deps)?;
+    // Both copies are attempted, so either one is left to continue from.
+    let synced = sync_record(host, &epic, &record).await;
     persist(&record, &issue_input)?;
-    sync_record(host, &epic, &record).await?;
+    synced?;
     let note =
         format!("This issue became the epic {epic}. Its leaves and their progress live there now.");
     host.close_source(source.issue, &note)
@@ -595,7 +634,9 @@ async fn sync_record(
             .await
             .map_err(|detail| Refusal::with_detail("record-sync-failed", detail))?;
     }
-    if epic_proposal_block(&read().await?)?.as_deref() == Some(text.as_str()) {
+    let published = read().await?;
+    check_shared_description_write(&before, &published, DescriptionWriter::Epic)?;
+    if epic_proposal_block(&published)?.as_deref() == Some(text.as_str()) {
         Ok(())
     } else {
         Err(Refusal::new("record-sync-failed"))
@@ -618,14 +659,12 @@ async fn resume_epic(
     if current.state != ItemState::Open {
         return Err(Refusal::new("closed-input"));
     }
-    if !host
-        .editor_trusted(epic)
+    let description = host
+        .trusted_description(epic)
         .await
         .map_err(|detail| Refusal::with_detail("read-failed", detail))?
-    {
-        return Err(Refusal::new("untrusted-proposal-record"));
-    }
-    let text = epic_proposal_block(&current.body)?
+        .ok_or(Refusal::new("untrusted-proposal-record"))?;
+    let text = epic_proposal_block(&description)?
         .filter(|text| !text.trim().is_empty())
         .ok_or(Refusal::new("incompatible-epic"))?;
     let mut record = parse_gitlab_proposal(&text)?;
@@ -806,21 +845,30 @@ impl GitLabEpicHost for LiveGitLabHost<'_> {
             .map_err(|error| error.to_string())
     }
 
-    async fn editor_trusted(&self, epic: &EpicRef) -> Result<bool, String> {
+    async fn trusted_description(&self, epic: &EpicRef) -> Result<Option<String>, String> {
         let EpicRef::GitLab { group, iid } = epic else {
             return Err(String::from("not a GitLab epic"));
         };
-        let editor = self
+        let (description, editor) = self
             .client
             .work_item_editor(group, *iid, self.cancellation)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self
+        let trusted = self
             .client
             .member(self.project, editor, self.cancellation)
             .await
             .map_err(|error| error.to_string())?
-            .is_some_and(|member| member.access_level.0 >= GitLabAccessLevel::DEVELOPER.0))
+            .is_some_and(|member| member.access_level.0 >= GitLabAccessLevel::DEVELOPER.0);
+        Ok(trusted.then_some(description))
+    }
+
+    async fn issue_managed(&self, iid: u64) -> Result<bool, String> {
+        self.owner
+            .read_lifecycle(self.project.as_namespace(), iid, self.cancellation)
+            .await
+            .map(GitLabLifecycle::is_managed)
+            .map_err(|error| error.to_string())
     }
 
     async fn close_source(&self, iid: u64, note: &str) -> Result<(), String> {
@@ -969,6 +1017,12 @@ fn create_with_paths(
         root.confine(&values["--issue-input-output"], PathIntent::Write)?,
         root.confine(&values["--deps-output"], PathIntent::Write)?,
     ];
+    // Written just before the epic is created, so no later run in this
+    // scratch directory can create a second epic for the same source.
+    let attempt = root.confine(
+        &format!("{}.creating", values["--output"]),
+        PathIntent::Write,
+    )?;
     let mut paths: Vec<&Path> = vec![snapshot.path(), batch.path()];
     paths.extend(deps.iter().map(ConfinedPath::path));
     for output in &outputs {
@@ -979,6 +1033,9 @@ fn create_with_paths(
     }
     if outputs[0].path().exists() {
         return Err(Refusal::new("proposal-exists"));
+    }
+    if attempt.path().exists() {
+        return Err(Refusal::new("create-attempted"));
     }
     let source =
         GitLabSource::parse(&read_utf8(&snapshot).map_err(|_| Refusal::new("invalid-snapshot"))?)?;
@@ -993,17 +1050,24 @@ fn create_with_paths(
     }
     let [proposal, issue_input, deps_output] = &outputs;
     on_gitlab(&origin, source.group.clone(), async |host| {
-        create_epic(host, &source, &batch_text, &deps_text, |record, input| {
-            // The record is the resume point, so it is published last.
-            for (path, text) in [
-                (issue_input, input.to_owned()),
-                (deps_output, deps_text.clone()),
-                (proposal, render_proposal(record)),
-            ] {
-                atomic_write_utf8(path, &text, RECORD_MODE).map_err(|_| "proposal-write-failed")?;
-            }
-            Ok(())
-        })
+        create_epic(
+            host,
+            &source,
+            (&batch_text, &deps_text),
+            || atomic_write_utf8(&attempt, "", RECORD_MODE).map_err(|_| "proposal-write-failed"),
+            |record, input| {
+                // The record is the resume point, so it is published last.
+                for (path, text) in [
+                    (issue_input, input.to_owned()),
+                    (deps_output, deps_text.clone()),
+                    (proposal, render_proposal(record)),
+                ] {
+                    atomic_write_utf8(path, &text, RECORD_MODE)
+                        .map_err(|_| "proposal-write-failed")?;
+                }
+                Ok(())
+            },
+        )
         .await
     })
 }

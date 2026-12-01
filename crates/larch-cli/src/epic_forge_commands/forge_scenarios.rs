@@ -11,8 +11,8 @@
 #[cfg(test)]
 mod epic_forge_scenarios {
     use super::super::{
-        GitLabEpicHost, GitLabSource, ProjectIssue, RecordRefs, Refusal, create_epic, finish_epic,
-        pending_batch, prepare_source, resume_epic, sync_record, wire_epic,
+        Created, GitLabEpicHost, GitLabSource, ProjectIssue, RecordRefs, Refusal, create_epic,
+        finish_epic, pending_batch, prepare_source, resume_epic, sync_record, wire_epic,
     };
     use larch_core::{
         EpicSnapshot, LeafState, ProcessCancellation, ProposalRecord, ResolvedLeaf,
@@ -53,6 +53,8 @@ mod epic_forge_scenarios {
         project: GitLabProjectPath,
         issues: Mutex<BTreeMap<u64, ProjectIssue>>,
         trusted: AtomicBool,
+        /// Issues whose lifecycle marks them as owned by a larch run.
+        managed: Mutex<Vec<u64>>,
         notes: Mutex<Vec<(u64, String)>>,
     }
 
@@ -63,6 +65,7 @@ mod epic_forge_scenarios {
                 project: project(),
                 issues: Mutex::new(BTreeMap::new()),
                 trusted: AtomicBool::new(true),
+                managed: Mutex::new(Vec::new()),
                 notes: Mutex::new(Vec::new()),
             };
             host.file("Split the work", SOURCE_BODY);
@@ -144,11 +147,18 @@ mod epic_forge_scenarios {
             })
         }
 
-        fn editor_trusted(
+        fn trusted_description(
             &self,
-            _epic: &EpicRef,
-        ) -> impl Future<Output = Result<bool, String>> + Send {
-            ready(Ok(self.trusted.load(Ordering::SeqCst)))
+            epic: &EpicRef,
+        ) -> impl Future<Output = Result<Option<String>, String>> + Send {
+            ready(Ok(self
+                .trusted
+                .load(Ordering::SeqCst)
+                .then(|| self.forge.epic_body(epic).unwrap_or_default())))
+        }
+
+        fn issue_managed(&self, iid: u64) -> impl Future<Output = Result<bool, String>> + Send {
+            ready(Ok(self.managed.lock().expect("lock").contains(&iid)))
         }
 
         fn close_source(
@@ -176,11 +186,22 @@ mod epic_forge_scenarios {
         block_on(prepare_source(host, 1, group))
     }
 
+    /// Create the epic from `batch` and `deps`, marking the attempt nowhere.
+    async fn create(
+        host: &FakeHost,
+        source: &GitLabSource,
+        batch: &str,
+        deps: &str,
+        persist: impl FnOnce(&ProposalRecord, &str) -> Result<(), &'static str> + Send,
+    ) -> Result<Created, Refusal> {
+        create_epic(host, source, (batch, deps), || Ok(()), persist).await
+    }
+
     /// Create the epic and return it with the record `persist` received.
     fn created(host: &FakeHost, deps: &str) -> (EpicRef, ProposalRecord, String) {
         let source = prepared(host, None).expect("prepared");
         let persisted = Mutex::new(None);
-        let created = block_on(create_epic(host, &source, BATCH, deps, |record, input| {
+        let created = block_on(create(host, &source, BATCH, deps, |record, input| {
             persisted
                 .lock()
                 .expect("lock")
@@ -246,7 +267,8 @@ mod epic_forge_scenarios {
         let reference = epic.to_string();
         assert_eq!(record.epic, reference);
         assert_eq!(record.repository, "g/p");
-        assert_eq!(record.common_context, SOURCE_BODY);
+        // The context is the description itself, so the record does not repeat it.
+        assert_eq!(record.common_context, "");
         assert_eq!(
             record.leaves[0].title,
             format!("[LEAF OF {reference}] First")
@@ -301,8 +323,7 @@ mod epic_forge_scenarios {
         let source = prepared(&host, Some("team")).expect("prepared");
         assert_eq!(source.group, Some(group.clone()));
         assert_eq!(GitLabSource::parse(&source.render()), Ok(source.clone()));
-        let created =
-            block_on(create_epic(&host, &source, BATCH, "", |_, _| Ok(()))).expect("created");
+        let created = block_on(create(&host, &source, BATCH, "", |_, _| Ok(()))).expect("created");
         assert!(matches!(created.epic, EpicRef::GitLab { group: ref home, .. } if *home == group));
     }
 
@@ -424,7 +445,7 @@ mod epic_forge_scenarios {
         );
         let source = prepared(&no_links, None).expect("prepared");
         assert!(!source.blocking_links);
-        let refused = block_on(create_epic(&no_links, &source, BATCH, DEPS, |_, _| {
+        let refused = block_on(create(&no_links, &source, BATCH, DEPS, |_, _| {
             panic!("nothing is persisted before the refusal")
         }));
         assert_eq!(
@@ -432,7 +453,7 @@ mod epic_forge_scenarios {
             Err("blocking-links-unavailable")
         );
         // Nothing was created: the next epic the forge makes is its first.
-        let created = block_on(create_epic(&no_links, &source, BATCH, "", |_, _| Ok(())))
+        let created = block_on(create(&no_links, &source, BATCH, "", |_, _| Ok(())))
             .expect("a batch without edges files");
         assert!(matches!(created.epic, EpicRef::GitLab { iid: 101, .. }));
     }
@@ -478,13 +499,9 @@ mod epic_forge_scenarios {
         );
         let source = prepared(&host, None).expect("prepared");
         assert_eq!(
-            block_on(create_epic(
-                &host,
-                &source,
-                "### Only\n\nOne.\n",
-                "",
-                |_, _| Ok(())
-            ))
+            block_on(create(&host, &source, "### Only\n\nOne.\n", "", |_, _| Ok(
+                ()
+            )))
             .map(drop)
             .map_err(|refusal| refusal.reason),
             Err("invalid-prepared-partition")
@@ -497,18 +514,17 @@ mod epic_forge_scenarios {
         if let Some(source) = host.issues.lock().expect("lock").get_mut(&1) {
             "Seen in /Users/alice/repo/src/main.rs today.".clone_into(&mut source.body);
         }
-        let (epic, record, _) = created(&host, "");
-        assert_eq!(
-            record.common_context,
-            "Seen in <OPERATOR_REPO_PATH>/src/main.rs today."
+        let (epic, _, _) = created(&host, "");
+        assert!(
+            host.epic_body(&epic)
+                .starts_with("Seen in <OPERATOR_REPO_PATH>/src/main.rs today.\n")
         );
-        assert!(!host.epic_body(&epic).contains("/Users/alice"));
 
         let host = FakeHost::gitlab();
         let source = prepared(&host, None).expect("prepared");
         let batch = "### One\n\nEdit /Users/alice/repo/a.rs.\n\n### Two\n\nTwo.\n";
         assert_eq!(
-            block_on(create_epic(&host, &source, batch, "", |_, _| Ok(())))
+            block_on(create(&host, &source, batch, "", |_, _| Ok(())))
                 .map(drop)
                 .map_err(|refusal| refusal.reason),
             Err("record-not-publishable")
@@ -687,5 +703,52 @@ mod epic_forge_scenarios {
                 .epics
         );
         block_on(wire_epic(&forge, &refs, &record, &NeverCancelled)).expect("wired");
+    }
+
+    #[test]
+    fn a_managed_or_changed_source_is_refused_and_a_lost_local_record_resumes() {
+        let host = FakeHost::gitlab();
+        host.managed.lock().expect("lock").push(1);
+        assert_eq!(
+            prepared(&host, None)
+                .map(drop)
+                .map_err(|refusal| refusal.reason),
+            Err("incompatible-input")
+        );
+
+        let host = FakeHost::gitlab();
+        let source = prepared(&host, None).expect("prepared");
+        if let Some(issue) = host.issues.lock().expect("lock").get_mut(&1) {
+            issue.body.push_str("Edited after prepare.");
+        }
+        assert_eq!(
+            block_on(create(&host, &source, BATCH, "", |_, _| Ok(())))
+                .map(drop)
+                .map_err(|refusal| refusal.reason),
+            Err("stale-snapshot")
+        );
+
+        // The local record could not be written, but the epic's description
+        // holds it, so the run resumes from the epic.
+        let host = FakeHost::gitlab();
+        let source = prepared(&host, None).expect("prepared");
+        assert_eq!(
+            block_on(create(&host, &source, BATCH, "", |_, _| Err(
+                "proposal-write-failed"
+            )))
+            .map(drop)
+            .map_err(|refusal| refusal.reason),
+            Err("proposal-write-failed")
+        );
+        let epic = EpicRef::GitLab {
+            group: GitLabNamespacePath::parse("g").expect("group"),
+            iid: 101,
+        };
+        let resumed = block_on(resume_epic(&host, &epic)).expect("resumed");
+        assert_eq!(resumed.leaves.len(), 3);
+        assert!(
+            host.issues.lock().expect("lock")[&1].open,
+            "the source closes only after both copies"
+        );
     }
 }

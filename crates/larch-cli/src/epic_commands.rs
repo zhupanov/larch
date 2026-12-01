@@ -1115,8 +1115,13 @@ async fn finalize_epic(
         .read_snapshot(reference, issue, cancellation)
         .await
         .map_err(larch_core::IssueMutationError::reason)?;
-    // An epic that `/implement-epic` already checkpointed keeps its blocks.
-    check_shared_description_write(&before.body, body, DescriptionWriter::Epic)?;
+    // An epic that `/implement-epic` already checkpointed keeps its blocks,
+    // judged on the body the owner publishes after its redaction.
+    check_shared_description_write(
+        &before.body,
+        larch_core::redact(body).text(),
+        DescriptionWriter::Epic,
+    )?;
     let mut fields = BTreeSet::from([IssueMutationField::Title, IssueMutationField::Body]);
     match mode {
         EpicMutationMode::Standard => {}
@@ -2963,6 +2968,42 @@ mod tests {
             assert_eq!(edit["title"], title);
             assert_eq!(edit["body"], body);
         }
+    }
+
+    #[test]
+    fn a_mutation_keeps_every_implement_epic_block_or_is_refused() {
+        let title = "[EPIC] External split";
+        let state =
+            "<!-- implement-epic:state:begin -->\nstate\n<!-- implement-epic:state:end -->\n";
+        let before = format!("External context.\n{state}");
+        let kept = format!("{before}<!-- larch:epic-proposal v1 -->\n");
+        let edit = mutate_live((title, &before), title, &kept, &["--adopted-epic", "true"]);
+        assert_eq!(edit["body"], kept.as_str());
+
+        let directory = TempDir::new().expect("temporary directory");
+        let dropped = write(
+            &root(&directory),
+            "final-body.md",
+            "External context.\n<!-- larch:epic-proposal v1 -->\n",
+        );
+        let (github, server) = service([issue_at(title, &before, "2026-08-03T00:00:00Z")]);
+        assert_eq!(
+            with_test_github_service(github, || mutate(&arguments(&[
+                "--repo",
+                "owner/repo",
+                "--issue",
+                "12",
+                "--title",
+                title,
+                "--body-file",
+                &dropped,
+                "--adopted-epic",
+                "true",
+            ]))),
+            ExitCode::from(2)
+        );
+        let requests = server.finish().expect("stub finished");
+        assert!(requests.iter().all(|request| request.method != "PATCH"));
     }
 
     #[test]

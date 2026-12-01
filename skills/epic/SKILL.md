@@ -118,7 +118,7 @@ Mechanically require `ISSUES_FAILED=0`, all expected per-item records, and `VERI
 
 Persist every successful leaf URL with `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic record-resolved` before native graph mutation. Keep each leaf bound to its exact `/issue` per-item result. A deduplicated result is reusable only when final title/body verification matches the recorded leaf; never substitute an unrelated duplicate.
 
-If `/issue` reports a dependency-analysis degradation, including `LIST_STATUS=failed`, but creates the resolved leaves, do not treat the persisted edges as applied. Before Step 4 verification, map every dependency_edges identity to its resolved issue number and apply every recorded edge directly with `issue add-blocked-by`: the `blocked` leaf is `--client-issue` and the `blocker` leaf is `--blocker-issue`. Use the same authorized graph-mutation route and require each read-back; if any edge cannot be proven, preserve the record and stop.
+If `/issue` reports a dependency-analysis degradation, including `LIST_STATUS=failed`, but creates the resolved leaves, do not treat the persisted edges as applied. Step 4's `epic wire` (G5 on GitLab) applies every recorded edge from the proposal and proves each by read-back; if any edge cannot be proven, preserve the record and stop.
 
 ## Step 4 — Wire and finalize
 
@@ -137,7 +137,7 @@ Require `GRAPH_WIRED=true`. As the operator, `epic wire` makes every resolved le
 - there is no nested epic;
 - every recorded edge is present.
 
-A refusal names `child-of-another-epic`, `unexpected-epic-child`, `nested-epic`, `blocking-links-unavailable`, or `incomplete-graph-state`.
+A refusal names its reason, for example `child-of-another-epic`, `unexpected-epic-child`, `nested-epic`, `blocking-links-unavailable`, or `incomplete-graph-state`.
 
 Then require `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic verify` to prove the leaf title and body contracts. Build `$EPIC_TMPDIR/leaves.json` from a fresh read-back of the resolved leaves as a JSON array of `number`, `title`, and `body` rows.
 
@@ -180,7 +180,7 @@ On a GitLab `origin`, `/epic` creates a new group epic instead of turning an iss
 Add `--group "$GROUP"` when the operator named a group. Otherwise the epic goes in the project's immediate parent group. Require `EPIC_READY=true`. It refuses:
 
 - `closed-input`: the source is closed;
-- `incompatible-input`: the source carries a proposal record, a plan block, or an `/implement-epic` block;
+- `incompatible-input`: the source carries a proposal record, a plan block, or an `/implement-epic` block, or a larch run owns it (its lifecycle status or label is implementing or done);
 - `personal-namespace`: the project is in a personal namespace, which has no group epics; ask for `--group`;
 - `epics-unavailable`: the group offers no epics.
 
@@ -208,7 +208,15 @@ Require `EPIC_CREATED=true` and `LEAF_COUNT` between 2 and 30, and keep `EPIC_RE
 4. writes the record into the epic's description;
 5. closes the source with a note that links the epic.
 
-A line GitLab would run as a quick action, in the context or in a leaf body, gets a backslash before its `/`, which Markdown does not show. Creating an epic is not idempotent, so `EPIC_REF` is printed as soon as the epic exists. After any later refusal, keep the scratch state and continue from the epic with `gitlab-sync` or G6. Never run `gitlab-create` again; it refuses an existing record with `proposal-exists`. On `source-close-failed`, report that the source issue is still open.
+A line GitLab would run as a quick action, in the context or in a leaf body, gets a backslash before its `/`, which Markdown does not show. Sensitive local paths in the context are redacted. A leaf whose text redaction would change, or a description over GitLab's size limit, is refused as `record-not-publishable` before anything is created; redraft it. A source changed or closed since G1 is refused as `stale-snapshot`; run G1 again.
+
+Creating an epic is not idempotent:
+
+- `EPIC_REF` is printed as soon as the epic exists.
+- After a refusal that follows `EPIC_REF`, keep the scratch state. The record is written both to the epic and to `proposal.json`, so continue with `gitlab-sync` when `proposal.json` exists, or with G6 otherwise.
+- On `epic-create-failed`, GitLab may still have made the epic. Before any retry, ask the operator to check the group for a new epic titled like the source.
+- Never run `gitlab-create` twice in one scratch directory. It refuses with `proposal-exists`, or with `create-attempted` once an attempt was made.
+- When the source issue is still open after a refusal that follows `EPIC_REF`, report it, so the operator closes it with a link to the epic.
 
 **G4 — File leaves.** Mark each missing leaf in flight with `epic mark-in-flight`. Then write the record back to the epic before filing:
 
@@ -237,7 +245,7 @@ Require `GRAPH_VERIFIED=true`. Through the epic interface it makes every leaf a 
   --issue-input-output "$EPIC_TMPDIR/issue-input.txt"
 ```
 
-Require `EPIC_RESUMED=true`. The helper trusts the record only when the description's last editor, or its author when nobody has edited it, has the Developer role or higher in the `origin` project. Otherwise it refuses with `untrusted-proposal-record`. It binds each in-flight leaf to the one issue among the 100 newest that has the leaf's exact title and body, or refuses with `ambiguous-in-flight-recovery`. It writes the batch of leaves still to file. With `PENDING_COUNT=0`, run G5. Otherwise run G4 for that batch with `--no-dep-llm` and no intra-batch dependency file, since G5 applies every recorded edge, then run G5.
+Require `EPIC_RESUMED=true`. The helper trusts the record only when the description's last editor, or its author when nobody has edited it, has the Developer role or higher in the `origin` project. Otherwise it refuses with `untrusted-proposal-record`. It binds each in-flight leaf to the one issue among the 100 newest that has the leaf's exact title and body, or refuses with `ambiguous-in-flight-recovery`. It writes the batch of leaves still to file. With `PENDING_COUNT=0`, run G5. Otherwise show every pending leaf's title and body in one `AskUserQuestion` before filing, even with `--skip-approve`: the record came from the epic's description, which people outside the project can edit, and the editor check cannot show who wrote each line. Otherwise run G4 for that batch with `--no-dep-llm` and no intra-batch dependency file, since G5 applies every recorded edge, then run G5.
 
 ## Shared epic description
 
