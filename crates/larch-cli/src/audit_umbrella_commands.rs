@@ -2856,7 +2856,7 @@ mod tests {
     fn gap_proposal(snapshot: &AuditSnapshot, ledger: &AuditLedger) -> AuditProposal {
         let body = format!(
             "{}\n\n## Program context\n\nEvidence at {}.\n\n## Problem\n\nA gap remains.\n\n## Scope\n\n1. Repair the audited boundary.\n\n## Acceptance\n\n- The audit gap is covered.\n",
-            umbrella_leaf_opening(snapshot.umbrella.number),
+            epic_leaf_opening_text(&snapshot.umbrella.number.to_string()),
             snapshot.audited_sha,
         );
         let draft = AuditProposalDraft {

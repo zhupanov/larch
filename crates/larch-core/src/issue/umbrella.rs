@@ -24,10 +24,12 @@ use crate::{
         CommentPolicy, CrStrip, DuplicateInputPolicy, EmptyKeyPolicy, KeyPolicy, KvDocument,
         MalformedLinePolicy, ParseOptions, WhitespacePolicy,
     },
+    forge::{EpicRef, Forge},
     issue::{
         DONE_PREFIX, EPIC_PREFIX, IMPLEMENTING_PREFIX, UMBRELLA_PREFIX,
         input::{InputMode, parse_issue_input},
     },
+    issue_mutation::EPIC_PROPOSAL_MARKER,
     text::{is_positive_decimal, is_python_whitespace, split_text_lines},
 };
 use serde_json::Value;
@@ -46,8 +48,11 @@ pub const EPIC_PROPOSAL_TOKEN: &str = "larch:epic-proposal";
 pub const EPIC_TITLE_PREFIXES: [&str; 2] = [UMBRELLA_PREFIX, EPIC_PREFIX];
 /// Every chief identity title prefix a reader accepts, legacy form first.
 pub const CHIEF_EPIC_TITLE_PREFIXES: [&str; 2] = ["[CHIEF UMBRELLA] ", "[CHIEF EPIC] "];
-/// Snapshot source value for an external umbrella accepted for first adoption.
+/// Legacy snapshot source value for an external epic accepted for first
+/// adoption. Readers still accept it; writers emit [`ADOPTED_EPIC_SOURCE`].
 pub const ADOPTED_UMBRELLA_SOURCE: &str = "adopted-umbrella";
+/// Snapshot source value for an external epic accepted for first adoption.
+pub const ADOPTED_EPIC_SOURCE: &str = "adopted-epic";
 /// Marker that proves a body carries an implementation plan block.
 const PLAN_BLOCK_TOKEN: &str = "<!-- larch:plan";
 /// Title prefix reserved for a pull request the umbrella flow cannot convert.
@@ -66,8 +71,9 @@ pub const MAX_PREPARED_DEPS_BYTES: usize = 16_384;
 const PREPARED_DEP_FIELD_COUNT: usize = 2;
 /// Hexadecimal characters in a SHA-256 digest.
 const SHA256_HEX_LENGTH: usize = 64;
-/// Version row every completion sentinel carries.
-pub const COMPLETION_SENTINEL_VERSION: &str = "2";
+/// Version row every completion sentinel carries. Version 3 carries the epic
+/// as a typed `owner/repo#N` reference rather than a bare number.
+pub const COMPLETION_SENTINEL_VERSION: &str = "3";
 /// Value the sentinel's proof row carries once verification has succeeded.
 const GRAPH_VERIFIED_VALUE: &str = "true";
 
@@ -278,6 +284,7 @@ pub struct RemoteLeaf {
 pub struct CompletionSentinel {
     pub version: String,
     pub repository: String,
+    /// The epic as a canonical typed GitHub reference, `owner/repo#N`.
     pub umbrella: String,
     pub prepared_input_sha256: String,
     pub prepared_deps_sha256: String,
@@ -317,7 +324,8 @@ impl CompletionSentinel {
     ///
     /// # Errors
     /// Returns [`INVALID_COMPLETION_SENTINEL`] for a record that is not one
-    /// `KEY=value` pair, a repeated key, or any key set but the exact seven.
+    /// `KEY=value` pair, a repeated key, any key set but the exact seven, or an
+    /// `UMBRELLA_NUMBER` that is not a canonical `owner/repo#N` epic reference.
     pub fn parse(text: &str) -> Result<Self, UmbrellaRefusal> {
         if text.contains('\r') || split_text_lines(text).iter().any(|line| line.is_empty()) {
             return Err(INVALID_COMPLETION_SENTINEL);
@@ -349,7 +357,7 @@ impl CompletionSentinel {
             let value = rows.remove(key).ok_or(INVALID_COMPLETION_SENTINEL)?;
             slot.push_str(value);
         }
-        if rows.is_empty() {
+        if rows.is_empty() && is_canonical_github_epic_ref(&parsed.umbrella) {
             Ok(parsed)
         } else {
             Err(INVALID_COMPLETION_SENTINEL)
@@ -370,13 +378,33 @@ impl CompletionSentinel {
     }
 }
 
-/// Return the exact first body line every direct leaf of `umbrella` carries.
+/// Report whether `text` is a GitHub epic reference in its one canonical
+/// `owner/repo#N` spelling.
+fn is_canonical_github_epic_ref(text: &str) -> bool {
+    EpicRef::parse(text, &Forge::GitHub).is_ok_and(|reference| reference.to_string() == text)
+}
+
+/// Return the canonical `owner/repo#N` reference to one GitHub epic.
+///
+/// # Errors
+/// Returns [`INVALID_UMBRELLA_NUMBER`] when the slug and number do not form one.
+fn github_epic_ref(repository: &str, number: &str) -> Result<String, UmbrellaRefusal> {
+    let reference = format!("{repository}#{number}");
+    if is_canonical_github_epic_ref(&reference) {
+        Ok(reference)
+    } else {
+        Err(INVALID_UMBRELLA_NUMBER)
+    }
+}
+
+/// Return the legacy first body line a direct leaf of `umbrella` carries.
+/// Readers still accept it; writers emit [`epic_leaf_opening_text`].
 #[must_use]
 pub fn umbrella_leaf_opening_text(umbrella: &str) -> String {
     format!("This is a leaf of umbrella #{umbrella}. Read the umbrella in full before acting.")
 }
 
-/// Return the exact first body line a direct leaf of `epic` carries in the new form.
+/// Return the exact first body line every new direct leaf of `epic` carries.
 #[must_use]
 pub fn epic_leaf_opening_text(epic: &str) -> String {
     format!("This is a leaf of epic #{epic}. Read the epic in full before acting.")
@@ -400,6 +428,13 @@ pub fn first_line_opens_leaf(body: &str, epic: &str) -> bool {
             .iter()
             .any(|opening| opening == line)
     })
+}
+
+/// Report whether the first line of `body` is the epic leaf opening for `epic`,
+/// the only opening a writer gives a new leaf.
+#[must_use]
+pub fn first_line_opens_new_leaf(body: &str, epic: &str) -> bool {
+    body.lines().next() == Some(epic_leaf_opening_text(epic).as_str())
 }
 
 /// Report whether `body` carries a durable proposal record marker in either form.
@@ -883,7 +918,7 @@ pub fn render_snapshot(snapshot: &UmbrellaSnapshot) -> String {
         push_field(key, value);
     }
     if snapshot.adopted_umbrella {
-        push_field("source", ADOPTED_UMBRELLA_SOURCE);
+        push_field("source", ADOPTED_EPIC_SOURCE);
     }
     for (key, value) in [
         ("state", &snapshot.state),
@@ -981,12 +1016,29 @@ fn parse_dependency_index(part: &str, leaves: usize) -> Result<usize, UmbrellaRe
 /// re-parsing it: a title or body that would not survive the round trip refuses
 /// here rather than filing a leaf whose remote content differs from the record.
 ///
+/// Every leaf opens with the epic form of the fixed instruction.
+///
 /// # Errors
 /// Returns the bound, grammar, duplicate, edge, or cycle refusal token.
 pub fn prepare_proposal_from_batch(
     snapshot: &UmbrellaSnapshot,
     input_text: &str,
     deps_text: &str,
+) -> Result<(ProposalRecord, String), UmbrellaRefusal> {
+    prepare_proposal_with_opening(
+        snapshot,
+        input_text,
+        deps_text,
+        &epic_leaf_opening_text(&snapshot.number),
+    )
+}
+
+/// Convert one partition into leaf records that open with `opening`.
+fn prepare_proposal_with_opening(
+    snapshot: &UmbrellaSnapshot,
+    input_text: &str,
+    deps_text: &str,
+    opening: &str,
 ) -> Result<(ProposalRecord, String), UmbrellaRefusal> {
     if input_text.len() > MAX_PREPARED_INPUT_BYTES || deps_text.len() > MAX_PREPARED_DEPS_BYTES {
         return Err(PREPARED_PARTITION_TOO_LARGE);
@@ -1008,7 +1060,6 @@ pub fn prepare_proposal_from_batch(
     {
         return Err(INVALID_PREPARED_PARTITION);
     }
-    let opening = umbrella_leaf_opening_text(&snapshot.number);
     let mut leaves = Vec::with_capacity(parsed.items.len());
     let mut batch_parts = Vec::with_capacity(parsed.items.len());
     for item in &parsed.items {
@@ -1148,17 +1199,32 @@ pub fn reconcile_in_flight(
     })
 }
 
-/// Refuse a final umbrella that would lose its prefix or its durable record.
+/// Refuse a final epic that would lose its prefix or its durable record, or
+/// that a writer would emit in the legacy form.
 ///
 /// This is the last check standing between a live managed issue and a title or
-/// body a resumed run could no longer recognize as an umbrella, so it runs
-/// before the mutation rather than after it.
+/// body a resumed run could no longer recognize as an epic, so it runs before
+/// the mutation rather than after it. A new epic is titled `[EPIC] <title>`.
+/// Adoption keeps the exact existing title, so an `adopted` epic may keep its
+/// legacy `[UMBRELLA]` prefix. Either way the body carries the new
+/// `<!-- larch:epic-proposal` record marker.
 ///
 /// # Errors
-/// Returns [`INVALID_FINAL_UMBRELLA`] for a title without the umbrella prefix
-/// or a body without the embedded proposal marker.
-pub fn validate_final_umbrella(title: &str, body: &str) -> Result<(), UmbrellaRefusal> {
-    if is_umbrella_title(title) && has_proposal_token(body) {
+/// Returns [`INVALID_FINAL_UMBRELLA`] for a title without the required prefix
+/// or a body without the epic proposal marker.
+pub fn validate_final_umbrella(
+    title: &str,
+    body: &str,
+    adopted: bool,
+) -> Result<(), UmbrellaRefusal> {
+    let titled = if adopted {
+        is_adoptable_umbrella_title(title)
+    } else {
+        title
+            .strip_prefix(EPIC_PREFIX)
+            .is_some_and(|suffix| !suffix.trim().is_empty())
+    };
+    if titled && body.contains(EPIC_PROPOSAL_MARKER) {
         Ok(())
     } else {
         Err(INVALID_FINAL_UMBRELLA)
@@ -1245,16 +1311,16 @@ fn completion_sentinel(
     input_text: &str,
     deps_text: &str,
     graph: &ProposalRecord,
-) -> CompletionSentinel {
-    CompletionSentinel {
+) -> Result<CompletionSentinel, UmbrellaRefusal> {
+    Ok(CompletionSentinel {
         version: COMPLETION_SENTINEL_VERSION.to_owned(),
         repository: repository.to_owned(),
-        umbrella: umbrella.to_owned(),
+        umbrella: github_epic_ref(repository, umbrella)?,
         prepared_input_sha256: text_sha256(input_text),
         prepared_deps_sha256: text_sha256(deps_text),
         prepared_graph_sha256: prepared_graph_sha256(graph),
         graph_verified: GRAPH_VERIFIED_VALUE.to_owned(),
-    }
+    })
 }
 
 /// Prove the live prepared artifacts still are the ones the record was built
@@ -1264,6 +1330,11 @@ fn completion_sentinel(
 /// can authorize no completion sentinel at all. Beyond the two hashes the shape
 /// is recomputed from the live batch and compared, so an edit that happens to
 /// preserve a hash still cannot pass.
+///
+/// A record persisted before the epic writer switch carries the legacy leaf
+/// opening, so its shape is also compared against the batch rebuilt with that
+/// opening. The sentinel always fingerprints the epic-form rebuild, which is
+/// what the parent's [`expected_completion_sentinel`] recomputes.
 ///
 /// # Errors
 /// Returns [`STALE_PREPARED_PARTITION`] when the live artifacts disagree with
@@ -1283,20 +1354,29 @@ pub fn completion_sentinel_for_record(
         adopted_umbrella: false,
     };
     let (expected, _issue_input) = prepare_proposal_from_batch(&snapshot, input_text, deps_text)?;
+    let same_shape = same_immutable_shape(record, &expected) || {
+        let (legacy, _issue_input) = prepare_proposal_with_opening(
+            &snapshot,
+            input_text,
+            deps_text,
+            &umbrella_leaf_opening_text(&record.umbrella),
+        )?;
+        same_immutable_shape(record, &legacy)
+    };
     if record.prepared_input_sha256.is_empty()
         || text_sha256(input_text) != record.prepared_input_sha256
         || text_sha256(deps_text) != record.prepared_deps_sha256
-        || !same_immutable_shape(record, &expected)
+        || !same_shape
     {
         return Err(STALE_PREPARED_PARTITION);
     }
-    Ok(completion_sentinel(
+    completion_sentinel(
         &record.repository,
         &record.umbrella,
         input_text,
         deps_text,
         &expected,
-    ))
+    )
 }
 
 /// Return the sentinel one repository, umbrella, and live partition must carry.
@@ -1306,7 +1386,9 @@ pub fn completion_sentinel_for_record(
 /// against the sentinel the child published.
 ///
 /// # Errors
-/// Returns the batch refusal when the live artifacts are not one partition.
+/// Returns the batch refusal when the live artifacts are not one partition,
+/// and [`INVALID_UMBRELLA_NUMBER`] when the slug and number form no epic
+/// reference.
 pub fn expected_completion_sentinel(
     repository: &str,
     umbrella: &str,
@@ -1320,9 +1402,7 @@ pub fn expected_completion_sentinel(
         ..UmbrellaSnapshot::default()
     };
     let (record, _issue_input) = prepare_proposal_from_batch(&snapshot, input_text, deps_text)?;
-    Ok(completion_sentinel(
-        repository, umbrella, input_text, deps_text, &record,
-    ))
+    completion_sentinel(repository, umbrella, input_text, deps_text, &record)
 }
 
 /// Refuse a record that carries more leaves than one umbrella may wire.
@@ -1339,7 +1419,7 @@ pub const fn check_leaf_cap(record: &ProposalRecord) -> Result<(), UmbrellaRefus
 #[cfg(test)]
 mod tests {
     use super::{
-        ADOPTED_UMBRELLA_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE, CLOSED_INPUT,
+        ADOPTED_EPIC_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE, CLOSED_INPUT,
         COMPLETION_SENTINEL_VERSION, CandidateIssue, CompletionSentinel, DependencyEdge,
         ExpectedLeaf, IDENTITY_MISMATCH, INCOMPATIBLE_INPUT, INCOMPATIBLE_MANAGED_PARTITION,
         INCOMPATIBLE_UMBRELLA, INCOMPLETE_GRAPH_STATE, INVALID_COMPLETION_SENTINEL,
@@ -1498,7 +1578,7 @@ mod tests {
             render_snapshot(&adopted),
             format!(
                 "{{\"body\": \"Shared context.\", \"number\": \"12\", \"repository\": \"owner/repo\", \"source\": \"{}\", \"state\": \"OPEN\", \"title\": \"{}Split this work\", \"updated_at\": \"2026-08-03T00:00:00Z\"}}\n",
-                ADOPTED_UMBRELLA_SOURCE, MANAGED_PARTITION_PREFIXES[0]
+                ADOPTED_EPIC_SOURCE, MANAGED_PARTITION_PREFIXES[0]
             )
         );
     }
@@ -1639,7 +1719,7 @@ mod tests {
             record
                 .leaves
                 .iter()
-                .all(|leaf| leaf.body.starts_with(&umbrella_leaf_opening_text("12")))
+                .all(|leaf| leaf.body.starts_with(&epic_leaf_opening_text("12")))
         );
         assert_eq!(
             record.dependency_edges,
@@ -1740,17 +1820,40 @@ mod tests {
     }
 
     #[test]
-    fn a_final_umbrella_must_keep_its_prefix_and_its_record() {
-        let body = "context\n<!-- larch:umbrella-proposal -->\n";
-        assert_eq!(validate_final_umbrella("[UMBRELLA] Work", body), Ok(()));
-        assert_eq!(
-            validate_final_umbrella(&format!("{}Work", MANAGED_PARTITION_PREFIXES[0]), body),
-            Err(INVALID_FINAL_UMBRELLA)
-        );
-        assert_eq!(
-            validate_final_umbrella("[UMBRELLA] Work", "context\n"),
-            Err(INVALID_FINAL_UMBRELLA)
-        );
+    fn a_final_epic_is_written_only_in_the_epic_form() {
+        let body = "context\n<!-- larch:epic-proposal v1 -->\n";
+        let legacy_body = "context\n<!-- larch:umbrella-proposal v1 -->\n";
+        assert_eq!(validate_final_umbrella("[EPIC] Work", body, false), Ok(()));
+        for (title, body, adopted) in [
+            (
+                format!("{}Work", MANAGED_PARTITION_PREFIXES[0]),
+                body,
+                false,
+            ),
+            ("[UMBRELLA] Work".to_owned(), body, false),
+            ("[EPIC] ".to_owned(), body, false),
+            ("[EPIC]Work".to_owned(), body, false),
+            ("[EPIC] Work".to_owned(), legacy_body, false),
+            ("[EPIC] Work".to_owned(), "context\n", false),
+            ("[EPIC] Work".to_owned(), "larch:epic-proposal\n", false),
+            ("Regular".to_owned(), body, true),
+            ("[UMBRELLA] ".to_owned(), body, true),
+            ("[UMBRELLA] Work".to_owned(), legacy_body, true),
+        ] {
+            assert_eq!(
+                validate_final_umbrella(&title, body, adopted),
+                Err(INVALID_FINAL_UMBRELLA),
+                "{title:?} {body:?} {adopted}"
+            );
+        }
+        // Adoption keeps the exact existing title, legacy prefix included.
+        for title in ["[UMBRELLA] Work", "[EPIC] Work"] {
+            assert_eq!(
+                validate_final_umbrella(title, body, true),
+                Ok(()),
+                "{title}"
+            );
+        }
     }
 
     #[test]
@@ -1796,15 +1899,48 @@ mod tests {
             .expect("the live partition proves the record");
         let rendered = sentinel.render();
         assert!(rendered.starts_with(&format!(
-            "UMBRELLA_SENTINEL_VERSION={COMPLETION_SENTINEL_VERSION}\nREPOSITORY=owner/repo\nUMBRELLA_NUMBER=12\n"
+            "UMBRELLA_SENTINEL_VERSION={COMPLETION_SENTINEL_VERSION}\nREPOSITORY=owner/repo\nUMBRELLA_NUMBER=owner/repo#12\n"
         )));
+        assert_eq!(COMPLETION_SENTINEL_VERSION, "3");
         assert!(rendered.ends_with("GRAPH_VERIFIED=true\n"));
         assert_eq!(CompletionSentinel::parse(&rendered), Ok(sentinel.clone()));
         // Frozen against Python's `json.dumps(..., sort_keys=True,
-        // separators=(",", ":"))` of the same leaf and edge shape.
+        // separators=(",", ":"))` of the same epic-form leaf and edge shape.
         assert_eq!(
             sentinel.prepared_graph_sha256,
-            "20b76514a5936553c5a18422112a87e07ac4f2aad78897bfa35b822488bc92a6"
+            "389bd5ace4b11427e8ee9158018d9b53c991c552f03fbd08ce129cbc9ff4c76d"
+        );
+
+        // The epic row is a typed `owner/repo#N` reference in its one
+        // canonical spelling; a bare number or any other shape is refused.
+        for value in [
+            "12",
+            "#12",
+            "owner/repo",
+            "owner/repo#",
+            "owner/repo#0",
+            "owner/repo#-1",
+            "owner/repo#x",
+            " owner/repo#12",
+            "owner/repo#12 ",
+            "owner#12",
+            "owner/repo/extra#12",
+            "group/sub&12",
+            "",
+        ] {
+            assert_eq!(
+                CompletionSentinel::parse(&rendered.replace(
+                    "UMBRELLA_NUMBER=owner/repo#12\n",
+                    &format!("UMBRELLA_NUMBER={value}\n")
+                )),
+                Err(INVALID_COMPLETION_SENTINEL),
+                "value {value:?}"
+            );
+        }
+        let other = rendered.replace("owner/repo#12", "other-owner/other.repo#345");
+        assert_eq!(
+            CompletionSentinel::parse(&other).map(|parsed| parsed.umbrella),
+            Ok("other-owner/other.repo#345".to_owned())
         );
 
         for text in [
@@ -1859,6 +1995,46 @@ mod tests {
         assert_eq!(
             expected_completion_sentinel("owner/repo", "12", "### Only\n\nOne.\n", ""),
             Err(INVALID_PREPARED_PARTITION)
+        );
+        assert_eq!(
+            expected_completion_sentinel("owner", "12", PREPARED_BATCH, "1\t2\n"),
+            Err(INVALID_UMBRELLA_NUMBER)
+        );
+    }
+
+    #[test]
+    fn a_legacy_prepared_record_still_authorizes_the_epic_form_sentinel() {
+        let epic = prepared_record();
+        let legacy = in_legacy_form(&epic);
+        assert_ne!(legacy, epic);
+        let expected = expected_completion_sentinel("owner/repo", "12", PREPARED_BATCH, "1\t2\n");
+        // A record persisted before the writer switch proves the same partition,
+        // and its sentinel is the one the upgraded parent recomputes.
+        assert_eq!(
+            completion_sentinel_for_record(&legacy, PREPARED_BATCH, "1\t2\n"),
+            expected
+        );
+        assert_eq!(
+            completion_sentinel_for_record(&epic, PREPARED_BATCH, "1\t2\n"),
+            expected
+        );
+        // A mixed record matches neither rebuild.
+        let mut mixed = epic;
+        mixed.leaves[0] = legacy.leaves[0].clone();
+        mixed.dependency_edges[0]
+            .blocker
+            .clone_from(&mixed.leaves[0].identity);
+        assert_eq!(
+            completion_sentinel_for_record(&mixed, PREPARED_BATCH, "1\t2\n"),
+            Err(STALE_PREPARED_PARTITION)
+        );
+        assert_eq!(
+            completion_sentinel_for_record(
+                &legacy,
+                "### One\n\nEdited.\n\n### Two\n\nSecond.\n",
+                "1\t2\n"
+            ),
+            Err(STALE_PREPARED_PARTITION)
         );
     }
 
@@ -1920,12 +2096,29 @@ mod tests {
     /// Rewrite every leaf of `record` into the new epic opening, re-deriving
     /// each identity and the edges that name it.
     fn in_epic_form(record: &ProposalRecord) -> ProposalRecord {
-        let legacy = umbrella_leaf_opening_text(&record.umbrella);
-        let epic = epic_leaf_opening_text(&record.umbrella);
+        rewrite_opening(
+            record,
+            &umbrella_leaf_opening_text(&record.umbrella),
+            &epic_leaf_opening_text(&record.umbrella),
+        )
+    }
+
+    /// Rewrite every leaf of `record` back into the legacy umbrella opening.
+    fn in_legacy_form(record: &ProposalRecord) -> ProposalRecord {
+        rewrite_opening(
+            record,
+            &epic_leaf_opening_text(&record.umbrella),
+            &umbrella_leaf_opening_text(&record.umbrella),
+        )
+    }
+
+    /// Replace one leaf opening with another, re-deriving every identity and
+    /// the edges that name it.
+    fn rewrite_opening(record: &ProposalRecord, from: &str, to: &str) -> ProposalRecord {
         let mut rewritten = record.clone();
         for leaf in &mut rewritten.leaves {
             let previous = leaf.identity.clone();
-            leaf.body = leaf.body.replacen(&legacy, &epic, 1);
+            leaf.body = leaf.body.replacen(from, to, 1);
             leaf.identity = leaf_identity(&leaf.title, &leaf.body);
             for edge in &mut rewritten.dependency_edges {
                 for end in [&mut edge.blocker, &mut edge.blocked] {
@@ -2011,14 +2204,7 @@ mod tests {
             "context\n<!-- larch:epic-proposal v1 -->\n",
         ] {
             assert!(has_proposal_token(body));
-            for title in ["[UMBRELLA] Work", "[EPIC] Work"] {
-                assert_eq!(validate_final_umbrella(title, body), Ok(()), "{title}");
-            }
         }
-        assert_eq!(
-            validate_final_umbrella("[EPIC] Work", "context\n"),
-            Err(INVALID_FINAL_UMBRELLA)
-        );
         assert_eq!(strip_epic_title_prefix("[EPIC] Work"), Some("Work"));
         assert_eq!(strip_epic_title_prefix("[UMBRELLA] Work"), Some("Work"));
         assert_eq!(strip_epic_title_prefix("[EPIC]Work"), None);
@@ -2061,13 +2247,14 @@ mod tests {
 
         // A mixed graph: one leaf keeps the legacy opening, one takes the new one.
         let prepared = prepared_record();
-        let mut mixed = in_epic_form(&prepared);
-        mixed.leaves[0] = prepared.leaves[0].clone();
+        let legacy_prepared = in_legacy_form(&prepared);
+        let mut mixed = prepared.clone();
+        mixed.leaves[0] = legacy_prepared.leaves[0].clone();
         mixed.dependency_edges = vec![DependencyEdge {
             blocker: mixed.leaves[0].identity.clone(),
             blocked: mixed.leaves[1].identity.clone(),
         }];
-        for graph in [&prepared, &in_epic_form(&prepared), &mixed] {
+        for graph in [&prepared, &legacy_prepared, &mixed] {
             assert_eq!(verify_graph_state(graph, &remote_rows(graph)), Ok(()));
         }
     }

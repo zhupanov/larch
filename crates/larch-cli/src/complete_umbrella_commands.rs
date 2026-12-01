@@ -3173,7 +3173,11 @@ fn attach_leaf(arguments: &AttachLeafArguments) -> Result<(), String> {
     let repository = parse_repository(&arguments.leaf.repository)?;
     let repository_name = format!("{}/{}", repository.owner(), repository.name());
     let tmpdir = canonical_directory(&arguments.files.root, "--expected-root")?;
-    let expected = read_expected_audit_leaf(arguments.leaf.umbrella, &arguments.files)?;
+    let expected = read_expected_audit_leaf(
+        arguments.leaf.umbrella,
+        &arguments.files,
+        GapLeafOpening::AnyAccepted,
+    )?;
     run_offline_github(DEFAULT_NET_WAIT_CEILING.as_secs(), |net| {
         with_github_service(async |service, cancellation| {
             attach_leaf_remote(
@@ -3201,7 +3205,8 @@ fn file_gap(arguments: &FileGapArguments) -> Result<(), String> {
     let repository = parse_repository(&arguments.repository)?;
     let repository_name = format!("{}/{}", repository.owner(), repository.name());
     let tmpdir = canonical_directory(&arguments.files.root, "--expected-root")?;
-    let expected = read_expected_audit_leaf(arguments.umbrella, &arguments.files)?;
+    let expected =
+        read_expected_audit_leaf(arguments.umbrella, &arguments.files, GapLeafOpening::Epic)?;
     // Issue creation is not idempotent. Do not put this composite behind the
     // offline retry wrapper: a network failure during attachment must not
     // replay the create.
@@ -3247,15 +3252,26 @@ fn checkpoint_reselection(
 
 fn validate_gap(arguments: &ValidateGapArguments) -> Result<(), String> {
     require_issue(arguments.umbrella, "--umbrella")?;
-    read_expected_audit_leaf(arguments.umbrella, &arguments.files)?;
+    read_expected_audit_leaf(arguments.umbrella, &arguments.files, GapLeafOpening::Epic)?;
     emit_kv("GAP_VALID", "true");
     emit_kv("UMBRELLA_ISSUE", &arguments.umbrella.to_string());
     Ok(())
 }
 
+/// Which first body line an audit gap leaf may carry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GapLeafOpening {
+    /// A leaf about to be filed: only the epic opening.
+    Epic,
+    /// A leaf that already exists, possibly filed before the epic switch:
+    /// either accepted opening.
+    AnyAccepted,
+}
+
 fn read_expected_audit_leaf(
     umbrella: u64,
     arguments: &GapFileArguments,
+    opening: GapLeafOpening,
 ) -> Result<ExpectedAuditLeaf, String> {
     let root = temporary_root(&arguments.root, "--expected-root")?;
     let expected_title = read_expected_file(
@@ -3292,8 +3308,18 @@ fn read_expected_audit_leaf(
     if expected_body.is_empty() {
         return Err("expected leaf body must not be empty".to_owned());
     }
-    if !larch_core::first_line_opens_leaf(&expected_body, &umbrella.to_string()) {
-        return Err("expected leaf body lacks the exact umbrella opening".to_owned());
+    let (opens, missing) = match opening {
+        GapLeafOpening::Epic => (
+            larch_core::first_line_opens_new_leaf(&expected_body, &umbrella.to_string()),
+            "expected leaf body lacks the exact epic leaf opening",
+        ),
+        GapLeafOpening::AnyAccepted => (
+            larch_core::first_line_opens_leaf(&expected_body, &umbrella.to_string()),
+            "expected leaf body lacks an accepted leaf opening",
+        ),
+    };
+    if !opens {
+        return Err(missing.to_owned());
     }
     if triage_text_is_security_sensitive(&format!("{expected_title}\n{expected_body}")) {
         return Err("security-sensitive audit gaps must remain private".to_owned());

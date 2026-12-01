@@ -11,13 +11,14 @@ use crate::timestamp::parse_rfc3339;
 use regex::Regex;
 
 use crate::{
-    GitHubIssue, GitHubIssueState, GitHubRepositoryRef, MANAGED_PREFIXES, UMBRELLA_PREFIX,
+    EPIC_PREFIX, GitHubIssue, GitHubIssueState, GitHubRepositoryRef, MANAGED_PREFIXES,
     has_managed_prefix, redact, redact_secrets, strip_epic_title_prefix,
 };
 
-/// Marker proving that `/umbrella` persisted its proposal in the parent body.
+/// Legacy marker proving that `/umbrella` persisted its proposal in the parent
+/// body. Readers still accept it; writers emit [`EPIC_PROPOSAL_MARKER`].
 pub const UMBRELLA_PROPOSAL_MARKER: &str = "<!-- larch:umbrella-proposal";
-/// Marker proving that the parent body carries its proposal in the new epic form.
+/// Marker proving that the parent body carries its proposal in the epic form.
 pub const EPIC_PROPOSAL_MARKER: &str = "<!-- larch:epic-proposal";
 const IMPLEMENTATION_LEASE_MARKER: &str = "implementation-lease";
 const PLAN_MARKER: &str = "plan";
@@ -443,6 +444,8 @@ pub fn verify_authorized_body_change(
     Ok(Some(body.to_owned()))
 }
 
+/// A managed source becomes `[EPIC] <source title>` whose body keeps the prior
+/// body and carries the epic proposal marker.
 fn validate_umbrella_conversion(
     request: &IssueMutationRequest,
     redacted: &IssueMutationRequest,
@@ -454,12 +457,12 @@ fn validate_umbrella_conversion(
     };
     let requested_title = request.title.as_deref();
     let redacted_title = redacted.title.as_deref();
-    let expected_title = format!("{UMBRELLA_PREFIX}{source_title}");
+    let expected_title = format!("{EPIC_PREFIX}{source_title}");
     if before.state != GitHubIssueState::Open
         || source_title.trim().is_empty()
         || requested_title != Some(expected_title.as_str())
         || redacted_title != requested_title
-        || !has_proposal_marker(body)
+        || !body.contains(EPIC_PROPOSAL_MARKER)
         || (!before.body.is_empty() && !body.contains(&before.body))
     {
         return Err(IssueMutationError::new("invalid-umbrella-conversion"));
@@ -467,6 +470,8 @@ fn validate_umbrella_conversion(
     Ok(())
 }
 
+/// A record-less `[UMBRELLA]` or `[EPIC]` keeps its exact title, and its new
+/// body keeps the prior body and carries the epic proposal marker.
 fn validate_umbrella_adoption(
     request: &IssueMutationRequest,
     redacted: &IssueMutationRequest,
@@ -483,7 +488,7 @@ fn validate_umbrella_adoption(
         || has_proposal_marker(&before.body)
         || requested_title != Some(before.title.as_str())
         || redacted_title != requested_title
-        || !has_proposal_marker(body)
+        || !body.contains(EPIC_PROPOSAL_MARKER)
         || (!before.body.is_empty() && !body.contains(&before.body))
     {
         return Err(IssueMutationError::new("invalid-umbrella-adoption"));
@@ -963,10 +968,7 @@ mod tests {
             IssueMutationField::UmbrellaAdoption,
         ]);
         request.title = Some(before.title.clone());
-        request.body = Some(format!(
-            "{}<!-- larch:umbrella-proposal v1 -->\n",
-            before.body
-        ));
+        request.body = Some(format!("{}<!-- larch:epic-proposal v1 -->\n", before.body));
         let redacted = request.clone();
 
         assert!(validate_issue_mutation_request(&request).is_ok());
@@ -997,6 +999,98 @@ mod tests {
     }
 
     #[test]
+    fn umbrella_adoption_writes_only_the_epic_marker() {
+        for title in ["[EPIC] External split", "[UMBRELLA] External split"] {
+            let mut before = snapshot();
+            before.title = String::from(title);
+            before.body = String::from("External context\n");
+            let mut request = title_request();
+            request.fields = BTreeSet::from([
+                IssueMutationField::Title,
+                IssueMutationField::Body,
+                IssueMutationField::UmbrellaAdoption,
+            ]);
+            request.title = Some(before.title.clone());
+            request.body = Some(format!(
+                "{}<!-- larch:umbrella-proposal v1 -->\n",
+                before.body
+            ));
+            assert_eq!(
+                verify_authorized_body_change(&request, &request, &before)
+                    .expect_err("a new record carries the epic marker")
+                    .reason(),
+                "invalid-umbrella-adoption",
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
+    fn umbrella_conversion_produces_an_epic_title_and_marker() {
+        let mut before = snapshot();
+        before.title = String::from("[DESIGNING] Split");
+        before.body = String::from("Original body\n");
+        let mut request = title_request();
+        request.fields = BTreeSet::from([
+            IssueMutationField::Title,
+            IssueMutationField::Body,
+            IssueMutationField::UmbrellaConversion,
+        ]);
+        request.title = Some(String::from("[EPIC] Split"));
+        request.body = Some(String::from(
+            "Original body\n<!-- larch:epic-proposal v1 -->\n",
+        ));
+        assert!(validate_issue_mutation_request(&request).is_ok());
+        assert_eq!(
+            verify_authorized_body_change(&request, &request, &before)
+                .expect("the guarded conversion is valid"),
+            request.body
+        );
+        let mut implementing = before.clone();
+        implementing.title = String::from("[IMPLEMENTING] Split");
+        assert_eq!(
+            verify_authorized_body_change(&request, &request, &implementing)
+                .expect("an implementing source converts too"),
+            request.body
+        );
+
+        for (title, body) in [
+            (
+                "[UMBRELLA] Split",
+                "Original body\n<!-- larch:epic-proposal v1 -->\n",
+            ),
+            (
+                "[EPIC] Rewritten",
+                "Original body\n<!-- larch:epic-proposal v1 -->\n",
+            ),
+            (
+                "[EPIC] Split",
+                "Original body\n<!-- larch:umbrella-proposal v1 -->\n",
+            ),
+            ("[EPIC] Split", "<!-- larch:epic-proposal v1 -->\n"),
+        ] {
+            let mut invalid = request.clone();
+            invalid.title = Some(String::from(title));
+            invalid.body = Some(String::from(body));
+            assert_eq!(
+                verify_authorized_body_change(&invalid, &invalid, &before)
+                    .expect_err("conversion writes only the epic form")
+                    .reason(),
+                "invalid-umbrella-conversion",
+                "{title} {body:?}"
+            );
+        }
+        let mut unmanaged = before;
+        unmanaged.title = String::from("Split");
+        assert_eq!(
+            verify_authorized_body_change(&request, &request, &unmanaged)
+                .expect_err("only a managed source converts")
+                .reason(),
+            "invalid-umbrella-conversion"
+        );
+    }
+
+    #[test]
     fn umbrella_adoption_reads_epic_titles_and_both_proposal_markers() {
         for (title, marker) in [
             ("[EPIC] External split", "<!-- larch:epic-proposal v1 -->\n"),
@@ -1007,6 +1101,10 @@ mod tests {
             (
                 "[UMBRELLA] External split",
                 "<!-- larch:epic-proposal v1 -->\n",
+            ),
+            (
+                "[UMBRELLA] External split",
+                "<!-- larch:umbrella-proposal v1 -->\n",
             ),
         ] {
             let mut before = snapshot();
@@ -1019,7 +1117,7 @@ mod tests {
                 IssueMutationField::UmbrellaAdoption,
             ]);
             request.title = Some(before.title.clone());
-            request.body = Some(format!("{}{marker}", before.body));
+            request.body = Some(format!("{}<!-- larch:epic-proposal v1 -->\n", before.body));
             let redacted = request.clone();
             assert_eq!(
                 verify_authorized_body_change(&request, &redacted, &before)

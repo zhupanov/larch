@@ -56,7 +56,7 @@ reason = "Existing dependency-index parsing collapses legacy malformed-input bra
 
 [[grandfathered]]
 path = "crates/larch-core/src/issue/umbrella.rs"
-function = "prepare_proposal_from_batch"
+function = "prepare_proposal_with_opening"
 constant = "INVALID_PREPARED_PARTITION"
 reason = "Existing prepared-partition validation collapses legacy malformed-input branches."
 

@@ -2250,31 +2250,56 @@ fn expected_paths_and_leaf_files_fail_closed() {
         title_file,
         body_file: body_file.clone(),
     };
-    assert!(read_expected_audit_leaf(UMBRELLA, &arguments).is_err());
+    assert!(read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::Epic).is_err());
     fs::write(&body_file, "Wrong umbrella opening\n").expect("body fixture");
-    assert!(read_expected_audit_leaf(UMBRELLA, &arguments).is_err());
+    assert!(read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::Epic).is_err());
+    assert_eq!(
+        read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::AnyAccepted).err(),
+        Some("expected leaf body lacks an accepted leaf opening".to_owned())
+    );
 
     let exact_body = format!(
         "{}\n\nClose the audited gap.\n",
-        umbrella_leaf_opening(UMBRELLA)
+        epic_leaf_opening_text(&UMBRELLA.to_string())
     );
     fs::write(&body_file, &exact_body).expect("valid body fixture");
-    let expected = read_expected_audit_leaf(UMBRELLA, &arguments).expect("valid gap files");
-    assert_eq!(expected.remote_title, "[LEAF OF 40] Close the gap");
-    assert_eq!(expected.body, exact_body);
+    for opening in [GapLeafOpening::Epic, GapLeafOpening::AnyAccepted] {
+        let expected =
+            read_expected_audit_leaf(UMBRELLA, &arguments, opening).expect("valid gap files");
+        assert_eq!(expected.remote_title, "[LEAF OF 40] Close the gap");
+        assert_eq!(expected.body, exact_body);
+    }
+
+    // A new gap leaf is filed only in the epic form, but an existing leaf
+    // filed before the epic switch may still be attached.
+    let legacy_body = format!(
+        "{}\n\nClose the audited gap.\n",
+        umbrella_leaf_opening(UMBRELLA)
+    );
+    fs::write(&body_file, &legacy_body).expect("legacy body fixture");
+    assert_eq!(
+        read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::Epic).err(),
+        Some("expected leaf body lacks the exact epic leaf opening".to_owned())
+    );
+    assert_eq!(
+        read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::AnyAccepted)
+            .expect("an existing legacy leaf attaches")
+            .body,
+        legacy_body
+    );
 
     fs::write(&arguments.title_file, "x".repeat(81)).expect("oversized title fixture");
-    assert!(read_expected_audit_leaf(UMBRELLA, &arguments).is_err());
+    assert!(read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::Epic).is_err());
     fs::write(&arguments.title_file, "Close the gap\n").expect("restore title fixture");
     fs::write(
         &body_file,
         format!(
             "{}\n\nThe gap exposes an API key.\n",
-            umbrella_leaf_opening(UMBRELLA)
+            epic_leaf_opening_text(&UMBRELLA.to_string())
         ),
     )
     .expect("security-sensitive body fixture");
-    let Err(error) = read_expected_audit_leaf(UMBRELLA, &arguments) else {
+    let Err(error) = read_expected_audit_leaf(UMBRELLA, &arguments, GapLeafOpening::Epic) else {
         panic!("security-sensitive gap must remain private");
     };
     assert_eq!(error, "security-sensitive audit gaps must remain private");
@@ -2745,7 +2770,7 @@ fn file_gap_never_replays_creation_after_an_attachment_disconnect() {
     let body_file = root.path().join("gap-body.md");
     let body = format!(
         "{}\n\nClose the audited gap.",
-        umbrella_leaf_opening(UMBRELLA)
+        epic_leaf_opening_text(&UMBRELLA.to_string())
     );
     fs::write(&title_file, "Close the gap\n").expect("title fixture");
     fs::write(&body_file, &body).expect("body fixture");

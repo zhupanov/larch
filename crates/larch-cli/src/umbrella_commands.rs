@@ -19,13 +19,14 @@
 //!   named leaf between the three states the record recognizes. Recovery binds
 //!   a leaf only to a single remote issue carrying its exact title and body.
 //! * `mutate` is the one live write: it converts the source issue into the
-//!   final `[UMBRELLA]` title and body, refusing anything that would drop the
-//!   prefix or the embedded record a resumed run reads.
+//!   final `[EPIC]` title and body, refusing anything that would drop the
+//!   prefix or the embedded record a resumed run reads. An adopted record-less
+//!   epic keeps its exact `[UMBRELLA]` or `[EPIC]` title.
 //! * `verify` proves every recorded leaf is resolved, still on contract, and
 //!   still the exact issue the record bound it to, and only then publishes the
 //!   completion sentinel. `verify-completion` is the parent's half of that
 //!   proof: it rebuilds the expected sentinel from the batch it approved and
-//!   compares every row.
+//!   compares every row. It publishes the epic as `UMBRELLA_NUMBER=owner/repo#N`.
 //!
 //! Every refusal publishes `UMBRELLA_FAILED=true` and one stable `REASON=`
 //! token at exit code 2, matching the Python contract callers branch on. Issue
@@ -44,14 +45,14 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::{
-    ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel, GitHubIssueState, GitHubService,
-    ISSUE_DEDUP_LIMIT, IssueMutationField, IssueMutationRequest, ProposalRecord, RemoteLeaf,
-    ResolvedLeaf, UmbrellaSnapshot, check_leaf_cap, classify_umbrella_source,
-    completion_sentinel_for_record, emit_kv, expected_completion_sentinel, has_proposal_token,
-    is_managed_partition_title, is_positive_decimal, is_umbrella_title, mark_leaf_in_flight,
-    parse_drafted_proposal, parse_proposal, prepare_proposal_from_batch, reconcile_in_flight,
-    record_leaf_resolved, render_proposal, render_snapshot, validate_final_umbrella,
-    verify_graph_state,
+    ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel,
+    GitHubIssueState, GitHubService, ISSUE_DEDUP_LIMIT, IssueMutationField, IssueMutationRequest,
+    ProposalRecord, RemoteLeaf, ResolvedLeaf, UmbrellaSnapshot, check_leaf_cap,
+    classify_umbrella_source, completion_sentinel_for_record, emit_kv,
+    expected_completion_sentinel, has_proposal_token, is_managed_partition_title,
+    is_positive_decimal, is_umbrella_title, mark_leaf_in_flight, parse_drafted_proposal,
+    parse_proposal, prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved,
+    render_proposal, render_snapshot, validate_final_umbrella, verify_graph_state,
 };
 use serde_json::Value;
 use std::{
@@ -693,7 +694,11 @@ fn parse_snapshot(text: &str, require_managed: bool) -> Result<UmbrellaSnapshot,
     }
     snapshot.adopted_umbrella = match row.get("source") {
         None => false,
-        Some(Value::String(source)) if source == ADOPTED_UMBRELLA_SOURCE => true,
+        Some(Value::String(source))
+            if source == ADOPTED_EPIC_SOURCE || source == ADOPTED_UMBRELLA_SOURCE =>
+        {
+            true
+        }
         Some(_) => return Err("invalid-snapshot"),
     };
     if !is_positive_decimal(&snapshot.number) {
@@ -948,7 +953,7 @@ impl<'values> CompletionPaths<'values> {
     }
 }
 
-/// Convert the source issue into its final `[UMBRELLA]` title and body.
+/// Convert the source issue into its final `[EPIC]` title and body.
 pub fn mutate(arguments: &[OsString]) -> ExitCode {
     if let Some(exit_code) = help_requested(arguments, MUTATE_USAGE) {
         return exit_code;
@@ -1045,7 +1050,8 @@ fn mutate_with(
     mode: UmbrellaMutationMode,
 ) -> Result<(), &'static str> {
     let body = fs::read_to_string(body_file).map_err(|_| "mutation-failed")?;
-    validate_final_umbrella(title, &body).map_err(larch_core::UmbrellaRefusal::reason)?;
+    validate_final_umbrella(title, &body, mode == UmbrellaMutationMode::AdoptedUmbrella)
+        .map_err(larch_core::UmbrellaRefusal::reason)?;
     sink.finalize(repository, issue, title, &body, mode)
 }
 
@@ -1252,21 +1258,22 @@ pub fn verify_completion(arguments: &[OsString]) -> ExitCode {
         return refuse_with_usage("usage", VERIFY_COMPLETION_USAGE);
     }
     match check_completion(&values["--repo"], &values["--issue"], &paths) {
-        Ok(()) => {
+        Ok(epic) => {
             emit_kv("UMBRELLA_COMPLETION_VERIFIED", "true");
-            emit_kv("UMBRELLA_NUMBER", &values["--issue"]);
+            emit_kv("UMBRELLA_NUMBER", &epic);
             ExitCode::SUCCESS
         }
         Err(reason) => refuse_with_usage(reason, VERIFY_COMPLETION_USAGE),
     }
 }
 
-/// Rebuild the sentinel the live partition authorizes and compare every row.
+/// Rebuild the sentinel the live partition authorizes, compare every row, and
+/// return the proven epic as its typed `owner/repo#N` reference.
 fn check_completion(
     repository: &str,
     issue: &str,
     paths: &CompletionPaths<'_>,
-) -> Result<(), &'static str> {
+) -> Result<String, &'static str> {
     if !is_positive_decimal(issue) {
         return Err("invalid-umbrella");
     }
@@ -1285,7 +1292,7 @@ fn check_completion(
     )
     .map_err(larch_core::UmbrellaRefusal::reason)?;
     if stored == expected {
-        Ok(())
+        Ok(expected.umbrella)
     } else {
         Err(larch_core::STALE_COMPLETION_SENTINEL.reason())
     }
@@ -1305,7 +1312,7 @@ mod tests {
     use larch_adapters::github::OctocrabGitHubService;
     use larch_core::{
         ExpectedLeaf, LeafState, MANAGED_PARTITION_PREFIXES, ProposalRecord, RemoteLeaf,
-        ResolvedLeaf, UmbrellaSnapshot, leaf_identity, mark_leaf_in_flight,
+        ResolvedLeaf, UmbrellaSnapshot, epic_leaf_opening_text, leaf_identity, mark_leaf_in_flight,
         prepare_proposal_from_batch, render_proposal, render_snapshot, umbrella_leaf_opening_text,
         verify_graph_state,
     };
@@ -1575,7 +1582,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(&output).expect("adoption snapshot published"),
-            "{\"body\": \"External context.\", \"number\": \"12\", \"repository\": \"owner/repo\", \"source\": \"adopted-umbrella\", \"state\": \"OPEN\", \"title\": \"[UMBRELLA] External split\", \"updated_at\": \"2026-08-03T00:00:00Z\"}\n"
+            "{\"body\": \"External context.\", \"number\": \"12\", \"repository\": \"owner/repo\", \"source\": \"adopted-epic\", \"state\": \"OPEN\", \"title\": \"[UMBRELLA] External split\", \"updated_at\": \"2026-08-03T00:00:00Z\"}\n"
         );
     }
 
@@ -1606,7 +1613,7 @@ mod tests {
         assert!(
             fs::read_to_string(&output)
                 .expect("adoption snapshot")
-                .contains("\"source\": \"adopted-umbrella\"")
+                .contains("\"source\": \"adopted-epic\"")
         );
         server.join().expect("empty graph was fully read");
 
@@ -2072,14 +2079,14 @@ mod tests {
         );
         assert_eq!(
             record.leaves[1].body,
-            format!("{}\n\nSecond.", umbrella_leaf_opening_text("12"))
+            format!("{}\n\nSecond.", epic_leaf_opening_text("12"))
         );
         assert_eq!(
             fs::read_to_string(&issue_input).expect("issue input"),
             format!(
                 "### One\n\n{}\n\nFirst.\n### Two\n\n{}\n\nSecond.\n",
-                umbrella_leaf_opening_text("12"),
-                umbrella_leaf_opening_text("12")
+                epic_leaf_opening_text("12"),
+                epic_leaf_opening_text("12")
             )
         );
         assert_eq!(fs::read_to_string(&deps_output).expect("deps output"), "");
@@ -2312,7 +2319,7 @@ mod tests {
         let body = write(
             &sandbox,
             "body.md",
-            "Context\n<!-- larch:umbrella-proposal -->\n",
+            "Context\n<!-- larch:epic-proposal v1 -->\n",
         );
         let bare = write(&sandbox, "bare.md", "Context only\n");
         let sink = RecordingMutation(RefCell::new(Vec::new()));
@@ -2322,7 +2329,7 @@ mod tests {
                 &sink,
                 "owner/repo",
                 "12",
-                "[UMBRELLA] Split",
+                "[EPIC] Split",
                 &body,
                 UmbrellaMutationMode::ManagedPartition,
             ),
@@ -2331,8 +2338,20 @@ mod tests {
         assert_eq!(
             sink.0.borrow().as_slice(),
             [
-                "owner/repo 12 [UMBRELLA] Split Context\n<!-- larch:umbrella-proposal -->\n ManagedPartition"
+                "owner/repo 12 [EPIC] Split Context\n<!-- larch:epic-proposal v1 -->\n ManagedPartition"
             ]
+        );
+        // Adoption keeps the exact external title, so a legacy prefix survives.
+        assert_eq!(
+            mutate_with(
+                &sink,
+                "owner/repo",
+                "12",
+                "[UMBRELLA] External split",
+                &body,
+                UmbrellaMutationMode::AdoptedUmbrella,
+            ),
+            Ok(())
         );
         assert_eq!(
             mutate_with(
@@ -2350,7 +2369,7 @@ mod tests {
                 &sink,
                 "owner/repo",
                 "12",
-                "[UMBRELLA] Split",
+                "[EPIC] Split",
                 &bare,
                 UmbrellaMutationMode::Standard,
             ),
@@ -2361,7 +2380,7 @@ mod tests {
                 &sink,
                 "owner/repo",
                 "12",
-                "[UMBRELLA] Split",
+                "[EPIC] Split",
                 "/larch-umbrella-absent-body.md",
                 UmbrellaMutationMode::Standard
             ),
@@ -2372,14 +2391,55 @@ mod tests {
                 &RefusedMutation,
                 "owner/repo",
                 "12",
-                "[UMBRELLA] Split",
+                "[EPIC] Split",
                 &body,
                 UmbrellaMutationMode::Standard
             ),
             Err("stale-identity")
         );
-        // Only the one accepted contract reached the sink.
-        assert_eq!(sink.0.borrow().len(), 1);
+        // Only the two accepted contracts reached the sink.
+        assert_eq!(sink.0.borrow().len(), 2);
+    }
+
+    #[test]
+    fn finalization_never_writes_the_legacy_form() {
+        let directory = TempDir::new().expect("temporary directory");
+        let sandbox = root(&directory);
+        let body = write(
+            &sandbox,
+            "body.md",
+            "Context\n<!-- larch:epic-proposal v1 -->\n",
+        );
+        let legacy = write(
+            &sandbox,
+            "legacy.md",
+            "Context\n<!-- larch:umbrella-proposal v1 -->\n",
+        );
+        let sink = RecordingMutation(RefCell::new(Vec::new()));
+        for (title, body) in [("[UMBRELLA] Split", &body), ("[EPIC] Split", &legacy)] {
+            for mode in [
+                UmbrellaMutationMode::Standard,
+                UmbrellaMutationMode::ManagedPartition,
+            ] {
+                assert_eq!(
+                    mutate_with(&sink, "owner/repo", "12", title, body, mode),
+                    Err("invalid-final-umbrella"),
+                    "{title} {mode:?}"
+                );
+            }
+        }
+        assert_eq!(
+            mutate_with(
+                &sink,
+                "owner/repo",
+                "12",
+                "[UMBRELLA] External split",
+                &legacy,
+                UmbrellaMutationMode::AdoptedUmbrella,
+            ),
+            Err("invalid-final-umbrella")
+        );
+        assert!(sink.0.borrow().is_empty());
     }
 
     #[test]
@@ -2394,9 +2454,14 @@ mod tests {
             Ok(())
         );
         let published = fs::read_to_string(&fixture.sentinel).expect("sentinel published");
-        assert!(published.starts_with("UMBRELLA_SENTINEL_VERSION=2\nREPOSITORY=owner/repo\n"));
+        assert!(published.starts_with(
+            "UMBRELLA_SENTINEL_VERSION=3\nREPOSITORY=owner/repo\nUMBRELLA_NUMBER=owner/repo#12\n"
+        ));
         assert!(published.ends_with("GRAPH_VERIFIED=true\n"));
-        assert_eq!(check_completion("owner/repo", "12", &paths), Ok(()));
+        assert_eq!(
+            check_completion("owner/repo", "12", &paths),
+            Ok("owner/repo#12".to_owned())
+        );
 
         // The parent rebuilds the proof from its own artifacts, so editing one
         // after the fact invalidates the sentinel without touching it.
@@ -2410,7 +2475,10 @@ mod tests {
             Err("stale-prepared-partition")
         );
         fs::write(&fixture.deps, "1\t2\n").expect("restore the edge list");
-        assert_eq!(check_completion("owner/repo", "12", &paths), Ok(()));
+        assert_eq!(
+            check_completion("owner/repo", "12", &paths),
+            Ok("owner/repo#12".to_owned())
+        );
     }
 
     #[test]
@@ -2643,6 +2711,287 @@ mod tests {
             ])),
             refused
         );
+    }
+
+    /// One issue response whose freshness field is `updated_at`.
+    fn issue_at(title: &str, body: &str, updated_at: &str) -> IssueServiceExchange {
+        let mut value = issue_response(12, 120, title, body);
+        value["updated_at"] = json!(updated_at);
+        IssueServiceExchange::any_json(200, value.to_string()).expect("issue response")
+    }
+
+    /// Run `umbrella mutate` against the fake GitHub service and return the
+    /// one PATCH it sent: the before-read, the owner's fresh read, the edit,
+    /// and the read-back of `title` and `body`.
+    fn mutate_live(before: (&str, &str), title: &str, body: &str, mode_flag: &[&str]) -> Value {
+        let directory = TempDir::new().expect("temporary directory");
+        let body_file = write(&root(&directory), "final-body.md", body);
+        let (github, server) = service([
+            issue_at(before.0, before.1, "2026-08-03T00:00:00Z"),
+            issue_at(before.0, before.1, "2026-08-03T00:00:00Z"),
+            issue_at(title, body, "2026-08-03T00:00:01Z"),
+            issue_at(title, body, "2026-08-03T00:00:01Z"),
+        ]);
+        let mut command = vec![
+            "--repo",
+            "owner/repo",
+            "--issue",
+            "12",
+            "--title",
+            title,
+            "--body-file",
+            &body_file,
+        ];
+        command.extend_from_slice(mode_flag);
+        assert_eq!(
+            with_test_github_service(github, || mutate(&arguments(&command))),
+            ExitCode::SUCCESS
+        );
+        let requests = server.finish().expect("stub finished");
+        let patches: Vec<Value> = requests
+            .iter()
+            .filter(|request| request.method == "PATCH")
+            .map(|request| serde_json::from_slice(&request.body.bytes).expect("edit JSON"))
+            .collect();
+        assert_eq!(patches.len(), 1);
+        patches[0].clone()
+    }
+
+    /// Prepare issue 12 through the fake GitHub service and return its snapshot.
+    fn prepare_snapshot(title: &str, body: &str, recordless_umbrella: bool) -> UmbrellaSnapshot {
+        let (_directory, output) = snapshot_output();
+        let mut exchanges = vec![
+            IssueServiceExchange::json(
+                "GET",
+                "/repos/owner/repo/issues/12",
+                200,
+                issue_response(12, 120, title, body).to_string(),
+            )
+            .expect("source response"),
+        ];
+        if recordless_umbrella {
+            exchanges.push(
+                IssueServiceExchange::json(
+                    "GET",
+                    "/repos/owner/repo/issues/12/sub_issues",
+                    200,
+                    "[]",
+                )
+                .expect("empty children response"),
+            );
+            exchanges.push(
+                IssueServiceExchange::json(
+                    "GET",
+                    "/repos/owner/repo/issues/12/dependencies/blocked_by",
+                    200,
+                    "[]",
+                )
+                .expect("empty blockers response"),
+            );
+        }
+        let (github, server) = service(exchanges);
+        assert_eq!(prepare_live(github, &output), ExitCode::SUCCESS);
+        server.join().expect("source was fully read");
+        let text = fs::read_to_string(&output).expect("snapshot published");
+        super::parse_snapshot(&text, false).expect("snapshot reloads")
+    }
+
+    /// Resolve every unresolved recorded leaf to issue 21, 22, ... by its
+    /// position and return the live rows of the whole graph.
+    fn resolve_all(proposal: &str) -> String {
+        let record = load_record(proposal).expect("record reloads");
+        let mut rows = Vec::new();
+        for (index, leaf) in record.leaves.iter().enumerate() {
+            let number = 21 + index;
+            rows.push(json!({"number": number, "title": leaf.title, "body": leaf.body}));
+            if leaf.state == LeafState::Resolved {
+                assert_eq!(leaf.number, number.to_string());
+                continue;
+            }
+            assert_eq!(
+                mark_in_flight(&arguments(&[
+                    "--proposal",
+                    proposal,
+                    "--identity",
+                    &leaf.identity
+                ])),
+                ExitCode::SUCCESS
+            );
+            assert_eq!(
+                resolve_into(
+                    proposal,
+                    &ResolvedLeaf {
+                        identity: leaf.identity.clone(),
+                        number: number.to_string(),
+                        url: format!("https://github.com/owner/repo/issues/{number}"),
+                        issue_id: (900 + index).to_string(),
+                    }
+                ),
+                Ok(())
+            );
+        }
+        Value::Array(rows).to_string()
+    }
+
+    #[test]
+    fn a_new_epic_is_created_filed_finalized_resumed_and_verified_on_github_fakes() {
+        let directory = TempDir::new().expect("temporary directory");
+        let sandbox = root(&directory);
+
+        // Create: a regular issue is prepared, and its leaves are composed.
+        let source = prepare_snapshot("Ship the thing", "Shared.", false);
+        assert!(!source.adopted_umbrella);
+        let snapshot_path = write(&sandbox, "snapshot.json", &render_snapshot(&source));
+        let batch = write(&sandbox, "batch.md", PREPARED_BATCH);
+        let deps = write(&sandbox, "deps.tsv", "1\t2\n");
+        let proposal = text_path(&sandbox.join("proposal.json"));
+        let issue_input = text_path(&sandbox.join("issue-input.txt"));
+        let values = BTreeMap::from([
+            ("--snapshot".to_owned(), snapshot_path),
+            ("--batch-input".to_owned(), batch),
+            ("--deps".to_owned(), deps),
+            ("--output".to_owned(), proposal.clone()),
+            ("--issue-input-output".to_owned(), issue_input.clone()),
+            (
+                "--deps-output".to_owned(),
+                text_path(&sandbox.join("persisted-deps.tsv")),
+            ),
+        ]);
+        assert_eq!(persist_standard_proposal(&values), Ok(2));
+
+        // Leaf filing: `/issue` reads leaves that open in the epic form.
+        let opening = epic_leaf_opening_text("12");
+        assert_eq!(
+            fs::read_to_string(&issue_input).expect("issue input"),
+            format!("### One\n\n{opening}\n\nFirst.\n### Two\n\n{opening}\n\nSecond.\n")
+        );
+        let record = load_record(&proposal).expect("record reloads");
+        assert!(
+            record
+                .leaves
+                .iter()
+                .all(|leaf| leaf.body.starts_with(&opening))
+        );
+
+        // In-flight recovery binds an epic-form leaf to its one exact issue.
+        let identity = record.leaves[0].identity.clone();
+        assert_eq!(
+            mark_in_flight(&arguments(&[
+                "--proposal",
+                &proposal,
+                "--identity",
+                &identity
+            ])),
+            ExitCode::SUCCESS
+        );
+        let candidates = write(
+            &sandbox,
+            "candidates.json",
+            &json!([{
+                "number": 21,
+                "url": "https://github.com/owner/repo/issues/21",
+                "id": 900,
+                "title": record.leaves[0].title,
+                "body": record.leaves[0].body,
+            }])
+            .to_string(),
+        );
+        assert_eq!(
+            reconcile(&proposal, &identity, &candidates).map(|leaf| leaf.number),
+            Ok("21".to_owned())
+        );
+        let leaves = write(&sandbox, "leaves.json", &resolve_all(&proposal));
+
+        // Finalize: the one live write titles the issue `[EPIC]` and embeds
+        // the epic proposal marker.
+        let body = "Shared.\n<!-- larch:epic-proposal v1 -->\n";
+        let edit = mutate_live(
+            ("Ship the thing", "Shared."),
+            "[EPIC] Ship the thing",
+            body,
+            &[],
+        );
+        assert_eq!(edit["title"], "[EPIC] Ship the thing");
+        assert_eq!(edit["body"], body);
+
+        // Final verification proves the recorded graph.
+        assert_eq!(verify_graph(&proposal, &leaves, None), Ok(()));
+
+        // Resume: the finalized `[EPIC]` resumes from its record, not as a
+        // fresh conversion or an adoption.
+        let resumed = prepare_snapshot("[EPIC] Ship the thing", body, false);
+        assert!(!resumed.adopted_umbrella);
+        assert_eq!(resumed.title, "[EPIC] Ship the thing");
+    }
+
+    #[test]
+    fn a_managed_partition_converts_to_an_epic_on_github_fakes() {
+        let body = "Original body\n<!-- larch:epic-proposal v1 -->\n";
+        let edit = mutate_live(
+            (&managed_title("Split"), "Original body\n"),
+            "[EPIC] Split",
+            body,
+            &["--managed-partition", "true"],
+        );
+        assert_eq!(edit["title"], "[EPIC] Split");
+        assert_eq!(edit["body"], body);
+    }
+
+    #[test]
+    fn a_recordless_epic_is_adopted_with_its_exact_title_on_github_fakes() {
+        for title in ["[UMBRELLA] External split", "[EPIC] External split"] {
+            let source = prepare_snapshot(title, "External context.", true);
+            assert!(source.adopted_umbrella, "{title}");
+            assert!(render_snapshot(&source).contains("\"source\": \"adopted-epic\""));
+            let body = "External context.\n<!-- larch:epic-proposal v1 -->\n";
+            let edit = mutate_live(
+                (title, "External context."),
+                title,
+                body,
+                &["--adopted-umbrella", "true"],
+            );
+            assert_eq!(edit["title"], title);
+            assert_eq!(edit["body"], body);
+        }
+    }
+
+    #[test]
+    fn a_snapshot_reads_both_adoption_source_values() {
+        let adopted = UmbrellaSnapshot {
+            adopted_umbrella: true,
+            ..snapshot("[UMBRELLA] External split", "External context.", "OPEN")
+        };
+        let written = render_snapshot(&adopted);
+        assert!(written.contains("\"source\": \"adopted-epic\""));
+        let legacy = written.replace("adopted-epic", "adopted-umbrella");
+        for text in [&written, &legacy] {
+            assert_eq!(super::parse_snapshot(text, false), Ok(adopted.clone()));
+        }
+        assert_eq!(
+            super::parse_snapshot(&written.replace("adopted-epic", "adopted-other"), false),
+            Err("invalid-snapshot")
+        );
+    }
+
+    #[test]
+    fn a_legacy_umbrella_from_before_the_upgrade_resumes_and_verifies() {
+        let directory = TempDir::new().expect("temporary directory");
+        let sandbox = root(&directory);
+        let legacy_body = "Shared.\n<!-- larch:umbrella-proposal v1 -->\n";
+        let resumed = prepare_snapshot("[UMBRELLA] Ship the thing", legacy_body, false);
+        assert!(!resumed.adopted_umbrella);
+
+        // Its stored record still carries the legacy leaf opening.
+        let proposal = write(&sandbox, "proposal.json", &render_proposal(&record()));
+        assert!(
+            load_record(&proposal)
+                .expect("legacy record reloads")
+                .leaves[0]
+                .body
+                .starts_with(&umbrella_leaf_opening_text("12"))
+        );
+        let leaves = write(&sandbox, "leaves.json", &resolve_all(&proposal));
+        assert_eq!(verify_graph(&proposal, &leaves, None), Ok(()));
     }
 
     #[test]
