@@ -3,8 +3,12 @@ use crate::github_service::with_test_github_service;
 use larch_adapters::github::OctocrabGitHubService;
 use larch_core::{
     epic_leaf_opening_text, is_transient_claude_api_error, parse_claude_envelope,
-    umbrella_leaf_opening,
+    umbrella_leaf_opening_text,
 };
+
+fn umbrella_leaf_opening(umbrella: u64) -> String {
+    umbrella_leaf_opening_text(&umbrella.to_string())
+}
 use larch_test_support::{GitFixture, GitRepository, IssueServiceExchange, IssueServiceStub};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, sync::Arc};

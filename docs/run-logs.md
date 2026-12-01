@@ -130,10 +130,6 @@ The paths below are relative to the session staging root. A synchronized cache
 returns the same `<skill>/<RUN_ID>/` corpus shape without the leading
 session-only `larch-logs/` directory.
 
-Analyzers treat `umbrella` and `epic`, and `audit-umbrella` and `audit-epic`,
-as one skill. Selecting either name reads both directories, and reports group
-both under the epic name. `complete-umbrella` runs keep their own name.
-
 ```text
 larch-logs/                 # session staging only
   design/
@@ -204,6 +200,11 @@ larch-logs/                 # session staging only
 ```
 
 `<RUN_ID>` is the UUID assigned at the start of each `/implement` session. Batch payload files under a run directory are redacted for secrets and tmpdir paths before archive publication. Universal lifecycle schema version 3 records publication mode and resolution identity. The underlying run-log manifest schema remains version 2 and keeps `operator_cwd` / `operator_repo_root` only as stable redacted placeholders (`"<OPERATOR_CWD>"`, `"<REPO_ROOT>"`) so durable logs preserve schema shape without exposing operator-local absolute paths. `scripts/larch.sh run-log manifest` is the single atomic schema-v2 manifest mutation path; see [Run-log CLI contract](run-log-cli.md#rust-owned-manifest-updates).
+
+The token-measurement reports treat the `umbrella` and `epic` skill
+directories as one skill, and `audit-umbrella` and `audit-epic` as another.
+They group each pair under the epic name. `complete-umbrella` runs keep their
+own name.
 
 Bgjob result envs and daemon logs are session-local routing inputs before
 run-log capture. They record `BGJOB_RC`, step-specific KVs, stdout, stderr, and

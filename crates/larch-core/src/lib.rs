@@ -181,8 +181,8 @@ pub use complete_umbrella::{
     complete_umbrella_done_leaf_title, complete_umbrella_done_title,
     complete_umbrella_leaf_non_candidate, complete_umbrella_relaunch_title,
     complete_umbrella_start_title, has_umbrella_proposal, parse_complete_umbrella_numstat,
-    select_complete_umbrella_leaf, umbrella_leaf_opening, umbrella_leaf_prefix,
-    validate_complete_umbrella_leaf, validate_complete_umbrella_parent,
+    select_complete_umbrella_leaf, umbrella_leaf_prefix, validate_complete_umbrella_leaf,
+    validate_complete_umbrella_parent,
 };
 pub use config::{GIT_COMMIT_CO_AUTHORED_BY_TRAILER, env};
 pub use connectivity::{
@@ -351,25 +351,25 @@ pub use issue::{
     validate_issue_cap_input,
 };
 pub use issue::{
-    ADOPTED_UMBRELLA_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE, CHIEF_EPIC_TITLE_PREFIXES,
-    CLOSED_INPUT, COMPLETION_SENTINEL_VERSION, CandidateIssue, CompletionSentinel, DependencyEdge,
-    EPIC_PROPOSAL_TOKEN, EPIC_TITLE_PREFIXES, ExpectedLeaf, IDENTITY_MISMATCH, INCOMPATIBLE_INPUT,
-    INCOMPATIBLE_MANAGED_PARTITION, INCOMPATIBLE_UMBRELLA, INCOMPLETE_GRAPH_STATE,
-    INVALID_COMPLETION_SENTINEL, INVALID_FINAL_UMBRELLA, INVALID_LEAF_NUMBER,
-    INVALID_PREPARED_DEPENDENCIES, INVALID_PREPARED_PARTITION, INVALID_PROPOSAL_RECORD,
-    INVALID_RESOLVED_LEAF, INVALID_UMBRELLA_NUMBER, LEAF_ALREADY_RESOLVED, LEAF_CAP_EXCEEDED,
-    LeafState, MANAGED_PARTITION_PREFIXES, MAX_PREPARED_DEPS_BYTES, MAX_PREPARED_INPUT_BYTES,
-    MAX_UMBRELLA_LEAVES, MIN_PREPARED_LEAVES, MISSING_LEAF_OPENING, MISSING_LEAF_PREFIX,
-    PREPARED_DEPENDENCY_CYCLE, PREPARED_PARTITION_TOO_LARGE, ProposalRecord, RemoteLeaf,
-    ResolvedLeaf, STALE_COMPLETION_SENTINEL, STALE_PREPARED_PARTITION, UMBRELLA_PROPOSAL_TOKEN,
-    UNKNOWN_LEAF_IDENTITY, UmbrellaRefusal, UmbrellaSnapshot, UmbrellaSourceKind, check_leaf_cap,
-    classify_umbrella_source, completion_sentinel_for_record, epic_leaf_opening_text,
-    expected_completion_sentinel, first_line_opens_leaf, has_proposal_token,
-    is_controlling_umbrella_title, is_managed_partition_title, is_umbrella_leaf_title,
-    is_umbrella_title, leaf_identity, leaf_opening_texts, mark_leaf_in_flight,
-    parse_drafted_proposal, parse_proposal, prepare_proposal_from_batch, reconcile_in_flight,
-    record_leaf_resolved, render_proposal, render_snapshot, strip_epic_title_prefix,
-    umbrella_leaf_opening_text, validate_final_umbrella, verify_graph_state,
+    ADOPTED_UMBRELLA_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE, CLOSED_INPUT,
+    COMPLETION_SENTINEL_VERSION, CandidateIssue, CompletionSentinel, DependencyEdge, ExpectedLeaf,
+    IDENTITY_MISMATCH, INCOMPATIBLE_INPUT, INCOMPATIBLE_MANAGED_PARTITION, INCOMPATIBLE_UMBRELLA,
+    INCOMPLETE_GRAPH_STATE, INVALID_COMPLETION_SENTINEL, INVALID_FINAL_UMBRELLA,
+    INVALID_LEAF_NUMBER, INVALID_PREPARED_DEPENDENCIES, INVALID_PREPARED_PARTITION,
+    INVALID_PROPOSAL_RECORD, INVALID_RESOLVED_LEAF, INVALID_UMBRELLA_NUMBER, LEAF_ALREADY_RESOLVED,
+    LEAF_CAP_EXCEEDED, LeafState, MANAGED_PARTITION_PREFIXES, MAX_PREPARED_DEPS_BYTES,
+    MAX_PREPARED_INPUT_BYTES, MAX_UMBRELLA_LEAVES, MIN_PREPARED_LEAVES, MISSING_LEAF_OPENING,
+    MISSING_LEAF_PREFIX, PREPARED_DEPENDENCY_CYCLE, PREPARED_PARTITION_TOO_LARGE, ProposalRecord,
+    RemoteLeaf, ResolvedLeaf, STALE_COMPLETION_SENTINEL, STALE_PREPARED_PARTITION,
+    UMBRELLA_PROPOSAL_TOKEN, UNKNOWN_LEAF_IDENTITY, UmbrellaRefusal, UmbrellaSnapshot,
+    UmbrellaSourceKind, check_leaf_cap, classify_umbrella_source, completion_sentinel_for_record,
+    epic_leaf_opening_text, expected_completion_sentinel, first_line_opens_leaf,
+    has_proposal_token, is_controlling_umbrella_title, is_managed_partition_title,
+    is_umbrella_leaf_title, is_umbrella_title, leaf_identity, leaf_opening_texts,
+    mark_leaf_in_flight, parse_drafted_proposal, parse_proposal, prepare_proposal_from_batch,
+    reconcile_in_flight, record_leaf_resolved, render_proposal, render_snapshot,
+    strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_umbrella,
+    verify_graph_state,
 };
 pub use issue::{
     ALLOWED_NAMED_BLOCK_MARKERS, ARCHIVAL_JQ_FILTER, BUG_PREFIX, BUG_TITLE_LIFECYCLE_PREFIXES,
@@ -435,13 +435,12 @@ pub use issue::{
     validate_triage_evidence_path,
 };
 pub use issue_mutation::{
-    CreatedIssue, EPIC_PROPOSAL_MARKER, IssueCreateRequest, IssueMutationError, IssueMutationField,
-    IssueMutationLease, IssueMutationRequest, IssueMutationSnapshot, PlanReceiptIdentity,
-    UMBRELLA_PROPOSAL_MARKER, VerifiedIssueMutation, has_proposal_marker, mutation_postcondition,
-    mutation_would_change, parse_plan_receipt_identity, redact_issue_create_request,
-    redact_issue_mutation_request, redact_issue_text_outbound, same_mutation_identity,
-    snapshot_is_strictly_newer, validate_issue_mutation_request, verify_authorized_body_change,
-    verify_created_issue,
+    CreatedIssue, IssueCreateRequest, IssueMutationError, IssueMutationField, IssueMutationLease,
+    IssueMutationRequest, IssueMutationSnapshot, PlanReceiptIdentity, UMBRELLA_PROPOSAL_MARKER,
+    VerifiedIssueMutation, has_proposal_marker, mutation_postcondition, mutation_would_change,
+    parse_plan_receipt_identity, redact_issue_create_request, redact_issue_mutation_request,
+    redact_issue_text_outbound, same_mutation_identity, snapshot_is_strictly_newer,
+    validate_issue_mutation_request, verify_authorized_body_change, verify_created_issue,
 };
 pub use logging_util::{emit_kv, sanitize_diagnostic_line};
 pub use main_cache::{
@@ -456,9 +455,9 @@ pub use migration_audit::{
     MigrationAuditDefect, MigrationAuditReport, MigrationAuditRequest, MigrationAuditSnapshot,
     MigrationIssueSnapshot, PLAN_DEFECT_TOKENS, PlanAuditEvidence, RepositoryAuditFinding,
     RepositoryFindingSource, RustLineBudgetDeviation, RustLineBudgetDeviationParse,
-    build_command_audit_issue, build_migration_audit_report, parse_rust_line_budget_deviation,
-    render_command_audit_input, render_migration_audit_json, render_migration_audit_table,
-    validate_plan_facets,
+    build_command_audit_issue, build_migration_audit_report, is_chief_migration_leaf,
+    parse_rust_line_budget_deviation, render_command_audit_input, render_migration_audit_json,
+    render_migration_audit_table, validate_plan_facets,
 };
 pub use migration_governance::{
     BlockerSnapshotRow, FreshnessVerdict, GovernanceGateVerdict, GovernanceIssueSnapshot,

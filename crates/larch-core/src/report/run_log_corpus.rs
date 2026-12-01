@@ -816,27 +816,15 @@ impl RunLogCorpus {
         let skill_roots = if selection.skills.is_empty() {
             self.discover_skill_roots(&mut pending)
         } else {
-            let mut roots = VecDeque::new();
-            for skill in &selection.skills {
-                roots.push_back(SkillRoot {
+            selection
+                .skills
+                .iter()
+                .cloned()
+                .map(|skill| SkillRoot {
                     path: self.root.join(skill.as_str()),
-                    skill: skill.clone(),
-                });
-                // A present alias directory holds runs of the same skill under its
-                // other name; an absent one is not a missing requested root.
-                for alias in run_log_skill_names(skill.as_str()).into_iter().skip(1) {
-                    let path = self.root.join(alias);
-                    if selection.skills.iter().any(|other| other.as_str() == alias)
-                        || fs::symlink_metadata(&path).is_err()
-                    {
-                        continue;
-                    }
-                    if let Ok(alias) = RunLogSlug::parse(alias) {
-                        roots.push_back(SkillRoot { skill: alias, path });
-                    }
-                }
-            }
-            roots
+                    skill,
+                })
+                .collect()
         };
         RunLogCorpusIter {
             selection,
@@ -1389,32 +1377,10 @@ mod timestamp_tests {
 }
 #[cfg(test)]
 mod alias_tests {
-    use super::{
-        RunLogCorpus, RunLogCorpusEvent, RunLogSelection, canonical_run_log_skill,
-        run_log_skill_names,
-    };
-    use crate::RunLogSlug;
-    use std::fs;
-
-    fn selected_runs(corpus: &RunLogCorpus, skill: &str) -> (Vec<String>, usize) {
-        let mut runs = Vec::new();
-        let mut warnings = 0;
-        let selection = RunLogSelection::for_skill(RunLogSlug::parse(skill).expect("slug"));
-        for event in corpus.select(selection) {
-            match event {
-                RunLogCorpusEvent::Run(run) => runs.push(format!(
-                    "{}/{}",
-                    run.layout().skill().as_str(),
-                    run.layout().run_id().as_str()
-                )),
-                RunLogCorpusEvent::Warning(_) => warnings += 1,
-            }
-        }
-        (runs, warnings)
-    }
+    use super::{canonical_run_log_skill, run_log_skill_names};
 
     #[test]
-    fn umbrella_and_epic_names_select_one_skill() {
+    fn umbrella_and_epic_names_are_one_skill() {
         assert_eq!(
             run_log_skill_names("audit-epic"),
             ["audit-epic", "audit-umbrella"]
@@ -1431,30 +1397,5 @@ mod alias_tests {
             canonical_run_log_skill("complete-umbrella"),
             "complete-umbrella"
         );
-
-        let temporary = tempfile::tempdir().expect("corpus root");
-        let corpus = RunLogCorpus::new(temporary.path());
-        for (skill, run) in [("audit-umbrella", "run-1"), ("audit-epic", "run-2")] {
-            let directory = temporary.path().join(skill).join(run);
-            fs::create_dir_all(&directory).expect("run directory");
-            fs::write(directory.join("manifest.json"), r#"{"issue_number":1}"#).expect("manifest");
-        }
-        let both = vec![
-            "audit-epic/run-2".to_owned(),
-            "audit-umbrella/run-1".to_owned(),
-        ];
-        assert_eq!(selected_runs(&corpus, "audit-epic"), (both, 0));
-        assert_eq!(
-            selected_runs(&corpus, "audit-umbrella"),
-            (
-                vec![
-                    "audit-umbrella/run-1".to_owned(),
-                    "audit-epic/run-2".to_owned()
-                ],
-                0
-            )
-        );
-        // An absent alias directory is not a missing requested root.
-        assert_eq!(selected_runs(&corpus, "epic"), (Vec::new(), 1));
     }
 }

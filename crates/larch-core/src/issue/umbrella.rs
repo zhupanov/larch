@@ -403,6 +403,10 @@ pub fn first_line_opens_leaf(body: &str, epic: &str) -> bool {
 }
 
 /// Report whether `body` carries a durable proposal record marker in either form.
+///
+/// This matches the bare token, as `/umbrella` classification always has; the
+/// issue-mutation guard's `has_proposal_marker` keeps its stricter
+/// `<!-- `-prefixed match.
 #[must_use]
 pub fn has_proposal_token(body: &str) -> bool {
     body.contains(UMBRELLA_PROPOSAL_TOKEN) || body.contains(EPIC_PROPOSAL_TOKEN)

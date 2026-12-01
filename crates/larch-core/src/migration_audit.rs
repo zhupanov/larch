@@ -801,7 +801,10 @@ fn historical_leaves(
         .collect()
 }
 
-fn is_chief_migration_leaf(issue: &MigrationIssueSnapshot, chief_issue: u64) -> bool {
+/// Report whether `issue` is a `[LEAF OF N]` whose body names `chief_issue` as
+/// its chief umbrella or chief epic, in either reference order.
+#[must_use]
+pub fn is_chief_migration_leaf(issue: &MigrationIssueSnapshot, chief_issue: u64) -> bool {
     LEAF_TITLE_RE.is_match(&issue.title.to_ascii_lowercase())
         && chief_reference_present(&issue.body, chief_issue)
 }

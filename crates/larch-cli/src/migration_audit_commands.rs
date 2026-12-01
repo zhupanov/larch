@@ -28,9 +28,10 @@ use larch_core::{
     MigrationIssueSnapshot, PlanAuditEvidence, PlanScopeKind, RepositoryAuditFinding,
     RepositoryFindingSource, RepositoryRead, Revision, SafeText, ScopeFile, ScopeSnapshot,
     build_command_audit_issue, build_migration_audit_report, declared_scope_paths,
-    issue_plan_marker_defect, parse_named_block, parse_native_blocker_refs, parse_owner_block,
-    parse_receipt, plan_scope_declarations, python_int, render_command_audit_input,
-    render_migration_audit_json, render_migration_audit_table, timestamp, validate_plan_facets,
+    is_chief_migration_leaf, issue_plan_marker_defect, parse_named_block,
+    parse_native_blocker_refs, parse_owner_block, parse_receipt, plan_scope_declarations,
+    python_int, render_command_audit_input, render_migration_audit_json,
+    render_migration_audit_table, timestamp, validate_plan_facets,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -50,17 +51,6 @@ const MAX_SCOPE_FILES: usize = 20_000;
 
 static REPOSITORY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$").expect("repository expression is valid")
-});
-static LEAF_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\[leaf of [#]?[1-9][0-9]*\]").expect("leaf title expression is valid")
-});
-static CHIEF_DIRECT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"chief[ \t]+umbrella:[ \t]*#([1-9][0-9]*)")
-        .expect("chief direct expression is valid")
-});
-static CHIEF_REVERSED_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"#([1-9][0-9]*)[ \t]+chief[ \t]+umbrella")
-        .expect("chief reversed expression is valid")
 });
 #[derive(Debug)]
 struct Arguments {
@@ -754,20 +744,7 @@ fn path_inside(root: &Path, candidate: &Path) -> bool {
 }
 
 fn executable_leaf(issue: &MigrationIssueSnapshot, chief_issue: u64) -> bool {
-    if issue.state != "open" || !LEAF_TITLE_RE.is_match(&issue.title.to_ascii_lowercase()) {
-        return false;
-    }
-    let body = issue.body.to_ascii_lowercase();
-    [&*CHIEF_DIRECT_RE, &*CHIEF_REVERSED_RE]
-        .iter()
-        .any(|expression| {
-            expression.captures_iter(&body).any(|captures| {
-                captures
-                    .get(1)
-                    .and_then(|capture| capture.as_str().parse::<u64>().ok())
-                    == Some(chief_issue)
-            })
-        })
+    issue.state == "open" && is_chief_migration_leaf(issue, chief_issue)
 }
 
 fn reuse_source_refs(body: &str) -> BTreeSet<u64> {
@@ -1013,6 +990,18 @@ mod tests {
         };
         assert!(executable_leaf(&issue, 7687));
         assert!(!executable_leaf(&issue, 9999));
+        for body in ["Chief epic: #7687", "Owned by #7687 chief epic."] {
+            let epic = MigrationIssueSnapshot {
+                body: body.to_owned(),
+                ..issue.clone()
+            };
+            assert!(executable_leaf(&epic, 7687), "{body}");
+        }
+        let closed = MigrationIssueSnapshot {
+            state: "closed".to_owned(),
+            ..issue
+        };
+        assert!(!executable_leaf(&closed, 7687));
         assert_eq!(TableOutput::parse("none"), Some(TableOutput::None));
     }
 

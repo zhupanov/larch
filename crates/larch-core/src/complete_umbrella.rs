@@ -304,12 +304,6 @@ pub fn complete_umbrella_relaunch_title(
     Err("leaf title is not an active, designed, or idle managed leaf")
 }
 
-/// Exact first body line required for one direct leaf.
-#[must_use]
-pub fn umbrella_leaf_opening(umbrella: u64) -> String {
-    format!("This is a leaf of umbrella #{umbrella}. Read the umbrella in full before acting.")
-}
-
 /// Validate the lifecycle identity of one umbrella parent.
 ///
 /// # Errors
@@ -413,7 +407,11 @@ pub fn complete_umbrella_child_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EPIC_PREFIX, UMBRELLA_PREFIX, epic_leaf_opening_text};
+    use crate::{EPIC_PREFIX, UMBRELLA_PREFIX, epic_leaf_opening_text, umbrella_leaf_opening_text};
+
+    fn umbrella_leaf_opening(umbrella: u64) -> String {
+        umbrella_leaf_opening_text(&umbrella.to_string())
+    }
 
     fn leaf(title: &str, state: GitHubIssueState) -> GitHubIssue {
         GitHubIssue {

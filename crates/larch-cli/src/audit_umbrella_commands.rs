@@ -2455,8 +2455,12 @@ mod tests {
         GitHubRepositoryRef, MAX_AUDIT_PROPOSAL_LEAVES, RequirementStatus, audit_issue_fingerprint,
         audit_leaf_identity, audit_snapshot_sha256, audit_source_items, build_audit_proposal,
         epic_leaf_opening_text, mark_audit_graph_in_flight, mark_audit_leaf_in_flight,
-        mark_audit_proposal_complete, record_audit_leaf_resolved, umbrella_leaf_opening,
+        mark_audit_proposal_complete, record_audit_leaf_resolved, umbrella_leaf_opening_text,
     };
+
+    fn umbrella_leaf_opening(umbrella: u64) -> String {
+        umbrella_leaf_opening_text(&umbrella.to_string())
+    }
     use larch_test_support::{
         GitFixture, GitFixtureError, GitRepository, HttpResponseBuilder, IssueServiceExchange,
         IssueServiceStub,
