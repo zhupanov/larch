@@ -172,19 +172,55 @@ impl Clone {
         Ok(())
     }
 
+    /// Stage the tracked changes only (section 10: "commit the tracked changes").
     async fn stage(&self) -> Result<(), String> {
+        let changed = self.changed_tracked().await?;
+        if changed.is_empty() {
+            return Ok(());
+        }
         let request = AddRequest {
-            all: true,
+            all: false,
             force: false,
             pathspec_from_file: None,
             pathspec_file_nul: false,
-            paths: Vec::new(),
+            paths: changed
+                .iter()
+                .map(|path| GitPath::new(path.as_str()).map_err(git_error))
+                .collect::<Result<_, _>>()?,
         };
         self.cli()?
             .add(request, &self.cancellation)
             .await
             .map_err(git_error)?;
         Ok(())
+    }
+
+    /// Tracked files the working tree changed.
+    async fn changed_tracked(&self) -> Result<Vec<String>, String> {
+        let request = ExactDiffRequest {
+            cached: false,
+            binary: false,
+            no_ext_diff: true,
+            numstat_z_rename_50: false,
+            unified_context: None,
+            name_only: true,
+            name_status: false,
+            quiet: false,
+            exit_code: false,
+            base: None,
+            head: None,
+            paths: Vec::new(),
+        };
+        let result = self
+            .cli()?
+            .exact_diff(request, &self.cancellation)
+            .await
+            .map_err(git_error)?;
+        Ok(String::from_utf8_lossy(result.output().stdout())
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect())
     }
 
     async fn staged_against(&self, head: Option<&str>, numstat: bool) -> Result<String, String> {

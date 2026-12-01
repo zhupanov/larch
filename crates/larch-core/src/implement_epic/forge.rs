@@ -220,6 +220,16 @@ pub enum Closer {
     Other,
 }
 
+/// A head that lacks the base tip is behind even when the forge would merge
+/// it: the merged result was never tested (section 9.3, stale base).
+#[must_use]
+pub fn with_stale_base(mergeable: Mergeability, stale: bool) -> Mergeability {
+    match mergeable {
+        Mergeability::Clean if stale => Mergeability::Behind,
+        other => other,
+    }
+}
+
 /// The body-only write of an epic whose description still equals `before`.
 ///
 /// # Errors

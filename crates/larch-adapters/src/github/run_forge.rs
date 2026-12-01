@@ -172,6 +172,14 @@ pub fn issue_view(value: &Value) -> Issue {
     }
 }
 
+/// The last editor's login in an issue's GraphQL answer, if it was edited.
+#[must_use]
+pub fn editor_login(data: &Value) -> Option<String> {
+    data.pointer("/repository/issue/editor/login")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// Map a PR's `mergeable_state` and review decision.
 #[must_use]
 pub fn mergeability(state: &str, review_decision: &str) -> Mergeability {
@@ -388,14 +396,15 @@ impl<'a> GitHubRunForge<'a> {
         let mut issue = issue_view(&value);
         let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){editor{login}}}}";
         let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
-        let editor = self.graphql(query, variables).await.ok().and_then(|data| {
-            data.pointer("/repository/issue/editor/login")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-        if let Some(editor) = editor {
-            issue.editor_trusted = self.permission_trusted(&repository, &editor).await;
-        }
+        // An editor lookup that fails leaves the edit untrusted; an issue never
+        // edited is the author's.
+        issue.editor_trusted = match self.graphql(query, variables).await {
+            Ok(data) => match editor_login(&data) {
+                Some(editor) => self.permission_trusted(&repository, &editor).await,
+                None => issue.author_trusted,
+            },
+            Err(_) => false,
+        };
         Ok(issue)
     }
 
@@ -520,7 +529,14 @@ impl<'a> GitHubRunForge<'a> {
                 merge_commit: (state == ChangeState::Merged)
                     .then(|| text(&value, "merge_commit_sha")),
                 url: text(&value, "html_url"),
-                mergeable: mergeability(&text(&value, "mergeable_state"), review),
+                mergeable: larch_core::implement_epic::forge::with_stale_base(
+                    mergeability(&text(&value, "mergeable_state"), review),
+                    compare
+                        .as_ref()
+                        .and_then(|compare| compare.get("behind_by"))
+                        .and_then(Value::as_u64)
+                        .is_some_and(|behind| behind > 0),
+                ),
                 queue,
                 merge_base: compare.and_then(|compare| {
                     compare
@@ -703,6 +719,9 @@ impl<'a> GitHubRunForge<'a> {
             )
             .await?;
         let message = text(&value, "message");
+        if matches!(status, 401 | 403) {
+            return Err(status_failure(status, &value, "merge"));
+        }
         Ok(merge_result(status, &message, &text(&value, "sha")))
     }
 
@@ -1118,6 +1137,7 @@ impl GitHubRunForge<'_> {
             .await
         {
             Ok(_) => Ok(MergeResult::Queued),
+            Err(error) if error.kind == FailureKind::Denied => Err(error),
             Err(error) => Ok(MergeResult::Conflict(error.detail)),
         }
     }

@@ -213,6 +213,7 @@ pub fn conclude(dir: &Path) -> Result<Vec<String>, String> {
         }
         _ => {
             let _ = fs::remove_file(dir.join("broken"));
+            write_atomic(&dir.join("next-continuation"), "epic\n")?;
         }
     }
     Ok(end_lines(&end, &epic, summary.as_deref()))

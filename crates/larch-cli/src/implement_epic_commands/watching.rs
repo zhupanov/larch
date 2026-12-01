@@ -28,7 +28,17 @@ fn mtime(path: &Path) -> Option<i64> {
 /// The Claude Code project key of a working directory.
 #[must_use]
 pub fn project_key(cwd: &Path) -> String {
-    cwd.display().to_string().replace(['/', '.'], "-")
+    cwd.display()
+        .to_string()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 fn description_of(meta: &Path) -> (String, Option<String>) {

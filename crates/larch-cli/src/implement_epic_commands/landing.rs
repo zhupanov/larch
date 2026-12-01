@@ -838,7 +838,9 @@ pub async fn record_landing(
         Landing::Conflict { .. } | Landing::Red { .. } => {
             let mut table = run.table()?;
             if let Ok(step) = table.get_mut(name) {
-                step.red_after += 1;
+                if matches!(landing, Landing::Red { .. }) {
+                    step.red_after += 1;
+                }
                 if step.kind == larch_core::implement_epic::table::StepKind::Reformat {
                     step.kind = larch_core::implement_epic::table::StepKind::Issue;
                     step.note = larch_core::implement_epic::reformat::fallback_note(

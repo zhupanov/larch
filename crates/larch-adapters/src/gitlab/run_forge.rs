@@ -231,7 +231,7 @@ impl<'a> GitLabRunForge<'a> {
             .await
         {
             Ok((_, editor)) => self.trusted(&project, editor).await,
-            Err(_) => author_trusted,
+            Err(_) => false,
         };
         Ok(Issue {
             reference: reference.to_owned(),
@@ -311,7 +311,20 @@ impl<'a> GitLabRunForge<'a> {
             .merge_request(&project, iid, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        Ok(change_view(reference, &request))
+        let mut view = change_view(reference, &request);
+        if view.state == ChangeState::Open {
+            let tip = self
+                .client
+                .branch(&project, &request.target_branch, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?
+                .commit
+                .id;
+            let stale = request.base_sha().is_some_and(|base| base != tip);
+            view.mergeable =
+                larch_core::implement_epic::forge::with_stale_base(view.mergeable, stale);
+        }
+        Ok(view)
     }
 
     async fn epic_id(&self, epic: &str) -> Result<larch_core::gitlab::GitLabWorkItemId, Failure> {
@@ -478,6 +491,7 @@ impl<'a> GitLabRunForge<'a> {
                         _ => MergeResult::Conflict(error.to_string()),
                     }
                 }
+                _ if failure(&error).kind == FailureKind::Denied => return Err(failure(&error)),
                 _ => MergeResult::Conflict(error.to_string()),
             }),
         }
@@ -493,6 +507,15 @@ impl<'a> GitLabRunForge<'a> {
             return Ok(UpdateResult::Unavailable);
         }
         let (project, iid) = issue_parts(reference)?;
+        let request = self
+            .client
+            .merge_request(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        if request.detailed_merge_status != GitLabDetailedMergeStatus::NeedRebase {
+            // A stale base the forge would merge anyway is merged in, never rebased.
+            return Ok(UpdateResult::Unavailable);
+        }
         self.client
             .rebase_merge_request(&project, iid, false, self.cancellation)
             .await

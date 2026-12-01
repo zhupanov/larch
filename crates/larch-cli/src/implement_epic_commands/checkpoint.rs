@@ -150,7 +150,6 @@ async fn compose_body(
         updated = blocks::write_block(&updated, "continuation", Some(&continuation))?;
         "continuation written".to_owned()
     };
-    let _ = rows.len();
     Ok((
         updated,
         changes,
