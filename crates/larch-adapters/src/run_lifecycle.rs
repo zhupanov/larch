@@ -3849,4 +3849,152 @@ mod tests {
         changed.size += 1;
         assert_ne!(forward, inventory_sha256(&[first, changed]));
     }
+
+    fn lifecycle_message<T>(result: Result<T, LifecycleError>) -> String {
+        result.err().map_or_default(|error| error.to_string())
+    }
+
+    fn archived_staging(root: &Path) -> (PathBuf, RunArchiveResult) {
+        let staging = root.join("staging").join("run-1");
+        fs::create_dir_all(staging.join("nested")).expect("staging tree");
+        fs::write(staging.join("result.txt"), "result\n").expect("staging file");
+        fs::write(staging.join("nested/detail.txt"), "detail\n").expect("nested file");
+        let archive = archive_run_directory(&staging, &root.join("archives"), "implement", "run-1")
+            .expect("staging archive");
+        (staging, archive)
+    }
+
+    #[test]
+    fn promotion_publishes_a_verified_copy_and_refuses_unsafe_targets() {
+        let directory = tempdir().expect("temporary directory");
+        let root = fs::canonicalize(directory.path()).expect("canonical root");
+        let (staging, archive) = archived_staging(&root);
+        let digest = archive.manifest_sha256.as_str();
+        let cache = root.join("cache");
+        let promote = |destination: &Path, digest: &str| {
+            promote_staging_run_directory(&staging, destination, "implement", "run-1", digest)
+        };
+        assert_eq!(
+            lifecycle_message(promote(&cache.join("run-1"), "not-a-digest")),
+            "expected manifest digest is invalid"
+        );
+        assert_eq!(
+            lifecycle_message(promote(&cache.join("other-run"), digest)),
+            "materialized run directory name must match the expected run-id"
+        );
+        assert_eq!(
+            lifecycle_message(promote(&staging.join("run-1"), digest)),
+            "promoted run directory must not be inside the staging tree"
+        );
+        fs::create_dir_all(cache.join("run-1")).expect("occupied destination");
+        assert!(
+            lifecycle_message(promote(&cache.join("run-1"), digest))
+                .starts_with("refusing to merge staging tree into existing run directory")
+        );
+        fs::remove_dir(cache.join("run-1")).expect("free destination");
+        assert_eq!(
+            lifecycle_message(promote(&cache.join("run-1"), &"0".repeat(64))),
+            "staging tree no longer matches the pending archive manifest"
+        );
+        assert!(
+            !cache.join("run-1").exists(),
+            "a refused promotion publishes nothing"
+        );
+
+        let promoted = promote(&cache.join("run-1"), digest).expect("promotion");
+        assert_eq!(promoted.member_count, archive.member_count);
+        assert_eq!(promoted.manifest_sha256, archive.manifest_sha256);
+        assert_eq!(
+            fs::read_to_string(cache.join("run-1/nested/detail.txt")).expect("promoted file"),
+            "detail\n"
+        );
+        assert!(
+            staging.join("result.txt").is_file(),
+            "promotion copies, never moves"
+        );
+    }
+
+    #[test]
+    fn materialized_directory_verification_detects_tampering() {
+        let directory = tempdir().expect("temporary directory");
+        let root = fs::canonicalize(directory.path()).expect("canonical root");
+        let (_staging, archive) = archived_staging(&root);
+        let cache = root.join("cache");
+        fs::create_dir_all(&cache).expect("cache root");
+        let destination = cache.join("run-1");
+        let materialized =
+            materialize_run_archive(&archive.archive_path, &destination, "implement", "run-1")
+                .expect("materialized archive");
+        assert_eq!(materialized.manifest_sha256, archive.manifest_sha256);
+        assert!(
+            lifecycle_message(materialize_run_archive(
+                &archive.archive_path,
+                &destination,
+                "implement",
+                "run-1",
+            ))
+            .starts_with("refusing to merge archive into existing run directory")
+        );
+        assert!(
+            verify_materialized_run_directory(&destination, "implement", "run-2").is_err(),
+            "a different run identity does not match the embedded manifest"
+        );
+        fs::write(destination.join("result.txt"), "tampered\n").expect("tamper");
+        assert_eq!(
+            lifecycle_message(verify_materialized_run_directory(
+                &destination,
+                "implement",
+                "run-1"
+            )),
+            "materialized run directory does not match archive manifest"
+        );
+        fs::remove_file(destination.join(ARCHIVE_MANIFEST_NAME)).expect("drop manifest");
+        assert_eq!(
+            lifecycle_message(verify_materialized_run_directory(
+                &destination,
+                "implement",
+                "run-1"
+            )),
+            "published cache is missing its archive manifest"
+        );
+    }
+
+    #[test]
+    fn archive_and_materialize_refuse_unsafe_paths() {
+        let directory = tempdir().expect("temporary directory");
+        let root = fs::canonicalize(directory.path()).expect("canonical root");
+        let (staging, _archive) = archived_staging(&root);
+        assert_eq!(
+            lifecycle_message(archive_run_directory(
+                &staging,
+                &staging.join("archives"),
+                "implement",
+                "run-1",
+            )),
+            "archive output directory must not be inside the staging tree"
+        );
+        let empty = root.join("empty.tar.gz");
+        fs::write(&empty, "").expect("empty archive");
+        let cache = root.join("cache");
+        fs::create_dir_all(&cache).expect("cache root");
+        assert_eq!(
+            lifecycle_message(materialize_run_archive(
+                &empty,
+                &cache.join("run-1"),
+                "implement",
+                "run-1",
+            )),
+            "run archive is empty"
+        );
+        assert!(
+            lifecycle_message(materialize_run_archive(
+                &root.join("archives"),
+                &cache.join("run-1"),
+                "implement",
+                "run-1",
+            ))
+            .starts_with("run archive is not a regular file")
+        );
+        assert!(!cache.join("run-1").exists());
+    }
 }

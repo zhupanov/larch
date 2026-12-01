@@ -439,8 +439,9 @@ pub fn self_edit_log(arguments: &[OsString]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{checks_result_identity, self_edit_log};
-    use std::{ffi::OsString, process::ExitCode};
+    use super::{checks_result_identity, live_identity, self_edit_log, validate_repo_root};
+    use larch_test_support::{GitFixture, GitRepository};
+    use std::{ffi::OsString, path::Path, process::ExitCode};
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -471,5 +472,151 @@ mod tests {
             ExitCode::from(2)
         );
         assert_eq!(self_edit_log(&args(&["--help"])), ExitCode::SUCCESS);
+    }
+
+    fn fixture_repository() -> (GitRepository, String) {
+        let fixture = GitRepository::builder(GitFixture::Refs)
+            .build()
+            .expect("fixture repository");
+        let root = std::fs::canonicalize(fixture.root())
+            .expect("canonical fixture root")
+            .to_string_lossy()
+            .into_owned();
+        (fixture, root)
+    }
+
+    #[test]
+    fn validate_child_matches_the_launch_seed_and_refuses_drift() {
+        let (_fixture, root) = fixture_repository();
+        let seed = live_identity(Path::new(&root)).expect("live identity");
+        let validate = |head: &str, fingerprint: &str| {
+            checks_result_identity(&args(&[
+                "validate-child",
+                "--repo-root",
+                &root,
+                "--expected-head",
+                head,
+                "--expected-fp",
+                fingerprint,
+                "--expected-schema",
+                &seed.fingerprint_schema,
+            ]))
+        };
+        assert_eq!(
+            validate(&seed.head_sha, &seed.tree_fingerprint),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            validate(&"0".repeat(40), &seed.tree_fingerprint),
+            ExitCode::from(2)
+        );
+        std::fs::write(Path::new(&root).join("untracked.txt"), "drift\n").expect("drift");
+        assert_eq!(
+            validate(&seed.head_sha, &seed.tree_fingerprint),
+            ExitCode::from(2),
+            "an untracked file changes the tree fingerprint"
+        );
+        assert_ne!(
+            live_identity(Path::new(&root))
+                .expect("drifted identity")
+                .tree_fingerprint,
+            seed.tree_fingerprint
+        );
+        assert_eq!(
+            checks_result_identity(&args(&["validate-child", "--repo-root", &root])),
+            ExitCode::from(2),
+            "the expected head and fingerprint are required"
+        );
+        assert_eq!(
+            checks_result_identity(&args(&["compute", "--repo-root", &root])),
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[test]
+    fn repo_root_validation_requires_the_git_toplevel() {
+        let (_fixture, root) = fixture_repository();
+        let nested = Path::new(&root).join("nested");
+        std::fs::create_dir(&nested).expect("nested directory");
+        assert_eq!(
+            validate_repo_root(&nested)
+                .err()
+                .map(|error| error.to_string()),
+            Some("repo root is not the git toplevel".to_owned())
+        );
+        let outside = tempfile::tempdir().expect("non-repository directory");
+        let outside = std::fs::canonicalize(outside.path()).expect("canonical directory");
+        assert!(validate_repo_root(&outside).is_err());
+    }
+
+    #[test]
+    fn resolve_repo_root_reads_only_a_regular_session_env() {
+        let (_fixture, root) = fixture_repository();
+        let tmpdir = tempfile::tempdir().expect("implement tmpdir");
+        let tmpdir_text = tmpdir.path().to_string_lossy().into_owned();
+        let resolve = || {
+            checks_result_identity(&args(&[
+                "resolve-repo-root",
+                "--implement-tmpdir",
+                &tmpdir_text,
+            ]))
+        };
+        assert_eq!(resolve(), ExitCode::from(2), "session-env.sh is missing");
+        let session = tmpdir.path().join("session-env.sh");
+        std::fs::write(&session, "OTHER=1\n").expect("session env");
+        assert_eq!(resolve(), ExitCode::from(2), "REPO_ROOT is missing");
+        std::fs::write(&session, format!("REPO_ROOT='{root}'\n")).expect("session env");
+        assert_eq!(resolve(), ExitCode::SUCCESS);
+        assert_eq!(
+            checks_result_identity(&args(&["resolve-repo-root"])),
+            ExitCode::from(2)
+        );
+    }
+
+    #[test]
+    fn classify_maps_result_states_to_exit_codes() {
+        let (_fixture, root) = fixture_repository();
+        let results = tempfile::tempdir().expect("result directory");
+        let classify = |result_env: &Path, extra: &[&str]| {
+            let mut arguments = args(&[
+                "classify",
+                "--result-env",
+                &result_env.to_string_lossy(),
+                "--step",
+                "implement-checks",
+                "--repo-root",
+                &root,
+            ]);
+            arguments.extend(args(extra));
+            checks_result_identity(&arguments)
+        };
+        let missing = results.path().join("missing.env");
+        assert_eq!(classify(&missing, &[]), ExitCode::from(1), "absent result");
+        assert_eq!(
+            classify(results.path(), &[]),
+            ExitCode::from(2),
+            "a directory result env is unsafe"
+        );
+        let empty = results.path().join("empty.env");
+        std::fs::write(&empty, "").expect("empty result");
+        assert_eq!(
+            classify(&empty, &["--terminal-actions", "done,stall"]),
+            ExitCode::from(1),
+            "an empty result is incomplete"
+        );
+        assert_eq!(
+            classify(&missing, &["--mode", "bogus"]),
+            ExitCode::from(2),
+            "an unknown mode is a usage error"
+        );
+        assert_eq!(
+            classify(&missing, &["--mode", "live-seed"]),
+            ExitCode::from(2),
+            "live-seed mode requires --merge-env"
+        );
+        assert_eq!(
+            checks_result_identity(&args(&["classify", "--step", "implement-checks"])),
+            ExitCode::from(2)
+        );
     }
 }

@@ -1080,6 +1080,125 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
         assert!(reconciled_stalled_summary(&run_dir).is_none());
     }
 
+    fn flags(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn report_object(value: Value) -> Map<String, Value> {
+        let Value::Object(report) = value else {
+            panic!("report fixture must be a JSON object");
+        };
+        report
+    }
+
+    #[test]
+    fn token_argv_splits_codex_claude_sub_and_cursor_by_model_family() {
+        let report = report_object(serde_json::json!({
+            "BUCKETS_codex": {"input": 1},
+            "BUCKETS_codex_by_model": {
+                "gpt-5.5": {"input": 10, "cached_input": 2, "output": 3},
+                "gpt-5.4-mini": {"input": 4, "cached_input": 1, "output": 1},
+                crate::CODEX_REVIEW_MODEL_DEFAULT: {"input": 1, "cached_input": 0, "output": 1},
+                "malformed": "not a bucket",
+            },
+            "BUCKETS_claude_sub": {"output": 1},
+            "BUCKETS_claude_sub_by_model": {
+                CLAUDE_SONNET_4_6_MODEL: {"input": 5, "cache_read": 6, "output": 7},
+                CLAUDE_FABLE_5_MODEL: {"cache_create": 8},
+                "claude-unpriced": {"input": 9, "cache_create_1h": 2},
+            },
+            "BUCKETS_cursor": {"input": 1},
+            "BUCKETS_cursor_by_model": {
+                "composer-2": {"input": 3, "cache_read": 4, "output": 5},
+                crate::CURSOR_GROK_4_6_HIGH_MODEL: {"input": "6", "output": 1},
+            },
+        }));
+        let mut expected = flags(&[
+            "--codex-input-tokens",
+            "10",
+            "--codex-cached-input-tokens",
+            "2",
+            "--codex-output-tokens",
+            "3",
+            "--codex-mini-input-tokens",
+            "5",
+            "--codex-mini-cached-input-tokens",
+            "1",
+            "--codex-mini-output-tokens",
+            "2",
+            "--cursor-input-tokens",
+            "3",
+            "--cursor-cache-read-tokens",
+            "4",
+            "--cursor-output-tokens",
+            "5",
+            "--cursor-grok-input-tokens",
+            "6",
+            "--cursor-grok-cache-read-tokens",
+            "0",
+            "--cursor-grok-output-tokens",
+            "1",
+        ]);
+        for (prefix, counts) in [
+            ("claude-sub", ["9", "0", "0", "2", "0"]),
+            ("claude-sub-sonnet", ["5", "6", "0", "0", "7"]),
+            ("claude-sub-haiku", ["0", "0", "0", "0", "0"]),
+            ("claude-sub-fable", ["0", "0", "8", "0", "0"]),
+        ] {
+            for (suffix, count) in [
+                "input-tokens",
+                "cache-read-tokens",
+                "cache-write-5m-tokens",
+                "cache-write-1h-tokens",
+                "output-tokens",
+            ]
+            .into_iter()
+            .zip(counts)
+            {
+                expected.extend([format!("--{prefix}-{suffix}"), count.to_owned()]);
+            }
+        }
+        assert_eq!(token_argv_from_report(&report), expected);
+    }
+
+    #[test]
+    fn token_argv_falls_back_to_blended_totals_when_buckets_lack_detail() {
+        let report = report_object(serde_json::json!({
+            "BUCKETS_codex": {"input": 4, "cached_input": 5, "output": 6},
+            "BUCKETS_cursor": {"input": 1, "cache_read": 2, "output": 3},
+            "BUCKETS_cursor_by_model": {"composer-2": {"input": 1.5}},
+            "BUCKETS_claude_sub": {"input": 1, "cache_read": 2},
+            "BUCKETS_claude_sub_by_model": {},
+            "claude": {"totals": {"total": 42}},
+        }));
+        assert_eq!(
+            token_argv_from_report(&report),
+            flags(&[
+                "--claude-tokens",
+                "42",
+                "--codex-input-tokens",
+                "4",
+                "--codex-cached-input-tokens",
+                "5",
+                "--codex-output-tokens",
+                "6",
+                "--cursor-tokens",
+                "6",
+                "--claude-sub-input-tokens",
+                "1",
+                "--claude-sub-cache-read-tokens",
+                "2",
+                "--claude-sub-cache-write-5m-tokens",
+                "0",
+                "--claude-sub-cache-write-1h-tokens",
+                "0",
+                "--claude-sub-output-tokens",
+                "0",
+            ])
+        );
+        assert_eq!(token_argv_from_report(&Map::new()), Vec::<String>::new());
+    }
+
     #[test]
     fn line_count_state_replaces_only_the_cached_rows() {
         let merged = merged_line_count_state(

@@ -2026,4 +2026,197 @@ mod debate_commands_tests {
         );
         assert!(env.contains("\"warning\":\"unavailable vendor: cursor\""));
     }
+
+    type Entrypoint = fn(&[OsString]) -> std::process::ExitCode;
+
+    fn os_arguments(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn entrypoints_refuse_unknown_flags_with_the_validation_exit() {
+        let entrypoints: [(&str, Entrypoint); 14] = [
+            ("init", super::super::init),
+            ("round-prep", super::super::round_prep),
+            ("record-turn", super::super::record_turn),
+            ("round-external", super::super::round_external),
+            ("round-ingest", super::super::round_ingest),
+            ("abort", super::super::abort),
+            ("adjudication-preview", super::super::adjudication_preview),
+            ("adjudicate", super::super::adjudicate),
+            ("synthesize", super::super::synthesize),
+            ("publish-prepare", super::super::publish_prepare),
+            ("publish-run", super::super::publish_run),
+            ("publish-finish", super::super::publish_finish),
+            ("abort-run", super::super::abort_run),
+            ("init-run", super::super::init_run),
+        ];
+        for (name, entrypoint) in entrypoints {
+            assert_eq!(
+                entrypoint(&os_arguments(&["--unknown-flag", "value"])),
+                std::process::ExitCode::from(2),
+                "{name}"
+            );
+        }
+        for (name, entrypoint) in &entrypoints[..7] {
+            assert_eq!(
+                entrypoint(&[]),
+                std::process::ExitCode::from(2),
+                "{name} without its required flags"
+            );
+        }
+    }
+
+    #[test]
+    fn entrypoints_refuse_a_stale_fingerprint_before_any_mutation() {
+        let (debate, state) = seed_init();
+        let root = debate.to_string_lossy().into_owned();
+        let stale = "0".repeat(64);
+        let base = [
+            "--debate-tmpdir",
+            root.as_str(),
+            "--expected-fingerprint",
+            stale.as_str(),
+        ];
+        let cases: [(&str, Entrypoint, &[&str]); 13] = [
+            ("round-prep", super::super::round_prep, &["--round", "1"]),
+            (
+                "record-turn",
+                super::super::record_turn,
+                &["--round", "1", "--slot", "cursor"],
+            ),
+            (
+                "record-turn input file",
+                super::super::record_turn,
+                &[
+                    "--round",
+                    "1",
+                    "--slot",
+                    "claude",
+                    "--input-file",
+                    "claude.txt",
+                ],
+            ),
+            (
+                "round-external",
+                super::super::round_external,
+                &["--round", "1"],
+            ),
+            (
+                "round-ingest",
+                super::super::round_ingest,
+                &["--round", "1", "--claude-input-file", "claude.txt"],
+            ),
+            ("abort", super::super::abort, &[]),
+            (
+                "adjudication-preview",
+                super::super::adjudication_preview,
+                &[],
+            ),
+            (
+                "adjudicate",
+                super::super::adjudicate,
+                &["--vote-stalemates"],
+            ),
+            ("synthesize", super::super::synthesize, &[]),
+            ("publish-prepare", super::super::publish_prepare, &[]),
+            ("publish-run", super::super::publish_run, &[]),
+            (
+                "publish-finish",
+                super::super::publish_finish,
+                &[
+                    "--proposal-number",
+                    "7",
+                    "--proposal-url",
+                    "https://example.invalid/7",
+                ],
+            ),
+            (
+                "abort-run",
+                super::super::abort_run,
+                &["--title-adopted", "false"],
+            ),
+        ];
+        for (name, entrypoint, extra) in cases {
+            let mut arguments = os_arguments(&base);
+            arguments.extend(os_arguments(extra));
+            assert_eq!(
+                entrypoint(&arguments),
+                std::process::ExitCode::from(3),
+                "{name}"
+            );
+        }
+        let written = std::fs::read_to_string(debate.join("debate-state.json")).expect("state");
+        assert_eq!(
+            decode_state(&written).expect("decode").fingerprint,
+            state.fingerprint,
+            "a stale refusal must leave the persisted state untouched"
+        );
+    }
+
+    #[test]
+    fn record_turn_input_file_is_reserved_for_the_claude_slot() {
+        let (debate, state) = seed_init();
+        let root = debate.to_string_lossy().into_owned();
+        let arguments = os_arguments(&[
+            "--debate-tmpdir",
+            root.as_str(),
+            "--expected-fingerprint",
+            state.fingerprint.as_str(),
+            "--round",
+            "1",
+            "--slot",
+            "cursor",
+            "--input-file",
+            "cursor.txt",
+        ]);
+        assert_eq!(
+            super::super::record_turn(&arguments),
+            std::process::ExitCode::from(2)
+        );
+    }
+
+    #[test]
+    fn init_entrypoints_refuse_a_missing_subject_before_bootstrapping() {
+        let debate = unique_dir("root");
+        let work = unique_dir("work");
+        let log = unique_dir("log");
+        let arguments = os_arguments(&[
+            "--debate-tmpdir",
+            &debate.to_string_lossy(),
+            "--expected-fingerprint",
+            "ABSENT",
+            "--repo-workdir",
+            &work.to_string_lossy(),
+            "--log-root",
+            &log.to_string_lossy(),
+            "--run-id",
+            "run-1",
+            "--point-universe-json",
+            "[1,2]",
+            "--cursor-present",
+            "true",
+            "--codex-present",
+            "true",
+            "--claude-present",
+            "true",
+            "--subject-file",
+            "missing-subject.md",
+            "--restore-issue-number",
+            "42",
+            "--restore-original-title",
+            "Orig Title",
+            "--restore-title",
+            "[DEBATING] Orig Title",
+        ]);
+        assert_eq!(
+            super::super::init(&arguments),
+            std::process::ExitCode::from(2)
+        );
+        assert_eq!(
+            super::super::init_run(&arguments),
+            std::process::ExitCode::from(2)
+        );
+        assert!(!debate.join("debate-state.json").exists());
+    }
 }

@@ -2454,4 +2454,150 @@ mod tests {
         );
         assert_eq!(url_path("https://github.com"), "");
     }
+
+    fn os_arguments(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn probes_outside_the_allowlist_or_cap_are_refused_before_launch() {
+        let usage = std::process::ExitCode::from(super::EXIT_USAGE);
+        for refused in [
+            &[][..],
+            &["--name"][..],
+            &["--name", "git-version", "--unknown"][..],
+            &["--name", "git-version", "--max-bytes", "many"][..],
+            &["--name", "git-version", "--max-bytes", "0"][..],
+            &["--name", "rm-rf"][..],
+            &["--name", "git-version", "--arg", "extra"][..],
+            &["--name", "codex-model-readonly", "--arg", "model;id"][..],
+        ] {
+            assert_eq!(super::probe(&os_arguments(refused)), usage, "{refused:?}");
+        }
+        assert_eq!(
+            super::probe(&os_arguments(&["--help"])),
+            usage,
+            "help keeps the historical usage exit code"
+        );
+    }
+
+    #[test]
+    fn the_git_version_probe_runs_bounded_and_reports_success() {
+        assert_eq!(
+            super::probe(&os_arguments(&["--name", "git-version"])),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::probe(&os_arguments(&[
+                "--name",
+                "git-version",
+                "--max-bytes",
+                "1"
+            ])),
+            std::process::ExitCode::SUCCESS,
+            "a truncated capture is still a completed probe"
+        );
+    }
+
+    #[test]
+    fn apply_refuses_malformed_identity_before_authorization() {
+        let usage = std::process::ExitCode::from(super::EXIT_USAGE);
+        let apply = |issue: &str, repo: &str, updated: &str, verdict: &str| {
+            super::apply(&os_arguments(&[
+                issue,
+                "--repo",
+                repo,
+                "--verdict",
+                verdict,
+                "--expected-updated-at",
+                updated,
+                "--triage-root",
+                "/nonexistent-triage-root",
+            ]))
+        };
+        let timestamp = "2026-08-09T12:00:00Z";
+        assert_eq!(apply("0", "owner/repo", timestamp, "valid"), usage);
+        assert_eq!(apply("7", "not a slug", timestamp, "valid"), usage);
+        assert_eq!(apply("7", "owner/repo", "yesterday", "valid"), usage);
+        assert_eq!(apply("x", "owner/repo", timestamp, "valid"), usage);
+        assert_eq!(apply("7", "owner/repo", timestamp, "maybe"), usage);
+        assert_eq!(super::apply(&os_arguments(&["7"])), usage);
+        assert_eq!(
+            apply("7", "owner/repo", timestamp, "inconclusive"),
+            std::process::ExitCode::SUCCESS,
+            "an inconclusive verdict never mutates the issue"
+        );
+    }
+
+    #[test]
+    fn triage_root_and_artifacts_must_be_canonical_regular_paths() {
+        let message = |result: Result<std::path::PathBuf, TriageError>| {
+            result.err().map_or_default(|error| error.message)
+        };
+        let root_refusal = "triage root must be an existing regular directory";
+        assert_eq!(
+            message(super::canonical_triage_root("relative")),
+            root_refusal
+        );
+        assert_eq!(
+            message(super::canonical_triage_root("/nonexistent-triage-root")),
+            root_refusal
+        );
+        let outside = tempfile::tempdir().expect("non-triage directory");
+        let regular = outside.path().join("regular");
+        std::fs::write(&regular, "x").expect("regular file");
+        assert_eq!(
+            message(super::canonical_triage_root(&regular.to_string_lossy())),
+            root_refusal
+        );
+        assert_eq!(
+            message(super::canonical_triage_root(
+                &outside.path().to_string_lossy()
+            )),
+            "triage root must be a canonical /tmp/claude-triage-* directory"
+        );
+
+        let root = std::fs::canonicalize(outside.path()).expect("canonical root");
+        let artifact_refusal = "triage artifact must be a regular non-symlink file";
+        assert_eq!(
+            message(super::confined_artifact("body.md", &root)),
+            artifact_refusal
+        );
+        assert_eq!(
+            message(super::confined_artifact(
+                &root.join("missing.md").to_string_lossy(),
+                &root
+            )),
+            artifact_refusal
+        );
+        assert_eq!(
+            message(super::confined_artifact(&root.to_string_lossy(), &root)),
+            artifact_refusal
+        );
+        let body = root.join("body.md");
+        std::fs::write(&body, "body").expect("artifact");
+        assert_eq!(
+            super::confined_artifact(&body.to_string_lossy(), &root).ok(),
+            Some(body.clone())
+        );
+        let nested = root.join("nested");
+        std::fs::create_dir(&nested).expect("nested directory");
+        std::fs::write(nested.join("body.md"), "body").expect("nested artifact");
+        assert_eq!(
+            message(super::confined_artifact(
+                &nested.join("body.md").to_string_lossy(),
+                &root
+            )),
+            "triage artifact escaped the canonical triage root"
+        );
+        #[cfg(unix)]
+        {
+            let link = root.join("link.md");
+            std::os::unix::fs::symlink(&body, &link).expect("artifact symlink");
+            assert_eq!(
+                message(super::confined_artifact(&link.to_string_lossy(), &root)),
+                artifact_refusal
+            );
+        }
+    }
 }

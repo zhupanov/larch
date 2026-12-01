@@ -218,7 +218,7 @@ extraction root and report the expected LCOV 2.0 package version. The job also
 requires the exact policy and numbered shard paths and rejects any report count
 other than one more than the configured test-shard count. Every report must be
 regular and non-symlink. The prepared LCOV runtime merges those inputs through
-its parallel add-tracefile path. The 87.3% line threshold is then
+its parallel add-tracefile path. The 88% line threshold is then
 calculated from LCOV's generated `LF` and `LH` totals in the merged report, and
 malformed totals fail closed. The job uploads only that merged report under the
 legacy stable artifact and member names.

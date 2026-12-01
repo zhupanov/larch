@@ -804,6 +804,150 @@ mod tests {
         assert!(parse_prepare(&arguments(&["--days", "nope"])).is_err());
         assert!(parse_prepare(&arguments(&["--days", "7", "--verify-cap", "nope"])).is_err());
         assert!(parse_prepare(&arguments(&["--days"])).is_err());
+        assert!(parse_prepare(&arguments(&["--days", "7", "--unknown"])).is_err());
+        assert!(parse_prepare(&arguments(&["--log-root", "logs"])).is_err());
+    }
+
+    #[test]
+    fn record_parser_maps_choices_and_integers_and_refuses_malformed_values() {
+        let parsed = super::parse_record(&arguments(&[
+            "--work-dir",
+            "work",
+            "--issue-output",
+            "",
+            "--issue-verified",
+            "true",
+            "--issues-failed",
+            "3",
+            "--launch-failures",
+            "-1",
+            "--repo-root",
+            "repo",
+        ]))
+        .expect("parse compatible record arguments");
+        assert_eq!(parsed.work_dir, Path::new("work"));
+        assert_eq!(parsed.issue_output, None);
+        assert_eq!(parsed.issue_verified, Some(true));
+        assert_eq!(parsed.issues_failed, 3);
+        assert_eq!(parsed.launch_failures, -1);
+        assert_eq!(parsed.repo_root.as_deref(), Some(Path::new("repo")));
+        let defaults = super::parse_record(&arguments(&[
+            "--work-dir",
+            "work",
+            "--issue-verified",
+            "false",
+        ]))
+        .expect("parse record defaults");
+        assert_eq!(defaults.issue_verified, Some(false));
+        assert_eq!((defaults.issues_failed, defaults.launch_failures), (0, 0));
+
+        for malformed in [
+            &[][..],
+            &["--unknown"][..],
+            &["--work-dir"][..],
+            &["--work-dir", "work", "--issue-verified", "maybe"][..],
+            &["--work-dir", "work", "--issues-failed", "x"][..],
+            &["--work-dir", "work", "--launch-failures", "1.5"][..],
+        ] {
+            assert_eq!(
+                super::record(&arguments(malformed)),
+                ExitCode::from(2),
+                "{malformed:?}"
+            );
+        }
+        assert_eq!(super::record(&arguments(&["--help"])), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn record_without_verdicts_is_empty_and_finalize_refuses_a_file_work_dir() {
+        let fixture = tempdir().expect("fixture directory");
+        let work = fixture.path().join("empty-work");
+        fs::create_dir(&work).expect("empty work directory");
+        let work = work.to_str().expect("UTF-8 path");
+        let repo = fixture.path().to_str().expect("UTF-8 path");
+        assert_eq!(
+            super::record(&arguments(&["--work-dir", work, "--repo-root", repo])),
+            ExitCode::SUCCESS,
+            "a work directory without verdicts records nothing"
+        );
+        let ledger =
+            fs::read_to_string(fixture.path().join(super::LEDGER_RELATIVE)).expect("ledger");
+        assert_eq!(
+            ledger.lines().count(),
+            1,
+            "only the ledger header exists without verdicts"
+        );
+        assert!(ledger.starts_with("schema_version\t"));
+        let regular_file = fixture.path().join("work-file");
+        fs::write(&regular_file, "not a directory").expect("regular file");
+        assert_eq!(
+            super::finalize(&arguments(&[
+                "--work-dir",
+                regular_file.to_str().expect("UTF-8 path")
+            ])),
+            ExitCode::from(2),
+            "finalize cannot publish artifacts under a regular file"
+        );
+        assert_eq!(
+            super::parse_finalize(&arguments(&["--work-dir", "work"])).ok(),
+            Some(Path::new("work").to_path_buf())
+        );
+        for malformed in [&[][..], &["--unknown"][..], &["--work-dir"][..]] {
+            assert_eq!(
+                super::finalize(&arguments(malformed)),
+                ExitCode::from(2),
+                "{malformed:?}"
+            );
+        }
+        assert_eq!(super::finalize(&arguments(&["-h"])), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn ingest_verdict_refuses_missing_and_malformed_arguments() {
+        let fixture = tempdir().expect("fixture directory");
+        let work = fixture.path().join("missing-work");
+        let work = work.to_str().expect("UTF-8 path");
+        for malformed in [
+            &["--unknown"][..],
+            &["--work-dir"][..],
+            &["--work-dir", work][..],
+            &["--work-dir", work, "--candidate-id", "C1"][..],
+            &[
+                "--work-dir",
+                work,
+                "--candidate-id",
+                "C1",
+                "--output",
+                "out.json",
+            ][..],
+            &[
+                "--work-dir",
+                work,
+                "--candidate-id",
+                "C1",
+                "--output",
+                "out.json",
+                "--launcher-exit",
+                "zero",
+            ][..],
+            &[
+                "--work-dir",
+                work,
+                "--candidate-id",
+                "C1",
+                "--output",
+                "out.json",
+                "--launcher-exit",
+                "0",
+            ][..],
+        ] {
+            assert_eq!(
+                ingest_verdict(&arguments(malformed)),
+                ExitCode::from(2),
+                "{malformed:?}"
+            );
+        }
+        assert!(!Path::new(work).exists());
     }
 
     #[test]
