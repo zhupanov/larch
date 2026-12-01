@@ -38,6 +38,7 @@ API it uses (`rest` or `graphql`), `pub async fn` methods that file defines,
 and tests defined in `crates/larch-adapters/src/gitlab/tests.rs`. Operation
 keys are unique, and every required operation has a row.
 
+<!-- markdownlint-disable MD010 -->
 <!-- gitlab-service-ownership:start -->
 ```text
 operation	adapter_owner	api	adapter_methods	fake_server_tests
@@ -61,6 +62,7 @@ work-item-statuses	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item
 merge-request-drafts	crates/larch-adapters/src/gitlab/graphql.rs	graphql	set_merge_request_draft	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures
 ```
 <!-- gitlab-service-ownership:end -->
+<!-- markdownlint-enable MD010 -->
 
 ## Adding an operation
 
