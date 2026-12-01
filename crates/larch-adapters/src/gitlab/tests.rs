@@ -1115,6 +1115,8 @@ mod gitlab_tests {
             "<div>\n```\n\n/merge",
             "<pre>\n\n```\n</pre>\n/merge\n```",
             ">>>\n```\n>>>\n/merge\n```",
+            "```\n```\u{a0}\n```\n/merge\n```",
+            "```\n```\u{3000}\n```\n/merge\n```",
         ] {
             assert_eq!(
                 error_kind(harness.run(client.create_issue_note(

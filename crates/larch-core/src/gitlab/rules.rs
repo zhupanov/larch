@@ -61,7 +61,11 @@ pub fn unfenced_quick_action_line(body: &str) -> Option<usize> {
                 continue;
             }
             (Some((open, open_length)), Some((marker, length)))
-                if open == marker && length >= open_length && rest[length..].trim().is_empty() =>
+                if open == marker
+                    && length >= open_length
+                    && rest[length..]
+                        .trim_matches(|character| character == ' ' || character == '\t')
+                        .is_empty() =>
             {
                 fence = None;
                 continue;
@@ -312,6 +316,9 @@ mod tests {
             ("<div>\n```\n\n/merge", 4),
             ("<pre>\n\n```\n</pre>\n/merge\n```", 5),
             (">>>\n```\n>>>\n/merge\n```", 4),
+            // Only spaces or tabs may follow a closing fence.
+            ("```\n```\u{a0}\n```\n/merge\n```", 4),
+            ("```\n```\u{3000}\n```\n/merge\n```", 4),
         ] {
             assert_eq!(
                 unfenced_quick_action_line(container),
