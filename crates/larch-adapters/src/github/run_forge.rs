@@ -907,12 +907,10 @@ impl GitHubRunForge<'_> {
 
     async fn find_open_issue(&self, project: &str, title: &str) -> Result<Option<String>, Failure> {
         let issues = self
-            .get(&format!("/repos/{project}/issues?state=open&per_page=100"))
+            .pages(&format!("/repos/{project}/issues?state=open"), None)
             .await?;
         Ok(issues
-            .as_array()
-            .into_iter()
-            .flatten()
+            .iter()
             .filter(|issue| issue.get("pull_request").is_none() && text(issue, "title") == title)
             .find_map(|issue| issue.get("number").and_then(Value::as_u64))
             .map(|number| format!("{project}#{number}")))

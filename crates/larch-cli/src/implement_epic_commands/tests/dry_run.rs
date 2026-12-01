@@ -633,12 +633,90 @@ mod dry_run_tests {
     }
 
     #[test]
-    fn the_dry_run_completes_on_github() {
+    fn the_dry_run_covers_the_fixture_epic_on_github() {
         dry_run(ForgeKind::GitHub);
     }
 
     #[test]
-    fn the_dry_run_completes_on_gitlab() {
+    fn the_dry_run_covers_the_fixture_epic_on_gitlab() {
         dry_run(ForgeKind::GitLab);
+    }
+
+    fn brief_args(
+        fixture: &Fixture,
+        role: &str,
+        template: &std::path::Path,
+        why: Option<&str>,
+    ) -> crate::implement_epic_commands::BriefArgs {
+        crate::implement_epic_commands::BriefArgs {
+            run: fixture.world.run.dir.clone(),
+            step: "s1".to_owned(),
+            role: role.to_owned(),
+            template: template.to_path_buf(),
+            why: why.map(str::to_owned),
+            number: Some(2),
+            context_file: None,
+            findings_file: None,
+            values: vec!["prs=a/lib#11".to_owned()],
+        }
+    }
+
+    #[test]
+    fn a_new_owner_needs_no_reason_and_a_successor_does() {
+        let fixture = Fixture::setup(ForgeKind::GitHub);
+        let run = &fixture.world.run;
+        let draft = run.dir.join("draft.tsv");
+        std::fs::write(&draft, fixture.draft()).expect("draft");
+        lines(steps::draft(&DraftArgs {
+            run: run.dir.clone(),
+            file: draft,
+            no_skill_steps: false,
+        }));
+        let template = run.dir.join("owner.md");
+        std::fs::write(
+            &template,
+            "{{description}}: {{start_line}} {{prs}} round {{round}} next {{next}}\n",
+        )
+        .expect("template");
+        let first = lines(steps::brief(&brief_args(
+            &fixture, "owner", &template, None,
+        )));
+        assert_eq!(first[1], "description s1 own");
+        let path = first[0].strip_prefix("brief ").expect("path");
+        let text = std::fs::read_to_string(path).expect("brief");
+        assert!(
+            text.starts_with("s1 own: New step") && text.contains("a/lib#11 round 1 next 1"),
+            "{text}"
+        );
+        assert_eq!(run.lists().running, ["s1"], "an owner holds a slot");
+        fixture.op("start", "s1");
+        assert!(
+            steps::brief(&brief_args(&fixture, "owner", &template, None)).is_err(),
+            "a successor needs why"
+        );
+        let second = lines(steps::brief(&brief_args(
+            &fixture,
+            "owner",
+            &template,
+            Some("stale"),
+        )));
+        assert_eq!(second[1], "description s1 own 2");
+        let worker = lines(steps::brief(&brief_args(
+            &fixture, "checker", &template, None,
+        )));
+        let text = std::fs::read_to_string(worker[0].strip_prefix("brief ").expect("path"))
+            .expect("brief");
+        assert!(
+            text.contains("round 2 next 1"),
+            "a worker's round comes from --number: {text}"
+        );
+        let context = run.dir.join("context.md");
+        std::fs::write(&context, "please rebase onto main").expect("context");
+        let mut refused = brief_args(&fixture, "owner", &template, Some("other"));
+        refused.context_file = Some(context);
+        assert!(
+            steps::brief(&refused).is_err(),
+            "a rewrite request is refused"
+        );
     }
 }

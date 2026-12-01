@@ -57,7 +57,7 @@ Only bounded blocks live in the epic body. A checkpoint rewrites only these bloc
 | `anomalies` | comment per session | the session's `anomalies.md` |
 | `costs` | comment per session | the loop driver's row (key `<session key>`), the session's agent rows (key `<session key>.<n>`), and driver lines |
 
-Each per-session comment starts with `<!-- implement-epic:<name>:<session key> -->`, holds its text in a fence longer than any backtick run inside it, is edited in place at each checkpoint, and continues in `<!-- implement-epic:<name>:<session key>:2 -->` and so on. A later session trusts only comments by accounts with write access (on GitLab, epic comments only by the run account). The first checkpoint replaces the plan's own first table whose first column is `Step`.
+Each per-session comment starts with `<!-- implement-epic:<name>:<session key> -->`, holds its text in a fence longer than any backtick run inside it, is edited in place at each checkpoint, and continues in `<!-- implement-epic:<name>:<session key>:2 -->` and so on. Round files on PRs are trusted from any account with write access, so a run can change operator or token (section 4.5). The per-session epic comments are matched by marker among comments by accounts with write access on GitHub; on GitLab, where larch reads no group membership, only the run account's epic notes count. Both rules fail closed. The first checkpoint replaces the plan's own first table whose first column is `Step`.
 
 ### Tables
 

@@ -1005,31 +1005,48 @@ impl GitLabClient {
         id: GitLabWorkItemId,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<GitLabWorkItemNote>, GitLabError> {
-        let data = self
-            .graphql(
-                WORK_ITEM_NOTES_QUERY,
-                json!({ "id": id.to_string() }),
-                Idempotency::Read,
-                cancellation,
-            )
-            .await?;
-        let widgets = data
-            .pointer("/workItem/widgets")
-            .and_then(Value::as_array)
-            .ok_or_else(|| not_found("GitLab returned no such work item"))?;
-        Ok(widgets
-            .iter()
-            .filter_map(|widget| {
-                widget
-                    .pointer("/discussions/nodes")
+        let mut notes = Vec::new();
+        let mut after = Value::Null;
+        for _ in 0..NOTE_PAGES {
+            let data = self
+                .graphql(
+                    WORK_ITEM_NOTES_QUERY,
+                    json!({ "id": id.to_string(), "after": after }),
+                    Idempotency::Read,
+                    cancellation,
+                )
+                .await?;
+            let widgets = data
+                .pointer("/workItem/widgets")
+                .and_then(Value::as_array)
+                .ok_or_else(|| not_found("GitLab returned no such work item"))?;
+            let discussions = widgets.iter().find_map(|widget| widget.get("discussions"));
+            notes.extend(
+                discussions
+                    .and_then(|discussions| discussions.get("nodes"))
                     .and_then(Value::as_array)
-            })
-            .flatten()
-            .filter_map(|discussion| discussion.pointer("/notes/nodes").and_then(Value::as_array))
-            .flatten()
-            .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
-            .map(work_item_note)
-            .collect())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|discussion| {
+                        discussion.pointer("/notes/nodes").and_then(Value::as_array)
+                    })
+                    .flatten()
+                    .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
+                    .map(work_item_note),
+            );
+            let next = discussions
+                .and_then(|discussions| discussions.get("pageInfo"))
+                .filter(|info| info.get("hasNextPage").and_then(Value::as_bool) == Some(true))
+                .and_then(|info| info.get("endCursor"))
+                .cloned();
+            match next {
+                Some(cursor) => after = cursor,
+                None => return Ok(notes),
+            }
+        }
+        Err(malformed(
+            "GitLab returned more note pages than larch reads",
+        ))
     }
 
     /// `createNote`: add a note to a work item. Returns the note's global id.
@@ -1117,8 +1134,10 @@ fn work_item_note(note: &Value) -> GitLabWorkItemNote {
     }
 }
 
-const WORK_ITEM_NOTES_QUERY: &str = "query($id: WorkItemID!) { workItem(id: $id) { widgets { \
-     ... on WorkItemWidgetNotes { discussions(first: 100) { nodes { notes(first: 100) { nodes { \
+/// Pages of discussions read from one work item.
+const NOTE_PAGES: usize = 50;
+const WORK_ITEM_NOTES_QUERY: &str = "query($id: WorkItemID!, $after: String) { workItem(id: $id) { widgets { \
+     ... on WorkItemWidgetNotes { discussions(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { notes(first: 100) { nodes { \
      id body system author { id username } } } } } } } } }";
 const CREATE_NOTE: &str = "mutation($input: CreateNoteInput!) { createNote(input: $input) { \
      note { id } errors } }";
