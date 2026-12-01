@@ -94,9 +94,7 @@ pub fn launch_claude_review(raw: &AgentRawArguments) -> ExitCode {
 }
 
 fn as_exit_code(code: i32) -> ExitCode {
-    u8::try_from(code)
-        .map(ExitCode::from)
-        .unwrap_or(ExitCode::FAILURE)
+    u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
 fn usage_error(command: &str, message: &str) -> ExitCode {
@@ -463,8 +461,7 @@ fn findings_ledger_path(output: &Path, session_env: &str) -> PathBuf {
     let nested_root = parent.parent().unwrap_or(&parent);
     let session_env_root = Path::new(session_env)
         .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+        .map_or_default(Path::to_path_buf);
     let is_session_root = [
         env::var("IMPLEMENT_TMPDIR").unwrap_or_default(),
         session_env_root.display().to_string(),
@@ -1396,7 +1393,7 @@ fn record_timing(
     exit_code: i32,
     status: &str,
 ) {
-    record_vendor_timing(
+    let _recorded = record_vendor_timing(
         "claude", task_kind, start_s, end_s, output, exit_code, status,
     );
 }

@@ -927,8 +927,7 @@ fn record_text(record: &Value, key: &str) -> String {
     record
         .as_object()
         .and_then(|object| object.get(key))
-        .map(value_text)
-        .unwrap_or_default()
+        .map_or_default(value_text)
 }
 
 fn record_round_text(record: &Value) -> String {
@@ -936,8 +935,7 @@ fn record_round_text(record: &Value) -> String {
         .as_object()
         .and_then(|object| object.get("round_num"))
         .filter(|value| value_truthy(value))
-        .map(value_text)
-        .unwrap_or_default()
+        .map_or_default(value_text)
 }
 
 fn value_text(value: &Value) -> String {
@@ -1399,7 +1397,7 @@ fn round_from_path(path: &Path) -> String {
 }
 
 fn sha256_text(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    crate::hex_lower(&Sha256::digest(text.as_bytes()))
 }
 
 fn finding_hash(file_path: &str, concern: &str) -> String {
@@ -1946,27 +1944,23 @@ fn candidate_from_json(value: &Value) -> Option<Candidate> {
             .unwrap_or_default()
     };
     let array = |value: Option<&Value>| {
-        value
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .map(value_text)
-                    .filter(|value| !value.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default()
+        value.and_then(Value::as_array).map_or_default(|values| {
+            values
+                .iter()
+                .map(value_text)
+                .filter(|value| !value.is_empty())
+                .collect()
+        })
     };
     let row = finding
         .and_then(|finding| finding.get("classification_row"))
         .and_then(Value::as_object)
-        .map(|values| {
+        .map_or_default(|values| {
             values
                 .iter()
                 .map(|(key, value)| (key.clone(), value_text(value)))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let outer_finding_hash = get("finding_hash");
     let outer_concern_hash = get("concern_hash");
     Some(Candidate {
@@ -2366,25 +2360,19 @@ fn load_ingest_status_map(work_dir: &Path) -> Result<BTreeMap<String, IngestStat
         let Some(object) = value.as_object() else {
             continue;
         };
-        let status = object.get("status").map(value_text).unwrap_or_default();
+        let status = object.get("status").map_or_default(value_text);
         if !matches!(
             status.as_str(),
             "ingested" | "launch-failed" | "dirty-tree" | "parse-failed" | "location-mismatch"
         ) {
             continue;
         }
-        let candidate_id = object
-            .get("candidate_id")
-            .map(value_text)
-            .unwrap_or_default();
+        let candidate_id = object.get("candidate_id").map_or_default(value_text);
         if candidate_id.is_empty() {
             continue;
         }
         let row = IngestStatusRow {
-            finding_hash: object
-                .get("finding_hash")
-                .map(value_text)
-                .unwrap_or_default(),
+            finding_hash: object.get("finding_hash").map_or_default(value_text),
             status,
             launcher_exit: ingest_launcher_exit(object.get("launcher_exit"))?,
         };
@@ -2399,24 +2387,18 @@ fn load_verdicts(work_dir: &Path) -> BTreeMap<String, VerificationVerdict> {
         let Some(object) = value.as_object() else {
             continue;
         };
-        let status = object.get("status").map(value_text).unwrap_or_default();
+        let status = object.get("status").map_or_default(value_text);
         if !matches!(status.as_str(), "confirmed" | "stale" | "already-fixed") {
             continue;
         }
-        let candidate_id = object
-            .get("candidate_id")
-            .map(value_text)
-            .unwrap_or_default();
+        let candidate_id = object.get("candidate_id").map_or_default(value_text);
         if candidate_id.is_empty() {
             continue;
         }
         let verdict = VerificationVerdict {
             status,
-            current_location: object
-                .get("current_location")
-                .map(value_text)
-                .unwrap_or_default(),
-            evidence: object.get("evidence").map(value_text).unwrap_or_default(),
+            current_location: object.get("current_location").map_or_default(value_text),
+            evidence: object.get("evidence").map_or_default(value_text),
             dirty_tree: object.get("dirty_tree").is_some_and(value_truthy),
         };
         let _ = verdicts.insert(candidate_id, verdict);
@@ -2917,15 +2899,14 @@ fn load_cluster_hashes(work_dir: &Path) -> Result<Vec<(usize, Vec<String>)>, Str
             let hashes = object
                 .get("finding_hashes")
                 .and_then(Value::as_array)
-                .map(|values| values.iter().map(value_text).collect())
-                .unwrap_or_default();
+                .map_or_default(|values| values.iter().map(value_text).collect());
             Ok((batch_index, hashes))
         })
         .collect()
 }
 
 fn cluster_batch_index(value: Option<&Value>) -> Result<usize, String> {
-    let value = value.map(value_text).unwrap_or_default();
+    let value = value.map_or_default(value_text);
     value
         .trim()
         .parse()
@@ -3244,10 +3225,9 @@ mod tests {
                 .expect("pending ledger")
                 .contains("dismissed:security-sensitive")
         );
-        assert!(
-            fs::read_to_string(finalized.issue_batch_file)
-                .expect("issue batch")
-                .is_empty()
+        assert_eq!(
+            fs::read_to_string(finalized.issue_batch_file).expect("issue batch"),
+            ""
         );
     }
 
@@ -3468,9 +3448,15 @@ mod tests {
     #[test]
     fn candidate_reader_keeps_python_tolerant_missing_artifact_behavior() {
         let fixture = tempdir().expect("fixture directory");
-        assert!(load_candidates(fixture.path()).is_empty());
+        assert_eq!(
+            load_candidates(fixture.path()),
+            [] as [crate::rejected_analysis::Candidate; 0]
+        );
         fs::write(fixture.path().join("candidates.json"), "not JSON").expect("malformed wire");
-        assert!(load_candidates(fixture.path()).is_empty());
+        assert_eq!(
+            load_candidates(fixture.path()),
+            [] as [crate::rejected_analysis::Candidate; 0]
+        );
         let candidate = candidate_from_json(&json!({
             "candidate_id": "C1",
             "finding_hash": "top-level-finding-hash",
@@ -3908,7 +3894,10 @@ mod tests {
         )
         .expect("skip unusable runs");
 
-        assert!(result.candidates.is_empty());
+        assert_eq!(
+            result.candidates,
+            [] as [crate::rejected_analysis::Candidate; 0]
+        );
     }
 
     #[test]
@@ -3997,7 +3986,10 @@ mod tests {
         )
         .expect("prepare artifacts");
 
-        assert!(result.candidates.is_empty());
+        assert_eq!(
+            result.candidates,
+            [] as [crate::rejected_analysis::Candidate; 0]
+        );
         let pending = fs::read_to_string(work_dir.join("ledger-pending.tsv")).expect("ledger");
         assert_eq!(pending.matches("dismissed:unjoinable").count(), 1);
     }

@@ -5745,7 +5745,7 @@ mod service_tests {
             GitHubOperationError::SecuritySensitiveDependencyTarget,
         ];
         for variant in &variants {
-            assert!(!variant.to_string().is_empty());
+            assert_ne!(variant.to_string(), "");
         }
         assert_eq!(
             GitHubOperationError::Cancelled.to_string(),

@@ -400,7 +400,7 @@ fn ci_timing_jobs_aggregates_typed_wall_clock_records() {
     assert_eq!(report.rows.len(), 4);
     assert_eq!(report.rows[0].run_id, 101);
     assert_eq!(report.sampled_run_ids, [101, 102]);
-    assert!(report.skipped_run_ids.is_empty());
+    assert_eq!(report.skipped_run_ids, [] as [u64; 0]);
     assert_eq!(
         serde_json::to_string(&report).expect("serialize jobs report"),
         r#"{"schema_version":2,"kind":"jobs","sampled_run_ids":[101,102],"rows":[{"run_id":101,"shard":1,"seconds":54.0},{"run_id":101,"shard":2,"seconds":40.0},{"run_id":102,"shard":1,"seconds":54.0},{"run_id":102,"shard":2,"seconds":40.0}],"shard_medians":[{"shard":1,"seconds":54.0},{"shard":2,"seconds":40.0}],"skipped_run_ids":[]}"#
@@ -443,7 +443,7 @@ fn ci_timing_jobs_skips_an_ambiguous_duplicate_harness_shard() {
     ))
     .expect("collect typed job timings");
 
-    assert!(report.rows.is_empty());
+    assert_eq!(report.rows, [] as [larch_core::JobTimingRow; 0]);
     assert_eq!(report.sampled_run_ids, [101]);
     assert_eq!(report.skipped_run_ids, [101]);
 }
@@ -493,7 +493,7 @@ fn ci_timing_rust_jobs_prefers_matrix_shards_over_the_aggregate_gate() {
     assert_eq!(report.rows[0].shard, 1);
     assert_eq!(report.rows[1].shard, 2);
     assert_eq!(report.shard_medians.len(), 2);
-    assert!(report.skipped_run_ids.is_empty());
+    assert_eq!(report.skipped_run_ids, [] as [u64; 0]);
 }
 
 #[test]

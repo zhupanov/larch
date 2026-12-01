@@ -193,7 +193,6 @@ const RATER_CHOICES: &[&str] = &["design", "implement", "review", "fallback"];
 const BOOL_CHOICES: &[&str] = &["", "true", "false"];
 
 /// Dispatch `difficulty validate-rating`.
-#[must_use]
 pub fn validate_rating(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--input-file", "--output-file"];
     let parsed = match parse_command(
@@ -224,7 +223,6 @@ pub fn validate_rating(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `difficulty extract-plan-metadata`.
-#[must_use]
 pub fn extract_plan_metadata(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--plan-file"];
     let parsed = match parse_command(
@@ -260,7 +258,6 @@ pub fn extract_plan_difficulty(plan_file: &Path) -> Result<String, String> {
 }
 
 /// Dispatch `difficulty write-record`.
-#[must_use]
 pub fn write_record(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &[
         "--output",
@@ -385,7 +382,6 @@ pub fn write_bootstrap_record(
 }
 
 /// Dispatch `difficulty render-rubric`.
-#[must_use]
 pub fn render_rubric(arguments: &[OsString]) -> ExitCode {
     match parse_command(
         arguments,
@@ -401,7 +397,6 @@ pub fn render_rubric(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `difficulty render-line`.
-#[must_use]
 pub fn render_line(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--record-file"];
     let parsed = match parse_command(
@@ -428,7 +423,6 @@ pub fn render_line(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `difficulty resolve-panel`.
-#[must_use]
 pub fn resolve_panel(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--record-file", "--override", "--audit-roll"];
     let parsed = match parse_command(
@@ -503,7 +497,6 @@ pub fn resolve_panel(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `difficulty sync-labels`.
-#[must_use]
 pub fn sync_labels(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--issue", "--tier", "--repo"];
     let parsed = match parse_command(
@@ -897,8 +890,7 @@ fn option_text(parsed: &ParsedCommandLine, name: &str) -> String {
     parsed
         .value(name)
         .map(OsStr::to_string_lossy)
-        .map(std::borrow::Cow::into_owned)
-        .unwrap_or_default()
+        .map_or_default(std::borrow::Cow::into_owned)
 }
 
 fn path_value(parsed: &ParsedCommandLine, name: &str) -> PathBuf {

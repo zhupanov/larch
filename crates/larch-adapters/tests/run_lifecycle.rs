@@ -360,7 +360,7 @@ fn replace_pending_archive(harness: &Harness, run_id: &str, bytes: &[u8]) {
     let retry_path = pending.join("retry.json");
     let mut retry: serde_json::Value =
         serde_json::from_slice(&fs::read(&retry_path).unwrap()).unwrap();
-    retry["archive_sha256"] = serde_json::json!(format!("{:x}", Sha256::digest(bytes)));
+    retry["archive_sha256"] = serde_json::json!(larch_core::hex_lower(&Sha256::digest(bytes)));
     retry["archive_size"] = serde_json::json!(bytes.len());
     fs::write(retry_path, serde_json::to_vec(&retry).unwrap()).unwrap();
 }
@@ -1079,7 +1079,7 @@ async fn standalone_publication_without_staging_requires_a_prior_durable_pending
             .to_string()
             .contains("no durable pending archive")
     );
-    assert!(store.keys().is_empty());
+    assert_eq!(store.keys(), [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -1130,7 +1130,7 @@ async fn required_specialized_artifact_must_exist_or_have_a_durable_waiver() {
     };
     let error = finish(&request, Some(&store)).await.unwrap_err();
     assert!(error.to_string().contains("review-findings-full.jsonl"));
-    assert!(store.keys().is_empty());
+    assert_eq!(store.keys(), [] as [std::string::String; 0]);
 
     let issues = started.context.run_dir.join("execution-issues.ndjson");
     let mut contents = fs::read_to_string(&issues).unwrap();
@@ -1390,7 +1390,7 @@ async fn archive_rejects_backslashes_and_full_unicode_casefold_collisions() {
     if distinct_casefold_entries {
         assert!(finish(&request("casefold"), Some(&store)).await.is_err());
     }
-    assert!(store.keys().is_empty());
+    assert_eq!(store.keys(), [] as [std::string::String; 0]);
 }
 
 #[test]

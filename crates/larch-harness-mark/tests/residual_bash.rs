@@ -35,7 +35,7 @@ fn command_emits_checked_nul_delimited_manifest_order() {
 
     assert!(output.status.success());
     assert_eq!(output.stdout, b"scripts/first.sh\0skills/second.inc.bash\0");
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     fs::remove_dir_all(root).expect("remove residual Bash command fixture");
 }
 
@@ -54,7 +54,7 @@ fn command_rejects_a_missing_manifest_path() {
         .expect("run residual Bash reader");
 
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert!(
         String::from_utf8(output.stderr)
             .expect("UTF-8 error")

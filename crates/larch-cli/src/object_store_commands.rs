@@ -34,7 +34,6 @@ pub struct GcsArguments {
     destination: Option<PathBuf>,
 }
 
-#[must_use]
 pub fn run(arguments: &GcsArguments) -> ExitCode {
     if !valid_bucket(&arguments.bucket)
         || !valid_object_text(arguments.prefix.as_deref().unwrap_or(""), true)
@@ -162,7 +161,6 @@ fn valid_object_text(value: &str, allow_empty: bool) -> bool {
 }
 
 #[doc(hidden)]
-#[must_use]
 pub fn report_error(error: ObjectStoreError) -> ExitCode {
     let (label, code) = error_contract(error);
     eprintln!("GCS object transport failed: {label}");

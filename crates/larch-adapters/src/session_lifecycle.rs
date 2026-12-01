@@ -221,8 +221,7 @@ pub fn validate_design_tmpdir(
         canonical_prefix(cache_sessions_root),
         tmpdir
             .filter(|value| !value.is_empty())
-            .map(|value| canonical_prefix(Path::new(value)))
-            .unwrap_or_default(),
+            .map_or_default(|value| canonical_prefix(Path::new(value))),
         canonical_prefix(Path::new("/tmp")),
     ];
     let comparable = format!("{}/", resolved.to_string_lossy().trim_end_matches('/'));
@@ -1206,7 +1205,10 @@ mod tests {
                 target.display()
             )
         );
-        assert!(!allowed_session_roots(None, None).is_empty());
+        assert_ne!(
+            allowed_session_roots(None, None).as_slice(),
+            [] as [std::path::PathBuf; 0]
+        );
     }
 
     #[cfg(unix)]

@@ -613,7 +613,7 @@ mod tests {
     fn addresses_honour_the_python_boundary_rules() {
         assert_eq!(find_addresses("a.b+c@ex.co.uk!"), vec![(0, 14)]);
         // A trailing underscore keeps the run from ever terminating cleanly.
-        assert!(find_addresses("a@b.com_x").is_empty());
+        assert_eq!(find_addresses("a@b.com_x"), [] as [(usize, usize); 0]);
         assert!(find_addresses("a@b.c").is_empty(), "one-letter tail");
         assert!(find_addresses("@b.com").is_empty(), "no local part");
         assert_eq!(find_addresses("x a@b.com y").len(), 1);

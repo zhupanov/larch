@@ -176,7 +176,10 @@ pub fn render_failed_job_log(
         if entry.size() > WorkflowLogArchive::MAX_BYTES as u64 {
             break;
         }
-        let Some((job, step)) = archive_entry_labels(entry.name()) else {
+        let Ok(name) = entry.name() else {
+            break;
+        };
+        let Some((job, step)) = archive_entry_labels(&name) else {
             continue;
         };
         if !failed_jobs.contains(&job) {
@@ -746,7 +749,7 @@ mod tests {
         assert_eq!(classified[2].unfixable_reason(), "history-scan");
         assert_eq!(classified[3].unfixable_reason(), "malformed-job-name");
         assert_eq!(classified[4].unfixable_reason(), "unknown-job-name");
-        assert!(classify_failed_jobs(&[WorkflowJob { conclusion: Some("cancelled".to_owned()), ..job("lint") }]).is_empty());
+        assert_eq!(classify_failed_jobs(&[WorkflowJob { conclusion: Some("cancelled".to_owned()), ..job("lint") }]), [] as [crate::ci_failure::JobClass; 0]);
         assert_eq!(sanitize_job_list("lint:1=ok, drop\u{7f}me!"), "lint:1=ok,dropme");
     }
 

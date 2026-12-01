@@ -65,7 +65,7 @@ use std::{
 #[path = "complete_umbrella_bootstrap_commands.rs"]
 mod bootstrap;
 
-const CHILD_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+const CHILD_TIMEOUT: Duration = Duration::from_hours(24);
 const CHILD_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 const CHILD_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_TRANSIENT_CHILD_RETRIES: u8 = 20;
@@ -158,7 +158,7 @@ impl CompleteUmbrellaRunPointer {
             .tmpdir
             .to_str()
             .ok_or("run pointer tmpdir must be valid UTF-8")?;
-        let current_leaf = self.current_leaf.map_or(0, |leaf| leaf).to_string();
+        let current_leaf = self.current_leaf.unwrap_or(0).to_string();
         let umbrella = self.umbrella.to_string();
         let transient_attempt_count = self.transient_attempt_count.to_string();
         let session_pid = self.session_pid.to_string();
@@ -1349,7 +1349,6 @@ trait RunLeavesOperations {
     }
 }
 
-#[must_use]
 pub fn run(command: CompleteUmbrellaCommand) -> ExitCode {
     let result = match command {
         CompleteUmbrellaCommand::Bootstrap(arguments) => {
@@ -1963,7 +1962,7 @@ fn resume_envelope(
 ) -> String {
     let tmpdir = record.state.tmpdir.display().to_string();
     let pointer = record.path.display().to_string();
-    let current_leaf = record.state.current_leaf.map_or(0, |leaf| leaf).to_string();
+    let current_leaf = record.state.current_leaf.unwrap_or(0).to_string();
     let transient = record.state.transient_attempt_count.to_string();
     let mut rows: Vec<(&str, &str)> = vec![
         ("RESUME_FOUND", "true"),

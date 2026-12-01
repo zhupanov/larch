@@ -52,7 +52,6 @@ struct PublishArguments {
 }
 
 /// Execute the Rust-owned `run-log publish` command.
-#[must_use]
 pub fn publish(arguments: &[OsString]) -> ExitCode {
     if has_help(arguments) {
         println!("{PUBLISH_HELP}");

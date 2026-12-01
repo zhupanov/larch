@@ -412,7 +412,7 @@ fn nonempty_regular(path: &Path) -> bool {
 fn sha256_file(path: &Path) -> String {
     match fs::read(path) {
         Ok(bytes) => {
-            let digest = format!("{:x}", Sha256::digest(bytes));
+            let digest = larch_core::hex_lower(&Sha256::digest(bytes));
             if digest.is_empty() {
                 "compute-failed".to_owned()
             } else {

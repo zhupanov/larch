@@ -695,8 +695,7 @@ fn strip_heredoc_multiline(
         let delim = if let Some(stripped) = rest.strip_prefix('\'') {
             stripped
                 .find('\'')
-                .map(|q| stripped[..q].to_owned())
-                .unwrap_or_default()
+                .map_or_default(|q| stripped[..q].to_owned())
         } else if let Some(stripped) = rest.strip_prefix('"') {
             match stripped.find('"') {
                 Some(q) => stripped[..q].to_owned(),
@@ -712,8 +711,7 @@ fn strip_heredoc_multiline(
         } else {
             HEREDOC_DELIM_RE
                 .find(rest)
-                .map(|m| m.as_str().to_owned())
-                .unwrap_or_default()
+                .map_or_default(|m| m.as_str().to_owned())
         };
         if delim.is_empty() {
             compressed += 1;
@@ -1272,7 +1270,7 @@ mod tests {
         let minimal = parse_optional_metadata("body\ndifficulty: HARD\ndiff_lines: 3\n");
         assert_eq!(minimal.metadata_trailer_lines, 1);
         assert_eq!(minimal.keys, ["difficulty"]);
-        assert!(minimal.values.is_empty());
+        assert_eq!(minimal.values, [] as [std::string::String; 0]);
         assert_eq!(minimal.mechanical_churn, "false");
 
         let full = parse_optional_metadata(
@@ -1311,7 +1309,7 @@ mod tests {
             "body\ndifficulty: HARD\noversize_override: model\ndiff_lines: 3\n",
         );
         assert_eq!(malformed.metadata_trailer_lines, 0);
-        assert!(malformed.keys.is_empty());
+        assert_eq!(malformed.keys, [] as [std::string::String; 0]);
     }
 
     #[test]

@@ -35,10 +35,10 @@ fn argparse_help_bytes_match_the_retired_owners() {
         ("snapshot-pre-review", "usage: cli.py [-h] --design-tmpdir DESIGN_TMPDIR\n\nSnapshot plan.txt before a /design Step 3 review entry\n\noptions:\n  -h, --help            show this help message and exit\n  --design-tmpdir DESIGN_TMPDIR\n"),
         ("filter-gate-b-skipped", "usage: cli.py [-h] --design-tmpdir DESIGN_TMPDIR --accepted ACCEPTED\n              --rejected REJECTED\n\nFilter Gate B one-by-one skipped findings from accepted findings\n\noptions:\n  -h, --help            show this help message and exit\n  --design-tmpdir DESIGN_TMPDIR\n  --accepted ACCEPTED\n  --rejected REJECTED\n"),
         ("persist-accepted-audit", "usage: cli.py [-h] --design-tmpdir DESIGN_TMPDIR\n              (--assessment {clean} | --assessment-file ASSESSMENT_FILE)\n\nPersist the Gate C accepted-findings audit\n\noptions:\n  -h, --help            show this help message and exit\n  --design-tmpdir DESIGN_TMPDIR\n  --assessment {clean}\n  --assessment-file ASSESSMENT_FILE\n"),
-    ] { let result = run(sandbox.path(), verb, &strings(&["--help"])); assert!(result.status.success()); assert_eq!(stdout(&result), expected); assert!(stderr(&result).is_empty()); }
-    let before = run(sandbox.path(), "gate-b-finding-line", &strings(&["--finding-id", "abc", "--help"])); assert_eq!(before.status.code(), Some(2)); assert!(stdout(&before).is_empty());
-    let after = run(sandbox.path(), "gate-b-finding-line", &strings(&["--help", "--finding-id", "abc"])); assert!(after.status.success()); assert!(stderr(&after).is_empty());
-    let conflict = run(sandbox.path(), "persist-accepted-audit", &strings(&["--assessment", "clean", "--assessment-file", "x", "--help"])); assert_eq!(conflict.status.code(), Some(2)); assert!(stdout(&conflict).is_empty());
+    ] { let result = run(sandbox.path(), verb, &strings(&["--help"])); assert!(result.status.success()); assert_eq!(stdout(&result), expected); assert_eq!(stderr(&result), ""); }
+    let before = run(sandbox.path(), "gate-b-finding-line", &strings(&["--finding-id", "abc", "--help"])); assert_eq!(before.status.code(), Some(2)); assert_eq!(stdout(&before), "");
+    let after = run(sandbox.path(), "gate-b-finding-line", &strings(&["--help", "--finding-id", "abc"])); assert!(after.status.success()); assert_eq!(stderr(&after), "");
+    let conflict = run(sandbox.path(), "persist-accepted-audit", &strings(&["--assessment", "clean", "--assessment-file", "x", "--help"])); assert_eq!(conflict.status.code(), Some(2)); assert_eq!(stdout(&conflict), "");
 }
 
 #[test]
@@ -109,9 +109,9 @@ fn gate_b_lines_and_dedup_wire_are_frozen() {
     assert_eq!(stdout(&run(sandbox.path(), "gate-b-dedup", &strings(&["--dedup"]))), "dedup-sweep: removed 1 duplicate line(s) from plan.txt\nGATE_B_DEDUP_STATUS=ok\n");
     assert_eq!(text(sandbox.path().join("plan.txt")), "body\ndiff_added:\u{1f}10\u{1f}\ndiff_lines: 20\n");
     fs::write(sandbox.path().join("plan.txt"), "body\u{2028}body\ndiff_lines: 1\n").expect("unicode lines"); assert!(run(sandbox.path(), "gate-b-dedup", &strings(&["--snapshot-trailers"])).status.success()); assert_eq!(stdout(&run(sandbox.path(), "gate-b-dedup", &strings(&["--dedup"]))), "dedup-sweep: removed 1 duplicate line(s) from plan.txt\nGATE_B_DEDUP_STATUS=ok\n"); assert_eq!(text(sandbox.path().join("plan.txt")), "body\ndiff_lines: 1\n");
-    let loose = "## Plan\noversize_override: operator\nbody\ndiff_lines: 1\n"; fs::write(sandbox.path().join("plan.txt"), loose).expect("loose override"); fs::write(sandbox.path().join(".gate-b-oversize-override.sha256"), format!("{:x}\n", Sha256::digest(loose.as_bytes()))).expect("authority"); assert!(run(sandbox.path(), "gate-b-dedup", &strings(&["--snapshot-trailers"])).status.success()); assert!(run(sandbox.path(), "gate-b-dedup", &strings(&["--dedup"])).status.success()); assert!(!sandbox.path().join(".gate-b-oversize-override.sha256").exists());
+    let loose = "## Plan\noversize_override: operator\nbody\ndiff_lines: 1\n"; fs::write(sandbox.path().join("plan.txt"), loose).expect("loose override"); fs::write(sandbox.path().join(".gate-b-oversize-override.sha256"), format!("{}\n", larch_core::hex_lower(&Sha256::digest(loose.as_bytes())))).expect("authority"); assert!(run(sandbox.path(), "gate-b-dedup", &strings(&["--snapshot-trailers"])).status.success()); assert!(run(sandbox.path(), "gate-b-dedup", &strings(&["--dedup"])).status.success()); assert!(!sandbox.path().join(".gate-b-oversize-override.sha256").exists());
     fs::create_dir(sandbox.path().join(".gate-b-oversize-override.sha256")).expect("authority directory");
-    let failed = run(sandbox.path(), "gate-b-dedup", &strings(&["--dedup"])); assert_eq!(failed.status.code(), Some(1)); assert!(stdout(&failed).is_empty());
+    let failed = run(sandbox.path(), "gate-b-dedup", &strings(&["--dedup"])); assert_eq!(failed.status.code(), Some(1)); assert_eq!(stdout(&failed), "");
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn gate_b_carries_operator_override_only_for_recorded_trigger_reasons() {
     assert!(run(sandbox.path(), "gate-b-dedup", &strings(&["--snapshot-trailers"])).status.success());
     let dedup = run(sandbox.path(), "gate-b-dedup", &strings(&["--dedup"])); assert!(dedup.status.success(), "{}", stderr(&dedup));
     assert_eq!(stdout(&dedup), "ℹ oversize override carried forward (reasons: surfaces)\ndedup-sweep: removed 0 duplicate line(s) from plan.txt\nGATE_B_DEDUP_STATUS=ok\n");
-    assert_eq!(text(sandbox.path().join(".gate-b-oversize-override.sha256")).trim(), format!("{:x}", Sha256::digest(text(&plan).as_bytes())));
+    assert_eq!(text(sandbox.path().join(".gate-b-oversize-override.sha256")).trim(), larch_core::hex_lower(&Sha256::digest(text(&plan).as_bytes())));
     let size = run_plan(sandbox.path(), "check-size"); assert!(size.status.success(), "{}", stderr(&size)); let size_out = stdout(&size);
     assert!(size_out.contains("SIZE_TRIGGER_FIRED=false\n"), "{size_out}"); assert!(size_out.contains("TRIGGER_REASONS=surfaces\n"), "{size_out}"); assert!(size_out.contains("OVERSIZE_OVERRIDE=operator\n"), "{size_out}");
 
@@ -188,7 +188,7 @@ fn degraded_tally_modes_preserve_the_frozen_contract() {
 #[test]
 fn neutral_proposer_map_validation_preserves_failure_side_effects() {
     let sandbox = TempDir::new().expect("sandbox"); let missing_design = sandbox.path().join("missing"); fs::create_dir(&missing_design).expect("missing design"); let missing_ballot = missing_design.join("ballot.md"); let ballot_text = "### FINDING_1: Neutral\n\u{1f}- **Reviewer**: Anonymous\n- **Severity**: major\n- **Concern**: Primary path.\n"; fs::write(&missing_ballot, ballot_text).expect("missing ballot"); let missing = run(&missing_design, "tally", &["--ballot-file".into(), missing_ballot.display().to_string(), "--voter".into(), format!("1:{}", fixture("voter-1.txt").display())]); assert_eq!(missing.status.code(), Some(2)); assert!(stderr(&missing).contains("missing proposer map entry for neutralized item FINDING_1")); assert!(stdout(&missing).contains("VOTING_TALLY_FILE=")); assert!(missing_design.join("voting-tally.md").is_file()); assert!(missing_design.join("plan-review/round-1/findings-classification.tsv").is_file());
-    let design = sandbox.path().join("design"); fs::create_dir(&design).expect("design"); let ballot = design.join("ballot.md"); let map = design.join("proposer-map.tsv"); fs::write(&ballot, ballot_text).expect("ballot"); let hash = format!("{:x}", Sha256::digest(ballot_text.as_bytes()));
+    let design = sandbox.path().join("design"); fs::create_dir(&design).expect("design"); let ballot = design.join("ballot.md"); let map = design.join("proposer-map.tsv"); fs::write(&ballot, ballot_text).expect("ballot"); let hash = larch_core::hex_lower(&Sha256::digest(ballot_text.as_bytes()));
     let options = || vec!["--ballot-file".into(), ballot.display().to_string(), "--proposer-map-file".into(), map.display().to_string(), "--voter".into(), format!("1:{}", fixture("voter-1.txt").display())];
     fs::write(&map, "# neutral_ballot_sha256=stale\nFINDING_1\tCodex\t- **Reviewer**: Codex\n").expect("stale map"); let mut stale_options = options(); stale_options.extend(["--voter-files".into(), fixture("voter-2.txt").display().to_string()]); let stale = run(&design, "tally", &stale_options); assert_eq!(stale.status.code(), Some(2)); assert_eq!(stdout(&stale), "TALLY_PLAN_REVIEW_STATUS=tally-error\n"); assert!(stderr(&stale).contains("proposer map stale for current ballot\ntally-plan-review: unexpected error:")); assert!(!design.join("voting-tally.md").exists()); assert!(!design.join("plan-review/round-1/findings-classification.tsv").exists());
     fs::write(&map, format!("# neutral_ballot_sha256={hash}\nFINDING_1\t**anonymous**\t- **Reviewer**: Codex\n")).expect("anonymous map"); assert_eq!(run(&design, "tally", &options()).status.code(), Some(2));
@@ -210,7 +210,7 @@ fn emit_and_rejected_findings_bytes_are_frozen() {
     let tagged = "### FINDING_1: Covered\n- **Concern**: [ALREADY_ADDRESSED] already covered\n\n"; let fresh = "### FINDING_2: Fresh\n- **Concern**: still open\n\n";
     fs::write(sandbox.path().join("rejected-findings.md"), format!("{tagged}{fresh}")).expect("rejected");
     assert_eq!(stdout(&run(sandbox.path(), "emit-rejected", &[])), fresh); assert_eq!(text(sandbox.path().join("rejected-findings.md")), format!("{tagged}{fresh}"));
-    let covered = tagged.replace("[ALREADY_ADDRESSED] ", ""); fs::write(sandbox.path().join("rejected-findings.md"), &covered).expect("covered rejected"); fs::write(sandbox.path().join(".step3-already-addressed-finding-keys.tsv"), "\u{1f}already covered\u{1f}\n").expect("covered ledger"); assert!(stdout(&run(sandbox.path(), "emit-rejected", &[])).is_empty());
+    let covered = tagged.replace("[ALREADY_ADDRESSED] ", ""); fs::write(sandbox.path().join("rejected-findings.md"), &covered).expect("covered rejected"); fs::write(sandbox.path().join(".step3-already-addressed-finding-keys.tsv"), "\u{1f}already covered\u{1f}\n").expect("covered ledger"); assert_eq!(stdout(&run(sandbox.path(), "emit-rejected", &[])), "");
     fs::write(sandbox.path().join("rejected-findings.md"), fresh).expect("fresh rejected");
     assert_eq!(stdout(&run(sandbox.path(), "emit-rejected", &strings(&["--report-framing"]))), format!("## Considered Plan Review Suggestions (Not Adopted)\n\nThese reviewer suggestions were considered but not adopted. Some may already be addressed by the current plan; they are not automatically unimplemented gaps.\n\n{fresh}"));
     // Cumulative corpus alone must survive an empty current-round rejected file.
@@ -227,7 +227,7 @@ fn emit_and_rejected_findings_bytes_are_frozen() {
         let _ = fs::remove_file(sandbox.path().join("rejected-findings-all.md"));
         let path = sandbox.path().join("rejected-findings.md"); let mut permissions = fs::metadata(&path).expect("metadata").permissions(); permissions.set_mode(0o000); fs::set_permissions(&path, permissions).expect("make unreadable");
         let unreadable = run(sandbox.path(), "emit-rejected", &[]); let mut permissions = fs::metadata(&path).expect("metadata").permissions(); permissions.set_mode(0o600); fs::set_permissions(&path, permissions).expect("restore permissions");
-        assert_eq!(unreadable.status.code(), Some(1)); assert!(stdout(&unreadable).is_empty());
+        assert_eq!(unreadable.status.code(), Some(1)); assert_eq!(stdout(&unreadable), "");
     }
 }
 }

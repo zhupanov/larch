@@ -184,11 +184,7 @@ fn read_lossy(path: &str) -> String {
 
 /// True when a publish artifact is a non-empty readable regular file.
 pub fn publish_artifact_ok(path: &Path) -> bool {
-    !path.is_symlink()
-        && path.is_file()
-        && fs::metadata(path)
-            .map(|meta| meta.len() > 0)
-            .unwrap_or(false)
+    !path.is_symlink() && path.is_file() && fs::metadata(path).is_ok_and(|meta| meta.len() > 0)
 }
 
 /// Emit KEY=value rows to stdout, one per line.
@@ -441,9 +437,7 @@ fn upsert_final_summary_from_disk(
     let summary = design_tmpdir.join("final-summary.md");
     if summary.is_symlink()
         || !summary.is_file()
-        || fs::metadata(&summary)
-            .map(|meta| meta.len() == 0)
-            .unwrap_or(true)
+        || fs::metadata(&summary).map_or(true, |meta| meta.len() == 0)
     {
         return false;
     }
@@ -783,10 +777,7 @@ fn prepare_redacted_plan(
     let redacted = rewrite_plan_difficulty(&redacted, &rating.adjusted_tier);
     let redacted_plan = design_tmpdir.join("clarify-plan.redacted.md");
     let _ = fs::write(&redacted_plan, &redacted);
-    if !redacted_plan.is_file()
-        || fs::metadata(&redacted_plan)
-            .map(|meta| meta.len() == 0)
-            .unwrap_or(true)
+    if !redacted_plan.is_file() || fs::metadata(&redacted_plan).map_or(true, |meta| meta.len() == 0)
     {
         return Err(publish_failure(
             design_tmpdir,

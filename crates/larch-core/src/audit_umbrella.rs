@@ -1830,7 +1830,7 @@ fn render_artifact<T: Serialize>(
 }
 
 fn sha256(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    crate::hex_lower(&Sha256::digest(text.as_bytes()))
 }
 
 fn is_sha256(value: &str) -> bool {

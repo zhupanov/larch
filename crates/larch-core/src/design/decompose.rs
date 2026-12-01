@@ -1108,8 +1108,7 @@ mod tests {
             let map = self.blocked_by.borrow();
             let incoming: Vec<u64> = map
                 .get(&issue)
-                .map(|set| set.iter().copied().collect())
-                .unwrap_or_default();
+                .map_or_default(|set| set.iter().copied().collect());
             let outgoing: Vec<u64> = map
                 .iter()
                 .filter(|(_key, value)| value.contains(&issue))

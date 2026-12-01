@@ -221,8 +221,8 @@ fn scope_check_accepts_declared_paths_and_reports_raw_out_of_scope_paths() {
         ),
     );
     assert!(in_scope.status.success());
-    assert!(in_scope.stdout.is_empty());
-    assert!(in_scope.stderr.is_empty());
+    assert_eq!(in_scope.stdout, [] as [u8; 0]);
+    assert_eq!(in_scope.stderr, [] as [u8; 0]);
 
     fs::write(&paths, b"README.md\0bad-\xff-path\0").expect("write out-of-scope paths");
     let out_of_scope = larch_output(
@@ -275,8 +275,8 @@ fn scope_marker_recognizes_contract_fields_but_ignores_code() {
         &dirty_tree_arguments("scope-marker", &[("--file", &finding)]),
     );
     assert_eq!(code_only.status.code(), Some(1));
-    assert!(code_only.stdout.is_empty());
-    assert!(code_only.stderr.is_empty());
+    assert_eq!(code_only.stdout, [] as [u8; 0]);
+    assert_eq!(code_only.stderr, [] as [u8; 0]);
 
     fs::write(
         &finding,
@@ -318,7 +318,7 @@ dirty-tree baseline: error: the following arguments are required: --baseline\n",
         dash_baseline.stdout,
         b"STATUS=unknown\nMODE=baseline\nUNTRACKED_BASELINE=missing\nREASON=git-status-failed\n",
     );
-    assert!(dash_baseline.stderr.is_empty());
+    assert_eq!(dash_baseline.stderr, [] as [u8; 0]);
 
     let checkpoint = larch_output(
         temporary.path(),
@@ -340,7 +340,7 @@ dirty-tree checkpoint: error: unrecognized arguments: -- --bogus\n",
         &raw_dirty_tree_arguments("scope-check", &["--bogus", "x"]),
     );
     assert_eq!(scope_check.status.code(), Some(2));
-    assert!(scope_check.stdout.is_empty());
+    assert_eq!(scope_check.stdout, [] as [u8; 0]);
     assert_eq!(
         scope_check.stderr,
         br"usage: dirty-tree scope-check [-h] --plan-file PLAN_FILE --paths-file
@@ -370,7 +370,7 @@ dirty-tree scope-check: error: ambiguous option: --p could match --plan-file, --
         &raw_dirty_tree_arguments("scope-marker", &["--", "--bogus"]),
     );
     assert_eq!(scope_marker.status.code(), Some(2));
-    assert!(scope_marker.stdout.is_empty());
+    assert_eq!(scope_marker.stdout, [] as [u8; 0]);
     assert_eq!(
         scope_marker.stderr,
         b"usage: dirty-tree scope-marker [-h] [--file FILE]\n\

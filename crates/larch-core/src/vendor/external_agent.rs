@@ -527,7 +527,7 @@ mod tests {
     #[test]
     fn policy_scan_ignores_successful_aggregated_output_and_keeps_real_failures() {
         let benign = r#"{"item":{"exit_code":0,"aggregated_output":"exec_command failed Rejected(blocked by policy)"}}"#;
-        assert!(codex_policy_rejection_excerpt(benign).is_empty());
+        assert_eq!(codex_policy_rejection_excerpt(benign), "");
         let genuine =
             "error=exec_command failed for bash: CreateProcess Rejected(blocked by policy)";
         assert!(

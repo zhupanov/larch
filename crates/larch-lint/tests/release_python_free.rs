@@ -97,8 +97,7 @@ fn registry() -> String {
     let mut output = String::from("schema_version = 3\n");
     for (domain, verb, issue, fixture) in COMMANDS {
         let fixture = fixture
-            .map(|value| format!("clean_install_test = \"{value}\"\n"))
-            .unwrap_or_default();
+            .map_or_default(|value| format!("clean_install_test = \"{value}\"\n"));
         let _ = write!(
             output,
             r#"

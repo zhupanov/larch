@@ -145,7 +145,7 @@ fn should_skip_item(item: &Item) -> bool {
 }
 
 fn is_rule_impl(item: &syn::ItemImpl) -> bool {
-    item.trait_.as_ref().is_some_and(|(_, path, _)| {
+    item.trait_.as_ref().is_some_and(|(path, _)| {
         path.segments
             .last()
             .is_some_and(|segment| segment.ident == "Rule")
@@ -593,10 +593,10 @@ mod tests {
             sequence("a.rs", &tokens),
         ];
         // Same path twice should not happen in production; windows still share one path.
-        assert!(find_cross_module_clones(&same_module, MIN_TOKENS).is_empty());
+        assert_eq!(find_cross_module_clones(&same_module, MIN_TOKENS), [] as [crate::runner::Finding; 0]);
 
         let below = [sequence("a.rs", &short), sequence("b.rs", &short)];
-        assert!(find_cross_module_clones(&below, MIN_TOKENS).is_empty());
+        assert_eq!(find_cross_module_clones(&below, MIN_TOKENS), [] as [crate::runner::Finding; 0]);
     }
 
     #[test]
@@ -626,6 +626,6 @@ mod tests {
         let left: Vec<&str> = (0..MIN_TOKENS).map(|index| if index == 0 { "a" } else { "x" }).collect();
         let right: Vec<&str> = (0..MIN_TOKENS).map(|index| if index == 0 { "b" } else { "x" }).collect();
         let sequences = [sequence("a.rs", &left), sequence("b.rs", &right)];
-        assert!(find_cross_module_clones(&sequences, MIN_TOKENS).is_empty());
+        assert_eq!(find_cross_module_clones(&sequences, MIN_TOKENS), [] as [crate::runner::Finding; 0]);
     }
 }

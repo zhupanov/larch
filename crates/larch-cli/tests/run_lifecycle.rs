@@ -194,7 +194,7 @@ fn standalone_publication_and_sync_preserve_disabled_and_parser_contracts() {
             String::from_utf8_lossy(&invalid.stderr)
                 .contains("--pre-scrub-violations must be a non-negative integer")
         );
-        assert!(invalid.stdout.is_empty());
+        assert_eq!(invalid.stdout, [] as [u8; 0]);
     }
     let help = harness.run(&["run-log", "publish", "--help"]);
     assert!(help.status.success());

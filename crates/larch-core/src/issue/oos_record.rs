@@ -548,13 +548,19 @@ mod tests {
     #[test]
     fn tilde_fence_closes_only_on_its_own_marker() {
         let text = "~~~\n```\n### OOS_1: hidden\n~~~~\ntail\n";
-        assert!(parse_oos_blocks(text, BlockBoundary::ItemHeading).is_empty());
+        assert_eq!(
+            parse_oos_blocks(text, BlockBoundary::ItemHeading),
+            [] as [crate::issue::oos_record::OosBlock; 0]
+        );
     }
 
     #[test]
     fn unclosed_fence_still_hides_the_rest_of_the_file() {
         let text = "```\n### OOS_1: hidden\n";
-        assert!(parse_oos_blocks(text, BlockBoundary::ItemHeading).is_empty());
+        assert_eq!(
+            parse_oos_blocks(text, BlockBoundary::ItemHeading),
+            [] as [crate::issue::oos_record::OosBlock; 0]
+        );
     }
 
     #[test]
@@ -586,7 +592,10 @@ mod tests {
         assert!(is_oos_eligible_block(&tagged[0]));
         let plain = parse_oos_blocks("### FINDING_2: now\n", BlockBoundary::ItemHeading);
         assert!(!is_oos_eligible_block(&plain[0]));
-        assert!(parse_oos_blocks("", BlockBoundary::ItemHeading).is_empty());
+        assert_eq!(
+            parse_oos_blocks("", BlockBoundary::ItemHeading),
+            [] as [crate::issue::oos_record::OosBlock; 0]
+        );
     }
 
     #[test]

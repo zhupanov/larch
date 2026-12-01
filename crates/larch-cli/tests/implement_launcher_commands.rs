@@ -514,11 +514,10 @@ fn a_failing_codex_launch_records_the_step_two_failure() {
     let issues = fs::read_to_string(implement.join("execution-issues.md")).unwrap_or_default();
     assert!(issues.contains("codex-implement"), "issues: {issues}");
     assert!(issues.contains("implement Step 2"), "issues: {issues}");
-    assert!(!fixture.artifact(".stderr-tail").is_empty());
+    assert_ne!(fixture.artifact(".stderr-tail"), "");
     let parts = implement.join("vendor-failure-diagnostics.parts");
     let staged = fs::read_dir(&parts)
-        .map(std::iter::Iterator::count)
-        .unwrap_or(0);
+        .map_or(0, std::iter::Iterator::count);
     assert!(staged > 0, "expected a staged diagnostic part in {parts:?}");
 }
 

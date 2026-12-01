@@ -57,7 +57,7 @@ const PLAN_CONTEXT_MAX_BYTES: u64 = 60_000;
 /// Per-slot deadline forwarded to the waterfall.
 const WATERFALL_TIMEOUT_SECONDS: &str = "1200";
 /// Backstop above the forwarded deadline before the runner reaps the dispatch.
-const WATERFALL_MARGIN: Duration = Duration::from_secs(900);
+const WATERFALL_MARGIN: Duration = Duration::from_mins(15);
 /// Grace a cancelled waterfall child gets before its process group is killed.
 const WATERFALL_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Bounded capture for the waterfall child's standard streams.
@@ -262,8 +262,7 @@ fn parsed_flags(parsed: &crate::argparse_compat::ParsedCommandLine) -> (String, 
     let raw = |option: &str| {
         parsed
             .value(option)
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|value| value.to_string_lossy().into_owned())
     };
     (raw("--codex-available"), raw("--cursor-available"))
 }
@@ -554,8 +553,7 @@ fn session_env_value(path: &Path, key: &str) -> String {
     document
         .select(DuplicatePolicy::First)
         .get(key)
-        .map(|value| value.trim().trim_matches(['\'', '"']).to_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| value.trim().trim_matches(['\'', '"']).to_owned())
 }
 
 // ---------------------------------------------------------------------------
@@ -986,7 +984,7 @@ pub fn record_prep_span(review_tmpdir: &Path, round_num: u64, start: u64, end: u
         return;
     }
     let output = format!("voter-dispatch-prep-round-{round_num}.out");
-    crate::timing_commands::record_vendor_timing(
+    let _recorded = crate::timing_commands::record_vendor_timing(
         "claude",
         "voter-dispatch-prep",
         start,

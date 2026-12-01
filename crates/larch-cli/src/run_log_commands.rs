@@ -38,7 +38,6 @@ const MATERIALIZE_OPTIONS: &[&str] = &[
 const MATERIALIZE_PUBLIC_OPTIONS: &[&str] = &["--archive-path", "--run-dir", "--skill", "--run-id"];
 
 /// Run the Rust-owned `run-log archive` command.
-#[must_use]
 pub fn archive(arguments: &[OsString]) -> ExitCode {
     if has_help(arguments) {
         archive_help();
@@ -87,7 +86,6 @@ pub fn archive(arguments: &[OsString]) -> ExitCode {
 ///
 /// The two hidden modes are typed internal consumer routes for verifying an
 /// existing cache and promoting a staging tree pinned by an archive manifest.
-#[must_use]
 pub fn materialize(arguments: &[OsString]) -> ExitCode {
     if has_help(arguments) {
         materialize_help();
@@ -305,7 +303,6 @@ pub fn manifest_update_arguments(
 }
 
 /// Run the Rust-owned `run-log manifest` compatibility command.
-#[must_use]
 pub fn manifest(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_manifest(arguments) {
         Ok(parsed) => parsed,
@@ -368,7 +365,6 @@ pub fn manifest(arguments: &[OsString]) -> ExitCode {
 /// `--source-dir` names the session's `breadcrumbs/` publication hint, so the
 /// session root that actually holds the quiet logs is its parent. `--dest-dir`
 /// is the published `breadcrumbs/` directory, replaced atomically.
-#[must_use]
 pub fn publish_breadcrumbs(arguments: &[OsString]) -> ExitCode {
     let parsed = parse(arguments, &["--source-dir", "--dest-dir"], 0);
     // `argparse` reported a mid-parse error before the required-option check,
@@ -403,7 +399,6 @@ pub fn publish_breadcrumbs(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Run the Rust-owned `run-log storage-preflight` command.
-#[must_use]
 pub fn storage_preflight(arguments: &[OsString]) -> ExitCode {
     match parse_storage_preflight(arguments) {
         ParseOutcome::Help => {
@@ -664,12 +659,10 @@ pub async fn s3_compatible_store(
     }
     let account = environ
         .get(larch_core::ENV_LARCH_R2_ACCOUNT_ID)
-        .map(String::as_str)
-        .unwrap_or_default();
+        .map_or_default(String::as_str);
     let endpoint = environ
         .get(larch_core::ENV_LARCH_R2_ENDPOINT)
-        .map(String::as_str)
-        .unwrap_or_default();
+        .map_or_default(String::as_str);
     let endpoint =
         R2Endpoint::parse(account, endpoint).map_err(|_| storage_preflight_error("r2"))?;
     S3Storage::r2(endpoint, environ)
@@ -947,7 +940,9 @@ pub fn emit_log_envelope(path: Option<&Path>, written: bool, unchanged: bool, er
         .map_or(0, |metadata| metadata.len());
     let sha256 = regular_file
         .and_then(|path| fs::read(path).ok())
-        .map_or_else(String::new, |bytes| format!("{:x}", Sha256::digest(bytes)));
+        .map_or_else(String::new, |bytes| {
+            larch_core::hex_lower(&Sha256::digest(bytes))
+        });
     println!("LOG_WRITTEN={}", if written { "true" } else { "false" });
     println!(
         "LOG_PATH={}",
@@ -1043,7 +1038,6 @@ const RENDER_TRANSCRIPT_HELP: &str = "usage: cli.py [-h] --input INPUT [--output
 /// Exit codes carry the contract its callers branch on: `2` for a missing or
 /// unreadable input, `3` for an input that held no record, `4` for an input past
 /// the renderer's size bound, and `1` for a failed write.
-#[must_use]
 pub fn render_session_transcript(arguments: &[OsString]) -> ExitCode {
     if has_help(arguments) {
         println!("{RENDER_TRANSCRIPT_HELP}");
@@ -1129,7 +1123,7 @@ mod tests {
     #[test]
     fn parses_optional_repo_root() {
         match parse_storage_preflight(&args(&[])) {
-            ParseOutcome::Ok(value) => assert!(value.is_empty()),
+            ParseOutcome::Ok(value) => assert_eq!(value, ""),
             ParseOutcome::Help | ParseOutcome::Error(_) => panic!("expected ok"),
         }
         match parse_storage_preflight(&args(&["--repo-root", "/tmp/repo"])) {

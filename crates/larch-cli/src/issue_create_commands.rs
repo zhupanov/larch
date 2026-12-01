@@ -336,8 +336,7 @@ async fn existing_labels(
     let known: Vec<String> = service
         .list_labels(&create.repository, cancellation)
         .await
-        .map(|labels| labels.into_iter().map(|label| label.name).collect())
-        .unwrap_or_default();
+        .map_or_default(|labels| labels.into_iter().map(|label| label.name).collect());
     create
         .labels
         .iter()

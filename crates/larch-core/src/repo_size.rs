@@ -245,7 +245,7 @@ fn parse_rust_attribute(bytes: &[u8], start: usize) -> Option<RustAttribute> {
     })
 }
 
-fn matching_square_bracket(bytes: &[u8], open: usize) -> Option<usize> {
+const fn matching_square_bracket(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 1_usize;
     let mut cursor = open + 1;
     while cursor < bytes.len() {
@@ -354,7 +354,7 @@ fn rust_test_function_end(bytes: &[u8], cursor: usize) -> Option<usize> {
     saw_fn.then(|| bytes.len().saturating_sub(1))
 }
 
-fn matching_rust_brace(bytes: &[u8], open: usize) -> usize {
+const fn matching_rust_brace(bytes: &[u8], open: usize) -> usize {
     let mut depth = 1_usize;
     let mut cursor = open + 1;
     while cursor < bytes.len() {

@@ -22,11 +22,11 @@ fn system_host_probes_the_current_process() {
     let process_group_id = host.get_pgid(process_id).expect("current process pgid");
     assert!(process_group_id > 0);
     match host.probe_ps_identity(process_id) {
-        IdentityProbeOutput::Stdout(stdout) => assert!(!stdout.trim().is_empty()),
+        IdentityProbeOutput::Stdout(stdout) => assert_ne!(stdout.trim(), ""),
         other => panic!("unexpected probe result: {other:?}"),
     }
     assert!(host.parent_of(process_id).is_some());
-    assert!(!host.list_processes().is_empty());
+    assert_ne!(host.list_processes(), [] as [(i32, std::string::String); 0]);
     assert_eq!(host.current_pid(), process_id);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert!(
@@ -36,7 +36,7 @@ fn system_host_probes_the_current_process() {
         "supported hosts must expose a kernel process-birth identity"
     );
     assert!(host.parent_pid() > 0);
-    assert!(!host.resolve_path("/tmp").is_empty());
+    assert_ne!(host.resolve_path("/tmp"), "");
     assert!(!host.signal_process(i32::MAX - 1, TerminateSignal::Term));
 }
 
@@ -172,8 +172,8 @@ fn system_host_kill_session_is_safe_for_empty_and_isolated_tmpdir() {
         needle.to_str().expect("utf8")
     ));
     let _ = read_process_identity(&host, -1, "");
-    assert!(host.pgrep_children(-1).is_empty());
-    assert!(host.pgrep_group(-1).is_empty());
+    assert_eq!(host.pgrep_children(-1), [] as [i32; 0]);
+    assert_eq!(host.pgrep_group(-1), [] as [i32; 0]);
     assert!(host.get_pgid(-1).is_none());
     assert!(host.get_pgid(0).is_none());
     match host.probe_ps_identity(-1) {

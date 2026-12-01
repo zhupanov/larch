@@ -125,8 +125,7 @@ fn write_parse_flags_output(output_path: &str, fields: &[(&str, String)]) -> boo
     }
     let name = path
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let temp = parent.join(format!(".{name}.tmp"));
     let mut text = String::new();
     for (key, value) in fields {
@@ -1126,7 +1125,7 @@ mod tests {
                 difficulty: "HARD".to_owned(),
             },
         );
-        assert!(warn_lines.is_empty());
+        assert_eq!(warn_lines, [] as [std::string::String; 0]);
         assert_eq!(
             read(&run_params),
             "{\n  \"schema_version\": 3,\n  \"partition_requested\": true,\n  \"brainstorm_requested\": false,\n  \"approve_requested\": true,\n  \"skip_approve_requested\": false,\n  \"difficulty_override\": \"HARD\"\n}\n"
@@ -1184,7 +1183,7 @@ mod tests {
                 difficulty: String::new(),
             },
         );
-        assert!(silent.is_empty());
+        assert_eq!(silent, [] as [std::string::String; 0]);
         assert_eq!(read(&missing), "[1, 2]");
     }
 

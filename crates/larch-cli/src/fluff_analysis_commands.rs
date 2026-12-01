@@ -59,7 +59,6 @@ const VALUE_OPTIONS: [&str; 7] = [
 const FLAG_OPTIONS: [&str; 4] = ["--include-in-progress", "--post-only-tags", "-h", "--help"];
 
 /// Analyze review fluff over one synchronized or explicit run-log corpus.
-#[must_use]
 pub fn analyze(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(arguments, &VALUE_OPTIONS, &FLAG_OPTIONS, 0);
     if parsed.flag("-h") || parsed.flag("--help") {

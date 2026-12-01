@@ -1401,7 +1401,7 @@ fn run_leaves_stops_on_child_or_remote_verification_failure() {
     assert_eq!(failure.leaf, Some(LEAF));
     assert_eq!(child_failure.snapshots, 1);
     assert_eq!(child_failure.wait_calls, 0);
-    assert!(child_failure.resets.is_empty());
+    assert_eq!(child_failure.resets, [] as [u64; 0]);
 
     let mut verification_failure = FakeRunLeavesOperations {
         graphs: VecDeque::from([
@@ -1433,7 +1433,7 @@ fn run_leaves_reports_the_exact_sync_step_before_launch() {
     assert_eq!(failure.step, "sync-before-child");
     assert_eq!(failure.leaf, Some(LEAF));
     assert_eq!(failure.reason, "working tree is dirty");
-    assert!(operations.child_leaves.is_empty());
+    assert_eq!(operations.child_leaves, [] as [u64; 0]);
     assert_eq!(
         operations.results.last(),
         Some(&RunLeavesEnvelope::Failure {
@@ -1681,7 +1681,7 @@ fn run_leaves_waits_without_consuming_child_attempts_and_records_metrics() {
     assert_eq!(failure.step, "wait-online");
     assert_eq!(offline.child_leaves, vec![LEAF]);
     assert_eq!(offline.wait_calls, 1);
-    assert!(offline.resets.is_empty());
+    assert_eq!(offline.resets, [] as [u64; 0]);
     assert_eq!(
         metrics,
         RunLeavesMetrics {

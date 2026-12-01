@@ -942,7 +942,10 @@ mod tests {
             .expect_err("unauthorized mutation must fail");
 
         assert_eq!(reason(error), "unauthorized-mutation:no-context");
-        assert!(server.finish().expect("stub finished").is_empty());
+        assert_eq!(
+            server.finish().expect("stub finished"),
+            [] as [larch_test_support::IssueServiceRequest; 0]
+        );
     }
 
     #[tokio::test]
@@ -1289,7 +1292,10 @@ mod tests {
 
         assert_eq!(failure.error.reason(), "unauthorized-mutation:no-context");
         assert_eq!(failure.orphan, None);
-        assert!(server.finish().expect("stub finished").is_empty());
+        assert_eq!(
+            server.finish().expect("stub finished"),
+            [] as [larch_test_support::IssueServiceRequest; 0]
+        );
     }
 
     #[tokio::test]
@@ -1502,7 +1508,10 @@ mod tests {
             .await
             .expect_err("authorization must fail");
         assert_eq!(error.reason(), "unauthorized-mutation:no-context");
-        assert!(server.finish().expect("stub finished").is_empty());
+        assert_eq!(
+            server.finish().expect("stub finished"),
+            [] as [larch_test_support::IssueServiceRequest; 0]
+        );
 
         let (bad_echo_service, server) = service(vec![
             IssueServiceExchange::any_json(200, comment_json(12, "wrong"))
@@ -1797,7 +1806,10 @@ mod tests {
             .expect_err("unauthorized close must fail");
 
         assert_eq!(error.reason(), "unauthorized-mutation:no-context");
-        assert!(server.finish().expect("stub finished").is_empty());
+        assert_eq!(
+            server.finish().expect("stub finished"),
+            [] as [larch_test_support::IssueServiceRequest; 0]
+        );
     }
 
     fn create_request(title: &str, body: &str, labels: &[&str]) -> IssueCreateRequest {

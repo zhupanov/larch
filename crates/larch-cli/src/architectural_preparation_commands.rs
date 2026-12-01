@@ -140,8 +140,7 @@ fn parse(
 fn option_text(parsed: &ParsedCommandLine, option: &str) -> String {
     parsed
         .value(option)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 fn option_or_environment(parsed: &ParsedCommandLine, option: &str, variable: &str) -> String {
@@ -430,8 +429,7 @@ fn staged_materialize_values(tmpdir: &Path) -> StagedMaterializeValues {
     let fields = fs::read_to_string(&env_file)
         .ok()
         .and_then(|text| KvDocument::parse(&text, ParseOptions::legacy()).ok())
-        .map(|document| document.select(DuplicatePolicy::Last))
-        .unwrap_or_default();
+        .map_or_default(|document| document.select(DuplicatePolicy::Last));
     let mut values = StagedMaterializeValues {
         base_ref: fields.get("BASE_REF").cloned().unwrap_or_default(),
         diff_fingerprint: fields.get("DIFF_FINGERPRINT").cloned().unwrap_or_default(),
@@ -1052,8 +1050,7 @@ fn append_compose_result(
     let diff_path = result
         .diff_path
         .as_ref()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|path| path.to_string_lossy().into_owned());
     for (key, value) in [
         ("HEAD_SHA", result.head_sha.as_str()),
         ("BASE_REF", result.base_ref.as_str()),

@@ -670,23 +670,23 @@ mod tests {
                 ("https://github.com/o/r/issues/8".into(), true),
             ]
         );
-        assert!(
+        assert_eq!(
             design_oos_priority_map(
                 mapped,
                 two_blocks,
                 Some(&["7".into(), "8".into()]),
                 Some("ISSUE_1_FAILED=true\n"),
-            )
-            .is_empty()
+            ),
+            [] as [(std::string::String, bool); 0]
         );
-        assert!(
+        assert_eq!(
             design_oos_priority_map(
                 mapped,
                 two_blocks,
                 Some(&["7".into(), "8".into()]),
                 Some("ISSUE_02_URL=https://github.com/o/r/issues/8\n"),
-            )
-            .is_empty()
+            ),
+            [] as [(std::string::String, bool); 0]
         );
     }
 
@@ -729,14 +729,17 @@ mod tests {
             design_oos_priority_map("https://github.com/o/r/issues/1\n", single, None, None,),
             vec![("https://github.com/o/r/issues/1".into(), true)]
         );
-        assert!(design_oos_priority_map("", single, None, None).is_empty());
-        assert!(
-            design_oos_priority_map("https://github.com/o/r/issues/1\n", "", None, None,)
-                .is_empty()
+        assert_eq!(
+            design_oos_priority_map("", single, None, None),
+            [] as [(std::string::String, bool); 0]
         );
-        assert!(
-            design_oos_priority_map("https://github.com/o/r/issues/1\n", two_blocks, None, None,)
-                .is_empty()
+        assert_eq!(
+            design_oos_priority_map("https://github.com/o/r/issues/1\n", "", None, None,),
+            [] as [(std::string::String, bool); 0]
+        );
+        assert_eq!(
+            design_oos_priority_map("https://github.com/o/r/issues/1\n", two_blocks, None, None,),
+            [] as [(std::string::String, bool); 0]
         );
         assert_eq!(
             design_oos_priority_map(

@@ -120,7 +120,6 @@ thread_local! {
 }
 
 /// Fetch bounded bug evidence and private hand-off bundles.
-#[must_use]
 #[allow(clippy::too_many_lines)] // The ordered artifact hand-off is one compatibility transaction.
 pub fn prefetch(arguments: &[OsString]) -> ExitCode {
     prefetch_with_evidence(arguments, evidence_repository)
@@ -308,8 +307,7 @@ fn prefetch_with_evidence(
                 closure_data
                     .0
                     .get(&issue.number)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
+                    .map_or_default(Vec::as_slice),
                 closure_data.1.get(&issue.number),
                 &evidence,
                 &run_dir,
@@ -371,7 +369,6 @@ fn prefetch_with_evidence(
 }
 
 /// Reconcile or ingest the append-only per-bug verification ledger.
-#[must_use]
 #[allow(clippy::too_many_lines)] // Parsing and dispatch preserve the Python compatibility boundary.
 pub fn ledger(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &[
@@ -579,8 +576,7 @@ fn hydrate_evidence(
         let message = repository
             .object(&commit.id)
             .map_err(|_| "could not inspect synced main evidence".to_owned())?
-            .map(|object| String::from_utf8_lossy(&object.data).into_owned())
-            .unwrap_or_default();
+            .map_or_default(|object| String::from_utf8_lossy(&object.data).into_owned());
         messages.insert(commit.id.to_hex(), message);
     }
     Ok(EvidenceRepository {
@@ -674,8 +670,7 @@ fn find_fix(
         let full = evidence
             .messages
             .get(&commit.id.to_hex())
-            .map(String::as_str)
-            .unwrap_or_default();
+            .map_or_default(String::as_str);
         if full.to_ascii_lowercase().contains(&wanted) && has_exact_issue_reference(full, issue) {
             found = Some(commit.clone());
             break;
@@ -764,8 +759,7 @@ fn find_fix(
         .object(&commit.id)
         .ok()
         .flatten()
-        .map(|object| object.data)
-        .unwrap_or_default();
+        .map_or_default(|object| object.data);
     Ok(FixEvidence {
         sha: commit.id.to_hex(),
         source,
@@ -1757,17 +1751,17 @@ fn metadata_record(bundle: &Value, old: Option<&Value>, updated_at: Option<i64>)
         "issue": positive_number(bundle.get("issue_number")).unwrap_or_default(),
         "fix_sha": string(bundle, "fix_sha"),
         "later_history_hash": string(bundle, "later_history_hash"),
-        "triage_verdict": old.map(|value| string_value(value, "triage_verdict")).unwrap_or_default(),
-        "triage_reason": old.map(|value| string_value(value, "triage_reason")).unwrap_or_default(),
+        "triage_verdict": old.map_or_default(|value| string_value(value, "triage_verdict")),
+        "triage_reason": old.map_or_default(|value| string_value(value, "triage_reason")),
         "triage_missing_items": old.and_then(|value| value.get("triage_missing_items")).cloned().unwrap_or_else(|| json!([])),
         "triage_needs_deep": old.and_then(|value| value.get("triage_needs_deep")).and_then(Value::as_bool).unwrap_or(false),
         "triage_evidence_verified": old.and_then(|value| value.get("triage_evidence_verified")).and_then(Value::as_bool).unwrap_or(false),
-        "triage_introduced_risk": old.map(|value| string_value(value, "triage_introduced_risk")).unwrap_or_default(),
-        "triage_introduced_risk_reason": old.map(|value| string_value(value, "triage_introduced_risk_reason")).unwrap_or_default(),
-        "deep_verdict": old.map(|value| string_value(value, "deep_verdict")).unwrap_or_default(),
-        "deep_reason": old.map(|value| string_value(value, "deep_reason")).unwrap_or_default(),
-        "deep_introduced_risk": old.map(|value| string_value(value, "deep_introduced_risk")).unwrap_or_default(),
-        "deep_introduced_risk_reason": old.map(|value| string_value(value, "deep_introduced_risk_reason")).unwrap_or_default(),
+        "triage_introduced_risk": old.map_or_default(|value| string_value(value, "triage_introduced_risk")),
+        "triage_introduced_risk_reason": old.map_or_default(|value| string_value(value, "triage_introduced_risk_reason")),
+        "deep_verdict": old.map_or_default(|value| string_value(value, "deep_verdict")),
+        "deep_reason": old.map_or_default(|value| string_value(value, "deep_reason")),
+        "deep_introduced_risk": old.map_or_default(|value| string_value(value, "deep_introduced_risk")),
+        "deep_introduced_risk_reason": old.map_or_default(|value| string_value(value, "deep_introduced_risk_reason")),
         "class_complete": old.and_then(|value| value.get("class_complete")).and_then(Value::as_bool).unwrap_or(false),
         "sibling_sites": old.and_then(|value| value.get("sibling_sites")).cloned().unwrap_or_else(|| json!([])),
         "legacy_schema": old.and_then(|value| value.get("legacy_schema")).and_then(Value::as_bool).unwrap_or(true),
@@ -1835,14 +1829,13 @@ fn ingest_record(
     let mut stages = object
         .get("stages_complete")
         .and_then(Value::as_array)
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect::<BTreeSet<_>>()
-        })
-        .unwrap_or_default();
+        });
     stages.insert(stage.to_owned());
     if stage == "triage" {
         stages.remove("deep");
@@ -2466,14 +2459,13 @@ fn stage_issue_numbers(run_dir: &Path, stage: &str) -> Result<BTreeSet<u64>, Str
 fn sampled_issues(run_dir: &Path) -> BTreeSet<u64> {
     read_lossy(&run_dir.join("deep-queue.jsonl"))
         .ok()
-        .map(|text| {
+        .map_or_default(|text| {
             text.lines()
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .filter(|value| value.get("sampled").and_then(Value::as_bool) == Some(true))
                 .filter_map(|value| positive_number(value.get("issue")))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn pending_batch_path(path: &Path) -> bool {
@@ -2766,14 +2758,13 @@ fn string_array(value: &Value, field: &str) -> Vec<String> {
     value
         .get(field)
         .and_then(Value::as_array)
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 fn string_value(object: &Map<String, Value>, field: &str) -> String {
     object
@@ -2793,7 +2784,7 @@ const fn issue_state(state: GitHubIssueState) -> &'static str {
     }
 }
 fn digest_text(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    larch_core::hex_lower(&Sha256::digest(value.as_bytes()))
 }
 fn cap_text(value: &str, cap: usize) -> String {
     if value.chars().count() <= cap {
@@ -2859,7 +2850,6 @@ fn commit_timestamp(bytes: &[u8]) -> i64 {
 }
 
 /// Execute the bounded runtime verification wave for selected bug fixes.
-#[must_use]
 pub fn runtime(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &[
         "--run-dir",
@@ -3306,7 +3296,6 @@ fn runtime_result_value(result: &RuntimeResultData) -> Value {
 }
 
 /// Render the report-only result for a bounded bug-verification run.
-#[must_use]
 pub fn report(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--run-dir", "--manifest", "--ledger-path"];
     let help_at = help_position(arguments);
@@ -3439,13 +3428,12 @@ fn render_report(
     let truncated = summary
         .get("DEEP_TRUNCATED_ISSUES")
         .and_then(Value::as_array)
-        .map(|values| {
+        .map_or_default(|values| {
             values
                 .iter()
                 .filter_map(Value::as_u64)
                 .collect::<BTreeSet<_>>()
-        })
-        .unwrap_or_default();
+        });
     let mut rows = Vec::new();
     let mut coverage_gaps: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
     let mut introduced_risk_rows = Vec::new();
@@ -4629,17 +4617,14 @@ fn signed_number(value: Option<&Value>) -> i64 {
 }
 
 fn positive_numbers(value: Option<&Value>) -> Vec<u64> {
-    value
-        .and_then(Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_u64().filter(|value| *value > 0))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect()
-        })
-        .unwrap_or_default()
+    value.and_then(Value::as_array).map_or_default(|values| {
+        values
+            .iter()
+            .filter_map(|value| value.as_u64().filter(|value| *value > 0))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    })
 }
 
 fn chain_components(edges: &[(u64, u64, String)]) -> Vec<BTreeSet<u64>> {
@@ -5914,7 +5899,10 @@ mod tests {
                 "triage_verdict": "FIXED_CLEAR", "stages_complete": ["triage"],
             }),
         )]);
-        assert!(deep_candidates(&[bundle], &unverified, false, 0).is_empty());
+        assert_eq!(
+            deep_candidates(&[bundle], &unverified, false, 0),
+            [] as [serde_json::Value; 0]
+        );
     }
 
     #[test]

@@ -336,11 +336,7 @@ pub fn dump(arguments: &[OsString]) -> ExitCode {
         return ExitCode::SUCCESS;
     };
     println!("{}", path.display());
-    if path.is_file()
-        && fs::metadata(&path)
-            .map(|metadata| metadata.len() > 0)
-            .unwrap_or(false)
-    {
+    if path.is_file() && fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 0) {
         match fs::read_to_string(&path) {
             Ok(text) => print!("{text}"),
             Err(error) => eprintln!("token dump: {error}"),
@@ -449,8 +445,7 @@ fn report_inner(arguments: &[OsString]) -> Result<ExitCode, String> {
     let overrides: Vec<(&str, String)> = options
         .implement_tmpdir
         .as_ref()
-        .map(|path| vec![("IMPLEMENT_TMPDIR", path.to_string_lossy().into_owned())])
-        .unwrap_or_default();
+        .map_or_default(|path| vec![("IMPLEMENT_TMPDIR", path.to_string_lossy().into_owned())]);
     let ledger = resolve_token_ledger_path(options.ledger.as_deref(), &overrides)?
         .ok_or_else(|| "ledger path unavailable".to_owned())?;
     let transcript_paths = report_transcript_paths(&options)?;
@@ -817,9 +812,8 @@ fn claude_source_from_snapshot(source_file: &Path) -> Option<ClaudeSource> {
         return None;
     }
     let under_session = transcript.starts_with(&session_dir);
-    let under_project = claude_project_dir()
-        .ok()
-        .is_some_and(|project_dir| transcript.starts_with(project_dir));
+    let under_project =
+        claude_project_dir().is_ok_and(|project_dir| transcript.starts_with(project_dir));
     if !under_session && !under_project {
         return None;
     }
@@ -1199,9 +1193,7 @@ fn append_token_record_from_sidecar(
     };
     let Some(payload) = read_sidecar_payload(input_path) else {
         let absent_or_empty = !input_path.is_file()
-            || fs::metadata(input_path)
-                .map(|metadata| metadata.len() == 0)
-                .unwrap_or(true);
+            || fs::metadata(input_path).map_or(true, |metadata| metadata.len() == 0);
         if absent_or_empty && !tmpdir.join("execution-issues.md").exists() {
             eprintln!(
                 "append token record: token sidecar absent: {}",
@@ -1290,11 +1282,7 @@ fn report_lane(root: &Path) -> Result<String, String> {
 }
 
 fn read_sidecar_payload(path: &Path) -> Option<larch_core::report::TokenSidecarPayload> {
-    if !path.is_file()
-        || fs::metadata(path)
-            .map(|metadata| metadata.len() == 0)
-            .unwrap_or(true)
-    {
+    if !path.is_file() || fs::metadata(path).map_or(true, |metadata| metadata.len() == 0) {
         return None;
     }
     let rows = read_kv_raw(path).ok()?;

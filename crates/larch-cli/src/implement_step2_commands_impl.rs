@@ -405,8 +405,7 @@ fn head_sha(repo_root: &Path) -> String {
     };
     repository
         .resolve_revision(&Revision::new(b"HEAD".to_vec()))
-        .map(|object| object.to_hex())
-        .unwrap_or_default()
+        .map_or_default(|object| object.to_hex())
 }
 
 /// The checked-out branch, or empty for a detached HEAD.
@@ -1775,7 +1774,7 @@ mod impl_tests {
         test_write_fixture(&repo.path().join("a.txt"), "hello\n");
         test_commit_everything(repo.path(), "base");
         let branch = symbolic_branch(repo.path());
-        assert!(!branch.is_empty());
+        assert_ne!(branch, "");
         assert_eq!(abbrev_ref(repo.path()), branch);
     }
 
@@ -1844,7 +1843,7 @@ mod impl_tests {
         let message_file = repo.path().join("msg.txt");
         test_write_fixture(&message_file, "test commit\n");
         commit_all(repo.path(), &message_file).expect("commit succeeds");
-        assert!(!head_sha(repo.path()).is_empty());
+        assert_ne!(head_sha(repo.path()), "");
     }
 
     #[test]
@@ -1883,7 +1882,7 @@ mod impl_tests {
         let state = test_dispatch_state(&tmpdir, &repo_root, "cursor");
         assert_eq!(state.manifest_path, tmpdir.path().join("manifest.json"));
         assert!(state.requires_head_unchanged);
-        assert!(state.nonzero_exit_warn_token.is_empty());
+        assert_eq!(state.nonzero_exit_warn_token, "");
     }
 
     #[test]
@@ -1893,7 +1892,7 @@ mod impl_tests {
         let state = test_dispatch_state(&tmpdir, &repo_root, "claude");
         assert_eq!(state.manifest_path, tmpdir.path().join("manifest.json"));
         assert!(!state.requires_head_unchanged);
-        assert!(state.nonzero_exit_warn_token.is_empty());
+        assert_eq!(state.nonzero_exit_warn_token, "");
     }
 
     #[test]

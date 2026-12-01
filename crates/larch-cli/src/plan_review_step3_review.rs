@@ -109,7 +109,6 @@ struct Step3ReviewArgs {
 }
 
 /// Dispatch `plan-review resume-state {validate,write}`.
-#[must_use]
 pub fn resume_state(command: ResumeStateCommand) -> ExitCode {
     match command {
         ResumeStateCommand::Validate(arguments) => resume_state_validate(&arguments.arguments),
@@ -118,7 +117,6 @@ pub fn resume_state(command: ResumeStateCommand) -> ExitCode {
 }
 
 /// `plan-review resume-state validate` compatibility command.
-#[must_use]
 pub fn resume_state_validate(arguments: &[OsString]) -> ExitCode {
     match parse_resume_state(arguments, VALIDATE_PROG, VALIDATE_USAGE, VALIDATE_HELP) {
         Ok((root, mut resume)) => match validate_resume(&root, VALIDATE_PROG, &mut resume) {
@@ -130,7 +128,6 @@ pub fn resume_state_validate(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `plan-review resume-state write` compatibility command.
-#[must_use]
 pub fn resume_state_write(arguments: &[OsString]) -> ExitCode {
     let (root, mut resume) =
         match parse_resume_state(arguments, WRITE_PROG, WRITE_USAGE, WRITE_HELP) {
@@ -147,7 +144,6 @@ pub fn resume_state_write(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `plan-review step3-review` parent/child owner.
-#[must_use]
 pub fn step3_review(arguments: &[OsString]) -> ExitCode {
     let mut parsed = match parse_step3_review(arguments) {
         Ok(parsed) => parsed,
@@ -957,7 +953,7 @@ fn plan_fingerprint(root: &Path) -> String {
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => fs::read(&plan)
             .map_or_else(
                 |_| "compute-failed".to_owned(),
-                |bytes| format!("{:x}", Sha256::digest(bytes)),
+                |bytes| larch_core::hex_lower(&Sha256::digest(bytes)),
             ),
         _ => "source-absent".to_owned(),
     }
@@ -1036,8 +1032,7 @@ fn forward_exit(output: &ProcessOutput) -> ExitCode {
 fn text(parsed: &ParsedCommandLine, name: &str) -> String {
     parsed
         .value(name)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 fn positive(value: &str) -> bool {

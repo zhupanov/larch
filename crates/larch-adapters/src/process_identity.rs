@@ -163,8 +163,7 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
             )
             .ok()
             .filter(|(code, _)| *code == 0)
-            .map(|(_, stdout)| stdout)
-            .unwrap_or_default();
+            .map_or_default(|(_, stdout)| stdout);
         parse_pid_list(&stdout)
     }
 

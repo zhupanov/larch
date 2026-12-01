@@ -583,11 +583,9 @@ impl TrackingEffects for LiveEffects {
                 .await
                 .map(|created| (created.number.to_string(), created.url))
                 .map_err(|(failure, rollback)| {
-                    let rollback = rollback
-                        .map(|(issue, outcome)| {
-                            format!("; orphan #{issue} rollback={}", outcome.is_ok())
-                        })
-                        .unwrap_or_default();
+                    let rollback = rollback.map_or_default(|(issue, outcome)| {
+                        format!("; orphan #{issue} rollback={}", outcome.is_ok())
+                    });
                     format!("{}{rollback}", failure.message())
                 })
             },
@@ -911,7 +909,7 @@ fn initial_lease_identity(body: &str, head_sha: &str) -> Result<(String, String)
 
 /// Hash one preflight-owned issue field for a later freshness comparison.
 fn sha256_text(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    larch_core::hex_lower(&Sha256::digest(value.as_bytes()))
 }
 
 /// Hash the admission-relevant label names without delimiter ambiguity.
@@ -922,7 +920,7 @@ fn sha256_labels(labels: &BTreeSet<String>) -> String {
         digest.update(byte_len.to_be_bytes());
         digest.update(label.as_bytes());
     }
-    format!("{:x}", digest.finalize())
+    larch_core::hex_lower(&digest.finalize())
 }
 
 /// Resolve the repository a verb writes to, refusing an unusable one.
@@ -2644,8 +2642,7 @@ fn scan(
 fn text(parsed: &ParsedCommandLine, option: &str) -> String {
     parsed
         .value(option)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 /// Read one optional option's value as text.

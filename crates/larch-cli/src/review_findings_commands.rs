@@ -164,9 +164,8 @@ fn write_text(path: &Path, text: &str) -> Result<(), String> {
 }
 
 fn append_text(path: &Path, text: &str) -> Result<(), String> {
-    let existing = fs::read(path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+    let existing =
+        fs::read(path).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     write_text(path, &format!("{existing}{text}"))
 }
 
@@ -414,7 +413,7 @@ fn required_reviewer_slots_prompt_section(input_text: &str) -> String {
             if slot != normalized {
                 let observed = labels.get_mut(&normalized).expect("slot was inserted");
                 if !observed.contains(&slot) {
-                    observed.push(slot.clone());
+                    observed.push(slot);
                 }
             }
             if oos {
@@ -938,11 +937,7 @@ fn plan_scope_parity_ok(
     }
     let merged_untagged: Vec<String> = finding_blocks(merged)
         .into_iter()
-        .filter(|block| {
-            scope_marker(block, review_tmpdir)
-                .ok()
-                .is_some_and(|marked| !marked)
-        })
+        .filter(|block| scope_marker(block, review_tmpdir).is_ok_and(|marked| !marked))
         .collect();
     for untagged in &merged_untagged {
         if tagged_inputs
@@ -1225,8 +1220,7 @@ fn aggregate_options(arguments: &[OsString]) -> Result<Option<AggregateOptions>,
     let value = |name: &str| {
         parsed
             .value(name)
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|value| value.to_string_lossy().into_owned())
     };
     let required = |name: &str| {
         let value = value(name);
@@ -1760,8 +1754,7 @@ fn prune_nit_findings(arguments: &[OsString]) -> ExitCode {
     let value = |name: &str| {
         parsed
             .value(name)
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|value| value.to_string_lossy().into_owned())
     };
     let findings_raw = value("--findings-file");
     if findings_raw.is_empty() {
@@ -2685,8 +2678,11 @@ mod tests {
                 "Validate malformed frames before decoding.".to_owned()
             )]
         );
-        assert!(warnings.is_empty());
-        assert!(revision_trace_warnings(INPUT, &output_blocks).is_empty());
+        assert_eq!(warnings, [] as [std::string::String; 0]);
+        assert_eq!(
+            revision_trace_warnings(INPUT, &output_blocks),
+            [] as [std::string::String; 0]
+        );
 
         let unknown = VALID_OUTPUT.replace("From codex:", "From invented:");
         assert!(
@@ -2705,7 +2701,10 @@ mod tests {
 
     #[test]
     fn aggregation_inventory_and_trace_edge_cases_preserve_legacy_behavior() {
-        assert!(required_reviewer_slots_prompt_section("### FINDING_1: no reviewer\n").is_empty());
+        assert_eq!(
+            required_reviewer_slots_prompt_section("### FINDING_1: no reviewer\n"),
+            ""
+        );
         let mixed_input = concat!(
             "### FINDING_1: First\n- **Reviewer(s)**: codex-output.txt, cursor\n\n",
             "### FINDING_2: [OUT_OF_SCOPE] Second\n- **Reviewer(s)**: codex-output.txt\n"
@@ -2758,7 +2757,10 @@ mod tests {
         assert!(reviewer_tokens("no reviewer field").is_empty());
 
         let legacy = "### FINDING_1: Legacy\n- **Reviewer(s)**: codex\n- **Suggested revision**: Validate malformed frames before decoding.\n";
-        assert!(revision_trace_warnings(INPUT, &finding_blocks(legacy)).is_empty());
+        assert_eq!(
+            revision_trace_warnings(INPUT, &finding_blocks(legacy)),
+            [] as [std::string::String; 0]
+        );
         let both = "### FINDING_1: Both\n- **Reviewer(s)**: codex\n- **Suggested revision**: Validate malformed frames before decoding.\n- **Suggested revisions**:\n  - From codex: Validate malformed frames before decoding.\n";
         assert!(
             revision_trace_warnings(INPUT, &finding_blocks(both))
@@ -2774,11 +2776,15 @@ mod tests {
                 .iter()
                 .any(|warning| warning.contains("not traceable"))
         );
-        assert!(revision_trace_warnings(
-            INPUT,
-            &finding_blocks("### FINDING_2: [OUT_OF_SCOPE] Skip\n- **Reviewer(s)**: cursor\n- **Suggested revision**: unrelated\n")
-        )
-        .is_empty());
+        assert_eq!(
+            revision_trace_warnings(
+                INPUT,
+                &finding_blocks(
+                    "### FINDING_2: [OUT_OF_SCOPE] Skip\n- **Reviewer(s)**: cursor\n- **Suggested revision**: unrelated\n"
+                )
+            ),
+            [] as [std::string::String; 0]
+        );
     }
 
     #[test]
@@ -2863,7 +2869,7 @@ mod tests {
             renumber_findings("### FINDING_8: First\n\n### FINDING_3: Second\n"),
             "### FINDING_1: First\n\n### FINDING_2: Second\n"
         );
-        assert!(renumber_findings("plain text").is_empty());
+        assert_eq!(renumber_findings("plain text"), "");
     }
 
     #[test]
@@ -3125,7 +3131,7 @@ mod tests {
             renumber_items(&["### OOS_7: One".to_owned(), "plain block".to_owned()]),
             "### OOS_1: One\n\nplain block\n\n"
         );
-        assert!(renumber_items(&[]).is_empty());
+        assert_eq!(renumber_items(&[]), "");
 
         let parsed = reviewer_prune_options(&[
             OsString::from("--ledger"),

@@ -557,8 +557,7 @@ impl RunLogRun {
                 .files_named("findings-classification.tsv")
                 .filter(|path| {
                     path.strip_prefix(&canonical_run)
-                        .ok()
-                        .is_some_and(|relative| classification_path_matches(skill, relative))
+                        .is_ok_and(|relative| classification_path_matches(skill, relative))
                 })
                 .collect(),
             "review" => self

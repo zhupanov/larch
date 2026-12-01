@@ -44,8 +44,7 @@ pub fn step_2_post_dispatch(arguments: &[OsString]) -> ExitCode {
     };
     let expected_branch = parsed
         .value("--expected-branch")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     let Some(tmpdir) = implement_tmpdir() else {
         eprintln!("IMPLEMENT_TMPDIR required");
         return ExitCode::from(2);
@@ -350,6 +349,9 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, temporary.path().join(SEED_FILE)).expect("symlink");
         #[cfg(unix)]
-        assert!(read_seed_lines(temporary.path()).is_empty());
+        assert_eq!(
+            read_seed_lines(temporary.path()),
+            [] as [std::string::String; 0]
+        );
     }
 }

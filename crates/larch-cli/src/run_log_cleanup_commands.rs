@@ -36,7 +36,6 @@ const INPUT_CAP_CHARS: usize = 1024;
 const SIDECAR_EXTENSIONS: &[&str] = &[".meta", ".json"];
 
 /// Run the historical `/implement` artifact cleanup.
-#[must_use]
 pub fn cleanup_implement_logs(arguments: &[OsString]) -> ExitCode {
     if has_help(arguments) {
         println!("{HELP}");

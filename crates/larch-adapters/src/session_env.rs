@@ -130,8 +130,7 @@ pub fn assert_no_symlink_ancestors(path: &Path) -> Result<(), String> {
 pub fn publish_symlink(link: &Path, target: &Path, process_id: u32) -> Result<(), String> {
     let name = link
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let temporary = link.with_file_name(format!(".{name}.tmp.{process_id}"));
     match fs::remove_file(&temporary) {
         Ok(()) => {}

@@ -698,7 +698,7 @@ fn open_issue_rows_match_python() {
     let four = kept.iter().find(|row| row.number() == 4).unwrap();
     assert_eq!(four.title(), "");
     assert_eq!(four.body(), "");
-    assert!(four.labels().is_empty());
+    assert_eq!(four.labels(), [] as [String; 0]);
     for skipped in [2, 3, 4, 7, 8] {
         assert!(parse_open_issue_row(&rows[skipped]).is_none(), "{skipped}");
     }

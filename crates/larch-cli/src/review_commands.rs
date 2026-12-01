@@ -644,9 +644,7 @@ fn output_label(path: &Path) -> String {
 }
 
 fn read_file_lossy(path: &Path) -> String {
-    fs::read(path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
+    fs::read(path).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn is_non_empty_regular_file(path: &Path) -> bool {
@@ -738,10 +736,7 @@ fn check_reviewer_failure_threshold(arguments: &[OsString]) -> ExitCode {
         eprintln!("review check-reviewer-failure-threshold: slot counts must be integers");
         return ExitCode::from(2);
     };
-    if nonnegative_usize(&round_raw)
-        .filter(|round| *round > 0)
-        .is_none()
-    {
+    if nonnegative_usize(&round_raw).is_none_or(|round| round == 0) {
         eprintln!("review check-reviewer-failure-threshold: slot counts must be integers");
         return ExitCode::from(2);
     }

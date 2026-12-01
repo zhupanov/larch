@@ -244,8 +244,7 @@ fn str_if_truthy(record: &Map<String, Value>, key: &str) -> String {
     record
         .get(key)
         .filter(|value| py_truthy(value))
-        .map(py_str)
-        .unwrap_or_default()
+        .map_or_default(py_str)
 }
 
 fn read_text(path: &Path) -> String {
@@ -1126,8 +1125,7 @@ fn extract_one_implement_run(
             || {
                 data.get("reviewer")
                     .and_then(Value::as_str)
-                    .map(|reviewer| vec![reviewer.to_owned()])
-                    .unwrap_or_default()
+                    .map_or_default(|reviewer| vec![reviewer.to_owned()])
             },
             |value| match value {
                 Value::Array(items) => items
@@ -1138,8 +1136,7 @@ fn extract_one_implement_run(
                 _ => data
                     .get("reviewer")
                     .and_then(Value::as_str)
-                    .map(|reviewer| vec![reviewer.to_owned()])
-                    .unwrap_or_default(),
+                    .map_or_default(|reviewer| vec![reviewer.to_owned()]),
             },
         );
         let rev_str = slots.join(", ");
@@ -1560,8 +1557,7 @@ fn impl_fn_rows_from_run(
                 JsonlLookup::One(record) => record
                     .get("body_severity")
                     .filter(|value| py_truthy(value))
-                    .map(|value| py_str(value).trim().to_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|value| py_str(value).trim().to_owned()),
             };
             let body_severity = if json_body_severity.is_empty() {
                 trow.body_severity.clone()
@@ -1734,7 +1730,7 @@ fn enumerate_implement_run_dirs(
                 continue;
             }
         } else if let Some(cutoff) = cutoff {
-            let started_raw = manifest.get("started_at").map(py_str).unwrap_or_default();
+            let started_raw = manifest.get("started_at").map_or_default(py_str);
             if parse_cutoff_text(&started_raw).is_none()
                 || started_before_cutoff(cutoff, &started_raw)
             {

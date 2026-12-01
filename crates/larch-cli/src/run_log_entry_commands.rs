@@ -199,7 +199,6 @@ pub fn read_optional_regular_lossy(
 }
 
 /// Run the Rust-owned `run-log init` command.
-#[must_use]
 pub fn init(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_command(
         arguments,
@@ -303,7 +302,6 @@ fn resolve_batch(name: &str, expected: BatchMode) -> Result<&'static BatchInfo, 
 }
 
 /// Run the Rust-owned `run-log write` command.
-#[must_use]
 pub fn write(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_command(
         arguments,
@@ -347,7 +345,6 @@ pub fn write(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Run the Rust-owned `run-log append` command.
-#[must_use]
 pub fn append(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_command(
         arguments,
@@ -384,7 +381,6 @@ pub fn append(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Run the Rust-owned `run-log exists` command.
-#[must_use]
 pub fn exists(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_command(arguments, "exists", &options(&["--batch"]), &[]) {
         Ok(parsed) => parsed,
@@ -532,7 +528,6 @@ fn append_run_log_file(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Run the Rust-owned `run-log write-round` command.
-#[must_use]
 pub fn write_round(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_command(
         arguments,
@@ -684,7 +679,7 @@ fn stage_dynamic_archetype(
 ) -> Result<(), PayloadFailure> {
     let body = read_lossy(item).map_err(PayloadFailure::io)?;
     let redacted = normalize_run_log_text(&redact_run_log_payload(&body));
-    let digest = format!("{:x}", Sha256::digest(redacted.as_bytes()));
+    let digest = larch_core::hex_lower(&Sha256::digest(redacted.as_bytes()));
     let digest = &digest[..ARCHETYPE_DIGEST_LEN];
     let pool = dest.join("archetypes");
     fs::create_dir_all(&pool)
@@ -769,7 +764,6 @@ fn annotate_panel_manifest(
 }
 
 /// Run the Rust-owned `run-log append-entry` command.
-#[must_use]
 pub fn append_entry(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments,
@@ -825,7 +819,6 @@ fn append_kv_failure(code: u8, message: &str) -> ExitCode {
 }
 
 /// Run the Rust-owned `run-log append-failure` command.
-#[must_use]
 pub fn append_failure(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments,
@@ -1306,7 +1299,6 @@ pub fn acquire_append_lock(lock: &Path) -> Result<(), String> {
 }
 
 /// Run the Rust-owned `run-log verify-completeness` command.
-#[must_use]
 pub fn verify_completeness(arguments: &[OsString]) -> ExitCode {
     let Some(first) = arguments.first() else {
         eprintln!("MISSING=manifest");

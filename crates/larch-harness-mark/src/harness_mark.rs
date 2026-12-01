@@ -21,7 +21,6 @@ const NANOSECONDS_PER_SECOND: u128 = 1_000_000_000;
 const USAGE: &str = "timing harness-mark requires --label <label> -- <command> [args...]";
 
 /// Run one harness child, emit its duration, and return its process exit code.
-#[must_use]
 pub fn harness_mark(arguments: &[OsString]) -> ExitCode {
     let values: Vec<String> = arguments
         .iter()

@@ -195,8 +195,7 @@ fn populate_home(
 
     let user_codex = user_home.join(".codex");
     let source_config = read_regular_file(&user_codex.join("config.toml"))?
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+        .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let config = match trusted_instructions {
         Some(path) => {
             let body = read_trusted_instructions(path)?;

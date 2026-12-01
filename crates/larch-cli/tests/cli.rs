@@ -461,7 +461,7 @@ fn bootstrap_self_check_reports_machine_readable_build_identity() {
         .expect("self-check should run");
 
     assert!(output.status.success());
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     let payload: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("self-check should emit JSON");
     assert_eq!(payload["schema_version"], 1);

@@ -366,7 +366,6 @@ fn post_issue(
 }
 
 /// Execute the Rust-owned `report-tokens analyze` command.
-#[must_use]
 pub fn analyze(arguments: &[OsString]) -> ExitCode {
     let request = match parse_arguments(arguments) {
         Ok(request) => request,
@@ -550,7 +549,10 @@ mod tests {
     #[test]
     fn an_unwritable_root_reports_no_chart() {
         let root = tempfile::tempdir().expect("temp root");
-        assert!(write_plots(&root.path().join("absent"), "design", &[]).is_empty());
+        assert_eq!(
+            write_plots(&root.path().join("absent"), "design", &[]),
+            [] as [std::path::PathBuf; 0]
+        );
     }
 
     #[test]

@@ -171,10 +171,9 @@ fn issue_fixture_snapshots_agree_and_expose_injected_differences() {
     let left_snapshot = IssueGraphSnapshot::capture(&left, ExecutionSnapshot::success());
     let right_snapshot = IssueGraphSnapshot::capture(&right, ExecutionSnapshot::success());
 
-    assert!(
+    assert_eq!(
         oracle
-            .compare_graphs(&left_snapshot, &right_snapshot)
-            .is_empty()
+            .compare_graphs(&left_snapshot, &right_snapshot), [] as [larch_test_support::ParityDifference; 0]
     );
     // Fixture bodies embed their own temporary root, so the derived indexes,
     // not the raw records, are what must not vary between roots.
@@ -191,10 +190,9 @@ fn issue_fixture_snapshots_agree_and_expose_injected_differences() {
         .expect("issue fixture should build");
     let conflicting_snapshot =
         IssueGraphSnapshot::capture(&conflicting, ExecutionSnapshot::success());
-    assert!(
-        !oracle
-            .compare_graphs(&left_snapshot, &conflicting_snapshot)
-            .is_empty()
+    assert_ne!(
+        oracle
+            .compare_graphs(&left_snapshot, &conflicting_snapshot), [] as [larch_test_support::ParityDifference; 0]
     );
 }
 
@@ -673,7 +671,7 @@ fn candidate_selection_filters_by_overlap_and_panel_root() {
 
     let mut weak_accepted = accepted_row;
     weak_accepted.weak_reason = Some("weak".to_owned());
-    assert!(accepted_finding_evidence(&[weak_accepted]).is_empty());
+    assert_eq!(accepted_finding_evidence(&[weak_accepted]), [] as [larch_core::GroundTruthEvidence; 0]);
 }
 
 #[test]
@@ -811,7 +809,7 @@ fn corpus_scan_is_ordered_classifies_gc_slimmed_runs_and_surfaces_warnings() {
     assert_eq!(calibration.stats.files_seen, 6);
     assert_eq!(calibration.stats.gc_slimmed_runs, 1);
     assert_eq!(calibration.stats.qualifying_runs, 0);
-    assert!(!calibration.warnings.is_empty());
+    assert_ne!(calibration.warnings, [] as [larch_core::PathWarning<larch_core::RunLogCorpusWarningKind>; 0]);
     assert!(calibration.sources[0].multi_round);
     assert!(!calibration.sources[2].multi_round);
     // Round-numbered filenames at the run root are not round directories, so a

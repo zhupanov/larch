@@ -18,55 +18,55 @@ struct Control;
 struct Data;
 
 impl DataStub for Data {
-    async fn read_object(
+    fn read_object(
         &self,
         _request: ReadObjectRequest,
         _options: DataOptions,
-    ) -> google_cloud_storage::Result<ReadObjectResponse> {
-        Ok(ReadObjectResponse::from_source(
+    ) -> impl Future<Output = google_cloud_storage::Result<ReadObjectResponse>> {
+        std::future::ready(Ok(ReadObjectResponse::from_source(
             ObjectHighlights::default(),
             "payload",
-        ))
+        )))
     }
-    async fn write_object_unbuffered<P>(
+    fn write_object_unbuffered<P>(
         &self,
         _payload: P,
         _request: WriteObjectRequest,
         _options: DataOptions,
-    ) -> google_cloud_storage::Result<Object>
+    ) -> impl Future<Output = google_cloud_storage::Result<Object>>
     where
         P: StreamingSource + Seek + Send + Sync + 'static,
     {
-        Ok(object())
+        std::future::ready(Ok(object()))
     }
 }
 
 impl ControlStub for Control {
-    async fn list_objects(
+    fn list_objects(
         &self,
         request: ListObjectsRequest,
         _options: ControlOptions,
-    ) -> google_cloud_storage::Result<Response<ListObjectsResponse>> {
+    ) -> impl Future<Output = google_cloud_storage::Result<Response<ListObjectsResponse>>> {
         assert_eq!(request.parent, "projects/_/buckets/bucket");
         if request.prefix == "larch/client/" {
             assert_eq!(request.page_size, 1);
-            assert!(request.page_token.is_empty());
+            assert_eq!(request.page_token, "");
         } else {
             assert_eq!(request.prefix, "larch/");
             assert_eq!(request.page_token, "page");
         }
-        Ok(Response::from(
+        std::future::ready(Ok(Response::from(
             ListObjectsResponse::new()
                 .set_objects([object()])
                 .set_next_page_token("next"),
-        ))
+        )))
     }
-    async fn get_object(
+    fn get_object(
         &self,
         _request: GetObjectRequest,
         _options: ControlOptions,
-    ) -> google_cloud_storage::Result<Response<Object>> {
-        Ok(Response::from(object()))
+    ) -> impl Future<Output = google_cloud_storage::Result<Response<Object>>> {
+        std::future::ready(Ok(Response::from(object())))
     }
 }
 

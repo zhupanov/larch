@@ -573,7 +573,7 @@ mod tests {
         assert_eq!(handoffs.len(), handoff_total);
         assert!(RETAINED_MODULES.is_empty());
         assert_eq!(retained_module_owner("python/larch/issue/issue_wire.py"), None);
-        assert!(retained_module_paths_for_issue(7680).is_empty());
+        assert_eq!(retained_module_paths_for_issue(7680), [] as [&str; 0]);
     }
 
     #[test]
@@ -584,7 +584,7 @@ mod tests {
         );
         assert_eq!(retained_module_owner("python/larch/issue/issue_block.py"), None);
         assert_eq!(retained_module_owner("python/larch/issue/open_rows.py"), None);
-        assert!(retained_module_paths_for_issue(7684).is_empty());
-        assert!(retained_module_paths_for_issue(7685).is_empty());
+        assert_eq!(retained_module_paths_for_issue(7684), [] as [&str; 0]);
+        assert_eq!(retained_module_paths_for_issue(7685), [] as [&str; 0]);
     }
 }

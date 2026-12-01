@@ -1334,7 +1334,7 @@ fn preflight_labels_sha256(value: Option<&serde_json::Value>) -> Result<String, 
         digest.update((encoded.len() as u64).to_be_bytes());
         digest.update(encoded);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(larch_core::hex_lower(&digest.finalize()))
 }
 
 /// Resolve one declared base scope through `gix` (issue #7671).
@@ -1347,7 +1347,7 @@ pub fn resolve_revision_sha(repo_root: &Path, revision: &str) -> Result<String, 
 }
 
 fn sha256_text(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    larch_core::hex_lower(&Sha256::digest(text.as_bytes()))
 }
 
 fn issue_for(state: &BootstrapState, options: &BootstrapOptions) -> String {
@@ -1487,9 +1487,7 @@ fn coder_order_for_tier(tier: &str) -> &'static [&'static str] {
     match tier {
         "TRIVIAL" | "MODERATE" => CURSOR_FIRST,
         "HARD" => CODEX_FIRST,
-        _ => role_default("implement.step2_coder")
-            .map(|role| role.order)
-            .unwrap_or(CODEX_FIRST),
+        _ => role_default("implement.step2_coder").map_or(CODEX_FIRST, |role| role.order),
     }
 }
 
@@ -1567,9 +1565,7 @@ fn record_explicit_coder_unavailable(state: &BootstrapState, requested: &str, se
 
 fn final_values(state: &BootstrapState, options: &BootstrapOptions) -> BTreeMap<String, String> {
     let mut values = BTreeMap::new();
-    let repo_root = repository_root(state)
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
+    let repo_root = repository_root(state).map_or_default(|path| path.display().to_string());
     for (key, value) in [
         ("CURRENT_BRANCH", &state.current_branch),
         ("IS_MAIN", &state.is_main),
@@ -2141,9 +2137,7 @@ fn write_session_file(tmpdir: &str, name: &str, text: &str) -> Result<(), String
 }
 
 fn read_regular_lossy(path: &Path) -> String {
-    read_confined_bytes(path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
+    read_confined_bytes(path).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn read_regular_text(path: &Path) -> Result<String, String> {
@@ -2302,7 +2296,7 @@ mod tests {
             1,
         );
 
-        assert!(advisory.is_empty());
+        assert_eq!(advisory, [] as [std::string::String; 0]);
         assert_eq!(routing.get("ROUTE").map(String::as_str), Some("conflict"));
         assert_eq!(
             routing.get("CHECKPOINT_NEXT").map(String::as_str),

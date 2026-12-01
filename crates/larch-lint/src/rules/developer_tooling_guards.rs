@@ -591,12 +591,11 @@ mod tests {
         let root = workspace_root();
         let repository = Repository::discover(&GitCli, &root).expect("repository");
 
-        assert!(
+        assert_eq!(
             DeveloperTooling7685ClosureRule
                 .check(&repository)
                 .expect("closure proof")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 }

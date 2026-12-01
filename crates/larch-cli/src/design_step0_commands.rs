@@ -1946,8 +1946,7 @@ fn materialize_step0_feature_description(design_tmpdir: &Path, env: &Env, init_r
             format!("# {title}\n\n")
         };
         let body = fs::read(&issue_body)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
+            .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
         let _ = fs::write(
             design_tmpdir.join("feature-description.txt"),
             format!("{prefix}{body}"),
@@ -2585,9 +2584,7 @@ pub fn step0_session(arguments: &[OsString]) -> ExitCode {
 }
 
 fn repo_root_string() -> String {
-    std::env::current_dir()
-        .map(|dir| resolve_like_python(&dir).display().to_string())
-        .unwrap_or_default()
+    std::env::current_dir().map_or_default(|dir| resolve_like_python(&dir).display().to_string())
 }
 
 fn step0_session_with(arguments: &[OsString], runner: &dyn Step0Runner) -> ExitCode {

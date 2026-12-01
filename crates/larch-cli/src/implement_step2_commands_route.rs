@@ -496,8 +496,7 @@ fn finalize_manifest_invalid_recovery(state: &DispatchState) {
         "recovery_paths_file": state
             .recovery_paths_file
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+            .map_or_default(|name| name.to_string_lossy().into_owned()),
     });
     let text = serde_json::to_string(&metadata).unwrap_or_default();
     let _written = write_atomic(
@@ -1226,8 +1225,8 @@ mod route_tests {
         let dir = tempfile::tempdir().expect("dir");
         let session = dir.path().join("session-env.sh");
         assert_eq!(resolve_implement_rater_model("other", &session, ""), "unknown");
-        assert!(!resolve_implement_rater_model("cursor", &session, "").is_empty());
-        assert!(!resolve_implement_rater_model("codex", &session, "").is_empty());
+        assert_ne!(resolve_implement_rater_model("cursor", &session, ""), "");
+        assert_ne!(resolve_implement_rater_model("codex", &session, ""), "");
     }
 
     // -- needs_qa repair / post-implementer safety --------------------------
@@ -1545,7 +1544,7 @@ mod route_tests {
     fn coverage_rows_forwards_to_the_scope_disposition_contract() {
         let coverage = sample_coverage(&"a".repeat(64), false);
         let rows = coverage_rows(&coverage);
-        assert!(!rows.is_empty());
+        assert_ne!(rows, [] as [(&str, std::string::String); 0]);
     }
 
     // -- quota detection -------------------------------------------------------

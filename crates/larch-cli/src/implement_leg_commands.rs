@@ -49,8 +49,7 @@ pub fn kill_active_leg(arguments: &[OsString]) -> ExitCode {
     .to_path_buf();
     let owner_token = parsed
         .value("--owner-token")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     let host = SystemProcessIdentityHost::new();
     cleanup_legacy_pgid_sidecar(&host, &tmpdir);
     if owner_token.is_empty() {
@@ -253,7 +252,7 @@ mod tests {
             "owner-1",
         ]));
         assert!(record.exists(), "a peer's record is not ours to remove");
-        assert!(kill_log(temporary.path()).is_empty());
+        assert_eq!(kill_log(temporary.path()), "");
     }
 
     #[test]

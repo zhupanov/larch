@@ -881,8 +881,7 @@ pub fn render_cap_hit_artifacts(
 
 fn parse_sentinel_kv(text: &str) -> BTreeMap<String, String> {
     KvDocument::parse(text, ParseOptions::legacy())
-        .map(|document| document.select(DuplicatePolicy::Last))
-        .unwrap_or_default()
+        .map_or_default(|document| document.select(DuplicatePolicy::Last))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

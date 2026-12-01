@@ -1034,7 +1034,7 @@ mod tests {
         let rows = parse_ledger(
             "v1\tmark\tnot-a-number\timplement\tstep\t-\t-\t-\t-\t-\t-\t-\t-\nshort\n",
         );
-        assert!(rows.marks.is_empty());
+        assert_eq!(rows.marks, [] as [crate::report::timing::TimingMark; 0]);
         assert_eq!(rows.warnings.len(), 2);
     }
 

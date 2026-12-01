@@ -314,8 +314,7 @@ pub fn match_heading(line: &str, line_number: usize) -> Option<HeadingMatch> {
     let path = captures
         .name("colon")
         .or_else(|| captures.name("bracket"))
-        .map(|value| value.as_str().trim())
-        .unwrap_or_default();
+        .map_or_default(|value| value.as_str().trim());
     if path.is_empty() {
         return None;
     }
@@ -646,8 +645,7 @@ fn heading_path_token(raw: &str) -> String {
     if let Some(captures) = BACKTICK_PATH_RE.captures(stripped) {
         return captures
             .get(1)
-            .map(|m| m.as_str().trim().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|m| m.as_str().trim().to_owned());
     }
     let Some(first) = stripped.split_whitespace().next() else {
         return String::new();

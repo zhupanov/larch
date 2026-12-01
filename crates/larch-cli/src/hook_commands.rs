@@ -50,7 +50,7 @@ const REMINDER_TEXT: &str = "Read-poll detected: repeated identical Read calls. 
 const MAX_STDIN_BYTES: usize = 65_536;
 const MAX_STATE_BYTES: u64 = 512;
 const MAX_SYMLINK_HOPS: usize = 40;
-const ACTIVATION_TTL: Duration = Duration::from_secs(360 * 60);
+const ACTIVATION_TTL: Duration = Duration::from_hours(6);
 const ACTIVATION_SCAN_LIMIT: usize = 4_096;
 pub const DENY_EDIT_WRITE_TOKENS: &[&str] = &[
     "research",
@@ -1247,7 +1247,7 @@ fn session_key(event: &ReadEvent, discriminator: Option<&str>) -> String {
 
 fn stable_digest(value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());
-    format!("{digest:x}")[..32].to_owned()
+    larch_core::hex_lower(&digest)[..32].to_owned()
 }
 
 fn state_basename(cwd: &str, resolved_session_key: &str) -> String {

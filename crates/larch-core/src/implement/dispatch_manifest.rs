@@ -122,27 +122,23 @@ pub fn declared_paths(obj: &Map<String, Value>) -> Vec<String> {
 pub fn files_touched_paths(obj: &Map<String, Value>) -> Vec<String> {
     obj.get("files_touched")
         .and_then(Value::as_array)
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .filter_map(|item| item.as_object()?.get("path")?.as_str())
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+    value.and_then(Value::as_array).map_or_default(|items| {
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    })
 }
 
 /// True when a complete manifest satisfies every required schema-1 field.
@@ -520,7 +516,7 @@ mod tests {
         assert_eq!(submodule_roots(status), ["vendor/foo", "vendor/bar"]);
         assert!(submodule_status_dirty(status));
         assert!(!submodule_status_dirty(" abc vendor/foo (v1)\n"));
-        assert!(submodule_roots("oneword\n").is_empty());
+        assert_eq!(submodule_roots("oneword\n"), [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -598,9 +594,12 @@ mod tests {
             sanitize_architectural_acknowledgment(Some(&json!("honoring\nI-Sec-1\t and  G-Py-4"))),
             "honoring I-Sec-1 and G-Py-4"
         );
-        assert!(sanitize_architectural_acknowledgment(Some(&json!("   "))).is_empty());
-        assert!(sanitize_architectural_acknowledgment(Some(&json!(7))).is_empty());
-        assert!(sanitize_architectural_acknowledgment(None).is_empty());
+        assert_eq!(
+            sanitize_architectural_acknowledgment(Some(&json!("   "))),
+            ""
+        );
+        assert_eq!(sanitize_architectural_acknowledgment(Some(&json!(7))), "");
+        assert_eq!(sanitize_architectural_acknowledgment(None), "");
         let long = "x".repeat(600);
         assert_eq!(
             sanitize_architectural_acknowledgment(Some(&json!(long)))
@@ -754,8 +753,8 @@ mod tests {
             manifest_status(Some(&json!({"status": "bailed"}))),
             "bailed"
         );
-        assert!(manifest_status(Some(&json!({"status": 1}))).is_empty());
-        assert!(manifest_status(None).is_empty());
+        assert_eq!(manifest_status(Some(&json!({"status": 1}))), "");
+        assert_eq!(manifest_status(None), "");
         let obj = json!({"needs_qa": {"questions": [{"id": "q1"}]}})
             .as_object()
             .cloned()

@@ -465,19 +465,13 @@ fn validate_state(
     if phase == FinalizePhase::Postbump {
         require_keys(data, POSTBUMP_REQUIRED)?;
         require_bools(data, &["FORKED_TARGET", "REPO_UNAVAILABLE"])?;
-        let bump = data
-            .get("BUMP_TYPE")
-            .map(String::as_str)
-            .unwrap_or_default();
+        let bump = data.get("BUMP_TYPE").map_or_default(String::as_str);
         if !["MAJOR", "MINOR", "PATCH", "NONE"].contains(&bump) {
             return Err(
                 "state-file key BUMP_TYPE must be one of MAJOR, MINOR, PATCH, NONE".to_owned(),
             );
         }
-        let branch = data
-            .get("BRANCH_NAME")
-            .map(String::as_str)
-            .unwrap_or_default();
+        let branch = data.get("BRANCH_NAME").map_or_default(String::as_str);
         if branch.is_empty() {
             return Err("state-file key BRANCH_NAME must be non-empty for postbump".to_owned());
         }
@@ -486,10 +480,7 @@ fn validate_state(
         {
             return Err("state-file key BRANCH_NAME must not be main or master".to_owned());
         }
-        let version = data
-            .get("NEW_VERSION")
-            .map(String::as_str)
-            .unwrap_or_default();
+        let version = data.get("NEW_VERSION").map_or_default(String::as_str);
         if bump != "NONE" && version.is_empty() {
             return Err(
                 "state-file key NEW_VERSION must be non-empty when BUMP_TYPE is not NONE"
@@ -606,8 +597,7 @@ fn postbump(context: &Context) -> FinalizeResult {
     } else {
         let conflicts = repository
             .local_status(&StatusOptions::default())
-            .map(|status| crate::push_rebase::sorted_lossy_unmerged_paths(&status))
-            .unwrap_or_default();
+            .map_or_default(|status| crate::push_rebase::sorted_lossy_unmerged_paths(&status));
         if crate::push_rebase::rebase_in_progress() {
             let _ = git.rebase_abort();
         }
@@ -637,8 +627,7 @@ fn postbump(context: &Context) -> FinalizeResult {
         remote_tip = repository
             .resolve_revision(&Revision::new(format!("origin/{branch}").as_bytes()))
             .ok()
-            .map(|oid| oid.to_hex())
-            .unwrap_or_default();
+            .map_or_default(|oid| oid.to_hex());
     }
     if remote_tip.is_empty() {
         return postbump_remote_failure(rebase_status, "remote branch OID unavailable");
@@ -778,8 +767,7 @@ fn teardown(context: &Context, stderr: &mut String) -> Result<FinalizeResult, St
     let sentinel_detail =
         private_atomic_write(&context.tmpdir.join(".run-cleaned-up"), "", &context.tmpdir)
             .err()
-            .map(|error| format!("run-cleaned-up sentinel write failed: {error}"))
-            .unwrap_or_default();
+            .map_or_default(|error| format!("run-cleaned-up sentinel write failed: {error}"));
     if !sentinel_detail.is_empty() {
         let _ = writeln!(stderr, "teardown: {sentinel_detail}");
     }
@@ -1234,7 +1222,7 @@ fn title_matches(actual: &str, expected: &str, pr_number: Option<u64>) -> bool {
     if normalized.is_empty() {
         return false;
     }
-    let suffix_number = pr_number.map(|value| value.to_string()).unwrap_or_default();
+    let suffix_number = pr_number.map_or_default(|value| value.to_string());
     let numbered = if suffix_number.is_empty() {
         normalized.to_owned()
     } else {
@@ -1410,7 +1398,7 @@ mod tests {
             ],
         );
         assert_eq!(capture.code, 1);
-        assert!(capture.stdout.is_empty());
+        assert_eq!(capture.stdout, "");
         assert!(capture.stderr.contains("coverage artifact set is partial"));
     }
 

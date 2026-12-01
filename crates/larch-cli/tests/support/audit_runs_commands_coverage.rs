@@ -1384,7 +1384,7 @@ fn fix_merge_disposition_applies_the_normative_order() {
     );
     assert_eq!(outcome.matched, None);
     assert!(!outcome.ambiguous);
-    assert!(outcome.candidates.is_empty());
+    assert_eq!(outcome.candidates, [] as [u64; 0]);
 }
 
 #[test]

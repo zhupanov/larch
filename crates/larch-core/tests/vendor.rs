@@ -126,7 +126,7 @@ fn codex_multiple_add_dirs_preserve_order_and_stdin_prompt() {
 #[test]
 fn codex_auth_args_are_explicit_and_byte_exact() {
     let auth = codex_auth_args(CodexEnvAuth::Include);
-    assert!(!auth.is_empty());
+    assert_ne!(auth, [] as [std::string::String; 0]);
     let argv = build_codex_argv("read-only", &codex_request(), CodexEnvAuth::Include)
         .expect("argv")
         .full_argv();

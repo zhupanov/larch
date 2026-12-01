@@ -202,8 +202,7 @@ fn line_json_no_issues(line: &str) -> bool {
         return false;
     }
     serde_json::from_str::<Value>(stripped)
-        .ok()
-        .is_some_and(|value| value.is_object() && object_no_issues(&value))
+        .is_ok_and(|value| value.is_object() && object_no_issues(&value))
 }
 
 fn is_no_issues_sentinel_line(line: &str) -> bool {
@@ -225,8 +224,7 @@ fn strict_whole_json_no_issues(text: &str) -> bool {
         return false;
     }
     serde_json::from_str::<Value>(stripped)
-        .ok()
-        .is_some_and(|value| value.is_object() && object_no_issues(&value))
+        .is_ok_and(|value| value.is_object() && object_no_issues(&value))
 }
 
 fn line_json_has_schema_version(line: &str) -> bool {
@@ -234,13 +232,11 @@ fn line_json_has_schema_version(line: &str) -> bool {
     if !stripped.starts_with('{') {
         return false;
     }
-    serde_json::from_str::<Value>(stripped)
-        .ok()
-        .is_some_and(|value| {
-            value
-                .as_object()
-                .is_some_and(|object| object.contains_key("schema_version"))
-        })
+    serde_json::from_str::<Value>(stripped).is_ok_and(|value| {
+        value
+            .as_object()
+            .is_some_and(|object| object.contains_key("schema_version"))
+    })
 }
 
 /// Normalize a JSON finding record, returning the validated value or `None`.
@@ -770,7 +766,6 @@ fn validate_research_output_main(arguments: &[OsString], output: &mut Output) ->
 }
 
 /// Execute `eval validate-research-output`, printing to the real streams.
-#[must_use]
 pub fn validate_research_output_command(arguments: &[OsString]) -> ExitCode {
     let mut output = Output::default();
     let code = validate_research_output_main(arguments, &mut output);
@@ -835,8 +830,7 @@ fn parse_eval_set(path: &Path) -> Vec<EvalEntry> {
                 fields
                     .iter()
                     .find(|(name, _value)| name == key)
-                    .map(|(_name, value)| value.clone())
-                    .unwrap_or_default()
+                    .map_or_default(|(_name, value)| value.clone())
             };
             let provenance_raw = get("expected_provenance_count");
             let expected_provenance_count = if !provenance_raw.is_empty()
@@ -1251,7 +1245,7 @@ fn parse_judge_output(judge_file: &Path) -> Vec<(String, String)> {
     ];
     let metadata = fs::metadata(judge_file);
     if !metadata.as_ref().is_ok_and(std::fs::Metadata::is_file)
-        || metadata.map(|meta| meta.len()).unwrap_or(0) == 0
+        || metadata.map_or(0, |meta| meta.len()) == 0
     {
         return failed;
     }
@@ -1794,7 +1788,6 @@ fn value_or_default(
 }
 
 /// Execute `eval research`, printing to the real streams.
-#[must_use]
 pub fn eval_research_command(arguments: &[OsString]) -> ExitCode {
     let mut output = Output::default();
     let code = eval_research_main(arguments, &mut output);
@@ -1832,7 +1825,7 @@ mod tests {
             "{\"focus_area\":\"code-quality\",\"location\":\"a.rs:1\",\"scenario_or_breakage\":\"s\",\"schema_version\":1,\"scope\":\"in_scope\",\"severity\":\"major\",\"suggested_fix\":\"f\",\"what\":\"w\"}\n"
         );
         let bad_scope = r#"{"schema_version":1,"scope":"nope","severity":"major","focus_area":"security","location":"a","what":"w","scenario_or_breakage":"s","suggested_fix":"f"}"#;
-        assert!(validate_structured_jsonl(bad_scope).is_empty());
+        assert_eq!(validate_structured_jsonl(bad_scope), "");
     }
 
     #[test]
@@ -2447,6 +2440,6 @@ mod tests {
         assert!(normalized.contains("\"focus_area\":\"code-quality\""));
 
         let wrong_schema = r#"{"schema_version":2,"scope":"in_scope","severity":"nit","focus_area":"security","location":"a","what":"w","scenario_or_breakage":"s","suggested_fix":"f"}"#;
-        assert!(validate_structured_jsonl(wrong_schema).is_empty());
+        assert_eq!(validate_structured_jsonl(wrong_schema), "");
     }
 }

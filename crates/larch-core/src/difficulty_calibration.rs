@@ -340,12 +340,8 @@ fn row_in_scope(row: &TextRow, finding_id: &str) -> bool {
         .map_or("", String::as_str)
         .trim()
         .to_ascii_lowercase();
-    if matches!(scope.as_str(), "oos" | "out_of_scope" | "out-of-scope")
-        || finding_id.to_ascii_uppercase().starts_with("OOS_")
-    {
-        return false;
-    }
-    true
+    !(matches!(scope.as_str(), "oos" | "out_of_scope" | "out-of-scope")
+        || finding_id.to_ascii_uppercase().starts_with("OOS_"))
 }
 
 fn tsv_identity(skill: &str, round: i64, finding_id: &str) -> FindingIdentity {

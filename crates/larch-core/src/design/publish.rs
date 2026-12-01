@@ -612,8 +612,11 @@ mod tests {
             blocked_review_reason(&unsentineled, false),
             "cap-hit without .completed/step-3"
         );
-        assert!(blocked_review_reason(&unsentineled, true).is_empty());
-        assert!(blocked_review_reason(&ReviewProvenance::default(), false).is_empty());
+        assert_eq!(blocked_review_reason(&unsentineled, true), "");
+        assert_eq!(
+            blocked_review_reason(&ReviewProvenance::default(), false),
+            ""
+        );
     }
 
     #[test]

@@ -257,13 +257,14 @@ fn verify_artifact_bundle(
 ) -> Result<(), AttestationServiceError> {
     let bundle = parse_bundle(raw)?;
     let identity = workflow_identity(&request.tag().source_ref());
-    let policy = VerificationPolicy::with_identity(identity.clone()).require_issuer(OIDC_ISSUER);
+    let policy = VerificationPolicy::new(identity.clone(), OIDC_ISSUER);
     let root = SigstoreInstance::PublicGood
         .embedded_trusted_root()
         .map_err(|_| verification_failure())?;
     let digest =
         Sha256Hash::from_hex(request.subject().digest_hex()).map_err(|_| verification_failure())?;
     Verifier::new(&root)
+        .map_err(|_| verification_failure())?
         .verify(digest, &bundle, &policy)
         .map_err(|_| verification_failure())?;
     validate_certificate_extensions(
@@ -286,10 +287,12 @@ fn verify_release_bundle(
         .map_err(|_| verification_failure())?;
     let digest = Sha256Hash::from_hex(request.assets()[0].digest_hex())
         .map_err(|_| verification_failure())?;
-    let policy = VerificationPolicy::with_identity(RELEASE_IDENTITY)
+    let policy = VerificationPolicy::any_identity()
+        .require_identity(RELEASE_IDENTITY)
         .skip_sct()
-        .skip_tlog();
+        .skip_tlog_unsafe();
     Verifier::new(&root)
+        .map_err(|_| verification_failure())?
         .verify(digest, &bundle, &policy)
         .map_err(|_| verification_failure())?;
     let statement = statement(&bundle)?;
@@ -530,9 +533,8 @@ fn validate_certificate_extensions(
         ("1.3.6.1.4.1.57264.1.14", source_ref),
     ];
     let extensions = certificate
-        .tbs_certificate
-        .extensions
-        .as_ref()
+        .tbs_certificate()
+        .extensions()
         .ok_or_else(verification_failure)?;
     for (oid, expected_value) in expected {
         let extension = extensions

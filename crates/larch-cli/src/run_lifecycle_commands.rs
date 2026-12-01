@@ -86,7 +86,6 @@ pub fn start_for_composer(
 }
 
 /// Execute `run-log lifecycle-start`.
-#[must_use]
 pub fn start(arguments: &LifecycleStartArguments) -> ExitCode {
     let (code, stdout, stderr) = start_captured(arguments);
     print!("{stdout}");
@@ -196,7 +195,6 @@ fn captured_start_success(started: &StartedRun, preflight_performed: bool) -> (u
 }
 
 /// Execute one of the four terminal lifecycle commands.
-#[must_use]
 pub fn terminal(
     arguments: &LifecycleTerminalArguments,
     action: &'static str,

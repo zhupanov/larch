@@ -60,7 +60,7 @@ fn records_len(rendered: &str) -> usize { split_text_lines(rendered) .into_iter(
 /// its escaped, UTF-16-surrogate-pair representation.
 fn serialize_ascii_json(record: &Value) -> Result<String, serde_json::Error> { let rendered = serde_json::to_string(record)?; Ok(ensure_ascii_json(&rendered)) }
 fn parse_arguments(arguments: &[OsString]) -> Result<ComposeArguments, ExitCode> { let parsed = parse_required_with_help(arguments, "compose-findings", USAGE, HELP, &["--design-artifacts-dir", "--implement-tmpdir", "--issue", "--output", "--archive-dir", "--archive-threshold"], &[], &["--issue", "--output"])?;
-    let value = |name: &str| parsed.value(name).map(|value| value.to_string_lossy().into_owned()).unwrap_or_default(); let design = value("--design-artifacts-dir"); let implement = value("--implement-tmpdir"); Ok(ComposeArguments { design_dir: (!design.is_empty()).then(|| PathBuf::from(design)),
+    let value = |name: &str| parsed.value(name).map_or_default(|value| value.to_string_lossy().into_owned()); let design = value("--design-artifacts-dir"); let implement = value("--implement-tmpdir"); Ok(ComposeArguments { design_dir: (!design.is_empty()).then(|| PathBuf::from(design)),
         implement_dir: (!implement.is_empty()).then(|| PathBuf::from(implement)), issue: value("--issue"), output: Some(PathBuf::from(value("--output"))), }) }
 fn fail(message: &str) -> ExitCode { emit("FAILED", "true"); emit("ERROR", message); ExitCode::from(2) }
 fn emit(key: &str, value: &str) { println!("{key}={value}"); }
@@ -102,7 +102,7 @@ fn build_design_reviewer_map(design: Option<&ArtifactRoot>) -> Result<BTreeMap<S
             let fields = line.split('\t').collect::<Vec<_>>(); if fields.len() >= 2 { let slot = fields[0].trim(); let label = fields[1].trim(); if let Some(output) = mapping.get(slot).cloned() && !label.is_empty() { mapping.entry(label.to_owned()).or_insert(output); } } } } Ok(mapping) }
 fn numeric_round(name: &str) -> u64 { name.strip_prefix("round-") .and_then(|value| value.parse().ok()) .unwrap_or(0) }
 fn human_label(slot: &str) -> String { for (prefix, label, dynamic) in [ ("dyn-cursor-plan-", "Cursor-dyn-", true), ("dyn-codex-plan-", "Codex-dyn-", true), ("cursor-plan-", "Cursor-", false), ("codex-plan-", "Codex-", false), ("claude-plan-", "Claude-", false), ] { if let Some(rest) = slot.strip_prefix(prefix) {
-            return if dynamic { format!("{label}{rest}") } else { format!( "{label}{}", rest.split(['_', ' ']) .filter(|part| !part.is_empty()) .map(|part| { let mut chars = part.chars(); chars .next() .map(|first| { first.to_ascii_uppercase().to_string() + chars.as_str() }) .unwrap_or_default() }) .collect::<String>()
+            return if dynamic { format!("{label}{rest}") } else { format!( "{label}{}", rest.split(['_', ' ']) .filter(|part| !part.is_empty()) .map(|part| { let mut chars = part.chars(); chars .next() .map_or_default(|first| { first.to_ascii_uppercase().to_string() + chars.as_str() }) }) .collect::<String>()
                 ) }; } } slot.to_owned() }
 fn normalize_design_reviewer(value: &str, mapping: &BTreeMap<String, String>) -> String { if mapping.is_empty() { return value.to_owned(); } let values = value .split(',') .map(str::trim) .filter(|part| !part.is_empty()) .map(|part| { mapping .get(part) .cloned() .unwrap_or_else(|| part.to_owned()) })
         .collect::<Vec<_>>(); if values.is_empty() { value.to_owned() } else { values.join(",") } }

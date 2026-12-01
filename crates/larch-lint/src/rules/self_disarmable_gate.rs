@@ -563,12 +563,11 @@ mod tests {
         let valid = fixture(
             "fn assess(meta: Meta, hard: bool) -> bool { let size_diff_raw = hard; if meta.mechanical_churn { // lint-self-disarmable-gate: ok gate owner: plan_quality\n return false; } size_diff_raw }",
         );
-        assert!(
+        assert_eq!(
             SelfDisarmableGateRule
                 .check(&valid.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 }

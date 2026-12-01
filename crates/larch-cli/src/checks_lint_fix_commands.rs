@@ -895,7 +895,7 @@ fn run_lint_fix_impl(request: &LintFixRequest) -> FixOutcome {
         return FixOutcome::failed("checks-log-invalid");
     };
     let ledger_log = ledger_log_path.to_string_lossy().into_owned();
-    let log_size = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
+    let log_size = fs::metadata(&log_path).map_or(0, |meta| meta.len());
     if log_size == 0 {
         return FixOutcome::no_changes();
     }
@@ -977,8 +977,7 @@ fn run_lint_fix_impl(request: &LintFixRequest) -> FixOutcome {
     );
 
     let order = role_default(implement::LINT_FIX_ROLE_ID)
-        .map(|role| role.order)
-        .unwrap_or(&["claude", "codex", "cursor"]);
+        .map_or(&["claude", "codex", "cursor"][..], |role| role.order);
     let mut attempted: Vec<String> = Vec::new();
     let mut remaining_budget: i64 = i64::try_from(order.len()).unwrap_or(3)
         * i64::try_from(FIXER_LANE_TIMEOUT_SEC).unwrap_or(1800);
@@ -1383,21 +1382,12 @@ fn change_fingerprints(changes: &larch_core::ChangeSet) -> BTreeMap<String, Stri
     let mut map = BTreeMap::new();
     for change in changes.entries() {
         let path = String::from_utf8_lossy(change.path.as_bytes()).into_owned();
-        let old = change
-            .old_id
-            .as_ref()
-            .map(ObjectId::to_hex)
-            .unwrap_or_default();
-        let new = change
-            .new_id
-            .as_ref()
-            .map(ObjectId::to_hex)
-            .unwrap_or_default();
+        let old = change.old_id.as_ref().map_or_default(ObjectId::to_hex);
+        let new = change.new_id.as_ref().map_or_default(ObjectId::to_hex);
         let source = change
             .source_path
             .as_ref()
-            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
-            .unwrap_or_default();
+            .map_or_default(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
         map.insert(path, format!("{:?}|{old}|{new}|{source}", change.kind));
     }
     map
@@ -1408,7 +1398,7 @@ fn file_digest(path: &Path) -> String {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => fs::read(path).map_or_else(
             |_| "unreadable".to_owned(),
-            |bytes| format!("{:x}", Sha256::digest(bytes)),
+            |bytes| larch_core::hex_lower(&Sha256::digest(bytes)),
         ),
         _ => "missing".to_owned(),
     }
@@ -1436,8 +1426,7 @@ fn head_change_invalid(
     // `baseline` is an ancestor of `current` iff nothing is in `current..baseline`.
     let is_ancestor = repository
         .commit_count_range(&current.id, &baseline.id)
-        .map(|count| count == 0)
-        .unwrap_or(false);
+        .is_ok_and(|count| count == 0);
     if !is_ancestor {
         return true;
     }
@@ -1637,9 +1626,7 @@ fn larch_git_stage(root: &Path, paths: &[String]) -> bool {
     arguments.push(OsString::from(LARCH_GIT_DOMAIN));
     arguments.push(OsString::from("stage"));
     arguments.extend(paths.iter().map(OsString::from));
-    run_larch_in(root, &arguments)
-        .map(|output| output.status().success())
-        .unwrap_or(false)
+    run_larch_in(root, &arguments).is_ok_and(|output| output.status().success())
 }
 
 /// Commit the staged fix via `larch git commit` (Python `larch git commit`).
@@ -1651,9 +1638,7 @@ fn larch_git_commit(root: &Path, message: &str) -> bool {
             .into_iter()
             .map(OsString::from),
     );
-    run_larch_in(root, &arguments)
-        .map(|output| output.status().success())
-        .unwrap_or(false)
+    run_larch_in(root, &arguments).is_ok_and(|output| output.status().success())
 }
 
 /// Unstage the applied paths after a failed stage/commit (`git reset --quiet -- paths`).
@@ -1771,11 +1756,7 @@ fn run_codex(
     ]);
     let exit = launcher_exit(&arguments, &codex_log);
     let token_record = codex_log.with_extension("log.token-record");
-    if token_record.is_file()
-        && fs::metadata(&token_record)
-            .map(|meta| meta.len() > 0)
-            .unwrap_or(false)
-    {
+    if token_record.is_file() && fs::metadata(&token_record).is_ok_and(|meta| meta.len() > 0) {
         let _ = run_verified_larch(&command_argv(&[
             "token",
             "append-record",
@@ -2136,7 +2117,10 @@ mod tests {
         assert_eq!(submodule_paths(root), vec!["vendor/sub".to_owned()]);
         // No .gitmodules yields no paths.
         let empty = init_repo();
-        assert!(submodule_paths(empty.path()).is_empty());
+        assert_eq!(
+            submodule_paths(empty.path()),
+            [] as [std::string::String; 0]
+        );
     }
 
     fn applied_outcome() -> FixOutcome {
@@ -2204,7 +2188,7 @@ mod tests {
 
     #[test]
     fn resolvers_and_tier_selection() {
-        assert!(!default_repo_root().is_empty());
+        assert_ne!(default_repo_root(), "");
         let request = LintFixRequest {
             site: "step5".to_owned(),
             checks_log: String::new(),
@@ -2453,7 +2437,10 @@ mod tests {
         let repo = init_repo();
         let root = repo.path();
         // A non-existent ref yields an empty committed delta rather than an error.
-        assert!(committed_delta_paths(root, "not-a-ref", "also-not-a-ref").is_empty());
+        assert_eq!(
+            committed_delta_paths(root, "not-a-ref", "also-not-a-ref"),
+            [] as [std::string::String; 0]
+        );
         // reset_hard / restore_path return false on an unresolvable target.
         assert!(!reset_hard(
             root,
@@ -2498,6 +2485,6 @@ mod tests {
             outcome.failure_reason.as_deref(),
             Some("lint-fix-no-selectable-tier")
         );
-        assert!(!outcome.tier_ledger_path.is_empty());
+        assert_ne!(outcome.tier_ledger_path, "");
     }
 }

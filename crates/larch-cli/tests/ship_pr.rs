@@ -36,7 +36,7 @@ fn help_identifies_the_rust_owner() {
         &["ship", "pr", "--help"],
     );
     assert!(rust.status.success());
-    assert!(rust.stderr.is_empty());
+    assert_eq!(rust.stderr, [] as [u8; 0]);
     let stdout = String::from_utf8(rust.stdout).expect("UTF-8 help");
     assert!(stdout.starts_with("usage: cli.py [-h] [--branch BRANCH]"));
     assert!(stdout.contains("Run the Rust ship-pr driver"));
@@ -64,7 +64,7 @@ fn manual_merge_recovery_retains_its_frozen_usage_contract() {
         &["ship", "reconcile-manual-merge", "--help"],
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 help");
     assert!(stdout.starts_with("usage: cli.py ship reconcile-manual-merge"));
     assert!(stdout.ends_with("RECONCILE_STATUS=failed\nERROR=usage\n"));

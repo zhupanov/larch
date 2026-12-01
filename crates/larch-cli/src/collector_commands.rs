@@ -1803,7 +1803,7 @@ mod tests {
         let first = failure_signature("boom at 0xdeadbeef in /tmp/session-1/out.txt\n");
         let second = failure_signature("boom at 0xfeedface in /tmp/session-2/out.txt\n");
         assert_eq!(first, second);
-        assert!(!first.is_empty());
+        assert_ne!(first, "");
         assert_eq!(failure_signature(""), "");
     }
 }

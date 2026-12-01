@@ -138,7 +138,7 @@ pub fn rel_under_tmp(rel: &str, tmp_rel: Option<&str>) -> bool {
 pub fn sha256_file(repo_root: &Path, rel: &str) -> String {
     fs::read(repo_root.join(rel)).map_or_else(
         |_| "missing".to_owned(),
-        |bytes| format!("{:x}", Sha256::digest(bytes)),
+        |bytes| crate::hex_lower(&Sha256::digest(bytes)),
     )
 }
 

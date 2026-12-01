@@ -570,14 +570,11 @@ fn read_lossy(path: &Path) -> Option<String> {
 
 fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path)
-        .map(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
-        .unwrap_or(false)
+        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
 }
 
 fn file_size(path: &Path) -> u64 {
-    fs::metadata(path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0)
+    fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
 /// Port of `_read_source_env_value`.
@@ -1196,7 +1193,7 @@ fn latest_token_ledger(tmpdir: &Path) -> Option<PathBuf> {
             ledgers.push((mtime, path));
         }
     }
-    ledgers.sort_by(|left, right| left.0.cmp(&right.0));
+    ledgers.sort_by_key(|left| left.0);
     ledgers.pop().map(|(_, path)| path)
 }
 
@@ -2294,7 +2291,10 @@ mod tests {
     #[test]
     fn missing_assessment_warnings_track_marker_files() {
         let dir = tempfile::tempdir().expect("tmp");
-        assert!(missing_assessment_summary_warnings(dir.path()).is_empty());
+        assert_eq!(
+            missing_assessment_summary_warnings(dir.path()),
+            [] as [std::string::String; 0]
+        );
         fs::write(dir.path().join(".missing-invariant-assessment-warning"), "").expect("write");
         fs::write(dir.path().join(".missing-guideline-assessment-warning"), "").expect("write");
         assert_eq!(missing_assessment_summary_warnings(dir.path()).len(), 2);

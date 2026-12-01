@@ -475,8 +475,8 @@ mod tests {
         );
         let scan = scan_contains_pins(&root, None);
         assert_eq!(scan.defects, 0);
-        assert!(scan.stdout_lines.is_empty());
-        assert!(scan.stderr_lines.is_empty());
+        assert_eq!(scan.stdout_lines, [] as [std::string::String; 0]);
+        assert_eq!(scan.stderr_lines, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -560,8 +560,8 @@ mod tests {
         let _ = changed.insert("other/file.txt".to_owned());
         let scan = scan_contains_pins(&root, Some(&changed));
         assert_eq!(scan.defects, 0);
-        assert!(scan.stdout_lines.is_empty());
-        assert!(scan.stderr_lines.is_empty());
+        assert_eq!(scan.stdout_lines, [] as [std::string::String; 0]);
+        assert_eq!(scan.stderr_lines, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -610,7 +610,7 @@ mod tests {
 
     #[test]
     fn py_splitlines_matches_python_semantics() {
-        assert!(py_splitlines("").is_empty());
+        assert_eq!(py_splitlines(""), [] as [&str; 0]);
         assert_eq!(py_splitlines("abc"), vec!["abc"]);
         assert_eq!(py_splitlines("abc\n"), vec!["abc"]);
         assert_eq!(py_splitlines("abc\n\n"), vec!["abc", ""]);

@@ -244,7 +244,6 @@ type Bootstrapper<'a> = &'a dyn Fn(
 // ---------------------------------------------------------------------------
 
 /// `debate init`
-#[must_use]
 pub fn init(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -285,7 +284,6 @@ pub fn init(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate round-prep`
-#[must_use]
 pub fn round_prep(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -299,7 +297,6 @@ pub fn round_prep(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate record-turn`
-#[must_use]
 pub fn record_turn(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -343,7 +340,6 @@ pub fn record_turn(arguments: &[OsString]) -> ExitCode {
 ///
 /// Composite of `round-prep` plus one `record-turn` per live external slot
 /// (cursor, then codex), threading fingerprints in-process.
-#[must_use]
 pub fn round_external(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -360,7 +356,6 @@ pub fn round_external(arguments: &[OsString]) -> ExitCode {
 ///
 /// Composite of the claude `record-turn` plus the deterministic round-digest
 /// compose, in-process upsert, and read-back verify.
-#[must_use]
 pub fn round_ingest(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -384,7 +379,6 @@ pub fn round_ingest(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate abort`
-#[must_use]
 pub fn abort(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -398,7 +392,6 @@ pub fn abort(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate adjudication-preview`
-#[must_use]
 pub fn adjudication_preview(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -415,7 +408,6 @@ pub fn adjudication_preview(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate adjudicate`
-#[must_use]
 pub fn adjudicate(arguments: &[OsString]) -> ExitCode {
     let args = match parse_adjudicate_args(arguments) {
         Ok(args) => args,
@@ -429,7 +421,6 @@ pub fn adjudicate(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate synthesize`
-#[must_use]
 pub fn synthesize(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -450,7 +441,6 @@ pub fn synthesize(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate publish-prepare`
-#[must_use]
 pub fn publish_prepare(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -470,7 +460,6 @@ pub fn publish_prepare(arguments: &[OsString]) -> ExitCode {
 ///
 /// Composite of `synthesize`, `publish-prepare`, and the in-process proposal
 /// link, threading the (unchanged) terminal fingerprint internally.
-#[must_use]
 pub fn publish_run(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -491,7 +480,6 @@ pub fn publish_run(arguments: &[OsString]) -> ExitCode {
 ///
 /// Composite of the fixed forward-link comment upsert, its read-back verify,
 /// and the finish title transition.
-#[must_use]
 pub fn publish_finish(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -518,7 +506,6 @@ pub fn publish_finish(arguments: &[OsString]) -> ExitCode {
 ///
 /// Composite of `abort`, the conditional owned-title restore, and the fixed
 /// aborted-comment upsert plus read-back verify.
-#[must_use]
 pub fn abort_run(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -544,7 +531,6 @@ pub fn abort_run(arguments: &[OsString]) -> ExitCode {
 /// Composite of `init` and the start title transition, reporting
 /// `state_created` and `title_adopted` separately so the Step 6 abort funnel
 /// keeps its flags on a partial failure.
-#[must_use]
 pub fn init_run(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_args(
         arguments,
@@ -1738,12 +1724,9 @@ fn record_drop(
 
 /// Remove `slot` from the active round and sub-floor-abort (mirrors `_drop`).
 fn drop_slot(state: &StoredState, slot: &str, round_number: i64, reason: &str) -> StoredState {
-    let event_id = format!(
-        "{:x}",
-        Sha256::digest(
-            format!("{}\0{slot}\0{round_number}\0{reason}", state.fingerprint).as_bytes()
-        )
-    );
+    let event_id = larch_core::hex_lower(&Sha256::digest(
+        format!("{}\0{slot}\0{round_number}\0{reason}", state.fingerprint).as_bytes(),
+    ));
     let Some(active) = state.active_round.as_ref() else {
         return state.clone();
     };
@@ -3277,7 +3260,7 @@ struct SynthesisBackend<'a> {
 
 /// Lowercase hex SHA-256 of `text` (mirrors `_sha256_text`).
 fn sha256_text(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    larch_core::hex_lower(&Sha256::digest(text.as_bytes()))
 }
 
 /// Build the canonical-JSON synthesis payload (mirrors `_synthesis_input`).

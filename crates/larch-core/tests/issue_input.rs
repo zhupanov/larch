@@ -358,12 +358,11 @@ fn the_allocator_reproduces_every_pinned_python_case() {
         .candidates,
         vec![101, 102, 103, 104, 105]
     );
-    assert!(
+    assert_eq!(
         allocate_candidates(0, "CAND 1 100 dup high\n")
-            .candidates
-            .is_empty()
+            .candidates, [] as [u64; 0]
     );
-    assert!(allocate_candidates(5, "").candidates.is_empty());
+    assert_eq!(allocate_candidates(5, "").candidates, [] as [u64; 0]);
 }
 
 #[test]
@@ -451,7 +450,7 @@ fn every_rejected_row_is_reported_with_its_reason() {
             CandidateRowDefect::NonPositiveIssue,
         ]
     );
-    assert!(allocation.candidates.is_empty());
+    assert_eq!(allocation.candidates, [] as [u64; 0]);
     // The diagnostic echoes the row exactly as it arrived, before trimming.
     assert_eq!(
         allocation.dropped[0].message(),

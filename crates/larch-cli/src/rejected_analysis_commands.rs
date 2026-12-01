@@ -68,7 +68,6 @@ struct RecordRequest {
 }
 
 /// Execute `rejected-analysis prepare`.
-#[must_use]
 pub fn prepare(arguments: &[OsString]) -> ExitCode {
     if help_requested(arguments) {
         print!("{PREPARE_HELP}");
@@ -91,7 +90,6 @@ pub fn prepare(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Execute `rejected-analysis ingest-verdict`.
-#[must_use]
 pub fn ingest_verdict(arguments: &[OsString]) -> ExitCode {
     if help_requested(arguments) {
         print!("{INGEST_HELP}");
@@ -158,7 +156,6 @@ pub fn ingest_verdict(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Execute `rejected-analysis finalize`.
-#[must_use]
 pub fn finalize(arguments: &[OsString]) -> ExitCode {
     if help_requested(arguments) {
         print!("{FINALIZE_HELP}");
@@ -206,7 +203,6 @@ pub fn finalize(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Execute `rejected-analysis record`.
-#[must_use]
 pub fn record(arguments: &[OsString]) -> ExitCode {
     if help_requested(arguments) {
         print!("{RECORD_HELP}");

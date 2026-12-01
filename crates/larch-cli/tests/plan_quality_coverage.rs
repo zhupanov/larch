@@ -14,8 +14,7 @@ fn unique_root(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |duration| duration.as_nanos());
     let root = PathBuf::from("/tmp").join(format!(
         "larch-pqc-{label}-{}-{nanos}-{n}",
         std::process::id()
@@ -183,7 +182,7 @@ fn plan_review_step35_help_and_usage_errors_name_larch() {
         String::from_utf8_lossy(&step35_help.stdout),
         "usage: larch plan-review step35 [-h] --design-tmpdir DESIGN_TMPDIR\n\noptions:\n  -h, --help            show this help message and exit\n  --design-tmpdir DESIGN_TMPDIR\n"
     );
-    assert!(step35_help.stderr.is_empty());
+    assert_eq!(step35_help.stderr, [] as [u8; 0]);
 
     let step35_error = larch()
         .args(["plan-review", "step35"])
@@ -216,7 +215,7 @@ fn step2b_postplan_help_precedes_environment_validation() {
         "{postplan_stdout}"
     );
     assert!(!postplan_stdout.contains("cli.py"), "{postplan_stdout}");
-    assert!(postplan_help.stderr.is_empty());
+    assert_eq!(postplan_help.stderr, [] as [u8; 0]);
 
     let delimited_help = larch()
         .args(["design", "step2b-postplan", "--", "--help"])
@@ -225,7 +224,7 @@ fn step2b_postplan_help_precedes_environment_validation() {
         .output()
         .expect("run delimited step2b-postplan help token");
     assert_eq!(delimited_help.status.code(), Some(1));
-    assert!(delimited_help.stdout.is_empty());
+    assert_eq!(delimited_help.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&delimited_help.stderr),
         "/design Step 2b postplan: DESIGN_TMPDIR required\n"

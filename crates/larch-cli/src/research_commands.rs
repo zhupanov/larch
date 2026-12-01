@@ -194,7 +194,6 @@ pub fn compute_banner(path: &Path) -> String {
 }
 
 /// Execute `research banner`.
-#[must_use]
 pub fn banner(arguments: &[OsString]) -> ExitCode {
     let usage = "Usage: banner <lane-status.txt>";
     if is_help(arguments) {
@@ -277,7 +276,6 @@ fn run_planner_core(raw: &Path, output: &Path) -> (&'static str, u8) {
 }
 
 /// Execute `research run-planner`.
-#[must_use]
 pub fn run_planner(arguments: &[OsString]) -> ExitCode {
     let usage = "Usage: run-planner --raw <path> --output <path>";
     if is_help(arguments) {
@@ -296,9 +294,8 @@ pub fn run_planner(arguments: &[OsString]) -> ExitCode {
     let output_path = Path::new(output);
     let (reason, code) = run_planner_core(Path::new(raw), output_path);
     if reason == "success" {
-        let count = fs::read_to_string(output_path)
-            .map(|text| split_text_lines(&text).len())
-            .unwrap_or_default();
+        let count =
+            fs::read_to_string(output_path).map_or_default(|text| split_text_lines(&text).len());
         emit_kv("COUNT", &count.to_string());
         emit_kv("OUTPUT", &output.to_string_lossy());
     } else {
@@ -312,7 +309,6 @@ pub fn run_planner(arguments: &[OsString]) -> ExitCode {
 // ---------------------------------------------------------------------------
 
 /// Execute `research render-findings-batch`.
-#[must_use]
 pub fn render_findings_batch(arguments: &[OsString]) -> ExitCode {
     let usage = "Usage: render-findings-batch --report <path> --output <path> --research-question-file <path> --branch <value> --commit <value>";
     if is_help(arguments) {
@@ -423,7 +419,6 @@ fn utc_timestamp() -> String {
 mod citations;
 
 /// Execute `research validate-citations`.
-#[must_use]
 pub fn validate_citations_command(arguments: &[OsString]) -> ExitCode {
     citations::run(arguments)
 }
@@ -1558,7 +1553,7 @@ fenced body
     #[test]
     fn resolve_public_ips_refuses_localhost_via_the_real_resolver() {
         let (addresses, refusal) = super::resolve_public_ips("localhost", 443, 2, None);
-        assert!(addresses.is_empty());
+        assert_eq!(addresses, [] as [std::string::String; 0]);
         assert_eq!(refusal, Some("ssrf-private-resolved"));
     }
 

@@ -205,7 +205,6 @@ static MECHANICAL_ALTERNATIVE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Dispatch `learn-from-bugs prepare`.
-#[must_use]
 #[allow(clippy::too_many_lines)] // Ordered artifacts and KV output share one compatibility transaction.
 pub fn prepare(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &[
@@ -389,7 +388,6 @@ pub fn prepare(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `learn-from-bugs coverage-index`.
-#[must_use]
 pub fn coverage_index_command(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--root", "--out"];
     if let Some(code) = help_explicit_argument(arguments, true, COVERAGE_USAGE, COVERAGE_PROGRAM) {
@@ -429,7 +427,6 @@ pub fn coverage_index_command(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `learn-from-bugs resolve-zones`.
-#[must_use]
 pub fn resolve_zones(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--zones"];
     const FLAGS: &[&str] = &["--has-explicit-search", "--has-verbal-search"];
@@ -467,7 +464,6 @@ pub fn resolve_zones(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `learn-from-bugs read-state`.
-#[must_use]
 pub fn read_state(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--root"];
     if let Some(code) =
@@ -549,7 +545,6 @@ fn audit_scan_boundary_from_state(state: StateRecord) -> (String, String) {
 }
 
 /// Dispatch `learn-from-bugs write-state`.
-#[must_use]
 #[allow(clippy::too_many_lines)] // Required-option parsing and exact output form one compatibility boundary.
 pub fn write_state(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &[
@@ -667,7 +662,6 @@ pub fn write_state(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `learn-from-bugs check-proposals`.
-#[must_use]
 #[allow(clippy::too_many_lines)] // The durable-state and GitHub checks form one compatibility boundary.
 pub fn check_proposals(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &[
@@ -834,7 +828,6 @@ pub fn check_proposals(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `learn-from-bugs verify-origin`.
-#[must_use]
 pub fn verify_origin(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--root", "--repo"];
     if let Some(code) =
@@ -911,7 +904,6 @@ fn verify_origin_missing() -> ExitCode {
 }
 
 /// Dispatch `learn-from-bugs validate-report`.
-#[must_use]
 pub fn validate_report(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--report", "--headline"];
     if let Some(code) = help_explicit_argument(
@@ -978,7 +970,6 @@ pub fn validate_report(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `learn-from-bugs state-publish`.
-#[must_use]
 #[allow(clippy::too_many_lines)] // It preserves the write-state option and failure wire exactly.
 pub fn state_publish(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &[
@@ -1091,7 +1082,6 @@ fn state_publish_write_failure() -> ExitCode {
 }
 
 /// Dispatch `learn-from-bugs filing-deps`.
-#[must_use]
 pub fn filing_deps(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &[
         "--input-file",
@@ -2369,8 +2359,7 @@ fn scan_rust_lints(directory: &Path) -> Vec<(String, String)> {
             let description = text
                 .lines()
                 .find_map(|line| line.strip_prefix("//!"))
-                .map(str::trim)
-                .unwrap_or_default()
+                .map_or_default(str::trim)
                 .to_owned();
             Some((name, description))
         })
@@ -3574,7 +3563,7 @@ fn write_state_locked(
     }
     let text = serialize_state(&next)?;
     private_atomic_write(path, &text, &locked.parent).map_err(|error| error.to_string())?;
-    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let digest = larch_core::hex_lower(&Sha256::digest(text.as_bytes()));
     Ok((next, digest))
 }
 

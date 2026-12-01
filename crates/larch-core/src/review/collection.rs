@@ -186,13 +186,10 @@ fn normalize_reviewer_label(label: &str) -> String {
         || (label.to_owned(), ""),
         |value| (value.to_owned(), ".txt"),
     );
-    loop {
-        let Some(next) = ["-phase2", "-phase3", "-retry"]
-            .iter()
-            .find_map(|suffix| stem.strip_suffix(suffix))
-        else {
-            break;
-        };
+    while let Some(next) = ["-phase2", "-phase3", "-retry"]
+        .iter()
+        .find_map(|suffix| stem.strip_suffix(suffix))
+    {
         stem = next.to_owned();
     }
     format!("{stem}{extension}")

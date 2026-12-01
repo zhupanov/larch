@@ -78,7 +78,6 @@ struct ValidateMergedState {
 }
 
 /// Dispatch `validate-merged prepare`.
-#[must_use]
 pub fn prepare(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--root", "--run-dir", "--repo", "--max-merges"];
     let parsed = match parse_command(
@@ -124,7 +123,6 @@ pub fn prepare(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `validate-merged ingest-finder`.
-#[must_use]
 pub fn ingest_finder(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--run-dir"];
     let parsed = match parse_command(
@@ -151,7 +149,6 @@ pub fn ingest_finder(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `validate-merged ingest-refuter`.
-#[must_use]
 pub fn ingest_refuter(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--run-dir"];
     let parsed = match parse_command(
@@ -178,7 +175,6 @@ pub fn ingest_refuter(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `validate-merged report`.
-#[must_use]
 pub fn report(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--root", "--run-dir", "--repo", "--state-output"];
     let parsed = match parse_command(
@@ -218,7 +214,6 @@ pub fn report(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Dispatch `validate-merged write-state`.
-#[must_use]
 pub fn write_state(arguments: &[OsString]) -> ExitCode {
     const OPTIONS: &[&str] = &["--root", "--repo", "--state-input", "--expected-digest"];
     let parsed = match parse_command(arguments, OPTIONS, WRITE_USAGE, WRITE_PROGRAM, WRITE_HELP) {
@@ -617,7 +612,7 @@ fn write_state_locked(path: &Path, data: &[u8], expected_digest: &str) -> Result
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("could not write analysis state: {error}"))?;
-    Ok(format!("{:x}", Sha256::digest(data)))
+    Ok(larch_core::hex_lower(&Sha256::digest(data)))
 }
 
 fn resolve_repo(explicit: &str) -> Result<String, String> {
@@ -742,8 +737,7 @@ fn integer_option(
 fn option_text(parsed: &ParsedCommandLine, option: &str) -> String {
     parsed
         .value(option)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 fn path_option(parsed: &ParsedCommandLine, option: &str) -> PathBuf {

@@ -255,8 +255,7 @@ fn configured_git_user_name() -> String {
             )
         })
         .or_else(|| values.last())
-        .map(|value| String::from_utf8_lossy(&value.value).trim().to_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| String::from_utf8_lossy(&value.value).trim().to_owned())
 }
 
 fn user_prefix(user_name: &str) -> String {
@@ -831,8 +830,7 @@ pub fn closes_issue(arguments: &[OsString]) -> ExitCode {
             fs::read_to_string(body_file)
                 .ok()
                 .as_deref()
-                .map(extract_closes_issue)
-                .unwrap_or_default()
+                .map_or_default(extract_closes_issue)
         );
         return ExitCode::SUCCESS;
     }
@@ -860,8 +858,7 @@ pub fn closes_issue(arguments: &[OsString]) -> ExitCode {
         pull_request_for_head(&repo, &head)
             .ok()
             .flatten()
-            .map(|pull_request| extract_closes_issue(pull_request.body()))
-            .unwrap_or_default()
+            .map_or_default(|pull_request| extract_closes_issue(pull_request.body()))
     };
     println!("{issue}");
     ExitCode::SUCCESS

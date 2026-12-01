@@ -1484,9 +1484,7 @@ fn display_path(path: &Path) -> String {
 }
 
 fn text(value: Option<&std::ffi::OsStr>) -> String {
-    value
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    value.map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

@@ -211,7 +211,7 @@ mod tests {
         let allowed = ReviewAuthVerdict::ok();
         assert!(allowed.ok);
         assert_eq!(allowed.rc, 0);
-        assert!(allowed.message.is_empty());
+        assert_eq!(allowed.message, "");
 
         let denied = cursor_preflight_refusal("agent cursor-auth-preflight");
         assert!(!denied.ok);

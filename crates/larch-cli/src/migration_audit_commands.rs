@@ -271,13 +271,13 @@ where
     let timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let transport_policy = GitHubTransportPolicy::migration_audit();
     let remote = with_github_service_policy(transport_policy, async |service, cancellation| {
-        collect_remote_snapshot_with_deadline(
+        Box::pin(collect_remote_snapshot_with_deadline(
             service,
             cancellation,
             &github_repository,
             arguments.chief_issue,
             GitHubTransportPolicy::migration_audit_aggregate_timeout(),
-        )
+        ))
         .await
     })
     .map_err(ServiceFailure::into_detail)?;
@@ -416,11 +416,11 @@ async fn collect_remote_snapshot_with_deadline(
     chief_issue: u64,
     deadline: Duration,
 ) -> Result<RemoteSnapshot, String> {
-    collect_with_deadline(
+    Box::pin(collect_with_deadline(
         cancellation,
         deadline,
         collect_remote_snapshot(service, cancellation, repository, chief_issue),
-    )
+    ))
     .await
 }
 
@@ -1139,8 +1139,11 @@ esac
         });
 
         assert_eq!(snapshot.open_issues.len(), 1);
-        assert!(snapshot.dependencies.is_empty());
-        assert!(snapshot.open_pr_branches.is_empty());
+        assert_eq!(
+            snapshot.dependencies,
+            [] as [larch_core::DependencySnapshot; 0]
+        );
+        assert_eq!(snapshot.open_pr_branches, [] as [std::string::String; 0]);
         let requests = server.finish().expect("completed loopback requests");
         assert_eq!(requests.len(), 2);
         assert!(requests.iter().all(|request| request.method == "GET"));
@@ -1262,7 +1265,10 @@ esac
             .expect("typed snapshot")
         });
 
-        assert!(snapshot.referenced_issues.is_empty());
+        assert_eq!(
+            snapshot.referenced_issues,
+            [] as [larch_core::MigrationIssueSnapshot; 0]
+        );
         let requests = server.finish().expect("completed loopback requests");
         assert_eq!(requests.len(), 3);
     }
@@ -1304,9 +1310,10 @@ esac
 
     #[test]
     fn loopback_snapshot_redacts_transport_failure() {
-        let server = IssueServiceStub::start([
-            IssueServiceExchange::any_json(500, "{}").expect("transport failure")
-        ])
+        // A 500 is transient, so the bounded read retries it on every attempt.
+        let server = IssueServiceStub::start(
+            (0..3).map(|_| IssueServiceExchange::any_json(500, "{}").expect("transport failure")),
+        )
         .expect("start loopback service");
         let service = service_factory(&server);
         let repository = GitHubRepositoryRef::new("o", "r").expect("valid repository");
@@ -1321,7 +1328,7 @@ esac
 
         assert_eq!(error, "issue snapshot unavailable");
         let requests = server.finish().expect("completed loopback requests");
-        assert_eq!(requests.len(), 1);
+        assert_eq!(requests.len(), 3);
         assert!(requests.iter().all(|request| request.method == "GET"));
     }
 

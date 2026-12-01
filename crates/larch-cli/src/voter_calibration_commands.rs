@@ -85,7 +85,6 @@ struct AnalyzeOptions {
 
 /// Analyze voter agreement, severity calibration, and chronic outliers over
 /// one synchronized or explicitly supplied run-log corpus.
-#[must_use]
 pub fn analyze(arguments: &[OsString]) -> ExitCode {
     let options = match parse_analyze(arguments) {
         Ok(options) => options,
@@ -237,18 +236,16 @@ fn parse_analyze(arguments: &[OsString]) -> Result<AnalyzeOptions, ExitCode> {
                     }
                 }
             }
-            "--era" => {
-                if !ERA_CHOICES.contains(&value.as_ref()) {
-                    return Err(usage_error(
-                        USAGE,
-                        PROGRAM,
-                        &format!(
-                            "argument --era: invalid choice: {} (choose from 'all', 'pre', 'post')",
-                            python_repr(&value)
-                        ),
-                        2,
-                    ));
-                }
+            "--era" if !ERA_CHOICES.contains(&value.as_ref()) => {
+                return Err(usage_error(
+                    USAGE,
+                    PROGRAM,
+                    &format!(
+                        "argument --era: invalid choice: {} (choose from 'all', 'pre', 'post')",
+                        python_repr(&value)
+                    ),
+                    2,
+                ));
             }
             _ => {}
         }
@@ -266,8 +263,7 @@ fn parse_analyze(arguments: &[OsString]) -> Result<AnalyzeOptions, ExitCode> {
     let text = |name: &str| {
         parsed
             .value(name)
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|value| value.to_string_lossy().into_owned())
     };
     Ok(AnalyzeOptions {
         log_root_raw: text("--log-root"),
@@ -373,9 +369,7 @@ fn discover(log_root: &Path) -> Vec<DiscoveredFile> {
 }
 
 fn read_text(path: &Path) -> String {
-    fs::read(path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
+    fs::read(path).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn collect_era_corpora(
@@ -565,8 +559,7 @@ fn gh_available() -> bool {
 fn is_executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
     fs::metadata(path)
-        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]

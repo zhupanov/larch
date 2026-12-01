@@ -65,8 +65,8 @@ fn seed_writes_the_frozen_ordered_private_state() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stderr, [] as [u8; 0]);
 
     let expected = format!(
         concat!(
@@ -177,7 +177,7 @@ fn missing_required_arguments_keep_the_argparse_exit_contract() {
         .output()
         .expect("seed command");
     assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.starts_with("usage: cli.py [-h] --tmpdir TMPDIR"));
     assert!(stderr.ends_with(
@@ -209,7 +209,7 @@ fn result_env_command_publishes_the_typed_mixed_case_contract() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     let text = fs::read_to_string(&sink).expect("result env");
     assert!(text.starts_with(
         "outcome=NEEDS_USER_INPUT\nNEEDS_USER_REASON=main-ci-fail\nFAILED_RUN_ID=\nPR_NUMBER=7\n"

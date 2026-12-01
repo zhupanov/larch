@@ -1089,11 +1089,11 @@ fn sha256_file(path: &Path) -> Result<String, CandidateError> {
         }
         digest.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(crate::hex_lower(&digest.finalize()))
 }
 
 fn sha256_text(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    crate::hex_lower(&Sha256::digest(value.as_bytes()))
 }
 
 fn member_json(member: &CandidateMember) -> Value {

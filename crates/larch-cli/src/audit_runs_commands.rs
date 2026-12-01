@@ -163,8 +163,7 @@ fn audit_help(verb: &str) -> ExitCode {
 fn string_option(parsed: &crate::argparse_compat::ParsedCommandLine, name: &str) -> String {
     parsed
         .value(name)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 fn parsed_or_usage(
@@ -288,7 +287,6 @@ fn render_audit_title(skill: &str, pr_list: &str, timestamp: &str) -> Option<Str
 }
 
 /// Print the title wire for one new audit report.
-#[must_use]
 pub fn title(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("title");
@@ -328,7 +326,6 @@ pub fn title(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Exit successfully when a title is one of the audit-report title families.
-#[must_use]
 pub fn title_match(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("title-match");
@@ -465,7 +462,6 @@ fn print_bugs_backlog_nudge_failure(detail: String) {
 }
 
 /// Read the bounded bug backlog and print its non-mutating advisory when needed.
-#[must_use]
 pub fn bugs_backlog_nudge(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("bugs-backlog-nudge");
@@ -637,7 +633,6 @@ async fn close_priors_remote(
 }
 
 /// Close the one unambiguous prior audit report after a new report is filed.
-#[must_use]
 pub fn close_priors(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("close-priors");
@@ -789,7 +784,6 @@ async fn issue_search_remote<S: GitHubService + ?Sized>(
 
 /// Search open and closed issues for proposal classification, excluding only
 /// audit-report noise locally.
-#[must_use]
 pub fn issue_search(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("issue-search");
@@ -1025,7 +1019,6 @@ fn print_fix_merge(report: &FixMergeReport) {
 /// The merged-PR history read is bounded, so a fix PR older than the window
 /// degrades to the zero-candidate `MATCHED_PR=unknown` path — the same
 /// timing-only fallback the skill takes when no PR references the issue.
-#[must_use]
 pub fn fix_merge(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("fix-merge");
@@ -1185,7 +1178,6 @@ fn version_window_decision(shipped: Option<(u64, u64, u64)>, audited: &str) -> b
 }
 
 /// Resolve the first plugin-version bump after an instant from local history.
-#[must_use]
 pub fn version_window(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("version-window");
@@ -1265,7 +1257,6 @@ async fn label_present_remote<S: GitHubService + ?Sized>(
 }
 
 /// Check whether one label exists in the repository, matched exactly.
-#[must_use]
 pub fn label_check(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("label-check");
@@ -1340,7 +1331,6 @@ async fn comment_remote(
 /// Requires `--operator-invoked` and refuses before any network access
 /// without it. The owner applies authorization, outbound redaction, and an
 /// exact comment read-back.
-#[must_use]
 pub fn comment(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("comment");
@@ -1444,7 +1434,6 @@ fn print_preflight(ok: bool, reason: &str, corpus: Option<&Path>) -> ExitCode {
 }
 
 /// Verify the checkout, remote identity, concurrency window, and synchronized corpus.
-#[must_use]
 pub fn preflight(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("preflight");
@@ -1577,8 +1566,7 @@ pub fn preflight(arguments: &[OsString]) -> ExitCode {
                     cancellation,
                 )
                 .await
-                .map(|listed| listed.issues)
-                .unwrap_or_default();
+                .map_or_default(|listed| listed.issues);
             let cutoff = (Utc::now() - Duration::minutes(5)).to_rfc3339();
             if issues
                 .iter()
@@ -1609,7 +1597,6 @@ pub fn preflight(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Print the timestamp used in audit titles from a single UTC instant.
-#[must_use]
 pub fn pacific_timestamp(arguments: &[OsString]) -> ExitCode {
     if !arguments.is_empty() {
         eprintln!("audit-pacific-timestamp.sh: unexpected argument(s)");
@@ -1696,7 +1683,6 @@ fn print_resolved(output: ResolvedPrs) -> ExitCode {
 }
 
 /// Resolve audit PRs without allowing an untyped GitHub API escape hatch.
-#[must_use]
 pub fn resolve_prs(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("resolve-prs");
@@ -1980,7 +1966,6 @@ fn explicit_pr_number(value: &str) -> Option<u64> {
 }
 
 /// Map each comma-separated PR number to a run-log row.
-#[must_use]
 pub fn map_runs(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("map-runs");
@@ -2104,8 +2089,7 @@ pub fn map_runs(arguments: &[OsString]) -> ExitCode {
                 let run_id = design_run_id(&pull.title).unwrap_or_default();
                 let manifest =
                     (!run_id.is_empty()).then(|| root.join(&run_id).join("manifest.json"));
-                let (started, version, _) =
-                    manifest.as_deref().map(manifest_fields).unwrap_or_default();
+                let (started, version, _) = manifest.as_deref().map_or_default(manifest_fields);
                 println!("{number}\t{run_id}\t{started}\t{version}\t");
             }
             Ok(pull) => {
@@ -2270,7 +2254,6 @@ fn manifest_fields(path: &Path) -> (String, String, String) {
 }
 
 /// Aggregate all direct `scan-results-*.ndjson` files into stable report keys.
-#[must_use]
 pub fn compute_counters(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("compute-counters");
@@ -2404,11 +2387,9 @@ pub fn compute_counters(arguments: &[OsString]) -> ExitCode {
         ("GUIDELINE_OUTCOME_DROPPED", totals.guideline_dropped),
         (
             "GUIDELINE_DROP_RATE_BPS",
-            if totals.guideline_runs == 0 {
-                0
-            } else {
-                totals.guideline_dropped * 10_000 / totals.guideline_runs
-            },
+            (totals.guideline_dropped * 10_000)
+                .checked_div(totals.guideline_runs)
+                .unwrap_or(0),
         ),
         ("INVARIANT_OUTCOME_RUNS", totals.invariant_runs),
         ("INVARIANT_OUTCOME_VIOLATION", totals.invariant_violation),
@@ -2482,7 +2463,6 @@ fn number_value(value: Option<&Value>) -> u64 {
 }
 
 /// Scan one archived run and emit one compact JSON object per requested scan.
-#[must_use]
 pub fn scan_run(arguments: &[OsString]) -> ExitCode {
     if wants_help(arguments) {
         return audit_help("scan-run");
@@ -3149,8 +3129,7 @@ fn coder_tool_scan(run_dir: &Path, pr: u64, name: &str) -> Value {
     for round in round_directories(run_dir) {
         let mut tool = manifest_json(&round.join("round-meta.json"))
             .and_then(|meta| meta.get("coder").cloned())
-            .map(|coder| value_string(&coder, "CODER_TOOL"))
-            .unwrap_or_default();
+            .map_or_default(|coder| value_string(&coder, "CODER_TOOL"));
         if tool.is_empty() {
             if let Some(text) = read_text(&round.join("coder.env")) {
                 tool = CODER_TOOL_RE
@@ -3186,15 +3165,13 @@ fn codex_waste_scan(run_dir: &Path, pr: u64, name: &str) -> Value {
     let result_kind = signals
         .iter()
         .find(|signal| value_string(signal, "output_basename") == "codex-generalist-output.txt")
-        .map(|signal| value_string(signal, "result_kind"))
-        .unwrap_or_default();
+        .map_or_default(|signal| value_string(signal, "result_kind"));
     if result_kind.is_empty() {
         return json!({"scan":name,"pr":pr,"result":"skip","detail":"reviewer_signals signal unavailable"});
     }
     let from_wrapper = meta
         .get("wrapper_logs")
-        .map(|logs| value_string(logs, "codex"))
-        .unwrap_or_default();
+        .map_or_default(|logs| value_string(logs, "codex"));
     let elapsed = Regex::new(r"([0-9]+)s elapsed")
         .expect("elapsed regex")
         .captures_iter(&from_wrapper)

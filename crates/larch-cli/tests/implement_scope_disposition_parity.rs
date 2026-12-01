@@ -141,7 +141,7 @@ fn compute_reports_a_high_band_and_requires_disposition_at_half_untouched() {
         fs::read_to_string(fixture.tmpdir.join("plan-coverage-untouched.txt")).expect("inventory"),
         "b.txt\n"
     );
-    assert!(!kv(&stdout, "PLAN_COVERAGE_FINGERPRINT").is_empty());
+    assert_ne!(kv(&stdout, "PLAN_COVERAGE_FINGERPRINT"), "");
 }
 
 #[test]

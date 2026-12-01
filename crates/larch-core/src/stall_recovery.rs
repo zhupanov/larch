@@ -194,7 +194,7 @@ pub fn failure_detail_sidecar_name(resolved: &str, size: u64, prefix: &[u8]) -> 
     let mut digest = Sha256::new();
     digest.update(resolved.as_bytes()); digest.update([0]); digest.update(size.to_string().as_bytes());
     digest.update([0]); digest.update(prefix);
-    let hex = format!("{:x}", digest.finalize());
+    let hex = crate::hex_lower(&digest.finalize());
     format!("stall-recovery-failure-detail-log-{}.truncated.log", &hex[..16])
 }
 /// Render a raw step for the public classification wire.
@@ -489,7 +489,7 @@ fn evidence_digest(evidence: &str) -> String {
 }
 
 #[rustfmt::skip]
-fn sha256_hex(value: &str) -> String { format!("{:x}", Sha256::digest(value.as_bytes())) }
+fn sha256_hex(value: &str) -> String { crate::hex_lower(&Sha256::digest(value.as_bytes())) }
 
 #[must_use]
 pub fn safe_step(value: &str, generic: bool) -> bool {

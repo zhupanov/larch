@@ -1110,7 +1110,7 @@ fn step5c_input_fingerprint_with(
     let Ok(bytes) = read(&source) else {
         return "compute-failed".to_owned();
     };
-    format!("{:x}", Sha256::digest(bytes))
+    larch_core::hex_lower(&Sha256::digest(bytes))
 }
 
 fn step5c_input_fingerprint(design_tmpdir: &Path) -> String {

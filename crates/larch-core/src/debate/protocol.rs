@@ -2897,7 +2897,7 @@ mod state_tests {
         );
         let detection = detect_stalemate_disputes(&proposal, &earlier, &later).expect("detection");
         assert_eq!(detection.status(), StalemateDetectionStatus::Completed);
-        assert!(detection.disputes().is_empty());
+        assert_eq!(detection.disputes(), []);
     }
 
     #[test]
@@ -2907,7 +2907,7 @@ mod state_tests {
         let later = two_slot_round(RoundNumber::Round2, &hold_ledger("v2", &[1]), &[]);
         let detection = detect_stalemate_disputes(&proposal, &earlier, &later).expect("detection");
         assert_eq!(detection.status(), StalemateDetectionStatus::Completed);
-        assert!(detection.disputes().is_empty());
+        assert_eq!(detection.disputes(), []);
     }
 
     #[test]
@@ -2927,7 +2927,7 @@ mod state_tests {
             detection.status(),
             StalemateDetectionStatus::MembershipChanged
         );
-        assert!(detection.disputes().is_empty());
+        assert_eq!(detection.disputes(), []);
     }
 
     #[test]
@@ -3137,7 +3137,7 @@ mod state_tests {
             round2_submit.phase(),
             Some(NonterminalPhase::AwaitingAdjudication)
         );
-        assert!(!round2_submit.disputes().is_empty());
+        assert_ne!(round2_submit.disputes(), []);
     }
 
     #[test]
@@ -3177,7 +3177,7 @@ mod state_tests {
             await_abort.terminal_outcome(),
             Some(TerminalOutcome::Aborted)
         );
-        assert!(await_abort.disputes().is_empty());
+        assert_eq!(await_abort.disputes(), []);
 
         let unconverged = proposal_unconverged();
         assert_eq!(unconverged.phase(), Some(NonterminalPhase::Unconverged));

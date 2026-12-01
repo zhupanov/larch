@@ -408,7 +408,7 @@ pub fn render_dialectic_candidates_pretty(
 /// SHA-256 identity of exact `plan.txt` bytes.
 #[must_use]
 pub fn dialectic_plan_fingerprint(plan: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(plan))
+    crate::hex_lower(&Sha256::digest(plan))
 }
 
 fn is_python_word(character: char) -> bool {

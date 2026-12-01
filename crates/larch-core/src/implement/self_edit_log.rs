@@ -85,7 +85,7 @@ pub fn file_sha256(repo_root: &Path, rel: &str) -> String {
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
             fs::read(&target).map_or_else(
                 |_| "unreadable".to_owned(),
-                |bytes| format!("{:x}", Sha256::digest(bytes)),
+                |bytes| crate::hex_lower(&Sha256::digest(bytes)),
             )
         }
         Ok(_) | Err(_) => "missing".to_owned(),
@@ -264,7 +264,10 @@ mod tests {
         assert_eq!(records[0].path, "a.py");
         assert_eq!(records[0].recorded_epoch_s, 1);
         assert_eq!(records[1].source, "s2");
-        assert!(read_self_edits(&root.path().join("absent")).is_empty());
+        assert_eq!(
+            read_self_edits(&root.path().join("absent")),
+            [] as [crate::implement::self_edit_log::SelfEditRecord; 0]
+        );
     }
 
     #[test]

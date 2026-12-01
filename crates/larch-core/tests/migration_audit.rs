@@ -406,7 +406,7 @@ fn historical_evidence_is_report_only_and_inherits_the_chief() {
     ] {
         assert!(rendered.contains(needle), "{rendered}");
     }
-    assert!(report.findings.is_empty());
+    assert_eq!(report.findings, [] as [larch_core::AggregateFinding; 0]);
     assert_eq!(report.issues.len(), 4);
 }
 
@@ -676,7 +676,7 @@ fn audit_reports_stale_leases_historical_budget_defects_and_ambiguous_evidence()
             "unissue migration-audit must not count as a command.",
         ),
     );
-    assert!(
+    assert_eq!(
         build_command_audit_issue(
             &command_issue,
             false,
@@ -686,8 +686,7 @@ fn audit_reports_stale_leases_historical_budget_defects_and_ambiguous_evidence()
             }],
         )
         .expect("command audit issue")
-        .plan_commands
-        .is_empty()
+        .plan_commands, [] as [larch_core::CommandAuditKey; 0]
     );
 }
 

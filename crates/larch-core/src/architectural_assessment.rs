@@ -323,7 +323,7 @@ pub fn persist_preparation_diff(
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::hex_lower(&Sha256::digest(bytes))
 }
 
 /// Return true only when every changed path is proven outside architectural scope.
@@ -1406,13 +1406,8 @@ fn outcome_valid(
         .get("ASSESSED_HEAD_SHA")
         .filter(|value| !value.is_empty())
         .or_else(|| metadata.get("HEAD_SHA"))
-        .map(String::as_str)
-        .unwrap_or_default();
-    base == metadata
-        .get("BASE_REF")
-        .map(String::as_str)
-        .unwrap_or_default()
-        && head == expected_head
+        .map_or_default(String::as_str);
+    base == metadata.get("BASE_REF").map_or_default(String::as_str) && head == expected_head
 }
 
 /// Whether a durable note is consumable for the covered HEAD.
@@ -3502,7 +3497,10 @@ mod tests {
         let git = FakeGit::new(HEAD_A, DOCS_DIFF).with_base_remote("upstream");
         let (statuses, pending) =
             materialize(&["guidelines"], &repo, &tmpdir, &git).expect("fork materialization");
-        assert!(pending.is_empty());
+        assert_eq!(
+            pending,
+            [] as [crate::architectural_assessment::MaterializedEvidence; 0]
+        );
         assert_eq!(statuses["guidelines"], "deterministic-clean");
         let metadata =
             read_env_lenient(&durable_note_env_path(&tmpdir, AssessmentKind::Guidelines));
@@ -3528,7 +3526,10 @@ mod tests {
         let (statuses, pending) =
             materialize(&["guidelines"], &repo, &tmpdir, &git).expect("rematerialize");
 
-        assert!(pending.is_empty());
+        assert_eq!(
+            pending,
+            [] as [crate::architectural_assessment::MaterializedEvidence; 0]
+        );
         assert_eq!(statuses["guidelines"], "deterministic-clean");
         let metadata =
             read_env_lenient(&durable_note_env_path(&tmpdir, AssessmentKind::Guidelines));
@@ -4204,7 +4205,10 @@ mod tests {
         let git = FakeGit::new(HEAD_A, DOCS_DIFF);
         let (statuses, pending) =
             materialize(&["guidelines"], &repo, &tmpdir, &git).expect("handled");
-        assert!(pending.is_empty());
+        assert_eq!(
+            pending,
+            [] as [crate::architectural_assessment::MaterializedEvidence; 0]
+        );
         assert_eq!(
             statuses.get("guidelines").map(String::as_str),
             Some("handled")

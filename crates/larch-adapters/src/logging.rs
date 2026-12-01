@@ -328,7 +328,7 @@ mod tests {
             .expect_err("multiline value should fail");
 
         assert_eq!(error.kind(), LoggingErrorKind::InvalidContractValue);
-        assert!(channels.contract.is_empty());
+        assert_eq!(channels.contract, [] as [u8; 0]);
     }
 
     #[test]
@@ -359,7 +359,7 @@ mod tests {
     #[test]
     fn breadcrumb_is_structured_jsonl() {
         let breadcrumb = Breadcrumb::new(
-            SystemTime::UNIX_EPOCH + Duration::from_secs(86_400),
+            SystemTime::UNIX_EPOCH + Duration::from_hours(24),
             Some(RunId::parse("run-abc").expect("run ID should parse")),
             "ship",
             "checks",

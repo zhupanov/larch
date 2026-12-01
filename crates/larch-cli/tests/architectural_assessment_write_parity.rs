@@ -106,7 +106,7 @@ fn repository(tmp: &Path) -> PathBuf {
 }
 
 fn fingerprint(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    larch_core::hex_lower(&Sha256::digest(text.as_bytes()))
 }
 
 fn assert_staged_artifacts(

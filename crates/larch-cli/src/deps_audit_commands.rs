@@ -1125,8 +1125,7 @@ impl ApplyReceipt {
 fn plan_rows<'plan>(plan: &'plan Value, key: &str) -> Vec<&'plan Value> {
     plan.get(key)
         .and_then(Value::as_array)
-        .map(|rows| rows.iter().filter(|row| row.is_object()).collect())
-        .unwrap_or_default()
+        .map_or_default(|rows| rows.iter().filter(|row| row.is_object()).collect())
 }
 
 fn outside_snapshot(snapshot: Option<&BTreeSet<u64>>, issue: u64) -> bool {

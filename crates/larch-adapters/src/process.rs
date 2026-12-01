@@ -921,7 +921,7 @@ mod tests {
 
         assert!(output.status().success());
         assert!(String::from_utf8_lossy(output.stdout()).starts_with("git version "));
-        assert!(output.stderr().is_empty());
+        assert_eq!(output.stderr(), [] as [u8; 0]);
         let event_kinds = {
             let events = observer.0.lock().expect("observer lock");
             (

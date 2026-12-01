@@ -488,10 +488,7 @@ fn run_merge_loop(
                     context,
                     number,
                     url,
-                    fields
-                        .get("FAILED_RUN_ID")
-                        .map(String::as_str)
-                        .unwrap_or_default(),
+                    fields.get("FAILED_RUN_ID").map_or_default(String::as_str),
                 );
             }
             "merge" => {
@@ -642,7 +639,7 @@ fn classify_merge(fields: &BTreeMap<String, String>) -> Result<MergeDisposition,
         .map(String::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "missing result field: MERGE_RESULT".to_owned())?;
-    let detail = safe_detail(fields.get("ERROR").map(String::as_str).unwrap_or_default());
+    let detail = safe_detail(fields.get("ERROR").map_or_default(String::as_str));
     Ok(match result {
         "merged" | "admin_merged" | "already_merged" => MergeDisposition::Merged(result.to_owned()),
         "queued" => MergeDisposition::Queued,
@@ -985,8 +982,7 @@ fn main_health_gate(
     let detail = safe_detail(
         fields
             .get("MAIN_HEALTH_DETAIL")
-            .map(String::as_str)
-            .unwrap_or_default(),
+            .map_or_default(String::as_str),
     );
     if status == "fail" {
         if !postmerge && main_health_repair_covers(context, &failed_run_id, &health_head) {
@@ -1162,7 +1158,7 @@ fn rerun_postmerge_failure(
             ..ShipResult::default()
         }));
     }
-    let error = safe_detail(fields.get("ERROR").map(String::as_str).unwrap_or_default());
+    let error = safe_detail(fields.get("ERROR").map_or_default(String::as_str));
     if !error.is_empty() {
         patch_state(
             context,
@@ -1209,9 +1205,7 @@ fn governance_gate(context: &ShipPrContext, repo_root: &Path) -> Result<(), Driv
     );
     let output = delegate_larch_with_options(&arguments, &[], Duration::from_secs(180))
         .map_err(|error| DriverFailure::Result(stalled(error)))?;
-    let receipt_base = parse_receipt(&issue.body)
-        .map(|receipt| receipt.base_sha)
-        .unwrap_or_default();
+    let receipt_base = parse_receipt(&issue.body).map_or_default(|receipt| receipt.base_sha);
     route_governance_outcome(
         context,
         &parse_governance_gate_output(output.stdout(), output.stderr()),
@@ -1594,9 +1588,9 @@ impl ShipPrContext {
                     || {
                         arg(option).map_or_else(
                             || {
-                                env_names.iter().any(|name| {
-                                    env::var(name).ok().is_some_and(|value| truthy(&value))
-                                })
+                                env_names
+                                    .iter()
+                                    .any(|name| env::var(name).is_ok_and(|value| truthy(&value)))
                             },
                             |argument| truthy(&argument),
                         )
@@ -1700,8 +1694,7 @@ pub fn head_subject(repository: &GixRepository, head: &larch_core::ObjectId) -> 
         .walk_commits(head, 1)
         .ok()
         .and_then(|commits| commits.first().map(|commit| commit.subject.clone()))
-        .map(|subject| String::from_utf8_lossy(&subject).trim().to_owned())
-        .unwrap_or_default()
+        .map_or_default(|subject| String::from_utf8_lossy(&subject).trim().to_owned())
 }
 
 fn prepare_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
@@ -1759,14 +1752,13 @@ fn prepare_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), Drive
     let files = GixRepository::open(repo_root)
         .ok()
         .and_then(|repository| repository.local_status(&StatusOptions::default()).ok())
-        .map(|status| {
+        .map_or_default(|status| {
             status
                 .unmerged
                 .iter()
                 .map(|entry| String::from_utf8_lossy(entry.path.as_bytes()).into_owned())
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
     let detail = if files.is_empty() {
         "rebase failed".to_owned()
     } else {

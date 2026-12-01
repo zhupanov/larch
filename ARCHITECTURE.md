@@ -171,7 +171,8 @@ work:
   use the embedded GitHub Sigstore root and require GitHub's release identity,
   timestamp evidence, tag, commit, repository, and exact final asset set.
   `sigstore-verify`, `sigstore-types`, and `sigstore-trust-root` are pinned at
-  `0.11.0` with default features disabled. `snap` is pinned at `1.1.2` for the
+  `0.17.0` with default features disabled; `sigstore-verify` enables only its
+  `aws-lc-rs` cryptography provider. `snap` is pinned at `1.1.2` for the
   API's bounded bundle encoding. Trust-root or verifier updates require the
   normal central dependency review and both checked-in cryptographic fixtures.
 - Google code uses larch-owned core ports and official Rust clients with

@@ -793,7 +793,7 @@ pub fn assemble_issue_body(
         .copied()
         .filter(|section| section.priority != SectionPriority::Banner)
         .collect();
-    candidates.sort_by(|left, right| right.priority.cmp(&left.priority));
+    candidates.sort_by_key(|left| std::cmp::Reverse(left.priority));
     let mut body = redacted;
     for candidate in candidates {
         if let Some(index) = kept

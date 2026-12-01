@@ -83,7 +83,6 @@ struct Prepared {
 // ---------------------------------------------------------------------------
 
 /// `debate issue-prepare`
-#[must_use]
 pub fn issue_prepare(arguments: &[OsString]) -> ExitCode {
     let (line, code) = match run_issue_prepare(arguments) {
         Ok(prepared) => (
@@ -114,7 +113,6 @@ pub fn issue_prepare(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate title-transition`
-#[must_use]
 pub fn title_transition(arguments: &[OsString]) -> ExitCode {
     let (line, code) = match run_title_transition(arguments) {
         Ok((changed, owned, updated_at)) => (
@@ -138,7 +136,6 @@ pub fn title_transition(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate proposal-link`
-#[must_use]
 pub fn proposal_link(arguments: &[OsString]) -> ExitCode {
     let (line, code) = match run_proposal_link(arguments) {
         Ok(artifact) => (
@@ -158,7 +155,6 @@ pub fn proposal_link(arguments: &[OsString]) -> ExitCode {
 }
 
 /// `debate comment-verify`
-#[must_use]
 pub fn comment_verify(arguments: &[OsString]) -> ExitCode {
     let (line, code) = match run_comment_verify(arguments) {
         Ok(comment_id) => (

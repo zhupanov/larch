@@ -48,7 +48,7 @@ fn argument_streams_retain_the_frozen_python_contract() {
     ] {
         let output = run(arguments);
         assert_eq!(output.status.code(), Some(code));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, [] as [u8; 0]);
         assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
     }
 }
@@ -68,7 +68,7 @@ fn repository_preflight_failure_is_stderr_only() {
         directory.path(),
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         "ERROR: not inside a Git working repository\n"

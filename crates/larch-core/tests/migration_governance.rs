@@ -126,7 +126,7 @@ fn freshness_is_snapshot_only_and_detects_each_drift() {
         scope('b', "one", "new"),
     );
     assert!(missing_receipt.ok());
-    assert!(missing_receipt.reasons.is_empty());
+    assert_eq!(missing_receipt.reasons, [] as [std::string::String; 0]);
     assert!(
         freshness(
             &body,
@@ -297,7 +297,7 @@ fn owner_reuse_accepts_missing_receipts_only_for_valid_source_plans() {
         now: Utc.with_ymd_and_hms(2026, 7, 19, 13, 0, 0).unwrap(),
         repository: RepositoryName::parse("owner/repo").unwrap(),
     };
-    assert!(evaluate_owner_admission(&request).reasons.is_empty());
+    assert_eq!(evaluate_owner_admission(&request).reasons, [] as [std::string::String; 0]);
     let malformed_receipt = OwnerAdmissionRequest {
         reuse_sources: vec![GovernanceIssueSnapshot {
             body: format!("{source_draft}\n<!-- larch:plan-receipt -->\n"),

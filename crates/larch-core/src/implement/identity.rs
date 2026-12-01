@@ -185,7 +185,7 @@ pub fn compute_identity(
     hasher.update(untracked_blob);
     Ok(ChecksInputIdentity {
         head_sha: facts.head_sha.clone(),
-        tree_fingerprint: format!("{:x}", hasher.finalize()),
+        tree_fingerprint: crate::hex_lower(&hasher.finalize()),
         fingerprint_schema: CHECKS_INPUT_FP_SCHEMA_V1.to_owned(),
         repo_root,
     })
@@ -212,7 +212,7 @@ fn untracked_content_blob(
         }
         let bytes = fs::read(&path)
             .map_err(|_| ChecksIdentityError::new(format!("untracked path unreadable: {rel}")))?;
-        hasher.update(format!("{:x}", Sha256::digest(bytes)).as_bytes());
+        hasher.update(crate::hex_lower(&Sha256::digest(bytes)).as_bytes());
         hasher.update(b"\0");
     }
     Ok(hasher.finalize().into())
@@ -424,9 +424,8 @@ pub fn session_repo_root(implement_tmpdir: &Path) -> Result<String, ChecksIdenti
             "session-env.sh is missing or unsafe",
         ));
     }
-    let text = fs::read(&session)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+    let text =
+        fs::read(&session).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let raw = first_kv_value(&text, "REPO_ROOT")
         .unwrap_or_default()
         .trim()

@@ -194,7 +194,7 @@ pub fn difficulty_line(data: &Map<String, Value>) -> String {
                     return python_repr(item);
                 };
                 let field = |key: &str| row.get(key).map_or_else(|| "?".to_owned(), python_repr);
-                let trigger = row.get("trigger").map(python_repr).unwrap_or_default();
+                let trigger = row.get("trigger").map_or_default(python_repr);
                 let suffix = if trigger.is_empty() {
                     String::new()
                 } else {
@@ -1149,7 +1149,10 @@ escalated r2 MODERATE->HARD panel, panel skipped: trivial"
 
     #[test]
     fn empty_report_yields_no_pricing_flags() {
-        assert!(token_argv_from_report(&Map::new()).is_empty());
+        assert_eq!(
+            token_argv_from_report(&Map::new()),
+            [] as [std::string::String; 0]
+        );
     }
 
     #[test]

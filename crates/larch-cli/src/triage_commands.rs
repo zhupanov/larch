@@ -2089,30 +2089,37 @@ mod tests {
     }
 
     impl IssueEffects for FakeEffects {
-        async fn read(&self, issue: u64) -> Result<TriageSnapshot, TriageError> {
+        fn read(&self, issue: u64) -> impl Future<Output = Result<TriageSnapshot, TriageError>> {
             let mut reads = self.reads.lock().expect("reads lock");
             if reads.is_empty() {
-                return Err(TriageError::new(
+                return std::future::ready(Err(TriageError::new(
                     format!("fixture ran out of reads for issue {issue}"),
                     EXIT_MUTATION,
-                ));
+                )));
             }
-            Ok(reads.remove(0))
+            std::future::ready(Ok(reads.remove(0)))
         }
 
-        async fn mutate(&self, request: &IssueMutationRequest) -> Result<(), TriageError> {
+        fn mutate(
+            &self,
+            request: &IssueMutationRequest,
+        ) -> impl Future<Output = Result<(), TriageError>> {
             self.record(format!("mutate:{:?}", request.fields));
-            Ok(())
+            std::future::ready(Ok(()))
         }
 
-        async fn comment(&self, _issue: u64, body: &str) -> Result<(), TriageError> {
+        fn comment(
+            &self,
+            _issue: u64,
+            body: &str,
+        ) -> impl Future<Output = Result<(), TriageError>> {
             self.record(format!("comment:{body}"));
-            Ok(())
+            std::future::ready(Ok(()))
         }
 
-        async fn close(&self, _issue: u64) -> Result<(), TriageError> {
+        fn close(&self, _issue: u64) -> impl Future<Output = Result<(), TriageError>> {
             self.record("close".to_owned());
-            Ok(())
+            std::future::ready(Ok(()))
         }
     }
 
@@ -2262,7 +2269,7 @@ mod tests {
         let error = run_verdict(&effects, &request("valid", "Corrected.", None)).unwrap_err();
 
         assert_eq!(error.code, EXIT_PROTECTED);
-        assert!(effects.writes().is_empty());
+        assert_eq!(effects.writes(), [] as [std::string::String; 0]);
     }
 
     #[test]

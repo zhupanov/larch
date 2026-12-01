@@ -130,19 +130,12 @@ mod tests {
     use crate::{ProcessError, ProcessFuture, ProcessOutput, ProcessStatus};
     use std::{
         future::{self, Future},
-        sync::{Arc, Mutex},
-        task::{Context, Poll, Wake, Waker},
+        sync::Mutex,
+        task::{Context, Poll, Waker},
     };
 
-    struct NoopWake;
-
-    impl Wake for NoopWake {
-        fn wake(self: Arc<Self>) {}
-    }
-
     fn block_on<F: Future>(future: F) -> F::Output {
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         let mut future = Box::pin(future);
         loop {
             match future.as_mut().poll(&mut context) {
@@ -218,8 +211,11 @@ mod tests {
             requests[0].program(),
             &ExternalProgram::GitHub(GitHubCliOperation::AuthToken)
         );
-        assert!(requests[0].arguments().is_empty());
-        assert!(requests[0].environment().is_empty());
+        assert_eq!(requests[0].arguments(), [] as [std::ffi::OsString; 0]);
+        assert_eq!(
+            requests[0].environment(),
+            [] as [(crate::process::ChildEnvironment, std::ffi::OsString); 0]
+        );
         let mut arguments = requests[0].arguments().to_vec();
         requests[0].program().append_fixed_arguments(&mut arguments);
         assert_eq!(

@@ -90,9 +90,7 @@ pub fn write_collector_failure_log(
     structured_record: &str,
     output: &crate::ConfinedPath,
 ) -> Result<(), FileIoError> {
-    let reviewer_label = reviewer_file
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
+    let reviewer_label = reviewer_file.map_or_default(|path| path.display().to_string());
     let mut body = format!("## Structured collector record\n\n{structured_record}\n\n");
     body.push_str(&collector_section(
         &format!("Reviewer output ({reviewer_label})"),

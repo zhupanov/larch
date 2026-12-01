@@ -330,8 +330,7 @@ fn parse_kv(text: &str) -> BTreeMap<String, String> {
             ..ParseOptions::legacy()
         },
     )
-    .map(|document| document.select(DuplicatePolicy::First))
-    .unwrap_or_default()
+    .map_or_default(|document| document.select(DuplicatePolicy::First))
 }
 
 fn parse_nonnegative(value: &str) -> usize {
@@ -519,7 +518,7 @@ fn read_proposer_map(path: &Path) -> ProposerMap {
 }
 
 fn sha256_hex(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    larch_core::hex_lower(&Sha256::digest(text.as_bytes()))
 }
 
 fn validate_proposer_map_for_neutralized_ballot(
@@ -535,8 +534,7 @@ fn validate_proposer_map_for_neutralized_ballot(
     let neutral_stamp = rows
         .lines()
         .find_map(|line| line.strip_prefix("# neutral_ballot_sha256="))
-        .map(str::trim)
-        .unwrap_or_default();
+        .map_or_default(str::trim);
     if neutral_stamp.is_empty() {
         return Err("proposer map missing neutral_ballot_sha256 stamp".to_owned());
     }
@@ -874,7 +872,7 @@ fn agreement_observations(
     severities: &[String],
 ) -> Vec<VoterObservation> {
     larch_core::voter_agreement_row_from_panel(result, voter_votes, "code-review", severities)
-        .map(|row| {
+        .map_or_default(|row| {
             row.voters
                 .into_iter()
                 .map(|voter| VoterObservation {
@@ -888,7 +886,6 @@ fn agreement_observations(
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 #[derive(Default)]

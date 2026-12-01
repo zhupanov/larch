@@ -1873,7 +1873,7 @@ pub fn materialize_truncated_failure_detail_log(
     digest.update(size.to_string().as_bytes());
     digest.update([0]);
     digest.update(&prefix);
-    let fingerprint = format!("{:x}", digest.finalize());
+    let fingerprint = larch_core::hex_lower(&digest.finalize());
     let name = format!(
         "stall-recovery-failure-detail-log-{}.truncated.log",
         &fingerprint[..16]
@@ -2346,10 +2346,10 @@ fn validate_local_path(root: &TemporaryRoot, path: &Path, write: bool) -> Result
 }
 
 #[rustfmt::skip]
-fn read_state_map(path: &Path) -> BTreeMap<String, String> { if !path.is_file() { return BTreeMap::new(); } let Ok(text) = read_lossy(path) else { return BTreeMap::new(); }; let mut options = ParseOptions::legacy(); options.cr_strip = CrStrip::Both; KvDocument::parse(&text, options).map(|document| document.rows().iter().map(|row| (row.key().to_owned(), row.value().to_owned())).collect()).unwrap_or_default() }
+fn read_state_map(path: &Path) -> BTreeMap<String, String> { if !path.is_file() { return BTreeMap::new(); } let Ok(text) = read_lossy(path) else { return BTreeMap::new(); }; let mut options = ParseOptions::legacy(); options.cr_strip = CrStrip::Both; KvDocument::parse(&text, options).map_or_default(|document| document.rows().iter().map(|row| (row.key().to_owned(), row.value().to_owned())).collect()) }
 
 #[rustfmt::skip]
-fn read_terminal_state_map(path: &Path) -> BTreeMap<String, String> { let Ok(text) = read_lossy(path) else { return BTreeMap::new(); }; let normalized = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect::<Vec<_>>().join("\n"); KvDocument::parse(&normalized, ParseOptions::environment()).map(|document| document.rows().iter().map(|row| (row.key().to_owned(), row.value().to_owned())).collect()).unwrap_or_default() }
+fn read_terminal_state_map(path: &Path) -> BTreeMap<String, String> { let Ok(text) = read_lossy(path) else { return BTreeMap::new(); }; let normalized = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect::<Vec<_>>().join("\n"); KvDocument::parse(&normalized, ParseOptions::environment()).map_or_default(|document| document.rows().iter().map(|row| (row.key().to_owned(), row.value().to_owned())).collect()) }
 
 #[rustfmt::skip]
 fn write_rows<'a>(root: &TemporaryRoot, path: &Path, rows: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), StallRecoveryError> {
@@ -2812,9 +2812,9 @@ mod tests {
                 let state = fs::read_to_string(temp.path().join(name)).expect("cleared state");
                 assert!(state.contains(&format!("KEEP_{index}=yes\n")));
                 assert_eq!(super::read_last_value(&state, "STALL_TRACKING"), "false");
-                assert!(super::read_last_value(&state, "STALL_STEP").is_empty());
-                assert!(super::read_last_value(&state, "BAIL_REASON").is_empty());
-                assert!(super::read_last_value(&state, "IMPLEMENT_BAIL_REASON").is_empty());
+                assert_eq!(super::read_last_value(&state, "STALL_STEP"), "");
+                assert_eq!(super::read_last_value(&state, "BAIL_REASON"), "");
+                assert_eq!(super::read_last_value(&state, "IMPLEMENT_BAIL_REASON"), "");
                 assert_eq!(super::read_last_value(&state, "EXIT_CODE"), "unknown");
             }
             assert!(

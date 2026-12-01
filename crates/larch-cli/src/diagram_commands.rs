@@ -937,8 +937,7 @@ fn diagram_stderr_from_sidecar(raw: &Path, fallback: &str) -> String {
     let mut sidecar = raw.as_os_str().to_owned();
     sidecar.push(".stderr");
     let text = fs::read(PathBuf::from(sidecar))
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+        .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     if text.is_empty() {
         fallback.to_owned()
     } else {

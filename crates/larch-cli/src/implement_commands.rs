@@ -764,8 +764,7 @@ fn help_or_refusal(
 fn option_value(parsed: &ParsedCommandLine, option: &str) -> String {
     parsed
         .value(option)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 /// Return the supplied option, falling back to one environment variable.
@@ -1229,7 +1228,7 @@ mod tests {
         assert_eq!(clone_tag(&arguments(&["-h"])), ExitCode::SUCCESS);
         assert_eq!(clone_tag(&arguments(&["surplus"])), ExitCode::from(2));
         assert_eq!(clone_tag(&arguments(&["--help=1"])), ExitCode::from(2));
-        assert!(!derive_clone_tag_full().is_empty());
+        assert_ne!(derive_clone_tag_full(), "");
     }
 
     #[test]
@@ -2031,8 +2030,8 @@ mod tests {
             rows.iter()
                 .any(|(key, _value)| *key == ChildEnvironment::LarchClaudePid)
         );
-        assert!(session_child_environment(None).len() == 1);
-        assert!(!claude_pid().is_empty());
+        assert_eq!(session_child_environment(None).len(), 1);
+        assert_ne!(claude_pid(), "");
         let _reachable = on_path("sh");
     }
 

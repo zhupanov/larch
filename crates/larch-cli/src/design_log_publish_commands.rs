@@ -61,7 +61,6 @@ struct LogPublishRequest {
 }
 
 /// Entry point for `larch design log-publish`.
-#[must_use]
 pub fn log_publish_main(arguments: &[OsString]) -> ExitCode {
     let Some(request) = parse_arguments(arguments) else {
         return ExitCode::from(1);
@@ -387,8 +386,7 @@ fn publish_design_logs(
         }
         if path
             .symlink_metadata()
-            .map(|meta| meta.file_type().is_symlink())
-            .unwrap_or(false)
+            .is_ok_and(|meta| meta.file_type().is_symlink())
         {
             continue;
         }
@@ -527,8 +525,7 @@ fn copy_tree_redacted(source: &Path, dest: &Path) -> Result<(bool, u64), SecretS
             let child = entry.path();
             if child
                 .symlink_metadata()
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false)
+                .is_ok_and(|m| m.file_type().is_symlink())
             {
                 continue;
             }
@@ -602,9 +599,7 @@ fn record_one_assessment_warning(
     let knowledge_path = repo_root.join(knowledge_file);
     let knowledge_present = knowledge_path.is_file() && !knowledge_path.is_symlink();
     let knowledge_nonempty = if require_nonempty {
-        fs::read_to_string(&knowledge_path)
-            .map(|text| !text.trim().is_empty())
-            .unwrap_or(false)
+        fs::read_to_string(&knowledge_path).is_ok_and(|text| !text.trim().is_empty())
     } else {
         true
     };
@@ -614,8 +609,7 @@ fn record_one_assessment_warning(
         artifact_path.is_file(),
         artifact_path
             .symlink_metadata()
-            .map(|meta| meta.file_type().is_symlink())
-            .unwrap_or(false),
+            .is_ok_and(|meta| meta.file_type().is_symlink()),
     );
     if !required || present {
         return;

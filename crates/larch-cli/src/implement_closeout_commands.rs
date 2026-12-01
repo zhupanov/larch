@@ -360,8 +360,7 @@ fn execute_slack(context: &CloseoutContext) -> Result<(), String> {
     let _ignored = write_text(&log, "");
     let webhook_environment = env::var_os(LARCH_SLACK_WEBHOOK_URL)
         .filter(|value| !value.is_empty())
-        .map(|value| vec![(ChildEnvironment::LarchSlackWebhookUrl, value)])
-        .unwrap_or_default();
+        .map_or_default(|value| vec![(ChildEnvironment::LarchSlackWebhookUrl, value)]);
     let output = context.run_with_environment(
         [
             "slack".into(),

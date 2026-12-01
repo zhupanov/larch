@@ -287,9 +287,7 @@ fn parse_clap_default(attribute: &Attribute, inferred_long: bool) -> Option<Stri
             // is timing-owned only when it is exactly `--timing-task-kind`.
             if let Ok(value) = meta.value() {
                 timing_long = value
-                    .parse::<LitStr>()
-                    .ok()
-                    .is_some_and(|literal| literal.value() == "timing-task-kind");
+                    .parse::<LitStr>().is_ok_and(|literal| literal.value() == "timing-task-kind");
             }
         } else if meta.path.is_ident("default_value") {
             default = meta.value()?.parse::<LitStr>().ok().map(|value| value.value());

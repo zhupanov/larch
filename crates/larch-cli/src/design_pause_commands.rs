@@ -240,13 +240,11 @@ impl PauseEffects for LiveEffects {
 }
 
 /// Entry point for `larch design pause-save`.
-#[must_use]
 pub fn pause_save_main(arguments: &[OsString]) -> ExitCode {
     pause_save_with(arguments, &LiveEffects)
 }
 
 /// Entry point for `larch design pause-load`.
-#[must_use]
 pub fn pause_load_main(arguments: &[OsString]) -> ExitCode {
     pause_load_with(arguments, &LiveEffects)
 }
@@ -620,9 +618,7 @@ fn current_worktree() -> bool {
     let Ok(cwd) = env::current_dir() else {
         return false;
     };
-    GixRepository::discover(cwd)
-        .ok()
-        .is_some_and(|repository| repository.location().work_dir.is_some())
+    GixRepository::discover(cwd).is_ok_and(|repository| repository.location().work_dir.is_some())
 }
 
 fn copy_snapshot_to_stage(source: &Path, stage: &TemporaryRoot) -> Result<(), ()> {
@@ -1136,7 +1132,7 @@ mod tests {
         fs::create_dir(&design).expect("design");
         let live = LiveEffects;
         assert_eq!(live.resolve_repo("", "c/d"), "c/d");
-        assert!(!live.resolve_repo("", "").is_empty());
+        assert_ne!(live.resolve_repo("", ""), "");
         let request = PauseRequest {
             design_tmpdir: design.clone(),
             issue: "42".into(),

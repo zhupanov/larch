@@ -1159,10 +1159,9 @@ mod tests {
             .check(&repository)
             .expect("reused command-registry output");
         assert_eq!(first, second);
-        assert!(
-            planning_issue_closure_findings(&repository, 7685)
-                .expect("closure proof")
-                .is_empty()
+        assert_eq!(
+            planning_issue_closure_findings(&repository, 7685).expect("closure proof"),
+            [] as [crate::runner::Finding; 0]
         );
     }
 }

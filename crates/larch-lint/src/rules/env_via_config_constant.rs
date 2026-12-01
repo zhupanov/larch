@@ -357,7 +357,7 @@ fn scan_source(
         let raw = RawFinding {
             env_name: env_name.clone(),
             constant: constant.clone(),
-            access: access.clone(),
+            access,
             occurrence,
         };
         if exemptions
@@ -607,10 +607,9 @@ fn demo() {
         let constants =
             BTreeMap::from([("SESSION_ID".to_owned(), "ENV_SESSION".to_owned())]);
         let suppressed = "fn demo() { let _ = std::env::var(\"SESSION_ID\"); // lint-env-via-config-constant: ok fixture\n}\n";
-        assert!(
+        assert_eq!(
             scan_source("demo.rs", suppressed, &constants, &[])
-                .expect("scan")
-                .is_empty()
+                .expect("scan"), [] as [crate::runner::Finding; 0]
         );
         let exemptions = parse_exemptions(
             "exemptions.json",
@@ -618,10 +617,9 @@ fn demo() {
         )
         .expect("exemptions");
         let unsuppressed = "fn demo() { let _ = std::env::var(\"SESSION_ID\");\n}\n";
-        assert!(
+        assert_eq!(
             scan_source("demo.rs", unsuppressed, &constants, &exemptions)
-                .expect("scan")
-                .is_empty()
+                .expect("scan"), [] as [crate::runner::Finding; 0]
         );
     }
 
@@ -636,10 +634,9 @@ fn demo() {
     let _ = std::env::var("UNKNOWN");
 }
 "#;
-        assert!(
+        assert_eq!(
             scan_source("demo.rs", source, &constants, &[])
-                .expect("scan")
-                .is_empty()
+                .expect("scan"), [] as [crate::runner::Finding; 0]
         );
     }
 }

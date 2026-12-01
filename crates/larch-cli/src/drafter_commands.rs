@@ -339,7 +339,7 @@ fn record_vendor_timing(
     output: &Path,
     exit_code: i32,
 ) {
-    crate::timing_commands::record_vendor_timing(
+    let _recorded = crate::timing_commands::record_vendor_timing(
         vendor,
         task_kind,
         start,
@@ -2285,7 +2285,6 @@ fn clone_path_in(keepalive: &Path) -> Option<PathBuf> {
     let value = pairs
         .iter()
         .find(|(key, _value)| key == "CLONE_PATH")
-        .map(|(_key, value)| value.trim())
-        .unwrap_or_default();
+        .map_or_default(|(_key, value)| value.trim());
     (!value.is_empty()).then(|| PathBuf::from(value))
 }

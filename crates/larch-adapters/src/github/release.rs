@@ -2223,7 +2223,7 @@ mod release_tests {
             ReleaseServiceError::RepositoryPolicyPermission,
             ReleaseServiceError::RepositoryPolicyStatus(422),
         ] {
-            assert!(!error.to_string().is_empty());
+            assert_ne!(error.to_string(), "");
         }
         assert_eq!(
             GitHubHostError::CrossOriginContinuation.to_string(),

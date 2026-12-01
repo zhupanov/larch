@@ -203,8 +203,7 @@ fn head_sha(repo_root: &Path) -> String {
         return String::new();
     };
     repo.resolve_revision(&Revision::new(b"HEAD".to_vec()))
-        .map(|object| object.to_hex())
-        .unwrap_or_default()
+        .map_or_default(|object| object.to_hex())
 }
 
 /// Discover the git top-level of the current working directory.
@@ -300,15 +299,13 @@ fn parse_commit_argv(argv: &[OsString]) -> CommitArgs {
             "--message" | "-m" => {
                 parsed.message = argv
                     .get(index + 1)
-                    .map(|value| value.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                    .map_or_default(|value| value.to_string_lossy().into_owned());
                 index += 2;
             }
             "--pathspec-from-file" => {
                 parsed.pathspec_from_file = argv
                     .get(index + 1)
-                    .map(|value| value.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                    .map_or_default(|value| value.to_string_lossy().into_owned());
                 index += 2;
             }
             "--pathspec-file-nul" => {
@@ -680,9 +677,7 @@ fn commit_route_porcelain_gate(repo_root: &Path) -> (bool, &'static str, String)
         ),
         Some(true) => (true, "", String::new()),
         Some(false) => {
-            let listing = working_tree_paths(repo_root)
-                .map(|paths| paths.join("\n"))
-                .unwrap_or_default();
+            let listing = working_tree_paths(repo_root).map_or_default(|paths| paths.join("\n"));
             (false, "dirty tree after review fix commit", listing)
         }
     }
@@ -802,8 +797,7 @@ pub fn commit_route(arguments: &[OsString]) -> ExitCode {
     }
     let site_name = parsed
         .value("--site")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     let Some(site) = commit_route_site(&site_name) else {
         return usage_error(
             ROUTE_USAGE,

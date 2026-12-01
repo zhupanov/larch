@@ -751,7 +751,7 @@ mod tests {
             )),
             Err(GitCliError::Input(_))
         ));
-        assert!(runner.requests().is_empty());
+        assert_eq!(runner.requests(), [] as [larch_core::ProcessRequest; 0]);
         assert!(GitPath::new("-all").is_err());
         assert!(GitRef::new("--force").is_err());
         assert!(
@@ -1182,7 +1182,7 @@ mod tests {
                 "MSG",
             ],
         );
-        assert!(
+        assert_eq!(
             InterpretTrailersRequest {
                 trailers: vec!["Reviewed-by: A <a@b>".into()],
                 in_place: Some(GitFilePath::new("MSG").unwrap()),
@@ -1190,8 +1190,8 @@ mod tests {
                 add_if_missing: false,
                 stdin: Vec::new(),
             }
-            .stdin()
-            .is_empty()
+            .stdin(),
+            [] as [u8; 0]
         );
     }
 

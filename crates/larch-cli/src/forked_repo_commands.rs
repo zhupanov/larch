@@ -183,7 +183,6 @@ enum RepositoryLookup {
 }
 
 /// Run the legacy-compatible `forked-repo setup` command.
-#[must_use]
 pub fn setup(arguments: &[OsString]) -> ExitCode {
     let options = match parse_arguments(arguments) {
         ParseOutcome::Options(options) => options,
@@ -1690,9 +1689,9 @@ mod tests {
                 },
             )
             .expect_err("missing remote must fail");
-        assert!(!git_error_detail(missing_remote_error).is_empty());
+        assert_ne!(git_error_detail(missing_remote_error), "");
         let input_error = GitCliPolicy::new("relative").expect_err("relative policy");
-        assert!(!git_error_detail(input_error).is_empty());
+        assert_ne!(git_error_detail(input_error), "");
 
         let submodule = fixture(GitFixture::Submodule);
         let mut submodule_setup = context(submodule.root(), &upstream, &fork, false);

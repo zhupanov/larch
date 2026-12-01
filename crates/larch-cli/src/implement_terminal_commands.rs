@@ -293,9 +293,8 @@ fn terminal_lifecycle_action(tmpdir: &Path, wfr_rc: &str) -> &'static str {
     if !summary.is_file() {
         return "failure";
     }
-    let text = fs::read(&summary)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+    let text =
+        fs::read(&summary).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let Some(label) = parse_preterminal_outcome_label(&text) else {
         return "failure";
     };

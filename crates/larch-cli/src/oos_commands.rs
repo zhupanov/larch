@@ -690,15 +690,12 @@ pub fn gate_counters(
 
 /// Split a comma-separated path list, dropping empty entries.
 fn split_paths(value: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
-    value
-        .and_then(|raw| raw.to_str())
-        .map(|raw| {
-            raw.split(',')
-                .filter(|entry| !entry.is_empty())
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default()
+    value.and_then(|raw| raw.to_str()).map_or_default(|raw| {
+        raw.split(',')
+            .filter(|entry| !entry.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    })
 }
 
 /// Run `oos disposition-gate`.
@@ -826,8 +823,7 @@ fn resolve_run_id(tmpdir: &Path, state: &[(String, String)]) -> String {
         return candidates[0]
             .parent()
             .and_then(Path::file_name)
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
     }
     String::new()
 }
@@ -1031,7 +1027,6 @@ pub fn checkpoint_with(tmpdir: &Path, design_tmpdir: Option<&Path>, git: &dyn Ga
 /// batch to `--output-file`. The findings file is read exactly as the Python
 /// owner's text-mode `read_text` was, so `\r\n` and `\r` fold to `\n` before the
 /// byte-stable core runs.
-#[must_use]
 pub fn serialize(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments,
@@ -1099,7 +1094,6 @@ pub fn serialize(arguments: &[OsString]) -> ExitCode {
 /// id and writes the result to stdout with no added trailing newline. The block
 /// comes from `--block-file` or, absent it, from stdin; either is folded through
 /// universal newlines to match the Python owner's text-mode read.
-#[must_use]
 pub fn normalize_header(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(arguments, &["--seq", "--block-file"], &[], 0);
     if let Some(error) = parsed.error() {

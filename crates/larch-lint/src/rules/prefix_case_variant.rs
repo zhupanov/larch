@@ -126,13 +126,13 @@ mod tests {
 
     #[test]
     fn requires_reason_bearing_surface_specific_suppressions() {
-        assert!(scan_source(
+        let suppressed = scan_source(
             "fixture.md",
             "[Bug] <!-- lint-prefix-case-variant: ok fixture -->",
-            Surface::Markdown
+            Surface::Markdown,
         )
-        .expect("scan")
-        .is_empty());
+        .expect("scan");
+        assert_eq!(suppressed, [] as [crate::runner::Finding; 0]);
         assert_eq!(
             scan_source(
                 "fixture.sh",

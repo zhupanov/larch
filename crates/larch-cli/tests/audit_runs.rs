@@ -200,7 +200,7 @@ fn title_matching_nudge_and_prior_close_keep_their_command_wires() {
         .output()
         .expect("title-match command");
     assert!(matching.status.success());
-    assert!(matching.stdout.is_empty());
+    assert_eq!(matching.stdout, [] as [u8; 0]);
 
     let nudge = larch()
         .args([

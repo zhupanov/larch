@@ -869,7 +869,7 @@ mod tests {
     fn changed_paths_reports_untracked_and_staged() {
         let repo = init_repo();
         let root = repo.path();
-        assert!(changed_paths_from_git(root).is_empty());
+        assert_eq!(changed_paths_from_git(root), [] as [std::string::String; 0]);
         fs::write(root.join("new.txt"), "content\n").expect("write");
         assert_eq!(changed_paths_from_git(root), vec!["new.txt".to_owned()]);
     }

@@ -109,7 +109,7 @@ pub fn read_snapshot(path: &Path) -> Result<StateSnapshot, String> {
         ));
     }
     Ok(StateSnapshot {
-        digest: format!("{:x}", Sha256::digest(&data)),
+        digest: larch_core::hex_lower(&Sha256::digest(&data)),
         data: Some(data),
     })
 }

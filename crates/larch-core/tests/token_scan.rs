@@ -479,7 +479,7 @@ fn the_corpus_scan_streams_records_and_honors_the_run_budget() {
         .find(|event| matches!(event, TokenScanEvent::Record(_)))
         .expect("a streamed record");
     match first {
-        TokenScanEvent::Record(record) => assert!(record.url.is_empty()),
+        TokenScanEvent::Record(record) => assert_eq!(record.url, ""),
         _other => unreachable!("filtered above"),
     }
 }

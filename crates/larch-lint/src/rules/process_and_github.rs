@@ -335,7 +335,7 @@ fn block_comment_end(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-fn quoted_string_end(bytes: &[u8], quote: usize) -> Option<usize> {
+const fn quoted_string_end(bytes: &[u8], quote: usize) -> Option<usize> {
     let mut index = quote + 1;
     while index < bytes.len() {
         if bytes[index] == b'\\' {

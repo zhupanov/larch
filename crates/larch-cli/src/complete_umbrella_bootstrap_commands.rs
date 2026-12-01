@@ -225,7 +225,6 @@ struct BootstrapResult {
 }
 
 /// Run `complete-umbrella bootstrap` and emit the consolidated envelope.
-#[must_use]
 pub fn run(arguments: &BootstrapArguments) -> ExitCode {
     let result = bootstrap(
         &LiveStages,
@@ -486,13 +485,11 @@ fn validate_lifecycle(envelope: &Envelope) -> Result<(), BootstrapError> {
     let storage = envelope
         .values
         .get("RUN_LOG_STORAGE")
-        .map(String::as_str)
-        .unwrap_or_default();
+        .map_or_default(String::as_str);
     let preflight = envelope
         .values
         .get("STORAGE_PREFLIGHT")
-        .map(String::as_str)
-        .unwrap_or_default();
+        .map_or_default(String::as_str);
     if !matches!(
         (storage, preflight),
         ("enabled", "ok") | ("disabled", "skipped-disabled")
@@ -1309,7 +1306,7 @@ mod tests {
                 .stdout
                 .contains("BOOTSTRAP_ERROR=malformed non-KV stdout\n")
         );
-        assert!(stages.calls.borrow().as_slice() == ["lifecycle-start"]);
+        assert_eq!(stages.calls.borrow().as_slice(), ["lifecycle-start"]);
     }
 
     #[test]
