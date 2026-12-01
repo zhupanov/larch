@@ -81,6 +81,37 @@ impl GitHubCliOperation {
     }
 }
 
+/// Approved GitLab CLI operations used to read the `glab` credential for one host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GitLabCliOperation {
+    /// Read the token `glab` holds for the host the caller names as its one argument.
+    ConfigGetToken,
+}
+
+impl GitLabCliOperation {
+    /// Return the fixed arguments for this operation. The caller supplies the host.
+    #[must_use]
+    pub const fn arguments(self) -> [&'static str; 4] {
+        match self {
+            Self::ConfigGetToken => ["config", "get", "token", "--host"],
+        }
+    }
+
+    /// Return the stable operation label.
+    #[must_use]
+    pub const fn operation(self) -> &'static str {
+        match self {
+            Self::ConfigGetToken => "gitlab.config-get-token",
+        }
+    }
+
+    /// Return the allowlist rationale.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        "GitLab credential acquisition through the operator-authenticated glab session"
+    }
+}
+
 impl HostUtilityProgram {
     /// Return the fixed executable name.
     #[must_use]
@@ -264,6 +295,7 @@ pub enum ExternalProgram {
     Scanner(ScannerProgram),
     Git(GitCliOperation),
     GitHub(GitHubCliOperation),
+    GitLab(GitLabCliOperation),
     HostUtility(HostUtilityProgram),
     /// A fixed larch program derived from a validated plugin root.
     Larch(LarchProgram),
@@ -349,6 +381,7 @@ impl ExternalProgram {
             Self::Scanner(program) => program.executable(),
             Self::Git(_) => OsStr::new("git"),
             Self::GitHub(_) => OsStr::new("gh"),
+            Self::GitLab(_) => OsStr::new("glab"),
             Self::HostUtility(program) => OsStr::new(program.executable()),
             Self::Larch(program) => program.executable(),
         }
@@ -364,6 +397,7 @@ impl ExternalProgram {
             Self::Scanner(_) => "scanner.gitleaks",
             Self::Git(operation) => operation.subcommand(),
             Self::GitHub(operation) => operation.operation(),
+            Self::GitLab(operation) => operation.operation(),
             Self::HostUtility(program) => program.operation(),
             Self::Larch(program) => program.operation(),
         }
@@ -377,6 +411,7 @@ impl ExternalProgram {
             Self::Scanner(program) => program.reason(),
             Self::Git(operation) => operation.reason(),
             Self::GitHub(operation) => operation.reason(),
+            Self::GitLab(operation) => operation.reason(),
             Self::HostUtility(program) => program.reason(),
             Self::Larch(program) => program.reason(),
         }
@@ -389,6 +424,9 @@ impl ExternalProgram {
                 arguments.insert(0, OsString::from(operation.subcommand()));
             }
             Self::GitHub(operation) => {
+                arguments.splice(0..0, operation.arguments().into_iter().map(OsString::from));
+            }
+            Self::GitLab(operation) => {
                 arguments.splice(0..0, operation.arguments().into_iter().map(OsString::from));
             }
             Self::Vendor(_) | Self::Scanner(_) | Self::HostUtility(_) | Self::Larch(_) => {}
@@ -570,6 +608,8 @@ pub enum ChildEnvironment {
     /// Claude transcript source path passed only to a delegated larch verb.
     LarchClaudeSourceFile,
     GhConfigDir,
+    /// Explicit GitLab CLI configuration directory used by the typed `glab` operation.
+    GlabConfigDir,
     /// XDG cache root used by nested session setup.
     XdgCacheHome,
     XdgConfigHome,
@@ -691,6 +731,7 @@ impl ChildEnvironment {
             Self::SessionTmpdir => env::SESSION_TMPDIR,
             Self::LarchClaudeSourceFile => "LARCH_CLAUDE_SOURCE_FILE",
             Self::GhConfigDir => env::GH_CONFIG_DIR,
+            Self::GlabConfigDir => env::GLAB_CONFIG_DIR,
             Self::XdgCacheHome => env::XDG_CACHE_HOME,
             Self::XdgConfigHome => env::XDG_CONFIG_HOME,
             Self::PrecommitSkip => "SKIP",

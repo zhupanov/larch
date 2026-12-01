@@ -1,0 +1,69 @@
+# GitLab Service Inventory
+
+This inventory records every GitLab operation larch can perform, the adapter
+file that owns it, and the fake-server tests that cover it. The
+`service-ownership` rule in `crates/larch-lint` checks the matrix below.
+
+## Boundary
+
+- `crates/larch-core/src/gitlab/auth.rs` owns the one credential lookup:
+  `glab config get token --host <host>`, a closed process operation.
+- `crates/larch-adapters/src/gitlab/mod.rs` is the single concrete GitLab
+  client owner. `GitLabClient` builds one private `reqwest` client for the
+  REST API v4 and the GraphQL API of one host.
+- `crates/larch-adapters/src/gitlab/rest.rs` and
+  `crates/larch-adapters/src/gitlab/graphql.rs` add typed operations on that
+  client. REST paths, GraphQL documents, and the client never leave the
+  adapter. Callers get `larch_core::gitlab` DTOs and a typed `GitLabError`.
+- `crates/larch-core/src/gitlab/` owns host selection, the transport policy,
+  addressing, DTOs, and pure rules (merge status classes, failure classes,
+  draft titles, quick-action safety, and head-pipeline matching).
+
+`service-ownership` keeps the GitLab API roots (`/api/v4`, `/api/graphql`),
+GraphQL documents, and `reqwest` inside `crates/larch-adapters`. It allows one
+GitLab client owner, refuses `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, and
+`OAUTH_TOKEN` in the GitLab adapter, and refuses `glab` in production shell.
+The credential and transport contract lives in
+[`supply-chain-credentials-and-services.md`](security/supply-chain-credentials-and-services.md#gitlab-credential-and-transport-boundary).
+
+No consumer calls the adapter yet. Forge selection (#9105), GitLab epics
+(#9109), and GitLab issue workflows (#9110) build on it.
+
+## Adapter operation ownership
+
+Each row names a tracked file under `crates/larch-adapters/src/gitlab/`, the
+API it uses (`rest` or `graphql`), `pub async fn` methods that file defines,
+and tests defined in `crates/larch-adapters/src/gitlab/tests.rs`. Operation
+keys are unique, and every required operation has a row.
+
+<!-- gitlab-service-ownership:start -->
+```text
+operation	adapter_owner	api	adapter_methods	fake_server_tests
+version	crates/larch-adapters/src/gitlab/mod.rs	rest	require_supported_version	version_check_rejects_instances_older_than_18_1
+membership	crates/larch-adapters/src/gitlab/rest.rs	rest	current_user,member	ci_branch_and_membership_operations_use_the_documented_rest_paths,unauthorized_with_an_unchanged_token_checks_the_user_first
+projects	crates/larch-adapters/src/gitlab/rest.rs	rest	project,ci_configured_at,repository_file_exists	head_pipeline_matching_covers_branch_merged_results_and_missing,ci_branch_and_membership_operations_use_the_documented_rest_paths
+issues	crates/larch-adapters/src/gitlab/rest.rs	rest	issue,create_issue,update_issue	issue_operations_use_the_documented_rest_paths,requests_carry_a_bearer_token_and_errors_redact_it,insufficient_scope_is_a_credential_error_naming_the_scope
+issue-notes	crates/larch-adapters/src/gitlab/rest.rs	rest	issue_notes,create_issue_note	paged_reads_follow_link_and_next_page_headers_on_one_origin,posted_bodies_never_start_a_quick_action_outside_a_fence,rate_limited_reads_back_off_and_writes_report_retry_after
+issue-state-events	crates/larch-adapters/src/gitlab/rest.rs	rest	issue_state_events	issue_operations_use_the_documented_rest_paths
+issue-links	crates/larch-adapters/src/gitlab/rest.rs	rest	issue_links,create_issue_link,delete_issue_link	issue_operations_use_the_documented_rest_paths
+merge-requests	crates/larch-adapters/src/gitlab/rest.rs	rest	create_merge_request,merge_request,wait_for_merge_status	merge_request_operations_use_the_documented_rest_paths,merge_status_wait_polls_through_transient_states
+merge	crates/larch-adapters/src/gitlab/rest.rs	rest	merge_merge_request	merge_answers_map_to_typed_errors
+rebase	crates/larch-adapters/src/gitlab/rest.rs	rest	rebase_merge_request,wait_for_rebase	rebase_waits_for_a_new_head_or_a_new_merge_error
+merge-request-reads	crates/larch-adapters/src/gitlab/rest.rs	rest	merge_request_approvals,merge_request_closes_issues,merge_request_diffs,compare,merge_request_versions	merge_request_operations_use_the_documented_rest_paths,head_pipeline_matching_covers_branch_merged_results_and_missing
+merge-request-notes	crates/larch-adapters/src/gitlab/rest.rs	rest	merge_request_notes,create_merge_request_note	merge_request_operations_use_the_documented_rest_paths,posted_bodies_never_start_a_quick_action_outside_a_fence
+ci	crates/larch-adapters/src/gitlab/rest.rs	rest	head_pipeline,pipelines_for_sha,pipeline_jobs,pipeline_bridges,retry_job,job_trace,commit_tags	head_pipeline_matching_covers_branch_merged_results_and_missing,ci_branch_and_membership_operations_use_the_documented_rest_paths
+branches	crates/larch-adapters/src/gitlab/rest.rs	rest	branches,branch,delete_branch,protected_branches,protected_branch	ci_branch_and_membership_operations_use_the_documented_rest_paths
+work-items	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item,group_epics,issue_work_item_id,update_work_item	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures
+work-item-hierarchy	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item_children	work_items_detect_widgets_and_page_connections
+work-item-statuses	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item_statuses	work_items_detect_widgets_and_page_connections
+merge-request-drafts	crates/larch-adapters/src/gitlab/graphql.rs	graphql	set_merge_request_draft	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures
+```
+<!-- gitlab-service-ownership:end -->
+
+## Adding an operation
+
+1. Add the typed method to `rest.rs` or `graphql.rs`, with DTOs in
+   `larch_core::gitlab`. Map every enum through an `Other(String)` variant.
+2. Add a fake-server test whose answers follow GitLab's API documentation.
+   No test talks to a live GitLab.
+3. Add or extend the operation's row above.

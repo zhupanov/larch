@@ -135,7 +135,7 @@ work:
   Rust owner and exact implementation leaf.
 - Product child processes use the `ExternalProcessRunner` core port. Its closed
   enum permits typed vendor agents, a checksum-pinned scanner, installed-Git
-  compatibility operations, the fixed GitHub credential lookup, fixed host
+  compatibility operations, the fixed GitHub and GitLab credential lookups, fixed host
   utilities, and #7670 larch bootstrap or self-check operations. Larch program
   paths derive from validated plugin roots. The adapter accepts argument arrays
   only, rebuilds child environments from an allowlist, bounds output, and owns
@@ -157,6 +157,14 @@ work:
   adapter uses that result to build a pinned Octocrab client with native TLS
   disabled and `rustls` enabled, and does not expose an arbitrary REST URL or
   GraphQL document to domain callers.
+- GitLab code reads its only credential through the fixed
+  `glab config get token --host <host>` process operation in
+  `larch-core::gitlab`, whose clean child environment excludes `GITLAB_TOKEN`,
+  `GITLAB_ACCESS_TOKEN`, and `OAUTH_TOKEN`. One `reqwest` client in
+  `larch-adapters::gitlab` talks to that host's REST and GraphQL APIs under a
+  single-origin HTTPS policy and returns typed DTOs and errors. The
+  [GitLab service inventory](docs/gitlab-service-inventory.md) lists its
+  operations.
 - Attestation domain inputs fix the repository to `zhupanov/larch`, the
   release workflow to `.github/workflows/rust-release-assets.yaml`, GitHub's
   OIDC issuer and signer identities, and the trust roots. Callers provide only
@@ -197,8 +205,9 @@ work:
   confines Octocrab, `google-cloud-auth`, other HTTP clients, service request
   hosts, and GraphQL documents to `larch-adapters`, requires one concrete client
   owner per service, rejects `gcloud` and service-credential child environments
-  in production shell, and requires the GitHub and Google service inventories to
-  name each client owner. `gh-argv-literal` keeps raw `gh` construction in the
+  in production shell, and requires the GitHub, GitLab, and Google service
+  inventories to name each client owner. It also confines the GitLab API roots
+  and refuses `glab` in production shell. `gh-argv-literal` keeps raw `gh` construction in the
   wrapper, and `subprocess-via-runner` keeps process spawns behind the runner.
 - `larch-harness-mark` contains the narrow dependency-free developer/CI
   exceptions. The timer launches an arbitrary harness child with inherited

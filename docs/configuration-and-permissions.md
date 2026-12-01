@@ -330,6 +330,23 @@ surfaces.
 See the [GitHub credential and transport security contract](security/supply-chain-credentials-and-services.md#github-credential-and-transport-boundary)
 for the canonical trust boundary.
 
+### GitLab host and CLI authentication
+
+`LARCH_GITLAB_HOST` names the GitLab host as `host` or `host:port`. When it is
+unset or empty, larch uses the host of the repository's `origin` remote (SSH or
+HTTPS; an `http` remote is refused). Larch talks to that one host over HTTPS
+only.
+
+The GitLab credential comes only from `glab config get token --host <host>`,
+run through the closed process runner. That child keeps `GLAB_CONFIG_DIR`,
+`XDG_CONFIG_HOME`, and `HOME` but never `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`,
+or `OAUTH_TOKEN`, so a token only reaches a host you logged in to with `glab`.
+Run `glab auth login --hostname <host>` first; with no login, the lookup
+prints nothing and larch reports a credential error naming that command.
+
+See the [GitLab credential and transport security contract](security/supply-chain-credentials-and-services.md#gitlab-credential-and-transport-boundary)
+for the canonical trust boundary.
+
 ### `LARCH_BINARY`
 
 `LARCH_BINARY` selects an explicit local Rust executable for `scripts/larch.sh`.

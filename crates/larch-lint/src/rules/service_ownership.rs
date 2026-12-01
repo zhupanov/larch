@@ -6,7 +6,9 @@
 //! a child environment. The service inventories must name each concrete-client
 //! owner so ownership never drifts away from its documentation. Runtime `gh` use
 //! is confined to the core-owned typed credential lookup; see
-//! `docs/github-service-inventory.md`.
+//! `docs/github-service-inventory.md`. The GitLab client, its API roots, and the
+//! `glab` CLI follow the same boundary; `docs/gitlab-service-inventory.md` holds
+//! the GitLab operation matrix.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,6 +38,37 @@ const SUPPRESSION: &str = "lint-service-ownership";
 const ADAPTERS_PREFIX: &str = "crates/larch-adapters/";
 const GITHUB_INVENTORY: &str = "docs/github-service-inventory.md";
 const GOOGLE_INVENTORY: &str = "docs/google-service-inventory.md";
+const GITLAB_INVENTORY: &str = "docs/gitlab-service-inventory.md";
+const GITLAB_ADAPTER_PREFIX: &str = "crates/larch-adapters/src/gitlab/";
+const GITLAB_TESTS: &str = "crates/larch-adapters/src/gitlab/tests.rs";
+const GITLAB_INVENTORY_START: &str = "<!-- gitlab-service-ownership:start -->";
+const GITLAB_INVENTORY_END: &str = "<!-- gitlab-service-ownership:end -->";
+const GITLAB_INVENTORY_HEADER: &str = "operation\tadapter_owner\tapi\tadapter_methods\tfake_server_tests";
+const REQUIRED_GITLAB_OPERATIONS: [&str; 18] = [
+    "branches",
+    "ci",
+    "issue-links",
+    "issue-notes",
+    "issue-state-events",
+    "issues",
+    "membership",
+    "merge",
+    "merge-request-drafts",
+    "merge-request-notes",
+    "merge-request-reads",
+    "merge-requests",
+    "projects",
+    "rebase",
+    "version",
+    "work-item-hierarchy",
+    "work-item-statuses",
+    "work-items",
+];
+/// GitLab API roots. GitLab hosts are configurable, so these path roots, not a
+/// fixed host name, mark a GitLab request surface.
+const GITLAB_API_SURFACES: [&str; 2] = ["/api/v4", "/api/graphql"];
+/// Environment credentials `glab` would prefer over its own login.
+const GITLAB_GENERIC_CREDENTIALS: [&str; 3] = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
 const COMMAND_REGISTRY: &str = "crates/larch-lint/data/command-registry.toml";
 const INVENTORY_START: &str = "<!-- github-service-ownership:start -->";
 const INVENTORY_END: &str = "<!-- github-service-ownership:end -->";
@@ -66,7 +99,7 @@ const SERVICE_HOSTS: [&str; 4] = [
     "googleapis.com",
 ];
 /// Service credentials that must never enter a spawned child environment.
-const CHILD_CREDENTIALS: [&str; 12] = [
+const CHILD_CREDENTIALS: [&str; 15] = [
     "AUTHORIZATION",
     "CLOUDSDK_AUTH_ACCESS_TOKEN",
     "CLOUDSDK_AUTH_REFRESH_TOKEN",
@@ -76,6 +109,9 @@ const CHILD_CREDENTIALS: [&str; 12] = [
     "GH_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
     "GITHUB_TOKEN",
+    "GITLAB_ACCESS_TOKEN",
+    "GITLAB_TOKEN",
+    "OAUTH_TOKEN",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_API_KEY",
     "GOOGLE_OAUTH_ACCESS_TOKEN",
@@ -83,6 +119,10 @@ const CHILD_CREDENTIALS: [&str; 12] = [
 
 const GCLOUD_MESSAGE: &str =
     "production runtime must not invoke the gcloud CLI; use the Rust Google adapter";
+const GLAB_MESSAGE: &str = "production runtime must not invoke the glab CLI; use the Rust GitLab adapter";
+const DUPLICATE_GITLAB: &str =
+    "duplicate concrete GitLab client owner; the GitLab HTTP client must be built by one adapter module";
+const GENERIC_GITLAB_CREDENTIAL: &str = "GitLab service must not read GITLAB_TOKEN, GITLAB_ACCESS_TOKEN, or OAUTH_TOKEN; its only credential is the glab login";
 const DUPLICATE_GITHUB: &str =
     "duplicate concrete GitHub client owner; Octocrab must be constructed by one adapter module";
 const DUPLICATE_GOOGLE: &str =
@@ -122,10 +162,12 @@ impl Rule for ServiceOwnershipRule {
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
         check_non_adapter_rust(repository, &mut findings)?;
-        let (github_owners, google_owners) = check_client_owners(repository, &mut findings)?;
-        check_inventory(repository, GITHUB_INVENTORY, &github_owners, &mut findings)?;
-        check_inventory(repository, GOOGLE_INVENTORY, &google_owners, &mut findings)?;
+        let owners = check_client_owners(repository, &mut findings)?;
+        check_inventory(repository, GITHUB_INVENTORY, &owners.github, &mut findings)?;
+        check_inventory(repository, GOOGLE_INVENTORY, &owners.google, &mut findings)?;
+        check_inventory(repository, GITLAB_INVENTORY, &owners.gitlab, &mut findings)?;
         check_github_operation_inventory(repository, &mut findings)?;
+        check_gitlab_operation_inventory(repository, &mut findings)?;
         check_shell_surfaces(repository, &mut findings)?;
         findings.sort();
         findings.dedup();
@@ -471,6 +513,145 @@ fn inventory_finding(line_number: usize, message: impl Into<String>, findings: &
     findings.push(Finding::new(GITHUB_INVENTORY, to_u32(line_number), message));
 }
 
+/// Check the GitLab operation matrix: each row names a tracked GitLab adapter
+/// file, the API it uses, adapter methods that file defines, and fake-server
+/// tests that exist, and every required operation group has a row.
+fn check_gitlab_operation_inventory(
+    repository: &Repository,
+    findings: &mut Vec<Finding>,
+) -> Result<(), LintError> {
+    let inventory_path = RepoPath::from_trusted(GITLAB_INVENTORY);
+    if repository.paths().binary_search(&inventory_path).is_err() {
+        return Ok(());
+    }
+    let content = repository.read_utf8(&inventory_path)?;
+    let lines: Vec<&str> = content.lines().collect();
+    let gitlab_finding =
+        |line: usize, message: String| Finding::new(GITLAB_INVENTORY, to_u32(line), message);
+    let Some(start) = lines
+        .iter()
+        .position(|line| line.trim() == GITLAB_INVENTORY_START)
+    else {
+        findings.push(gitlab_finding(1, "GitLab service ownership matrix is missing".to_owned()));
+        return Ok(());
+    };
+    let Some(end) = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim() == GITLAB_INVENTORY_END)
+        .map(|relative| start + 1 + relative)
+    else {
+        findings.push(gitlab_finding(
+            start + 1,
+            "GitLab service ownership matrix is unterminated".to_owned(),
+        ));
+        return Ok(());
+    };
+    let tests = read_optional(repository, GITLAB_TESTS)?;
+    let mut rows = BTreeSet::new();
+    let mut saw_header = false;
+    for (index, raw) in lines[start + 1..end].iter().enumerate() {
+        let line_number = start + index + 2;
+        if raw.trim().is_empty() || raw.trim().starts_with("```") {
+            continue;
+        }
+        if !saw_header {
+            saw_header = true;
+            if raw.trim() != GITLAB_INVENTORY_HEADER {
+                findings.push(gitlab_finding(
+                    line_number,
+                    "GitLab service ownership matrix has an invalid header".to_owned(),
+                ));
+            }
+            continue;
+        }
+        let columns: Vec<&str> = raw.split('\t').map(str::trim).collect();
+        if columns.len() != 5 {
+            findings.push(gitlab_finding(
+                line_number,
+                "GitLab service ownership row must contain exactly five tab-separated fields"
+                    .to_owned(),
+            ));
+            continue;
+        }
+        if !rows.insert(columns[0].to_owned()) {
+            findings.push(gitlab_finding(
+                line_number,
+                format!("duplicate GitLab service operation `{}`", columns[0]),
+            ));
+        }
+        for message in gitlab_row_problems(repository, &columns, tests.as_deref())? {
+            findings.push(gitlab_finding(line_number, message));
+        }
+    }
+    for required in REQUIRED_GITLAB_OPERATIONS {
+        if !rows.contains(required) {
+            findings.push(gitlab_finding(
+                start + 1,
+                format!("GitLab service operation `{required}` is missing from the ownership matrix"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_optional(
+    repository: &Repository,
+    path: &str,
+) -> Result<Option<std::sync::Arc<str>>, LintError> {
+    let path = RepoPath::from_trusted(path);
+    if repository.paths().binary_search(&path).is_err() {
+        return Ok(None);
+    }
+    repository.read_utf8(&path).map(Some)
+}
+
+fn gitlab_row_problems(
+    repository: &Repository,
+    columns: &[&str],
+    tests: Option<&str>,
+) -> Result<Vec<String>, LintError> {
+    let [operation, adapter, api, methods, test_names] = columns else {
+        return Ok(Vec::new());
+    };
+    let mut problems = Vec::new();
+    if operation.is_empty()
+        || !operation
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        problems.push("GitLab service operation key is invalid".to_owned());
+    }
+    if !matches!(*api, "rest" | "graphql") {
+        problems.push(format!("GitLab service API `{api}` must be rest or graphql"));
+    }
+    let Some(source) = adapter
+        .starts_with(GITLAB_ADAPTER_PREFIX)
+        .then(|| read_optional(repository, adapter))
+        .transpose()?
+        .flatten()
+    else {
+        problems.push(format!(
+            "GitLab service adapter owner `{adapter}` is not a tracked GitLab adapter path"
+        ));
+        return Ok(problems);
+    };
+    for method in methods.split(',').map(str::trim) {
+        if method.is_empty() || !source.contains(&format!("pub async fn {method}(")) {
+            problems.push(format!(
+                "GitLab service adapter method `{method}` is not defined in {adapter}"
+            ));
+        }
+    }
+    for test in test_names.split(',').map(str::trim) {
+        if test.is_empty() || !tests.is_some_and(|tests| tests.contains(&format!("fn {test}("))) {
+            problems.push(format!(
+                "GitLab fake-server test `{test}` is not defined in {GITLAB_TESTS}"
+            ));
+        }
+    }
+    Ok(problems)
+}
+
 // ---------------------------------------------------------------------------
 // Checks A and B: concrete clients and request surfaces outside the adapter.
 // ---------------------------------------------------------------------------
@@ -511,6 +692,11 @@ impl BoundaryVisitor {
             self.hits.push((
                 line,
                 format!("service request host `{host}` appears outside {ADAPTERS_PREFIX}"),
+            ));
+        } else if let Some(root) = GITLAB_API_SURFACES.iter().find(|root| value.contains(**root)) {
+            self.hits.push((
+                line,
+                format!("GitLab API surface `{root}` appears outside {ADAPTERS_PREFIX}"),
             ));
         } else if is_graphql_document(value) {
             self.hits.push((line, GRAPHQL_MESSAGE.to_owned()));
@@ -633,10 +819,17 @@ fn scan_macro_tokens(
 // Check C: one concrete-client owner per service inside the adapter crate.
 // ---------------------------------------------------------------------------
 
+/// Concrete-client owner paths per service.
+struct ClientOwners {
+    github: Vec<String>,
+    google: Vec<String>,
+    gitlab: Vec<String>,
+}
+
 fn check_client_owners(
     repository: &Repository,
     findings: &mut Vec<Finding>,
-) -> Result<(Vec<String>, Vec<String>), LintError> {
+) -> Result<ClientOwners, LintError> {
     let selector = PathSelector::new(
         &[
             "crates/larch-adapters/src/*.rs",
@@ -646,6 +839,7 @@ fn check_client_owners(
     )?;
     let mut github = Vec::new();
     let mut google = Vec::new();
+    let mut gitlab = Vec::new();
     for path in selector.select(repository) {
         let source = repository.read_utf8(path)?;
         let syntax = RustSyntax::parse(path.as_str(), &source)?;
@@ -656,6 +850,18 @@ fn check_client_owners(
         }
         if let Some(line) = visitor.google {
             google.push((path.as_str().to_owned(), line));
+        }
+        if let (true, Some(line)) = (visitor.reqwest_client, visitor.gitlab_api_root) {
+            gitlab.push((path.as_str().to_owned(), line));
+        }
+        if path.as_str().starts_with(GITLAB_ADAPTER_PREFIX) {
+            for line in visitor.generic_gitlab_credentials {
+                findings.push(Finding::new(
+                    path.as_str(),
+                    to_u32(line),
+                    GENERIC_GITLAB_CREDENTIAL,
+                ));
+            }
         }
         if path
             .as_str()
@@ -680,10 +886,17 @@ fn check_client_owners(
             findings.push(Finding::new(path, to_u32(*line), DUPLICATE_GOOGLE));
         }
     }
-    Ok((
-        github.into_iter().map(|(path, _)| path).collect(),
-        google.into_iter().map(|(path, _)| path).collect(),
-    ))
+    if gitlab.len() > 1 {
+        for (path, line) in &gitlab {
+            findings.push(Finding::new(path, to_u32(*line), DUPLICATE_GITLAB));
+        }
+    }
+    let paths = |owners: Vec<(String, usize)>| owners.into_iter().map(|(path, _)| path).collect();
+    Ok(ClientOwners {
+        github: paths(github),
+        google: paths(google),
+        gitlab: paths(gitlab),
+    })
 }
 
 #[derive(Default)]
@@ -691,6 +904,9 @@ struct OwnerVisitor {
     octocrab: Option<usize>,
     google: Option<usize>,
     generic_github_credentials: Vec<usize>,
+    reqwest_client: bool,
+    gitlab_api_root: Option<usize>,
+    generic_gitlab_credentials: Vec<usize>,
 }
 
 impl<'ast> visit::Visit<'ast> for OwnerVisitor {
@@ -718,6 +934,18 @@ impl<'ast> visit::Visit<'ast> for OwnerVisitor {
     }
 
     fn visit_attribute(&mut self, _attribute: &'ast Attribute) {}
+
+    fn visit_lit_str(&mut self, literal: &'ast LitStr) {
+        let value = literal.value();
+        let line = literal.span().start().line;
+        if GITLAB_API_SURFACES.iter().any(|root| value.contains(root)) {
+            let _ = self.gitlab_api_root.get_or_insert(line);
+        }
+        if GITLAB_GENERIC_CREDENTIALS.contains(&value.as_str()) {
+            self.generic_gitlab_credentials.push(line);
+        }
+        visit::visit_lit_str(self, literal);
+    }
 
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
         let mut roots = Vec::new();
@@ -752,8 +980,30 @@ impl<'ast> visit::Visit<'ast> for OwnerVisitor {
             self.generic_github_credentials
                 .push(segment.ident.span().start().line);
         }
+        if let Some(segment) = path.segments.iter().find(|segment| {
+            GITLAB_GENERIC_CREDENTIALS.contains(&segment.ident.to_string().as_str())
+        }) {
+            self.generic_gitlab_credentials
+                .push(segment.ident.span().start().line);
+        }
+        if reqwest_builder(path) {
+            self.reqwest_client = true;
+        }
         visit::visit_path(self, path);
     }
+}
+
+/// Return whether a path builds a concrete `reqwest` client.
+fn reqwest_builder(path: &syn::Path) -> bool {
+    let idents: Vec<String> = path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    idents.first().is_some_and(|first| first == "reqwest")
+        && idents
+            .windows(2)
+            .any(|pair| matches!(pair[0].as_str(), "Client" | "ClientBuilder") && pair[1] == "builder")
 }
 
 fn octocrab_builder_line(path: &syn::Path) -> Option<usize> {
@@ -861,13 +1111,14 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
         "command" => {
             if let Some(name) = node.child_by_field_name("name") {
                 let program = program_basename(node_text(name, source));
-                if program == "gcloud" {
-                    hits.push((name.start_position().row, GCLOUD_MESSAGE.to_owned()));
+                if let Some(message) = forbidden_cli(&program) {
+                    hits.push((name.start_position().row, message.to_owned()));
                 } else if EXEC_WRAPPERS.contains(&program.as_str())
                     && let Some(wrapped) = wrapped_executable(node, source)
-                    && program_basename(node_text(wrapped, source)) == "gcloud"
+                    && let Some(message) =
+                        forbidden_cli(&program_basename(node_text(wrapped, source)))
                 {
-                    hits.push((wrapped.start_position().row, GCLOUD_MESSAGE.to_owned()));
+                    hits.push((wrapped.start_position().row, message.to_owned()));
                 }
                 if program == "env" {
                     let mut cursor = node.walk();
@@ -897,6 +1148,15 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         collect_shell_hits(child, source, hits);
+    }
+}
+
+/// Service CLIs production shell must never run.
+fn forbidden_cli(program: &str) -> Option<&'static str> {
+    match program {
+        "gcloud" => Some(GCLOUD_MESSAGE),
+        "glab" => Some(GLAB_MESSAGE),
+        _ => None,
     }
 }
 
@@ -998,10 +1258,12 @@ fn to_u32(line: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        GITHUB_INVENTORY, INVENTORY_END, INVENTORY_HEADER, INVENTORY_START, client_crate,
+        GITHUB_INVENTORY, GITLAB_INVENTORY, GITLAB_INVENTORY_END, GITLAB_INVENTORY_HEADER,
+        GITLAB_INVENTORY_START, GITLAB_TESTS, INVENTORY_END, INVENTORY_HEADER, INVENTORY_START,
+        REQUIRED_GITLAB_OPERATIONS, RULE, check_gitlab_operation_inventory, client_crate,
         is_graphql_document, program_basename, unresolved_github_service_operations_for_issue,
     };
-    use crate::{Git, LintError, Repository};
+    use crate::{Git, LintError, Repository, Rule};
     use std::path::{Path, PathBuf};
 
     struct Fixture {
@@ -1152,5 +1414,116 @@ mod tests {
                 .to_string()
                 .contains("invalid planning issue reference")
         );
+    }
+
+    const GITLAB_OWNER: &str = "crates/larch-adapters/src/gitlab/mod.rs";
+
+    fn gitlab_inventory(rows: &str) -> String {
+        format!(
+            "{GITLAB_INVENTORY_START}\n```text\n{GITLAB_INVENTORY_HEADER}\n{rows}```\n{GITLAB_INVENTORY_END}\n"
+        )
+    }
+
+    fn complete_gitlab_rows() -> String {
+        REQUIRED_GITLAB_OPERATIONS
+            .iter()
+            .flat_map(|operation| {
+                [operation, "\t", GITLAB_OWNER, "\trest\tread\tit_reads\n"]
+            })
+            .collect()
+    }
+
+    fn gitlab_findings(inventory: &str) -> Vec<String> {
+        let fixture = repository_with(&[
+            (GITLAB_OWNER, "pub async fn read() {}\n"),
+            (GITLAB_TESTS, "fn it_reads() {}\n"),
+            (GITLAB_INVENTORY, inventory),
+        ]);
+        let mut findings = Vec::new();
+        check_gitlab_operation_inventory(&fixture.repository, &mut findings).expect("check");
+        findings.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn gitlab_matrix_accepts_complete_rows_and_reports_every_bad_field() {
+        assert_eq!(
+            gitlab_findings(&gitlab_inventory(&complete_gitlab_rows())),
+            [] as [String; 0]
+        );
+        let bad_rows = format!(
+            "{}{}",
+            complete_gitlab_rows(),
+            "issues\tcrates/larch-adapters/src/gitlab/mod.rs\trest\tread\tit_reads\n\
+             Bad_Key\tcrates/larch-adapters/src/github/mod.rs\tsoap\tmissing\tnot_a_test\n\
+             short\trow\n\
+             extra\tcrates/larch-adapters/src/gitlab/mod.rs\tgraphql\tread,absent\tit_reads,\n"
+        );
+        let findings = gitlab_findings(&gitlab_inventory(&bad_rows)).join("\n");
+        for expected in [
+            "duplicate GitLab service operation `issues`",
+            "GitLab service operation key is invalid",
+            "GitLab service API `soap` must be rest or graphql",
+            "is not a tracked GitLab adapter path",
+            "exactly five tab-separated fields",
+            "GitLab service adapter method `absent` is not defined",
+            "GitLab fake-server test `` is not defined",
+        ] {
+            assert!(findings.contains(expected), "{expected} in {findings}");
+        }
+    }
+
+    #[test]
+    fn gitlab_matrix_reports_structural_gaps() {
+        let missing_rows = gitlab_findings(&format!(
+            "{GITLAB_INVENTORY_START}\nwrong header\n{GITLAB_INVENTORY_END}\n"
+        ))
+        .join("\n");
+        assert!(missing_rows.contains("invalid header"));
+        assert!(missing_rows.contains("`work-items` is missing"));
+        assert!(gitlab_findings("no markers\n")[0].contains("matrix is missing"));
+        assert!(
+            gitlab_findings(&format!("{GITLAB_INVENTORY_START}\n"))[0].contains("unterminated")
+        );
+        let absent = repository_with(&[]);
+        let mut findings = Vec::new();
+        check_gitlab_operation_inventory(&absent.repository, &mut findings).expect("check");
+        assert_eq!(findings, []);
+    }
+
+    #[test]
+    fn gitlab_client_owner_credentials_surfaces_and_glab_stay_confined() {
+        let client = "pub fn build() { let _ = reqwest::Client::builder(); }\nconst ROOT: &str = \"/api/v4/\";\n";
+        let fixture = repository_with(&[
+            (GITLAB_OWNER, client),
+            ("crates/larch-adapters/src/gitlab_copy.rs", client),
+            (
+                "crates/larch-adapters/src/gitlab/rest.rs",
+                "pub fn token() { let _ = std::env::var(\"GITLAB_TOKEN\"); let _ = env::OAUTH_TOKEN; }\n",
+            ),
+            (
+                "crates/larch-core/src/leak.rs",
+                "const PATH: &str = \"https://gitlab.example.com/api/graphql\";\n",
+            ),
+            ("scripts/fetch.sh", "#!/bin/bash\nglab api projects\nenv A=1 glab auth status\n"),
+        ]);
+        let findings: Vec<String> = RULE
+            .check(&fixture.repository)
+            .expect("rule")
+            .findings()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let findings = findings.join("\n");
+        for expected in [
+            "crates/larch-adapters/src/gitlab/mod.rs:2: duplicate concrete GitLab client owner",
+            "crates/larch-adapters/src/gitlab_copy.rs:2: duplicate concrete GitLab client owner",
+            "crates/larch-adapters/src/gitlab/rest.rs:1: GitLab service must not read GITLAB_TOKEN",
+            "crates/larch-core/src/leak.rs:1: GitLab API surface `/api/graphql` appears outside crates/larch-adapters/",
+            "docs/gitlab-service-inventory.md:1: docs/gitlab-service-inventory.md is missing",
+            "scripts/fetch.sh:2: production runtime must not invoke the glab CLI",
+            "scripts/fetch.sh:3: production runtime must not invoke the glab CLI",
+        ] {
+            assert!(findings.contains(expected), "{expected} in {findings}");
+        }
     }
 }

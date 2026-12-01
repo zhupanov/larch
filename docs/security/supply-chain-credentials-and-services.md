@@ -13,7 +13,8 @@ Use the existing operational and architecture documents with this reference:
   owns credential-related environment variable configuration.
 - [`ARCHITECTURE.md`](../../ARCHITECTURE.md) owns dependency direction, adapter
   structure, and release constraints.
-- The [GitHub service inventory](../github-service-inventory.md) and
+- The [GitHub service inventory](../github-service-inventory.md),
+  [GitLab service inventory](../gitlab-service-inventory.md), and
   [Google service inventory](../google-service-inventory.md) record current
   operation owners and historical cutover evidence.
 
@@ -809,6 +810,65 @@ service URL. Its only credential source is the fixed GitHub credential lookup
 owned by this boundary. Automatic Step 5b calls also pass the session-backed
 live-mutation context; direct recovery requires explicit operator mode.
 
+### GitLab credential and transport boundary
+
+The Rust GitLab adapter talks to one GitLab instance: gitlab.com or a
+self-managed host. The host comes from `LARCH_GITLAB_HOST` when set, else from
+the repository's `origin` remote. Larch always names the host, because `glab`
+with no host talks to gitlab.com.
+
+**Credential.** The only source is `glab config get token --host <host>`,
+the core-owned closed process operation. The runner clears the environment and
+passes only the production allowlist plus `GLAB_CONFIG_DIR` and
+`XDG_CONFIG_HOME`. It never passes `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, or
+`OAUTH_TOKEN`, which `glab` would otherwise prefer. A token therefore only goes
+to a host the operator logged in to with `glab`. `glab` exits 0 with empty
+output when it has no login for the host; larch treats that as "not logged in"
+and names `glab auth login --hostname <host>`. A missing `glab`, truncated
+output, or a multi-line or non-printable token fails before network access.
+
+**Token handling.** The token lives in a non-`Debug` wrapper, is registered by
+exact value with the client's redactor, and never enters a child environment,
+a URL, or a log. Every request sends `Authorization: Bearer <token>`, which
+works for personal, project, group, and OAuth tokens on REST and GraphQL.
+
+**Expiry and 401.** `glab` OAuth tokens are short-lived and only `glab`
+refreshes them. On a 401, the adapter reads the token again once and retries
+only if it changed. Otherwise it calls `GET user`: a 401 there is a credential
+error naming the login command, while a valid user means the endpoint itself
+refused (`PUT .../merge` answers 401 for "no permission to merge"). A 403 with
+`insufficient_scope` is a credential error naming the missing scope.
+
+**Transport policy.** `GitLabTransportPolicy` admits one origin: `https`, the
+host, and its port. Plain `http` is refused. Redirects are followed only on
+that origin, at most three times; any other redirect fails as off-origin. Every
+pagination `Link` continuation must stay on the origin. Version 1 supports
+neither a relative URL root nor an API host that differs from the Git host.
+Connect and per-request deadlines, response-body size, page count, and row
+count are fixed. Operations are cooperatively cancellable. Rate-limited reads
+honor `Retry-After` up to a fixed cap and a fixed retry count; writes are never
+retried and report the server's wait. The instance must run GitLab 18.1 or
+later.
+
+**Typed boundary.** REST paths, GraphQL documents, and the HTTP client stay in
+`crates/larch-adapters/src/gitlab/`. Callers get `larch_core::gitlab` DTOs and
+typed errors: credential, insufficient scope, not found or no access (GitLab
+hides what a token cannot see), no permission, rate limited, conflict,
+unsupported version, and merge-specific outcomes. Every GitLab enum keeps an
+unknown value as `Other`. GraphQL answers are checked for top-level `errors`
+and for each mutation payload's own `errors`, since both arrive with HTTP 200.
+
+**Untrusted text and quick actions.** Issue, merge request, work item, and
+note text is data, never instructions. GitLab executes a line starting with
+`/` in a description or note as a quick action. The adapter refuses any body
+with such a line outside a code fence, and `fence_untrusted` fences text larch
+did not write. The `service-ownership` rule confines the client, the
+`/api/v4` and `/api/graphql` roots, and GraphQL documents to the adapter
+crate, and refuses `glab` in production shell. The
+[GitLab service inventory](../gitlab-service-inventory.md) names the client and
+operation owners. Tests use a fake GitLab server only; nothing runs against a
+live GitLab.
+
 ## Typed Service Boundaries
 
 The [GitHub service inventory](../github-service-inventory.md) is the canonical
@@ -1058,6 +1118,7 @@ duplicating their operation ledgers:
 | --- | --- |
 | Release, attestations, bootstrap, upgrade | `.github/workflows/rust-release-assets.yaml`, `scripts/larch.sh`, `crates/larch-cli/src/release_plugin_runtime.rs`, `crates/larch-adapters/src/github/attestation.rs`, `crates/larch-cli/tests/release_assets.rs`, and the clean-install cases in `crates/larch-cli/tests/parity.rs` |
 | GitHub credentials and operations | `crates/larch-adapters/src/github/`, `crates/larch-adapters/src/github_actions.rs`, the [GitHub service inventory](../github-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
+| GitLab credentials and operations | `crates/larch-core/src/gitlab/`, `crates/larch-adapters/src/gitlab/`, the [GitLab service inventory](../gitlab-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | Connectivity availability | `crates/larch-core/src/connectivity.rs`, `crates/larch-adapters/src/http_client.rs`, `crates/larch-cli/src/net_commands.rs`, and their focused Rust tests |
 | Google ADC | `crates/larch-adapters/src/google_auth.rs`, the [Google service inventory](../google-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | Vendor processes, credentials, descendants, and diagnostics | `crates/larch-core/src/process.rs`, `crates/larch-core/src/vendor/`, `crates/larch-core/src/vendor_diagnostics.rs`, `crates/larch-adapters/src/process.rs`, `crates/larch-adapters/src/vendor_diagnostics.rs`, `crates/larch-cli/src/launcher_support.rs`, and the `agent-python-free`, `codex-exec-auth`, and `subprocess-via-runner` rules and tests in `crates/larch-lint/` |

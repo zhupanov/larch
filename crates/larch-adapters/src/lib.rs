@@ -7,6 +7,7 @@ pub mod git;
 pub mod github;
 mod github_actions;
 mod github_rest;
+pub mod gitlab;
 pub mod google_auth;
 pub mod google_storage;
 pub mod logging;

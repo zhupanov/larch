@@ -626,14 +626,23 @@ fn copy_allowed_environment(command: &mut Command, request: &ProcessRequest) {
             command.env(key.name(), value);
         }
     }
-    if matches!(request.program(), ExternalProgram::GitHub(_)) {
-        for (key, name) in [
+    // Credential CLIs keep only their configuration selectors. glab reads
+    // GITLAB_TOKEN, GITLAB_ACCESS_TOKEN, and OAUTH_TOKEN before its own login, and
+    // the cleared environment keeps them out so only the glab login answers.
+    let config_selectors: &[(ChildEnvironment, &str)] = match request.program() {
+        ExternalProgram::GitHub(_) => &[
             (ChildEnvironment::GhConfigDir, larch_env::GH_CONFIG_DIR),
             (ChildEnvironment::XdgConfigHome, larch_env::XDG_CONFIG_HOME),
-        ] {
-            if let Some(value) = env::var_os(name) {
-                command.env(key.name(), value);
-            }
+        ],
+        ExternalProgram::GitLab(_) => &[
+            (ChildEnvironment::GlabConfigDir, larch_env::GLAB_CONFIG_DIR),
+            (ChildEnvironment::XdgConfigHome, larch_env::XDG_CONFIG_HOME),
+        ],
+        _ => &[],
+    };
+    for (key, name) in config_selectors {
+        if let Some(value) = env::var_os(name) {
+            command.env(key.name(), value);
         }
     }
     for (key, value) in request.environment() {
@@ -880,8 +889,8 @@ mod tests {
     use super::*;
     use crate::runtime::LarchRuntime;
     use larch_core::{
-        ExternalProgram, GitCliOperation, GitHubCliOperation, HostUtilityProgram, ProcessRequest,
-        ProcessRequestError, ScannerProgram, VendorProgram,
+        ExternalProgram, GitCliOperation, GitHubCliOperation, GitLabCliOperation,
+        HostUtilityProgram, ProcessRequest, ProcessRequestError, ScannerProgram, VendorProgram,
     };
     use larch_test_support::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder, TestClock};
     use std::{
@@ -969,9 +978,10 @@ mod tests {
             ExternalProgram::Scanner(ScannerProgram::gitleaks("/tmp/gitleaks")),
             ExternalProgram::Git(GitCliOperation::Version),
             ExternalProgram::GitHub(GitHubCliOperation::AuthToken),
+            ExternalProgram::GitLab(GitLabCliOperation::ConfigGetToken),
             ExternalProgram::HostUtility(HostUtilityProgram::Lsof),
         ];
-        assert_eq!(allowed.len(), 7);
+        assert_eq!(allowed.len(), 8);
         assert!(allowed.iter().all(|program| !program.reason().is_empty()));
         assert!(
             allowed
@@ -989,6 +999,14 @@ mod tests {
         assert!(!inherited.contains(&"LARCH_GH_TOKEN"));
         assert!(!inherited.contains(&"GH_TOKEN"));
         assert!(!inherited.contains(&"GITHUB_TOKEN"));
+        assert!(!inherited.contains(&"GITLAB_TOKEN"));
+        assert!(!inherited.contains(&"GITLAB_ACCESS_TOKEN"));
+        assert!(!inherited.contains(&"OAUTH_TOKEN"));
+        assert!(
+            allowed
+                .iter()
+                .any(|program| matches!(program.executable().to_str(), Some("glab")))
+        );
         assert!(!inherited.contains(&"GOOGLE_APPLICATION_CREDENTIALS"));
         assert!(!inherited.contains(&"OPENAI_API_KEY"));
         assert!(!inherited.contains(&"CURSOR_CONFIG_DIR"));

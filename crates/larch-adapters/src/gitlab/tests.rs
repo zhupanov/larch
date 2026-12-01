@@ -1,0 +1,1682 @@
+//! Fake-server tests for the GitLab adapter. Every answer is written from
+//! GitLab's REST v4 and GraphQL documentation.
+
+#[cfg(test)]
+mod gitlab_tests {
+    use super::super::fake::{Exchange, FakeGitLab, Recorded};
+    use super::super::*;
+    use crate::runtime::{Cancellation, LarchRuntime};
+    use larch_core::gitlab::{
+        GitLabCiStatus, GitLabCloser, GitLabDetailedMergeStatus, GitLabHeadPipeline,
+        GitLabIssueLinkType, GitLabMergeRequest, GitLabMergeStatusClass, GitLabNamespacePath,
+        GitLabProjectPath, GitLabStateEventInput, GitLabStatusId, GitLabTransportPolicy,
+        GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate,
+        fence_untrusted,
+    };
+    use larch_test_support::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
+    use serde_json::json;
+
+    const P: &str = "/api/v4/projects/group%2Fsub%2Fproject";
+    const GQL: &str = "/api/graphql";
+
+    fn host() -> GitLabHost {
+        GitLabHost::parse("gitlab.example.com").expect("host")
+    }
+
+    fn policy() -> GitLabTransportPolicy {
+        GitLabTransportPolicy::for_host(host())
+    }
+
+    fn project() -> GitLabProjectPath {
+        GitLabProjectPath::parse("group/sub/project").expect("project")
+    }
+
+    fn tokens(values: &[&str]) -> Box<dyn GitLabCredentialSource> {
+        let outputs: Vec<_> = values
+            .iter()
+            .map(|value| {
+                Ok(ProcessOutputBuilder::success()
+                    .stdout(format!("{value}\n").into_bytes())
+                    .build())
+            })
+            .collect();
+        let cwd = std::env::current_dir().expect("cwd");
+        Box::new(GlabCredentialSource::new(
+            Arc::new(FakeProcessRunner::new(outputs)),
+            &cwd,
+            host(),
+        ))
+    }
+
+    struct Harness {
+        runtime: LarchRuntime,
+        fake: FakeGitLab,
+        client: GitLabClient,
+    }
+
+    impl Harness {
+        fn new(exchanges: Vec<Exchange>, token_values: &[&str]) -> Self {
+            let runtime = LarchRuntime::new().expect("runtime");
+            let fake = FakeGitLab::start(exchanges);
+            let client = runtime
+                .block_on(GitLabClient::for_test(
+                    fake.base(),
+                    tokens(token_values),
+                    policy(),
+                ))
+                .expect("client");
+            Self {
+                runtime,
+                fake,
+                client,
+            }
+        }
+
+        fn run<T>(&self, future: impl Future<Output = T>) -> T {
+            self.runtime.block_on(future)
+        }
+
+        fn finish(self) -> Vec<Recorded> {
+            self.fake.finish()
+        }
+    }
+
+    fn merge_request_json(sha: &str, status: &str, merge_error: Option<&str>) -> String {
+        let merge_error =
+            merge_error.map_or_else(|| "null".to_owned(), |error| format!("\"{error}\""));
+        format!(
+            r#"{{"id":901,"iid":7,"project_id":42,"title":"Change","description":"Body","state":"opened",
+            "draft":false,"source_branch":"feature","target_branch":"main","sha":"{sha}",
+            "diff_refs":{{"base_sha":"base","head_sha":"{sha}","start_sha":"base"}},
+            "detailed_merge_status":"{status}","head_pipeline":null,"merge_commit_sha":null,
+            "squash_commit_sha":null,"merge_error":{merge_error},
+            "web_url":"https://gitlab.example.com/group/sub/project/-/merge_requests/7"}}"#
+        )
+    }
+
+    fn issue_json(iid: u64, state: &str) -> String {
+        format!(
+            r#"{{"id":{},"iid":{iid},"project_id":42,"title":"Issue {iid}","description":null,
+            "state":"{state}","labels":["a","b"],
+            "web_url":"https://gitlab.example.com/group/sub/project/-/issues/{iid}"}}"#,
+            1000 + iid
+        )
+    }
+
+    fn note_json(id: u64, body: &str) -> String {
+        format!(
+            r#"{{"id":{id},"body":"{body}","author":{{"id":1,"username":"ann"}},"system":false}}"#
+        )
+    }
+
+    fn error_kind<T: std::fmt::Debug>(result: Result<T, GitLabError>) -> GitLabErrorKind {
+        result.expect_err("operation must fail").kind()
+    }
+
+    #[test]
+    fn connect_with_glab_fails_before_network_without_a_login() {
+        let runtime = LarchRuntime::new().expect("runtime");
+        let runner: Arc<dyn ExternalProcessRunner> = Arc::new(FakeProcessRunner::new([Ok(
+            ProcessOutputBuilder::success()
+                .stdout(b"\n".to_vec())
+                .build(),
+        )]));
+        let cwd = std::env::current_dir().expect("cwd");
+        let error = runtime
+            .block_on(GitLabClient::connect_with_glab(
+                runner,
+                &cwd,
+                policy(),
+                &NeverCancelled,
+            ))
+            .err()
+            .expect("an empty glab token must fail");
+        assert_eq!(error.kind(), GitLabErrorKind::Credential);
+        assert!(error.is_credential());
+        assert!(
+            error
+                .to_string()
+                .contains("glab auth login --hostname gitlab.example.com")
+        );
+    }
+
+    #[test]
+    fn version_check_rejects_instances_older_than_18_1() {
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", "/api/v4/version", 200, r#"{"version":"18.0.2-ee"}"#),
+                Exchange::new("GET", "/api/v4/version", 200, r#"{"version":"18.4.1-ee"}"#),
+                Exchange::new("GET", "/api/v4/version", 200, r#"{"version":"nonsense"}"#),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let old = harness.run(client.require_supported_version(&NeverCancelled));
+        let error = old.expect_err("18.0 is unsupported");
+        assert_eq!(error.kind(), GitLabErrorKind::UnsupportedVersion);
+        assert!(error.to_string().contains("18.1"));
+        let version = harness
+            .run(client.require_supported_version(&NeverCancelled))
+            .expect("18.4 is supported");
+        assert_eq!((version.major, version.minor), (18, 4));
+        assert_eq!(
+            error_kind(harness.run(client.require_supported_version(&NeverCancelled))),
+            GitLabErrorKind::MalformedResponse
+        );
+        assert_eq!(client.policy().host().name(), "gitlab.example.com");
+        harness.finish();
+    }
+
+    #[test]
+    fn requests_carry_a_bearer_token_and_errors_redact_it() {
+        let issue_path = format!("{P}/issues/3");
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "GET",
+                    &issue_path,
+                    404,
+                    r#"{"message":"404 Project Not Found"}"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &issue_path,
+                    500,
+                    r#"{"message":"echo glpat-secret"}"#,
+                ),
+                Exchange::new("GET", &issue_path, 200, "not json"),
+            ],
+            &["glpat-secret"],
+        );
+        let client = &harness.client;
+        let error = harness
+            .run(client.issue(&project(), 3, &NeverCancelled))
+            .expect_err("404");
+        assert_eq!(error.kind(), GitLabErrorKind::NotFoundOrNoAccess);
+        assert!(error.to_string().contains("not found or no access"));
+        let error = harness
+            .run(client.issue(&project(), 3, &NeverCancelled))
+            .expect_err("500");
+        assert_eq!(error.kind(), GitLabErrorKind::Transport);
+        assert!(!error.to_string().contains("glpat-secret"));
+        assert!(!client.redact("token glpat-secret").contains("glpat-secret"));
+        assert_eq!(
+            error_kind(harness.run(client.issue(&project(), 3, &NeverCancelled))),
+            GitLabErrorKind::MalformedResponse
+        );
+        let recorded = harness.finish();
+        assert!(
+            recorded
+                .iter()
+                .all(|request| request.authorization.as_deref() == Some("Bearer glpat-secret"))
+        );
+    }
+
+    #[test]
+    fn unauthorized_rereads_the_token_and_retries_only_when_it_changed() {
+        let issue_path = format!("{P}/issues/3");
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &issue_path, 401, r#"{"message":"401 Unauthorized"}"#),
+                Exchange::new("GET", &issue_path, 200, &issue_json(3, "opened")),
+            ],
+            &["glpat-old", "glpat-new"],
+        );
+        let issue = harness
+            .run(harness.client.issue(&project(), 3, &NeverCancelled))
+            .expect("retry with the refreshed token");
+        assert_eq!(issue.iid, 3);
+        assert!(!harness.client.redact("glpat-new").contains("glpat-new"));
+        let recorded = harness.finish();
+        assert_eq!(
+            recorded[0].authorization.as_deref(),
+            Some("Bearer glpat-old")
+        );
+        assert_eq!(
+            recorded[1].authorization.as_deref(),
+            Some("Bearer glpat-new")
+        );
+    }
+
+    #[test]
+    fn unauthorized_with_an_unchanged_token_checks_the_user_first() {
+        let issue_path = format!("{P}/issues/3");
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &issue_path, 401, "{}"),
+                Exchange::new("GET", "/api/v4/user", 401, "{}"),
+                Exchange::new("GET", &issue_path, 401, "{}"),
+                Exchange::new("GET", "/api/v4/user", 200, r#"{"id":1,"username":"ann"}"#),
+                Exchange::new("GET", &issue_path, 401, "{}"),
+                Exchange::new("GET", "/api/v4/user", 503, "{}"),
+            ],
+            &["glpat-one", "glpat-one", "glpat-one", "glpat-one"],
+        );
+        let client = &harness.client;
+        let error = harness
+            .run(client.issue(&project(), 3, &NeverCancelled))
+            .expect_err("a rejected token");
+        assert_eq!(error.kind(), GitLabErrorKind::Credential);
+        assert!(
+            error
+                .to_string()
+                .contains("glab auth login --hostname gitlab.example.com")
+        );
+        assert_eq!(
+            error_kind(harness.run(client.issue(&project(), 3, &NeverCancelled))),
+            GitLabErrorKind::NoPermission
+        );
+        assert_eq!(
+            error_kind(harness.run(client.issue(&project(), 3, &NeverCancelled))),
+            GitLabErrorKind::Transport
+        );
+        harness.finish();
+    }
+
+    #[test]
+    fn merge_answers_map_to_typed_errors() {
+        let merge = format!("{P}/merge_requests/7/merge");
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "PUT",
+                    &merge,
+                    200,
+                    &merge_request_json("head", "not_open", None),
+                ),
+                Exchange::new("PUT", &merge, 401, r#"{"message":"401 Unauthorized"}"#),
+                Exchange::new("GET", "/api/v4/user", 200, r#"{"id":1,"username":"ann"}"#),
+                Exchange::new(
+                    "PUT",
+                    &merge,
+                    405,
+                    r#"{"message":"405 Method Not Allowed"}"#,
+                ),
+                Exchange::new(
+                    "PUT",
+                    &merge,
+                    409,
+                    r#"{"message":"SHA does not match HEAD"}"#,
+                ),
+                Exchange::new(
+                    "PUT",
+                    &merge,
+                    422,
+                    r#"{"message":"Branch cannot be merged"}"#,
+                ),
+                Exchange::new("PUT", &merge, 400, r#"{"message":"sha is missing"}"#),
+                Exchange::new("PUT", &merge, 404, "{}"),
+            ],
+            &["glpat-one", "glpat-one"],
+        );
+        let client = &harness.client;
+        let options = GitLabMergeOptions {
+            sha: "head".to_owned(),
+            squash: Some(true),
+            should_remove_source_branch: Some(true),
+            auto_merge: true,
+        };
+        let merged = harness
+            .run(client.merge_merge_request(&project(), 7, &options, &NeverCancelled))
+            .expect("merged");
+        assert_eq!(merged.iid, 7);
+        for expected in [
+            GitLabErrorKind::NoPermission,
+            GitLabErrorKind::NotMergeable,
+            GitLabErrorKind::HeadMismatch,
+            GitLabErrorKind::MergeFailed,
+            GitLabErrorKind::InvalidInput,
+            GitLabErrorKind::NotFoundOrNoAccess,
+        ] {
+            assert_eq!(
+                error_kind(harness.run(client.merge_merge_request(
+                    &project(),
+                    7,
+                    &options,
+                    &NeverCancelled
+                ))),
+                expected
+            );
+        }
+        let missing_sha = GitLabMergeOptions::default();
+        assert_eq!(
+            error_kind(harness.run(client.merge_merge_request(
+                &project(),
+                7,
+                &missing_sha,
+                &NeverCancelled
+            ))),
+            GitLabErrorKind::InvalidInput
+        );
+        let recorded = harness.finish();
+        let body: Value = serde_json::from_str(&recorded[0].body).expect("merge body");
+        assert_eq!(
+            body,
+            json!({"sha":"head","squash":true,"should_remove_source_branch":true,"auto_merge":true})
+        );
+    }
+
+    #[test]
+    fn insufficient_scope_is_a_credential_error_naming_the_scope() {
+        let issues = format!("{P}/issues");
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "POST",
+                    &issues,
+                    403,
+                    r#"{"error":"insufficient_scope","error_description":"The request requires higher privileges than provided by the access token.","scope":"api"}"#,
+                ),
+                Exchange::new("POST", &issues, 403, "{}").header(
+                    "WWW-Authenticate",
+                    r#"Bearer realm="", error="insufficient_scope", scope="write_repository""#,
+                ),
+                Exchange::new("POST", &issues, 403, r#"{"message":"403 Forbidden"}"#),
+            ],
+            &["glpat-one"],
+        );
+        let create = GitLabIssueCreate {
+            title: "Title".to_owned(),
+            ..GitLabIssueCreate::default()
+        };
+        let client = &harness.client;
+        let error = harness
+            .run(client.create_issue(&project(), &create, &NeverCancelled))
+            .expect_err("scope");
+        assert_eq!(error.kind(), GitLabErrorKind::InsufficientScope);
+        assert!(error.is_credential());
+        assert!(error.to_string().contains("`api` scope"));
+        assert!(error.to_string().contains("glab auth login --hostname"));
+        let error = harness
+            .run(client.create_issue(&project(), &create, &NeverCancelled))
+            .expect_err("scope from header");
+        assert!(error.to_string().contains("`write_repository` scope"));
+        assert_eq!(
+            error_kind(harness.run(client.create_issue(&project(), &create, &NeverCancelled))),
+            GitLabErrorKind::NoPermission
+        );
+        harness.finish();
+    }
+
+    #[test]
+    fn rate_limited_reads_back_off_and_writes_report_retry_after() {
+        let issue_path = format!("{P}/issues/3");
+        let notes = format!("{P}/issues/3/notes");
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &issue_path, 429, "{}").header("Retry-After", "0"),
+                Exchange::new("GET", &issue_path, 200, &issue_json(3, "opened")),
+                Exchange::new("POST", &notes, 429, r#"{"message":"Retry later"}"#)
+                    .header("Retry-After", "7"),
+                Exchange::new("GET", &issue_path, 429, "{}").header("Retry-After", "3600"),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        harness
+            .run(client.issue(&project(), 3, &NeverCancelled))
+            .expect("the read is retried");
+        let error = harness
+            .run(client.create_issue_note(&project(), 3, "hello", &NeverCancelled))
+            .expect_err("a write is not retried");
+        assert_eq!(error.kind(), GitLabErrorKind::RateLimited);
+        assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+        let error = harness
+            .run(client.issue(&project(), 3, &NeverCancelled))
+            .expect_err("a wait beyond the cap fails");
+        assert_eq!(error.kind(), GitLabErrorKind::RateLimited);
+        assert_eq!(error.retry_after(), Some(Duration::from_secs(3600)));
+        harness.finish();
+    }
+
+    #[test]
+    fn paged_reads_follow_link_and_next_page_headers_on_one_origin() {
+        let notes = format!("{P}/issues/3/notes");
+        let first = format!("{notes}?sort=asc&per_page=100");
+        let second = format!("{notes}?sort=asc&per_page=100&page=2");
+        let third = format!("{notes}?sort=asc&per_page=100&page=3");
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &first, 200, &format!("[{}]", note_json(1, "one"))).header(
+                    "Link",
+                    &format!(r#"<@BASE@{second}>; rel="next", <@BASE@{first}>; rel="first""#),
+                ),
+                Exchange::new("GET", &second, 200, &format!("[{}]", note_json(2, "two")))
+                    .header("X-Next-Page", "3"),
+                Exchange::new("GET", &third, 200, &format!("[{}]", note_json(3, "three")))
+                    .header("X-Next-Page", ""),
+                Exchange::new("GET", &first, 200, "[]").header(
+                    "Link",
+                    r#"<https://elsewhere.example/api/v4/x>; rel="next""#,
+                ),
+                Exchange::new("GET", &first, 200, "[]").header("X-Next-Page", "abc"),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let notes = harness
+            .run(client.issue_notes(&project(), 3, &NeverCancelled))
+            .expect("three pages");
+        assert_eq!(
+            notes
+                .iter()
+                .map(|note| note.body.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "two", "three"]
+        );
+        assert_eq!(
+            error_kind(harness.run(client.issue_notes(&project(), 3, &NeverCancelled))),
+            GitLabErrorKind::OffOrigin
+        );
+        assert_eq!(
+            error_kind(harness.run(client.issue_notes(&project(), 3, &NeverCancelled))),
+            GitLabErrorKind::MalformedResponse
+        );
+        harness.finish();
+    }
+
+    #[test]
+    fn redirects_stay_on_the_approved_origin() {
+        let issue_path = format!("{P}/issues/3");
+        let moved = format!("{P}/issues/4");
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &issue_path, 302, "")
+                    .header("Location", &format!("@BASE@{moved}")),
+                Exchange::new("GET", &moved, 200, &issue_json(4, "opened")),
+                Exchange::new("GET", &issue_path, 302, "")
+                    .header("Location", "http://127.0.0.1:1/api/v4/elsewhere"),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let issue = harness
+            .run(client.issue(&project(), 3, &NeverCancelled))
+            .expect("same-origin redirect");
+        assert_eq!(issue.iid, 4);
+        assert_eq!(
+            error_kind(harness.run(client.issue(&project(), 3, &NeverCancelled))),
+            GitLabErrorKind::OffOrigin
+        );
+        harness.finish();
+    }
+
+    #[test]
+    fn graphql_errors_with_http_200_are_failures() {
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"errors":[{"message":"Field 'x' doesn't exist"}],"data":null}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"errors":[{"message":"The resource that you are attempting to access does not exist or you don't have permission to perform this action"}]}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"namespace":{"workItem":null}}}"#,
+                ),
+                Exchange::new("POST", GQL, 200, r#"{"data":null}"#),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"workItemUpdate":{"workItem":null,"errors":["Parent is not allowed"]}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"mergeRequestSetDraft":{"mergeRequest":{"draft":true},"errors":["nope"]}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"mergeRequestSetDraft":null}}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let group = GitLabNamespacePath::parse("group").expect("group");
+        let error = harness
+            .run(client.work_item(&group, 5, &NeverCancelled))
+            .expect_err("top-level errors");
+        assert_eq!(error.kind(), GitLabErrorKind::Rejected);
+        assert!(error.to_string().contains("doesn't exist"));
+        for expected in [
+            GitLabErrorKind::NotFoundOrNoAccess,
+            GitLabErrorKind::NotFoundOrNoAccess,
+            GitLabErrorKind::MalformedResponse,
+        ] {
+            assert_eq!(
+                error_kind(harness.run(client.work_item(&group, 5, &NeverCancelled))),
+                expected
+            );
+        }
+        let mut update = GitLabWorkItemUpdate::new(
+            GitLabWorkItemId::parse("gid://gitlab/WorkItem/9").expect("id"),
+        );
+        update.parent = Some(Some(
+            GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id"),
+        ));
+        let error = harness
+            .run(client.update_work_item(&update, &NeverCancelled))
+            .expect_err("payload errors");
+        assert_eq!(error.kind(), GitLabErrorKind::Rejected);
+        assert!(error.to_string().contains("Parent is not allowed"));
+        assert_eq!(
+            error_kind(harness.run(client.set_merge_request_draft(
+                &project(),
+                7,
+                true,
+                &NeverCancelled
+            ))),
+            GitLabErrorKind::Rejected
+        );
+        assert_eq!(
+            error_kind(harness.run(client.set_merge_request_draft(
+                &project(),
+                7,
+                true,
+                &NeverCancelled
+            ))),
+            GitLabErrorKind::MalformedResponse
+        );
+        let recorded = harness.finish();
+        let update_body: Value = serde_json::from_str(&recorded[4].body).expect("update body");
+        assert_eq!(
+            update_body["variables"]["input"],
+            json!({"id":"gid://gitlab/WorkItem/9","hierarchyWidget":{"parentId":"gid://gitlab/WorkItem/1"}})
+        );
+    }
+
+    fn work_item_node(id: u64, iid: u64, kind: &str, state: &str, status: &str) -> String {
+        format!(
+            r#"{{"id":"gid://gitlab/WorkItem/{id}","iid":"{iid}","title":"Item {iid}","state":"{state}",
+            "reference":"group&{iid}","workItemType":{{"name":"{kind}"}},"widgets":[
+            {{"type":"DESCRIPTION","description":"Plan"}},
+            {{"type":"STATUS","status":{status}}},
+            {{"type":"HIERARCHY","parent":{{"id":"gid://gitlab/WorkItem/1"}}}},
+            {{"type":"SOMETHING_NEW"}}]}}"#
+        )
+    }
+
+    #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
+    fn work_items_detect_widgets_and_page_connections() {
+        let in_progress = r#"{"id":"gid://gitlab/WorkItems::Statuses::SystemDefined::Status/2","name":"In progress"}"#;
+        let done =
+            r#"{"id":"gid://gitlab/WorkItems::Statuses::SystemDefined::Status/3","name":"Done"}"#;
+        let child = |id: u64, iid: u64, kind: &str| {
+            format!(
+                r#"{{"id":"gid://gitlab/WorkItem/{id}","iid":"{iid}","state":"OPEN","reference":"group/project#{iid}",
+                "workItemType":{{"name":"{kind}"}},"widgets":[{{"type":"STATUS","status":null}}]}}"#
+            )
+        };
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"namespace":{{"workItem":{}}}}}}}"#,
+                        work_item_node(10, 5, "Epic", "OPEN", in_progress)
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"group":{{"workItems":{{"pageInfo":{{"hasNextPage":true,"endCursor":"c1"}},"nodes":[{}]}}}}}}}}"#,
+                        work_item_node(10, 5, "Epic", "OPEN", "null")
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"group":{{"workItems":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}}}}}"#,
+                        work_item_node(11, 6, "Objective", "CLOSED", "null")
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"workItem":{{"widgets":[{{}},{{"children":{{"pageInfo":{{"hasNextPage":true,"endCursor":"k1"}},"nodes":[{}]}}}}]}}}}}}"#,
+                        child(20, 34, "Issue")
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"workItem":{{"widgets":[{{"children":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{}]}}}}]}}}}}}"#,
+                        child(21, 6, "Epic")
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"workItem":{"widgets":[{}]}}}"#,
+                ),
+                Exchange::new("POST", GQL, 200, r#"{"data":{"workItem":null}}"#),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"project":{"workItems":{"nodes":[{"id":"gid://gitlab/WorkItem/77"}]}}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"namespace":{{"statuses":{{"nodes":[{in_progress},{done}]}}}}}}}}"#
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"workItemUpdate":{{"workItem":{},"errors":[]}}}}}}"#,
+                        work_item_node(10, 5, "Epic", "CLOSED", done)
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"mergeRequestSetDraft":{"mergeRequest":{"draft":false},"errors":[]}}}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let group = GitLabNamespacePath::parse("group/sub").expect("group");
+        let epic = harness
+            .run(client.work_item(&group, 5, &NeverCancelled))
+            .expect("epic");
+        assert_eq!(epic.work_item_type, GitLabWorkItemType::Epic);
+        assert_eq!(epic.description.as_deref(), Some("Plan"));
+        assert!(epic.has_status_widget && epic.has_hierarchy_widget);
+        assert_eq!(
+            epic.status.as_ref().map(|status| status.name.as_str()),
+            Some("In progress")
+        );
+        assert_eq!(epic.parent.map(GitLabWorkItemId::number), Some(1));
+
+        let epics = harness
+            .run(client.group_epics(&group, &NeverCancelled))
+            .expect("two pages of epics");
+        assert_eq!(epics.len(), 2);
+        assert_eq!(
+            epics[1].work_item_type,
+            GitLabWorkItemType::Other("Objective".to_owned())
+        );
+        assert_eq!(epics[1].state, GitLabWorkItemState::Closed);
+
+        let children = harness
+            .run(client.work_item_children(epic.id, &NeverCancelled))
+            .expect("two pages of children");
+        assert_eq!(
+            children
+                .iter()
+                .map(|child| child.reference.as_str())
+                .collect::<Vec<_>>(),
+            ["group/project#34", "group/project#6"]
+        );
+        assert!(children[0].has_status_widget && children[0].status.is_none());
+        assert_eq!(
+            harness
+                .run(client.work_item_children(epic.id, &NeverCancelled))
+                .expect("no hierarchy widget"),
+            []
+        );
+        assert_eq!(
+            error_kind(harness.run(client.work_item_children(epic.id, &NeverCancelled))),
+            GitLabErrorKind::NotFoundOrNoAccess
+        );
+        let issue_id = harness
+            .run(client.issue_work_item_id(&project(), 34, &NeverCancelled))
+            .expect("issue work item id");
+        assert_eq!(issue_id.to_string(), "gid://gitlab/WorkItem/77");
+
+        let statuses = harness
+            .run(client.work_item_statuses(&group, &NeverCancelled))
+            .expect("statuses");
+        let done_status =
+            larch_core::gitlab::select_status(&statuses, "done").expect("configured status");
+        let mut update = GitLabWorkItemUpdate::new(epic.id);
+        update.status = Some(done_status.id.clone());
+        let updated = harness
+            .run(client.update_work_item(&update, &NeverCancelled))
+            .expect("status write");
+        assert_eq!(updated.state, GitLabWorkItemState::Closed);
+        assert!(
+            !harness
+                .run(client.set_merge_request_draft(&project(), 7, false, &NeverCancelled))
+                .expect("ready")
+        );
+
+        let recorded = harness.finish();
+        let bodies: Vec<Value> = recorded
+            .iter()
+            .map(|request| serde_json::from_str(&request.body).expect("graphql body"))
+            .collect();
+        assert_eq!(
+            bodies[0]["variables"],
+            json!({"path":"group/sub","iid":"5"})
+        );
+        assert!(
+            bodies[0]["query"]
+                .as_str()
+                .expect("query")
+                .contains("fragment WorkItemFields")
+        );
+        assert_eq!(bodies[2]["variables"]["after"], "c1");
+        assert_eq!(bodies[4]["variables"]["after"], "k1");
+        assert_eq!(bodies[8]["variables"], json!({"path":"group"}));
+        assert_eq!(
+            bodies[9]["variables"]["input"],
+            json!({"id":"gid://gitlab/WorkItem/10","statusWidget":{"status":"gid://gitlab/WorkItems::Statuses::SystemDefined::Status/3"}})
+        );
+        assert_eq!(
+            bodies[10]["variables"],
+            json!({"path":"group/sub/project","iid":"7","draft":false})
+        );
+    }
+
+    #[test]
+    fn merge_status_wait_polls_through_transient_states() {
+        let path = format!("{P}/merge_requests/7");
+        let poll = GitLabPoll {
+            interval: Duration::ZERO,
+            attempts: 5,
+        };
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("head", "preparing", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("head", "checking", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("head", "mergeable", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("head", "unchecked", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("head", "fancy_new_state", None),
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let settled = harness
+            .run(client.wait_for_merge_status(&project(), 7, poll, &NeverCancelled))
+            .expect("settles");
+        let GitLabMergeStatusWait::Settled(merge_request) = settled else {
+            panic!("expected a settled status");
+        };
+        assert_eq!(
+            merge_request.detailed_merge_status,
+            GitLabDetailedMergeStatus::Mergeable
+        );
+        let one_poll = GitLabPoll {
+            interval: Duration::ZERO,
+            attempts: 1,
+        };
+        assert!(matches!(
+            harness
+                .run(client.wait_for_merge_status(&project(), 7, one_poll, &NeverCancelled))
+                .expect("transient"),
+            GitLabMergeStatusWait::StillTransient(_)
+        ));
+        let unknown = harness
+            .run(client.merge_request(&project(), 7, &NeverCancelled))
+            .expect("unknown status parses");
+        assert_eq!(
+            unknown.detailed_merge_status.class(),
+            GitLabMergeStatusClass::Unknown
+        );
+        harness.finish();
+    }
+
+    #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
+    fn rebase_waits_for_a_new_head_or_a_new_merge_error() {
+        let rebase = format!("{P}/merge_requests/7/rebase");
+        let path = format!("{P}/merge_requests/7");
+        let poll = GitLabPoll {
+            interval: Duration::ZERO,
+            attempts: 3,
+        };
+        let failed = "Rebase failed. Please rebase locally";
+        let harness = Harness::new(
+            vec![
+                Exchange::new("PUT", &rebase, 202, r#"{"rebase_in_progress":true}"#),
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("old", "checking", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("new", "checking", None),
+                ),
+                Exchange::new("PUT", &rebase, 202, r#"{"rebase_in_progress":true}"#),
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("old", "need_rebase", Some("Old error")),
+                ),
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("old", "need_rebase", Some(failed)),
+                ),
+                Exchange::new(
+                    "GET",
+                    &path,
+                    200,
+                    &merge_request_json("old", "checking", None),
+                ),
+                Exchange::new("PUT", &rebase, 403, r#"{"message":"403 Forbidden"}"#),
+                Exchange::new(
+                    "PUT",
+                    &rebase,
+                    409,
+                    r#"{"message":"Failed to enqueue the rebase operation"}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        harness
+            .run(client.rebase_merge_request(&project(), 7, true, &NeverCancelled))
+            .expect("enqueued");
+        assert_eq!(
+            harness
+                .run(client.wait_for_rebase(&project(), 7, "old", None, poll, &NeverCancelled))
+                .expect("rebased"),
+            GitLabRebaseOutcome::Rebased {
+                head: "new".to_owned()
+            }
+        );
+        harness
+            .run(client.rebase_merge_request(&project(), 7, false, &NeverCancelled))
+            .expect("enqueued");
+        assert_eq!(
+            harness
+                .run(client.wait_for_rebase(
+                    &project(),
+                    7,
+                    "old",
+                    Some("Old error"),
+                    poll,
+                    &NeverCancelled
+                ))
+                .expect("failed"),
+            GitLabRebaseOutcome::Failed {
+                merge_error: failed.to_owned()
+            }
+        );
+        let one_poll = GitLabPoll {
+            interval: Duration::ZERO,
+            attempts: 1,
+        };
+        assert_eq!(
+            harness
+                .run(client.wait_for_rebase(&project(), 7, "old", None, one_poll, &NeverCancelled))
+                .expect("still running"),
+            GitLabRebaseOutcome::StillRunning
+        );
+        assert_eq!(
+            error_kind(harness.run(client.rebase_merge_request(
+                &project(),
+                7,
+                false,
+                &NeverCancelled
+            ))),
+            GitLabErrorKind::NoPermission
+        );
+        assert_eq!(
+            error_kind(harness.run(client.rebase_merge_request(
+                &project(),
+                7,
+                false,
+                &NeverCancelled
+            ))),
+            GitLabErrorKind::Conflict
+        );
+        let recorded = harness.finish();
+        assert_eq!(recorded[0].body, r#"{"skip_ci":true}"#);
+        assert_eq!(recorded[3].body, "");
+    }
+
+    fn merge_request_with_pipeline(sha: &str, pipeline: &str) -> GitLabMergeRequest {
+        let mut merge_request: GitLabMergeRequest =
+            serde_json::from_str(&merge_request_json(sha, "ci_still_running", None)).expect("mr");
+        merge_request.head_pipeline = serde_json::from_str(pipeline).expect("pipeline");
+        merge_request
+    }
+
+    #[test]
+    fn head_pipeline_matching_covers_branch_merged_results_and_missing() {
+        let versions = format!("{P}/merge_requests/7/versions?per_page=100");
+        let ci_file = format!("{P}/repository/files/%2Egitlab-ci%2Eyml?ref=head");
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "GET",
+                    &versions,
+                    200,
+                    r#"[{"id":2,"head_commit_sha":"head","base_commit_sha":"base","created_at":"2026-01-02T00:00:00.000Z"},
+                    {"id":1,"head_commit_sha":"old","base_commit_sha":"base","created_at":"2026-01-01T00:00:00.000Z"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    r#"{"id":42,"path_with_namespace":"group/sub/project","default_branch":"main","merge_method":"merge","ci_config_path":"","auto_devops_enabled":false}"#,
+                ),
+                Exchange::new("HEAD", &ci_file, 404, ""),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    r#"{"id":42,"path_with_namespace":"group/sub/project","merge_method":"ff","ci_config_path":".gitlab-ci.yml@group/ci"}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let branch = merge_request_with_pipeline(
+            "head",
+            r#"{"id":5,"sha":"head","ref":"feature","status":"running"}"#,
+        );
+        let state = harness
+            .run(client.head_pipeline(&project(), &branch, &NeverCancelled))
+            .expect("branch pipeline");
+        assert!(matches!(state.pipeline, GitLabHeadPipeline::Current(_)));
+        assert_eq!(state.ci_expected, None);
+
+        let merged_results = merge_request_with_pipeline(
+            "head",
+            r#"{"id":6,"sha":"merge-commit","ref":"refs/merge-requests/7/merge","status":"brand_new","created_at":"2026-01-02T00:01:00Z"}"#,
+        );
+        let state = harness
+            .run(client.head_pipeline(&project(), &merged_results, &NeverCancelled))
+            .expect("merged-results pipeline");
+        let GitLabHeadPipeline::Current(pipeline) = state.pipeline else {
+            panic!("merged-results pipeline after the head's version is current");
+        };
+        assert_eq!(
+            pipeline.status,
+            GitLabCiStatus::Other("brand_new".to_owned())
+        );
+        assert!(!pipeline.status.is_terminal());
+
+        let missing = merge_request_with_pipeline("head", "null");
+        let state = harness
+            .run(client.head_pipeline(&project(), &missing, &NeverCancelled))
+            .expect("missing pipeline");
+        assert_eq!(state.pipeline, GitLabHeadPipeline::Missing);
+        assert_eq!(state.ci_expected, Some(false));
+        let state = harness
+            .run(client.head_pipeline(&project(), &missing, &NeverCancelled))
+            .expect("missing pipeline with remote config");
+        assert_eq!(state.ci_expected, Some(true));
+        harness.finish();
+    }
+
+    #[test]
+    fn posted_bodies_never_start_a_quick_action_outside_a_fence() {
+        let notes = format!("{P}/issues/3/notes");
+        let fenced = fence_untrusted("/merge\nplease\n```\n/approve\n```");
+        let harness = Harness::new(
+            vec![Exchange::new("POST", &notes, 201, &note_json(9, "ok"))],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let body = format!("Reviewer said:\n\n{fenced}\n");
+        harness
+            .run(client.create_issue_note(&project(), 3, &body, &NeverCancelled))
+            .expect("a fenced body is posted");
+        for hostile in ["/merge", "text\n /close", "```\nok\n```\n/approve"] {
+            assert_eq!(
+                error_kind(harness.run(client.create_issue_note(
+                    &project(),
+                    3,
+                    hostile,
+                    &NeverCancelled
+                ))),
+                GitLabErrorKind::InvalidInput
+            );
+            assert_eq!(
+                error_kind(harness.run(client.create_merge_request_note(
+                    &project(),
+                    7,
+                    hostile,
+                    &NeverCancelled
+                ))),
+                GitLabErrorKind::InvalidInput
+            );
+            let create = GitLabIssueCreate {
+                title: "t".to_owned(),
+                description: Some(hostile.to_owned()),
+                labels: Vec::new(),
+            };
+            assert_eq!(
+                error_kind(harness.run(client.create_issue(&project(), &create, &NeverCancelled))),
+                GitLabErrorKind::InvalidInput
+            );
+            let update = GitLabIssueUpdate {
+                description: Some(hostile.to_owned()),
+                ..GitLabIssueUpdate::default()
+            };
+            assert_eq!(
+                error_kind(harness.run(client.update_issue(
+                    &project(),
+                    3,
+                    &update,
+                    &NeverCancelled
+                ))),
+                GitLabErrorKind::InvalidInput
+            );
+            let merge_request = GitLabMergeRequestCreate {
+                source_branch: "a".to_owned(),
+                target_branch: "b".to_owned(),
+                title: "t".to_owned(),
+                description: Some(hostile.to_owned()),
+                ..GitLabMergeRequestCreate::default()
+            };
+            assert_eq!(
+                error_kind(harness.run(client.create_merge_request(
+                    &project(),
+                    &merge_request,
+                    &NeverCancelled
+                ))),
+                GitLabErrorKind::InvalidInput
+            );
+            let mut work_item = GitLabWorkItemUpdate::new(
+                GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id"),
+            );
+            work_item.description = Some(hostile.to_owned());
+            assert_eq!(
+                error_kind(harness.run(client.update_work_item(&work_item, &NeverCancelled))),
+                GitLabErrorKind::InvalidInput
+            );
+        }
+        let recorded = harness.finish();
+        assert_eq!(recorded.len(), 1, "refused bodies never reach GitLab");
+        let sent: Value = serde_json::from_str(&recorded[0].body).expect("note body");
+        let sent = sent["body"].as_str().expect("body text");
+        assert_eq!(sent, body);
+        assert_eq!(larch_core::gitlab::unfenced_quick_action_line(sent), None);
+    }
+
+    #[test]
+    fn invalid_requests_are_refused_before_sending() {
+        let harness = Harness::new(Vec::new(), &["glpat-one"]);
+        let client = &harness.client;
+        let mut contradictory = GitLabWorkItemUpdate::new(
+            GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id"),
+        );
+        contradictory.state_event = Some(GitLabStateEventInput::Close);
+        contradictory.status =
+            Some(GitLabStatusId::parse("gid://gitlab/Status/1").expect("status"));
+        assert_eq!(
+            error_kind(harness.run(client.update_work_item(&contradictory, &NeverCancelled))),
+            GitLabErrorKind::InvalidInput
+        );
+        assert_eq!(
+            error_kind(harness.run(client.issue(&project(), 0, &NeverCancelled))),
+            GitLabErrorKind::InvalidInput
+        );
+        let blank = GitLabIssueCreate::default();
+        assert_eq!(
+            error_kind(harness.run(client.create_issue(&project(), &blank, &NeverCancelled))),
+            GitLabErrorKind::InvalidInput
+        );
+        let comma = GitLabIssueCreate {
+            title: "t".to_owned(),
+            description: None,
+            labels: vec!["a,b".to_owned()],
+        };
+        assert_eq!(
+            error_kind(harness.run(client.create_issue(&project(), &comma, &NeverCancelled))),
+            GitLabErrorKind::InvalidInput
+        );
+        assert_eq!(
+            error_kind(harness.run(client.update_issue(
+                &project(),
+                3,
+                &GitLabIssueUpdate::default(),
+                &NeverCancelled
+            ))),
+            GitLabErrorKind::InvalidInput
+        );
+        assert_eq!(
+            error_kind(harness.run(client.create_issue_note(&project(), 3, "  ", &NeverCancelled))),
+            GitLabErrorKind::InvalidInput
+        );
+        assert_eq!(
+            error_kind(harness.run(client.create_merge_request(
+                &project(),
+                &GitLabMergeRequestCreate::default(),
+                &NeverCancelled
+            ))),
+            GitLabErrorKind::InvalidInput
+        );
+        let cancelled = Cancellation::new();
+        cancelled.cancel();
+        assert_eq!(
+            error_kind(harness.run(client.issue(&project(), 3, &cancelled))),
+            GitLabErrorKind::Cancelled
+        );
+        assert!(harness.finish().is_empty());
+    }
+
+    #[test]
+    fn issue_operations_use_the_documented_rest_paths() {
+        let issue_path = format!("{P}/issues/3");
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "POST",
+                    &format!("{P}/issues"),
+                    201,
+                    &issue_json(3, "opened"),
+                ),
+                Exchange::new("PUT", &issue_path, 200, &issue_json(3, "closed")),
+                Exchange::new(
+                    "GET",
+                    &format!("{issue_path}/resource_state_events?per_page=100"),
+                    200,
+                    r#"[{"id":1,"state":"closed","source_merge_request":{"id":901},"user":{"id":1,"username":"ann"}},
+                    {"id":2,"state":"reopened"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{issue_path}/links"),
+                    200,
+                    r#"[{"id":5000,"iid":4,"project_id":42,"issue_link_id":88,"link_type":"blocks"}]"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    &format!("{issue_path}/links"),
+                    201,
+                    r#"{"link_type":"is_blocked_by"}"#,
+                ),
+                Exchange::new(
+                    "DELETE",
+                    &format!("{issue_path}/links/88"),
+                    200,
+                    r#"{"link_type":"blocks"}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let create = GitLabIssueCreate {
+            title: "New".to_owned(),
+            description: Some("Body".to_owned()),
+            labels: vec!["a".to_owned(), "b".to_owned()],
+        };
+        let created = harness
+            .run(client.create_issue(&project(), &create, &NeverCancelled))
+            .expect("created");
+        assert_eq!(created.labels, ["a", "b"]);
+        let update = GitLabIssueUpdate {
+            title: Some("Renamed".to_owned()),
+            add_labels: vec!["c".to_owned()],
+            remove_labels: vec!["a".to_owned()],
+            state_event: Some(GitLabStateEventInput::Close),
+            ..GitLabIssueUpdate::default()
+        };
+        harness
+            .run(client.update_issue(&project(), 3, &update, &NeverCancelled))
+            .expect("updated");
+        let events = harness
+            .run(client.issue_state_events(&project(), 3, &NeverCancelled))
+            .expect("events");
+        assert_eq!(
+            events[0].closer(),
+            Some(GitLabCloser::MergeRequest {
+                global_id: "gid://gitlab/MergeRequest/901".to_owned()
+            })
+        );
+        let links = harness
+            .run(client.issue_links(&project(), 3, &NeverCancelled))
+            .expect("links");
+        assert_eq!(links[0].link_type, GitLabIssueLinkType::Blocks);
+        harness
+            .run(client.create_issue_link(
+                &project(),
+                3,
+                42,
+                4,
+                &GitLabIssueLinkType::IsBlockedBy,
+                &NeverCancelled,
+            ))
+            .expect("linked");
+        harness
+            .run(client.delete_issue_link(&project(), 3, 88, &NeverCancelled))
+            .expect("unlinked");
+        let recorded = harness.finish();
+        let body = |index: usize| -> Value {
+            serde_json::from_str(&recorded[index].body).expect("json body")
+        };
+        assert_eq!(
+            body(0),
+            json!({"title":"New","description":"Body","labels":"a,b"})
+        );
+        assert_eq!(
+            body(1),
+            json!({"title":"Renamed","add_labels":"c","remove_labels":"a","state_event":"close"})
+        );
+        assert_eq!(
+            body(4),
+            json!({"target_project_id":"42","target_issue_iid":"4","link_type":"is_blocked_by"})
+        );
+    }
+
+    #[test]
+    fn merge_request_operations_use_the_documented_rest_paths() {
+        let mr = format!("{P}/merge_requests/7");
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "POST",
+                    &format!("{P}/merge_requests"),
+                    201,
+                    &merge_request_json("head", "checking", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{mr}/approvals"),
+                    200,
+                    r#"{"approvals_left":1,"approved_by":[{"user":{"id":2,"username":"bob"}}]}"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{mr}/closes_issues?per_page=100"),
+                    200,
+                    &format!("[{}]", issue_json(3, "opened")),
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{mr}/diffs?per_page=100"),
+                    200,
+                    r#"[{"old_path":"a","new_path":"a","diff":"@@ -1 +1 @@"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/repository/compare?from=base&to=head"),
+                    200,
+                    r#"{"commits":[],"diffs":[{"old_path":"b","new_path":"c","renamed_file":true}]}"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{mr}/notes?sort=asc&per_page=100"),
+                    200,
+                    &format!("[{}]", note_json(1, "hi")),
+                ),
+                Exchange::new("POST", &format!("{mr}/notes"), 201, &note_json(2, "reply")),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let create = GitLabMergeRequestCreate {
+            source_branch: "feature".to_owned(),
+            target_branch: "main".to_owned(),
+            title: "Change".to_owned(),
+            description: Some("Closes #3".to_owned()),
+            labels: vec!["x".to_owned()],
+            squash: Some(true),
+            remove_source_branch: Some(false),
+        };
+        let created = harness
+            .run(client.create_merge_request(&project(), &create, &NeverCancelled))
+            .expect("created");
+        assert_eq!(created.base_sha(), Some("base"));
+        let approvals = harness
+            .run(client.merge_request_approvals(&project(), 7, &NeverCancelled))
+            .expect("approvals");
+        assert_eq!(approvals.approvals_left, 1);
+        assert_eq!(approvals.approved_by[0].user.username, "bob");
+        assert_eq!(
+            harness
+                .run(client.merge_request_closes_issues(&project(), 7, &NeverCancelled))
+                .expect("closes")[0]
+                .iid,
+            3
+        );
+        assert_eq!(
+            harness
+                .run(client.merge_request_diffs(&project(), 7, &NeverCancelled))
+                .expect("diffs")[0]
+                .diff,
+            "@@ -1 +1 @@"
+        );
+        assert!(
+            harness
+                .run(client.compare(&project(), "base", "head", &NeverCancelled))
+                .expect("compare")
+                .diffs[0]
+                .renamed_file
+        );
+        assert_eq!(
+            harness
+                .run(client.merge_request_notes(&project(), 7, &NeverCancelled))
+                .expect("notes")
+                .len(),
+            1
+        );
+        harness
+            .run(client.create_merge_request_note(&project(), 7, "reply", &NeverCancelled))
+            .expect("note");
+        let recorded = harness.finish();
+        let body: Value = serde_json::from_str(&recorded[0].body).expect("create body");
+        assert_eq!(
+            body,
+            json!({"source_branch":"feature","target_branch":"main","title":"Change",
+               "description":"Closes #3","labels":"x","squash":true,"remove_source_branch":false})
+        );
+    }
+
+    #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
+    fn ci_branch_and_membership_operations_use_the_documented_rest_paths() {
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", "/api/v4/user", 200, r#"{"id":1,"username":"ann"}"#),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/members/all/1"),
+                    200,
+                    r#"{"id":1,"username":"ann","access_level":30}"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/members/all/2"),
+                    404,
+                    r#"{"message":"404 Not found"}"#,
+                ),
+                Exchange::new("GET", &format!("{P}/members/all/3"), 403, "{}"),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/pipelines?sha=head&per_page=100"),
+                    200,
+                    r#"[{"id":5,"sha":"head","ref":"feature","status":"success"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/pipelines/5/jobs?include_retried=true&per_page=100"),
+                    200,
+                    r#"[{"id":9,"name":"test","stage":"test","status":"failed","failure_reason":"runner_system_failure"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/pipelines/5/bridges?per_page=100"),
+                    200,
+                    r#"[{"id":10,"name":"child","status":"success","downstream_pipeline":{"id":6,"project_id":42,"sha":"head","status":"success"}}]"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    &format!("{P}/jobs/9/retry"),
+                    201,
+                    r#"{"id":11,"name":"test","status":"pending"}"#,
+                ),
+                Exchange::new("GET", &format!("{P}/jobs/9/trace"), 200, "log line\n"),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/repository/commits/head/refs?type=tag&per_page=100"),
+                    200,
+                    r#"[{"type":"tag","name":"v1.0.0"},{"type":"branch","name":"main"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/repository/branches?per_page=100"),
+                    200,
+                    r#"[{"name":"main","protected":true,"commit":{"id":"abc"}}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/repository/branches/feature%2Fx%2E1"),
+                    200,
+                    r#"{"name":"feature/x.1","protected":false,"commit":{"id":"def"}}"#,
+                ),
+                Exchange::new(
+                    "DELETE",
+                    &format!("{P}/repository/branches/feature%2Fx%2E1"),
+                    204,
+                    "",
+                ),
+                Exchange::new(
+                    "DELETE",
+                    &format!("{P}/repository/branches/gone"),
+                    404,
+                    "{}",
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/protected_branches?per_page=100"),
+                    200,
+                    r#"[{"name":"main","push_access_levels":[{"access_level":40}],"merge_access_levels":[{"access_level":30}]}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/protected_branches/main"),
+                    200,
+                    r#"{"name":"main","push_access_levels":[{"access_level":0}],"merge_access_levels":[{"user_id":5}]}"#,
+                ),
+                Exchange::new("GET", &format!("{P}/protected_branches/feature"), 404, "{}"),
+                Exchange::new("GET", &format!("{P}/protected_branches/other"), 500, "{}"),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    r#"{"id":42,"path_with_namespace":"group/sub/project","merge_method":"rebase_merge","ci_config_path":"ci/main.yml"}"#,
+                ),
+                Exchange::new(
+                    "HEAD",
+                    &format!("{P}/repository/files/ci%2Fmain%2Eyml?ref=head"),
+                    200,
+                    "",
+                ),
+                Exchange::new("HEAD", &format!("{P}/repository/files/x?ref=head"), 403, ""),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let cancel = &NeverCancelled;
+        assert_eq!(
+            harness
+                .run(client.current_user(cancel))
+                .expect("user")
+                .username,
+            "ann"
+        );
+        let member = harness
+            .run(client.member(&project(), 1, cancel))
+            .expect("member")
+            .expect("is a member");
+        assert!(member.access_level.can_push_and_merge_unprotected());
+        assert_eq!(
+            harness
+                .run(client.member(&project(), 2, cancel))
+                .expect("not a member"),
+            None
+        );
+        assert_eq!(
+            error_kind(harness.run(client.member(&project(), 3, cancel))),
+            GitLabErrorKind::NoPermission
+        );
+        assert_eq!(
+            harness
+                .run(client.pipelines_for_sha(&project(), "head", cancel))
+                .expect("pipelines")[0]
+                .status,
+            GitLabCiStatus::Success
+        );
+        let jobs = harness
+            .run(client.pipeline_jobs(&project(), 5, true, cancel))
+            .expect("jobs");
+        assert_eq!(
+            larch_core::gitlab::classify_failure_reason(jobs[0].failure_reason.as_ref()),
+            larch_core::gitlab::GitLabFailureClass::Infrastructure
+        );
+        let bridges = harness
+            .run(client.pipeline_bridges(&project(), 5, cancel))
+            .expect("bridges");
+        assert_eq!(
+            bridges[0]
+                .downstream_pipeline
+                .as_ref()
+                .map(|child| child.id),
+            Some(6)
+        );
+        assert_eq!(
+            harness
+                .run(client.retry_job(&project(), 9, cancel))
+                .expect("retry")
+                .id,
+            11
+        );
+        assert_eq!(
+            harness
+                .run(client.job_trace(&project(), 9, cancel))
+                .expect("trace"),
+            "log line\n"
+        );
+        assert_eq!(
+            harness
+                .run(client.commit_tags(&project(), "head", cancel))
+                .expect("tags"),
+            ["v1.0.0"]
+        );
+        assert!(
+            harness
+                .run(client.branches(&project(), cancel))
+                .expect("branches")[0]
+                .protected
+        );
+        assert_eq!(
+            harness
+                .run(client.branch(&project(), "feature/x.1", cancel))
+                .expect("branch")
+                .commit
+                .id,
+            "def"
+        );
+        harness
+            .run(client.delete_branch(&project(), "feature/x.1", cancel))
+            .expect("deleted");
+        assert_eq!(
+            error_kind(harness.run(client.delete_branch(&project(), "gone", cancel))),
+            GitLabErrorKind::NotFoundOrNoAccess
+        );
+        assert_eq!(
+            harness
+                .run(client.protected_branches(&project(), cancel))
+                .expect("protected")[0]
+                .merge_access_levels[0]
+                .access_level,
+            Some(larch_core::gitlab::GitLabAccessLevel::DEVELOPER)
+        );
+        assert!(
+            harness
+                .run(client.protected_branch(&project(), "main", cancel))
+                .expect("main")
+                .is_some()
+        );
+        assert_eq!(
+            harness
+                .run(client.protected_branch(&project(), "feature", cancel))
+                .expect("unprotected"),
+            None
+        );
+        assert_eq!(
+            error_kind(harness.run(client.protected_branch(&project(), "other", cancel))),
+            GitLabErrorKind::Transport
+        );
+        assert!(
+            harness
+                .run(client.ci_configured_at(&project(), "head", cancel))
+                .expect("ci file")
+        );
+        assert_eq!(
+            error_kind(harness.run(client.repository_file_exists(&project(), "x", "head", cancel))),
+            GitLabErrorKind::NoPermission
+        );
+        harness.finish();
+    }
+
+    #[test]
+    fn helpers_parse_headers_and_encode_segments() {
+        assert_eq!(
+            encode_segment("group/sub/my.project"),
+            "group%2Fsub%2Fmy%2Eproject"
+        );
+        assert_eq!(encode_segment("a-b_c~d"), "a-b_c~d");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "link",
+            r#"<https://h/a?page=1>; rel="prev", <https://h/a?page=3>; rel="next""#
+                .parse()
+                .expect("header"),
+        );
+        assert_eq!(next_link(&headers).as_deref(), Some("https://h/a?page=3"));
+        headers.insert("retry-after", "not-a-number".parse().expect("header"));
+        assert_eq!(retry_after(&headers), None);
+        assert_eq!(insufficient_scope(&HeaderMap::new(), b"{}"), None);
+        assert_eq!(
+            insufficient_scope(&HeaderMap::new(), br#"{"error":"insufficient_scope"}"#).as_deref(),
+            Some("api")
+        );
+    }
+}

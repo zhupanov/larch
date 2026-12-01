@@ -26,6 +26,7 @@ const DIRECT_FILES: &[&str] = &[
     "docs/external-reviewers.md",
     "docs/git-operation-inventory.md",
     "docs/github-service-inventory.md",
+    "docs/gitlab-service-inventory.md",
     "docs/google-service-inventory.md",
     "docs/installation-and-setup.md",
     "docs/issue-anchored-plan.md",
@@ -557,6 +558,7 @@ mod tests {
         assert!(paths.contains("SECURITY.md"));
         assert!(paths.contains("docs/git-operation-inventory.md"));
         assert!(paths.contains("docs/github-service-inventory.md"));
+        assert!(paths.contains("docs/gitlab-service-inventory.md"));
         assert!(paths.contains("docs/google-service-inventory.md"));
         assert!(paths.contains("docs/dev-hook-audit.md"));
         assert!(paths.contains("docs/progress-reporting.md"));
