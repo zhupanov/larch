@@ -7342,7 +7342,7 @@ rust = ["final-report write"]
 [[callers]]
 path = "skills/implement-epic/SKILL.md"
 kind = "skill"
-rust = ["implement-epic loop-start", "implement-epic loop-end", "implement-epic loop-answer", "run-log lifecycle-start"]
+rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-start"]
 
 [[callers]]
 path = "skills/issue/SKILL.md"

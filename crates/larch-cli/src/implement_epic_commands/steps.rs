@@ -378,11 +378,14 @@ pub fn brief(args: &BriefArgs) -> Verb {
         values.insert(key, value);
     }
     let context = args.context_file.as_deref().map(read_file).transpose()?;
-    if let Some(text) = &context {
-        values.insert("context".to_owned(), text.clone());
-    }
-    if let Some(path) = &args.findings_file {
-        values.insert("findings".to_owned(), read_file(path)?);
+    let findings = args.findings_file.as_deref().map(read_file).transpose()?;
+    for (key, text) in [("context", &context), ("findings", &findings)] {
+        if let Some(text) = text {
+            brief::refuse_rewrite(text).map_err(|error| format!("{key}: {error}"))?;
+            if template.contains(&format!("{{{{{key}}}}}")) {
+                values.insert(key.to_owned(), text.clone());
+            }
+        }
     }
     let (number, own_line) = if role == brief::Role::Owner {
         let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();

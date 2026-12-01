@@ -303,6 +303,70 @@ mod tests {
         assert!(prompt_line("/x/brief.md").contains("/x/brief.md"));
     }
 
+    /// The shipped skill and briefs, with the role each is linted as.
+    const SHIPPED: [(Role, &str, &str); 8] = [
+        (
+            Role::Session,
+            "SKILL.md",
+            include_str!("../../../../skills/implement-epic/SKILL.md"),
+        ),
+        (
+            Role::Session,
+            "session.md",
+            include_str!("../../../../skills/implement-epic/references/session.md"),
+        ),
+        (
+            Role::Owner,
+            "owner.md",
+            include_str!("../../../../skills/implement-epic/references/owner.md"),
+        ),
+        (
+            Role::Implementer,
+            "implementer.md",
+            include_str!("../../../../skills/implement-epic/references/implementer.md"),
+        ),
+        (
+            Role::Reviewer,
+            "reviewer.md",
+            include_str!("../../../../skills/implement-epic/references/reviewer.md"),
+        ),
+        (
+            Role::Fixer,
+            "fixer.md",
+            include_str!("../../../../skills/implement-epic/references/fixer.md"),
+        ),
+        (
+            Role::Checker,
+            "checker.md",
+            include_str!("../../../../skills/implement-epic/references/checker.md"),
+        ),
+        (
+            Role::Skill,
+            "skill-step.md",
+            include_str!("../../../../skills/implement-epic/references/skill-step.md"),
+        ),
+    ];
+
+    #[test]
+    fn the_shipped_skill_and_briefs_pass_the_section_21_lint() {
+        for (role, name, text) in SHIPPED {
+            assert_eq!(lint(role, text), Vec::<String>::new(), "{name}");
+            if role.is_worker() {
+                let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
+                assert_eq!(
+                    lint(role, &spawning).len(),
+                    1,
+                    "{name} must fail when it spawns"
+                );
+            }
+            let stripped = text.replace(NO_DECISION_SENTENCE, "");
+            assert!(
+                lint(role, &stripped).len() == 1,
+                "{name} must fail without the sentence"
+            );
+        }
+    }
+
     #[test]
     fn the_lint_passes_good_briefs_and_fails_bad_ones() {
         let good = format!(
