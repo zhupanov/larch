@@ -24,6 +24,7 @@ mod env_file;
 mod error;
 mod external_defaults;
 mod fluff_analysis;
+pub mod forge;
 mod forked_repo;
 mod git;
 mod github;
@@ -370,7 +371,7 @@ pub use issue::{
 };
 pub use issue::{
     ALLOWED_NAMED_BLOCK_MARKERS, ARCHIVAL_JQ_FILTER, BUG_PREFIX, BUG_TITLE_LIFECYCLE_PREFIXES,
-    DESIGN_PAUSE_MARKER, DIAGRAMS_COMMENT_MARKER, DONE_PREFIX, IMPLEMENTING_PREFIX,
+    DESIGN_PAUSE_MARKER, DIAGRAMS_COMMENT_MARKER, DONE_PREFIX, EPIC_PREFIX, IMPLEMENTING_PREFIX,
     LIFECYCLE_PREFIXES, MISSING_PLAN_BLOCK, MULTIPLE_PLAN_BLOCKS, NamedBlockDefect,
     NamedBlockError, NamedBlockSpan, NamedBlockWrite, NamedBlockWriteMode, OpenIssueRow,
     PLAN_MARKER, STALLED_PREFIX, UMBRELLA_PREFIX, bug_title_match, classify_named_block,

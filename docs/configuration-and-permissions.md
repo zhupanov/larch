@@ -344,6 +344,13 @@ or `OAUTH_TOKEN`, so a token only reaches a host you logged in to with `glab`.
 Run `glab auth login --hostname <host>` first; with no login, the lookup
 prints nothing and larch reports a credential error naming that command.
 
+Larch also uses the `origin` remote to pick the forge. `github.com` means
+GitHub. A host that matches `LARCH_GITLAB_HOST`, or one `glab` is logged in to,
+means GitLab. Larch refuses any other host and names both fixes. No command
+supports GitLab yet: on a GitLab `origin`, every command that reads or changes
+issues, pull requests, or branches stops with an `unsupported forge` error
+before it changes anything.
+
 See the [GitLab credential and transport security contract](security/supply-chain-credentials-and-services.md#gitlab-credential-and-transport-boundary)
 for the canonical trust boundary.
 
