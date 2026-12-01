@@ -125,6 +125,16 @@ pub struct MarkedComment {
     pub body: String,
 }
 
+impl From<super::forge::Comment> for MarkedComment {
+    fn from(comment: super::forge::Comment) -> Self {
+        Self {
+            author: comment.author,
+            trusted: comment.trusted,
+            body: comment.body,
+        }
+    }
+}
+
 /// What restoring decided.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Restore {

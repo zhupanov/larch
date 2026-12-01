@@ -23,6 +23,7 @@ Commands:
   architectural-invariants  Prepare repository architectural invariants for design and implementation gates
   audit-epic                Audit one managed epic and reconcile its exhaustive corrective batch
   implement-epic            Drive one epic's plan of steps to done across fresh sessions (`/implement-epic`)
+  audit-implement-epic      Audit every `/implement-epic` session of one epic (`/audit-implement-epic`)
   combine-issues            Combine related issues while preserving their dependency graph
   debate                    Durable two-round debate protocol commands
   dirty-tree                Working-tree checkpoint and scope compatibility commands
