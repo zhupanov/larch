@@ -118,7 +118,11 @@ mod handback_tests {
         let recorded = record_owner(&mut table, &mut lists, &parsed, "t").expect("record");
         assert_eq!(recorded.lines.len(), 3);
         assert_eq!(table.get("7b").expect("step").review, Review::Disputed);
-        assert_eq!(table.get("7b").expect("step").state, StepState::Doing);
+        assert_eq!(
+            table.get("7b").expect("step").state,
+            StepState::Review,
+            "a reviewed step resumes in review"
+        );
 
         let text = handback(
             "already-done",

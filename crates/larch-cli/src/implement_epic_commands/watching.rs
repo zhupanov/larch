@@ -216,6 +216,32 @@ pub fn context(args: &ContextArgs) -> Verb {
     Ok(Outcome::ok(vec![line]))
 }
 
+/// The newest time of any file in a step directory or one level below it
+/// (a `bgjob` directory's status files count as progress), except the
+/// deadline and the hand-back.
+fn newest_progress(dir: &Path) -> Option<i64> {
+    let mut newest = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        if matches!(entry.file_name().to_str(), Some("deadline" | "handback.md")) {
+            continue;
+        }
+        let path = entry.path();
+        let inner = if path.is_dir() {
+            fs::read_dir(&path)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|child| mtime(&child.path()))
+                .max()
+        } else {
+            None
+        };
+        newest = newest.max(mtime(&path)).max(inner);
+    }
+    newest
+}
+
 /// The owners the watcher looks at: steps on the running list with a deadline.
 fn owners(run: &Run) -> Vec<Owner> {
     parse_list(&run.read("running"))
@@ -230,14 +256,7 @@ fn owners(run: &Run) -> Vec<Owner> {
                 .next()
                 .and_then(|word| word.parse().ok())
                 .unwrap_or(10);
-            let newest = fs::read_dir(&dir)
-                .ok()?
-                .flatten()
-                .filter(|entry| {
-                    !matches!(entry.file_name().to_str(), Some("deadline" | "handback.md"))
-                })
-                .filter_map(|entry| mtime(&entry.path()))
-                .max();
+            let newest = newest_progress(&dir);
             let last_log = fs::read_to_string(dir.join("log.md"))
                 .unwrap_or_default()
                 .lines()

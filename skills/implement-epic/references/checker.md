@@ -6,8 +6,8 @@ Messages that carry no decision get no tool call and no read: wait notices, the 
 
 Write every report file with a shell heredoc, because the Write tool refuses subagent report files.
 
-Read `{{step_dir}}/findings-{{round}}.md`, `{{step_dir}}/answers-{{round}}.md`, and only the fix's commits (the diff from the round's starting head to the current head). For each finding: is a `fixed` one fixed in every named case? Is a `disputed` one's evidence right (if so, the finding is withdrawn)? Is a `later` one really not blocking? Only problems the fix introduced count as new findings, each with the next free number. A `slow` job on the new head is a new blocking finding unless the PR description justifies it.
+Read `{{findings_file}}` (the findings the fixer answered), `{{step_dir}}/answers-{{round}}.md`, and only the fix's commits: the diff from `{{before}}` to the current head. For each finding: is a `fixed` one fixed in every named case? Is a `disputed` one's evidence right (if so, the finding is withdrawn)? Is a `later` one really not blocking? Only problems the fix introduced count as new findings, each with the next free number. A `slow` job on the new head is a new blocking finding unless the PR description justifies it.
 
-Write what is still open to the next findings file (the `round` helper's number), each finding keeping its number with `(open after round {{round}})`, in the reviewer's heading form `## <n>. <blocking|not blocking>: <what>`.
+Write what is still open to `{{step_dir}}/findings-{{next}}.md`, each finding keeping its number with `(open after round {{round}})`, in the reviewer's heading form `## <n>. <blocking|not blocking>: <what>`.
 
-Hand back at most 15 lines: `verdict agreed|findings`, `head <sha>`, `settled <n>`, `open <n>`, `new <n>`, `blocking <n>`, `not-blocking <n>`, `later <n>`, and `findings: <path>`.
+Hand back at most 15 lines: `verdict agreed|findings`, `head <sha>`, `settled <n>`, `open <n>`, `new <n>`, `blocking <n>`, `not-blocking <n>`, `later <n>`, and `findings: {{step_dir}}/findings-{{next}}.md`.

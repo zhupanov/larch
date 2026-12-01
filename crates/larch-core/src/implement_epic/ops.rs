@@ -111,7 +111,8 @@ pub struct RunLists {
     pub running: Vec<String>,
 }
 
-fn add(list: &mut Vec<String>, name: &str) {
+/// Add `name` to `list` once.
+pub fn add(list: &mut Vec<String>, name: &str) {
     if !list.iter().any(|item| item == name) {
         list.push(name.to_owned());
     }
@@ -207,7 +208,6 @@ pub fn apply(
     match op {
         Op::Start | Op::Review => {
             add(&mut lists.started, name);
-            add(&mut lists.running, name);
             remove(&mut lists.finished, name);
         }
         Op::GiveUp => remove(&mut lists.running, name),
@@ -375,7 +375,11 @@ mod tests {
             Some(("o/r#1".to_owned(), ChildStatus::InProgress))
         );
         assert_eq!(lists.started, ["a"]);
-        assert_eq!(lists.running, ["a"]);
+        assert_eq!(
+            lists.running.len(),
+            0,
+            "an agent start, not the operation, makes a step running"
+        );
         apply(&mut table, &mut lists, "a", &Op::Review).expect("review");
         assert_eq!(
             apply(&mut table, &mut lists, "a", &Op::Agreed),

@@ -270,6 +270,9 @@ fn start_line(step: &Step, round: u32) -> String {
     let head = step.head.first().map_or("-", String::as_str);
     match step.state {
         StepState::Todo => "New step: start at the default branch.".to_owned(),
+        StepState::Doing | StepState::Review if round > 1 => {
+            format!("In review at round {round}: continue at that round.")
+        }
         StepState::Doing if step.mr.is_empty() => {
             "An earlier session left the step under way with no PR recorded: look for an open PR and branch of the issue.".to_owned()
         }
@@ -321,9 +324,9 @@ fn builtins(
     step: &Step,
     dir: &Path,
     description: &str,
-    round: u32,
+    (round, next): (u32, u32),
     context: Option<&str>,
-) -> [(&'static str, String); 13] {
+) -> [(&'static str, String); 14] {
     let context_line = context.map_or_else(String::new, |text| {
         format!("\n**Context**: {}", one_line(text))
     });
@@ -353,11 +356,12 @@ fn builtins(
         ("heads", dashed(&step.head)),
         ("description", description.to_owned()),
         ("round", round.to_string()),
+        ("next", next.to_string()),
         (
             "note_line",
             format!("**The step's note**: {note}{context_line}"),
         ),
-        ("start_line", start_line(step, round)),
+        ("start_line", start_line(step, next)),
         ("land_line", land_line(run, step)),
     ]
 }
@@ -403,8 +407,20 @@ pub fn brief(args: &BriefArgs) -> Verb {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect()
     });
-    let round = rounds::next_round(names.iter().map(String::as_str));
-    for (key, value) in builtins(&run, step, &dir, &description, round, context.as_deref()) {
+    let next = rounds::next_round(names.iter().map(String::as_str));
+    let round = if role.is_worker() {
+        args.number.unwrap_or(next)
+    } else {
+        next
+    };
+    for (key, value) in builtins(
+        &run,
+        step,
+        &dir,
+        &description,
+        (round, next),
+        context.as_deref(),
+    ) {
         if template.contains(&format!("{{{{{key}}}}}")) {
             values.entry(key.to_owned()).or_insert(value);
         }
@@ -419,6 +435,12 @@ pub fn brief(args: &BriefArgs) -> Verb {
     super::write_atomic(&path, &filled)?;
     if let Some(line) = own_line {
         run.log(&args.step, &line)?;
+    }
+    if matches!(role, brief::Role::Owner | brief::Role::Skill) {
+        // The step now has an agent: it holds a slot until its hand-back.
+        let mut lists = run.lists();
+        larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
+        run.save_lists(&lists)?;
     }
     Ok(Outcome::ok(vec![
         format!("brief {}", path.display()),

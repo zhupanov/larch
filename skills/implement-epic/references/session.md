@@ -28,21 +28,22 @@ Run `start-run --scratch {{scratch}} --epic {{epic}} --session {{session}}`. It 
 
 ## 3. Act on every `next` line, in order
 
-- `start <step> issue`: `step start <step>`, then `brief --role owner --template ${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/owner.md` (add `--why <reason>` for a step with a predecessor), `deadline --ci`, and one Agent call with the printed `description`, `model`, and `prompt`. Use the `general-purpose` agent type.
-- `review <step>`: `round-fetch`, then an owner as above with `--why` and the step taken back with `step review`.
-- `start <step> skill`: a skill-step agent from `references/skill-step.md` (description `<step> skill`).
-- `land <step>`: run `land` in a bgjob (below), then `land-record` on its output.
+- `start <step> issue`: `brief --role owner --template ${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/owner.md` first (add `--why <reason>` only when it asks: a step an earlier owner or session left under way), then `step start <step>`, `deadline --ci`, and one Agent call with the printed `description`, `model`, and `prompt`. Use the `general-purpose` agent type. `brief` puts the step on the running list; its hand-back takes it off.
+- `review <step>`: `round-fetch`, then an owner as above with `--why`.
+- `start <step> skill`: `brief --role skill --template .../skill-step.md`, then one Agent call (description `<step> skill`).
+- `land <step>`: run `land` in a bgjob (below), then `land-record --file <its output>` and act on its lines: `landed <repo> <commit>` run `post-merge` for each; `owner <step> why=conflict|red` start a new owner with that `--why`; `approval <PR>` the PR now waits for a person; `blocked <step> <why>` act on the reason (an unmet `merge_after` waits; `tries 5` lands again later).
 - `close <step>`: close it once its Done-when holds (`step close`); else `set <step> note=left: <what>`.
 - `person <step>`: `waiting-add --kind person --reference <step>`.
-- `chore <step>`: `chore`; on a refusal, nothing was done and a question row holds the step.
-- `reformat <step>`: `reformat-do`, `reformat-record`, then `reformat-check` and `reformat-record` again.
+- `chore <step>`: `chore`; on a refusal nothing was done and a question row holds the step. After the actions, close the step with `step close` once its Done-when holds.
+- `reformat <step>`: `reformat-do`, then `reformat-record --file <its output>`: `next check <step>` run `reformat-check` and `reformat-record` again; `next land <step>` land it; `fallback <step> <why>` the step is now an issue step (in review with its PR, else todo) for the next `next`; `held <ref> ...` a question row holds it.
+- `post-merge` prints `pipeline <verdict> ...`: a red on the default branch is a bug of the step (`found --kind bug --bug-of <step>`).
 - Verdicts: `go` act; `wait` watch; `blocked` end blocked; `drain <n>` wait for hand-backs and landings, then end with `next` at `drain 0`; `done` finish.
 
 ## 4. Watch
 
 While agents work, wait only with `watch --run $RUN` (Bash `timeout` 170000). Exit 0 `watch: waiting`: wait again with no reads. `handback <step>`: record it. Exit 3: the tripwire tripped; start no agent, wind down with `tripwire`. Exit 4: the session cannot be priced; wind down. Exit 5 `late <step> ...`: stop that owner with TaskStop and start a new one with `--why stale`.
 
-Long helpers (`land`, `ci-wait`, `post-merge`, `reformat-do`, `reformat-check`) run through `larch.sh bgjob start --step <name> --tmpdir <step dir> -- ...` and `bgjob wait --max-wait-s 150`, as `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md` says.
+Long helpers (`land`, `ci-wait`, `post-merge`, `reformat-do`, `reformat-check`) run through `LARCH_CLAUDE_PID="$PPID" larch.sh bgjob start --step <name> --tmpdir <step dir> --budget-s 7500 -- ...` and `bgjob wait --max-wait-s 150`, as `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md` says.
 
 ## 5. One step's hand-back
 

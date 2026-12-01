@@ -312,7 +312,18 @@ pub fn record_owner(
             )?;
             recorded.already_done = Some(pr);
         }
-        Verdict::Escalate | Verdict::More => {}
+        Verdict::Escalate | Verdict::More => {
+            // A review already ran: a successor resumes in review, not at the first review.
+            let doing = copy
+                .get(name)
+                .is_some_and(|step| step.state == super::table::StepState::Doing);
+            if handback.blocking.is_some()
+                && doing
+                && !copy.get(name).is_some_and(|step| step.mr.is_empty())
+            {
+                apply(&mut copy, &mut copy_lists, name, &Op::Review)?;
+            }
+        }
     }
     if handback.verdict == Verdict::ReviewRequired {
         recorded.approval = Some(approval_row(handback, since));

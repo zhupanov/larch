@@ -20,7 +20,6 @@ use larch_core::implement_epic::{
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
 };
 
@@ -149,16 +148,13 @@ fn alive(pid: u32) -> bool {
 /// Try once to take `path`: create it, or take it over from a dead holder by
 /// an atomic rename. Returns whether this process now holds it.
 fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(mut file) => {
-            file.write_all(line.as_bytes())
-                .map_err(|error| error.to_string())?;
-            return Ok(true);
-        }
+    // The lock appears whole: its line is written first, then hard-linked in.
+    let temporary = path.with_extension(format!("new-{}", std::process::id()));
+    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    let linked = fs::hard_link(&temporary, path);
+    let _ = fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => return Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(format!("{}: {error}", path.display())),
     }
@@ -166,10 +162,21 @@ fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
     if lock_pid(&holder).is_some_and(alive) {
         return Ok(false);
     }
-    let temporary = path.with_extension(format!("take-{}", std::process::id()));
-    fs::write(&temporary, line).map_err(|error| error.to_string())?;
-    fs::rename(&temporary, path).map_err(|error| error.to_string())?;
-    Ok(fs::read_to_string(path).unwrap_or_default() == line)
+    // Take over a dead holder's lock: only one process renames it away, and
+    // every process then competes again to create it.
+    let stale = path.with_extension(format!("stale-{}", std::process::id()));
+    if fs::rename(path, &stale).is_ok() {
+        if lock_pid(&fs::read_to_string(&stale).unwrap_or_default()).is_some_and(alive) {
+            let _ = fs::rename(&stale, path);
+            return Ok(false);
+        }
+        let _ = fs::remove_file(&stale);
+    }
+    let temporary = path.with_extension(format!("new-{}", std::process::id()));
+    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    let linked = fs::hard_link(&temporary, path);
+    let _ = fs::remove_file(&temporary);
+    Ok(linked.is_ok())
 }
 
 /// Remove a lock only when this landing holds it.
@@ -568,10 +575,25 @@ impl Lander<'_> {
                     .await
                     .map_err(|error| error.to_string())?
                     .merge_without_checks;
-                Ok(self
-                    .ci_settled(attempt, allow_none)
-                    .await?
-                    .map_or(Next::Again, |end| Next::Done(Some(end))))
+                if let Some(end) = self.ci_settled(attempt, allow_none).await? {
+                    return Ok(Next::Done(Some(end)));
+                }
+                // CI is green and GitHub still blocks the merge: a ruleset,
+                // code owner, or unresolved conversation wants a person.
+                let after = self
+                    .forge
+                    .read_change(&attempt.pr)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if self.forge.kind() == ForgeKind::GitHub
+                    && after.mergeable == Mergeability::Pending
+                {
+                    return Ok(Next::Done(Some(Landing::ReviewRequired {
+                        pr: attempt.pr.clone(),
+                        why: "branch protection blocks the merge".to_owned(),
+                    })));
+                }
+                Ok(Next::Again)
             }
             Mergeability::Clean | Mergeability::Behind => {
                 let allow_none = self
