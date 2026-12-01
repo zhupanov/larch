@@ -130,6 +130,10 @@ The paths below are relative to the session staging root. A synchronized cache
 returns the same `<skill>/<RUN_ID>/` corpus shape without the leading
 session-only `larch-logs/` directory.
 
+Analyzers treat `umbrella` and `epic`, and `audit-umbrella` and `audit-epic`,
+as one skill. Selecting either name reads both directories, and reports group
+both under the epic name. `complete-umbrella` runs keep their own name.
+
 ```text
 larch-logs/                 # session staging only
   design/
