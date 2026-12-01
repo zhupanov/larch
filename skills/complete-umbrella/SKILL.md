@@ -1,7 +1,7 @@
 ---
 # larch-run-lifecycle: shared-v1 skill=complete-umbrella
 name: complete-umbrella
-description: "Use when serially implementing every unblocked direct leaf of one [UMBRELLA] issue, auditing the landed result, and closing the parent only after it is complete."
+description: "Use when serially implementing every unblocked direct leaf of one [UMBRELLA] or [EPIC] issue, auditing the landed result, and closing the parent only after it is complete."
 argument-hint: "<umbrella-issue-N>"
 allowed-tools: Bash, Read, Write, Grep, Glob, Agent
 hooks:

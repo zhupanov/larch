@@ -188,7 +188,7 @@ fn gap_preflight_validates_files_before_issue_creation() {
     write(&title, "Finish the integration\n");
     write(
         &body,
-        "This is a leaf of umbrella #40. Read the umbrella in full before acting.\n\nAcceptance criteria.\n",
+        "This is a leaf of epic #40. Read the epic in full before acting.\n\nAcceptance criteria.\n",
     );
 
     larch()

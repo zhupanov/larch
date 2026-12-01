@@ -6,7 +6,10 @@
 //! requirement ledger, and corrective batch the audit produced.
 
 use crate::timestamp::parse_rfc3339_with_offset;
-use crate::{OrderedJson, bounded_ascii_identifier, issue::first_line_opens_leaf};
+use crate::{
+    OrderedJson, bounded_ascii_identifier,
+    issue::{first_line_opens_leaf, first_line_opens_new_leaf},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -267,7 +270,8 @@ pub enum AuditProposalViolation {
     LeafTitleShape { leaf: usize, title: String },
     /// One leaf body was empty, malformed, or oversized.
     LeafBodyShape { leaf: usize, title: String },
-    /// One leaf body did not start with the exact umbrella opening sentence.
+    /// One leaf body did not start with an accepted leaf opening sentence, or a
+    /// fresh draft did not start with the epic one.
     LeafOpening { leaf: usize, title: String },
     /// One leaf body contained a protected `larch:plan` marker.
     LeafPlanMarker { leaf: usize, title: String },
@@ -979,6 +983,14 @@ fn diagnose_proposal_leaves(
     for (index, leaf) in draft.leaves.iter().enumerate() {
         let leaf_index = index + 1;
         diagnose_leaf_draft(leaf, snapshot.umbrella.number, leaf_index)?;
+        // A stored proposal may still carry the legacy opening, but a fresh
+        // draft files new leaves, which open only in the epic form.
+        if !first_line_opens_new_leaf(&leaf.body, &snapshot.umbrella.number.to_string()) {
+            return Err(AuditProposalViolation::LeafOpening {
+                leaf: leaf_index,
+                title: leaf.title.clone(),
+            });
+        }
         if !leaf.body.contains(&snapshot.audited_sha) {
             return Err(AuditProposalViolation::LeafAuditedSha {
                 leaf: leaf_index,
@@ -2399,7 +2411,7 @@ mod tests {
             .collect::<Vec<_>>();
         let body = format!(
             "{}\n\n## Program context\n\nCurrent audit evidence at {}.\n\n## Problem\n\nA gap remains.\n\n## Scope\n\n1. Fix it.\n\n## Acceptance\n\n- It is covered.\n",
-            umbrella_leaf_opening_text("40"),
+            epic_leaf_opening_text("40"),
             snapshot.audited_sha,
         );
         let draft = AuditProposalDraft {
@@ -2432,7 +2444,7 @@ mod tests {
     }
 
     #[test]
-    fn a_corrective_leaf_may_open_in_the_legacy_or_the_epic_form() {
+    fn a_new_corrective_leaf_opens_in_the_epic_form_and_a_stored_one_may_be_legacy() {
         let snapshot = snapshot();
         let ledger = ledger(&snapshot);
         let draft_with = |opening: String| AuditProposalDraft {
@@ -2452,12 +2464,31 @@ mod tests {
             dependencies: Vec::new(),
             remove_dependencies: Vec::new(),
         };
-        for opening in [
-            umbrella_leaf_opening_text("40"),
-            epic_leaf_opening_text("40"),
-        ] {
-            build_audit_proposal(&snapshot, &ledger, &draft_with(opening)).expect("proposal");
-        }
+        let mut proposal = build_audit_proposal(
+            &snapshot,
+            &ledger,
+            &draft_with(epic_leaf_opening_text("40")),
+        )
+        .expect("proposal");
+        // A fresh draft files new leaves, so the legacy opening is refused.
+        assert!(matches!(
+            diagnose_audit_proposal(
+                &snapshot,
+                &ledger,
+                &draft_with(umbrella_leaf_opening_text("40"))
+            ),
+            Err(AuditProposalViolation::LeafOpening { .. })
+        ));
+        // A proposal stored before the epic switch still reloads.
+        let leaf = &mut proposal.leaves[0];
+        leaf.body = leaf.body.replacen(
+            &epic_leaf_opening_text("40"),
+            &umbrella_leaf_opening_text("40"),
+            1,
+        );
+        leaf.identity = audit_leaf_identity(&leaf.title, &leaf.body);
+        let rendered = render_audit_proposal(&proposal).expect("legacy proposal renders");
+        assert_eq!(parse_audit_proposal(&rendered), Ok(proposal));
         assert!(matches!(
             diagnose_audit_proposal(
                 &snapshot,
@@ -2474,7 +2505,7 @@ mod tests {
         let ledger = ledger(&snapshot);
         let body = format!(
             "{}\n\n## Program context\n\nEvidence at {}.\n\n## Problem\n\nGap.\n\n## Scope\n\n1. Fix it.\n\n## Acceptance\n\n- Covered.\n",
-            umbrella_leaf_opening_text("40"),
+            epic_leaf_opening_text("40"),
             snapshot.audited_sha,
         );
         let draft = AuditProposalDraft {
@@ -2513,7 +2544,7 @@ mod tests {
         let ledger = ledger(&snapshot);
         let body = format!(
             "{}\n\n## Program context\n\nEvidence at {}.\n\n## Problem\n\nGap.\n\n## Scope\n\n1. Fix it.\n\n## Acceptance\n\n- Covered.\n",
-            umbrella_leaf_opening_text("40"),
+            epic_leaf_opening_text("40"),
             snapshot.audited_sha,
         );
         let draft = AuditProposalDraft {
@@ -2581,7 +2612,7 @@ mod tests {
     fn leaf_body(snapshot: &AuditSnapshot) -> String {
         format!(
             "{}\n\n## Program context\n\nEvidence at {}.\n\n## Problem\n\nA durable audit gap remains.\n\n## Scope\n\n1. Repair the audited behavior.\n\n## Acceptance\n\n- The audit gap is covered.\n",
-            umbrella_leaf_opening_text(&snapshot.umbrella.number.to_string()),
+            epic_leaf_opening_text(&snapshot.umbrella.number.to_string()),
             snapshot.audited_sha,
         )
     }

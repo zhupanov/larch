@@ -68,3 +68,110 @@ fn every_umbrella_verb_prints_usage_for_help_and_usage_refusals() {
         }
     }
 }
+
+/// Bind every recorded leaf to issue 21, 22, ... and return the live rows.
+fn resolve_every_leaf(proposal: &str) -> String {
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(proposal).expect("proposal"))
+            .expect("proposal JSON");
+    let mut rows = Vec::new();
+    for (index, leaf) in record["leaves"]
+        .as_array()
+        .expect("leaves")
+        .iter()
+        .enumerate()
+    {
+        let identity = leaf["identity"].as_str().expect("identity");
+        let number = (21 + index).to_string();
+        let url = format!("https://github.com/owner/repo/issues/{number}");
+        let marked = run(
+            "mark-in-flight",
+            &["--proposal", proposal, "--identity", identity],
+        );
+        assert_eq!(marked.status.code(), Some(0), "{marked:?}");
+        let resolved = run(
+            "record-resolved",
+            &[
+                "--proposal",
+                proposal,
+                "--identity",
+                identity,
+                "--number",
+                &number,
+                "--url",
+                &url,
+            ],
+        );
+        assert_eq!(resolved.status.code(), Some(0), "{resolved:?}");
+        rows.push(serde_json::json!({
+            "number": number,
+            "title": leaf["title"],
+            "body": leaf["body"],
+        }));
+    }
+    serde_json::Value::Array(rows).to_string()
+}
+
+#[test]
+fn verify_completion_publishes_the_epic_as_a_typed_reference() {
+    let directory = tempfile::TempDir::new().expect("temporary directory");
+    let root = std::fs::canonicalize(directory.path()).expect("resolve the temporary root");
+    let path = |name: &str| root.join(name).to_str().expect("utf-8 path").to_owned();
+    std::fs::write(
+        path("snapshot.json"),
+        "{\"body\": \"Shared.\", \"number\": \"12\", \"repository\": \"owner/repo\", \"state\": \"OPEN\", \"title\": \"Ship the thing\", \"updated_at\": \"2026-08-03T00:00:00Z\"}\n",
+    )
+    .expect("snapshot");
+    std::fs::write(path("input.txt"), "### One\n\nFirst.\n\n### Two\n\nSecond.\n").expect("batch");
+    std::fs::write(path("deps.tsv"), "1\t2\n").expect("edges");
+    let persisted = run(
+        "persist-proposal",
+        &[
+            "--snapshot",
+            &path("snapshot.json"),
+            "--batch-input",
+            &path("input.txt"),
+            "--deps",
+            &path("deps.tsv"),
+            "--output",
+            &path("proposal.json"),
+            "--issue-input-output",
+            &path("issue-input.txt"),
+            "--deps-output",
+            &path("persisted-deps.tsv"),
+        ],
+    );
+    assert_eq!(persisted.status.code(), Some(0), "{persisted:?}");
+    std::fs::write(path("leaves.json"), resolve_every_leaf(&path("proposal.json")))
+        .expect("leaves");
+
+    let sentinel = path("complete.sentinel");
+    let sentinel_root = root.to_str().expect("utf-8 path").to_owned();
+    let input = path("input.txt");
+    let deps = path("deps.tsv");
+    let group = [
+        "--sentinel-file",
+        sentinel.as_str(),
+        "--sentinel-root",
+        sentinel_root.as_str(),
+        "--prepared-input",
+        input.as_str(),
+        "--prepared-deps",
+        deps.as_str(),
+    ];
+    let proposal = path("proposal.json");
+    let leaves = path("leaves.json");
+    let mut verify = vec!["--proposal", proposal.as_str(), "--leaves", leaves.as_str()];
+    verify.extend(group);
+    let verified = run("verify", &verify);
+    assert_eq!(verified.stdout, b"GRAPH_VERIFIED=true\n", "{verified:?}");
+
+    let mut completion = group.to_vec();
+    completion.extend(["--repo", "owner/repo", "--issue", "12"]);
+    let completed = run("verify-completion", &completion);
+    assert_eq!(completed.status.code(), Some(0), "{completed:?}");
+    assert_eq!(
+        completed.stdout,
+        b"UMBRELLA_COMPLETION_VERIFIED=true\nUMBRELLA_NUMBER=owner/repo#12\n"
+    );
+}

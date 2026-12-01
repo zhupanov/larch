@@ -430,6 +430,13 @@ pub fn first_line_opens_leaf(body: &str, epic: &str) -> bool {
     })
 }
 
+/// Report whether the first line of `body` is the epic leaf opening for `epic`,
+/// the only opening a writer gives a new leaf.
+#[must_use]
+pub fn first_line_opens_new_leaf(body: &str, epic: &str) -> bool {
+    body.lines().next() == Some(epic_leaf_opening_text(epic).as_str())
+}
+
 /// Report whether `body` carries a durable proposal record marker in either form.
 ///
 /// This matches the bare token, as `/umbrella` classification always has; the
