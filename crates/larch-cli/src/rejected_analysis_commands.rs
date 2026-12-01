@@ -858,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn record_without_verdicts_is_empty_and_finalize_refuses_a_file_work_dir() {
+    fn record_without_verdicts_is_empty_and_finalize_parses_its_work_dir() {
         let fixture = tempdir().expect("fixture directory");
         let work = fixture.path().join("empty-work");
         fs::create_dir(&work).expect("empty work directory");
@@ -877,16 +877,6 @@ mod tests {
             "only the ledger header exists without verdicts"
         );
         assert!(ledger.starts_with("schema_version\t"));
-        let regular_file = fixture.path().join("work-file");
-        fs::write(&regular_file, "not a directory").expect("regular file");
-        assert_eq!(
-            super::finalize(&arguments(&[
-                "--work-dir",
-                regular_file.to_str().expect("UTF-8 path")
-            ])),
-            ExitCode::from(2),
-            "finalize cannot publish artifacts under a regular file"
-        );
         assert_eq!(
             super::parse_finalize(&arguments(&["--work-dir", "work"])).ok(),
             Some(Path::new("work").to_path_buf())
@@ -899,6 +889,43 @@ mod tests {
             );
         }
         assert_eq!(super::finalize(&arguments(&["-h"])), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn record_and_finalize_refuse_a_missing_or_non_directory_work_dir() {
+        let fixture = tempdir().expect("fixture directory");
+        let repo = fixture.path().to_str().expect("UTF-8 path");
+        let missing = fixture.path().join("missing-work");
+        let regular = fixture.path().join("work-file");
+        fs::write(&regular, "not a directory").expect("regular file");
+        for work_dir in [&missing, &regular] {
+            let work = work_dir.to_str().expect("UTF-8 path");
+            assert_eq!(
+                super::record(&arguments(&["--work-dir", work, "--repo-root", repo])),
+                ExitCode::from(2),
+                "record refuses {work}"
+            );
+            assert_eq!(
+                super::finalize(&arguments(&["--work-dir", work])),
+                ExitCode::from(2),
+                "finalize refuses {work}"
+            );
+        }
+        assert!(
+            !missing.exists(),
+            "a refused work directory is never created"
+        );
+        assert!(
+            !fixture.path().join(super::LEDGER_RELATIVE).exists(),
+            "a refused record writes no ledger"
+        );
+        assert!(
+            !fixture
+                .path()
+                .join(super::VERDICT_SIDECAR_RELATIVE)
+                .exists(),
+            "a refused record writes no verdict sidecar"
+        );
     }
 
     #[test]
