@@ -51,7 +51,7 @@ mod cost_tests {
                 "t2",
                 &usage(0, 1_000_000, 1_000_000, 1_000_000, 1_000_000),
             ),
-            prompt("<task-notification>done</task-notification>", false),
+            json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "a background event"}}).to_string(),
         ]
         .join("\n");
         let transcript = parse_transcript(&text).expect("parse");

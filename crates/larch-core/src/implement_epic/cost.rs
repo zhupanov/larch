@@ -156,6 +156,7 @@ pub fn parse_transcript(text: &str) -> Result<Transcript, String> {
         match entry.get("type").and_then(Value::as_str) {
             Some("assistant") => read_assistant(&entry, &mut transcript, &mut seen)?,
             Some("user") => read_user(&entry, &mut transcript),
+            Some("attachment") => read_attachment(&entry, &mut transcript),
             _ => {}
         }
     }
@@ -236,15 +237,12 @@ fn read_user(entry: &Value, transcript: &mut Transcript) {
     if entry.get("parentUuid").is_some_and(Value::is_null) {
         transcript.starts += 1;
     }
-    let content = entry
-        .get("message")
-        .and_then(|message| message.get("content"));
-    let text = match content {
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => other.to_string(),
-        None => String::new(),
-    };
-    if text.contains("<task-notification>") {
+}
+
+/// A background event delivered to an agent while it waited: Claude Code
+/// records it as a `queued_command` attachment.
+fn read_attachment(entry: &Value, transcript: &mut Transcript) {
+    if entry.pointer("/attachment/type").and_then(Value::as_str) == Some("queued_command") {
         transcript.notices += 1;
     }
 }
