@@ -137,18 +137,6 @@ mod gitlab_filing_tests {
                     .create(
                         &NeverCancelled,
                         &operator(),
-                        &request("New", "Body\n/close\n")
-                    )
-                    .await
-            ),
-            "quick-action-line"
-        );
-        assert_eq!(
-            reason(
-                owner
-                    .create(
-                        &NeverCancelled,
-                        &operator(),
                         &request(&format!("{IMPLEMENTING_PREFIX}New"), "Body")
                     )
                     .await
@@ -166,6 +154,25 @@ mod gitlab_filing_tests {
             .await
             .expect("redacted create");
         assert!(!served.snapshot().issues[&2].title.contains(&token));
+        served.stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
+    async fn quick_action_lines_are_escaped_and_titles_trimmed_before_filing() {
+        let served = serve_gitlab(IssueTracker::with_open_issues(1)).expect("tracker");
+        let client = client(served.stub.base_url()).await;
+        let owner = GitLabIssueMutationOwner::new(&client, GitLabLifecycleConfig::default());
+        let request = GitLabIssueCreateRequest {
+            labels: Vec::new(),
+            ..request("  Path trace  ", "Trace:\n/usr/lib/x.so\n/close\n")
+        };
+        owner
+            .create(&NeverCancelled, &operator(), &request)
+            .await
+            .expect("escaped create");
+        let filed = &served.snapshot().issues[&2];
+        assert_eq!(filed.title, "Path trace");
+        assert_eq!(filed.body, "Trace:\n\\/usr/lib/x.so\n\\/close\n");
         served.stub.finish().expect("stub");
     }
 

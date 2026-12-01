@@ -505,9 +505,11 @@ in `crates/larch-adapters/src/gitlab/issue_mutation/filing.rs`:
 
 - **Creating an issue** follows the GitHub create contract. Authorization
   runs before any GitLab contact. The title, description, and labels are
-  redacted. A lifecycle title prefix and a description with an unfenced quick
-  action are refused before anything is sent. A label the project does not
-  define is dropped, because GitLab would create it. The authenticated `glab`
+  redacted before they are sent, including the label lookups. A lifecycle
+  title prefix is refused. The title is trimmed, as GitLab trims it. Every
+  description line that GitLab would run as a quick action gets a backslash
+  before its `/`, so GitLab runs nothing and Markdown still shows the text. A
+  label the project does not define is dropped, because GitLab would create it. The authenticated `glab`
   user is assigned when asked. The read-back must show the exact title,
   description, labels, assignees, open state, and `web_url` on the client's
   host. An issue whose answer or read-back cannot be proven is closed again as
@@ -517,9 +519,11 @@ in `crates/larch-adapters/src/gitlab/issue_mutation/filing.rs`:
   are idempotent and proven by read-back. Before a link, or before the first
   create of a batch that has one, the owner proves the project's group offers
   blocking links from its available features. GitLab 18.1 and 18.2 cannot
-  answer, and a project in a personal namespace has no group to ask. Every
-  answer other than a proven yes fails closed with `blocking-links-unavailable`,
-  so no batch is filed without the links it was promised.
+  answer, and a project in a personal namespace has no group to ask. Those
+  answers and a proven no fail closed with `blocking-links-unavailable`. A read
+  that fails after its retries fails closed as `blocking-links-probe-failed`.
+  Either way no batch is filed without the links it was promised. A dry run
+  skips the check, because it contacts no forge.
 - **`--repo` names only the `origin` project.** Every `/issue` helper refuses
   any other project, so a GitHub slug or a second GitLab project is never
   written to by mistake.

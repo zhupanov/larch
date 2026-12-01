@@ -5,8 +5,10 @@
 //! Creation follows the GitHub owner's contract: authorization before any
 //! GitLab contact, redaction of every outbound string, assignment of the
 //! authenticated user when asked, and a read-back that must show exactly the
-//! issue that was asked for. A create whose answer or read-back cannot be
-//! proven names the orphan so the caller closes it. Blocking links go through
+//! issue that was asked for. GitLab trims titles, so the title is trimmed
+//! first, and a description line GitLab would run as a quick action is escaped
+//! with a backslash, which Markdown does not show. A create whose answer or
+//! read-back cannot be proven names the orphan so the caller closes it. Blocking links go through
 //! the GitLab epic interface's linked-item operations, which are idempotent
 //! and proven by read-back.
 
@@ -21,7 +23,7 @@ use larch_core::{
     forge::EpicChildRef,
     gitlab::{
         GitLabErrorKind, GitLabHost, GitLabIssue, GitLabProjectPath, GitLabState,
-        GitLabStateEventInput, unfenced_quick_action_line,
+        GitLabStateEventInput, escape_quick_actions,
     },
     redact_issue_text_outbound,
 };
@@ -43,7 +45,7 @@ impl GitLabIssueMutationOwner<'_> {
     /// # Errors
     ///
     /// Returns `unauthorized-mutation:<reason>`, `redaction-failed`,
-    /// `lifecycle-title-prefix`, `quick-action-line`, `assignee-read-failed`,
+    /// `lifecycle-title-prefix`, `assignee-read-failed`,
     /// `create-failed`, or `invalid-read-back` inside an
     /// [`IssueCreateFailure`] that names the orphan issue when one exists.
     pub async fn create(
@@ -53,8 +55,13 @@ impl GitLabIssueMutationOwner<'_> {
         request: &GitLabIssueCreateRequest,
     ) -> Result<CreatedIssue, IssueCreateFailure> {
         authorize(authorization).map_err(without_orphan)?;
-        let title = redact_issue_text_outbound(&request.title).map_err(without_orphan)?;
-        let body = redact_issue_text_outbound(&request.body).map_err(without_orphan)?;
+        let title = redact_issue_text_outbound(&request.title)
+            .map_err(without_orphan)?
+            .trim()
+            .to_owned();
+        let body = escape_quick_actions(
+            &redact_issue_text_outbound(&request.body).map_err(without_orphan)?,
+        );
         let labels = request
             .labels
             .iter()
@@ -62,9 +69,6 @@ impl GitLabIssueMutationOwner<'_> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(without_orphan)?;
         refuse_github_only_title(&title).map_err(without_orphan)?;
-        if unfenced_quick_action_line(&body).is_some() {
-            return Err(without_orphan(IssueMutationError::new("quick-action-line")));
-        }
         let assignee = if request.assign_authenticated_user {
             Some(
                 self.client
@@ -176,6 +180,8 @@ impl GitLabIssueMutationOwner<'_> {
     /// GitLab creates an unknown label on issue creation, so a label the
     /// project does not carry is dropped instead, as it is on GitHub. A label
     /// whose lookup fails is dropped too: an unproven label is not created.
+    /// Each label is redacted before it is searched for, and one that cannot
+    /// be redacted is dropped unsent.
     pub async fn existing_labels(
         &self,
         project: &GitLabProjectPath,
@@ -184,12 +190,15 @@ impl GitLabIssueMutationOwner<'_> {
     ) -> Vec<String> {
         let mut kept = Vec::new();
         for label in labels {
+            let Ok(label) = redact_issue_text_outbound(label) else {
+                continue;
+            };
             if let Ok(Some(_)) = self
                 .client
-                .namespace_label(project.as_namespace(), label, cancellation)
+                .namespace_label(project.as_namespace(), &label, cancellation)
                 .await
             {
-                kept.push(label.clone());
+                kept.push(label);
             }
         }
         kept

@@ -72,7 +72,10 @@ pub fn create_batch(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if let Err(detail) = require_blocking_links(&plan, &gateway) {
+    // A dry run contacts no forge, so it previews edges without the gate.
+    if !options.dry_run
+        && let Err(detail) = require_blocking_links(&plan, &gateway)
+    {
         eprintln!("ERROR: {}", flat_error(&detail, ERROR_CHARS));
         return ExitCode::from(1);
     }

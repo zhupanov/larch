@@ -27,7 +27,7 @@ mod issue_forge_scenarios {
     use larch_test_support::{
         IssueTracker, ServedTracker, TRACKER_USER, serve_github, serve_gitlab,
     };
-    use std::{collections::BTreeMap, process::ExitCode, sync::Arc};
+    use std::{collections::BTreeMap, fmt::Write as _, process::ExitCode, sync::Arc};
 
     #[derive(Clone, Copy, Debug)]
     enum Forge {
@@ -257,6 +257,59 @@ mod issue_forge_scenarios {
             assert_eq!(tracker.issues[&4].assignees, [TRACKER_USER], "{forge:?}");
             served.stub.finish().expect("stub");
         }
+    }
+
+    #[test]
+    fn create_batch_refuses_edges_without_blocking_links_before_filing_and_dry_runs_skip_the_gate()
+    {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = std::fs::canonicalize(directory.path()).expect("root");
+        let mut parse = String::new();
+        for index in 1..=2 {
+            let body = root.join(format!("item-{index}.txt"));
+            std::fs::write(&body, format!("Body {index}.")).expect("body");
+            writeln!(
+                parse,
+                "ITEM_{index}_TITLE=Item {index}\nITEM_{index}_BODY_FILE={}",
+                body.display()
+            )
+            .expect("parse row");
+        }
+        parse.push_str("ITEMS_TOTAL=2\n");
+        let parse_output = root.join("parse.env");
+        std::fs::write(&parse_output, parse).expect("parse output");
+        let edges = root.join("edges.env");
+        std::fs::write(
+            &edges,
+            "ITEM_1_VERDICT=CREATE\nITEM_2_VERDICT=CREATE\nITEM_2_BLOCKED_BY=ITEM_1\n",
+        )
+        .expect("edges");
+        let mut tracker = IssueTracker::with_open_issues(1);
+        tracker.blocking_links = false;
+        let served = Forge::GitLab.serve(tracker);
+        let arguments = |extra: &[&str]| {
+            let mut line = vec![
+                "--parse-output".to_owned(),
+                parse_output.display().to_string(),
+                "--edges-file".to_owned(),
+                edges.display().to_string(),
+                "--repo".to_owned(),
+                "g/p".to_owned(),
+            ];
+            line.extend(extra.iter().map(|value| (*value).to_owned()));
+            line.into_iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let codes = Forge::GitLab.run(&served, || {
+            [
+                super::super::create_batch(&arguments(&["--operator-invoked"])),
+                super::super::create_batch(&arguments(&["--dry-run"])),
+            ]
+        });
+        assert_eq!(codes, [ExitCode::from(1), ExitCode::SUCCESS]);
+        assert_eq!(served.snapshot().issues.len(), 1, "nothing was filed");
+        served.stub.finish().expect("stub");
     }
 
     #[test]
