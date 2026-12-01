@@ -43,6 +43,11 @@ use std::{
 pub const UMBRELLA_PROPOSAL_TOKEN: &str = "larch:umbrella-proposal";
 /// Marker that proves a body carries a durable epic proposal record.
 pub const EPIC_PROPOSAL_TOKEN: &str = "larch:epic-proposal";
+/// Proposal-record key that names the epic issue number.
+const PROPOSAL_EPIC_KEY: &str = "epic";
+/// Legacy proposal-record key for the epic number. Readers still accept it;
+/// the renderer writes [`PROPOSAL_EPIC_KEY`].
+const LEGACY_PROPOSAL_EPIC_KEY: &str = "umbrella";
 /// Every epic identity title prefix a reader accepts: the legacy `[UMBRELLA] `
 /// and the new `[EPIC] `.
 pub const EPIC_TITLE_PREFIXES: [&str; 2] = [UMBRELLA_PREFIX, EPIC_PREFIX];
@@ -125,7 +130,7 @@ pub const PREPARED_DEPENDENCY_CYCLE: EpicRefusal = EpicRefusal("prepared-depende
 pub const CLOSED_INPUT: EpicRefusal = EpicRefusal("closed-input");
 /// The source issue is a pull request or already carries a plan block.
 pub const INCOMPATIBLE_INPUT: EpicRefusal = EpicRefusal("incompatible-input");
-/// The source is an `[UMBRELLA]` without a durable proposal record and cannot
+/// The source is an `[UMBRELLA]` or `[EPIC]` without a durable proposal record and cannot
 /// be safely adopted.
 pub const INCOMPATIBLE_EPIC: EpicRefusal = EpicRefusal("incompatible-epic");
 /// The prepared-partition carve-out was requested for an ineligible source.
@@ -643,7 +648,14 @@ fn expected_leaf(value: &Value) -> Result<ExpectedLeaf, EpicRefusal> {
 pub fn parse_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
     let value: Value = serde_json::from_str(text).map_err(|_| INVALID_PROPOSAL_RECORD)?;
     let row = value.as_object().ok_or(INVALID_PROPOSAL_RECORD)?;
-    let epic = string_field(row, "umbrella")?;
+    let epic = match (
+        row.contains_key(PROPOSAL_EPIC_KEY),
+        row.contains_key(LEGACY_PROPOSAL_EPIC_KEY),
+    ) {
+        (true, false) => string_field(row, PROPOSAL_EPIC_KEY)?,
+        (false, true) => string_field(row, LEGACY_PROPOSAL_EPIC_KEY)?,
+        _ => return Err(INVALID_PROPOSAL_RECORD),
+    };
     let repository = string_field(row, "repository")?;
     let expected_updated_at = string_field(row, "expected_updated_at")?;
     let common_context = string_field(row, "common_context")?;
@@ -836,6 +848,8 @@ pub fn render_proposal(record: &ProposalRecord) -> String {
         text.push('}');
     }
     text.push_str("],");
+    push_pair(&mut text, PROPOSAL_EPIC_KEY, &record.epic, true);
+    text.push(',');
     push_pair(
         &mut text,
         "expected_updated_at",
@@ -879,8 +893,6 @@ pub fn render_proposal(record: &ProposalRecord) -> String {
     );
     text.push(',');
     push_pair(&mut text, "repository", &record.repository, true);
-    text.push(',');
-    push_pair(&mut text, "umbrella", &record.epic, true);
     text.push_str(",\"version\":1}\n");
     text
 }
@@ -1568,6 +1580,19 @@ mod tests {
     }
 
     #[test]
+    fn the_record_writes_the_epic_key_and_still_reads_the_legacy_key() {
+        let rendered = render_proposal(&record());
+        assert!(rendered.contains(",\"epic\":\"12\",\"expected_updated_at\":"));
+        assert!(!rendered.contains("\"umbrella\""));
+        let legacy = rendered.replace("\"epic\":\"12\"", "\"umbrella\":\"12\"");
+        assert_eq!(parse_proposal(&legacy), Ok(record()));
+        let both = rendered.replace("\"epic\":\"12\"", "\"epic\":\"12\",\"umbrella\":\"12\"");
+        assert_eq!(parse_proposal(&both), Err(INVALID_PROPOSAL_RECORD));
+        let neither = rendered.replace("\"epic\":\"12\",", "");
+        assert_eq!(parse_proposal(&neither), Err(INVALID_PROPOSAL_RECORD));
+    }
+
+    #[test]
     fn a_tampered_identity_number_or_edge_set_refuses() {
         let rendered = render_proposal(&record());
         let identity = record().leaves[0].identity.clone();
@@ -1576,7 +1601,7 @@ mod tests {
             Err(INVALID_PROPOSAL_RECORD)
         );
         assert_eq!(
-            parse_proposal(&rendered.replace("\"umbrella\":\"12\"", "\"umbrella\":\"0\"")),
+            parse_proposal(&rendered.replace("\"epic\":\"12\"", "\"epic\":\"0\"")),
             Err(INVALID_EPIC_REF)
         );
         assert_eq!(

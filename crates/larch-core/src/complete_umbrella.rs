@@ -135,7 +135,7 @@ fn has_epic_title_payload(title: &str) -> bool {
     strip_epic_title_prefix(title).is_some_and(|rest| !rest.is_empty())
 }
 
-/// Validate the durable `/umbrella` identity carried by the parent body, in
+/// Validate the durable `/epic` identity carried by the parent body, in
 /// either the legacy umbrella or the new epic marker form.
 #[must_use]
 pub fn has_epic_proposal(body: &str) -> bool {

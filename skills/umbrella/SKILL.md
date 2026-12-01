@@ -20,6 +20,8 @@ Auto-generated alias created by larch /alias. Invokes /epic with preset flags.
 
 ## Behavior
 
+If `$ARGUMENTS` contains `--prepared-root`, `--prepared-input-file`, `--prepared-deps-file`, or `--completion-sentinel`, refuse before invoking `/epic`: that internal group is reserved for a nested `/design` or `/implement` partition, which invokes `/epic` directly. Terminalize with `run-log lifecycle-failure`, report the refusal, and stop.
+
 Invoke the Skill tool:
 - Try skill: "epic" first (bare name). If no skill matches, try skill: "larch:epic" (fully-qualified plugin name).
 - args: --lifecycle-parent-context "$CONTEXT_FILE" $ARGUMENTS

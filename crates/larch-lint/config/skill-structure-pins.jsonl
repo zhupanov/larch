@@ -1887,5 +1887,6 @@
 {"id":"umbrella alias: hands its lifecycle context to /epic","path":"skills/umbrella/SKILL.md","kind":"contains","needle":"- args: --lifecycle-parent-context \"$CONTEXT_FILE\" $ARGUMENTS"}
 {"id":"audit-umbrella alias: forwards to /audit-epic","path":"skills/audit-umbrella/SKILL.md","kind":"contains","needle":"Try skill: \"audit-epic\" first (bare name). If no skill matches, try skill: \"larch:audit-epic\" (fully-qualified plugin name)."}
 {"id":"audit-umbrella alias: hands its lifecycle context to /audit-epic","path":"skills/audit-umbrella/SKILL.md","kind":"contains","needle":"- args: --lifecycle-parent-context \"$CONTEXT_FILE\" $ARGUMENTS"}
-{"id":"audit-epic: consumes a parent lifecycle context before parsing","path":"skills/audit-epic/SKILL.md","kind":"contains","needle":"add `--lifecycle-parent-context \"$LIFECYCLE_PARENT_CONTEXT\"` to the start command below"}
+{"id":"audit-epic: consumes a parent lifecycle context before parsing","path":"skills/audit-epic/SKILL.md","kind":"contains","needle":"${LIFECYCLE_PARENT_CONTEXT:+--lifecycle-parent-context \"$LIFECYCLE_PARENT_CONTEXT\"}"}
 {"id":"audit-epic: parses only the arguments after the parent lifecycle context","path":"skills/audit-epic/SKILL.md","kind":"contains","needle":"--arguments \"$AUDIT_ARGUMENTS\""}
+{"id":"umbrella alias: refuses the internal prepared-partition group","path":"skills/umbrella/SKILL.md","kind":"contains","needle":"If `$ARGUMENTS` contains `--prepared-root`, `--prepared-input-file`, `--prepared-deps-file`, or `--completion-sentinel`, refuse before invoking `/epic`"}

@@ -53,8 +53,6 @@ pub const INVALID_AUDIT_LEDGER: AuditEpicRefusal = AuditEpicRefusal("invalid-aud
 pub const INVALID_AUDIT_PROPOSAL: AuditEpicRefusal = AuditEpicRefusal("invalid-audit-proposal");
 /// A persisted proposal no longer binds the snapshot or ledger supplied to it.
 pub const STALE_AUDIT_PROPOSAL: AuditEpicRefusal = AuditEpicRefusal("stale-audit-proposal");
-/// Legacy snapshot name for the audited epic's own source role and source-ID kind.
-const LEGACY_EPIC_ROLE: &str = "umbrella";
 /// The bounded immutable fields one GitHub issue contributes to an audit.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,9 +83,6 @@ pub struct AuditSnapshot {
     pub repository: String,
     pub default_branch: String,
     pub audited_sha: String,
-    /// The audited epic. A snapshot written before the epic rename names it
-    /// `umbrella`.
-    #[serde(alias = "umbrella")]
     pub epic: AuditIssue,
     pub sources: Vec<AuditSource>,
     pub historical_leaf_numbers: Vec<u64>,
@@ -602,9 +597,6 @@ pub struct AuditIssueFingerprint {
 pub struct AuditProposal {
     pub version: u8,
     pub repository: String,
-    /// The audited epic. A proposal written before the epic rename names it
-    /// `umbrella`.
-    #[serde(alias = "umbrella")]
     pub epic: u64,
     pub audited_sha: String,
     pub snapshot_sha256: String,
@@ -1392,8 +1384,7 @@ fn validate_snapshot(snapshot: &AuditSnapshot) -> Result<(), AuditEpicRefusal> {
         }
         if source.issue.number == snapshot.epic.number {
             epic_seen = true;
-            if source.issue != snapshot.epic || !source.roles.iter().any(|role| is_epic_role(role))
-            {
+            if source.issue != snapshot.epic || !source.roles.iter().any(|role| role == "epic") {
                 return Err(INVALID_AUDIT_SNAPSHOT);
             }
         }
@@ -1897,22 +1888,15 @@ fn valid_source_id(value: &str) -> bool {
     let Some((kind, number)) = value.split_once(':') else {
         return false;
     };
-    (is_epic_role(kind) || matches!(kind, "leaf" | "control"))
+    matches!(kind, "epic" | "leaf" | "control")
         && number.parse::<u64>().is_ok_and(|number| number != 0)
 }
 
 fn valid_role(value: &str) -> bool {
-    is_epic_role(value)
-        || matches!(
-            value,
-            "native" | "explicit" | "title" | "backlink" | "control"
-        )
-}
-
-/// Report whether `value` names the audited epic's own source. A snapshot
-/// written before the epic rename uses the legacy `umbrella` name.
-fn is_epic_role(value: &str) -> bool {
-    matches!(value, "epic" | LEGACY_EPIC_ROLE)
+    matches!(
+        value,
+        "epic" | "native" | "explicit" | "title" | "backlink" | "control"
+    )
 }
 
 fn valid_single_line(value: &str, limit: usize) -> bool {
@@ -2646,46 +2630,6 @@ mod tests {
             dependencies: Vec::new(),
             remove_dependencies: Vec::new(),
         }
-    }
-
-    #[test]
-    fn source_ids_and_roles_accept_the_legacy_epic_name() {
-        assert!(valid_source_id("epic:40"));
-        assert!(valid_source_id("umbrella:40"));
-        assert!(!valid_source_id("chief:40"));
-        assert!(valid_role("epic"));
-        assert!(valid_role("umbrella"));
-        assert!(!valid_role("parent"));
-    }
-
-    #[test]
-    fn artifacts_written_before_the_epic_rename_still_parse() {
-        let snapshot = snapshot();
-        let mut legacy: serde_json::Value =
-            serde_json::from_str(&render_audit_snapshot(&snapshot).expect("render snapshot"))
-                .expect("snapshot JSON");
-        let object = legacy.as_object_mut().expect("snapshot object");
-        let epic = object.remove("epic").expect("epic field");
-        let _ = object.insert("umbrella".to_owned(), epic);
-        object["sources"][0]["id"] = serde_json::json!("umbrella:40");
-        object["sources"][0]["roles"] = serde_json::json!(["umbrella"]);
-        let legacy_snapshot = serde_json::to_string(&legacy).expect("legacy snapshot JSON");
-        let parsed = parse_audit_snapshot(&legacy_snapshot).expect("legacy snapshot parses");
-        assert_eq!(parsed.epic, snapshot.epic);
-        assert_eq!(parsed.sources[0].id, "umbrella:40");
-        assert_eq!(parsed.sources[0].roles, ["umbrella"]);
-
-        let ledger = ledger(&snapshot);
-        let proposal = build_audit_proposal(&snapshot, &ledger, &gap_draft(&snapshot, &ledger))
-            .expect("build proposal");
-        let mut legacy: serde_json::Value =
-            serde_json::from_str(&render_audit_proposal(&proposal).expect("render proposal"))
-                .expect("proposal JSON");
-        let object = legacy.as_object_mut().expect("proposal object");
-        let epic = object.remove("epic").expect("epic field");
-        let _ = object.insert("umbrella".to_owned(), epic);
-        let legacy_proposal = serde_json::to_string(&legacy).expect("legacy proposal JSON");
-        assert_eq!(parse_audit_proposal(&legacy_proposal), Ok(proposal));
     }
 
     #[test]
