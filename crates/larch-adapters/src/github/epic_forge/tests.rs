@@ -73,7 +73,8 @@ mod github_epic_forge_tests {
         json!({
             "number": number,
             "id": id_of(number),
-            "state": if model.issues[&number].open { "open" } else { "closed" },
+            // A number the model lacks stands for an issue in another repository.
+            "state": if model.issues.get(&number).is_none_or(|issue| issue.open) { "open" } else { "closed" },
         })
     }
 
@@ -342,6 +343,66 @@ mod github_epic_forge_tests {
         assert_eq!(
             kind(forge.read_epic(&missing, cancel).await),
             EpicForgeErrorKind::NotFound
+        );
+        stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
+    async fn a_denied_authorization_stops_every_github_epic_write() {
+        let world = EpicScenarioWorld::github();
+        let mut seeded = Model::seeded(&world);
+        seeded
+            .issues
+            .insert(9, Issue::open(&world.stored_title("Empty")));
+        let (model, stub, service) = start(seeded);
+        let denied = LiveMutationRequest {
+            context_file: None,
+            operator_mode: false,
+            run_id: "",
+            trusted_root: None,
+            test_deny: true,
+        };
+        let forge = GitHubEpicForge::new(&service, denied);
+        let cancel = &NeverCancelled;
+        let EpicChildRef::GitHub { repository, .. } = &world.open_leaf else {
+            unreachable!("github world");
+        };
+        let empty = EpicRef::GitHub {
+            repository: repository.clone(),
+            number: 9,
+        };
+        assert_eq!(
+            kind(forge.add_child(&world.epic, &world.detached, cancel).await),
+            EpicForgeErrorKind::Permission
+        );
+        assert_eq!(
+            kind(
+                forge
+                    .add_leaf_blocker(&world.open_leaf, &world.other_open_leaf, cancel)
+                    .await
+            ),
+            EpicForgeErrorKind::Permission
+        );
+        assert_eq!(
+            kind(forge.create_epic(&world.project, "t", "", cancel).await),
+            EpicForgeErrorKind::Permission
+        );
+        assert_eq!(
+            kind(forge.close_epic(&empty, cancel).await),
+            EpicForgeErrorKind::Permission
+        );
+        {
+            let mut model = model.lock().expect("model");
+            assert_eq!(model.issues.len(), 9);
+            assert_eq!(model.issues[&1].sub_issues, [2, 3, 4]);
+            assert_eq!(model.issues[&2].blocked_by, Vec::<u64>::new());
+            assert!(model.issues[&9].open);
+            // A blocker the repository does not have lives in another repository.
+            model.issues.get_mut(&2).expect("leaf").blocked_by.push(99);
+        }
+        assert_eq!(
+            kind(forge.list_children(&world.epic, cancel).await),
+            EpicForgeErrorKind::Unavailable
         );
         stub.finish().expect("stub");
     }

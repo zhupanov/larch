@@ -76,7 +76,12 @@ const MERGE_REQUEST_SET_DRAFT: &str = "mutation($path: ID!, $iid: String!, $draf
      mergeRequest { draft } errors } }";
 
 const NOT_FOUND_TEXT: &str = "does not exist or you don't have permission";
-const WORK_ITEM_TYPE_GID_PREFIX: &str = "gid://gitlab/WorkItems::Type/";
+/// GitLab's answer for a field its schema lacks, as GitLab before 18.3 answers
+/// `availableFeatures`.
+const MISSING_FEATURES_FIELD: &str = "Field 'availableFeatures' doesn't exist";
+/// Every GitLab global id starts with this; the class after it may change as
+/// GitLab makes work item types configurable.
+const GID_PREFIX: &str = "gid://gitlab/";
 /// `workItemAddLinkedItems` and `workItemRemoveLinkedItems` accept at most this many ids.
 const MAX_LINKED_ITEMS: usize = 10;
 
@@ -607,7 +612,8 @@ impl GitLabClient {
     /// group. This needs no administrator access and no tier lookup.
     ///
     /// # Errors
-    /// Returns not-found-or-no-access for an unknown group.
+    /// Returns not-found-or-no-access for an unknown group, and
+    /// `UnsupportedVersion` before GitLab 18.3, whose schema lacks the field.
     pub async fn epic_capabilities(
         &self,
         group: &GitLabNamespacePath,
@@ -620,7 +626,20 @@ impl GitLabClient {
                 Idempotency::Read,
                 cancellation,
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if error.kind() == GitLabErrorKind::Rejected
+                    && error.detail().contains(MISSING_FEATURES_FIELD)
+                {
+                    GitLabError::new(
+                        GitLabErrorKind::UnsupportedVersion,
+                        None,
+                        "the epic capability probe needs GitLab 18.3 or later",
+                    )
+                } else {
+                    error
+                }
+            })?;
         let features = data
             .pointer("/namespace/availableFeatures")
             .filter(|features| !features.is_null())
@@ -683,8 +702,9 @@ impl GitLabClient {
                 )
             })?;
         if type_id
-            .strip_prefix(WORK_ITEM_TYPE_GID_PREFIX)
-            .is_none_or(|number| parse_iid(number).is_err())
+            .strip_prefix(GID_PREFIX)
+            .and_then(|rest| rest.rsplit_once('/'))
+            .is_none_or(|(class, number)| class.is_empty() || parse_iid(number).is_err())
         {
             return Err(malformed("GitLab returned an invalid work item type id"));
         }

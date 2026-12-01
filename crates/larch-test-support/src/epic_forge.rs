@@ -42,6 +42,12 @@ pub struct EpicScenarioWorld {
     pub nesting_epic: EpicRef,
     pub nested_epic: EpicRef,
     pub adopted_leaf: EpicChildRef,
+    /// GitHub only: an issue in another repository, which larch refuses as a
+    /// child or blocker there. GitLab links across projects.
+    pub foreign_item: Option<EpicChildRef>,
+    /// GitHub only: the nested epic named as a child. A GitLab child
+    /// reference names a project issue, so it cannot name an epic.
+    pub epic_as_child: Option<EpicChildRef>,
 }
 
 impl EpicScenarioWorld {
@@ -76,6 +82,11 @@ impl EpicScenarioWorld {
             nesting_epic: epic(6),
             nested_epic: epic(7),
             adopted_leaf: child(8),
+            foreign_item: Some(EpicChildRef::GitHub {
+                repository: GitHubRepositoryRef::new("o", "other").expect("fixed repository"),
+                number: 3,
+            }),
+            epic_as_child: Some(child(7)),
         }
     }
 
@@ -112,6 +123,8 @@ impl EpicScenarioWorld {
             nesting_epic: epic(6),
             nested_epic: epic(7),
             adopted_leaf: child(8),
+            foreign_item: None,
+            epic_as_child: None,
         }
     }
 
@@ -425,6 +438,25 @@ impl FakeEpicForge {
         child: &EpicChildRef,
     ) -> Result<EpicMutation, EpicForgeError> {
         self.check_epic(epic)?;
+        if let (
+            EpicRef::GitHub { repository, .. },
+            EpicChildRef::GitHub {
+                repository: other, ..
+            },
+        ) = (epic, child)
+            && repository != other
+        {
+            return Err(EpicForgeError::new(
+                EpicForgeErrorKind::InvalidInput,
+                format!("{child} is not in the repository of {epic}"),
+            ));
+        }
+        if self.with_state(|state| state.epics.contains_key(&child.to_string())) {
+            return Err(EpicForgeError::new(
+                EpicForgeErrorKind::NestedEpic,
+                format!("{child} is an epic"),
+            ));
+        }
         self.check_item(child)?;
         let key = epic.to_string();
         let parent = self.with_state(|state| state.items[&child.to_string()].parent.clone());
@@ -448,12 +480,29 @@ impl FakeEpicForge {
         present: bool,
     ) -> Result<EpicMutation, EpicForgeError> {
         self.check_item(leaf)?;
+        if let (
+            EpicChildRef::GitHub { repository, .. },
+            EpicChildRef::GitHub {
+                repository: other, ..
+            },
+        ) = (leaf, blocker)
+            && repository != other
+        {
+            return Err(EpicForgeError::new(
+                EpicForgeErrorKind::InvalidInput,
+                format!("{blocker} is not in the repository of {leaf}"),
+            ));
+        }
         self.check_item(blocker)?;
         if present && !self.capabilities.blocking_links {
-            return Err(EpicForgeError::new(
-                EpicForgeErrorKind::Unavailable,
-                leaf.to_string(),
-            ));
+            // GitHub reports its dependency API as unavailable; GitLab rejects
+            // the linked items mutation with a payload error.
+            let kind = if self.forge == Forge::GitHub {
+                EpicForgeErrorKind::Unavailable
+            } else {
+                EpicForgeErrorKind::Rejected
+            };
+            return Err(EpicForgeError::new(kind, leaf.to_string()));
         }
         let blocker = blocker.to_string();
         Ok(self.with_state(|state| {
@@ -745,6 +794,26 @@ async fn child_scenarios(forge: &dyn EpicForge, world: &EpicScenarioWorld) {
         ),
         EpicForgeErrorKind::ChildOfAnotherEpic
     );
+    if let Some(foreign) = &world.foreign_item {
+        assert_eq!(
+            kind(forge.add_child(&world.epic, foreign, cancel).await),
+            EpicForgeErrorKind::InvalidInput
+        );
+        assert_eq!(
+            kind(
+                forge
+                    .add_leaf_blocker(&world.open_leaf, foreign, cancel)
+                    .await
+            ),
+            EpicForgeErrorKind::InvalidInput
+        );
+    }
+    if let Some(epic) = &world.epic_as_child {
+        assert_eq!(
+            kind(forge.add_child(&world.epic, epic, cancel).await),
+            EpicForgeErrorKind::NestedEpic
+        );
+    }
     assert_eq!(
         kind(forge.close_epic(&world.epic, cancel).await),
         EpicForgeErrorKind::OpenChildren
@@ -897,6 +966,19 @@ mod tests {
             kind(block_on(fake.add_leaf_blocker(
                 &world.open_leaf,
                 &world.other_open_leaf,
+                cancel
+            ))),
+            EpicForgeErrorKind::Rejected
+        );
+        let github = EpicScenarioWorld::github();
+        let fake = FakeEpicForge::seeded(&github).with_capabilities(EpicCapabilities {
+            epics: true,
+            blocking_links: false,
+        });
+        assert_eq!(
+            kind(block_on(fake.add_leaf_blocker(
+                &github.open_leaf,
+                &github.other_open_leaf,
                 cancel
             ))),
             EpicForgeErrorKind::Unavailable

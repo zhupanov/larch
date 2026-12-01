@@ -1774,6 +1774,12 @@ mod gitlab_tests {
                     r#"{"data":{"namespace":{"availableFeatures":{"hasEpicsFeature":true,"hasBlockedIssuesFeature":false,"hasOkrsFeature":true}}}}"#,
                 ),
                 Exchange::new("POST", GQL, 200, r#"{"data":{"namespace":null}}"#),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"errors":[{"message":"Field 'availableFeatures' doesn't exist on type 'Namespace'"}]}"#,
+                ),
                 Exchange::new("POST", GQL, 200, &types_page(Some("t1"), ISSUE_TYPE)),
                 Exchange::new("POST", GQL, 200, &types_page(None, EPIC_TYPE)),
                 Exchange::new(
@@ -1825,6 +1831,10 @@ mod gitlab_tests {
             error_kind(harness.run(client.epic_capabilities(&group, cancel))),
             GitLabErrorKind::NotFoundOrNoAccess
         );
+        assert_eq!(
+            error_kind(harness.run(client.epic_capabilities(&group, cancel))),
+            GitLabErrorKind::UnsupportedVersion
+        );
         let epic = harness
             .run(client.create_group_epic(&group, "Ship it", "Plan", cancel))
             .expect("created epic");
@@ -1847,9 +1857,9 @@ mod gitlab_tests {
                 .expect("query")
                 .contains("availableFeatures { hasEpicsFeature hasBlockedIssuesFeature }")
         );
-        assert_eq!(bodies[3]["variables"]["after"], "t1");
+        assert_eq!(bodies[4]["variables"]["after"], "t1");
         assert_eq!(
-            bodies[4]["variables"]["input"],
+            bodies[5]["variables"]["input"],
             json!({
                 "namespacePath": "group/sub",
                 "title": "Ship it",
@@ -1858,7 +1868,7 @@ mod gitlab_tests {
             })
         );
         assert_eq!(
-            bodies[5]["variables"]["input"],
+            bodies[6]["variables"]["input"],
             json!({"id":"gid://gitlab/WorkItem/50","title":"Ship it now"})
         );
     }
@@ -1935,7 +1945,7 @@ mod gitlab_tests {
                     "POST",
                     GQL,
                     200,
-                    &types_page(None, r#"{"id":"gid://gitlab/Other/8","name":"Epic"}"#),
+                    &types_page(None, r#"{"id":"gid://gitlab/8","name":"Epic"}"#),
                 ),
                 Exchange::new("POST", GQL, 200, &types_page(None, EPIC_TYPE)),
                 Exchange::new(

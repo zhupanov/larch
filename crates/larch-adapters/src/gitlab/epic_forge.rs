@@ -134,18 +134,9 @@ impl<'a> GitLabEpicForge<'a> {
         body: &str,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Epic, EpicForgeError> {
+        // No capability probe first: a group without epics lists no Epic work
+        // item type, so the create fails as unavailable on every supported version.
         let group = self.group(project, cancellation).await?;
-        if !self
-            .client
-            .epic_capabilities(&group, cancellation)
-            .await?
-            .epics
-        {
-            return Err(EpicForgeError::new(
-                EpicForgeErrorKind::Unavailable,
-                format!("GitLab group {group} does not offer epics"),
-            ));
-        }
         let redact = |text: &str| {
             redact_issue_text_outbound(text).map_err(|error| {
                 EpicForgeError::new(EpicForgeErrorKind::Rejected, error.to_string())
@@ -387,10 +378,20 @@ fn epic_reference(reference: &str) -> Result<EpicRef, EpicForgeError> {
 fn blocker(leaf: &EpicChildRef, link: GitLabLinkedWorkItem) -> Result<LinkedItem, EpicForgeError> {
     let item = link.work_item.ok_or_else(|| {
         EpicForgeError::new(
-            EpicForgeErrorKind::NotFound,
+            EpicForgeErrorKind::Permission,
             format!("a blocker of {leaf} is hidden from this credential"),
         )
     })?;
+    if item.work_item_type != GitLabWorkItemType::Issue {
+        return Err(EpicForgeError::new(
+            EpicForgeErrorKind::Unavailable,
+            format!(
+                "{leaf} is blocked by {} of type {}; larch supports only issues as blockers",
+                item.reference,
+                item.work_item_type.as_wire()
+            ),
+        ));
+    }
     Ok(LinkedItem {
         reference: child_reference(&item.reference)?,
         state: item_state(&item.state),

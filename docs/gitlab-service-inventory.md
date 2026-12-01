@@ -37,9 +37,10 @@ the adapter's first consumer. GitLab issue workflows (#9110) build on both.
 `larch_core::epic_forge::EpicForge` is one epic interface for both forges. It
 reads an epic, lists its children with their state, blockers, and full project
 references, creates an epic, adds a child, adds or removes a leaf blocker,
-closes an epic, and reads what closed an item. Every change is idempotent and
-read back. It has no title or body edit: those writes stay with the
-centralized issue-mutation owner.
+closes an epic, and reads what closed an item. Adding a child, adding or
+removing a blocker, and closing are idempotent and read back; creating an epic
+is not, so it is never retried blindly. It has no title or body edit: those
+writes stay with the centralized issue-mutation owner.
 
 - `crates/larch-adapters/src/github/epic_forge.rs` wraps the existing typed
   GitHub operations. A child is a native sub-issue that also blocks the epic.
@@ -52,8 +53,11 @@ centralized issue-mutation owner.
 - An epic lives in the project's parent group. A project in a personal
   namespace fails with the typed `PersonalNamespace` error.
 - The capability probe reads the group's `availableFeatures`
-  (`hasEpicsFeature`, `hasBlockedIssuesFeature`, GitLab 18.3 or later). It
-  needs no administrator access and no tier lookup.
+  (`hasEpicsFeature`, `hasBlockedIssuesFeature`). It needs no administrator
+  access and no tier lookup. GitLab 18.1 and 18.2 lack the field, so there the
+  probe fails as an unsupported version. Creating an epic does not depend on
+  the probe: a group without epics lists no Epic work item type, and the
+  create fails as unavailable.
 - `larch_test_support::FakeEpicForge` is an in-memory implementation with
   either forge's semantics. `run_epic_forge_scenarios` runs one scenario suite
   against the fake on both forges and against both adapters, each over a

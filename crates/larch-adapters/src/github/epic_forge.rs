@@ -12,8 +12,9 @@ use super::{
     IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService, SubIssueEdge,
 };
 use larch_core::{
-    EPIC_PREFIX, GitHubCloseReason, GitHubIssue, GitHubIssueState, GitHubRepositoryRef,
-    GitHubService, IssueCreateRequest, IssueMutationError, ProcessCancellation,
+    EPIC_PREFIX, GitHubCloseReason, GitHubIssue, GitHubIssueState, GitHubOperationErrorKind,
+    GitHubRepositoryRef, GitHubService, IssueCreateRequest, IssueMutationError,
+    ProcessCancellation,
     epic_forge::{
         Epic, EpicCapabilities, EpicChildren, EpicForgeError, EpicForgeErrorKind, EpicLeaf,
         EpicMutation, ForgeProject, ItemCloser, ItemState, LinkedItem, is_github_epic_title,
@@ -109,23 +110,7 @@ impl<'a> GitHubEpicForge<'a> {
                 });
                 continue;
             }
-            let blockers = self
-                .service
-                .list_blocked_by(cancellation, repository.owner(), repository.name(), number)
-                .await?
-                .into_iter()
-                .map(|blocker| LinkedItem {
-                    reference: EpicChildRef::GitHub {
-                        repository: repository.clone(),
-                        number: blocker.issue_number(),
-                    },
-                    state: if blocker.is_open() {
-                        ItemState::Open
-                    } else {
-                        ItemState::Closed
-                    },
-                })
-                .collect();
+            let blockers = self.blockers(&repository, number, cancellation).await?;
             children.leaves.push(EpicLeaf {
                 reference: EpicChildRef::GitHub {
                     repository: repository.clone(),
@@ -136,6 +121,51 @@ impl<'a> GitHubEpicForge<'a> {
             });
         }
         Ok(children)
+    }
+
+    /// Read a leaf's blockers. The dependency list names no repository, so
+    /// each blocker is read back by number and must have the listed id: a
+    /// blocker in another repository fails closed instead of being mislabeled.
+    async fn blockers(
+        &self,
+        repository: &GitHubRepositoryRef,
+        leaf: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<LinkedItem>, EpicForgeError> {
+        let mut blockers = Vec::new();
+        for blocker in self
+            .service
+            .list_blocked_by(cancellation, repository.owner(), repository.name(), leaf)
+            .await?
+        {
+            let number = blocker.issue_number();
+            let same_repository = match self.service.issue(repository, number, cancellation).await {
+                Ok(issue) => issue.id == blocker.issue_id(),
+                Err(error) if error.kind() == GitHubOperationErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            if !same_repository {
+                return Err(EpicForgeError::new(
+                    EpicForgeErrorKind::Unavailable,
+                    format!(
+                        "a blocker of #{leaf} is in another repository; larch supports only \
+                         blockers in the leaf's repository on GitHub"
+                    ),
+                ));
+            }
+            blockers.push(LinkedItem {
+                reference: EpicChildRef::GitHub {
+                    repository: repository.clone(),
+                    number,
+                },
+                state: if blocker.is_open() {
+                    ItemState::Open
+                } else {
+                    ItemState::Closed
+                },
+            });
+        }
+        Ok(blockers)
     }
 
     async fn create(
@@ -201,9 +231,15 @@ impl<'a> GitHubEpicForge<'a> {
     ) -> Result<EpicMutation, EpicForgeError> {
         let (child_repository, child_number) = child_parts(child)?;
         let (repository, parent) = self.epic_issue(epic, cancellation).await?;
+        if child_repository != &repository {
+            return Err(EpicForgeError::new(
+                EpicForgeErrorKind::InvalidInput,
+                format!("{child} is not in the repository of {epic}"),
+            ));
+        }
         let issue = self
             .service
-            .issue(child_repository, child_number, cancellation)
+            .issue(&repository, child_number, cancellation)
             .await?;
         if issue.is_pull_request {
             return Err(EpicForgeError::new(

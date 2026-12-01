@@ -265,8 +265,10 @@ impl From<GitHubOperationError> for EpicForgeError {
 
 /// One epic interface for GitHub and GitLab.
 ///
-/// Every change is idempotent and proven by a read-back. Every operation
-/// refuses a reference or project on the other forge with `InvalidInput`.
+/// Adding a child, adding or removing a blocker, and closing are idempotent and
+/// proven by a read-back. Creating an epic is not idempotent: a retry can make
+/// a second epic, so a caller never retries it blindly. Every operation refuses
+/// a reference or project on the other forge with `InvalidInput`.
 pub trait EpicForge: Send + Sync {
     /// Report whether the project's forge offers epics and blocking links.
     fn capabilities<'a>(
@@ -302,7 +304,8 @@ pub trait EpicForge: Send + Sync {
     ) -> EpicForgeFuture<'a, Epic>;
 
     /// Make `child` a direct child of `epic`. On GitHub the child also blocks
-    /// the epic; on GitLab it does not.
+    /// the epic and must be in the epic's repository; on GitLab it does not
+    /// block the epic and may be in any project.
     fn add_child<'a>(
         &'a self,
         epic: &'a EpicRef,
@@ -310,7 +313,7 @@ pub trait EpicForge: Send + Sync {
         cancellation: &'a dyn ProcessCancellation,
     ) -> EpicForgeFuture<'a, EpicMutation>;
 
-    /// Make `blocker` block `leaf`.
+    /// Make `blocker` block `leaf`. On GitHub both must be in one repository.
     fn add_leaf_blocker<'a>(
         &'a self,
         leaf: &'a EpicChildRef,

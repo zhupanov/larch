@@ -28,7 +28,7 @@ mod gitlab_epic_forge_tests {
     struct Item {
         namespace: String,
         iid: u64,
-        epic: bool,
+        kind: &'static str,
         title: String,
         description: String,
         open: bool,
@@ -37,11 +37,21 @@ mod gitlab_epic_forge_tests {
     }
 
     #[derive(Default)]
+    #[allow(clippy::struct_excessive_bools)] // Each flag switches one fake GitLab behavior.
     struct Model {
         items: BTreeMap<u64, Item>,
         /// `(blocked, blocker)` pairs.
         blocked_by: Vec<(u64, u64)>,
+        /// `relates_to` pairs.
+        related: Vec<(u64, u64)>,
+        /// Items GitLab hides from the token in linked items.
+        hidden: Vec<u64>,
         personal: bool,
+        /// Accept every write but change nothing, so read-backs fail.
+        drop_writes: bool,
+        no_epic_type: bool,
+        /// Answer like GitLab 18.1, whose schema lacks `availableFeatures`.
+        old_version: bool,
     }
 
     fn response(status: u16, body: &Value) -> HttpResponse {
@@ -83,7 +93,7 @@ mod gitlab_epic_forge_tests {
         }
 
         fn insert(&mut self, item: Item) {
-            let id = if item.epic { 100 } else { 200 } + item.iid;
+            let id = if item.kind == "Epic" { 100 } else { 200 } + item.iid;
             self.items.insert(id, item);
         }
 
@@ -96,7 +106,7 @@ mod gitlab_epic_forge_tests {
 
         fn reference(&self, id: u64) -> String {
             let item = &self.items[&id];
-            let mark = if item.epic { '&' } else { '#' };
+            let mark = if item.kind == "Epic" { '&' } else { '#' };
             format!("{}{mark}{}", item.namespace, item.iid)
         }
 
@@ -108,7 +118,7 @@ mod gitlab_epic_forge_tests {
                 "title": item.title,
                 "state": if item.open { "OPEN" } else { "CLOSED" },
                 "reference": self.reference(id),
-                "workItemType": { "name": if item.epic { "Epic" } else { "Issue" } },
+                "workItemType": { "name": item.kind },
                 "widgets": [
                     { "type": "DESCRIPTION", "description": item.description },
                     { "type": "HIERARCHY", "parent": item.parent.map(|parent| json!({ "id": gid(parent) })) },
@@ -125,6 +135,12 @@ mod gitlab_epic_forge_tests {
             if request.path == "/api/graphql" {
                 let body: Value = serde_json::from_slice(&request.body).expect("graphql body");
                 let query = body["query"].as_str().expect("query").to_owned();
+                if self.old_version && query.contains("availableFeatures") {
+                    return response(
+                        200,
+                        &json!({ "errors": [{ "message": "Field 'availableFeatures' doesn't exist on type 'Namespace'" }] }),
+                    );
+                }
                 return response(
                     200,
                     &json!({ "data": self.graphql(&query, &body["variables"]) }),
@@ -185,6 +201,9 @@ mod gitlab_epic_forge_tests {
             if query.contains("workItemUpdate(") {
                 return self.update(input);
             }
+            if self.drop_writes && query.contains("LinkedItems(") {
+                return json!({ "workItemAddLinkedItems": { "message": "", "errors": [] } });
+            }
             if query.contains("workItemAddLinkedItems(") {
                 let blocked = id_from(&input["id"]);
                 assert_eq!(input["linkType"], "BLOCKED_BY");
@@ -223,10 +242,12 @@ mod gitlab_epic_forge_tests {
             } } });
             }
             if query.contains("workItemTypes(") {
-                return json!({ "namespace": { "workItemTypes": Self::connection(&[
-                json!({ "id": "gid://gitlab/WorkItems::Type/1", "name": "Issue" }),
-                json!({ "id": EPIC_TYPE_ID, "name": "Epic" }),
-            ]) } });
+                let mut types =
+                    vec![json!({ "id": "gid://gitlab/WorkItems::Type/1", "name": "Issue" })];
+                if !self.no_epic_type {
+                    types.push(json!({ "id": EPIC_TYPE_ID, "name": "Epic" }));
+                }
+                return json!({ "namespace": { "workItemTypes": Self::connection(&types) } });
             }
             let path = variables["path"].as_str().expect("path");
             let iid: u64 = variables["iid"]
@@ -267,6 +288,9 @@ mod gitlab_epic_forge_tests {
 
         fn update(&mut self, input: &Value) -> Value {
             let id = id_from(&input["id"]);
+            if self.drop_writes {
+                return json!({ "workItemUpdate": { "workItem": self.work_item(id), "errors": [] } });
+            }
             let item = self.items.get_mut(&id).expect("item");
             if let Some(parent) = input.pointer("/hierarchyWidget/parentId") {
                 item.parent = Some(id_from(parent));
@@ -279,19 +303,28 @@ mod gitlab_epic_forge_tests {
 
         fn linked(&self, id: u64) -> Value {
             let nodes: Vec<Value> = self
-            .blocked_by
-            .iter()
-            .filter_map(|(blocked, blocker)| {
-                if *blocked == id {
-                    Some(("is_blocked_by", *blocker))
-                } else if *blocker == id {
-                    Some(("blocks", *blocked))
-                } else {
-                    None
-                }
-            })
-            .map(|(link_type, other)| json!({ "linkType": link_type, "workItem": self.work_item(other) }))
-            .collect();
+                .blocked_by
+                .iter()
+                .map(|(blocked, blocker)| ("is_blocked_by", "blocks", *blocked, *blocker))
+                .chain(
+                    self.related
+                        .iter()
+                        .map(|(left, right)| ("relates_to", "relates_to", *left, *right)),
+                )
+                .filter_map(|(forward, backward, left, right)| {
+                    if left == id {
+                        Some((forward, right))
+                    } else if right == id {
+                        Some((backward, left))
+                    } else {
+                        None
+                    }
+                })
+                .map(|(link_type, other)| {
+                    let item = (!self.hidden.contains(&other)).then(|| self.work_item(other));
+                    json!({ "linkType": link_type, "workItem": item })
+                })
+                .collect();
             json!({ "workItem": { "widgets": [
             { "type": "LINKED_ITEMS", "linkedItems": Self::connection(&nodes) },
         ] } })
@@ -303,7 +336,7 @@ mod gitlab_epic_forge_tests {
             Self {
                 namespace: "g".to_owned(),
                 iid,
-                epic: true,
+                kind: "Epic",
                 title: title.to_owned(),
                 description: String::new(),
                 open: true,
@@ -313,10 +346,14 @@ mod gitlab_epic_forge_tests {
         }
 
         fn issue(iid: u64) -> Self {
+            Self::in_project(iid, "Issue")
+        }
+
+        fn in_project(iid: u64, kind: &'static str) -> Self {
             Self {
                 namespace: "g/p".to_owned(),
                 iid,
-                epic: false,
+                kind,
                 title: format!("Leaf {iid}"),
                 description: String::new(),
                 open: true,
@@ -404,7 +441,7 @@ mod gitlab_epic_forge_tests {
             .items
             .get_mut(&202)
             .expect("leaf")
-            .epic = true;
+            .kind = "Epic";
         assert_eq!(
             kind(
                 forge
@@ -421,6 +458,91 @@ mod gitlab_epic_forge_tests {
         assert_eq!(
             kind(forge.create_epic(&world.project, "t", "", cancel).await),
             EpicForgeErrorKind::PersonalNamespace
+        );
+        stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
+    // One stateful conversation walks every fail-closed branch in order.
+    #[allow(clippy::too_many_lines)]
+    async fn the_gitlab_epic_forge_fails_closed_on_unproven_and_unsupported_shapes() {
+        let world = EpicScenarioWorld::gitlab();
+        let mut seeded = Model::seeded();
+        let mut task = Item::in_project(9, "Task");
+        task.parent = Some(106);
+        seeded.insert(task);
+        seeded.insert(Item::epic(10, "Empty"));
+        let (model, stub, client) = start(seeded).await;
+        let forge = GitLabEpicForge::new(&client);
+        let cancel = &NeverCancelled;
+        let project = larch_core::gitlab::GitLabProjectPath::parse("g/p").expect("project");
+        let item = |iid| EpicChildRef::GitLab {
+            project: project.clone(),
+            iid,
+        };
+        let EpicRef::GitLab { group, .. } = &world.epic else {
+            unreachable!("gitlab world");
+        };
+        let empty = EpicRef::GitLab {
+            group: group.clone(),
+            iid: 10,
+        };
+        let set = |change: &dyn Fn(&mut Model)| change(&mut model.lock().expect("model"));
+
+        assert_eq!(
+            kind(forge.list_children(&world.nesting_epic, cancel).await),
+            EpicForgeErrorKind::MalformedResponse
+        );
+        assert_eq!(
+            kind(forge.add_child(&world.epic, &item(9), cancel).await),
+            EpicForgeErrorKind::InvalidInput
+        );
+        set(&|model| model.related.push((202, 203)));
+        assert_eq!(
+            kind(forge.add_leaf_blocker(&item(2), &item(3), cancel).await),
+            EpicForgeErrorKind::Conflict
+        );
+        set(&|model| {
+            model.related.clear();
+            model.blocked_by.push((202, 106));
+        });
+        assert_eq!(
+            kind(forge.list_children(&world.epic, cancel).await),
+            EpicForgeErrorKind::Unavailable
+        );
+        set(&|model| {
+            model.blocked_by = vec![(202, 205)];
+            model.hidden.push(205);
+        });
+        assert_eq!(
+            kind(forge.list_children(&world.epic, cancel).await),
+            EpicForgeErrorKind::Permission
+        );
+        set(&|model| {
+            model.blocked_by.clear();
+            model.drop_writes = true;
+        });
+        assert_eq!(
+            kind(forge.add_child(&world.epic, &item(5), cancel).await),
+            EpicForgeErrorKind::Ambiguous
+        );
+        assert_eq!(
+            kind(forge.add_leaf_blocker(&item(3), &item(5), cancel).await),
+            EpicForgeErrorKind::Ambiguous
+        );
+        assert_eq!(
+            kind(forge.close_epic(&empty, cancel).await),
+            EpicForgeErrorKind::Ambiguous
+        );
+        set(&|model| model.no_epic_type = true);
+        assert_eq!(
+            kind(forge.create_epic(&world.project, "t", "", cancel).await),
+            EpicForgeErrorKind::Unavailable
+        );
+        set(&|model| model.old_version = true);
+        assert_eq!(
+            kind(forge.capabilities(&world.project, cancel).await),
+            EpicForgeErrorKind::Unavailable
         );
         stub.finish().expect("stub");
     }
