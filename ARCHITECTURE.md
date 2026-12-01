@@ -170,6 +170,11 @@ work:
   `origin` and the `glab` login. Until a command family is ported to GitLab,
   `larch-cli` refuses it on a GitLab `origin` before it runs, and the GitHub
   client refuses to build there.
+- `larch-core::epic_forge::EpicForge` is the one epic interface for both
+  forges. `larch-adapters` implements it for GitHub, over the existing typed
+  operations and the issue-mutation owner, and for GitLab, over the GitLab
+  adapter. `larch-test-support` holds an in-memory fake and the shared
+  scenario suite every implementation passes.
 - Attestation domain inputs fix the repository to `zhupanov/larch`, the
   release workflow to `.github/workflows/rust-release-assets.yaml`, GitHub's
   OIDC issuer and signer identities, and the trust roots. Callers provide only

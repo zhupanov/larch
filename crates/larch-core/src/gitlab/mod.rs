@@ -16,9 +16,10 @@ pub use model::{
     GitLabAccessLevel, GitLabApprovals, GitLabApprover, GitLabBranch, GitLabBranchAccess,
     GitLabBridge, GitLabCiStatus, GitLabCloser, GitLabCommitId, GitLabCommitRef, GitLabCompare,
     GitLabDetailedMergeStatus, GitLabDiff, GitLabDiffRefs, GitLabDownstreamPipeline,
-    GitLabFailureClass, GitLabFailureReason, GitLabIssue, GitLabIssueLinkType, GitLabJob,
-    GitLabLinkedIssue, GitLabMember, GitLabMergeMethod, GitLabMergeRequest,
-    GitLabMergeRequestVersion, GitLabMergeStatusClass, GitLabNote, GitLabPipeline, GitLabProject,
+    GitLabEpicCapabilities, GitLabFailureClass, GitLabFailureReason, GitLabIssue,
+    GitLabIssueLinkType, GitLabJob, GitLabLinkedIssue, GitLabLinkedWorkItem, GitLabMember,
+    GitLabMergeMethod, GitLabMergeRequest, GitLabMergeRequestVersion, GitLabMergeStatusClass,
+    GitLabNamespaceKind, GitLabNote, GitLabPipeline, GitLabProject, GitLabProjectNamespace,
     GitLabProtectedBranch, GitLabResourceId, GitLabSquashOption, GitLabState, GitLabStateEvent,
     GitLabStateEventInput, GitLabStatus, GitLabUser, GitLabWorkItem, GitLabWorkItemChild,
     GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, classify_failure_reason,
@@ -139,6 +140,10 @@ pub enum GitLabErrorKind {
     Conflict,
     /// The instance is older than the minimum supported GitLab.
     UnsupportedVersion,
+    /// The project sits in a user's personal namespace, which holds no group epics.
+    PersonalNamespace,
+    /// The group does not offer the feature (epics or blocking links) to this caller.
+    FeatureUnavailable,
     /// Merge refused for now (405): read `detailed_merge_status`.
     NotMergeable,
     /// Merge refused because `sha` is no longer the head (409).
@@ -169,6 +174,8 @@ impl GitLabErrorKind {
             Self::RateLimited => "GitLab rate limit reached",
             Self::Conflict => "GitLab conflict",
             Self::UnsupportedVersion => "unsupported GitLab version",
+            Self::PersonalNamespace => "GitLab project is in a personal namespace",
+            Self::FeatureUnavailable => "GitLab feature is not available",
             Self::NotMergeable => "GitLab merge request is not mergeable now",
             Self::HeadMismatch => "GitLab merge request head changed",
             Self::MergeFailed => "GitLab merge failed",
@@ -309,6 +316,8 @@ mod tests {
             GitLabErrorKind::NoPermission,
             GitLabErrorKind::Conflict,
             GitLabErrorKind::UnsupportedVersion,
+            GitLabErrorKind::PersonalNamespace,
+            GitLabErrorKind::FeatureUnavailable,
             GitLabErrorKind::NotMergeable,
             GitLabErrorKind::HeadMismatch,
             GitLabErrorKind::MergeFailed,

@@ -2,6 +2,7 @@
 //! pull-request, review, issue-graph, and release operations built on it.
 
 mod attestation;
+mod epic_forge;
 mod issue_mutation;
 mod mutation_auth;
 mod operations;
@@ -12,6 +13,7 @@ pub use attestation::{
     AttestationServiceErrorKind, AttestationTransport, OctocrabAttestationTransport,
 };
 
+pub use epic_forge::GitHubEpicForge;
 pub use issue_mutation::{IssueCreateFailure, IssueMutationOwner};
 pub use mutation_auth::{
     LIVE_MUTATION_REFUSAL_PREFIX, LiveMutationDecision, LiveMutationRequest,

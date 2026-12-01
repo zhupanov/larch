@@ -289,6 +289,24 @@ pub struct GitLabProject {
     pub ci_config_path: Option<String>,
     #[serde(default)]
     pub auto_devops_enabled: bool,
+    /// The namespace that owns the project: a group, or a user's personal namespace.
+    #[serde(default)]
+    pub namespace: Option<GitLabProjectNamespace>,
+}
+
+open_enum!(
+    /// A namespace's `kind`.
+    GitLabNamespaceKind {
+        Group => "group",
+        User => "user",
+    }
+);
+
+/// The `namespace` of `GET projects/:id`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct GitLabProjectNamespace {
+    pub full_path: String,
+    pub kind: GitLabNamespaceKind,
 }
 
 /// A REST issue. Its `id` is global and not a GraphQL id; address it by `iid`.
@@ -606,6 +624,24 @@ pub struct GitLabWorkItemChild {
     pub status: Option<GitLabStatus>,
 }
 
+/// One link from a work item's linked items widget, as seen from that item:
+/// `is_blocked_by` names an item that blocks it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitLabLinkedWorkItem {
+    pub link_type: GitLabIssueLinkType,
+    /// `None` when GitLab hides the linked item from the caller.
+    pub work_item: Option<GitLabWorkItemChild>,
+}
+
+/// What a group may hold, as GitLab reports the group's available features.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GitLabEpicCapabilities {
+    /// The group can hold epics.
+    pub epics: bool,
+    /// Work items in the group can block one another.
+    pub blocking_links: bool,
+}
+
 /// `stateEvent` of a work item update.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GitLabStateEventInput {
@@ -617,6 +653,7 @@ pub enum GitLabStateEventInput {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitLabWorkItemUpdate {
     pub id: GitLabWorkItemId,
+    pub title: Option<String>,
     pub description: Option<String>,
     pub state_event: Option<GitLabStateEventInput>,
     /// `Some(None)` detaches the item from its parent.
@@ -630,6 +667,7 @@ impl GitLabWorkItemUpdate {
     pub const fn new(id: GitLabWorkItemId) -> Self {
         Self {
             id,
+            title: None,
             description: None,
             state_event: None,
             parent: None,
@@ -642,11 +680,17 @@ impl GitLabWorkItemUpdate {
     /// A status write can itself close or reopen the item, so a status and a
     /// `stateEvent` are never sent together.
     #[must_use]
-    pub const fn invalid_reason(&self) -> Option<&'static str> {
+    pub fn invalid_reason(&self) -> Option<&'static str> {
         if self.state_event.is_some() && self.status.is_some() {
             return Some("a work item update must not send both stateEvent and a status");
         }
-        if self.description.is_none()
+        if let Some(title) = &self.title
+            && title.trim().is_empty()
+        {
+            return Some("a work item title must not be empty");
+        }
+        if self.title.is_none()
+            && self.description.is_none()
             && self.state_event.is_none()
             && self.parent.is_none()
             && self.status.is_none()

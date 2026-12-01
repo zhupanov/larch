@@ -6,6 +6,7 @@
 //! documents, and the HTTP client never leave this module: callers see typed
 //! operations, `larch_core::gitlab` DTOs, and `GitLabError`.
 
+mod epic_forge;
 mod graphql;
 mod rest;
 
@@ -14,6 +15,7 @@ mod fake;
 #[cfg(test)]
 mod tests;
 
+pub use epic_forge::GitLabEpicForge;
 pub use rest::{
     GitLabHeadPipelineState, GitLabIssueCreate, GitLabIssueUpdate, GitLabMergeOptions,
     GitLabMergeRequestCreate, GitLabMergeStatusWait, GitLabPoll, GitLabRebaseOutcome,
