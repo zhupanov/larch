@@ -1354,6 +1354,84 @@ mod gitlab_tests {
     #[test]
     // One scripted conversation keeps the request order readable end to end.
     #[allow(clippy::too_many_lines)]
+    fn implement_epic_note_and_merge_request_operations_use_the_documented_paths() {
+        let note = r#"{"id":12,"body":"edited","author":{"id":1,"username":"ann"},"system":false}"#;
+        let notes = r#"{"data":{"workItem":{"widgets":[{},{"discussions":{"nodes":[{"notes":{"nodes":[
+            {"id":"gid://gitlab/Note/5","body":"hi","system":false,"author":{"id":"gid://gitlab/User/3","username":"bot"}},
+            {"id":"gid://gitlab/Note/6","body":"moved","system":true,"author":{"id":"gid://gitlab/User/3","username":"bot"}}
+        ]}}]}}]}}}"#;
+        let harness = Harness::new(
+            vec![
+                Exchange::new("PUT", &format!("{P}/issues/3/notes/12"), 200, note),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests?state=opened&source_branch=feature&per_page=100"),
+                    200,
+                    &format!("[{}]", merge_request_json("abc", "mergeable", None)),
+                ),
+                Exchange::new(
+                    "PUT",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("abc", "not_open", None),
+                ),
+                Exchange::new("POST", GQL, 200, notes),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"createNote":{"note":{"id":"gid://gitlab/Note/7"},"errors":[]}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"updateNote":{"note":{"id":"gid://gitlab/Note/7"},"errors":[]}}}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let edited = harness
+            .run(client.update_issue_note(&project(), 3, 12, "edited", &NeverCancelled))
+            .expect("edited");
+        assert_eq!(edited.body, "edited");
+        let open = harness
+            .run(client.open_merge_requests_from(&project(), "feature", &NeverCancelled))
+            .expect("open");
+        assert_eq!(open[0].iid, 7);
+        harness
+            .run(client.close_merge_request(&project(), 7, &NeverCancelled))
+            .expect("closed");
+        let epic = GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id");
+        let read = harness
+            .run(client.work_item_notes(epic.clone(), &NeverCancelled))
+            .expect("notes");
+        assert_eq!(read.len(), 1, "system notes are skipped");
+        assert_eq!((read[0].author_id, read[0].body.as_str()), (3, "hi"));
+        let id = harness
+            .run(client.create_work_item_note(epic, "costs", &NeverCancelled))
+            .expect("created");
+        assert_eq!(id, "gid://gitlab/Note/7");
+        harness
+            .run(client.update_work_item_note(&id, "costs 2", &NeverCancelled))
+            .expect("updated");
+        assert!(
+            harness
+                .run(client.update_work_item_note("7", "x", &NeverCancelled))
+                .is_err()
+        );
+        assert!(
+            harness
+                .run(client.update_issue_note(&project(), 3, 12, " ", &NeverCancelled))
+                .is_err()
+        );
+        harness.finish();
+    }
+
+    #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
     fn issue_operations_use_the_documented_rest_paths() {
         let issue_path = format!("{P}/issues/3");
         let harness = Harness::new(
