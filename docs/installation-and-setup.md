@@ -262,7 +262,7 @@ Edit `~/.claude/settings.json` and add a `permissions`/`allow` section (if it do
   }
 ```
 
-`"defaultMode": "bypassPermissions"` skips permission prompts entirely, including for larch's skills. This is the simplest correct setup and the one larch's own dev checkout uses.
+`"defaultMode": "bypassPermissions"` skips permission prompts entirely, including for larch's skills. This is the simplest correct setup. Keep it in `~/.claude/settings.json`: Claude Code ignores `bypassPermissions` in a project's `.claude/settings.json` or `.claude/settings.local.json`.
 
 If you need stricter permissions instead (no `bypassPermissions`), drop that line and add explicit `Skill(...)` entries, one per larch skill you use. A bare `Skill(larch:*)` wildcard does **not** authorize plugin skills. See [Strict-permissions consumers](configuration-and-permissions.md#strict-permissions-consumers--skill-permission-entries) for the exact copy-paste list to add alongside the `Bash` entry above.
 

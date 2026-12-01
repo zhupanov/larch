@@ -97,8 +97,8 @@ runs:
     - id: keys
       shell: bash
       env:
-        AGENT_LINT_VERSION: "4.0.3"
-        AGNIX_VERSION: "0.40.0"
+        AGENT_LINT_VERSION: "4.0.9"
+        AGNIX_VERSION: "0.62.1"
         CARGO_INPUTS_HASH: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/**/Cargo.toml') }}
         COVERAGE_TARGET_HASH: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/**/Cargo.toml', '.cargo/**') }}
         GITLEAKS_BINARY_SHA256: "46a05260e7cce527f132cb618de59d22262b8b5eb47f66c288447b95c7a98b7e"

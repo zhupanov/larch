@@ -880,7 +880,7 @@
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"[BUG] (URGENT)","id":"ported _structure_file_bug_specialized.py:25 [8e1b1a2dee]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"Do not include `--no-dedup`.","id":"ported _structure_file_bug_specialized.py:27 [2e8b0f9a34]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"matcher: \"Write\"","id":"ported _structure_file_bug_specialized.py:29 [a0e3206dc1]"}
-{"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"command: \"${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh file-bug\"","id":"ported _structure_file_bug_specialized.py:31 [9ac6715c4d]"}
+{"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"command: '\"${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh\" file-bug'","id":"ported _structure_file_bug_specialized.py:31 [9ac6715c4d]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"BUG_DENY_ACTIVE_SENTINEL=\"$BUG_DENY_ACTIVE_DIR/file-bug-$PPID\"","id":"ported _structure_file_bug_specialized.py:33 [819ff38627]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"**⚠ /file-bug: failed to activate Write hook. Aborting.**","id":"ported _structure_file_bug_specialized.py:35 [067a375f06]"}
 {"path":"skills/file-bug/SKILL.md","kind":"contains","needle":"Remove `\"$BUG_DENY_ACTIVE_SENTINEL\"` and `$BUG_TMPDIR` if they exist, then stop.","id":"ported _structure_file_bug_specialized.py:37 [e31f2920cc]"}
@@ -1700,7 +1700,7 @@
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"### 0a.5: Activate read-only Write/Edit hook","id":"ported _structure_research_specialized.py:259 [02f4f69cee]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"Write `$RESEARCH_TMPDIR/lane-status.txt`","id":"ported _structure_research_specialized.py:260 [78eebbde80]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"unsupported flag","id":"ported _structure_research_specialized.py:52 [06842fb399]"}
-{"path":"skills/research/SKILL.md","kind":"contains","needle":"command: \"${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh research\"","id":"ported _structure_research_specialized.py:52 [0836448040]"}
+{"path":"skills/research/SKILL.md","kind":"contains","needle":"command: '\"${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh\" research'","id":"ported _structure_research_specialized.py:52 [0836448040]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"interactive","id":"ported _structure_research_specialized.py:52 [0be182d017]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"scale","id":"ported _structure_research_specialized.py:52 [10db0bf212]"}
 {"path":"skills/research/SKILL.md","kind":"contains","needle":"--no-issue","id":"ported _structure_research_specialized.py:52 [143ffa8878]"}

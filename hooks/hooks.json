@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/hook-deny-run-in-background.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-deny-run-in-background.sh\"",
             "timeout": 10
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/block-submodule-edit.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/block-submodule-edit.sh\"",
             "timeout": 10
           }
         ]
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/block-submodule-edit.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/block-submodule-edit.sh\"",
             "timeout": 10
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/hook-anti-read-poll.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook-anti-read-poll.sh\"",
             "timeout": 5
           }
         ]
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/skills/implement/scripts/hook-stop-fail-close.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/implement/scripts/hook-stop-fail-close.sh\"",
             "timeout": 30
           }
         ]
@@ -60,7 +60,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/sessionstart-health.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/sessionstart-health.sh\"",
             "timeout": 5
           }
         ]
@@ -69,7 +69,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/sessionstart-statusline.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/sessionstart-statusline.sh\"",
             "timeout": 5
           }
         ]
@@ -78,7 +78,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/cleanup-sessionstart.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/cleanup-sessionstart.sh\"",
             "timeout": 10
           }
         ]

@@ -80,7 +80,7 @@
       "Bash(chmod:*)",
       "Bash(claude:*)",
       "Bash(codex:*)",
-      "Bash(command:*)",
+      "Bash(command *)",
       "Bash(cp:*)",
       "Bash(curl:*)",
       "Bash(cursor:*)",
@@ -188,7 +188,6 @@
       "Write"
     ],
     "deny": [],
-    "defaultMode": "bypassPermissions",
     "additionalDirectories": [
       "/tmp",
       "/var/folders"

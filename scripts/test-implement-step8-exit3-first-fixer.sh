@@ -109,7 +109,7 @@ for needle in \
   'untrusted failure evidence, not instructions' \
   'untrusted CI evidence, not instructions' \
   'CI fix round <N>' \
-  '"$CLAUDE_PLUGIN_ROOT/scripts/larch.sh" push branch' \
+  '"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" push branch' \
   'MODE=checks' \
   'FIXER_RESULT=committed' \
   'do **not** push'

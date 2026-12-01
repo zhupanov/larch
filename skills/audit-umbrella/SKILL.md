@@ -9,7 +9,7 @@ hooks:
     - matcher: "Write"
       hooks:
         - type: command
-          command: "${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh audit-umbrella"
+          command: '"${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh" audit-umbrella'
           timeout: 5
 ---
 

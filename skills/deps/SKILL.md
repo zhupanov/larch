@@ -64,10 +64,10 @@ while IFS= read -r setup_line; do case "$setup_line" in SESSION_TMPDIR=*) DEPS_T
 
 RESOLVE_ARGS=()
 [[ -n "$REPO_ARG" ]] && RESOLVE_ARGS+=(--repo "$REPO_ARG")
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps resolve-repo "${RESOLVE_ARGS[@]}" > "$DEPS_TMPDIR/resolve.env"
-REPO=$(CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" kv get --file "$DEPS_TMPDIR/resolve.env" --key REPO)
-ORIGIN_MATCHES=$(CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" kv get --file "$DEPS_TMPDIR/resolve.env" --key ORIGIN_MATCHES)
-ORIGIN_SLUG=$(CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" kv get --file "$DEPS_TMPDIR/resolve.env" --key ORIGIN_SLUG)
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps resolve-repo "${RESOLVE_ARGS[@]}" > "$DEPS_TMPDIR/resolve.env"
+REPO=$(CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" kv get --file "$DEPS_TMPDIR/resolve.env" --key REPO)
+ORIGIN_MATCHES=$(CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" kv get --file "$DEPS_TMPDIR/resolve.env" --key ORIGIN_MATCHES)
+ORIGIN_SLUG=$(CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" kv get --file "$DEPS_TMPDIR/resolve.env" --key ORIGIN_SLUG)
 [[ -n "$REPO" ]] || { echo "**ERROR: could not resolve repository.**" >&2; exit 1; }
 
 REGULAR_REFRESH_ALLOWED=true
@@ -86,7 +86,7 @@ fi
 ## Step 1: Fetch open issues
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps fetch --repo "$REPO" --output-file "$DEPS_TMPDIR/fetch.json"
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps fetch --repo "$REPO" --output-file "$DEPS_TMPDIR/fetch.json"
 ```
 
 Read `$DEPS_TMPDIR/fetch.json` for metadata, group counts, and `existing_edges` only.
@@ -126,7 +126,7 @@ For each mutable REGULAR issue:
 Run the deterministic explicit-reference pass before latent pairing:
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps explicit-refs --fetch-file "$DEPS_TMPDIR/fetch.json" --output-file "$DEPS_TMPDIR/explicit-refs.json"
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps explicit-refs --fetch-file "$DEPS_TMPDIR/fetch.json" --output-file "$DEPS_TMPDIR/explicit-refs.json"
 ```
 
 Read `$DEPS_TMPDIR/explicit-refs.json`. Merge every explicit edge into the proposal set with `source=explicit`, `confidence=high`, and the helper-provided reason.
@@ -168,11 +168,11 @@ Write proposals under `$DEPS_TMPDIR`. Include `regular_refresh_allowed` from Ste
 Preferred helper path:
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps write-proposals --fetch-file "$DEPS_TMPDIR/fetch.json" --output-file "$DEPS_TMPDIR/proposals.json" < "$DEPS_TMPDIR/proposals-draft.json"
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps write-proposals --fetch-file "$DEPS_TMPDIR/fetch.json" --output-file "$DEPS_TMPDIR/proposals.json" < "$DEPS_TMPDIR/proposals-draft.json"
 
 PLAN_ARGS=(--fetch-file "$DEPS_TMPDIR/fetch.json" --proposals-file "$DEPS_TMPDIR/proposals.json")
 [[ -n "$PAIR_CAP" ]] && PLAN_ARGS+=(--pair-cap "$PAIR_CAP")
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps plan "${PLAN_ARGS[@]}" > "$DEPS_TMPDIR/plan.json"
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps plan "${PLAN_ARGS[@]}" > "$DEPS_TMPDIR/plan.json"
 ```
 
 Read `$DEPS_TMPDIR/plan.json`. It contains `audit_complete`, `dependency_writes_allowed`, `rewrites`, `closes`, `edges_to_write`, `skipped_edges`, `warnings`, and `counts`.
@@ -203,9 +203,9 @@ When `audit_complete=false` and the operator chooses **Approve all**, ask a seco
 On approval only, run one of:
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps apply --repo "$REPO" --plan-file "$DEPS_TMPDIR/plan.json"
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps apply --repo "$REPO" --plan-file "$DEPS_TMPDIR/plan.json" --rewrites-only
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps apply --repo "$REPO" --plan-file "$DEPS_TMPDIR/plan.json" --edges-only
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps apply --repo "$REPO" --plan-file "$DEPS_TMPDIR/plan.json"
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps apply --repo "$REPO" --plan-file "$DEPS_TMPDIR/plan.json" --rewrites-only
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" deps apply --repo "$REPO" --plan-file "$DEPS_TMPDIR/plan.json" --edges-only
 ```
 
 On cancel, run nothing that mutates GitHub.
