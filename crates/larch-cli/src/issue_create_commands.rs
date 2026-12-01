@@ -15,6 +15,11 @@
 //! also resolves the authenticated GitHub login and assigns that user before
 //! the request is built.
 //!
+//! On a GitLab `origin` the same verbs file and close issues in the `origin`
+//! project through the GitLab issue-mutation owner, with the same redaction,
+//! authorization, assignment, read-back, and orphan close. `--repo` may only
+//! name that project.
+//!
 //! Each verb keeps the hand-rolled option scanner its Python predecessor used,
 //! because `/issue` branches on the exact rows and exit codes those scanners
 //! produce, and they deliberately disagree: `create-one` reports a refusal as
@@ -27,6 +32,7 @@ use crate::{
     blocker_commands::resolve_repo_for,
     github_repository_resolution::repository_ref,
     github_service::{ServiceFailure, with_github_service},
+    gitlab_service::{current_gitlab_origin, require_origin_project, with_gitlab_filing},
     issue_mutation_support::{
         EXIT_MUTATION_REFUSED, MUTATION_REFUSAL_STATUS, authorization_request, authorized,
         create_with_rollback, flat_error, format_mutation_refusal_reason,
@@ -36,7 +42,9 @@ use crate::{
 use jiff::Timestamp;
 use larch_adapters::{
     PathIntent, TemporaryRoot, atomic_write_utf8, ensure_directory_chain,
-    github::{IssueCreateFailure, IssueMutationOwner},
+    forge::GitLabOrigin,
+    github::{IssueCreateFailure, IssueMutationOwner, LiveMutationRequest},
+    gitlab::GitLabIssueCreateRequest,
     runtime::Cancellation,
 };
 use larch_core::{
@@ -121,10 +129,40 @@ enum CreatePlan {
     Live(LiveCreate),
 }
 
+/// The project an issue is filed in, on the forge of `origin`.
+#[derive(Clone, Debug)]
+pub enum FilingTarget {
+    GitHub(GitHubRepositoryRef),
+    /// The `origin` project on GitLab.
+    GitLab(GitLabOrigin),
+}
+
+impl FilingTarget {
+    /// Resolve the project for `repo` (empty for the ambient one) on the forge
+    /// of `origin`, with the name a diagnostic uses for it.
+    ///
+    /// # Errors
+    /// Returns a refusal when no project resolves, or when `repo` names
+    /// anything but the `origin` project on GitLab.
+    pub fn resolve(repo: &str) -> Result<(Self, String), String> {
+        if let Some(origin) = current_gitlab_origin() {
+            require_origin_project(&origin, repo)?;
+            let project = origin.project.to_string();
+            return Ok((Self::GitLab(origin), project));
+        }
+        let Some(repo) = resolve_repo_for((!repo.is_empty()).then_some(repo)) else {
+            return Err("could not determine repo".to_owned());
+        };
+        let repository =
+            repository_ref(&repo).map_err(|()| format!("repository slug is invalid: {repo}"))?;
+        Ok((Self::GitHub(repository), repo))
+    }
+}
+
 /// Everything the live path needs after authorization and repo resolution.
 #[derive(Debug)]
 struct LiveCreate {
-    repository: GitHubRepositoryRef,
+    target: FilingTarget,
     repo: String,
     title: String,
     body: String,
@@ -269,18 +307,10 @@ fn plan_create_with_body(
             EXIT_MUTATION_REFUSED,
         ));
     }
-    let Some(repo) = resolve_repo_for((!arguments.repo.is_empty()).then_some(&arguments.repo))
-    else {
-        return Err(CreateFailure::new("could not determine repo", 2));
-    };
-    let Ok(repository) = repository_ref(&repo) else {
-        return Err(CreateFailure::new(
-            &format!("repository slug is invalid: {repo}"),
-            2,
-        ));
-    };
+    let (target, repo) =
+        FilingTarget::resolve(&arguments.repo).map_err(|detail| CreateFailure::new(&detail, 2))?;
     Ok(CreatePlan::Live(LiveCreate {
-        repository,
+        target,
         repo,
         title: final_title,
         body,
@@ -328,15 +358,21 @@ fn is_oos_issue_body(body: &str) -> bool {
 async fn existing_labels(
     service: &impl GitHubService,
     cancellation: &Cancellation,
+    repository: &GitHubRepositoryRef,
     create: &LiveCreate,
 ) -> Vec<String> {
     if create.labels.is_empty() {
         return Vec::new();
     }
     let known: Vec<String> = service
-        .list_labels(&create.repository, cancellation)
+        .list_labels(repository, cancellation)
         .await
         .map_or_default(|labels| labels.into_iter().map(|label| label.name).collect());
+    keep_known_labels(create, &known)
+}
+
+/// Keep the requested labels found in `known`, warning about the rest.
+fn keep_known_labels(create: &LiveCreate, known: &[String]) -> Vec<String> {
     create
         .labels
         .iter()
@@ -365,15 +401,68 @@ fn file_issue(create: &LiveCreate) -> Result<CreatedIssue, CreateFailure> {
         &create.trusted_root,
         create.operator_invoked,
     );
+    let repository = match &create.target {
+        FilingTarget::GitHub(repository) => repository,
+        FilingTarget::GitLab(origin) => return file_gitlab_issue(origin, create, &authorization),
+    };
     let outcome = with_github_service(async |service, cancellation| {
         let request = IssueCreateRequest {
-            repository: create.repository.clone(),
+            repository: repository.clone(),
             title: create.title.clone(),
             body: create.body.clone(),
             assign_authenticated_user: create.assign_authenticated_user,
-            labels: existing_labels(service, cancellation, create).await,
+            labels: existing_labels(service, cancellation, repository, create).await,
         };
         Ok(create_with_rollback(service, cancellation, &authorization, &request).await)
+    });
+    match outcome {
+        Err(ServiceFailure::Setup(detail) | ServiceFailure::Operation(detail)) => {
+            Err(CreateFailure::new(&detail, 2))
+        }
+        Ok(Ok(created)) => Ok(created),
+        Ok(Err((failure, rollback))) => Err(create_refusal(&create.repo, &failure, rollback)),
+    }
+}
+
+/// File one issue in the GitLab `origin` project and close the orphan an
+/// unprovable create left, as [`create_with_rollback`] does on GitHub.
+fn file_gitlab_issue(
+    origin: &GitLabOrigin,
+    create: &LiveCreate,
+    authorization: &LiveMutationRequest<'_>,
+) -> Result<CreatedIssue, CreateFailure> {
+    let outcome = with_gitlab_filing(origin, async |owner, cancellation| {
+        let known = if create.labels.is_empty() {
+            Vec::new()
+        } else {
+            owner
+                .existing_labels(&origin.project, &create.labels, cancellation)
+                .await
+        };
+        let request = GitLabIssueCreateRequest {
+            project: origin.project.clone(),
+            title: create.title.clone(),
+            body: create.body.clone(),
+            labels: keep_known_labels(create, &known),
+            assign_authenticated_user: create.assign_authenticated_user,
+        };
+        Ok(
+            match owner.create(cancellation, authorization, &request).await {
+                Ok(created) => Ok(created),
+                Err(failure) => {
+                    let rollback = match failure.orphan {
+                        None => None,
+                        Some(orphan) => Some((
+                            orphan,
+                            owner
+                                .close_created(cancellation, &origin.project, orphan)
+                                .await,
+                        )),
+                    };
+                    Err((failure, rollback))
+                }
+            },
+        )
     });
     match outcome {
         Err(ServiceFailure::Setup(detail) | ServiceFailure::Operation(detail)) => {
@@ -674,27 +763,32 @@ pub fn cleanup_failed(arguments: &[OsString]) -> ExitCode {
     let Some(number) = unsigned_integer(&issue) else {
         return emit_cleanup(&issue, false, "invalid or missing --issue-number");
     };
-    let Some(repo) = resolve_repo_for((!repo.is_empty()).then_some(&repo)) else {
-        return emit_cleanup(&issue, false, "could not determine repo");
+    let target = match FilingTarget::resolve(&repo) {
+        Ok((target, _)) => target,
+        Err(detail) => return emit_cleanup(&issue, false, &detail),
     };
-    match cleanup_created_issue(&repo, number) {
+    match close_created_issue(&target, number) {
         Ok(()) => emit_cleanup(&issue, true, ""),
         Err(detail) => emit_cleanup(&issue, false, &detail),
     }
 }
 
-/// Close one issue the same run just created, without a second authorization
-/// gate, matching the public `cleanup-failed` recovery contract.
-pub fn cleanup_created_issue(repo: &str, number: u64) -> Result<(), String> {
-    let repository = repository_ref(repo).map_err(|()| "repository slug is invalid".to_owned())?;
-    match with_github_service(async |service, cancellation| {
-        IssueMutationOwner::new(service)
-            .close_not_planned(cancellation, &repository, number)
-            .await
-    }) {
-        Ok(()) => Ok(()),
-        Err(ServiceFailure::Setup(detail) | ServiceFailure::Operation(detail)) => Err(detail),
-    }
+/// Close one issue the same run just created in `target`, without a second
+/// authorization gate, matching the public `cleanup-failed` recovery contract.
+pub fn close_created_issue(target: &FilingTarget, number: u64) -> Result<(), String> {
+    let outcome = match target {
+        FilingTarget::GitHub(repository) => with_github_service(async |service, cancellation| {
+            IssueMutationOwner::new(service)
+                .close_not_planned(cancellation, repository, number)
+                .await
+        }),
+        FilingTarget::GitLab(origin) => with_gitlab_filing(origin, async |owner, cancellation| {
+            owner
+                .close_created(cancellation, &origin.project, number)
+                .await
+        }),
+    };
+    outcome.map_err(ServiceFailure::into_detail)
 }
 
 /// Scan the two option pairs, reporting the first unusable token.

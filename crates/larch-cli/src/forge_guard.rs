@@ -5,9 +5,10 @@
 //! carries the same guard as a backstop for any other GitHub use. A later
 //! migration issue lifts a family by removing it from [`forge_scoped`] once
 //! its commands select their forge with
-//! [`larch_adapters::forge::resolve_origin_forge`].
+//! [`larch_adapters::forge::resolve_origin_forge`]. The `issue` family is
+//! lifted verb by verb: the `/issue` verbs run on GitLab, the rest stay guarded.
 
-use crate::Domain;
+use crate::{Domain, IssueCommand};
 use larch_adapters::{
     TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
@@ -17,6 +18,9 @@ use std::env;
 
 /// Return whether `domain` belongs to a forge command family that works only on GitHub.
 pub const fn forge_scoped(domain: &Domain) -> bool {
+    if let Domain::Issue(command) = domain {
+        return !issue_verb_ported(command);
+    }
     matches!(
         domain,
         Domain::Admission(_)
@@ -25,7 +29,6 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
             | Domain::AuditRuns(_)
             | Domain::AuditEpic(_)
             | Domain::Blocker(_)
-            | Domain::BlockIssue(_)
             | Domain::Clarify(_)
             | Domain::CombineIssues(_)
             | Domain::CompleteUmbrella(_)
@@ -41,7 +44,6 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
             | Domain::Gh(_)
             | Domain::Implement(_)
             | Domain::ImplementFinalize(_)
-            | Domain::Issue(_)
             | Domain::LearnFromBugs(_)
             | Domain::Merge(_)
             | Domain::Oos(_)
@@ -58,6 +60,24 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
             | Domain::Triage(_)
             | Domain::Epic(_)
             | Domain::VoterCalibration(_)
+    )
+}
+
+/// Return whether an `issue` verb is one `/issue` runs, which work on GitLab.
+const fn issue_verb_ported(command: &IssueCommand) -> bool {
+    matches!(
+        command,
+        IssueCommand::AddBlockedBy(_)
+            | IssueCommand::AllocateCandidates(_)
+            | IssueCommand::CleanupFailed(_)
+            | IssueCommand::CreateBatch(_)
+            | IssueCommand::CreateOne(_)
+            | IssueCommand::FetchIssueDetails(_)
+            | IssueCommand::ListIssues(_)
+            | IssueCommand::ParseInput(_)
+            | IssueCommand::ProbeBlocker(_)
+            | IssueCommand::ResolveRepo(_)
+            | IssueCommand::WriteSentinel(_)
     )
 }
 
@@ -118,6 +138,11 @@ mod tests {
             ],
             &["progress", "statusline"],
             &["kv", "get", "--key", "KEY"],
+            &["issue", "create-one"],
+            &["issue", "create-batch"],
+            &["issue", "list-issues"],
+            &["issue", "resolve-repo"],
+            &["block-issue", "add-blocked-by"],
         ] {
             assert!(!scoped(arguments), "{arguments:?}");
         }

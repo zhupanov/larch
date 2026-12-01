@@ -5,6 +5,11 @@
 //! documents and every body before the first mutation, then owns the complete
 //! stateful pass: deterministic ordering, create, cached-id edge application,
 //! orphan cleanup, descendant skips, dry-run previews, and summary counters.
+//!
+//! On a GitLab `origin` the same pass files into the `origin` project. A batch
+//! with any dependency edge first proves the project offers blocking links and
+//! otherwise refuses with `blocking-links-unavailable` before creating
+//! anything; a batch without edges never asks.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,16 +20,19 @@ use std::{
 
 use larch_adapters::{ConfinedPath, PathIntent, TemporaryRoot, read_utf8};
 use larch_core::{
-    BatchCreateItem, BatchCreatePlan, BatchIssueReference, BatchItemVerdict, CreatedIssue,
-    GitHubRepositoryRef, emit_kv, wrap_oos_body,
+    BatchCreateItem, BatchCreatePlan, BatchIssueReference, BatchItemVerdict, CreatedIssue, emit_kv,
+    wrap_oos_body,
 };
 
 use crate::{
     github_repository_resolution::repository_ref,
+    gitlab_service::{current_gitlab_origin, require_origin_project},
     issue_create_commands::{
-        CreateIssueOutcome, CreateTextSpec, cleanup_created_issue, create_issue_text,
+        CreateIssueOutcome, CreateTextSpec, FilingTarget, close_created_issue, create_issue_text,
     },
-    issue_dependency_commands::{EdgeAuthorization, apply_blocked_by, in_process_edge_with_id},
+    issue_dependency_commands::{
+        EdgeAuthorization, apply_blocked_by, gitlab_blocking_links, in_process_edge_with_id,
+    },
     issue_mutation_support::{
         authorization_request, authorized, flat_error, format_mutation_refusal_reason,
     },
@@ -57,7 +65,20 @@ pub fn create_batch(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let gateway = LiveBatchGateway::new(&options);
+    let gateway = match LiveBatchGateway::new(&options) {
+        Ok(gateway) => gateway,
+        Err(detail) => {
+            eprintln!("ERROR: {}", flat_error(&detail, ERROR_CHARS));
+            return ExitCode::from(1);
+        }
+    };
+    // A dry run contacts no forge, so it previews edges without the gate.
+    if !options.dry_run
+        && let Err(detail) = require_blocking_links(&plan, &gateway)
+    {
+        eprintln!("ERROR: {}", flat_error(&detail, ERROR_CHARS));
+        return ExitCode::from(1);
+    }
     let mut observer = |message: &str| eprintln!("{message}");
     let report = run_batch(&plan, &bodies, &gateway, &mut observer);
     for (key, value) in report.rows {
@@ -149,7 +170,9 @@ impl BatchOptions {
         {
             return Err("--parse-output, --edges-file, and --repo are required".to_owned());
         }
-        if repository_ref(&options.repo).is_err() {
+        if let Some(origin) = current_gitlab_origin() {
+            require_origin_project(&origin, &options.repo)?;
+        } else if repository_ref(&options.repo).is_err() {
             return Err("--repo must be OWNER/REPO".to_owned());
         }
         options.validate_authorization()?;
@@ -275,6 +298,8 @@ enum GatewayCreateOutcome {
 }
 
 trait BatchGateway {
+    /// Prove the project lets issues block one another.
+    fn require_blocking_links(&self) -> Result<(), String>;
     fn create(&self, item: &BatchCreateItem, body: &str) -> Result<GatewayCreateOutcome, String>;
     fn add_blocked_by(
         &self,
@@ -287,19 +312,26 @@ trait BatchGateway {
 
 struct LiveBatchGateway<'options> {
     options: &'options BatchOptions,
-    repository: GitHubRepositoryRef,
+    target: FilingTarget,
 }
 
 impl<'options> LiveBatchGateway<'options> {
-    fn new(options: &'options BatchOptions) -> Self {
-        Self {
-            options,
-            repository: repository_ref(&options.repo).expect("options validate the repository"),
-        }
+    fn new(options: &'options BatchOptions) -> Result<Self, String> {
+        let (target, _) = FilingTarget::resolve(&options.repo)?;
+        Ok(Self { options, target })
     }
 }
 
 impl BatchGateway for LiveBatchGateway<'_> {
+    fn require_blocking_links(&self) -> Result<(), String> {
+        match &self.target {
+            // GitHub offers issue dependencies on every repository, as the
+            // GitHub epic forge reports.
+            FilingTarget::GitHub(_) => Ok(()),
+            FilingTarget::GitLab(origin) => gitlab_blocking_links(origin),
+        }
+    }
+
     fn create(&self, item: &BatchCreateItem, body: &str) -> Result<GatewayCreateOutcome, String> {
         create_issue_text(&CreateTextSpec {
             title: item.title(),
@@ -329,7 +361,7 @@ impl BatchGateway for LiveBatchGateway<'_> {
         blocker_id: Option<u64>,
     ) -> Result<(), String> {
         let edge = in_process_edge_with_id(
-            self.repository.clone(),
+            self.target.clone(),
             client,
             blocker,
             blocker_id,
@@ -339,7 +371,25 @@ impl BatchGateway for LiveBatchGateway<'_> {
     }
 
     fn cleanup(&self, number: u64) -> Result<(), String> {
-        cleanup_created_issue(&self.options.repo, number)
+        close_created_issue(&self.target, number)
+    }
+}
+
+/// Refuse a batch whose dependency edges the project cannot hold, before the
+/// first create, so no issue is filed without the links it was promised.
+fn require_blocking_links(
+    plan: &BatchCreatePlan,
+    gateway: &dyn BatchGateway,
+) -> Result<(), String> {
+    let has_edges = plan
+        .items()
+        .iter()
+        .filter(|item| matches!(item.verdict(), BatchItemVerdict::Create))
+        .any(|item| edge_count(plan, item) > 0);
+    if has_edges {
+        gateway.require_blocking_links()
+    } else {
+        Ok(())
     }
 }
 
@@ -785,6 +835,9 @@ fn reference_list(references: &[BatchIssueReference]) -> String {
 }
 
 #[cfg(test)]
+mod forge_scenarios;
+
+#[cfg(test)]
 mod tests {
     use std::{cell::RefCell, collections::VecDeque, fs};
 
@@ -792,7 +845,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        BatchCreateItem, BatchGateway, BatchOptions, GatewayCreateOutcome, load_batch, run_batch,
+        BatchCreateItem, BatchGateway, BatchOptions, GatewayCreateOutcome, load_batch,
+        require_blocking_links, run_batch,
     };
 
     #[derive(Clone, Debug, Eq, PartialEq)]
@@ -808,6 +862,8 @@ mod tests {
         creates: RefCell<VecDeque<Result<GatewayCreateOutcome, String>>>,
         edges: RefCell<VecDeque<Result<(), String>>>,
         cleanup_error: RefCell<Option<String>>,
+        /// Why the project cannot hold blocking links, when it cannot.
+        no_blocking_links: Option<String>,
     }
 
     impl FakeGateway {
@@ -820,6 +876,10 @@ mod tests {
     }
 
     impl BatchGateway for FakeGateway {
+        fn require_blocking_links(&self) -> Result<(), String> {
+            self.no_blocking_links.clone().map_or(Ok(()), Err)
+        }
+
         fn create(
             &self,
             item: &BatchCreateItem,
@@ -923,6 +983,35 @@ mod tests {
                 "▶ /issue: creating item 1/3 (topo position 1)...",
                 "▶ /issue: creating item 3/3 (topo position 3)...",
             ]
+        );
+    }
+
+    #[test]
+    fn a_project_without_blocking_links_refuses_only_a_batch_with_edges() {
+        let gateway = FakeGateway {
+            no_blocking_links: Some("blocking-links-unavailable: none here".to_owned()),
+            ..FakeGateway::default()
+        };
+        for decisions in [
+            "ITEM_1_VERDICT=CREATE\nITEM_1_BLOCKED_BY=42\nITEM_2_VERDICT=CREATE\nITEM_3_VERDICT=CREATE\n",
+            "ITEM_1_VERDICT=CREATE\nITEM_2_VERDICT=CREATE\nITEM_2_BLOCKS=42\nITEM_3_VERDICT=CREATE\n",
+        ] {
+            assert_eq!(
+                require_blocking_links(&plan(decisions), &gateway),
+                Err("blocking-links-unavailable: none here".to_owned()),
+                "{decisions}"
+            );
+        }
+        let without_edges = plan(concat!(
+            "ITEM_1_VERDICT=CREATE\n",
+            "ITEM_2_VERDICT=DUPLICATE\n",
+            "ITEM_2_DUPLICATE_OF_ITEM=1\n",
+            "ITEM_3_VERDICT=CREATE\n",
+        ));
+        assert_eq!(require_blocking_links(&without_edges, &gateway), Ok(()));
+        assert!(
+            gateway.calls.into_inner().is_empty(),
+            "the gate creates nothing"
         );
     }
 

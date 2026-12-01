@@ -353,7 +353,9 @@ prints nothing and larch reports a credential error naming that command.
 Larch also uses the `origin` remote to pick the forge. `github.com` means
 GitHub. A host that matches `LARCH_GITLAB_HOST`, or one `glab` is logged in to,
 means GitLab. On a GitLab `origin`, `session setup`, the run-log commands,
-`plan-block`, and `named-block` work. Every other command that reads or
+`plan-block`, `named-block`, `/issue`, and `/block-issue` work. Dependency
+links on GitLab need a group that offers blocking issue links (Premium) and
+GitLab 18.3 or later. Every other command that reads or
 changes issues, pull requests, or branches stops with an `unsupported forge`
 error before it changes anything. A malformed
 `LARCH_GITLAB_HOST` stops them too when `origin` is an ssh or https URL on a

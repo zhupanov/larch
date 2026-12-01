@@ -16,24 +16,40 @@
 //! transport failures only. A deterministic refusal — an absent feature, a
 //! rejected precondition, a read-back that disagrees — is never retried,
 //! because a second identical request cannot change it.
+//!
+//! On a GitLab `origin`, `issue add-blocked-by` and both `/block-issue` verbs
+//! link issues of the `origin` project with an `is_blocked_by` link through the
+//! GitLab issue-mutation owner, under the same authorization, retry, and
+//! read-back contracts. A project whose group does not offer blocking links,
+//! or a GitLab too old to say whether it does, is refused before any write with
+//! the typed `blocking-links-unavailable` error. Sub-issues and the
+//! triage-controlled mode stay GitHub-only.
 
 use crate::{
     blocker_commands::resolve_repo_for,
     github_repository_resolution::repository_ref,
     github_service::{ServiceFailure, with_github_service},
+    gitlab_service::{current_gitlab_origin, require_origin_project, with_gitlab_filing},
+    issue_create_commands::FilingTarget,
     issue_mutation_support::{
         EXIT_MUTATION_REFUSED, MUTATION_REFUSAL_STATUS, authorization_request, authorized,
         flat_error, format_mutation_refusal_reason,
     },
 };
 use larch_adapters::{
+    forge::GitLabOrigin,
     github::{
-        DependencyEdge, DependencySecurityCheck, GitHubOperationError, OctocrabGitHubService,
-        SubIssueEdge,
+        DependencyEdge, DependencySecurityCheck, GitHubOperationError, LiveMutationRequest,
+        OctocrabGitHubService, SubIssueEdge,
     },
+    gitlab::GitLabIssueMutationOwner,
     runtime::Cancellation,
 };
-use larch_core::{GitHubRepositoryRef, GitHubService, emit_kv, positive_integer};
+use larch_core::{
+    GitHubRepositoryRef, GitHubService, emit_kv,
+    epic_forge::{EpicForgeError, EpicForgeErrorKind},
+    positive_integer,
+};
 use std::{ffi::OsString, process::ExitCode, time::Duration};
 
 /// How many characters of a diagnostic survive into a contract row.
@@ -106,6 +122,16 @@ const fn transient(error: &GitHubOperationError) -> bool {
     )
 }
 
+/// Report whether one GitLab blocking-link failure is worth a second request.
+const fn gitlab_transient(error: &EpicForgeError) -> bool {
+    matches!(
+        error.kind(),
+        EpicForgeErrorKind::Transport
+            | EpicForgeErrorKind::RateLimited
+            | EpicForgeErrorKind::Ambiguous
+    )
+}
+
 /// Pause before `attempt`, which is zero for the first try.
 async fn pause_before(attempt: usize) {
     if let Some(pause) = attempt
@@ -136,6 +162,91 @@ where
         }
     }
     Err(last)
+}
+
+/// Run one idempotent GitLab blocking-link write under the same retry contract.
+async fn with_gitlab_retries<T, F>(mut operation: impl FnMut() -> F) -> Result<T, EpicForgeError>
+where
+    F: Future<Output = Result<T, EpicForgeError>>,
+{
+    let mut last = EpicForgeError::new(EpicForgeErrorKind::Ambiguous, "no attempt was made");
+    for attempt in 0..ATTEMPTS {
+        pause_before(attempt).await;
+        match operation().await {
+            Ok(value) => return Ok(value),
+            Err(error) if gitlab_transient(&error) => last = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last)
+}
+
+/// The stable token a refused GitLab blocking link reports.
+pub const BLOCKING_LINKS_UNAVAILABLE: &str = "blocking-links-unavailable";
+
+/// Why the blocking links of a GitLab project could not be proven.
+enum BlockingLinksRefusal {
+    /// GitLab says, or cannot say, that the project offers them: the typed
+    /// `blocking-links-unavailable` capability error.
+    Unavailable(String),
+    /// The capability read itself failed, after its retries.
+    ProbeFailed(EpicForgeError),
+}
+
+impl BlockingLinksRefusal {
+    fn detail(&self) -> String {
+        match self {
+            Self::Unavailable(detail) => detail.clone(),
+            Self::ProbeFailed(error) => format!("blocking-links-probe-failed: {error}"),
+        }
+    }
+}
+
+/// Prove that issues of `origin`'s project can block one another.
+///
+/// GitLab answers from the group's available features, which GitLab 18.1 and
+/// 18.2 cannot report, and a project in a personal namespace has no group to
+/// ask; both are the capability error, as is a proven no. A failed read is
+/// retried like a link write and then reported as itself. Either way the
+/// caller refuses, so no issue is filed or linked on a project whose links
+/// would be lost.
+async fn require_gitlab_blocking_links(
+    owner: &GitLabIssueMutationOwner<'_>,
+    origin: &GitLabOrigin,
+    cancellation: &Cancellation,
+) -> Result<(), BlockingLinksRefusal> {
+    match with_gitlab_retries(|| owner.blocking_capabilities(&origin.project, cancellation)).await {
+        Ok(capabilities) if capabilities.blocking_links => Ok(()),
+        Ok(_) => Err(BlockingLinksRefusal::Unavailable(format!(
+            "{BLOCKING_LINKS_UNAVAILABLE}: GitLab does not offer blocking issue links for {}",
+            origin.project
+        ))),
+        Err(error)
+            if matches!(
+                error.kind(),
+                EpicForgeErrorKind::Unavailable | EpicForgeErrorKind::PersonalNamespace
+            ) =>
+        {
+            Err(BlockingLinksRefusal::Unavailable(format!(
+                "{BLOCKING_LINKS_UNAVAILABLE}: {error}"
+            )))
+        }
+        Err(error) => Err(BlockingLinksRefusal::ProbeFailed(error)),
+    }
+}
+
+/// Prove that `origin`'s project offers blocking links, as one command step.
+///
+/// # Errors
+/// Returns the `blocking-links-unavailable` refusal, a failed probe, or the
+/// setup failure.
+pub fn gitlab_blocking_links(origin: &GitLabOrigin) -> Result<(), String> {
+    with_gitlab_filing(origin, async |owner, cancellation| {
+        require_gitlab_blocking_links(owner, origin, cancellation)
+            .await
+            .map_err(|refusal| refusal.detail())
+    })
+    .map_err(ServiceFailure::into_detail)
 }
 
 /// Resolve the numeric database id GitHub's issue-graph endpoints require.
@@ -273,7 +384,7 @@ fn parse_edge_arguments(
 /// Everything the live path needs after validation and repository resolution.
 #[derive(Debug)]
 pub struct LiveEdge {
-    pub repository: GitHubRepositoryRef,
+    pub target: FilingTarget,
     pub subject: u64,
     pub object: u64,
     pub object_id: Option<u64>,
@@ -330,18 +441,10 @@ fn plan_edge(arguments: &EdgeArguments, options: EdgeOptions) -> Result<LiveEdge
     if let Err(reason) = authorized(&authorization) {
         return Err(EdgeFailure::refused(reason));
     }
-    let Some(repo) = resolve_repo_for((!arguments.repo.is_empty()).then_some(&arguments.repo))
-    else {
-        return Err(EdgeFailure::new("could not determine repo", 2));
-    };
-    let Ok(repository) = repository_ref(&repo) else {
-        return Err(EdgeFailure::new(
-            &format!("repository slug is invalid: {repo}"),
-            2,
-        ));
-    };
+    let (target, _) =
+        FilingTarget::resolve(&arguments.repo).map_err(|detail| EdgeFailure::new(&detail, 2))?;
     Ok(LiveEdge {
-        repository,
+        target,
         subject,
         object,
         object_id,
@@ -445,13 +548,19 @@ pub fn in_process_edge(
     blocker: u64,
     authorization: EdgeAuthorization<'_>,
 ) -> LiveEdge {
-    in_process_edge_with_id(repository, client, blocker, None, authorization)
+    in_process_edge_with_id(
+        FilingTarget::GitHub(repository),
+        client,
+        blocker,
+        None,
+        authorization,
+    )
 }
 
 /// Compose one in-process blocked-by edge with an optional cached blocker id.
 #[must_use]
 pub fn in_process_edge_with_id(
-    repository: GitHubRepositoryRef,
+    target: FilingTarget,
     client: u64,
     blocker: u64,
     blocker_id: Option<u64>,
@@ -466,7 +575,7 @@ pub fn in_process_edge_with_id(
         } => (context_file, run_id, trusted_root, false),
     };
     LiveEdge {
-        repository,
+        target,
         subject: client,
         object: blocker,
         object_id: blocker_id,
@@ -498,19 +607,25 @@ fn apply_blocked_by_edge(edge: &LiveEdge) -> Result<(), EdgeFailure> {
     if let Err(reason) = authorized(&authorization) {
         return Err(EdgeFailure::refused(reason));
     }
+    let repository = match &edge.target {
+        FilingTarget::GitHub(repository) => repository,
+        FilingTarget::GitLab(origin) => {
+            return apply_gitlab_blocked_by(origin, edge, &authorization);
+        }
+    };
     run_edge(async |service, cancellation| {
         let blocker_id = resolve_issue_id(
             service,
             cancellation,
-            &edge.repository,
+            repository,
             edge.object,
             edge.object_id,
             "blocker-id",
         )
         .await?;
         let dependency = DependencyEdge {
-            owner: edge.repository.owner(),
-            repo: edge.repository.name(),
+            owner: repository.owner(),
+            repo: repository.name(),
             client_issue: edge.subject,
             blocker_id,
             expected_updated_at: None,
@@ -521,6 +636,47 @@ fn apply_blocked_by_edge(edge: &LiveEdge) -> Result<(), EdgeFailure> {
             .map(|_receipt| ())
             .map_err(|error| edge_failure_from(&error))
     })
+}
+
+/// Link one GitLab issue as blocked by another after proving the project
+/// offers blocking links. The blocker id is a GitHub notion and is unused.
+fn apply_gitlab_blocked_by(
+    origin: &GitLabOrigin,
+    edge: &LiveEdge,
+    authorization: &LiveMutationRequest<'_>,
+) -> Result<(), EdgeFailure> {
+    let outcome = with_gitlab_filing(origin, async |owner, cancellation| {
+        match require_gitlab_blocking_links(owner, origin, cancellation).await {
+            Ok(()) => {}
+            Err(BlockingLinksRefusal::Unavailable(detail)) => {
+                return Ok(Err(EdgeFailure::new(
+                    &format!("feature-unavailable: {detail}"),
+                    2,
+                )));
+            }
+            Err(BlockingLinksRefusal::ProbeFailed(error)) => {
+                return Ok(Err(EdgeFailure::new(&error.to_string(), 2)));
+            }
+        }
+        Ok(with_gitlab_retries(|| {
+            owner.set_blocked_by(
+                cancellation,
+                authorization,
+                &origin.project,
+                (edge.subject, edge.object),
+                true,
+            )
+        })
+        .await
+        .map(drop)
+        .map_err(|error| EdgeFailure::new(&error.to_string(), 2)))
+    });
+    match outcome {
+        Ok(result) => result,
+        Err(ServiceFailure::Setup(detail) | ServiceFailure::Operation(detail)) => {
+            Err(EdgeFailure::new(&detail, 2))
+        }
+    }
 }
 
 // -------------------------------------------------------------- issue add-sub-issue
@@ -562,19 +718,22 @@ fn apply_sub_issue(edge: &LiveEdge) -> Result<(), EdgeFailure> {
         &edge.trusted_root,
         edge.operator_invoked,
     );
+    let FilingTarget::GitHub(repository) = &edge.target else {
+        return Err(EdgeFailure::new("sub-issues are GitHub-only", 2));
+    };
     run_edge(async |service, cancellation| {
         let sub_issue_id = resolve_issue_id(
             service,
             cancellation,
-            &edge.repository,
+            repository,
             edge.object,
             edge.object_id,
             "child-id",
         )
         .await?;
         let relation = SubIssueEdge {
-            owner: edge.repository.owner(),
-            repo: edge.repository.name(),
+            owner: repository.owner(),
+            repo: repository.name(),
             parent_issue: edge.subject,
             sub_issue_id,
         };
@@ -769,12 +928,6 @@ fn parse_block_issue_arguments(
             BLOCK_ISSUE_EXIT_USAGE,
         ));
     }
-    if !repo.is_empty() && repository_ref(&repo).is_err() {
-        return Err(EdgeFailure::new(
-            "--repo must be exactly owner/name",
-            BLOCK_ISSUE_EXIT_USAGE,
-        ));
-    }
     Ok(BlockIssueArguments {
         issue,
         blocker,
@@ -787,18 +940,32 @@ fn parse_block_issue_arguments(
 /// Resolve the repository the command line named, or the ambient one.
 ///
 /// The reference travels with the arguments so the mutation never re-parses a
-/// slug that has already been validated here.
+/// slug that has already been validated here. On a GitLab `origin`, `--repo`
+/// may only name the `origin` project, and the triage-controlled mode, whose
+/// only caller `/triage` is GitHub-only, is refused.
 fn resolve_block_issue_repo(
     arguments: BlockIssueArguments,
-) -> Result<(BlockIssueArguments, GitHubRepositoryRef), EdgeFailure> {
+) -> Result<(BlockIssueArguments, FilingTarget), EdgeFailure> {
+    let usage = |detail: &str| EdgeFailure::new(detail, BLOCK_ISSUE_EXIT_USAGE);
+    if let Some(origin) = current_gitlab_origin() {
+        require_origin_project(&origin, &arguments.repo).map_err(|detail| usage(&detail))?;
+        if arguments.triage_controlled {
+            return Err(usage(
+                "--triage-controlled is GitHub-only: /triage does not run on GitLab",
+            ));
+        }
+        return Ok((arguments, FilingTarget::GitLab(origin)));
+    }
+    if !arguments.repo.is_empty() && repository_ref(&arguments.repo).is_err() {
+        return Err(usage("--repo must be exactly owner/name"));
+    }
     let resolved = if arguments.repo.is_empty() {
         resolve_repo_for(None).and_then(|detected| repository_ref(&detected).ok())
     } else {
-        // The scanner already refused an unusable explicit slug.
         repository_ref(&arguments.repo).ok()
     };
     resolved
-        .map(|repository| (arguments, repository))
+        .map(|repository| (arguments, FilingTarget::GitHub(repository)))
         .ok_or_else(|| {
             EdgeFailure::new(
                 "Could not determine repository: pass --repo owner/name",
@@ -825,7 +992,7 @@ fn is_rfc3339_timestamp(value: &str) -> bool {
 /// receipt for a target the caller never proved fresh.
 fn mutate_block_issue(
     arguments: &BlockIssueArguments,
-    repository: &GitHubRepositoryRef,
+    target: &FilingTarget,
     remove: bool,
 ) -> Result<Option<String>, EdgeFailure> {
     let authorization = authorization_request("", "", "", true);
@@ -835,6 +1002,13 @@ fn mutate_block_issue(
             BLOCK_ISSUE_EXIT_UNAUTHORIZED,
         ));
     }
+    let repository = match target {
+        FilingTarget::GitHub(repository) => repository,
+        FilingTarget::GitLab(origin) => {
+            return mutate_gitlab_block_issue(arguments, origin, &authorization, remove)
+                .map(|()| None);
+        }
+    };
     let expected = arguments
         .triage_controlled
         .then(|| arguments.expected_updated_at.clone());
@@ -880,6 +1054,69 @@ fn mutate_block_issue(
     }
 }
 
+/// Apply one `/block-issue` link change between two GitLab issues.
+///
+/// Adding a link first proves the project offers blocking links. GitLab
+/// reports no compare-and-swap timestamp here, so no `UPDATED_AT` is published.
+fn mutate_gitlab_block_issue(
+    arguments: &BlockIssueArguments,
+    origin: &GitLabOrigin,
+    authorization: &LiveMutationRequest<'_>,
+    remove: bool,
+) -> Result<(), EdgeFailure> {
+    let outcome = with_gitlab_filing(origin, async |owner, cancellation| {
+        if !remove {
+            match require_gitlab_blocking_links(owner, origin, cancellation).await {
+                Ok(()) => {}
+                Err(BlockingLinksRefusal::Unavailable(detail)) => {
+                    return Ok(Err(EdgeFailure::new(
+                        &detail,
+                        BLOCK_ISSUE_EXIT_PRECONDITION,
+                    )));
+                }
+                Err(BlockingLinksRefusal::ProbeFailed(error)) => {
+                    return Ok(Err(gitlab_block_issue_failure(&error)));
+                }
+            }
+        }
+        Ok(owner
+            .set_blocked_by(
+                cancellation,
+                authorization,
+                &origin.project,
+                (arguments.issue, arguments.blocker),
+                !remove,
+            )
+            .await
+            .map(drop)
+            .map_err(|error| gitlab_block_issue_failure(&error)))
+    });
+    match outcome {
+        Ok(result) => result,
+        Err(ServiceFailure::Setup(detail) | ServiceFailure::Operation(detail)) => {
+            Err(EdgeFailure::new(&detail, BLOCK_ISSUE_EXIT_TRANSPORT))
+        }
+    }
+}
+
+/// Classify one GitLab blocking-link error into its `/block-issue` exit code.
+fn gitlab_block_issue_failure(error: &EpicForgeError) -> EdgeFailure {
+    let code = match error.kind() {
+        EpicForgeErrorKind::Permission => BLOCK_ISSUE_EXIT_UNAUTHORIZED,
+        EpicForgeErrorKind::Unavailable | EpicForgeErrorKind::Conflict => {
+            BLOCK_ISSUE_EXIT_PRECONDITION
+        }
+        EpicForgeErrorKind::Ambiguous | EpicForgeErrorKind::MalformedResponse => {
+            BLOCK_ISSUE_EXIT_POSTCONDITION
+        }
+        _ => BLOCK_ISSUE_EXIT_TRANSPORT,
+    };
+    EdgeFailure {
+        error: flat_error(&error.to_string(), BLOCK_ISSUE_ERROR_CHARS),
+        code,
+    }
+}
+
 /// Classify one adapter error into the `/block-issue` exit code it names.
 fn block_issue_failure_from(error: &GitHubOperationError) -> EdgeFailure {
     let code = match error {
@@ -904,8 +1141,8 @@ mod tests {
         BLOCKED_BY_OPTIONS, BlockIssueArguments, EdgeArguments, EdgeAuthorization, EdgeFailure,
         RETRY_PAUSES, SUB_ISSUE_OPTIONS, add_blocked_by, add_sub_issue, apply_blocked_by,
         block_issue_failure_from, edge_failure_from, in_process_edge, is_rfc3339_timestamp,
-        parse_block_issue_arguments, parse_edge_arguments, pause_before, plan_edge, transient,
-        with_retries,
+        parse_block_issue_arguments, parse_edge_arguments, pause_before, plan_edge,
+        resolve_block_issue_repo, transient, with_retries,
     };
     use larch_adapters::github::GitHubOperationError;
     use larch_core::GitHubRepositoryRef;
@@ -1275,7 +1512,10 @@ mod tests {
                 "--repo must be exactly owner/name",
             ),
         ] {
+            // An explicit slug is checked against the forge of `origin`, in
+            // the repository-resolution step that follows the scanner.
             let refusal = parse_block_issue_arguments(&arguments(line), "add-blocked-by")
+                .and_then(resolve_block_issue_repo)
                 .expect_err("a refusal");
             assert_eq!(refusal.code, 2, "{line:?}");
             assert!(
@@ -1304,6 +1544,240 @@ mod tests {
             ),
         ] {
             assert_eq!(block_issue_failure_from(&error).code, code, "{error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod gitlab_tests {
+    use super::{
+        BLOCK_ISSUE_EXIT_POSTCONDITION, BLOCK_ISSUE_EXIT_PRECONDITION, BLOCK_ISSUE_EXIT_TRANSPORT,
+        BLOCK_ISSUE_EXIT_UNAUTHORIZED, BLOCK_ISSUE_EXIT_USAGE, BlockIssueArguments,
+        BlockingLinksRefusal, EdgeAuthorization, add_blocked_by, apply_blocked_by, apply_sub_issue,
+        block_issue_add, block_issue_remove, gitlab_block_issue_failure, in_process_edge_with_id,
+        mutate_block_issue, resolve_block_issue_repo,
+    };
+    use crate::{gitlab_service::with_test_gitlab, issue_create_commands::FilingTarget};
+    use larch_adapters::forge::GitLabOrigin;
+    use larch_core::{
+        epic_forge::{EpicForgeError, EpicForgeErrorKind},
+        gitlab::{GitLabHost, GitLabProjectPath},
+    };
+    use larch_test_support::{IssueTracker, ServedTracker, serve_gitlab};
+    use std::process::ExitCode;
+
+    fn origin() -> GitLabOrigin {
+        GitLabOrigin {
+            host: GitLabHost::parse("gitlab.example.com").expect("host"),
+            project: GitLabProjectPath::parse("g/p").expect("project"),
+        }
+    }
+
+    fn serve_tracker(blocking_links: bool) -> ServedTracker {
+        let mut tracker = IssueTracker::with_open_issues(3);
+        tracker.blocking_links = blocking_links;
+        serve_gitlab(tracker).expect("tracker")
+    }
+
+    fn edge(client: u64, blocker: u64) -> super::LiveEdge {
+        in_process_edge_with_id(
+            FilingTarget::GitLab(origin()),
+            client,
+            blocker,
+            None,
+            EdgeAuthorization::OperatorInvoked,
+        )
+    }
+
+    fn block(issue: u64, blocker: u64) -> BlockIssueArguments {
+        BlockIssueArguments {
+            issue,
+            blocker,
+            ..BlockIssueArguments::default()
+        }
+    }
+
+    #[test]
+    fn issue_add_blocked_by_links_gitlab_issues_idempotently() {
+        let served = serve_tracker(true);
+        let outcomes = with_test_gitlab(origin(), served.stub.base_url(), || {
+            [apply_blocked_by(&edge(3, 1)), apply_blocked_by(&edge(3, 1))]
+        });
+        assert_eq!(outcomes, [Ok(()), Ok(())]);
+        assert_eq!(served.snapshot().issues[&3].blocked_by, [1]);
+        let sub_issue = with_test_gitlab(origin(), served.stub.base_url(), || {
+            apply_sub_issue(&edge(3, 1))
+        });
+        assert!(
+            sub_issue
+                .expect_err("GitHub-only")
+                .error
+                .contains("GitHub-only")
+        );
+        served.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn issue_add_blocked_by_refuses_a_project_without_blocking_links() {
+        let served = serve_tracker(false);
+        let refusal = with_test_gitlab(origin(), served.stub.base_url(), || {
+            apply_blocked_by(&edge(3, 1))
+        })
+        .expect_err("no blocking links");
+        assert!(
+            refusal.starts_with("feature-unavailable: blocking-links-unavailable: "),
+            "{refusal}"
+        );
+        assert_eq!(served.snapshot().issues[&3].blocked_by, [] as [u64; 0]);
+        served.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn block_issue_adds_and_removes_gitlab_links_and_refuses_github_only_modes() {
+        let served = serve_tracker(true);
+        let base = served.stub.base_url().to_owned();
+        let target = FilingTarget::GitLab(origin());
+        with_test_gitlab(origin(), &base, || {
+            let (arguments, resolved) =
+                resolve_block_issue_repo(block(3, 2)).expect("the origin project");
+            assert!(matches!(resolved, FilingTarget::GitLab(_)));
+            assert_eq!(mutate_block_issue(&arguments, &resolved, false), Ok(None));
+            let named = BlockIssueArguments {
+                repo: "g/p".to_owned(),
+                ..block(3, 2)
+            };
+            assert!(resolve_block_issue_repo(named).is_ok());
+            for refused in [
+                BlockIssueArguments {
+                    repo: "other/project".to_owned(),
+                    ..block(3, 2)
+                },
+                BlockIssueArguments {
+                    triage_controlled: true,
+                    expected_updated_at: "2026-12-01T00:00:00Z".to_owned(),
+                    ..block(3, 2)
+                },
+            ] {
+                let failure = resolve_block_issue_repo(refused).expect_err("refused");
+                assert_eq!(failure.code, BLOCK_ISSUE_EXIT_USAGE, "{}", failure.error);
+            }
+        });
+        assert_eq!(served.snapshot().issues[&3].blocked_by, [2]);
+        with_test_gitlab(origin(), &base, || {
+            assert_eq!(mutate_block_issue(&block(3, 2), &target, true), Ok(None));
+        });
+        assert_eq!(served.snapshot().issues[&3].blocked_by, [] as [u64; 0]);
+        served.stub.finish().expect("stub");
+
+        let unavailable = serve_tracker(false);
+        let failure = with_test_gitlab(origin(), unavailable.stub.base_url(), || {
+            mutate_block_issue(&block(3, 2), &target, false)
+        })
+        .expect_err("no blocking links");
+        assert_eq!(failure.code, BLOCK_ISSUE_EXIT_PRECONDITION);
+        assert!(
+            failure.error.starts_with("blocking-links-unavailable: "),
+            "{}",
+            failure.error
+        );
+        unavailable.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn the_gitlab_link_commands_run_end_to_end_and_refuse_another_project() {
+        let served = serve_tracker(true);
+        let arguments = |values: &[&str]| {
+            values
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let codes = with_test_gitlab(origin(), served.stub.base_url(), || {
+            [
+                add_blocked_by(&arguments(&[
+                    "--client-issue",
+                    "3",
+                    "--blocker-issue",
+                    "1",
+                    "--operator-invoked",
+                ])),
+                add_blocked_by(&arguments(&[
+                    "--client-issue",
+                    "3",
+                    "--blocker-issue",
+                    "1",
+                    "--repo",
+                    "other/p",
+                    "--operator-invoked",
+                ])),
+                block_issue_add(&arguments(&["2", "1", "--operator-invoked"])),
+                block_issue_remove(&arguments(&["2", "1", "--operator-invoked"])),
+                block_issue_add(&arguments(&[
+                    "2",
+                    "1",
+                    "--repo",
+                    "other/p",
+                    "--operator-invoked",
+                ])),
+            ]
+        });
+        assert_eq!(
+            codes,
+            [
+                ExitCode::SUCCESS,
+                ExitCode::from(2),
+                ExitCode::SUCCESS,
+                ExitCode::SUCCESS,
+                ExitCode::from(BLOCK_ISSUE_EXIT_USAGE),
+            ]
+        );
+        let tracker = served.snapshot();
+        assert_eq!(tracker.issues[&3].blocked_by, [1]);
+        assert_eq!(tracker.issues[&2].blocked_by, [] as [u64; 0]);
+        served.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn a_failed_capability_read_is_reported_as_itself() {
+        let failed = BlockingLinksRefusal::ProbeFailed(EpicForgeError::new(
+            EpicForgeErrorKind::Transport,
+            "down",
+        ));
+        assert_eq!(
+            failed.detail(),
+            "blocking-links-probe-failed: forge transport failure: down"
+        );
+        let unavailable =
+            BlockingLinksRefusal::Unavailable("blocking-links-unavailable: no".into());
+        assert_eq!(unavailable.detail(), "blocking-links-unavailable: no");
+    }
+
+    #[test]
+    fn every_gitlab_link_failure_maps_to_one_block_issue_exit_class() {
+        for (kind, code) in [
+            (
+                EpicForgeErrorKind::Permission,
+                BLOCK_ISSUE_EXIT_UNAUTHORIZED,
+            ),
+            (
+                EpicForgeErrorKind::Unavailable,
+                BLOCK_ISSUE_EXIT_PRECONDITION,
+            ),
+            (EpicForgeErrorKind::Conflict, BLOCK_ISSUE_EXIT_PRECONDITION),
+            (
+                EpicForgeErrorKind::Ambiguous,
+                BLOCK_ISSUE_EXIT_POSTCONDITION,
+            ),
+            (
+                EpicForgeErrorKind::MalformedResponse,
+                BLOCK_ISSUE_EXIT_POSTCONDITION,
+            ),
+            (EpicForgeErrorKind::NotFound, BLOCK_ISSUE_EXIT_TRANSPORT),
+            (EpicForgeErrorKind::Transport, BLOCK_ISSUE_EXIT_TRANSPORT),
+        ] {
+            let failure = gitlab_block_issue_failure(&EpicForgeError::new(kind, "detail"));
+            assert_eq!(failure.code, code, "{kind:?}");
+            assert!(failure.error.ends_with("detail"), "{kind:?}");
         }
     }
 }

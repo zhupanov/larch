@@ -1,5 +1,5 @@
 //! The `/issue` input pipeline: `parse-input`, `allocate-candidates`,
-//! `list-issues`, and `fetch-issue-details`.
+//! `list-issues`, `fetch-issue-details`, `resolve-repo`, and `probe-blocker`.
 //!
 //! Together these four verbs build everything the read-only `larch:issue-dedup`
 //! subagent reads. `parse-input` splits the operator's batch file into items and
@@ -16,6 +16,11 @@
 //! `list-issues` reports it as `LIST_STATUS=failed` and exits 0 so the skill's
 //! fail-open dedup path still runs.
 //!
+//! On a GitLab `origin`, `list-issues` and `fetch-issue-details` read the
+//! `origin` project's issues and their non-system notes, and `--repo` may only
+//! name that project. A GitLab issue is mapped field by field onto the issue
+//! view the snapshot row and the corpus block already render.
+//!
 //! Issue titles, bodies, and comments are untrusted (G-Sec-2). They are written
 //! to files inside a labelled corpus envelope or published as KV values, never
 //! interpreted, and a value that could forge a contract row fails closed instead
@@ -25,14 +30,18 @@ use crate::{
     argparse_compat::{absolute_path, read_stdin},
     blocker_commands::resolve_repo_for,
     github_repository_resolution::repository_ref,
-    github_service::with_github_service,
+    github_service::{ServiceFailure, with_github_service},
+    gitlab_service::{current_gitlab_origin, require_origin_project, with_gitlab_client},
 };
-use larch_adapters::{PathIntent, TemporaryRoot, atomic_write_utf8, ensure_directory_chain};
+use larch_adapters::{
+    PathIntent, TemporaryRoot, atomic_write_utf8, ensure_directory_chain, forge::GitLabOrigin,
+};
 use larch_core::{
     GitHubComment, GitHubIssue, GitHubIssueBodyMode, GitHubIssueList, GitHubIssueListResult,
     GitHubIssueState, GitHubOperationErrorKind, GitHubRepositoryRef, GitHubService,
-    ISSUE_DEDUP_LIMIT, ParsedItem, allocate_candidates as allocate, emit_kv, parse_issue_input,
-    timestamp, title_is_archival, unsigned_integer,
+    ISSUE_DEDUP_LIMIT, ParsedItem, allocate_candidates as allocate, emit_kv,
+    gitlab::{GitLabIssue, GitLabNote, GitLabState},
+    parse_issue_input, timestamp, title_is_archival, unsigned_integer,
 };
 use std::{
     env,
@@ -345,10 +354,16 @@ pub fn list_issues(arguments: &[OsString]) -> ExitCode {
         Ok(parsed) => parsed,
         Err(warning) => return list_failed(&warning),
     };
-    let Some(repo) = resolve_repo_for(repo.as_deref()) else {
-        return list_failed("failed to resolve repository name via 'gh repo view'");
+    let rows = if let Some(origin) = current_gitlab_origin() {
+        require_origin_project(&origin, repo.as_deref().unwrap_or_default())
+            .and_then(|()| gitlab_snapshot_rows(&origin, closed_window))
+    } else {
+        let Some(repo) = resolve_repo_for(repo.as_deref()) else {
+            return list_failed("failed to resolve repository name via 'gh repo view'");
+        };
+        snapshot_rows(&repo, closed_window)
     };
-    let rows = match snapshot_rows(&repo, closed_window) {
+    let rows = match rows {
         Ok(rows) => rows,
         Err(detail) => return list_failed(&detail),
     };
@@ -409,6 +424,88 @@ fn snapshot_rows(repo: &str, closed_window: u64) -> Result<Vec<String>, String> 
     // Preserve deterministic newest-first issue order even in test fixtures.
     rows.sort_by_key(|left| std::cmp::Reverse(left.0));
     Ok(rows.into_iter().map(|(_, row)| row).collect())
+}
+
+/// Read the newest issues of the GitLab `origin` project and shape their rows.
+///
+/// The same 100-issue bound, closed window, and archival filter apply. Only
+/// the failure class reaches the warning, as on GitHub.
+fn gitlab_snapshot_rows(origin: &GitLabOrigin, closed_window: u64) -> Result<Vec<String>, String> {
+    let cutoff = closed_window_cutoff(closed_window);
+    let project = &origin.project;
+    let page = with_gitlab_client(origin, async |client, cancellation| {
+        client
+            .newest_issues(project, ISSUE_DEDUP_LIMIT, cancellation)
+            .await
+            .map_err(|error| format!("{:?}", error.kind()))
+    })
+    .map_err(|failure| match failure {
+        ServiceFailure::Setup(_) => {
+            format!("GitLab client unavailable for project {project} (credential or setup)")
+        }
+        ServiceFailure::Operation(kind) => {
+            format!("GitLab issue snapshot failed for project {project} ({kind})")
+        }
+    })?;
+    if page.truncated {
+        eprintln!(
+            "WARN: issue snapshot for project {project} was capped at the {ISSUE_DEDUP_LIMIT} most recent issues; older issues were omitted from deduplication and dependency analysis"
+        );
+    }
+    let mut rows: Vec<(u64, String)> = page
+        .issues
+        .iter()
+        .filter_map(|issue| {
+            snapshot_row(&gitlab_issue_view(issue), closed_window, &cutoff)
+                .map(|row| (issue.iid, row))
+        })
+        .collect();
+    rows.sort_by_key(|left| std::cmp::Reverse(left.0));
+    Ok(rows.into_iter().map(|(_, row)| row).collect())
+}
+
+/// Map a GitLab issue onto the issue view the snapshot and corpus render.
+///
+/// The iid is the issue number; a state GitLab adds later maps to no state,
+/// which the snapshot drops. A GitLab issue is never a merge request.
+fn gitlab_issue_view(issue: &GitLabIssue) -> GitHubIssue {
+    GitHubIssue {
+        id: issue.id,
+        number: issue.iid,
+        title: issue.title.clone(),
+        body: issue.description.clone().unwrap_or_default(),
+        state: match issue.state {
+            GitLabState::Opened | GitLabState::Reopened => GitHubIssueState::Open,
+            GitLabState::Closed => GitHubIssueState::Closed,
+            _ => GitHubIssueState::All,
+        },
+        state_reason: String::new(),
+        url: issue.web_url.clone(),
+        author: String::new(),
+        assignees: issue
+            .assignees
+            .iter()
+            .map(|user| user.username.clone())
+            .collect(),
+        labels: Vec::new(),
+        comments: 0,
+        created_at: String::new(),
+        closed_at: issue.closed_at.clone().unwrap_or_default(),
+        updated_at: String::new(),
+        is_pull_request: false,
+    }
+}
+
+/// Map a GitLab note onto the comment view the corpus renders.
+fn gitlab_comment_view(note: &GitLabNote) -> GitHubComment {
+    GitHubComment {
+        id: note.id,
+        body: note.body.clone(),
+        url: String::new(),
+        author: note.author.username.clone(),
+        created_at: note.created_at.clone(),
+        updated_at: String::new(),
+    }
 }
 
 /// Fetch one issue-state snapshot, preserving the typed refusal class.
@@ -554,8 +651,22 @@ pub fn fetch_issue_details(arguments: &[OsString]) -> ExitCode {
         Ok(request) => request,
         Err(refusal) => return refusal.report(),
     };
-    let repo = resolve_repo_for(request.repo.as_deref());
-    let mut corpus = String::from(CORPUS_HEADER);
+    let source = match current_gitlab_origin() {
+        Some(origin) => {
+            match require_origin_project(&origin, request.repo.as_deref().unwrap_or_default()) {
+                Ok(()) => DetailSource::GitLab(Some(origin)),
+                Err(detail) => {
+                    eprintln!("WARN: {detail}");
+                    DetailSource::GitLab(None)
+                }
+            }
+        }
+        None => DetailSource::GitHub(resolve_repo_for(request.repo.as_deref())),
+    };
+    let mut corpus = match source {
+        DetailSource::GitHub(_) => String::from(CORPUS_HEADER),
+        DetailSource::GitLab(_) => CORPUS_HEADER.replacen("from GitHub.", "from GitLab.", 1),
+    };
     let mut statuses: Vec<(String, bool)> = Vec::new();
     for raw in request.numbers.split(',') {
         let number = raw.trim();
@@ -567,13 +678,10 @@ pub fn fetch_issue_details(arguments: &[OsString]) -> ExitCode {
             eprintln!("WARN: skipping non-numeric issue id: {raw}");
             continue;
         };
-        match repo
-            .as_deref()
-            .and_then(|repo| read_issue_detail(repo, parsed))
-        {
+        match source.read(parsed) {
             None => {
                 statuses.push((number.to_owned(), false));
-                eprintln!("WARN: gh issue view failed for #{number}");
+                eprintln!("WARN: {} failed for #{number}", source.read_name());
             }
             Some((issue, comments)) => {
                 corpus.push_str(&render_issue_block(number, &issue, &comments, &request));
@@ -659,6 +767,59 @@ fn parse_fetch_arguments(arguments: &[OsString]) -> Result<FetchRequest, Refusal
         max_comments,
         max_body_chars: max_body,
     })
+}
+
+/// Where `fetch-issue-details` reads candidates: the GitHub repository, or the
+/// GitLab `origin` project. `None` names nothing readable.
+enum DetailSource {
+    GitHub(Option<String>),
+    GitLab(Option<GitLabOrigin>),
+}
+
+impl DetailSource {
+    fn read(&self, number: u64) -> Option<(GitHubIssue, Vec<GitHubComment>)> {
+        match self {
+            Self::GitHub(repo) => repo
+                .as_deref()
+                .and_then(|repo| read_issue_detail(repo, number)),
+            Self::GitLab(origin) => origin
+                .as_ref()
+                .and_then(|origin| read_gitlab_issue_detail(origin, number)),
+        }
+    }
+
+    const fn read_name(&self) -> &'static str {
+        match self {
+            Self::GitHub(_) => "gh issue view",
+            Self::GitLab(_) => "GitLab issue read",
+        }
+    }
+}
+
+/// Read one GitLab issue and its non-system notes, as [`read_issue_detail`] does.
+fn read_gitlab_issue_detail(
+    origin: &GitLabOrigin,
+    iid: u64,
+) -> Option<(GitHubIssue, Vec<GitHubComment>)> {
+    with_gitlab_client(origin, async |client, cancellation| {
+        let issue = client
+            .issue(&origin.project, iid, cancellation)
+            .await
+            .map_err(|error| error.to_string())?;
+        let notes = client
+            .issue_notes(&origin.project, iid, cancellation)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok((
+            gitlab_issue_view(&issue),
+            notes
+                .iter()
+                .filter(|note| !note.system)
+                .map(gitlab_comment_view)
+                .collect(),
+        ))
+    })
+    .ok()
 }
 
 /// Read one issue and its comments, reporting every refusal as one outcome.
@@ -771,6 +932,197 @@ fn publish_corpus(output: &Path, corpus: &str) -> Result<(), String> {
         .map_err(|error| format!("failed to write corpus {}: {error}", output.display()))?;
     atomic_write_utf8(&confined, corpus, ARTIFACT_MODE)
         .map_err(|error| format!("failed to write corpus {}: {error}", output.display()))
+}
+
+// ------------------------------------------------------------ issue resolve-repo
+
+/// Print the project `/issue` files into: the GitLab `origin` project path, or
+/// the GitHub `OWNER/REPO` that `gh resolve-repo` prints.
+///
+/// Exits `0` with the one line, and `1` with an `ERROR=` stderr line when no
+/// project resolves.
+pub fn resolve_repo(arguments: &[OsString]) -> ExitCode {
+    if help_requested(arguments) {
+        eprintln!("{RESOLVE_REPO_USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(origin) = current_gitlab_origin() {
+        if let Some(argument) = arguments.first() {
+            eprintln!(
+                "resolve-repo: unknown argument: {}",
+                argument.to_string_lossy()
+            );
+            return ExitCode::from(1);
+        }
+        println!("{}", origin.project);
+        return ExitCode::SUCCESS;
+    }
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    crate::github_repository_resolution::run_resolve_repo(&arguments)
+}
+
+// ----------------------------------------------------------- issue probe-blocker
+
+const RESOLVE_REPO_USAGE: &str = "Usage: resolve-repo";
+const PROBE_USAGE: &str = "Usage: probe-blocker --number N [--repo OWNER/REPO]";
+
+fn help_requested(arguments: &[OsString]) -> bool {
+    arguments
+        .iter()
+        .any(|argument| matches!(argument.to_str(), Some("-h" | "--help")))
+}
+
+/// What the `--blocked-by-issue` probe learned about one issue.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ProbedIssue {
+    open: bool,
+    id: u64,
+    title: String,
+    url: String,
+    is_pull_request: bool,
+}
+
+/// Why the probe could not read the issue.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ProbeFailure {
+    NotFound,
+    Failed(String),
+}
+
+/// Read the `--blocked-by-issue` target `/issue` checks before it files a
+/// batch: its state, id, title, URL, and whether it is a pull request.
+///
+/// Exits `0` with `STATE`, `ID`, `TITLE`, `URL`, and `IS_PR` rows once the
+/// issue is read, whatever its state; `1` with `NOT_FOUND=true` when the
+/// project has no such issue or hides it; and `1` with `ERROR=` otherwise.
+pub fn probe_blocker(arguments: &[OsString]) -> ExitCode {
+    if help_requested(arguments) {
+        eprintln!("{PROBE_USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let (number, repo) = match parse_probe_arguments(arguments) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(1);
+        }
+    };
+    let probed = current_gitlab_origin().map_or_else(
+        || {
+            resolve_repo_for((!repo.is_empty()).then_some(repo.as_str()))
+                .ok_or_else(|| ProbeFailure::Failed("could not determine repo".to_owned()))
+                .and_then(|repo| probe_github_issue(&repo, number))
+        },
+        |origin| {
+            require_origin_project(&origin, &repo)
+                .map_err(ProbeFailure::Failed)
+                .and_then(|()| probe_gitlab_issue(&origin, number))
+        },
+    );
+    match probed {
+        Ok(issue) => {
+            emit_kv("STATE", if issue.open { "open" } else { "closed" });
+            emit_kv("ID", &issue.id.to_string());
+            emit_kv("TITLE", &single_line(&issue.title));
+            emit_kv("URL", &single_line(&issue.url));
+            emit_kv(
+                "IS_PR",
+                if issue.is_pull_request {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            ExitCode::SUCCESS
+        }
+        Err(ProbeFailure::NotFound) => {
+            emit_kv("NOT_FOUND", "true");
+            ExitCode::from(1)
+        }
+        Err(ProbeFailure::Failed(detail)) => {
+            emit_kv(
+                "ERROR",
+                &crate::issue_mutation_support::flat_error(&detail, 500),
+            );
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Scan `--number N` and the optional `--repo`.
+fn parse_probe_arguments(arguments: &[OsString]) -> Result<(u64, String), String> {
+    let mut number = String::new();
+    let mut repo = String::new();
+    let mut index = 0;
+    while index < arguments.len() {
+        let token = text_at(arguments, index);
+        let target = match token.as_str() {
+            "--number" => &mut number,
+            "--repo" => &mut repo,
+            _ => return Err(format!("Unknown option: {token}\n{PROBE_USAGE}")),
+        };
+        let Some(value) = arguments.get(index + 1) else {
+            return Err(format!("{token} requires a value\n{PROBE_USAGE}"));
+        };
+        *target = value.to_string_lossy().into_owned();
+        index += 2;
+    }
+    larch_core::positive_integer(&number)
+        .map(|number| (number, repo))
+        .ok_or_else(|| format!("--number must be a positive integer\n{PROBE_USAGE}"))
+}
+
+fn probe_github_issue(repo: &str, number: u64) -> Result<ProbedIssue, ProbeFailure> {
+    let reference = repository_ref(repo)
+        .map_err(|()| ProbeFailure::Failed(format!("repository slug is invalid: {repo}")))?;
+    let read = with_github_service(async |service, cancellation| {
+        Ok(service.issue(&reference, number, cancellation).await)
+    })
+    .map_err(|failure| ProbeFailure::Failed(failure.into_detail()))?;
+    match read {
+        Ok(issue) => Ok(ProbedIssue {
+            open: issue.state == GitHubIssueState::Open,
+            id: issue.id,
+            title: issue.title,
+            url: issue.url,
+            is_pull_request: issue.is_pull_request,
+        }),
+        Err(error) if error.kind() == GitHubOperationErrorKind::NotFound => {
+            Err(ProbeFailure::NotFound)
+        }
+        Err(error) => Err(ProbeFailure::Failed(error.to_string())),
+    }
+}
+
+fn probe_gitlab_issue(origin: &GitLabOrigin, iid: u64) -> Result<ProbedIssue, ProbeFailure> {
+    let read = with_gitlab_client(origin, async |client, cancellation| {
+        Ok(client.issue(&origin.project, iid, cancellation).await)
+    })
+    .map_err(|failure| ProbeFailure::Failed(failure.into_detail()))?;
+    match read {
+        Ok(issue) => Ok(ProbedIssue {
+            open: matches!(issue.state, GitLabState::Opened | GitLabState::Reopened),
+            id: issue.id,
+            title: issue.title,
+            url: issue.web_url,
+            is_pull_request: false,
+        }),
+        Err(error) if error.kind() == larch_core::gitlab::GitLabErrorKind::NotFoundOrNoAccess => {
+            Err(ProbeFailure::NotFound)
+        }
+        Err(error) => Err(ProbeFailure::Failed(error.to_string())),
+    }
+}
+
+/// Flatten text into one row value: tabs and line breaks become nothing, as
+/// the snapshot's TSV hygiene does for titles.
+fn single_line(text: &str) -> String {
+    text.chars()
+        .filter(|character| !matches!(character, '\t' | '\n' | '\r'))
+        .collect()
 }
 
 // ----------------------------------------------------------------------- shared
@@ -1288,6 +1640,168 @@ mod tests {
         ] {
             let refusal = parse_fetch_arguments(&arguments(line)).expect_err("a refusal");
             assert_eq!(refusal.lines, vec![message.to_owned()], "{line:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod gitlab_tests {
+    use super::{
+        ProbeFailure, fetch_issue_details, gitlab_snapshot_rows, list_issues,
+        parse_probe_arguments, probe_blocker, probe_gitlab_issue, read_gitlab_issue_detail,
+        resolve_repo, single_line,
+    };
+    use crate::gitlab_service::with_test_gitlab;
+    use larch_adapters::forge::GitLabOrigin;
+    use larch_core::{
+        GitHubIssueState,
+        gitlab::{GitLabHost, GitLabProjectPath},
+    };
+    use larch_test_support::{IssueTracker, ServedTracker, TrackedIssue, serve_gitlab};
+    use std::{ffi::OsString, process::ExitCode};
+
+    fn origin() -> GitLabOrigin {
+        GitLabOrigin {
+            host: GitLabHost::parse("gitlab.example.com").expect("host"),
+            project: GitLabProjectPath::parse("g/p").expect("project"),
+        }
+    }
+
+    fn served() -> ServedTracker {
+        let mut tracker = IssueTracker::with_open_issues(3);
+        tracker.issues.get_mut(&2).expect("issue").open = false;
+        tracker
+            .issues
+            .insert(4, TrackedIssue::open("Research the archive"));
+        serve_gitlab(tracker).expect("tracker")
+    }
+
+    #[test]
+    fn the_gitlab_snapshot_lists_the_newest_issues_inside_the_closed_window() {
+        let served = served();
+        let rows = with_test_gitlab(origin(), served.stub.base_url(), || {
+            (
+                gitlab_snapshot_rows(&origin(), 36_500).expect("snapshot"),
+                gitlab_snapshot_rows(&origin(), 0).expect("snapshot"),
+            )
+        });
+        let url = |iid: u64| format!("https://gitlab.example.com/g/p/-/issues/{iid}");
+        assert_eq!(
+            rows.0,
+            [
+                format!("3\tExisting 3\topen\t{}", url(3)),
+                format!("2\tExisting 2\tclosed\t{}", url(2)),
+                format!("1\tExisting 1\topen\t{}", url(1)),
+            ]
+        );
+        assert_eq!(rows.1.len(), 2, "a zero window drops closed issues");
+        served.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn gitlab_details_carry_the_issue_and_its_human_notes() {
+        let served = served();
+        let (detail, missing) = with_test_gitlab(origin(), served.stub.base_url(), || {
+            (
+                read_gitlab_issue_detail(&origin(), 2),
+                read_gitlab_issue_detail(&origin(), 99),
+            )
+        });
+        let (issue, comments) = detail.expect("detail");
+        assert_eq!(issue.state, GitHubIssueState::Closed);
+        assert_eq!(issue.closed_at, "2026-11-30T12:00:00Z");
+        assert_eq!(comments.len(), 1, "system notes are left out");
+        assert_eq!(comments[0].author, "ann");
+        assert_eq!(comments[0].body, "Note on 2");
+        assert!(missing.is_none());
+        served.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn the_blocker_probe_reads_state_and_tells_a_missing_issue_apart() {
+        let served = served();
+        let (open, closed, missing) = with_test_gitlab(origin(), served.stub.base_url(), || {
+            (
+                probe_gitlab_issue(&origin(), 1),
+                probe_gitlab_issue(&origin(), 2),
+                probe_gitlab_issue(&origin(), 99),
+            )
+        });
+        let open = open.expect("open issue");
+        assert!(open.open && !open.is_pull_request);
+        assert_eq!(open.url, "https://gitlab.example.com/g/p/-/issues/1");
+        assert!(!closed.expect("closed issue").open);
+        assert_eq!(missing, Err(ProbeFailure::NotFound));
+        served.stub.finish().expect("stub");
+        assert_eq!(single_line("a\tb\r\nc"), "abc");
+    }
+
+    #[test]
+    fn the_gitlab_commands_run_end_to_end_and_refuse_another_project() {
+        let served = served();
+        let directory = tempfile::tempdir().expect("directory");
+        let corpus = directory.path().join("candidates.md");
+        let arguments = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
+        let corpus_path = corpus.to_str().expect("path").to_owned();
+        let codes = with_test_gitlab(origin(), served.stub.base_url(), || {
+            [
+                resolve_repo(&arguments(&[])),
+                resolve_repo(&arguments(&["--help"])),
+                resolve_repo(&arguments(&["extra"])),
+                probe_blocker(&arguments(&["--number", "1", "--repo", "g/p"])),
+                probe_blocker(&arguments(&["--number", "99"])),
+                probe_blocker(&arguments(&["--number", "1", "--repo", "other/p"])),
+                probe_blocker(&arguments(&["--help"])),
+                probe_blocker(&arguments(&["--number"])),
+                list_issues(&arguments(&["--repo", "g/p"])),
+                list_issues(&arguments(&["--repo", "other/p"])),
+                fetch_issue_details(&arguments(&[
+                    "--numbers",
+                    "1,99",
+                    "--output",
+                    &corpus_path,
+                    "--repo",
+                    "g/p",
+                ])),
+            ]
+        });
+        assert_eq!(
+            codes,
+            [
+                ExitCode::SUCCESS,
+                ExitCode::SUCCESS,
+                ExitCode::from(1),
+                ExitCode::SUCCESS,
+                ExitCode::from(1),
+                ExitCode::from(1),
+                ExitCode::SUCCESS,
+                ExitCode::from(1),
+                ExitCode::SUCCESS,
+                ExitCode::SUCCESS,
+                ExitCode::SUCCESS,
+            ]
+        );
+        let written = std::fs::read_to_string(&corpus).expect("corpus");
+        assert!(written.contains("fetched from GitLab."), "{written}");
+        assert!(written.contains("<external_issue_1>"), "{written}");
+        assert!(!written.contains("<external_issue_99>"), "{written}");
+        served.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn the_blocker_probe_needs_a_positive_number() {
+        let arguments = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            parse_probe_arguments(&arguments(&["--number", "7", "--repo", "g/p"])),
+            Ok((7, "g/p".to_owned()))
+        );
+        for line in [
+            &["--number", "0"][..],
+            &["--number"],
+            &["--bogus", "1"],
+            &[],
+        ] {
+            assert!(parse_probe_arguments(&arguments(line)).is_err(), "{line:?}");
         }
     }
 }

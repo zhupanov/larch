@@ -3,7 +3,8 @@
 //! On a GitLab `origin`, one skill command per forge command family stops with
 //! the unsupported-forge error before larch asks `gh` for a credential, so no
 //! forge state can be read or mutated. A GitHub `origin` is never refused. The
-//! plan-block and named-block families are ported: they select GitLab instead.
+//! plan-block, named-block, and block-issue families and the `/issue` verbs of
+//! the issue family are ported: they select GitLab instead.
 
 use assert_cmd::Command;
 use larch_test_support::{GitFixture, GitRepository, GitRepositoryBuilder};
@@ -37,7 +38,6 @@ const FAMILIES: &[&[&str]] = &[
         "/nonexistent/worktree",
     ],
     &["blocker", "all-open"],
-    &["block-issue", "add-blocked-by"],
     &["clarify", "state"],
     &["combine-issues", "fetch"],
     &["complete-umbrella", "ship-leaf"],
@@ -171,6 +171,54 @@ fn github_and_unknown_origins_keep_the_github_path() {
             assert!(!stderr.contains("unsupported forge"), "{origin} {arguments:?}: {stderr}");
         }
     }
+}
+
+#[test]
+fn issue_and_block_issue_commands_select_gitlab_instead_of_refusing() {
+    let repository = repository_with_origin(GITLAB_ORIGIN);
+    let tools = tools(false);
+    let login = "glab auth login --hostname gitlab.example.com";
+    let cases: &[(&[&str], i32, &str)] = &[
+        (&["issue", "resolve-repo"], 0, "group/project\n"),
+        (&["issue", "create-one", "--title", "T", "--operator-invoked"], 2, login),
+        (
+            &["issue", "create-one", "--title", "T", "--repo", "owner/repo", "--operator-invoked"],
+            2,
+            "does not name the GitLab origin project group/project",
+        ),
+        (&["issue", "probe-blocker", "--number", "1"], 1, login),
+        (
+            &["issue", "add-blocked-by", "--client-issue", "2", "--blocker-issue", "1", "--operator-invoked"],
+            2,
+            login,
+        ),
+        (&["issue", "cleanup-failed", "--issue-number", "2"], 0, login),
+        (&["block-issue", "add-blocked-by", "2", "1", "--operator-invoked"], 7, login),
+    ];
+    for (arguments, code, expected) in cases {
+        let output = run(arguments, &repository, &tools, Some("gitlab.example.com"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("unsupported forge"), "{arguments:?}: {stderr}");
+        assert_eq!(output.status.code(), Some(*code), "{arguments:?}: {stdout}{stderr}");
+        assert!(
+            stdout.contains(expected) || stderr.contains(expected),
+            "{arguments:?}: {stdout}{stderr}"
+        );
+    }
+    let list = run(
+        &["issue", "list-issues"],
+        &repository,
+        &tools,
+        Some("gitlab.example.com"),
+    );
+    assert_eq!(list.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&list.stdout), "LIST_STATUS=failed\n");
+    assert!(
+        String::from_utf8_lossy(&list.stderr)
+            .contains("GitLab client unavailable for project group/project")
+    );
+    assert!(!gh_was_called(&tools));
 }
 
 #[test]

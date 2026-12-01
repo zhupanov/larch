@@ -92,6 +92,45 @@ pub fn unfenced_quick_action_line(body: &str) -> Option<usize> {
     None
 }
 
+/// Escape every line [`unfenced_quick_action_line`] finds by putting a
+/// backslash before its leading `/`.
+///
+/// GitLab runs no quick action from `\/close`, and Markdown renders `\/` as
+/// `/`, so a description larch files keeps its text, such as a path or a stack
+/// trace line, without running anything.
+#[must_use]
+pub fn escape_quick_actions(body: &str) -> String {
+    let mut text = body.to_owned();
+    // Each pass escapes one more line, so the line count bounds the loop.
+    for _ in 0..=markdown_lines(body).count() {
+        let Some(line) = unfenced_quick_action_line(&text) else {
+            break;
+        };
+        let Some(slash) = line_start(&text, line)
+            .and_then(|start| text[start..].find('/').map(|offset| start + offset))
+        else {
+            break;
+        };
+        text.insert(slash, '\\');
+    }
+    text
+}
+
+/// Return the byte offset where 1-based line `number` starts, splitting lines
+/// as [`markdown_lines`] does.
+fn line_start(text: &str, number: usize) -> Option<usize> {
+    let mut start = 0;
+    for _ in 1..number {
+        let end = start + text[start..].find(['\r', '\n'])?;
+        start = if text[end..].starts_with("\r\n") {
+            end + 2
+        } else {
+            end + 1
+        };
+    }
+    Some(start)
+}
+
 /// Split on every Markdown line ending: `\r\n`, `\n`, or a bare `\r`.
 fn markdown_lines(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = Some(text);
@@ -267,6 +306,19 @@ fn parse_time(text: &str) -> Option<jiff::Timestamp> {
 mod tests {
     use super::*;
     use crate::gitlab::{GitLabCiStatus, GitLabStatusId};
+
+    #[test]
+    fn quick_action_lines_are_escaped_and_everything_else_is_kept() {
+        let body = "Trace:\n/usr/lib/libc.so\r\n  /close\r/merge now\n```\n/kept\n```\n";
+        let escaped = escape_quick_actions(body);
+        assert_eq!(
+            escaped,
+            "Trace:\n\\/usr/lib/libc.so\r\n  \\/close\r\\/merge now\n```\n/kept\n```\n"
+        );
+        assert_eq!(unfenced_quick_action_line(&escaped), None);
+        assert_eq!(escape_quick_actions("plain"), "plain");
+        assert_eq!(escape_quick_actions(""), "");
+    }
 
     #[test]
     fn versions_below_18_1_are_unsupported() {

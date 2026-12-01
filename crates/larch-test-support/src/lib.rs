@@ -8,6 +8,7 @@ mod filesystem;
 mod git;
 mod http;
 mod issue;
+mod issue_forge;
 mod process;
 mod run_log;
 mod snapshot_util;
@@ -33,6 +34,10 @@ pub use issue::{
     IssueNodeSnapshot, IssueParityOracle, IssueRecord, IssueServiceExchange, IssueServiceRequest,
     IssueServiceResponse, IssueServiceStub, IssueState, IssueStdoutField, IssueStdoutSnapshot,
     StubRequest,
+};
+pub use issue_forge::{
+    IssueTracker, ServedTracker, TRACKER_USER, TRACKER_USER_ID, TrackedIssue, serve_github,
+    serve_gitlab,
 };
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
 pub use run_log::{

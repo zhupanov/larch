@@ -1236,7 +1236,7 @@ mod gitlab_tests {
             let create = GitLabIssueCreate {
                 title: "t".to_owned(),
                 description: Some(hostile.to_owned()),
-                labels: Vec::new(),
+                ..GitLabIssueCreate::default()
             };
             assert_eq!(
                 error_kind(harness.run(client.create_issue(&project(), &create, &NeverCancelled))),
@@ -1314,6 +1314,7 @@ mod gitlab_tests {
             title: "t".to_owned(),
             description: None,
             labels: vec!["a,b".to_owned()],
+            assignee_ids: Vec::new(),
         };
         assert_eq!(
             error_kind(harness.run(client.create_issue(&project(), &comma, &NeverCancelled))),
@@ -1350,6 +1351,8 @@ mod gitlab_tests {
     }
 
     #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
     fn issue_operations_use_the_documented_rest_paths() {
         let issue_path = format!("{P}/issues/3");
         let harness = Harness::new(
@@ -1394,6 +1397,7 @@ mod gitlab_tests {
             title: "New".to_owned(),
             description: Some("Body".to_owned()),
             labels: vec!["a".to_owned(), "b".to_owned()],
+            assignee_ids: vec![9],
         };
         let created = harness
             .run(client.create_issue(&project(), &create, &NeverCancelled))
@@ -1441,7 +1445,7 @@ mod gitlab_tests {
         };
         assert_eq!(
             body(0),
-            json!({"title":"New","description":"Body","labels":"a,b"})
+            json!({"title":"New","description":"Body","labels":"a,b","assignee_ids":[9]})
         );
         assert_eq!(
             body(1),
@@ -1451,6 +1455,72 @@ mod gitlab_tests {
             body(4),
             json!({"target_project_id":"42","target_issue_iid":"4","link_type":"is_blocked_by"})
         );
+    }
+
+    #[test]
+    fn newest_issues_reads_one_newest_first_page_and_reports_older_ones() {
+        let first = format!(
+            "{P}/issues?state=all&issue_type=issue&order_by=created_at&sort=desc&per_page=2"
+        );
+        let assigned = r#"{"id":1004,"iid":4,"project_id":42,"title":"Issue 4","state":"closed",
+            "web_url":"https://gitlab.example.com/group/sub/project/-/issues/4",
+            "closed_at":"2026-11-30T10:00:00Z","assignees":[{"id":9,"username":"ann"}]}"#;
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "GET",
+                    &first,
+                    200,
+                    &format!("[{},{}]", issue_json(5, "opened"), assigned),
+                )
+                .header("X-Next-Page", "2"),
+                Exchange::new(
+                    "GET",
+                    &first,
+                    200,
+                    &format!("[{}]", issue_json(5, "opened")),
+                )
+                .header("X-Next-Page", ""),
+                Exchange::new(
+                    "GET",
+                    &first,
+                    200,
+                    &format!(
+                        "[{},{},{}]",
+                        issue_json(5, "opened"),
+                        issue_json(4, "opened"),
+                        issue_json(3, "opened")
+                    ),
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let page = harness
+            .run(client.newest_issues(&project(), 2, &NeverCancelled))
+            .expect("first page");
+        assert!(page.truncated);
+        assert_eq!(
+            page.issues[1].closed_at.as_deref(),
+            Some("2026-11-30T10:00:00Z")
+        );
+        assert_eq!(page.issues[1].assignees[0].username, "ann");
+        let page = harness
+            .run(client.newest_issues(&project(), 2, &NeverCancelled))
+            .expect("only page");
+        assert!(!page.truncated);
+        assert_eq!(page.issues[0].iid, 5);
+        assert_eq!(
+            error_kind(harness.run(client.newest_issues(&project(), 2, &NeverCancelled))),
+            GitLabErrorKind::LimitExceeded
+        );
+        for limit in [0, 101] {
+            assert_eq!(
+                error_kind(harness.run(client.newest_issues(&project(), limit, &NeverCancelled))),
+                GitLabErrorKind::InvalidInput
+            );
+        }
+        harness.finish();
     }
 
     #[test]

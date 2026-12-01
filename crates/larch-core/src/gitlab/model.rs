@@ -322,6 +322,11 @@ pub struct GitLabIssue {
     #[serde(default)]
     pub labels: Vec<String>,
     pub web_url: String,
+    #[serde(default)]
+    pub assignees: Vec<GitLabUser>,
+    /// When the issue was closed, for a closed issue.
+    #[serde(default)]
+    pub closed_at: Option<String>,
 }
 
 /// An issue or merge request note (comment).
@@ -332,6 +337,8 @@ pub struct GitLabNote {
     pub author: GitLabUser,
     #[serde(default)]
     pub system: bool,
+    #[serde(default)]
+    pub created_at: String,
 }
 
 /// A merge request named by a resource state event.

@@ -1521,6 +1521,12 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     ),
     CleanInstallCase::new("clean-install-issue-list-issues", "issue", "list-issues"),
     CleanInstallCase::new(
+        "clean-install-issue-probe-blocker",
+        "issue",
+        "probe-blocker",
+    ),
+    CleanInstallCase::new("clean-install-issue-resolve-repo", "issue", "resolve-repo"),
+    CleanInstallCase::new(
         "clean-install-issue-migration-audit",
         "issue",
         "migration-audit",

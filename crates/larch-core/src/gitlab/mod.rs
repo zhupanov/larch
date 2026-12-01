@@ -33,8 +33,8 @@ pub use reference::{
 };
 pub use rules::{
     GitLabCiConfigSource, GitLabHeadPipeline, GitLabStatusNotFound, GitLabVersion,
-    MINIMUM_GITLAB_VERSION, fence_untrusted, match_head_pipeline, runs_on_merge_commit,
-    select_status, unfenced_quick_action_line,
+    MINIMUM_GITLAB_VERSION, escape_quick_actions, fence_untrusted, match_head_pipeline,
+    runs_on_merge_commit, select_status, unfenced_quick_action_line,
 };
 
 use crate::SafeText;
