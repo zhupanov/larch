@@ -10,7 +10,7 @@ hooks:
     - matcher: "Write"
       hooks:
         - type: command
-          command: "${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh triage"
+          command: '"${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh" triage'
           timeout: 5
 ---
 

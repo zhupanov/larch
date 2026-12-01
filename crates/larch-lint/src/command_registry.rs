@@ -28,7 +28,7 @@ const CHIEF_MIGRATION_ISSUE: u64 = 7687;
 const MIGRATION_UMBRELLA_ISSUES: std::ops::RangeInclusive<u64> = 7673..=7687;
 
 static HOOK_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\$\{CLAUDE_PLUGIN_ROOT\}/(?P<path>[^\"\s]+)"#)
+    Regex::new(r#"\$\{CLAUDE_PLUGIN_ROOT\}/(?P<path>[^\"\\\s]+)"#)
         .expect("hook command path expression is valid")
 });
 static CLEAN_INSTALL_CASE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1136,6 +1136,16 @@ mod tests {
             .nth(2)
             .expect("workspace root")
             .to_path_buf()
+    }
+
+    #[test]
+    fn hook_paths_stop_at_a_json_escaped_quote() {
+        let hooks = r#"{"command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/hook.sh\""}"#;
+        let paths: Vec<String> = super::HOOK_PATH
+            .captures_iter(hooks)
+            .map(|captures| captures["path"].to_owned())
+            .collect();
+        assert_eq!(paths, ["scripts/hook.sh"]);
     }
 
     #[test]

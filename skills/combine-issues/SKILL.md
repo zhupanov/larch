@@ -45,7 +45,7 @@ Use `$COMBINE_TMPDIR/` for all body temp files. Never write to a hardcoded `/tmp
 <!-- step:1 — Fetch Eligible Issues -->
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues fetch
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues fetch
 ```
 
 The helper fetches at most the 100 most recent open issues before title-prefix filtering. This is the complete candidate window for both standard and OOS modes. Title-prefix filtering and its Rust parity coverage live in `crates/larch-cli/src/combine_issues_commands.rs`.
@@ -71,7 +71,7 @@ Ask the user which groups to apply (e.g., "all", "1,3", or "none").
 For each approved group, write the combined body to `$COMBINE_TMPDIR/group-<N>.md`, then invoke:
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues apply \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues apply \
   --title "<combined title>" \
   --body-file "$COMBINE_TMPDIR/group-<N>.md" \
   --source-issues "<comma-separated issue numbers>" \
@@ -129,7 +129,7 @@ Set these variable paths under `$COMBINE_TMPDIR` before running any OOS step:
 <!-- step:oos-1 — Fetch OOS Issues -->
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues fetch --repo "$REPO" --oos
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues fetch --repo "$REPO" --oos
 ```
 
 OOS title-prefix filtering lives in the Rust `combine-issues` command owner.
@@ -180,7 +180,7 @@ Do not call raw `gh issue close` from prompt prose. Reserve `scripts/larch.sh co
 If no kept items remain after actuality and merit checks and no proposed merit rejections are pending, proceed to an approval prompt that shows only stale-only closures. After approval, close approved fully stale sources. Prefer per-issue `close-stale` calls when comments differ by issue:
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues close-stale \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues close-stale \
   --repo "$REPO" \
   --issues "<issue>" \
   --reason "not planned" \
@@ -256,7 +256,7 @@ Post-rescue regrouping:
 After approval and before dependency phases, close approved stale-only or fully discarded sources. Prefer per-issue `close-stale` calls when comments differ by issue:
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues close-stale \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues close-stale \
   --repo "$REPO" \
   --issues "<issue>" \
   --reason "not planned" \
@@ -271,7 +271,7 @@ The comment file must be redacted and should summarize only that issue's stale d
 For each approved group, write the combined body to `$COMBINE_TMPDIR/oos-group-<N>.md`, then invoke:
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues apply \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues apply \
   --repo "$REPO" \
   --title "<combined title>" \
   --body-file "$COMBINE_TMPDIR/oos-group-<N>.md" \
@@ -304,11 +304,11 @@ Materialize every dependency workflow JSON file before the first dependency comm
 Run the Rust planner for inherited native dependencies. Do not redo remap, classification, dedupe, or source-eligibility logic in prompt prose.
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues fetch-deps \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues fetch-deps \
   --repo "$REPO" \
   --issues "<all source issues>" > "$DEPS_JSON"
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues list-open --repo "$REPO" > "$OPEN_ISSUES_JSON"
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues plan-inherited \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues list-open --repo "$REPO" > "$OPEN_ISSUES_JSON"
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues plan-inherited \
   --repo "$REPO" \
   --deps-file "$DEPS_JSON" \
   --source-to-combined-file "$SOURCE_TO_COMBINED_JSON" \
@@ -348,8 +348,8 @@ Do not close sources tied to unresolved inherited exception decisions. Do not cl
 Refresh metadata before source closure, then rerun the inherited planner.
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues list-open --repo "$REPO" > "$REFRESHED_OPEN_ISSUES_JSON"
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues plan-inherited \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues list-open --repo "$REPO" > "$REFRESHED_OPEN_ISSUES_JSON"
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues plan-inherited \
   --repo "$REPO" \
   --deps-file "$DEPS_JSON" \
   --source-to-combined-file "$SOURCE_TO_COMBINED_JSON" \
@@ -366,7 +366,7 @@ Compare the refreshed plan with the initial plan by edge tuple. The refresh reso
 Compute closure eligibility in Rust.
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues close-eligible \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues close-eligible \
   --inherited-plan-file "$FINAL_INHERITED_PLAN_JSON" \
   --write-results-file "$WRITE_RESULTS_JSON" \
   --exception-decisions-file "$EXCEPTION_DECISIONS_JSON" \
@@ -379,7 +379,7 @@ Close only sources emitted in `eligible_by_combined`. Sources mapped to multiple
 `close-eligible` ignores `satisfied_edges`; closed-blocker dependencies do not require writes and do not block source closure.
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues close-sources \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues close-sources \
   --repo "$REPO" \
   --combined-issue "<combined issue>" \
   --source-issues "<comma-separated eligible source issues>" \
@@ -395,7 +395,7 @@ Run every partitioned `close-sources` invocation. Parse `CLOSED_ISSUES` and `PAR
 After source closure, refresh the full open-issue set for audit.
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues list-open --repo "$REPO" > "$AUDIT_OPEN_ISSUES_JSON"
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues list-open --repo "$REPO" > "$AUDIT_OPEN_ISSUES_JSON"
 ```
 
 Hard-stop if audit `list-open` exits non-zero, or if its JSON status is not `ok`.
@@ -409,7 +409,7 @@ Build `decided_edges.json` separately from inherited rejected exception decision
 Run Tier-1 prose audit:
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues prose-audit \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues prose-audit \
   --repo "$REPO" \
   --combined-issues "$COMBINED_ISSUES_CSV" \
   --open-issues-file "$AUDIT_OPEN_ISSUES_JSON" \
@@ -433,7 +433,7 @@ If the bounded trigger set exceeds 50 pairs, skip Tier-2 for the excess and summ
 Plan audit writes in Rust.
 
 ```bash
-CLAUDE_PLUGIN_ROOT="$CLAUDE_PLUGIN_ROOT" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues plan-audit \
+CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" combine-issues plan-audit \
   --prose-candidates-file "$PROSE_CANDIDATES_JSON" \
   --tier2-candidates-file "$TIER2_CANDIDATES_JSON" \
   --existing-edges-file "$EXISTING_EDGES_JSON" \

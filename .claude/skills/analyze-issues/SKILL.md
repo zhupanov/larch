@@ -22,7 +22,7 @@ Generate a backlog-and-process insight report from the current repository's GitH
 Call the coordinator with any forwarded flags via the Bash tool:
 
 ```bash
-"$CLAUDE_PLUGIN_ROOT/scripts/larch.sh" analyze-issues run [flags]
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" analyze-issues run [flags]
 ```
 
 The coordinator fetches issues, analyzes the local JSON dump, and prints the assembled report to stdout. Do not parse, format, branch, or perform the analysis in the main agent.
@@ -44,7 +44,7 @@ Flags:
 Offline reanalysis with an explicit issue dump and optional filed-issue sidecar:
 
 ```bash
-"$CLAUDE_PLUGIN_ROOT/scripts/larch.sh" analyze-issues analyze --json /path/to/issues.json [--log-root PATH] [--repo OWNER/REPO] [--filed-issue-details-json PATH] [--lenient] [--ground-truth-verdict] [--since-date DATE] [--min-runs N] [--min-larch-version VERSION]
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" analyze-issues analyze --json /path/to/issues.json [--log-root PATH] [--repo OWNER/REPO] [--filed-issue-details-json PATH] [--lenient] [--ground-truth-verdict] [--since-date DATE] [--min-runs N] [--min-larch-version VERSION]
 ```
 
 `--filed-issue-details-json PATH` is only accepted on the offline `analyze` subcommand. It loads a JSON object `{ "<issue_number>": { ...view fields... } }` to enrich fate scoring without network calls. By default, offline `analyze --json` performs no GitHub requests; enrichment requires `--filed-issue-details-json` or a live `run` path.

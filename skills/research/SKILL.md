@@ -10,7 +10,7 @@ hooks:
     - matcher: "Edit|Write|NotebookEdit"
       hooks:
         - type: command
-          command: "${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh research"
+          command: '"${CLAUDE_PLUGIN_ROOT}/scripts/deny-edit-write.sh" research'
           timeout: 5
 ---
 

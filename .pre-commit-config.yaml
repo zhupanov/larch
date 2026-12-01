@@ -168,7 +168,7 @@ repos:
         # multiply parallel shellcheck processes against xargs -P.
 
   - repo: https://github.com/igorshubovych/markdownlint-cli
-    rev: v0.44.0
+    rev: v0.50.1
     hooks:
       - id: markdownlint
         args: [--config, .markdownlint.json]
@@ -202,14 +202,14 @@ repos:
         files: ^(Cargo\.(toml|lock)|deny\.toml|rust-toolchain\.toml|\.cargo/.*|crates/.*(Cargo\.toml|\.rs))$
 
   - repo: https://github.com/zhupanov/agent-lint
-    rev: v4.0.2
+    rev: v4.0.9
     hooks:
       - id: agent-lint
         args: [--pedantic]
         stages: [manual]
 
   - repo: https://github.com/rhysd/actionlint
-    rev: v1.7.7
+    rev: v1.7.12
     hooks:
       - id: actionlint
 
@@ -404,7 +404,9 @@ repos:
         name: Lint AI agent configuration files
         entry: agnix . --strict
         language: node
-        additional_dependencies: ['agnix@0.40.0']
+        # npm has no agnix 0.62.1 package because its publish failed upstream;
+        # CI runs the checksum-pinned 0.62.1 release binary.
+        additional_dependencies: ['agnix@0.62.0']
         pass_filenames: false
         stages: [manual]
         files: |

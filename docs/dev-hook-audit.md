@@ -57,7 +57,7 @@ PreToolUse hooks:
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/audit-edit-write.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/audit-edit-write.sh\"",
             "timeout": 5
           }
         ]

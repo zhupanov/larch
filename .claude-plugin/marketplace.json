@@ -1,5 +1,6 @@
 {
   "name": "larch-local",
+  "description": "Marketplace for the larch Claude Code plugin.",
   "owner": {
     "name": "Sergey Zhupanov",
     "email": "zhupanov@yahoo.com"

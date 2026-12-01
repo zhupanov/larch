@@ -33,7 +33,7 @@ use larch_core::{
 use larch_lint::{GitleaksArguments, GitleaksMode};
 use sha2::{Digest as _, Sha256};
 
-const VERSION: &str = "8.18.4";
+const VERSION: &str = "8.30.1";
 const ARCHIVE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const BINARY_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -356,24 +356,24 @@ fn platform_for(system_input: &str, architecture_input: &str) -> Result<Platform
     };
     let artifact = match (system, architecture) {
         ("darwin", "arm64") => Artifact {
-            filename: "gitleaks_8.18.4_darwin_arm64.tar.gz",
-            archive_sha256: "a480d8593acd8215b22402cf0f3f88b01dcd3610c63b5391db640f7767e62104",
-            binary_sha256: "a86787a498e702f8820fc73c219ca44ecdf1f415eed8daf922888ffd6c4cf680",
+            filename: "gitleaks_8.30.1_darwin_arm64.tar.gz",
+            archive_sha256: "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5",
+            binary_sha256: "ba52fb1bfabbcde42f032afad3d6e0b19dff8ed105229a16e7caa338bbc0e84f",
         },
         ("darwin", "x64") => Artifact {
-            filename: "gitleaks_8.18.4_darwin_x64.tar.gz",
-            archive_sha256: "1a69e5666b13cd374889cbcb1939ed1573b63b551251283d5d2329a53cf58e2f",
-            binary_sha256: "3f83ea726b8f10c16dfa7ea08c73d1474ddbfe24db4a00e6764ec9abac05e19e",
+            filename: "gitleaks_8.30.1_darwin_x64.tar.gz",
+            archive_sha256: "dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709",
+            binary_sha256: "cee01fea7173f1b779dff188e1c26ecbcb4027d394acc573b23aaf0be260e291",
         },
         ("linux", "arm64") => Artifact {
-            filename: "gitleaks_8.18.4_linux_arm64.tar.gz",
-            archive_sha256: "bf5f7f466ebfade1296c8bd32cf7d3f592c2aa78836aa9980ffbe2cadca7a861",
-            binary_sha256: "fc286fab02c3a0ba80670fc9f8cb1b495a2f62eb953d26113cfa3562f76b340b",
+            filename: "gitleaks_8.30.1_linux_arm64.tar.gz",
+            archive_sha256: "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080",
+            binary_sha256: "00e91bbe655bd7c47753e8cfe61cb76ea1a5d7e7702fe161ee40102b46b3823b",
         },
         ("linux", "x64") => Artifact {
-            filename: "gitleaks_8.18.4_linux_x64.tar.gz",
-            archive_sha256: "ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d",
-            binary_sha256: "46a05260e7cce527f132cb618de59d22262b8b5eb47f66c288447b95c7a98b7e",
+            filename: "gitleaks_8.30.1_linux_x64.tar.gz",
+            archive_sha256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
+            binary_sha256: "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509",
         },
         _ => return Err(unsupported_platform(system, architecture)),
     };
@@ -860,30 +860,30 @@ mod tests {
             (
                 "darwin",
                 "arm64",
-                "gitleaks_8.18.4_darwin_arm64.tar.gz",
-                "a480d8593acd8215b22402cf0f3f88b01dcd3610c63b5391db640f7767e62104",
-                "a86787a498e702f8820fc73c219ca44ecdf1f415eed8daf922888ffd6c4cf680",
+                "gitleaks_8.30.1_darwin_arm64.tar.gz",
+                "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5",
+                "ba52fb1bfabbcde42f032afad3d6e0b19dff8ed105229a16e7caa338bbc0e84f",
             ),
             (
                 "darwin",
                 "x86_64",
-                "gitleaks_8.18.4_darwin_x64.tar.gz",
-                "1a69e5666b13cd374889cbcb1939ed1573b63b551251283d5d2329a53cf58e2f",
-                "3f83ea726b8f10c16dfa7ea08c73d1474ddbfe24db4a00e6764ec9abac05e19e",
+                "gitleaks_8.30.1_darwin_x64.tar.gz",
+                "dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709",
+                "cee01fea7173f1b779dff188e1c26ecbcb4027d394acc573b23aaf0be260e291",
             ),
             (
                 "linux",
                 "aarch64",
-                "gitleaks_8.18.4_linux_arm64.tar.gz",
-                "bf5f7f466ebfade1296c8bd32cf7d3f592c2aa78836aa9980ffbe2cadca7a861",
-                "fc286fab02c3a0ba80670fc9f8cb1b495a2f62eb953d26113cfa3562f76b340b",
+                "gitleaks_8.30.1_linux_arm64.tar.gz",
+                "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080",
+                "00e91bbe655bd7c47753e8cfe61cb76ea1a5d7e7702fe161ee40102b46b3823b",
             ),
             (
                 "linux",
                 "x86_64",
-                "gitleaks_8.18.4_linux_x64.tar.gz",
-                "ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d",
-                "46a05260e7cce527f132cb618de59d22262b8b5eb47f66c288447b95c7a98b7e",
+                "gitleaks_8.30.1_linux_x64.tar.gz",
+                "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
+                "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509",
             ),
         ];
         for (system, architecture, filename, archive_sha256, binary_sha256) in cases {
@@ -1032,7 +1032,7 @@ mod tests {
         let archive = archive("gitleaks", binary);
         let platform = fixture_platform(&archive, binary);
         let downloader = FakeDownloader::new(archive);
-        let runner = QueueRunner::new(vec![output(b"8.30.1\n", true, 0)]);
+        let runner = QueueRunner::new(vec![output(b"8.18.4\n", true, 0)]);
         let runtime = LarchRuntime::new().expect("runtime");
 
         assert!(matches!(
@@ -1160,12 +1160,12 @@ mod tests {
         assert!(precommit.contains(
             "\"$CLAUDE_PLUGIN_ROOT/scripts/larch.sh\" lint gitleaks --mode working-tree"
         ));
-        assert!(workflow.contains("GITLEAKS_VERSION: \"8.18.4\""));
+        assert!(workflow.contains("GITLEAKS_VERSION: \"8.30.1\""));
         assert!(
-            workflow.contains("ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d")
+            workflow.contains("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb")
         );
         assert!(
-            workflow.contains("46a05260e7cce527f132cb618de59d22262b8b5eb47f66c288447b95c7a98b7e")
+            workflow.contains("88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509")
         );
         assert!(workflow.contains("uses: ./.github/actions/gitleaks-bootstrap"));
         assert!(bootstrap.contains("Prepare verified gitleaks release"));

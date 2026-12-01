@@ -7,9 +7,9 @@ runs:
     - name: Prepare verified agent-lint release
       shell: bash
       env:
-        AGENT_LINT_ARCHIVE_SHA256: "0be0fdea2b90a167bdf9f477289863b69f4df63890507289abdfd72fd2d9fab0"
-        AGENT_LINT_BINARY_SHA256: "8da9eea70cb1c8de1be6585ac882539e3cdf7e0f37563499eb1b122fe75f3346"
-        AGENT_LINT_VERSION: "4.0.3"
+        AGENT_LINT_ARCHIVE_SHA256: "a5fbf926777e811ab8cdc4101613998bbc13d22b56869069ceded5a1e8a38461"
+        AGENT_LINT_BINARY_SHA256: "e91633eab63cbf668193dca0aab92cd0e8096e453fb3ededbf084f2aae91d002"
+        AGENT_LINT_VERSION: "4.0.9"
       run: |
         set -euo pipefail
         agent_lint_binary=/usr/local/bin/agent-lint
@@ -40,9 +40,9 @@ runs:
     - name: Prepare verified agnix release
       shell: bash
       env:
-        AGNIX_ARCHIVE_SHA256: "9452e72f477c5f47917dd523c9510d4a013a8ee33afaa3e8d5d94fa3d1da7690"
-        AGNIX_BINARY_SHA256: "c31ed763925a15fc7f03e4511e5669d96ca906be98ec7ec49c0cc7f08a3284ef"
-        AGNIX_VERSION: "0.40.0"
+        AGNIX_ARCHIVE_SHA256: "58b92308bbc6d403a2b308759920a1806067402f0512d4ba8a8104b1f849a57d"
+        AGNIX_BINARY_SHA256: "844018b6edc91eb286191b0b09e2f20aadc56b44f9c349a6bffc7b941b00c4cd"
+        AGNIX_VERSION: "0.62.1"
       run: |
         set -euo pipefail
         agnix_binary=/usr/local/bin/agnix
