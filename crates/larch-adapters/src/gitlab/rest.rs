@@ -1,0 +1,1157 @@
+//! Typed GitLab REST v4 operations: users, projects, issues, merge requests,
+//! CI, branches, and repository reads.
+
+use super::{GitLabClient, Request, guard_body};
+use larch_core::{
+    ProcessCancellation,
+    gitlab::{
+        GitLabApprovals, GitLabBranch, GitLabBridge, GitLabCiConfigSource, GitLabCommitRef,
+        GitLabCompare, GitLabDiff, GitLabError, GitLabErrorKind, GitLabHeadPipeline, GitLabIssue,
+        GitLabIssueLinkType, GitLabJob, GitLabLinkedIssue, GitLabMember, GitLabMergeRequest,
+        GitLabMergeRequestVersion, GitLabMergeStatusClass, GitLabNote, GitLabPipeline,
+        GitLabProject, GitLabProjectPath, GitLabProtectedBranch, GitLabStateEvent,
+        GitLabStateEventInput, GitLabUser, match_head_pipeline, runs_on_merge_commit,
+    },
+};
+use reqwest::{Method, StatusCode};
+use serde_json::{Map, Value, json};
+use std::time::Duration;
+
+/// A new issue.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct GitLabIssueCreate {
+    pub title: String,
+    pub description: Option<String>,
+    pub labels: Vec<String>,
+}
+
+/// An issue edit. `add_labels` and `remove_labels` never clobber other labels.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct GitLabIssueUpdate {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub add_labels: Vec<String>,
+    pub remove_labels: Vec<String>,
+    pub state_event: Option<GitLabStateEventInput>,
+}
+
+/// A new merge request.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct GitLabMergeRequestCreate {
+    pub source_branch: String,
+    pub target_branch: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub labels: Vec<String>,
+    pub squash: Option<bool>,
+    pub remove_source_branch: Option<bool>,
+}
+
+/// A merge. `sha` is the expected head, always sent as the guard.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct GitLabMergeOptions {
+    pub sha: String,
+    pub squash: Option<bool>,
+    pub should_remove_source_branch: Option<bool>,
+    /// Merge when the pipeline succeeds instead of now.
+    pub auto_merge: bool,
+}
+
+/// A bounded poll.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GitLabPoll {
+    pub interval: Duration,
+    pub attempts: u32,
+}
+
+/// The result of waiting for `detailed_merge_status` to settle.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GitLabMergeStatusWait {
+    Settled(GitLabMergeRequest),
+    /// The poll ran out while GitLab was still checking.
+    StillTransient(GitLabMergeRequest),
+}
+
+/// The result of waiting for an asynchronous rebase.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GitLabRebaseOutcome {
+    /// The head moved: the reviewed `sha` is gone.
+    Rebased { head: String },
+    /// GitLab set a new `merge_error`.
+    Failed { merge_error: String },
+    /// The poll ran out before the head moved or an error appeared.
+    StillRunning,
+}
+
+/// A merge request's head pipeline, matched to its head.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitLabHeadPipelineState {
+    pub pipeline: GitLabHeadPipeline,
+    /// For a missing pipeline: whether the project's CI configuration exists
+    /// at the head, so a pipeline is still to come.
+    pub ci_expected: Option<bool>,
+}
+
+fn invalid(detail: &str) -> GitLabError {
+    GitLabError::new(GitLabErrorKind::InvalidInput, None, detail)
+}
+
+fn iid_text(iid: u64) -> Result<String, GitLabError> {
+    if iid == 0 {
+        return Err(invalid("GitLab iid must be positive"));
+    }
+    Ok(iid.to_string())
+}
+
+fn labels_field(labels: &[String]) -> Result<String, GitLabError> {
+    if labels
+        .iter()
+        .any(|label| label.trim().is_empty() || label.contains(','))
+    {
+        return Err(invalid(
+            "GitLab labels must be non-empty and contain no comma",
+        ));
+    }
+    Ok(labels.join(","))
+}
+
+fn insert_text(body: &mut Map<String, Value>, key: &str, value: Option<&String>) {
+    if let Some(value) = value {
+        body.insert(key.to_owned(), Value::String(value.clone()));
+    }
+}
+
+const fn state_event_wire(event: GitLabStateEventInput) -> &'static str {
+    match event {
+        GitLabStateEventInput::Close => "close",
+        GitLabStateEventInput::Reopen => "reopen",
+    }
+}
+
+impl GitLabClient {
+    /// `GET user`: the user the token authenticates.
+    ///
+    /// # Errors
+    /// Returns a typed transport or credential error.
+    pub async fn current_user(
+        &self,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabUser, GitLabError> {
+        self.get_json(&["user"], &[], cancellation).await
+    }
+
+    /// `GET projects/:id/members/all/:user_id`. `None` means not a member (404).
+    ///
+    /// # Errors
+    /// Returns a typed error other than not-found.
+    pub async fn member(
+        &self,
+        project: &GitLabProjectPath,
+        user_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Option<GitLabMember>, GitLabError> {
+        let user = user_id.to_string();
+        match self
+            .get_json(
+                &["projects", project.as_str(), "members", "all", &user],
+                &[],
+                cancellation,
+            )
+            .await
+        {
+            Ok(member) => Ok(Some(member)),
+            Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `GET projects/:id`: merge and CI settings.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn project(
+        &self,
+        project: &GitLabProjectPath,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabProject, GitLabError> {
+        self.get_json(&["projects", project.as_str()], &[], cancellation)
+            .await
+    }
+
+    /// `GET projects/:id/issues/:iid`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn issue(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabIssue, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_json(
+            &["projects", project.as_str(), "issues", &iid],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `POST projects/:id/issues`.
+    ///
+    /// # Errors
+    /// Refuses a description with an unfenced quick action; else a typed error.
+    pub async fn create_issue(
+        &self,
+        project: &GitLabProjectPath,
+        issue: &GitLabIssueCreate,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabIssue, GitLabError> {
+        if issue.title.trim().is_empty() {
+            return Err(invalid("GitLab issue title must not be empty"));
+        }
+        let mut body = Map::new();
+        body.insert("title".to_owned(), Value::String(issue.title.clone()));
+        if let Some(description) = &issue.description {
+            guard_body(description)?;
+        }
+        insert_text(&mut body, "description", issue.description.as_ref());
+        if !issue.labels.is_empty() {
+            body.insert(
+                "labels".to_owned(),
+                Value::String(labels_field(&issue.labels)?),
+            );
+        }
+        self.write_json(
+            Method::POST,
+            &["projects", project.as_str(), "issues"],
+            Some(Value::Object(body)),
+            cancellation,
+        )
+        .await
+    }
+
+    /// `PUT projects/:id/issues/:iid`, including close and reopen.
+    ///
+    /// # Errors
+    /// Refuses an empty update or an unfenced quick action; else a typed error.
+    pub async fn update_issue(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        update: &GitLabIssueUpdate,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabIssue, GitLabError> {
+        let iid = iid_text(iid)?;
+        let mut body = Map::new();
+        insert_text(&mut body, "title", update.title.as_ref());
+        if let Some(description) = &update.description {
+            guard_body(description)?;
+        }
+        insert_text(&mut body, "description", update.description.as_ref());
+        if !update.add_labels.is_empty() {
+            body.insert(
+                "add_labels".to_owned(),
+                Value::String(labels_field(&update.add_labels)?),
+            );
+        }
+        if !update.remove_labels.is_empty() {
+            body.insert(
+                "remove_labels".to_owned(),
+                Value::String(labels_field(&update.remove_labels)?),
+            );
+        }
+        if let Some(event) = update.state_event {
+            body.insert("state_event".to_owned(), json!(state_event_wire(event)));
+        }
+        if body.is_empty() {
+            return Err(invalid(
+                "a GitLab issue update must change at least one field",
+            ));
+        }
+        self.write_json(
+            Method::PUT,
+            &["projects", project.as_str(), "issues", &iid],
+            Some(Value::Object(body)),
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/issues/:iid/notes`, every page.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn issue_notes(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabNote>, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_paged(
+            &["projects", project.as_str(), "issues", &iid, "notes"],
+            &[("sort", "asc")],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `POST projects/:id/issues/:iid/notes`.
+    ///
+    /// # Errors
+    /// Refuses a body with an unfenced quick action; else a typed error.
+    pub async fn create_issue_note(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        body: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabNote, GitLabError> {
+        self.create_note(project, "issues", iid, body, cancellation)
+            .await
+    }
+
+    async fn create_note(
+        &self,
+        project: &GitLabProjectPath,
+        noteable: &str,
+        iid: u64,
+        body: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabNote, GitLabError> {
+        let iid = iid_text(iid)?;
+        if body.trim().is_empty() {
+            return Err(invalid("a GitLab note must not be empty"));
+        }
+        guard_body(body)?;
+        self.write_json(
+            Method::POST,
+            &["projects", project.as_str(), noteable, &iid, "notes"],
+            Some(json!({ "body": body })),
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/issues/:iid/resource_state_events`: what closed an issue.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn issue_state_events(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabStateEvent>, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_paged(
+            &[
+                "projects",
+                project.as_str(),
+                "issues",
+                &iid,
+                "resource_state_events",
+            ],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/issues/:iid/links`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn issue_links(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabLinkedIssue>, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_json(
+            &["projects", project.as_str(), "issues", &iid, "links"],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `POST projects/:id/issues/:iid/links`. Blocking links need Premium and
+    /// permission to update both issues.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn create_issue_link(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        target_project_id: u64,
+        target_issue_iid: u64,
+        link_type: &GitLabIssueLinkType,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        let iid = iid_text(iid)?;
+        let target_iid = iid_text(target_issue_iid)?;
+        let _: Value = self
+            .write_json(
+                Method::POST,
+                &["projects", project.as_str(), "issues", &iid, "links"],
+                Some(json!({
+                    "target_project_id": target_project_id.to_string(),
+                    "target_issue_iid": target_iid,
+                    "link_type": link_type.as_wire(),
+                })),
+                cancellation,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `DELETE projects/:id/issues/:iid/links/:issue_link_id`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn delete_issue_link(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        issue_link_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        let iid = iid_text(iid)?;
+        let link = issue_link_id.to_string();
+        let _: Value = self
+            .write_json(
+                Method::DELETE,
+                &["projects", project.as_str(), "issues", &iid, "links", &link],
+                None,
+                cancellation,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `POST projects/:id/merge_requests`.
+    ///
+    /// # Errors
+    /// Refuses a description with an unfenced quick action; else a typed error.
+    pub async fn create_merge_request(
+        &self,
+        project: &GitLabProjectPath,
+        request: &GitLabMergeRequestCreate,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabMergeRequest, GitLabError> {
+        if request.title.trim().is_empty()
+            || request.source_branch.is_empty()
+            || request.target_branch.is_empty()
+        {
+            return Err(invalid(
+                "a GitLab merge request needs a title, a source branch, and a target branch",
+            ));
+        }
+        let mut body = Map::new();
+        body.insert("source_branch".to_owned(), json!(request.source_branch));
+        body.insert("target_branch".to_owned(), json!(request.target_branch));
+        body.insert("title".to_owned(), json!(request.title));
+        if let Some(description) = &request.description {
+            guard_body(description)?;
+        }
+        insert_text(&mut body, "description", request.description.as_ref());
+        if !request.labels.is_empty() {
+            body.insert("labels".to_owned(), json!(labels_field(&request.labels)?));
+        }
+        if let Some(squash) = request.squash {
+            body.insert("squash".to_owned(), json!(squash));
+        }
+        if let Some(remove) = request.remove_source_branch {
+            body.insert("remove_source_branch".to_owned(), json!(remove));
+        }
+        self.write_json(
+            Method::POST,
+            &["projects", project.as_str(), "merge_requests"],
+            Some(Value::Object(body)),
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/merge_requests/:iid`. Only this read makes GitLab
+    /// recheck the merge status.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn merge_request(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabMergeRequest, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_json(
+            &["projects", project.as_str(), "merge_requests", &iid],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// Poll the merge request while `detailed_merge_status` is transient.
+    ///
+    /// # Errors
+    /// Returns a typed error from any read.
+    pub async fn wait_for_merge_status(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        poll: GitLabPoll,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabMergeStatusWait, GitLabError> {
+        let mut attempt = 0;
+        loop {
+            let merge_request = self.merge_request(project, iid, cancellation).await?;
+            if merge_request.detailed_merge_status.class() != GitLabMergeStatusClass::Transient {
+                return Ok(GitLabMergeStatusWait::Settled(merge_request));
+            }
+            attempt += 1;
+            if attempt >= poll.attempts {
+                return Ok(GitLabMergeStatusWait::StillTransient(merge_request));
+            }
+            self.pause(poll.interval, cancellation).await?;
+        }
+    }
+
+    async fn pause(
+        &self,
+        interval: Duration,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => Err(GitLabError::new(GitLabErrorKind::Cancelled, None, "")),
+            () = tokio::time::sleep(interval) => Ok(()),
+        }
+    }
+
+    /// `PUT projects/:id/merge_requests/:iid/merge`, guarded by the expected head.
+    ///
+    /// # Errors
+    /// 401 is no permission to merge, 405 not mergeable now, 409 a moved head,
+    /// 422 a failed merge, and 400 a missing `sha`.
+    pub async fn merge_merge_request(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        options: &GitLabMergeOptions,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabMergeRequest, GitLabError> {
+        let iid = iid_text(iid)?;
+        if options.sha.trim().is_empty() {
+            return Err(invalid("a GitLab merge must name the expected head sha"));
+        }
+        let mut body = Map::new();
+        body.insert("sha".to_owned(), json!(options.sha));
+        if let Some(squash) = options.squash {
+            body.insert("squash".to_owned(), json!(squash));
+        }
+        if let Some(remove) = options.should_remove_source_branch {
+            body.insert("should_remove_source_branch".to_owned(), json!(remove));
+        }
+        if options.auto_merge {
+            body.insert("auto_merge".to_owned(), json!(true));
+        }
+        let response = self
+            .write(
+                Method::PUT,
+                &[
+                    "projects",
+                    project.as_str(),
+                    "merge_requests",
+                    &iid,
+                    "merge",
+                ],
+                Some(Value::Object(body)),
+                cancellation,
+            )
+            .await?;
+        let kind = match response.status {
+            status if status.is_success() => return self.parse(&response.body),
+            StatusCode::UNAUTHORIZED => GitLabErrorKind::NoPermission,
+            StatusCode::METHOD_NOT_ALLOWED => GitLabErrorKind::NotMergeable,
+            StatusCode::CONFLICT => GitLabErrorKind::HeadMismatch,
+            StatusCode::UNPROCESSABLE_ENTITY => GitLabErrorKind::MergeFailed,
+            _ => return Err(self.status_error(&response)),
+        };
+        Err(GitLabError::new(
+            kind,
+            Some(response.status.as_u16()),
+            self.response_detail(&response.body),
+        ))
+    }
+
+    /// `PUT projects/:id/merge_requests/:iid/rebase`. GitLab answers 202 and
+    /// rebases asynchronously; follow with [`Self::wait_for_rebase`].
+    ///
+    /// # Errors
+    /// 403 is no push rights or a force-push-protected branch, 409 not
+    /// enqueued, and 429 rate limited.
+    pub async fn rebase_merge_request(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        skip_ci: bool,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        let iid = iid_text(iid)?;
+        let body = skip_ci.then(|| json!({ "skip_ci": true }));
+        let response = self
+            .write(
+                Method::PUT,
+                &[
+                    "projects",
+                    project.as_str(),
+                    "merge_requests",
+                    &iid,
+                    "rebase",
+                ],
+                body,
+                cancellation,
+            )
+            .await?;
+        if response.status.is_success() {
+            Ok(())
+        } else {
+            Err(self.status_error(&response))
+        }
+    }
+
+    /// Wait for a rebase asked for while the head was `before_sha` and
+    /// `merge_error` was `before_error`. `rebase_in_progress: false` can arrive
+    /// before the new head, so only a moved head or a new error ends the wait.
+    ///
+    /// # Errors
+    /// Returns a typed error from any read.
+    pub async fn wait_for_rebase(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        before_sha: &str,
+        before_error: Option<&str>,
+        poll: GitLabPoll,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabRebaseOutcome, GitLabError> {
+        for attempt in 0..poll.attempts {
+            if attempt > 0 {
+                self.pause(poll.interval, cancellation).await?;
+            }
+            let merge_request = self.merge_request(project, iid, cancellation).await?;
+            if let Some(head) = merge_request.sha.filter(|head| head != before_sha) {
+                return Ok(GitLabRebaseOutcome::Rebased { head });
+            }
+            if let Some(merge_error) = merge_request
+                .merge_error
+                .filter(|error| !error.is_empty() && Some(error.as_str()) != before_error)
+            {
+                return Ok(GitLabRebaseOutcome::Failed { merge_error });
+            }
+        }
+        Ok(GitLabRebaseOutcome::StillRunning)
+    }
+
+    /// `GET .../merge_requests/:iid/approvals`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn merge_request_approvals(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabApprovals, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_json(
+            &[
+                "projects",
+                project.as_str(),
+                "merge_requests",
+                &iid,
+                "approvals",
+            ],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET .../merge_requests/:iid/closes_issues`: what the merge will close.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn merge_request_closes_issues(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabIssue>, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_paged(
+            &[
+                "projects",
+                project.as_str(),
+                "merge_requests",
+                &iid,
+                "closes_issues",
+            ],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET .../merge_requests/:iid/diffs`, every page.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn merge_request_diffs(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabDiff>, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_paged(
+            &[
+                "projects",
+                project.as_str(),
+                "merge_requests",
+                &iid,
+                "diffs",
+            ],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/repository/compare?from=&to=`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn compare(
+        &self,
+        project: &GitLabProjectPath,
+        from: &str,
+        to: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabCompare, GitLabError> {
+        self.get_json(
+            &["projects", project.as_str(), "repository", "compare"],
+            &[("from", from), ("to", to)],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET .../merge_requests/:iid/versions`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn merge_request_versions(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabMergeRequestVersion>, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_paged(
+            &[
+                "projects",
+                project.as_str(),
+                "merge_requests",
+                &iid,
+                "versions",
+            ],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET .../merge_requests/:iid/notes`, every page.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn merge_request_notes(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabNote>, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_paged(
+            &[
+                "projects",
+                project.as_str(),
+                "merge_requests",
+                &iid,
+                "notes",
+            ],
+            &[("sort", "asc")],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `POST .../merge_requests/:iid/notes`.
+    ///
+    /// # Errors
+    /// Refuses a body with an unfenced quick action; else a typed error.
+    pub async fn create_merge_request_note(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        body: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabNote, GitLabError> {
+        self.create_note(project, "merge_requests", iid, body, cancellation)
+            .await
+    }
+
+    /// Match the merge request's `head_pipeline` to its head. For a missing
+    /// pipeline, say whether CI is configured at the head.
+    ///
+    /// # Errors
+    /// Returns a typed error from any read.
+    pub async fn head_pipeline(
+        &self,
+        project: &GitLabProjectPath,
+        merge_request: &GitLabMergeRequest,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabHeadPipelineState, GitLabError> {
+        let head = merge_request.sha.as_deref().unwrap_or_default();
+        let on_merge_commit = merge_request
+            .head_pipeline
+            .as_ref()
+            .is_some_and(|pipeline| runs_on_merge_commit(merge_request.iid, pipeline));
+        let versions = if on_merge_commit {
+            self.merge_request_versions(project, merge_request.iid, cancellation)
+                .await?
+        } else {
+            Vec::new()
+        };
+        let pipeline = match_head_pipeline(
+            merge_request.iid,
+            head,
+            merge_request.head_pipeline.as_ref(),
+            &versions,
+        );
+        let ci_expected = if pipeline == GitLabHeadPipeline::Missing {
+            Some(self.ci_configured_at(project, head, cancellation).await?)
+        } else {
+            None
+        };
+        Ok(GitLabHeadPipelineState {
+            pipeline,
+            ci_expected,
+        })
+    }
+
+    /// Return whether the project's CI configuration exists at `sha`.
+    ///
+    /// # Errors
+    /// Returns a typed error from the project or file read.
+    pub async fn ci_configured_at(
+        &self,
+        project: &GitLabProjectPath,
+        sha: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<bool, GitLabError> {
+        let settings = self.project(project, cancellation).await?;
+        match GitLabCiConfigSource::from_project(
+            settings.ci_config_path.as_deref(),
+            settings.auto_devops_enabled,
+        ) {
+            GitLabCiConfigSource::External => Ok(true),
+            GitLabCiConfigSource::RepositoryFile(path) => {
+                self.repository_file_exists(project, &path, sha, cancellation)
+                    .await
+            }
+        }
+    }
+
+    /// `HEAD projects/:id/repository/files/:file_path?ref=`.
+    ///
+    /// # Errors
+    /// Returns a typed error other than not-found.
+    pub async fn repository_file_exists(
+        &self,
+        project: &GitLabProjectPath,
+        path: &str,
+        git_ref: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<bool, GitLabError> {
+        let url = self.rest_url(
+            &["projects", project.as_str(), "repository", "files", path],
+            &[("ref", git_ref)],
+        );
+        let request = Request {
+            method: Method::HEAD,
+            ..Request::read(url)
+        };
+        let response = self.execute(&request, cancellation).await?;
+        match response.status {
+            status if status.is_success() => Ok(true),
+            StatusCode::NOT_FOUND => Ok(false),
+            _ => Err(self.status_error(&response)),
+        }
+    }
+
+    /// `GET projects/:id/pipelines?sha=`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn pipelines_for_sha(
+        &self,
+        project: &GitLabProjectPath,
+        sha: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabPipeline>, GitLabError> {
+        self.get_paged(
+            &["projects", project.as_str(), "pipelines"],
+            &[("sha", sha)],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/pipelines/:pid/jobs`, every page.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn pipeline_jobs(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline_id: u64,
+        include_retried: bool,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabJob>, GitLabError> {
+        let pipeline = pipeline_id.to_string();
+        let query: &[(&str, &str)] = if include_retried {
+            &[("include_retried", "true")]
+        } else {
+            &[]
+        };
+        self.get_paged(
+            &["projects", project.as_str(), "pipelines", &pipeline, "jobs"],
+            query,
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/pipelines/:pid/bridges`: trigger jobs and their child pipelines.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn pipeline_bridges(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabBridge>, GitLabError> {
+        let pipeline = pipeline_id.to_string();
+        self.get_paged(
+            &[
+                "projects",
+                project.as_str(),
+                "pipelines",
+                &pipeline,
+                "bridges",
+            ],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `POST projects/:id/jobs/:jid/retry`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn retry_job(
+        &self,
+        project: &GitLabProjectPath,
+        job_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabJob, GitLabError> {
+        let job = job_id.to_string();
+        self.write_json(
+            Method::POST,
+            &["projects", project.as_str(), "jobs", &job, "retry"],
+            None,
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/jobs/:jid/trace`: the job log, bounded by the policy.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn job_trace(
+        &self,
+        project: &GitLabProjectPath,
+        job_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<String, GitLabError> {
+        let job = job_id.to_string();
+        let url = self.rest_url(&["projects", project.as_str(), "jobs", &job, "trace"], &[]);
+        let response = self.checked(&Request::read(url), cancellation).await?;
+        Ok(String::from_utf8_lossy(&response.body).into_owned())
+    }
+
+    /// `GET projects/:id/repository/commits/:sha/refs?type=tag`: tag names.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn commit_tags(
+        &self,
+        project: &GitLabProjectPath,
+        sha: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<String>, GitLabError> {
+        let refs: Vec<GitLabCommitRef> = self
+            .get_paged(
+                &[
+                    "projects",
+                    project.as_str(),
+                    "repository",
+                    "commits",
+                    sha,
+                    "refs",
+                ],
+                &[("type", "tag")],
+                cancellation,
+            )
+            .await?;
+        Ok(refs
+            .into_iter()
+            .filter(|reference| reference.kind == "tag")
+            .map(|reference| reference.name)
+            .collect())
+    }
+
+    /// `GET projects/:id/repository/branches`, every page.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn branches(
+        &self,
+        project: &GitLabProjectPath,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabBranch>, GitLabError> {
+        self.get_paged(
+            &["projects", project.as_str(), "repository", "branches"],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/repository/branches/:branch`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn branch(
+        &self,
+        project: &GitLabProjectPath,
+        branch: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabBranch, GitLabError> {
+        self.get_json(
+            &[
+                "projects",
+                project.as_str(),
+                "repository",
+                "branches",
+                branch,
+            ],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `DELETE projects/:id/repository/branches/:branch`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn delete_branch(
+        &self,
+        project: &GitLabProjectPath,
+        branch: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        let response = self
+            .write(
+                Method::DELETE,
+                &[
+                    "projects",
+                    project.as_str(),
+                    "repository",
+                    "branches",
+                    branch,
+                ],
+                None,
+                cancellation,
+            )
+            .await?;
+        if response.status.is_success() {
+            Ok(())
+        } else {
+            Err(self.status_error(&response))
+        }
+    }
+
+    /// `GET projects/:id/protected_branches`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn protected_branches(
+        &self,
+        project: &GitLabProjectPath,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabProtectedBranch>, GitLabError> {
+        self.get_paged(
+            &["projects", project.as_str(), "protected_branches"],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/protected_branches/:name`. `None` means unprotected (404).
+    ///
+    /// # Errors
+    /// Returns a typed error other than not-found.
+    pub async fn protected_branch(
+        &self,
+        project: &GitLabProjectPath,
+        name: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Option<GitLabProtectedBranch>, GitLabError> {
+        match self
+            .get_json(
+                &["projects", project.as_str(), "protected_branches", name],
+                &[],
+                cancellation,
+            )
+            .await
+        {
+            Ok(branch) => Ok(Some(branch)),
+            Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}

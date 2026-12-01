@@ -47,6 +47,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
   - [Rust Async Runtime](docs/rust-async-runtime.md) — cancellation, timeouts, bounded tasks, signals, and child shutdown
   - [Rust Testing](docs/rust-testing.md) — shared fixtures, test boundaries, coverage, and CI partitioning
   - [GitHub Service Inventory](docs/github-service-inventory.md): typed operation ownership and production consumers
+  - [GitLab Service Inventory](docs/gitlab-service-inventory.md): GitLab adapter operation ownership and fake-server coverage
   - [Workflow Lifecycle](docs/workflow-lifecycle.md) — how skills compose end-to-end
   - [Agent System](docs/agents.md) — parallel subagent orchestration
   - [Design Flow](docs/collaborative-sketches.md) — direct plan drafting and plan review

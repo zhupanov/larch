@@ -43,6 +43,26 @@ a token. Neither command prints the credential.
 See the [GitHub credential and transport security contract](security/supply-chain-credentials-and-services.md#github-credential-and-transport-boundary)
 for the runtime guarantees and residual limits.
 
+#### GitLab
+
+GitLab support needs the [GitLab CLI](https://gitlab.com/gitlab-org/cli)
+(`glab`), installed and logged in to the GitLab host. Larch reads the token
+from `glab` and calls the GitLab APIs itself. Log in with the host named
+explicitly, for gitlab.com or a self-managed instance:
+
+```bash
+glab auth login --hostname gitlab.example.com
+```
+
+Larch uses the host in `LARCH_GITLAB_HOST` when set, else the host of the
+repository's `origin` remote. Its only credential source is
+`glab config get token --host <host>`. Larch does not read `GITLAB_TOKEN`,
+`GITLAB_ACCESS_TOKEN`, or `OAUTH_TOKEN`. The token needs the `api` scope for
+writes. Larch needs GitLab 18.1 or later.
+
+See the [GitLab credential and transport security contract](security/supply-chain-credentials-and-services.md#gitlab-credential-and-transport-boundary)
+for the runtime guarantees.
+
 #### Google Application Default Credentials
 
 Google-backed larch features require [Application Default Credentials (ADC)](https://cloud.google.com/docs/authentication/provide-credentials-adc).
@@ -121,6 +141,7 @@ Do not place credentials in `tools-config.toml` or
 - **Cursor / Cursor CLI** (larch uses it only as an agent, but the whole editor package needs to be installed)
 - **git**: version control (used by all skills)
 - **gh**: [GitHub CLI](https://cli.github.com/), authenticated with repo write access (`gh auth login`). The installed version must provide `gh release verify`, `gh attestation verify`, and immutable release metadata. Larch uses these commands for the first Rust binary install, PR creation, CI monitoring, and merge automation.
+- **glab** (GitLab repositories only): [GitLab CLI](https://gitlab.com/gitlab-org/cli), logged in to the GitLab host (`glab auth login --hostname <host>`). See [GitLab](#gitlab).
 - **jq**: [JSON processor](https://jqlang.github.io/jq/).
 
 ## Auth

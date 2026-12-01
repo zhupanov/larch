@@ -67,6 +67,10 @@ pub mod env {
     pub const SESSION_ENV_PATH: &str = "SESSION_ENV_PATH";
     /// Explicit GitHub CLI configuration directory used by typed `gh` operations.
     pub const GH_CONFIG_DIR: &str = "GH_CONFIG_DIR";
+    /// Explicit GitLab CLI configuration directory used by the typed `glab` operation.
+    pub const GLAB_CONFIG_DIR: &str = "GLAB_CONFIG_DIR";
+    /// Explicit GitLab host (`host` or `host:port`) that overrides the `origin` remote's host.
+    pub const LARCH_GITLAB_HOST: &str = "LARCH_GITLAB_HOST";
     /// Optional Google Application Default Credentials file.
     pub const GOOGLE_APPLICATION_CREDENTIALS: &str = "GOOGLE_APPLICATION_CREDENTIALS";
     /// Current user's home directory.

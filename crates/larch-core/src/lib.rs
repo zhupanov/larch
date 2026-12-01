@@ -29,6 +29,7 @@ mod git;
 mod github;
 mod github_actions;
 mod github_auth;
+pub mod gitlab;
 /// `/implement` dispatch shared helpers, recovery paths, and step-checks mapping (#8610).
 pub mod implement;
 mod issue;
@@ -484,9 +485,10 @@ pub use outcome::{ExitCode, WorkflowOutcome};
 pub use plan_scope::{SCOPE_PATH_FALLBACK, extract_firm_scope_paths, extract_scope_paths};
 pub use process::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, GitCliOperation, GitHubCliOperation,
-    HostUtilityProgram, LarchProgram, ProcessCancellation, ProcessError, ProcessErrorKind,
-    ProcessEvent, ProcessEventKind, ProcessFuture, ProcessObserver, ProcessOutput, ProcessRequest,
-    ProcessRequestError, ProcessRequestErrorKind, ProcessStatus, ScannerProgram, VendorProgram,
+    GitLabCliOperation, HostUtilityProgram, LarchProgram, ProcessCancellation, ProcessError,
+    ProcessErrorKind, ProcessEvent, ProcessEventKind, ProcessFuture, ProcessObserver,
+    ProcessOutput, ProcessRequest, ProcessRequestError, ProcessRequestErrorKind, ProcessStatus,
+    ScannerProgram, VendorProgram,
 };
 pub use process_identity::{
     COMMAND_LOG_LIMIT, DESIGN_STEP3_KILL_LOG_FILE, DESIGN_STEP3_LOOP_IDENTITY_FILE,
