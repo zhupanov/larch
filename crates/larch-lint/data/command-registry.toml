@@ -6407,7 +6407,7 @@ rust = ["alias generate", "alias resolve-target", "checks run-relevant", "verify
 [[callers]]
 path = "skills/audit-epic/SKILL.md"
 kind = "skill"
-rust = ["gh resolve-repo", "run-log lifecycle-start", "session setup"]
+rust = ["gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "session setup"]
 
 [[callers]]
 path = "skills/block-issue/SKILL.md"

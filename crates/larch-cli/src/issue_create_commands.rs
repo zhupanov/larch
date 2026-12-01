@@ -35,8 +35,8 @@ use crate::{
     gitlab_service::{current_gitlab_origin, require_origin_project, with_gitlab_filing},
     issue_mutation_support::{
         EXIT_MUTATION_REFUSED, MUTATION_REFUSAL_STATUS, authorization_request, authorized,
-        create_with_rollback, flat_error, format_mutation_refusal_reason,
-        is_mutation_refusal_reason, sanitized_line,
+        create_gitlab_with_rollback, create_with_rollback, flat_error,
+        format_mutation_refusal_reason, is_mutation_refusal_reason, sanitized_line,
     },
 };
 use jiff::Timestamp;
@@ -446,23 +446,7 @@ fn file_gitlab_issue(
             labels: keep_known_labels(create, &known),
             assign_authenticated_user: create.assign_authenticated_user,
         };
-        Ok(
-            match owner.create(cancellation, authorization, &request).await {
-                Ok(created) => Ok(created),
-                Err(failure) => {
-                    let rollback = match failure.orphan {
-                        None => None,
-                        Some(orphan) => Some((
-                            orphan,
-                            owner
-                                .close_created(cancellation, &origin.project, orphan)
-                                .await,
-                        )),
-                    };
-                    Err((failure, rollback))
-                }
-            },
-        )
+        Ok(create_gitlab_with_rollback(owner, cancellation, authorization, &request).await)
     });
     match outcome {
         Err(ServiceFailure::Setup(detail) | ServiceFailure::Operation(detail)) => {

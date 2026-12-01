@@ -8,11 +8,15 @@
 use crate::timestamp::parse_rfc3339_with_offset;
 use crate::{
     OrderedJson, bounded_ascii_identifier,
+    gitlab::{GitLabProjectPath, GitLabReference},
     issue::{first_line_opens_leaf, first_line_opens_new_leaf},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 /// Current JSON version for an immutable audit snapshot.
 pub const AUDIT_SNAPSHOT_VERSION: u8 = 1;
@@ -53,7 +57,11 @@ pub const INVALID_AUDIT_LEDGER: AuditEpicRefusal = AuditEpicRefusal("invalid-aud
 pub const INVALID_AUDIT_PROPOSAL: AuditEpicRefusal = AuditEpicRefusal("invalid-audit-proposal");
 /// A persisted proposal no longer binds the snapshot or ledger supplied to it.
 pub const STALE_AUDIT_PROPOSAL: AuditEpicRefusal = AuditEpicRefusal("stale-audit-proposal");
-/// The bounded immutable fields one GitHub issue contributes to an audit.
+/// The bounded immutable fields one issue or epic contributes to an audit.
+///
+/// On GitHub `number` is the issue number. On GitLab, where iids repeat across
+/// the projects of a group, `number` is the item's global id and `reference`
+/// names it: `group/project#iid` for an issue and `group&iid` for an epic.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuditIssue {
@@ -64,6 +72,9 @@ pub struct AuditIssue {
     pub state: String,
     pub updated_at: String,
     pub url: String,
+    /// The GitLab reference; empty on GitHub.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reference: String,
 }
 
 /// One issue that the audit must read, together with why it was selected.
@@ -578,6 +589,10 @@ pub struct AuditLeaf {
     pub number: u64,
     pub issue_id: u64,
     pub url: String,
+    /// The created GitLab issue's `group/project#iid`; empty on GitHub and
+    /// before the leaf resolves.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reference: String,
 }
 
 /// A compare-and-swap fingerprint for an issue that may affect the mutation.
@@ -598,6 +613,9 @@ pub struct AuditProposal {
     pub version: u8,
     pub repository: String,
     pub epic: u64,
+    /// The GitLab epic's `group&iid`; empty on GitHub.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub epic_reference: String,
     pub audited_sha: String,
     pub snapshot_sha256: String,
     pub ledger_sha256: String,
@@ -614,10 +632,52 @@ pub struct AuditProposal {
     pub complete: bool,
 }
 
-/// Return one exact leaf title prefix for an audited epic.
+/// Return one exact leaf title prefix for an audited epic, named by its
+/// GitHub issue number or its GitLab `group&iid`.
 #[must_use]
-pub fn audit_leaf_prefix(epic: u64) -> String {
+pub fn audit_leaf_prefix(epic: impl fmt::Display) -> String {
     format!("[LEAF OF {epic}] ")
+}
+
+/// Return how leaves name the audited epic: its GitLab reference, or its
+/// GitHub issue number.
+#[must_use]
+pub fn audit_epic_label(epic: &AuditIssue) -> String {
+    label(epic.number, &epic.reference)
+}
+
+/// Return how leaves name a proposal's epic, as [`audit_epic_label`] does.
+#[must_use]
+pub fn audit_proposal_epic_label(proposal: &AuditProposal) -> String {
+    label(proposal.epic, &proposal.epic_reference)
+}
+
+fn label(number: u64, reference: &str) -> String {
+    if reference.is_empty() {
+        number.to_string()
+    } else {
+        reference.to_owned()
+    }
+}
+
+/// Return the first leaf whose exact title or body outbound redaction would
+/// change, with its one-based index.
+///
+/// Such a leaf carries a live secret, so it is a security-sensitive gap: it
+/// must stay private and is never filed publicly.
+/// Security words alone never match; only text redaction would rewrite does.
+#[must_use]
+pub fn audit_leaf_requiring_redaction(proposal: &AuditProposal) -> Option<(usize, &AuditLeaf)> {
+    proposal
+        .leaves
+        .iter()
+        .enumerate()
+        .find_map(|(index, leaf)| {
+            let changes = |text: &str| {
+                crate::redact_issue_text_outbound(text).map_or(true, |redacted| redacted != text)
+            };
+            (changes(&leaf.title) || changes(&leaf.body)).then_some((index + 1, leaf))
+        })
 }
 
 /// Render a snapshot deterministically for a private session artifact.
@@ -940,6 +1000,7 @@ pub fn diagnose_audit_proposal(
         version: AUDIT_PROPOSAL_VERSION,
         repository: snapshot.repository.clone(),
         epic: snapshot.epic.number,
+        epic_reference: snapshot.epic.reference.clone(),
         audited_sha: snapshot.audited_sha.clone(),
         snapshot_sha256: audit_snapshot_sha256(snapshot),
         ledger_sha256: audit_ledger_sha256(ledger),
@@ -975,15 +1036,16 @@ fn diagnose_proposal_leaves(
     if draft.leaves.len() > MAX_AUDIT_PROPOSAL_LEAVES {
         return Err(AuditProposalViolation::TooManyLeaves);
     }
+    let epic = audit_epic_label(&snapshot.epic);
     let mut leaves = Vec::with_capacity(draft.leaves.len());
     let mut observed_gap_ids = BTreeSet::new();
     let mut identities = BTreeSet::new();
     for (index, leaf) in draft.leaves.iter().enumerate() {
         let leaf_index = index + 1;
-        diagnose_leaf_draft(leaf, snapshot.epic.number, leaf_index)?;
+        diagnose_leaf_draft(leaf, &epic, leaf_index)?;
         // A stored proposal may still carry the legacy opening, but a fresh
         // draft files new leaves, which open only in the epic form.
-        if !first_line_opens_new_leaf(&leaf.body, &snapshot.epic.number.to_string()) {
+        if !first_line_opens_new_leaf(&leaf.body, &epic) {
             return Err(AuditProposalViolation::LeafOpening {
                 leaf: leaf_index,
                 title: leaf.title.clone(),
@@ -1027,6 +1089,7 @@ fn diagnose_proposal_leaves(
             number: 0,
             issue_id: 0,
             url: String::new(),
+            reference: String::new(),
         });
     }
     if let Some(gap_id) = gap_ids.difference(&observed_gap_ids).next() {
@@ -1081,6 +1144,7 @@ pub fn validate_audit_proposal_binding(
     if summary.blocked != 0
         || proposal.repository != snapshot.repository
         || proposal.epic != snapshot.epic.number
+        || proposal.epic_reference != snapshot.epic.reference
         || proposal.audited_sha != snapshot.audited_sha
         || proposal.snapshot_sha256 != audit_snapshot_sha256(snapshot)
         || proposal.ledger_sha256 != audit_ledger_sha256(ledger)
@@ -1204,7 +1268,8 @@ pub fn reset_audit_leaf_pending(
             actual: leaf.state.diagnostic_name(),
         });
     }
-    if leaf.number != 0 || leaf.issue_id != 0 || !leaf.url.is_empty() {
+    if leaf.number != 0 || leaf.issue_id != 0 || !leaf.url.is_empty() || !leaf.reference.is_empty()
+    {
         return Err(AuditProposalViolation::LeafRemoteIdentity {
             identity: identity.to_owned(),
         });
@@ -1229,6 +1294,22 @@ pub fn record_audit_leaf_resolved(
     issue_id: u64,
     url: &str,
 ) -> Result<(), AuditProposalViolation> {
+    record_audit_leaf_resolved_at(proposal, identity, (number, issue_id, url), "")
+}
+
+/// Bind one in-flight leaf to the exact issue creation read-back, with the
+/// created issue's GitLab `reference` (empty on GitHub).
+///
+/// # Errors
+///
+/// As [`record_audit_leaf_resolved`]; a reference the proposal's forge does
+/// not accept makes the proposal invalid.
+pub fn record_audit_leaf_resolved_at(
+    proposal: &mut AuditProposal,
+    identity: &str,
+    (number, issue_id, url): (u64, u64, &str),
+    reference: &str,
+) -> Result<(), AuditProposalViolation> {
     if number == 0 || issue_id == 0 || !valid_text(url, 4 * 1024) {
         return Err(AuditProposalViolation::LeafRemoteIdentity {
             identity: identity.to_owned(),
@@ -1252,6 +1333,7 @@ pub fn record_audit_leaf_resolved(
     leaf.number = number;
     leaf.issue_id = issue_id;
     url.clone_into(&mut leaf.url);
+    reference.clone_into(&mut leaf.reference);
     validate_audit_proposal(proposal, None).map_err(|_error| AuditProposalViolation::ProposalShape)
 }
 
@@ -1345,8 +1427,10 @@ pub fn replace_audit_issue_fingerprints(
 }
 
 fn validate_snapshot(snapshot: &AuditSnapshot) -> Result<(), AuditEpicRefusal> {
+    let gitlab = !snapshot.epic.reference.is_empty();
     if snapshot.version != AUDIT_SNAPSHOT_VERSION
-        || !valid_repository(&snapshot.repository)
+        || !valid_forge_repository(&snapshot.repository, gitlab)
+        || !valid_reference(&snapshot.epic.reference, gitlab, true)
         || !valid_branch(&snapshot.default_branch)
         || !valid_object_id(&snapshot.audited_sha)
         || snapshot.epic.number == 0
@@ -1375,6 +1459,10 @@ fn validate_snapshot(snapshot: &AuditSnapshot) -> Result<(), AuditEpicRefusal> {
             return Err(INVALID_AUDIT_SNAPSHOT);
         }
         validate_issue(&source.issue)?;
+        let is_epic = source.issue.number == snapshot.epic.number;
+        if !valid_reference(&source.issue.reference, gitlab, is_epic) {
+            return Err(INVALID_AUDIT_SNAPSHOT);
+        }
         if source
             .roles
             .iter()
@@ -1418,16 +1506,20 @@ fn validate_issue(issue: &AuditIssue) -> Result<(), AuditEpicRefusal> {
     Ok(())
 }
 
-fn validate_leaf_draft(leaf: &AuditLeafDraft, epic: u64) -> Result<(), AuditEpicRefusal> {
+fn validate_leaf_draft(
+    leaf: &AuditLeafDraft,
+    epic: impl fmt::Display,
+) -> Result<(), AuditEpicRefusal> {
     diagnose_leaf_draft(leaf, epic, 1).map_err(|violation| violation.refusal())
 }
 
 fn diagnose_leaf_draft(
     leaf: &AuditLeafDraft,
-    epic: u64,
+    epic: impl fmt::Display,
     leaf_index: usize,
 ) -> Result<(), AuditProposalViolation> {
-    let prefix = audit_leaf_prefix(epic);
+    let epic = epic.to_string();
+    let prefix = audit_leaf_prefix(&epic);
     if !leaf.title.starts_with(&prefix) {
         return Err(AuditProposalViolation::LeafTitlePrefix {
             leaf: leaf_index,
@@ -1449,7 +1541,7 @@ fn diagnose_leaf_draft(
             title: leaf.title.clone(),
         });
     }
-    if !first_line_opens_leaf(&leaf.body, &epic.to_string()) {
+    if !first_line_opens_leaf(&leaf.body, &epic) {
         return Err(AuditProposalViolation::LeafOpening {
             leaf: leaf_index,
             title: leaf.title.clone(),
@@ -1537,8 +1629,10 @@ fn validate_audit_proposal(
     proposal: &AuditProposal,
     expected_gap_ids: Option<&BTreeSet<&str>>,
 ) -> Result<(), AuditEpicRefusal> {
+    let gitlab = !proposal.epic_reference.is_empty();
     if proposal.version != AUDIT_PROPOSAL_VERSION
-        || !valid_repository(&proposal.repository)
+        || !valid_forge_repository(&proposal.repository, gitlab)
+        || !valid_reference(&proposal.epic_reference, gitlab, true)
         || proposal.epic == 0
         || !valid_object_id(&proposal.audited_sha)
         || !is_sha256(&proposal.snapshot_sha256)
@@ -1602,6 +1696,8 @@ fn validate_audit_proposal(
 fn validate_proposal_leaves(
     proposal: &AuditProposal,
 ) -> Result<BTreeSet<String>, AuditEpicRefusal> {
+    let gitlab = !proposal.epic_reference.is_empty();
+    let epic = audit_proposal_epic_label(proposal);
     let mut leaf_identities = BTreeSet::new();
     let mut leaf_numbers = BTreeSet::new();
     let mut observed_gaps = BTreeSet::new();
@@ -1612,7 +1708,7 @@ fn validate_proposal_leaves(
                 body: leaf.body.clone(),
                 gap_ids: leaf.gap_ids.clone(),
             },
-            proposal.epic,
+            &epic,
         )?;
         if leaf.identity != audit_leaf_identity(&leaf.title, &leaf.body)
             || !leaf.body.contains(&proposal.audited_sha)
@@ -1626,7 +1722,10 @@ fn validate_proposal_leaves(
         }
         match leaf.state {
             AuditLeafState::Pending | AuditLeafState::InFlight
-                if leaf.number != 0 || leaf.issue_id != 0 || !leaf.url.is_empty() =>
+                if leaf.number != 0
+                    || leaf.issue_id != 0
+                    || !leaf.url.is_empty()
+                    || !leaf.reference.is_empty() =>
             {
                 return Err(INVALID_AUDIT_PROPOSAL);
             }
@@ -1634,6 +1733,7 @@ fn validate_proposal_leaves(
                 if leaf.number == 0
                     || leaf.issue_id == 0
                     || !valid_text(&leaf.url, 4 * 1024)
+                    || !valid_reference(&leaf.reference, gitlab, false)
                     || !leaf_numbers.insert(leaf.number) =>
             {
                 return Err(INVALID_AUDIT_PROPOSAL);
@@ -1870,6 +1970,28 @@ fn valid_repository(value: &str) -> bool {
         })
 }
 
+/// A GitHub `owner/repo`, or a GitLab project path for a GitLab audit.
+fn valid_forge_repository(value: &str, gitlab: bool) -> bool {
+    if gitlab {
+        GitLabProjectPath::parse(value).is_ok_and(|project| project.as_str() == value)
+    } else {
+        valid_repository(value)
+    }
+}
+
+/// A GitLab audit names every item by its reference: `group&iid` for the
+/// epic and `group/project#iid` for an issue. A GitHub audit names none.
+fn valid_reference(value: &str, gitlab: bool, epic: bool) -> bool {
+    if !gitlab {
+        return value.is_empty();
+    }
+    match GitLabReference::parse(value) {
+        Ok(GitLabReference::Epic { group, iid }) if epic => format!("{group}&{iid}") == value,
+        Ok(GitLabReference::Issue { project, iid }) if !epic => format!("{project}#{iid}") == value,
+        _ => false,
+    }
+}
+
 fn valid_branch(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 255
@@ -1951,6 +2073,7 @@ mod tests {
             state: "open".to_owned(),
             updated_at: "2026-08-11T12:00:00Z".to_owned(),
             url: format!("https://github.com/o/r/issues/{number}"),
+            reference: String::new(),
         }
     }
 
@@ -3446,6 +3569,113 @@ mod tests {
         assert_eq!(
             normalized_strings(&["b".to_owned(), "a".to_owned(), "b".to_owned()]),
             vec!["a", "b"]
+        );
+    }
+
+    /// The fixture snapshot as a GitLab audit: epic `g&3` in a nested project.
+    fn gitlab_snapshot() -> AuditSnapshot {
+        let mut snapshot = snapshot();
+        snapshot.repository = "g/sub/p".to_owned();
+        snapshot.sources.retain(|source| source.id != "control:42");
+        "g&3".clone_into(&mut snapshot.epic.reference);
+        for source in &mut snapshot.sources {
+            source.issue.reference = if source.issue.number == snapshot.epic.number {
+                "g&3".to_owned()
+            } else {
+                format!("g/sub/p#{}", source.issue.number)
+            };
+        }
+        snapshot
+    }
+
+    #[test]
+    fn a_gitlab_audit_names_every_item_and_its_leaves_by_the_epic_reference() {
+        let snapshot = gitlab_snapshot();
+        let text = render_audit_snapshot(&snapshot).expect("gitlab snapshot");
+        assert!(text.contains("\"reference\": \"g/sub/p#41\""));
+        assert_eq!(parse_audit_snapshot(&text), Ok(snapshot.clone()));
+        // A GitHub snapshot never carries a reference.
+        assert!(
+            !render_audit_snapshot(&self::snapshot())
+                .expect("github")
+                .contains("reference")
+        );
+        for (epic, leaf) in [("g/sub/p#3", "g/sub/p#41"), ("g&3", "g&41"), ("g&3", "")] {
+            let mut broken = snapshot.clone();
+            epic.clone_into(&mut broken.epic.reference);
+            broken.sources[0].issue.reference = epic.to_owned();
+            leaf.clone_into(&mut broken.sources[1].issue.reference);
+            assert_eq!(render_audit_snapshot(&broken), Err(INVALID_AUDIT_SNAPSHOT));
+        }
+        let mut github = self::snapshot();
+        "g/p#41".clone_into(&mut github.sources[1].issue.reference);
+        assert_eq!(render_audit_snapshot(&github), Err(INVALID_AUDIT_SNAPSHOT));
+
+        let ledger = ledger(&snapshot);
+        let mut draft = gap_draft(&snapshot, &ledger);
+        let body = leaf_body(&snapshot).replace(
+            &epic_leaf_opening_text("40"),
+            &epic_leaf_opening_text("g&3"),
+        );
+        draft.leaves[0].title = "[LEAF OF g&3] Repair the exhaustive audit gap".to_owned();
+        draft.leaves[0].body = body;
+        let mut proposal = build_audit_proposal(&snapshot, &ledger, &draft).expect("proposal");
+        assert_eq!(proposal.epic_reference, "g&3");
+        assert_eq!(audit_proposal_epic_label(&proposal), "g&3");
+        assert_eq!(audit_epic_label(&snapshot.epic), "g&3");
+        validate_audit_proposal_binding(&proposal, &snapshot, &ledger).expect("binding");
+        // The GitHub-numbered draft no longer names this epic.
+        assert!(
+            build_audit_proposal(&snapshot, &ledger, &gap_draft(&self::snapshot(), &ledger))
+                .is_err()
+        );
+
+        let identity = proposal.leaves[0].identity.clone();
+        mark_audit_leaf_in_flight(&mut proposal, &identity).expect("in flight");
+        let mut unbound = proposal.clone();
+        assert_eq!(
+            record_audit_leaf_resolved_at(
+                &mut unbound,
+                &identity,
+                (50, 150, "https://gitlab.example.com/g/sub/p/-/issues/7"),
+                "",
+            ),
+            Err(AuditProposalViolation::ProposalShape)
+        );
+        record_audit_leaf_resolved_at(
+            &mut proposal,
+            &identity,
+            (50, 150, "https://gitlab.example.com/g/sub/p/-/issues/7"),
+            "g/sub/p#7",
+        )
+        .expect("resolved");
+        let text = render_audit_proposal(&proposal).expect("render proposal");
+        assert_eq!(parse_audit_proposal(&text), Ok(proposal.clone()));
+        let mut stale = proposal;
+        stale.epic_reference = "g&4".to_owned();
+        assert_eq!(
+            validate_audit_proposal_binding(&stale, &snapshot, &ledger),
+            Err(STALE_AUDIT_PROPOSAL)
+        );
+    }
+
+    #[test]
+    fn only_text_redaction_would_change_makes_a_leaf_security_sensitive() {
+        let snapshot = snapshot();
+        let ledger = ledger(&snapshot);
+        let mut proposal = build_audit_proposal(&snapshot, &ledger, &gap_draft(&snapshot, &ledger))
+            .expect("proposal");
+        assert_eq!(audit_leaf_requiring_redaction(&proposal), None);
+        proposal.leaves[0]
+            .body
+            .push_str("\nSecurity, RCE, and auth are ordinary audit words.\n");
+        assert_eq!(audit_leaf_requiring_redaction(&proposal), None);
+        // Built at run time so no token literal sits in the source.
+        let token = format!("glpat-{}", "y".repeat(24));
+        proposal.leaves[0].body.push_str(&token);
+        assert_eq!(
+            audit_leaf_requiring_redaction(&proposal).map(|(index, _)| index),
+            Some(1)
         );
     }
 }

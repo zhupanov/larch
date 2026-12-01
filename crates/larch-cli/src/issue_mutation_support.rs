@@ -13,6 +13,7 @@ use larch_adapters::{
         IssueCreateFailure, IssueMutationOwner, LIVE_MUTATION_REFUSAL_PREFIX, LiveMutationRequest,
         OctocrabGitHubService,
     },
+    gitlab::{GitLabIssueCreateRequest, GitLabIssueMutationOwner},
     runtime::Cancellation,
 };
 use larch_core::{
@@ -59,6 +60,36 @@ pub async fn create_with_rollback(
                     orphan,
                     owner
                         .close_not_planned(cancellation, &request.repository, orphan)
+                        .await,
+                )),
+            };
+            Err((failure, rollback))
+        }
+    }
+}
+
+/// Create one GitLab issue and close the orphan a failed create left behind,
+/// as [`create_with_rollback`] does on GitHub. `/issue` and `/audit-epic` file
+/// through this one path.
+///
+/// # Errors
+/// Returns the failure and its rollback outcome when the create did not
+/// produce a usable issue.
+pub async fn create_gitlab_with_rollback(
+    owner: &GitLabIssueMutationOwner<'_>,
+    cancellation: &Cancellation,
+    authorization: &LiveMutationRequest<'_>,
+    request: &GitLabIssueCreateRequest,
+) -> Result<CreatedIssue, CreateRollback> {
+    match owner.create(cancellation, authorization, request).await {
+        Ok(created) => Ok(created),
+        Err(failure) => {
+            let rollback = match failure.orphan {
+                None => None,
+                Some(orphan) => Some((
+                    orphan,
+                    owner
+                        .close_created(cancellation, &request.project, orphan)
                         .await,
                 )),
             };

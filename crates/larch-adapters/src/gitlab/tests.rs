@@ -613,7 +613,7 @@ mod gitlab_tests {
     #[test]
     fn labels_resolve_by_exact_title_and_work_items_carry_labels_and_update_times() {
         let labelled = r#"{"id":"gid://gitlab/WorkItem/9","iid":"3","title":"Issue 3","state":"OPEN",
-            "updatedAt":"2026-12-01T10:00:00Z","reference":"group/project#3",
+            "updatedAt":"2026-12-01T10:00:00Z","confidential":true,"reference":"group/project#3",
             "workItemType":{"name":"Issue"},"widgets":[
             {"type":"DESCRIPTION","description":"Body"},
             {"type":"LABELS","labels":{"nodes":[{"id":"gid://gitlab/ProjectLabel/1","title":"bug"}]}}]}"#;
@@ -662,6 +662,7 @@ mod gitlab_tests {
             .run(client.work_item(&project, 3, &NeverCancelled))
             .expect("item");
         assert_eq!(item.updated_at, "2026-12-01T10:00:00Z");
+        assert!(item.confidential);
         let labels = item.labels.expect("labels widget");
         assert_eq!(labels[0].title, "bug");
         assert_eq!(labels[0].id.as_str(), "gid://gitlab/ProjectLabel/1");
@@ -1455,6 +1456,31 @@ mod gitlab_tests {
             body(4),
             json!({"target_project_id":"42","target_issue_iid":"4","link_type":"is_blocked_by"})
         );
+    }
+
+    #[test]
+    fn newest_open_issues_asks_for_open_issues_only() {
+        let target = format!(
+            "{P}/issues?state=opened&issue_type=issue&order_by=created_at&sort=desc&per_page=2"
+        );
+        let harness = Harness::new(
+            vec![Exchange::new(
+                "GET",
+                &target,
+                200,
+                &format!("[{}]", issue_json(5, "opened")),
+            )],
+            &["glpat-one"],
+        );
+        let page = harness
+            .run(
+                harness
+                    .client
+                    .newest_open_issues(&project(), 2, &NeverCancelled),
+            )
+            .expect("open page");
+        assert!(!page.truncated);
+        assert_eq!(page.issues.len(), 1);
     }
 
     #[test]

@@ -5,11 +5,12 @@
 //! carries the same guard as a backstop for any other GitHub use. A later
 //! migration issue lifts a family by removing it from [`forge_scoped`] once
 //! its commands select their forge with
-//! [`larch_adapters::forge::resolve_origin_forge`]. The `issue` and `epic`
-//! families are lifted verb by verb: the `/issue` and `/epic` verbs that run on
-//! GitLab leave the guard, the rest stay guarded.
+//! [`larch_adapters::forge::resolve_origin_forge`]. The `issue`, `epic`, and
+//! `audit-epic` families are lifted verb by verb: the `/issue`, `/epic`, and
+//! `/audit-epic` verbs that run on GitLab leave the guard, the rest stay
+//! guarded.
 
-use crate::{Domain, EpicCommand, IssueCommand};
+use crate::{AuditEpicCommand, Domain, EpicCommand, IssueCommand};
 use larch_adapters::{
     TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
@@ -25,13 +26,15 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
     if let Domain::Epic(command) = domain {
         return !epic_verb_ported(command);
     }
+    if let Domain::AuditEpic(command) = domain {
+        return !audit_epic_verb_ported(command);
+    }
     matches!(
         domain,
         Domain::Admission(_)
             | Domain::AnalyzeBugs(_)
             | Domain::AnalyzeIssues(_)
             | Domain::AuditRuns(_)
-            | Domain::AuditEpic(_)
             | Domain::Blocker(_)
             | Domain::Clarify(_)
             | Domain::CombineIssues(_)
@@ -79,6 +82,22 @@ const fn epic_verb_ported(command: &EpicCommand) -> bool {
             | EpicCommand::GitlabSync(_)
             | EpicCommand::GitlabResume(_)
             | EpicCommand::GitlabFinish(_)
+    )
+}
+
+/// Return whether an `audit-epic` verb runs on GitLab: the local artifact
+/// verbs, `persist-proposal` and `apply`, which select their forge from
+/// `origin`, and `gitlab-snapshot`. `snapshot` stays GitHub-only.
+const fn audit_epic_verb_ported(command: &AuditEpicCommand) -> bool {
+    matches!(
+        command,
+        AuditEpicCommand::Parse(_)
+            | AuditEpicCommand::LeafIdentity(_)
+            | AuditEpicCommand::ValidateLedger(_)
+            | AuditEpicCommand::RemoveWorktree(_)
+            | AuditEpicCommand::PersistProposal(_)
+            | AuditEpicCommand::Apply(_)
+            | AuditEpicCommand::GitlabSnapshot(_)
     )
 }
 
@@ -172,6 +191,23 @@ mod tests {
             &["epic", "gitlab-finish"],
             &["epic", "mark-in-flight"],
             &["epic", "record-resolved"],
+            &["audit-epic", "parse", "--arguments", "g&1"],
+            &[
+                "audit-epic",
+                "apply",
+                "--repository",
+                "g/p",
+                "--repo-root",
+                "/r",
+                "--root",
+                "/t",
+                "--snapshot",
+                "/t/s",
+                "--ledger",
+                "/t/l",
+                "--proposal",
+                "/t/p",
+            ],
         ] {
             assert!(!scoped(arguments), "{arguments:?}");
         }
