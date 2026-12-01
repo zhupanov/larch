@@ -265,9 +265,23 @@ const fn model(role: brief::Role) -> &'static str {
     }
 }
 
-fn start_line(step: &Step, round: u32) -> String {
+/// The round a landing conflict or red CI left for a fixer, if any.
+fn fix_round(dir: &Path) -> Option<u32> {
+    fs::read_to_string(dir.join("fix-round"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn start_line(step: &Step, round: u32, fix_round: Option<u32>) -> String {
     let pr = step.mr.first().map_or("-", String::as_str);
     let head = step.head.first().map_or("-", String::as_str);
+    if let Some(fix) = fix_round {
+        return format!(
+            "Agreed at {head}, then red or in conflict at landing: start a fixer at round {fix} with findings-{fix}.md (merge the default branch in on a conflict)."
+        );
+    }
     match step.state {
         StepState::Todo => "New step: start at the default branch.".to_owned(),
         StepState::Doing | StepState::Review if round > 1 => {
@@ -361,7 +375,7 @@ fn builtins(
             "note_line",
             format!("**The step's note**: {note}{context_line}"),
         ),
-        ("start_line", start_line(step, next)),
+        ("start_line", start_line(step, next, fix_round(dir))),
         ("land_line", land_line(run, step)),
     ]
 }
@@ -525,6 +539,7 @@ async fn record_handback(
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
     let _ = fs::remove_file(dir.join("deadline"));
+    let _ = fs::remove_file(dir.join("fix-round"));
     let mut lines = recorded.lines;
     if let (Some(pr), Some(issue)) = (&recorded.already_done, &issue) {
         let change = forge

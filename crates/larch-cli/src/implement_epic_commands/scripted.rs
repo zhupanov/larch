@@ -412,6 +412,29 @@ async fn trusted_body(
     Ok(Ok((issue, item)))
 }
 
+/// Mark a scripted reformat job as running so `next` does not print it again
+/// while it runs; a reformat step holds no agent slot. Returns false when a
+/// job of the step already runs.
+///
+/// # Errors
+/// Names the file that could not be written.
+pub fn claim_script(run: &Run, name: &str) -> Result<bool, String> {
+    let mut lists = run.lists();
+    if lists.running.iter().any(|item| item == name) {
+        return Ok(false);
+    }
+    larch_core::implement_epic::ops::add(&mut lists.running, name);
+    run.save_lists(&lists)?;
+    Ok(true)
+}
+
+/// Release a scripted job's mark once its output is recorded.
+fn release_script(run: &Run, name: &str) -> Result<(), String> {
+    let mut lists = run.lists();
+    larch_core::implement_epic::ops::remove(&mut lists.running, name);
+    run.save_lists(&lists)
+}
+
 /// Make a reformat step's PR (section 10, `do`).
 ///
 /// # Errors
@@ -423,6 +446,9 @@ pub async fn reformat_make(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
+    if !claim_script(run, name)? {
+        return Ok(vec!["held running".to_owned()]);
+    }
     let (issue, item) = match trusted_body(forge, run, name).await? {
         Ok(found) => found,
         Err(held) => return Ok(vec![held]),
@@ -524,6 +550,9 @@ pub async fn reformat_recheck(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
+    if !claim_script(run, name)? {
+        return Ok(vec!["held running".to_owned()]);
+    }
     let (_, item) = match trusted_body(forge, run, name).await? {
         Ok(found) => found,
         Err(held) => return Ok(vec![held]),
@@ -617,6 +646,7 @@ pub async fn reformat_settle(
     name: &str,
     output: &str,
 ) -> Result<Vec<String>, String> {
+    release_script(run, name)?;
     let last = super::landing::last_line(output);
     let verdict = Verdict::parse(last).ok_or_else(|| format!("`{last}` is no reformat verdict"))?;
     let green = output

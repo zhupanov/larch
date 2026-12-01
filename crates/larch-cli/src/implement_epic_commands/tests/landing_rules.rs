@@ -339,6 +339,39 @@ mod landing_rules_tests {
                 recorded.contains(&"owner s1 why=red".to_owned()),
                 "{recorded:?}"
             );
+            assert!(
+                recorded.contains(&"findings s1 findings-1.md".to_owned()),
+                "{recorded:?}"
+            );
+            let dir = world.run.step_dir("s1").expect("dir");
+            let findings = std::fs::read_to_string(dir.join("findings-1.md")).expect("findings");
+            assert!(
+                findings.starts_with("## 1. blocking: CI failed after agreement\nfailed test-1"),
+                "{findings}"
+            );
+            let template = dir.join("owner-template.md");
+            std::fs::write(&template, "{{start_line}}\n").expect("template");
+            let brief = crate::implement_epic_commands::steps::brief(
+                &crate::implement_epic_commands::BriefArgs {
+                    run: world.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    role: "owner".to_owned(),
+                    template,
+                    why: Some("red".to_owned()),
+                    number: None,
+                    context_file: None,
+                    findings_file: None,
+                    values: Vec::new(),
+                },
+            )
+            .expect("brief");
+            let text =
+                std::fs::read_to_string(brief.lines[0].strip_prefix("brief ").expect("path"))
+                    .expect("text");
+            assert!(
+                text.contains("start a fixer at round 1 with findings-1.md"),
+                "{text}"
+            );
             let step = world
                 .run
                 .table()

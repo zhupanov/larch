@@ -427,6 +427,27 @@ impl Lander<'_> {
         ))))
     }
 
+    /// Re-read a change until the forge has settled its mergeability, within
+    /// the merge-status wait (GitHub reports `unknown` briefly after a push).
+    async fn settled_mergeability(
+        &self,
+        pr: &str,
+    ) -> Result<larch_core::implement_epic::forge::ChangeRequest, String> {
+        let start = self.pace.now();
+        loop {
+            let change = self
+                .forge
+                .read_change(pr)
+                .await
+                .map_err(|error| error.to_string())?;
+            let waited = u64::try_from(self.pace.now() - start).unwrap_or(0);
+            if change.mergeable != Mergeability::Pending || waited >= limits::MERGE_STATUS_SECONDS {
+                return Ok(change);
+            }
+            self.pace.sleep(limits::LOCK_POLL_SECONDS).await;
+        }
+    }
+
     /// Wait for the merge queue's merge, within the CI wait's limit.
     async fn await_queue(&self, attempt: &mut Attempt) -> Result<Next, String> {
         let start = self.pace.now();
@@ -580,11 +601,7 @@ impl Lander<'_> {
                 }
                 // CI is green and GitHub still blocks the merge: a ruleset,
                 // code owner, or unresolved conversation wants a person.
-                let after = self
-                    .forge
-                    .read_change(&attempt.pr)
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let after = self.settled_mergeability(&attempt.pr).await?;
                 if self.forge.kind() == ForgeKind::GitHub
                     && after.mergeable == Mergeability::Pending
                 {
@@ -877,11 +894,54 @@ pub async fn record_landing(
             } else {
                 "red"
             };
+            let round = write_landing_findings(run, name, &landing, output)?;
+            lines.push(format!("findings {name} findings-{round}.md"));
             lines.push(format!("owner {name} why={why}"));
         }
         Landing::Blocked(why) => lines.push(format!("blocked {name} {why}")),
     }
     Ok(lines)
+}
+
+/// Write a landing's conflict or failed jobs as the next round's blocking
+/// findings (the conflict is finding 1), and mark the round a fixer starts
+/// at. Returns the round.
+///
+/// # Errors
+/// Names the file that could not be written.
+pub fn write_landing_findings(
+    run: &Run,
+    name: &str,
+    landing: &Landing,
+    output: &str,
+) -> Result<u32, String> {
+    let dir = run.step_dir(name)?;
+    let names: Vec<String> = fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let round = larch_core::implement_epic::rounds::next_round(names.iter().map(String::as_str));
+    let mut text = String::new();
+    match landing {
+        Landing::Conflict { pr, why } => text.push_str(&format!(
+            "## 1. blocking: {pr} conflicts at landing\n{why}\nFix: merge the default branch in, never rewriting history.\n"
+        )),
+        _ => {
+            for (index, line) in output.lines().filter(|line| line.starts_with("failed ")).enumerate() {
+                text.push_str(&format!("## {}. blocking: CI failed after agreement\n{line}\nFix: make the job pass.\n", index + 1));
+            }
+            if text.is_empty() {
+                text.push_str(&format!("## 1. blocking: CI failed after agreement\n{}\nFix: make CI pass.\n", last_line(output)));
+            }
+        }
+    }
+    super::write_atomic(&dir.join(format!("findings-{round}.md")), &text)?;
+    super::write_atomic(&dir.join("fix-round"), &format!("{round}\n"))?;
+    Ok(round)
 }
 
 /// The output files the driver records.

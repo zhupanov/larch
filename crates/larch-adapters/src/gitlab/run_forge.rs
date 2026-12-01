@@ -312,7 +312,18 @@ impl<'a> GitLabRunForge<'a> {
             .await
             .map_err(|error| failure(&error))?;
         let mut view = change_view(reference, &request);
-        if view.state == ChangeState::Open {
+        // Only a merge-commit project merges a head that lacks the target's
+        // tip untested; larch reads no merged-results setting, so it treats
+        // every merge-commit project as having none.
+        let merge_commits = view.state == ChangeState::Open
+            && self
+                .client
+                .project(&project, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?
+                .merge_method
+                == GitLabMergeMethod::Merge;
+        if merge_commits {
             let tip = self
                 .client
                 .branch(&project, &request.target_branch, self.cancellation)
