@@ -16,8 +16,6 @@ pub struct GitLabHost {
 /// Why a GitLab host or `origin` remote could not be used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GitLabHostError {
-    /// Neither an explicit host nor a usable `origin` remote was supplied.
-    Missing,
     /// The host or remote URL is malformed.
     Invalid,
     /// The remote uses plain `http`, which the transport policy refuses.
@@ -29,9 +27,6 @@ pub enum GitLabHostError {
 impl fmt::Display for GitLabHostError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Missing => {
-                "no GitLab host: set LARCH_GITLAB_HOST or add an `origin` remote on the GitLab host"
-            }
             Self::Invalid => "the GitLab host or remote URL is malformed",
             Self::InsecureScheme => {
                 "the GitLab remote uses http; larch only talks to GitLab over https"
@@ -158,28 +153,6 @@ impl GitLabRemote {
     }
 }
 
-/// Select the GitLab host: the explicit setting first, else the `origin` remote's host.
-///
-/// `glab` with no host talks to gitlab.com, so larch always names the host.
-///
-/// # Errors
-/// Returns [`GitLabHostError::Missing`] when neither source is supplied, or the
-/// parse error of the source that was selected.
-pub fn resolve_gitlab_host(
-    explicit: Option<&str>,
-    origin_url: Option<&str>,
-) -> Result<GitLabHost, GitLabHostError> {
-    if let Some(explicit) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
-        return GitLabHost::parse(explicit);
-    }
-    origin_url
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map_or(Err(GitLabHostError::Missing), |url| {
-            GitLabRemote::parse(url).map(|remote| remote.host)
-        })
-}
-
 fn split_authority(rest: &str) -> Result<(&str, &str), GitLabHostError> {
     rest.split_once('/').ok_or(GitLabHostError::Invalid)
 }
@@ -297,40 +270,13 @@ mod tests {
     }
 
     #[test]
-    fn host_resolution_prefers_the_explicit_setting() {
-        let origin = Some("git@gitlab.origin.example:group/project.git");
-        assert_eq!(
-            resolve_gitlab_host(Some("gitlab.explicit.example"), origin)
-                .expect("explicit")
-                .name(),
-            "gitlab.explicit.example"
-        );
-        assert_eq!(
-            resolve_gitlab_host(Some("  "), origin)
-                .expect("origin")
-                .name(),
-            "gitlab.origin.example"
-        );
-        assert_eq!(
-            resolve_gitlab_host(None, None),
-            Err(GitLabHostError::Missing)
-        );
-        assert_eq!(
-            resolve_gitlab_host(None, Some("http://gitlab.example/group/project")),
-            Err(GitLabHostError::InsecureScheme)
-        );
+    fn host_errors_display_their_class() {
         for error in [
-            GitLabHostError::Missing,
             GitLabHostError::Invalid,
             GitLabHostError::InsecureScheme,
             GitLabHostError::UnsupportedRemote,
         ] {
             assert_ne!(error.to_string(), "");
         }
-        assert!(
-            GitLabHostError::Missing
-                .to_string()
-                .contains("LARCH_GITLAB_HOST")
-        );
     }
 }

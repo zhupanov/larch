@@ -8,10 +8,17 @@
 use crate::GixRepository;
 use larch_core::{
     ExternalProcessRunner, ProcessCancellation, RepositoryRead, env as larch_env,
-    forge::{Forge, ForgeError, UnsupportedForgeError, ensure_github, resolve_forge},
+    forge::{Forge, ForgeError, ForgeGuardError, guard_github_only, resolve_forge},
     gitlab::acquire_gitlab_token,
 };
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+/// Guard decisions this process already made, by working directory, so the
+/// command-family guard and each GitHub client share one `glab` lookup.
+static GUARD_DECISIONS: Mutex<Vec<(PathBuf, Result<(), ForgeGuardError>)>> = Mutex::new(Vec::new());
 
 /// Select the forge from the `origin` remote of the repository at `working_directory`.
 ///
@@ -35,26 +42,39 @@ pub async fn resolve_origin_forge<R: ExternalProcessRunner + ?Sized>(
 /// Refuse a GitLab `origin` for a command that is not yet ported to GitLab.
 ///
 /// Every GitHub client is built behind this guard, so a command that reads or
-/// mutates forge state stops before any request. Only a positively identified
-/// GitLab `origin` is refused: a missing, malformed, or unknown `origin` keeps
-/// the unchanged GitHub path, which works only against github.com anyway.
-/// A command ported to GitLab selects its forge with [`resolve_origin_forge`]
-/// and never builds a GitHub client for a GitLab `origin`.
+/// mutates forge state stops before any request. The policy is
+/// [`guard_github_only`]. A command ported to GitLab selects its forge with
+/// [`resolve_origin_forge`] and never builds a GitHub client for a GitLab
+/// `origin`. The decision is made once per working directory and process.
 ///
 /// # Errors
-/// Returns [`UnsupportedForgeError`] when `origin` is on GitLab.
+/// Returns [`ForgeGuardError`] when `origin` is on GitLab or
+/// `LARCH_GITLAB_HOST` is malformed.
 pub async fn refuse_unported_forge<R: ExternalProcessRunner + ?Sized>(
     runner: &R,
     working_directory: &Path,
     cancellation: &dyn ProcessCancellation,
-) -> Result<(), UnsupportedForgeError> {
-    refuse_unported_forge_with(
+) -> Result<(), ForgeGuardError> {
+    let cached = GUARD_DECISIONS.lock().ok().and_then(|decisions| {
+        decisions
+            .iter()
+            .find(|(directory, _)| directory == working_directory)
+            .map(|(_, decision)| decision.clone())
+    });
+    if let Some(decision) = cached {
+        return decision;
+    }
+    let decision = refuse_unported_forge_with(
         |name| std::env::var(name).ok(),
         runner,
         working_directory,
         cancellation,
     )
-    .await
+    .await;
+    if let Ok(mut decisions) = GUARD_DECISIONS.lock() {
+        decisions.push((working_directory.to_path_buf(), decision.clone()));
+    }
+    decision
 }
 
 /// [`refuse_unported_forge`] with an injected environment lookup.
@@ -63,10 +83,10 @@ async fn refuse_unported_forge_with<R: ExternalProcessRunner + ?Sized>(
     runner: &R,
     working_directory: &Path,
     cancellation: &dyn ProcessCancellation,
-) -> Result<(), UnsupportedForgeError> {
-    resolve_origin_forge_with(lookup, runner, working_directory, cancellation)
-        .await
-        .map_or(Ok(()), |forge| ensure_github(&forge))
+) -> Result<(), ForgeGuardError> {
+    guard_github_only(
+        resolve_origin_forge_with(lookup, runner, working_directory, cancellation).await,
+    )
 }
 
 /// [`resolve_origin_forge`] with an injected environment lookup.
@@ -292,7 +312,17 @@ mod tests {
             &NeverCancelled,
         ))
         .expect_err("GitLab origin");
-        assert_eq!(error.host().name(), "gitlab.example.com");
+        assert!(matches!(error, ForgeGuardError::Unsupported(_)));
+        let malformed = |_: &str| Some("https://gitlab.example.com".to_owned());
+        assert_eq!(
+            block_on(refuse_unported_forge_with(
+                malformed,
+                &runner,
+                gitlab.root(),
+                &NeverCancelled
+            )),
+            Err(ForgeGuardError::Setting(ForgeError::InvalidGitLabHost))
+        );
 
         let unknown = GlabRunner::new(b"");
         for origin in [
@@ -335,5 +365,15 @@ mod tests {
             runner.programs(),
             [ExternalProgram::GitLab(GitLabCliOperation::ConfigGetToken)]
         );
+        // The decision is reused, so a second client asks glab nothing more.
+        assert!(
+            block_on(crate::github::OctocrabGitHubService::from_gh(
+                &runner,
+                gitlab.root(),
+                &NeverCancelled,
+            ))
+            .is_err()
+        );
+        assert_eq!(runner.programs().len(), 1);
     }
 }

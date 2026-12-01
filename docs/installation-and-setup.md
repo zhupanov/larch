@@ -54,8 +54,9 @@ explicitly, for gitlab.com or a self-managed instance:
 glab auth login --hostname gitlab.example.com
 ```
 
-Larch uses the host in `LARCH_GITLAB_HOST` when set, else the host of the
-repository's `origin` remote. Its only credential source is
+Larch talks to the host of the repository's `origin` remote, which it treats
+as GitLab when `glab` is logged in to it or when `LARCH_GITLAB_HOST` names it.
+Its only credential source is
 `glab config get token --host <host>`. Larch does not read `GITLAB_TOKEN`,
 `GITLAB_ACCESS_TOKEN`, or `OAUTH_TOKEN`. The token needs the `api` scope for
 writes. Larch needs GitLab 18.1 or later.

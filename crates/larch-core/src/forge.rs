@@ -29,17 +29,6 @@ pub enum Forge {
     GitLab(GitLabHost),
 }
 
-impl Forge {
-    /// Return the forge's display name.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::GitHub => "GitHub",
-            Self::GitLab(_) => "GitLab",
-        }
-    }
-}
-
 /// Why the forge of the `origin` remote could not be selected.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ForgeError {
@@ -77,7 +66,8 @@ impl Error for ForgeError {}
 
 /// Select the forge from the `origin` remote URL.
 ///
-/// `github.com` means GitHub. A host that matches `explicit_gitlab_host`
+/// `github.com` means GitHub, over any transport larch's GitHub remote parsing
+/// accepts. A host that matches `explicit_gitlab_host`
 /// (`LARCH_GITLAB_HOST`), or one `glab_has_login` confirms, means GitLab. The
 /// glab lookup runs only for a host that is neither of the first two.
 ///
@@ -97,6 +87,9 @@ where
         .map(str::trim)
         .filter(|url| !url.is_empty())
         .ok_or(ForgeError::MissingOrigin)?;
+    if is_plain_github_url(origin_url) {
+        return Ok(Forge::GitHub);
+    }
     let origin = GitLabRemote::parse(origin_url).map_err(|_| ForgeError::InvalidOrigin)?;
     let host = origin.host();
     if host.name() == GITHUB_HOST {
@@ -125,14 +118,6 @@ pub struct UnsupportedForgeError {
     host: GitLabHost,
 }
 
-impl UnsupportedForgeError {
-    /// Return the GitLab host of the refused `origin`.
-    #[must_use]
-    pub const fn host(&self) -> &GitLabHost {
-        &self.host
-    }
-}
-
 impl fmt::Display for UnsupportedForgeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -146,14 +131,45 @@ impl fmt::Display for UnsupportedForgeError {
 
 impl Error for UnsupportedForgeError {}
 
-/// Refuse a GitLab forge for a command that still works only on GitHub.
+/// Why a command that still works only on GitHub refused to run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ForgeGuardError {
+    /// `origin` is on GitLab.
+    Unsupported(UnsupportedForgeError),
+    /// `LARCH_GITLAB_HOST` is malformed, so a GitLab `origin` cannot be ruled out.
+    Setting(ForgeError),
+}
+
+impl fmt::Display for ForgeGuardError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(error) => error.fmt(formatter),
+            Self::Setting(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for ForgeGuardError {}
+
+/// Decide whether a command that still works only on GitHub may run.
+///
+/// A GitLab `origin` is refused, and so is a malformed `LARCH_GITLAB_HOST` next
+/// to an `origin` off github.com. A missing, malformed, or unknown `origin`
+/// keeps the GitHub path, which resolves only github.com repositories; its
+/// typed error is for commands ported to GitLab.
 ///
 /// # Errors
-/// Returns [`UnsupportedForgeError`] for [`Forge::GitLab`].
-pub fn ensure_github(forge: &Forge) -> Result<(), UnsupportedForgeError> {
-    match forge {
-        Forge::GitHub => Ok(()),
-        Forge::GitLab(host) => Err(UnsupportedForgeError { host: host.clone() }),
+/// Returns [`ForgeGuardError`] for a refused resolution.
+pub fn guard_github_only(resolution: Result<Forge, ForgeError>) -> Result<(), ForgeGuardError> {
+    match resolution {
+        Ok(Forge::GitHub)
+        | Err(ForgeError::MissingOrigin | ForgeError::InvalidOrigin | ForgeError::UnknownHost(_)) => {
+            Ok(())
+        }
+        Ok(Forge::GitLab(host)) => {
+            Err(ForgeGuardError::Unsupported(UnsupportedForgeError { host }))
+        }
+        Err(error @ ForgeError::InvalidGitLabHost) => Err(ForgeGuardError::Setting(error)),
     }
 }
 
@@ -238,7 +254,8 @@ impl EpicRef {
         }
     }
 
-    /// Parse a GitHub issue URL or a GitLab `/groups/<group>/-/epics/<iid>` URL.
+    /// Parse a GitHub issue URL or a GitLab group epic URL
+    /// (`/groups/<group>/-/epics/<iid>` or `/groups/<group>/-/work_items/<iid>`).
     ///
     /// # Errors
     /// Rejects other hosts, other resource kinds, and malformed URLs.
@@ -249,7 +266,8 @@ impl EpicRef {
                 Ok(Self::GitHub { repository, number })
             }
             Forge::GitLab(host) => match GitLabReference::parse_web_url(url, host)? {
-                GitLabReference::Epic { group, iid } => Ok(Self::GitLab { group, iid }),
+                GitLabReference::Epic { group, iid }
+                | GitLabReference::GroupWorkItem { group, iid } => Ok(Self::GitLab { group, iid }),
                 _ => Err(ForgeReferenceError::Unrecognized),
             },
         }
@@ -334,6 +352,20 @@ impl fmt::Display for EpicChildRef {
             Self::GitLab { project, iid } => write!(formatter, "{project}#{iid}"),
         }
     }
+}
+
+/// Recognize a github.com `origin` over `http` or `git`, which the GitLab
+/// remote parser refuses but larch's GitHub remote parsing accepts.
+fn is_plain_github_url(url: &str) -> bool {
+    url.strip_prefix("http://")
+        .or_else(|| url.strip_prefix("git://"))
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(authority, _)| {
+            authority
+                .rsplit_once('@')
+                .map_or(authority, |(_user, host)| host)
+                .eq_ignore_ascii_case(GITHUB_HOST)
+        })
 }
 
 fn parse_github_reference(text: &str) -> Result<(GitHubRepositoryRef, u64), ForgeReferenceError> {
@@ -426,6 +458,8 @@ mod tests {
             "ssh://git@github.com/owner/repo.git",
             "https://github.com/owner/repo",
             "https://x-access-token@github.com/owner/repo.git",
+            "http://github.com/owner/repo.git",
+            "git://github.com/owner/repo.git",
         ] {
             assert_eq!(
                 resolve(Some(origin), Some("gitlab.example.com"), true),
@@ -528,15 +562,31 @@ mod tests {
     }
 
     #[test]
-    fn only_gitlab_is_refused_and_only_github_titles_carry_the_epic_prefix() {
-        assert_eq!(Forge::GitHub.name(), "GitHub");
-        assert_eq!(gitlab().name(), "GitLab");
-        assert_eq!(ensure_github(&Forge::GitHub), Ok(()));
-        let error = ensure_github(&gitlab()).expect_err("GitLab is not ported");
-        assert_eq!(error.host().name(), "gitlab.example.com");
+    fn the_guard_refuses_gitlab_and_a_malformed_setting_only() {
+        let unknown = GitLabHost::parse("code.example.com").expect("host");
+        for admitted in [
+            Ok(Forge::GitHub),
+            Err(ForgeError::MissingOrigin),
+            Err(ForgeError::InvalidOrigin),
+            Err(ForgeError::UnknownHost(unknown)),
+        ] {
+            assert_eq!(guard_github_only(admitted.clone()), Ok(()), "{admitted:?}");
+        }
+        let error = guard_github_only(Ok(gitlab())).expect_err("GitLab is not ported");
+        assert!(matches!(error, ForgeGuardError::Unsupported(_)));
         assert!(error.to_string().starts_with("unsupported forge: "));
         assert!(error.to_string().contains("gitlab.example.com"));
+        let error = guard_github_only(Err(ForgeError::InvalidGitLabHost))
+            .expect_err("a malformed setting cannot rule GitLab out");
+        assert_eq!(
+            error,
+            ForgeGuardError::Setting(ForgeError::InvalidGitLabHost)
+        );
+        assert!(error.to_string().contains("LARCH_GITLAB_HOST"));
+    }
 
+    #[test]
+    fn only_github_titles_carry_the_epic_prefix() {
         assert_eq!(epic_identity_prefix(&Forge::GitHub), EPIC_PREFIX);
         assert_eq!(epic_identity_prefix(&Forge::GitHub), "[EPIC] ");
         assert_eq!(epic_identity_prefix(&gitlab()), "");
@@ -714,6 +764,22 @@ mod tests {
             .expect("gitlab epic url")
             .to_string(),
             "group/sub&5"
+        );
+        assert_eq!(
+            EpicRef::parse_web_url(
+                "https://gitlab.example.com/groups/group/sub/-/work_items/5",
+                &gitlab
+            )
+            .expect("gitlab group work item url")
+            .to_string(),
+            "group/sub&5"
+        );
+        assert_eq!(
+            EpicRef::parse_web_url(
+                "https://gitlab.example.com/group/project/-/work_items/5",
+                &gitlab
+            ),
+            Err(ForgeReferenceError::Unrecognized)
         );
         assert_eq!(
             EpicChildRef::parse_web_url(

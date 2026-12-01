@@ -40,7 +40,7 @@ use http_body_util::{BodyExt, Limited};
 use jiff::Timestamp;
 use larch_core::{
     ExternalProcessRunner, GitHubToken, GitHubTransportPolicy, ProcessCancellation,
-    RuntimeRedactor, SafeText, acquire_github_token, forge::UnsupportedForgeError,
+    RuntimeRedactor, SafeText, acquire_github_token, forge::ForgeGuardError,
 };
 pub use larch_core::{
     GitHubTokenError as GitHubCredentialError, GitHubTokenErrorKind as GitHubCredentialErrorKind,
@@ -66,8 +66,8 @@ pub(crate) fn github_utc_timestamp(value: Timestamp) -> String {
 pub enum GitHubClientError {
     Credential(GitHubCredentialError),
     Configuration(SafeText),
-    /// `origin` is on GitLab and the command is not yet ported to GitLab.
-    UnsupportedForge(UnsupportedForgeError),
+    /// The command is not yet ported to GitLab and `origin` is, or may be, on GitLab.
+    UnsupportedForge(ForgeGuardError),
 }
 
 impl fmt::Display for GitHubClientError {

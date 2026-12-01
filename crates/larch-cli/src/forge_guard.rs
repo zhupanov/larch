@@ -12,7 +12,7 @@ use larch_adapters::{
     TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
 };
-use larch_core::forge::UnsupportedForgeError;
+use larch_core::forge::ForgeGuardError;
 use std::env;
 
 /// Return whether `domain` belongs to a forge command family that works only on GitHub.
@@ -68,8 +68,8 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
 /// A setup failure lets the command run: its GitHub client repeats the guard.
 ///
 /// # Errors
-/// Returns [`UnsupportedForgeError`] when `origin` is on GitLab.
-pub fn refuse_unported_forge() -> Result<(), UnsupportedForgeError> {
+/// Returns [`ForgeGuardError`] when `origin` is on GitLab or `LARCH_GITLAB_HOST` is malformed.
+pub fn refuse_unported_forge() -> Result<(), ForgeGuardError> {
     let (Ok(working_directory), Ok(runtime)) = (env::current_dir(), LarchRuntime::new()) else {
         return Ok(());
     };

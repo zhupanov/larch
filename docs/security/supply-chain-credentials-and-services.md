@@ -823,9 +823,10 @@ live-mutation context; direct recovery requires explicit operator mode.
 ### GitLab credential and transport boundary
 
 The Rust GitLab adapter talks to one GitLab instance: gitlab.com or a
-self-managed host. The host comes from `LARCH_GITLAB_HOST` when set, else from
-the repository's `origin` remote. Larch always names the host, because `glab`
-with no host talks to gitlab.com.
+self-managed host. The host is the `origin` remote's host once forge
+selection (below) has marked it as GitLab; `LARCH_GITLAB_HOST` can add its
+HTTPS port. Larch always names the host, because `glab` with no host talks to
+gitlab.com.
 
 **Credential.** The only source is `glab config get token --host <host>`,
 the core-owned closed process operation. The runner clears the environment and
@@ -883,13 +884,15 @@ live GitLab.
 from the `origin` remote of the repository it runs in, never from a command
 flag. `github.com` means GitHub. A host equal to `LARCH_GITLAB_HOST`, or one
 `glab` holds a login for, means GitLab. Any other host, a missing `origin`, or
-a malformed one is a typed error. The `glab` check runs the same closed token
-lookup and only tests that a token exists; the token is dropped unused. Until
-a command family is ported to GitLab, it stops on a GitLab `origin` with the
-unsupported-forge error before it reads or mutates forge state. The GitHub
+a malformed one is a typed error for commands ported to GitLab. The `glab`
+check runs the same closed token lookup, once per process, and only tests that
+a token exists; the token is dropped unused. Until a command family is ported
+to GitLab, it stops with the unsupported-forge error before it reads or
+mutates forge state when `origin` is a recognized GitLab host, or when
+`LARCH_GITLAB_HOST` is malformed and `origin` is off github.com. The GitHub
 client repeats the check before it asks `gh` for a token, so no GitHub request
-is ever made for a GitLab repository. Only a GitLab `origin` is refused, so
-GitHub behavior is unchanged.
+is made for a recognized GitLab repository. Any other `origin` keeps the
+unchanged GitHub path, whose repository resolution accepts only github.com.
 
 ## Typed Service Boundaries
 

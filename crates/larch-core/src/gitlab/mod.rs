@@ -11,7 +11,7 @@ mod reference;
 mod rules;
 
 pub use auth::{GitLabToken, GitLabTokenError, GitLabTokenErrorKind, acquire_gitlab_token};
-pub use host::{GitLabHost, GitLabHostError, GitLabRemote, resolve_gitlab_host};
+pub use host::{GitLabHost, GitLabHostError, GitLabRemote};
 pub use model::{
     GitLabAccessLevel, GitLabApprovals, GitLabApprover, GitLabBranch, GitLabBranchAccess,
     GitLabBridge, GitLabCiStatus, GitLabCloser, GitLabCommitId, GitLabCommitRef, GitLabCompare,
