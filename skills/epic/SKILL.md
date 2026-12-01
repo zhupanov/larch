@@ -217,7 +217,7 @@ A line GitLab would run as a quick action, in the context or in a leaf body, get
   --proposal "$EPIC_TMPDIR/proposal.json"
 ```
 
-Require `RECORD_SYNCED=true`. Invoke `/issue` as in Step 3 with `--title-prefix "[LEAF OF $EPIC_REF]"`. Record every leaf with `epic record-resolved`, then run `gitlab-sync` again.
+Require `RECORD_SYNCED=true`. Invoke `/issue` via the Skill tool as in Step 3 with `--title-prefix "[LEAF OF $EPIC_REF]"`. Record every leaf with `epic record-resolved`, then run `gitlab-sync` again.
 
 **G5 — Finish.** Wire and prove the whole graph:
 
