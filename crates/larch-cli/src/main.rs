@@ -53,8 +53,6 @@ pub(crate) mod claude_commands;
 mod cleanup_commands;
 mod collector_commands;
 mod combine_issues_commands;
-mod complete_umbrella_commands;
-mod complete_umbrella_ship_commands;
 mod debate_commands;
 mod debate_publication_commands;
 mod decompose_commands;
@@ -208,7 +206,6 @@ use agent_commands::AgentCommand;
 use audit_epic_commands::AuditEpicCommand;
 use ci_selection::CiCommand;
 use ci_timing::CiTimingCommand;
-use complete_umbrella_commands::CompleteUmbrellaCommand;
 use developer_tooling_commands::{AliasCommand, ResidualBashCommand, VerifyCommand};
 use external_defaults_commands::ExternalDefaultsCommand;
 use git_commands::GitCommand;
@@ -293,9 +290,6 @@ enum Domain {
     /// Prepare repository architectural invariants for design and implementation gates.
     #[command(subcommand, name = "architectural-invariants")]
     ArchitecturalInvariants(ArchitecturalPreparationCommand),
-    /// Serially complete and audit every direct leaf of one umbrella issue.
-    #[command(subcommand)]
-    CompleteUmbrella(CompleteUmbrellaCommand),
     /// Audit one managed epic and reconcile its exhaustive corrective batch.
     #[command(subcommand, name = "audit-epic", alias = "audit-umbrella")]
     AuditEpic(AuditEpicCommand),
@@ -3100,7 +3094,6 @@ fn run(
         }),
         Domain::AuditEpic(command) => Ok(audit_epic_commands::run(command)),
         Domain::ImplementEpic(command) => Ok(implement_epic_commands::run(command)),
-        Domain::CompleteUmbrella(command) => Ok(complete_umbrella_commands::run(command)),
         Domain::Net(command) => Ok(net_commands::run(command)),
         Domain::DirtyTree(command) => Ok(match command {
             DirtyTreeCommand::Baseline(arguments) => {

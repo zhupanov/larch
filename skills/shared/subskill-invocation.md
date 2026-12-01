@@ -42,7 +42,7 @@ Set `allowed-tools` to the minimum needed by the parent skill itself — never m
 |---|---|---|
 | Pure delegator | `Skill` | `skills/im/SKILL.md` frontmatter (allowed-tools line) — forwards only |
 | Delegator that validates first | `Bash, Skill` | `skills/block-issue/SKILL.md` frontmatter — runs Bash helpers before delegating; see `skills/research/SKILL.md § Sub-skill invocation` for another Bash-plus-Skill call-site shape in a stateful parent |
-| Hybrid orchestrator | `Skill` plus whatever the parent needs | `skills/implement/SKILL.md`, `skills/review/SKILL.md`, `skills/alias/SKILL.md`, `skills/research/SKILL.md`, `skills/file-bug/SKILL.md`, `skills/triage/SKILL.md`, `skills/complete-umbrella/SKILL.md`, `skills/debate/SKILL.md`: parent runs setup, file I/O, git ops, and post-delegation verification. |
+| Hybrid orchestrator | `Skill` plus whatever the parent needs | `skills/implement/SKILL.md`, `skills/review/SKILL.md`, `skills/alias/SKILL.md`, `skills/research/SKILL.md`, `skills/file-bug/SKILL.md`, `skills/triage/SKILL.md`, `skills/debate/SKILL.md`: parent runs setup, file I/O, git ops, and post-delegation verification. |
 
 `allowed-tools: Skill` alone is **neither necessary nor sufficient** to classify a skill as a pure delegator — some delegators need `Bash` for input validation. Conversely, a skill with `Skill` in its allowed list is not automatically a delegator; hybrid orchestrators include `Skill` as one tool among many.
 
@@ -73,7 +73,7 @@ Canonical examples:
 
 - **Sentinel file** — on the issue-anchored path, `/implement` Step 0 (`skills/implement/SKILL.md § Step 0 — Session Setup`, via `skills/implement/scripts/step-0-bootstrap.sh --mode initial`; envelope parse per Step 0) copies the parsed plan into `$IMPLEMENT_TMPDIR/plan.txt` — no separate design manifest file is read.
 
-- **Sentinel file (defense in depth), `/research`, `/file-bug`, `/complete-umbrella`, and `/debate` → `/issue`:** when one of these parents invokes `/issue` to file GitHub issues, `/issue` writes a small KV sentinel at the caller-supplied `--sentinel-file <path>` path. The parent runs the canonical `${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh verify skill-called --sentinel-file "<sentinel-path>"` post-return and aborts on `VERIFIED=false`. Defense-in-depth precedence: **stdout parsing of `ISSUES_*` (the immediately-prior bullet) is the primary post-`/issue` mechanical check** for any caller; this sentinel-file gate is defense-in-depth on top of stdout parsing, not a replacement. The sentinel proves *execution* (gate: `ISSUES_FAILED=0 AND !dry_run`), not creation count. See `skills/research/SKILL.md § Filing findings as issues`, `skills/complete-umbrella/SKILL.md § Step 5: File and attach one audit gap`, `skills/debate/SKILL.md § Step 1 - Resolve source`, and `skills/issue/SKILL.md § Sentinel file (post-success)` for the anchored contracts.
+- **Sentinel file (defense in depth), `/research`, `/file-bug`, and `/debate` → `/issue`:** when one of these parents invokes `/issue` to file GitHub issues, `/issue` writes a small KV sentinel at the caller-supplied `--sentinel-file <path>` path. The parent runs the canonical `${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh verify skill-called --sentinel-file "<sentinel-path>"` post-return and aborts on `VERIFIED=false`. Defense-in-depth precedence: **stdout parsing of `ISSUES_*` (the immediately-prior bullet) is the primary post-`/issue` mechanical check** for any caller; this sentinel-file gate is defense-in-depth on top of stdout parsing, not a replacement. The sentinel proves *execution* (gate: `ISSUES_FAILED=0 AND !dry_run`), not creation count. See `skills/research/SKILL.md § Filing findings as issues`, `skills/complete-umbrella/SKILL.md § Step 5: File and attach one audit gap`, `skills/debate/SKILL.md § Step 1 - Resolve source`, and `skills/issue/SKILL.md § Sentinel file (post-success)` for the anchored contracts.
 
 - **Verified relation and timestamp — `/triage` → `/block-issue`** — `/triage` requires `SUCCESS=true`, `RELATION_VERIFIED=true`, the exact requested blocked-by edge, and a fresh `UPDATED_AT` before advancing its compare-and-swap timestamp. Its `/issue` calls use both canonical `ISSUES_*` and per-item stdout parsing plus `verify skill-called` on a caller sentinel. Either missing postcondition aborts remaining dependency and follow-up processing.
 
@@ -84,7 +84,7 @@ See `## Anti-halt continuation reminder` below — the two sections govern the s
 <a id="anti-halt"></a>
 ## Anti-halt continuation reminder
 
-**Scope**: this rule applies to the same orchestrator set as `## Post-invocation verification` above: stateful orchestrators (`/implement`, `/review`, `/alias`, `/research`, `/file-bug`, `/triage`, `/epic`, `/complete-umbrella`, `/debate`) that run additional steps after a child `Skill` tool call returns. Pure forwarders (`/im`, `/block-issue`, `/umbrella`, `/audit-umbrella`) are exempt; once they delegate, they do nothing further. The two sections are complementary: `## Post-invocation verification` asks **"did the child run?"**; this section asks **"did the parent continue?"** Both failure modes are distinct and real (see GitHub issue #177 for the originating report).
+**Scope**: this rule applies to the same orchestrator set as `## Post-invocation verification` above: stateful orchestrators (`/implement`, `/review`, `/alias`, `/research`, `/file-bug`, `/triage`, `/epic`, `/debate`) that run additional steps after a child `Skill` tool call returns. Pure forwarders (`/im`, `/block-issue`, `/umbrella`, `/audit-umbrella`, `/complete-umbrella`) are exempt; once they delegate, they do nothing further. The two sections are complementary: `## Post-invocation verification` asks **"did the child run?"**; this section asks **"did the parent continue?"** Both failure modes are distinct and real (see GitHub issue #177 for the originating report).
 
 **The rule**: after every child `Skill` tool call (`/design`, `/review`, `/release`, `/issue`, `/implement`) returns AND after every `Bash` tool call that completes a numbered step or sub-step, including `scripts/larch.sh checks run-relevant`, the main agent MUST immediately continue with the parent skill's NEXT step. The child's cleanup / summary output and helper stdout are NOT end-of-turn. Visible outputs (plans, diagrams, voting tallies, skip breadcrumbs, PR URLs, helper KEY=VALUE envelopes) are intermediate artifacts, NOT stopping points. Likewise, a summary, handoff, status recap, or "returning to parent" turn-ending message is a halt in disguise, not a valid continuation. In long sessions where the child produces many tokens (e.g., `/design` with 3 reviewers + voting easily produces 15k+ tokens), the main agent's attention can drift to the child's local "mission accomplished" framing and lose the parent orchestration frame. A short, standardized banner at the top of every orchestrator plus short per-call-site micro-reminders reinforce the rule where attention is most at risk.
 
@@ -133,13 +133,13 @@ The banner MUST appear in these orchestrator SKILL.md files:
 - `skills/file-bug/SKILL.md`
 - `skills/triage/SKILL.md`
 - `skills/epic/SKILL.md`
-- `skills/complete-umbrella/SKILL.md`
 
 The banner MUST NOT appear in pure-delegator SKILL.md files:
 
 - `skills/im/SKILL.md`
 - `skills/umbrella/SKILL.md`
 - `skills/audit-umbrella/SKILL.md`
+- `skills/complete-umbrella/SKILL.md`
 - `skills/block-issue/SKILL.md`
 
 Both presence and absence are enforced by `${CLAUDE_PLUGIN_ROOT}/scripts/test-anti-halt-banners.sh`, wired into `make lint` via the `test-anti-halt` target.

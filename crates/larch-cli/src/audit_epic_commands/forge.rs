@@ -43,7 +43,7 @@ use larch_core::{
         GitLabIssue, GitLabLifecycleConfig, GitLabProject, GitLabReference, GitLabState,
         GitLabWorkItemState, GitLabWorkItemType, escape_quick_actions,
     },
-    has_epic_proposal, mark_audit_graph_in_flight, mark_audit_leaf_in_flight,
+    has_proposal_marker, mark_audit_graph_in_flight, mark_audit_leaf_in_flight,
     mark_audit_proposal_complete, record_audit_leaf_resolved_at, render_audit_snapshot,
     replace_audit_issue_fingerprints, reset_audit_leaf_pending, validate_audit_proposal_binding,
 };
@@ -276,7 +276,7 @@ fn validate_epic(epic: &AuditIssue) -> Result<(), String> {
     if epic.state != "open" {
         return Err("epic target is not open".to_owned());
     }
-    if !has_epic_proposal(&epic.body) {
+    if !has_proposal_marker(&epic.body) {
         return Err("epic target is not a managed epic".to_owned());
     }
     Ok(())

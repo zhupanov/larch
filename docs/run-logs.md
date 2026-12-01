@@ -206,7 +206,8 @@ directories as one skill, and `audit-umbrella` and `audit-epic` as another.
 They group each pair under the epic name. A legacy `/umbrella` or
 `/audit-umbrella` alias run whose child run under the epic name records it as
 its parent run counts once, as that child. `complete-umbrella` runs keep their
-own name.
+own name, except that a `/complete-umbrella` alias run whose `implement-epic`
+child run records it as its parent counts once, as that child.
 
 Bgjob result envs and daemon logs are session-local routing inputs before
 run-log capture. They record `BGJOB_RC`, step-specific KVs, stdout, stderr, and

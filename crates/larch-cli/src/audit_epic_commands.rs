@@ -38,7 +38,7 @@ use larch_core::{
     MAX_AUDIT_SOURCES, RepositoryRead, Revision, audit_issue_fingerprint, audit_leaf_prefix,
     audit_leaf_requiring_redaction, audit_proposal_epic_label, audit_proposal_existing_numbers,
     audit_snapshot_sha256, diagnose_audit_ledger, diagnose_audit_proposal, emit_kv,
-    first_line_opens_leaf, gitlab::GitLabReference, has_epic_proposal, is_controlling_epic_title,
+    first_line_opens_leaf, gitlab::GitLabReference, has_proposal_marker, is_controlling_epic_title,
     leaf_opening_texts, mark_audit_graph_in_flight, mark_audit_leaf_in_flight,
     mark_audit_proposal_complete, parse_audit_ledger, parse_audit_proposal, parse_audit_snapshot,
     record_audit_leaf_resolved, render_audit_proposal, render_audit_snapshot,
@@ -1168,7 +1168,7 @@ fn validate_audit_parent(parent: &GitHubIssue) -> Result<(), String> {
         .or_else(|| parent.title.strip_prefix(DONE_PREFIX))
         .unwrap_or(&parent.title);
     if strip_epic_title_prefix(title).is_none()
-        || !(has_epic_proposal(&parent.body) || is_legacy_managed_epic(&parent.body))
+        || !(has_proposal_marker(&parent.body) || is_legacy_managed_epic(&parent.body))
     {
         return Err("epic target is not a managed epic".to_owned());
     }

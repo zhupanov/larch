@@ -56,7 +56,6 @@ pub const DENY_EDIT_WRITE_TOKENS: &[&str] = &[
     "research",
     "audit-epic",
     "file-bug",
-    "complete-umbrella",
     "debate",
     "triage",
     "epic",
@@ -1878,14 +1877,7 @@ mod tests {
             modified + ACTIVATION_TTL,
         ));
 
-        for token in [
-            "audit-epic",
-            "file-bug",
-            "complete-umbrella",
-            "debate",
-            "triage",
-            "epic",
-        ] {
+        for token in ["audit-epic", "file-bug", "debate", "triage", "epic"] {
             let path = activation.join(format!("{token}-1"));
             fs::write(&path, "").expect("token sentinel");
             let now = fs::metadata(&path)

@@ -19,7 +19,6 @@ const DIRECT_FILES: &[&str] = &[
     "SECURITY.md",
     "docs/analysis-state.md",
     "docs/ci-latency-evidence.md",
-    "docs/complete-umbrella-recovery.md",
     "docs/configuration-and-permissions.md",
     "docs/dev-hook-audit.md",
     "docs/difficulty-floor-globs.tsv",
@@ -28,6 +27,7 @@ const DIRECT_FILES: &[&str] = &[
     "docs/github-service-inventory.md",
     "docs/gitlab-service-inventory.md",
     "docs/google-service-inventory.md",
+    "docs/implement-epic.md",
     "docs/installation-and-setup.md",
     "docs/issue-anchored-plan.md",
     "docs/linting.md",
@@ -577,13 +577,13 @@ mod tests {
     }
 
     #[test]
-    fn includes_complete_umbrella_recovery_runbook_in_runtime_projection() {
+    fn includes_implement_epic_contract_in_runtime_projection() {
         let fixture = fixture();
         let root = repository_root(fixture.path());
 
         let paths = runtime_paths(&root).expect("runtime path selection");
 
-        assert!(paths.contains("docs/complete-umbrella-recovery.md"));
+        assert!(paths.contains("docs/implement-epic.md"));
     }
 
     #[test]

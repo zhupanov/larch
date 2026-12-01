@@ -270,16 +270,6 @@
 {"path":"docs/agents.md","kind":"absent","needle":"`/implement` Step 9a.1, `/learn-from-bugs --file`","id":"ported _structure_implement_specialized.py:103 [1b2c4d4bbd]"}
 {"path":"docs/agents.md","kind":"contains","needle":"`/implement` Step 9a.1 is not a consumer","id":"ported _structure_implement_specialized.py:94 [05bf19cb73]"}
 {"path":"docs/attic/dialectic-legacy.md","kind":"path_exists","id":"ported _structure_design_specialized.py:136 [9e1eb12c9c]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"## Harness false-denies","id":"ported test_complete_umbrella_phases.py:298 [4771db5b3a]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"pagerduty","id":"ported test_complete_umbrella_phases.py:300 [06ae970cb2]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"changes","id":"ported test_complete_umbrella_phases.py:300 [1f888399da]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"log-evidence","id":"ported test_complete_umbrella_phases.py:300 [87033fdf02]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"hyperdx","id":"ported test_complete_umbrella_phases.py:300 [b81b84762b]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"hand-edit lifecycle titles","id":"ported test_complete_umbrella_phases.py:301 [72dd7429c2]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"`permissionDecision: deny`","id":"ported test_complete_umbrella_phases.py:314 [53af246291]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"`pd`","id":"ported test_complete_umbrella_phases.py:315 [1192ecf440]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"`--tmpdir`","id":"ported test_complete_umbrella_phases.py:316 [0c0855091f]"}
-{"path":"docs/complete-umbrella-recovery.md","kind":"contains","needle":"preserve any pointer and the session tmpdir","id":"ported test_complete_umbrella_phases.py:321 [c28851902f]"}
 {"path":"docs/configuration-and-permissions.md","kind":"contains","needle":"/debate","id":"ported test_debate_skill_contract.py:176 [39fad84426]"}
 {"path":"docs/linting.md","kind":"contains","needle":"make test-implement-fence-shape","id":"ported _structure_implement_specialized.py:94 [c8a8c5fb16]"}
 {"path":"docs/security/artifacts-redaction-and-publication.md","kind":"contains","needle":"/debate","id":"ported test_debate_skill_contract.py:176 [a60dc34347]"}
@@ -318,149 +308,6 @@
 {"path":"skills/alias/SKILL.md","kind":"regex_contains","needle":"NEVER parse.*--merge.*--private","id":"ported _structure_alias_specialized.py:95 [9581d86300]"}
 {"path":"skills/alias/SKILL.md","kind":"contains","needle":"NEVER hardcode","id":"ported _structure_alias_specialized.py:97 [b4e37611b6]"}
 {"path":"skills/alias/SKILL.md","kind":"regex_contains","needle":"NEVER use .eval","id":"ported _structure_alias_specialized.py:99 [6a37cdab6a]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"CHILD_FAILURE_CLASS=needs-design","id":"ported test_complete_umbrella_phases.py:124 [da2392303a]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"resets only a stale active leaf title","id":"ported test_complete_umbrella_phases.py:125 [87141a0fa2]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"ordered","needle":"CHILD_FAILURE_CLASS=needs-design","needle2":"resets only a stale active leaf title","match_mode":"contains","id":"ported test_complete_umbrella_phases.py:126 [9f6ee358ba]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"needs-orchestrator-finalize","id":"ported test_complete_umbrella_phases.py:133 [c7aaf09497]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"finalize-budget-deviation","id":"ported test_complete_umbrella_phases.py:134 [e0fbb7c6ae]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"independently measured advisory","id":"ported test_complete_umbrella_phases.py:135 [2a39b288fc]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"continues through the ordinary merge path","id":"ported test_complete_umbrella_phases.py:136 [c672554e72]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"complete-umbrella recover-orphaned-child","id":"ported test_complete_umbrella_phases.py:143 [d6707c306c]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"BGJOB_RC=orphaned","id":"ported test_complete_umbrella_phases.py:144 [01c5ed7ebb]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"CHILD_RECOVERED=true","id":"ported test_complete_umbrella_phases.py:145 [f8a42c69d0]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"already closed with its exact `[DONE]`","id":"ported test_complete_umbrella_phases.py:146 [df6f6e4891]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Do not wait, sleep, or retry the recovery.","id":"ported test_complete_umbrella_phases.py:147 [2cef4ef200]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"exact_count","needle":"LARCH_CLAUDE_PID=\"$COMPLETE_UMBRELLA_OWNER_PID\" \"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" bgjob start","expected":1,"count_unit":"substring","id":"ported test_complete_umbrella_phases.py:184 [cd5a48926a]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"STEP=complete-umbrella-leaves","id":"ported test_complete_umbrella_phases.py:185 [0af254e0b1]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"complete-umbrella run-leaves","id":"ported test_complete_umbrella_phases.py:186 [fd3199fff7]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"complete-umbrella next","id":"ported test_complete_umbrella_phases.py:187 [162d587d11]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"complete-umbrella run-child","id":"ported test_complete_umbrella_phases.py:188 [fef854d7fb]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"complete-umbrella verify-child","id":"ported test_complete_umbrella_phases.py:189 [a7a857577e]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"uses that same graph to verify the prior child and select the next leaf","id":"ported test_complete_umbrella_phases.py:190 [9c96098a99]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"FAILED_LEAF","id":"ported test_complete_umbrella_phases.py:202 [20cd28ccba]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"LEAF_RESET_ATTEMPT_COUNT","id":"ported test_complete_umbrella_phases.py:202 [22c38056d4]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"FAILURE_REASON","id":"ported test_complete_umbrella_phases.py:202 [2958fbe94a]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"TRANSIENT_CHILD_RETRY_COUNT","id":"ported test_complete_umbrella_phases.py:202 [4d209b62e8]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"RESET_BACKOFF_SECONDS","id":"ported test_complete_umbrella_phases.py:202 [7d5fc49fff]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"CHILD_ATTEMPT_COUNT","id":"ported test_complete_umbrella_phases.py:202 [82b30d230f]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"NET_WAIT_SECONDS","id":"ported test_complete_umbrella_phases.py:202 [b7a91e7f77]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"FAILED_STEP","id":"ported test_complete_umbrella_phases.py:202 [b805da2785]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"NET_PROBE_ATTEMPT_COUNT","id":"ported test_complete_umbrella_phases.py:202 [ec4265ec81]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"fixed Anthropic and GitHub endpoints","id":"ported test_complete_umbrella_phases.py:203 [b4567cca24]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"capped exponential backoff","id":"ported test_complete_umbrella_phases.py:204 [441fd840b9]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"up to three times with bounded backoff","id":"ported test_complete_umbrella_phases.py:205 [934e97a832]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"same handoff root up to twenty additional times","id":"ported test_complete_umbrella_phases.py:206 [baa9952821]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"sleeps one minute","id":"ported test_complete_umbrella_phases.py:207 [c3893496b4]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"host suspend does not consume the budget","id":"ported test_complete_umbrella_phases.py:208 [d7088461f0]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Offline probe rounds do not consume child relaunch attempts.","id":"ported test_complete_umbrella_phases.py:209 [15e97ee9ae]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"wait lease","id":"ported test_complete_umbrella_phases.py:210 [257d512c35]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"--max-wait-s 7200","id":"ported test_complete_umbrella_phases.py:211 [d7fac637e3]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"run_in_background: true","id":"ported test_complete_umbrella_phases.py:212 [8638e10ba1]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"330000","id":"ported test_complete_umbrella_phases.py:213 [830de0ef05]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"complete-umbrella bootstrap","id":"ported test_complete_umbrella_phases.py:227 [d8d2b84529]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" complete-umbrella bootstrap","id":"complete-umbrella: Step 0 bootstrap enters through scripts/larch.sh"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"python3","id":"complete-umbrella: Step 0 must not invoke python3"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"python/cli.py","id":"complete-umbrella: Step 0 must not invoke python/cli.py"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"The bootstrap calls `resume` before session setup or `start`.","id":"ported test_complete_umbrella_phases.py:228 [7181b9d2dc]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"complete-umbrella resume","id":"ported test_complete_umbrella_phases.py:229 [1cafc6c956]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"complete-umbrella start","id":"ported test_complete_umbrella_phases.py:230 [0b0813f495]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"session setup \\","id":"ported test_complete_umbrella_phases.py:231 [115440751b]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"kv get","id":"ported test_complete_umbrella_phases.py:232 [cae6234b77]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Do not redirect bootstrap stdout.","id":"ported test_complete_umbrella_phases.py:233 [0efb67adb3]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"COMPLETE_UMBRELLA_OWNER_PID","id":"ported test_complete_umbrella_phases.py:234 [def9a24f52]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"RESUME_ACTION=wait","id":"ported test_complete_umbrella_phases.py:235 [31ced19ae9]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"RESUME_ACTION=reselect","id":"ported test_complete_umbrella_phases.py:236 [7645523bf0]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"without truncating a file or starting another bgjob","id":"ported test_complete_umbrella_phases.py:237 [6633b24acb]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"A resumed `wait` has no new start marker","id":"ported test_complete_umbrella_phases.py:238 [335d4bf22d]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Set `RESUME_ACTION=reselect`, then return immediately to Step 1","id":"ported test_complete_umbrella_phases.py:239 [7b2952b1a3]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"complete-umbrella clear-pointer","id":"ported test_complete_umbrella_phases.py:240 [abdd69daef]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"POINTER_CLEARED=true","id":"ported test_complete_umbrella_phases.py:241 [a64ecf9914]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"exact_count","needle":"complete-umbrella file-gap","expected":1,"count_unit":"substring","id":"ported test_complete_umbrella_phases.py:252 [e117cec101]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"complete-umbrella validate-gap","id":"ported test_complete_umbrella_phases.py:253 [cc9ad6190a]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"complete-umbrella attach-leaf","id":"ported test_complete_umbrella_phases.py:254 [75e862f7e6]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"larch:issue","id":"ported test_complete_umbrella_phases.py:255 [6460058a6a]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"Skill tool","id":"ported test_complete_umbrella_phases.py:256 [dfb79ca5d6]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"absent","needle":"gap-issue.sentinel","id":"ported test_complete_umbrella_phases.py:257 [22c8952b24]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"ISSUE_NUMBER","id":"ported test_complete_umbrella_phases.py:258 [c3d0ccdeb5]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"LEAF_ATTACHED=true","id":"ported test_complete_umbrella_phases.py:259 [fbc17161a8]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"security-sensitive","id":"ported test_complete_umbrella_phases.py:260 [823679492c]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"**First audit — full breadth.**","id":"ported test_complete_umbrella_phases.py:271 [5f227f6416]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"**Repeat audit — bounded to the gap round.**","id":"ported test_complete_umbrella_phases.py:272 [d59e52ba8e]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Verify only (a) each gap leaf landed since the prior audit against its own acceptance criteria on current `main`","id":"ported test_complete_umbrella_phases.py:273 [66c5612440]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"(b) the integration surfaces the prior audit flagged.","id":"ported test_complete_umbrella_phases.py:277 [6c01f8f596]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Do not delegate the audit.","id":"ported test_complete_umbrella_phases.py:278 [d61775040a]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Production-guard false-deny","id":"ported test_complete_umbrella_phases.py:295 [646592614c]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"packaged reader","id":"ported test_complete_umbrella_phases.py:296 [9da33050c9]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Do not rephrase the driver as `gh`, curl, wget","id":"ported test_complete_umbrella_phases.py:297 [d42e4e0695]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"repeat the identical denied workflow-driver command once","id":"ported test_complete_umbrella_phases.py:317 [44452870da]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Attempt each remaining diagnostic and cleanup command at most once","id":"ported test_complete_umbrella_phases.py:318 [021816a703]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"with no guard retry","id":"ported test_complete_umbrella_phases.py:319 [9a33ca4717]"}
-{"path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"stop without claiming terminal success","id":"ported test_complete_umbrella_phases.py:320 [226137d999]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"contains","needle":"HANDOFF_FILE=review-summary.md","id":"ported test_complete_umbrella_phases.py:168 [c9363fd87b]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"absent","needle":"<absolute path","id":"ported test_complete_umbrella_phases.py:169 [694ddbf605]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"contains","needle":"Read `phase-common.md` in this directory in full before acting.","id":"ported test_complete_umbrella_phases.py:22 [ca7fcdb48b]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"contains","needle":"Start from only `$SESSION_TMPDIR/design-brief.md`","id":"ported test_complete_umbrella_phases.py:58 [9c27ee751b]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"contains","needle":"repository-wide stale-caller sweep","id":"ported test_complete_umbrella_phases.py:59 [8a458a8844]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"contains","needle":"asserts a real success path executed","id":"ported test_complete_umbrella_phases.py:60 [1bbc677c48]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"contains","needle":"--mode line-budget","id":"ported test_complete_umbrella_phases.py:94 [f38d9104d6]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"contains","needle":"RUST_LINE_BUDGET_STATUS=over-limit","id":"ported test_complete_umbrella_phases.py:95 [b6942d5ba7]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"contains","needle":"automatic continue-with-warning path","id":"ported test_complete_umbrella_phases.py:96 [524b640b41]"}
-{"path":"skills/complete-umbrella/references/adversarial-review.md","kind":"contains","needle":"do not edit or publish the","id":"ported test_complete_umbrella_phases.py:97 [4ced191c62]"}
-{"path":"skills/complete-umbrella/references/ci-fix.md","kind":"contains","needle":"HANDOFF_FILE=ci-fix-round-<N>.md","id":"ported test_complete_umbrella_phases.py:168 [4e0c173ced]"}
-{"path":"skills/complete-umbrella/references/ci-fix.md","kind":"absent","needle":"<absolute path","id":"ported test_complete_umbrella_phases.py:169 [fa3941f42e]"}
-{"path":"skills/complete-umbrella/references/conflict-fix.md","kind":"contains","needle":"HANDOFF_FILE=conflict-fix-round-<N>.md","id":"ported test_complete_umbrella_phases.py:168 [32ee757de9]"}
-{"path":"skills/complete-umbrella/references/conflict-fix.md","kind":"absent","needle":"<absolute path","id":"ported test_complete_umbrella_phases.py:169 [fd5bb35140]"}
-{"path":"skills/complete-umbrella/references/conflict-fix.md","kind":"contains","needle":"SHIP_STATUS=needs_conflict_fix","id":"ported test_complete_umbrella_phases.py:80 [7b9839c3c8]"}
-{"path":"skills/complete-umbrella/references/conflict-fix.md","kind":"contains","needle":"MODE=conflict","id":"ported test_complete_umbrella_phases.py:81 [771dccf51c]"}
-{"path":"skills/complete-umbrella/references/conflict-fix.md","kind":"contains","needle":"caller_kind=ship_pr_pre_push","id":"ported test_complete_umbrella_phases.py:82 [39053a9955]"}
-{"path":"skills/complete-umbrella/references/conflict-fix.md","kind":"contains","needle":"larch:ci-fixer","id":"ported test_complete_umbrella_phases.py:83 [6a41cddfc7]"}
-{"path":"skills/complete-umbrella/references/implement.md","kind":"contains","needle":"HANDOFF_FILE=implementation-summary.md","id":"ported test_complete_umbrella_phases.py:168 [6c7a316306]"}
-{"path":"skills/complete-umbrella/references/implement.md","kind":"absent","needle":"<absolute path","id":"ported test_complete_umbrella_phases.py:169 [ce35c697aa]"}
-{"path":"skills/complete-umbrella/references/implement.md","kind":"contains","needle":"Read `phase-common.md` in this directory in full before acting.","id":"ported test_complete_umbrella_phases.py:22 [cb1c4ca613]"}
-{"path":"skills/complete-umbrella/references/implement.md","kind":"contains","needle":"Read only `$SESSION_TMPDIR/design-brief.md` and `$SESSION_TMPDIR/leaf-issue.md`","id":"ported test_complete_umbrella_phases.py:52 [7f34034bfa]"}
-{"path":"skills/complete-umbrella/references/implement.md","kind":"contains","needle":"Do not repeat broad repository exploration.","id":"ported test_complete_umbrella_phases.py:55 [bc4e47a27d]"}
-{"path":"skills/complete-umbrella/references/phase-common.md","kind":"contains","needle":"Prefer `HANDOFF_FILE=<basename under $SESSION_TMPDIR>`","id":"ported test_complete_umbrella_phases.py:152 [0eba2997a4]"}
-{"path":"skills/complete-umbrella/references/phase-common.md","kind":"contains","needle":"Do not echo driver stdout, `SHIP_STATUS`","id":"ported test_complete_umbrella_phases.py:153 [836fbcd30d]"}
-{"path":"skills/complete-umbrella/references/phase-common.md","kind":"contains","needle":"Set `head_limit` on every `Grep` call.","id":"ported test_complete_umbrella_phases.py:27 [0e1330136c]"}
-{"path":"skills/complete-umbrella/references/phase-common.md","kind":"contains","needle":"`sed -n`, `grep -n`, or `grep -rn`","id":"ported test_complete_umbrella_phases.py:28 [8f90522bf4]"}
-{"path":"skills/complete-umbrella/references/phase-common.md","kind":"contains","needle":"Put independent tool calls in one assistant message.","id":"ported test_complete_umbrella_phases.py:29 [708478da43]"}
-{"path":"skills/complete-umbrella/references/phase-common.md","kind":"contains","needle":"Put any handoff over 2,000 tokens","id":"ported test_complete_umbrella_phases.py:30 [7cd05c1788]"}
-{"path":"skills/complete-umbrella/references/phase-common.md","kind":"contains","needle":"tail -20","id":"ported test_complete_umbrella_phases.py:31 [e4ef165e74]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"plan-block read","id":"ported test_complete_umbrella_phases.py:103 [c6b30d4ada]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"Do not replace or republish it.","id":"ported test_complete_umbrella_phases.py:104 [7aae55b96b]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"MALFORMED=<reason>","id":"ported test_complete_umbrella_phases.py:105 [4a0ab013c0]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"These are the only `needs-design` routes.","id":"ported test_complete_umbrella_phases.py:111 [323edc350d]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"absent","needle":"SHIP_STATUS=needs-design","id":"ported test_complete_umbrella_phases.py:116 [ba290257d5]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"PHASE_STATUS=needs-design","id":"ported test_complete_umbrella_phases.py:117 [dcc91316e1]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"HANDOFF_FILE=needs-design.md","id":"ported test_complete_umbrella_phases.py:118 [c822956949]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"absent","needle":"oversize_override","id":"ported test_complete_umbrella_phases.py:119 [e4138c8dd0]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"HANDOFF_FILE=design-brief.md","id":"ported test_complete_umbrella_phases.py:156 [1d38687f7b]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"Do not echo `SHIP_STATUS`","id":"ported test_complete_umbrella_phases.py:157 [e20ac940f3]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"absent","needle":"<absolute path to design-brief.md>","id":"ported test_complete_umbrella_phases.py:158 [eac3b26fd8]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"Read `phase-common.md` in this directory in full before acting.","id":"ported test_complete_umbrella_phases.py:22 [736126368e]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"exact_count","needle":"`AGENTS.md`","expected":1,"count_unit":"substring","id":"ported test_complete_umbrella_phases.py:37 [55ca962828]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"absent","needle":"Read `AGENTS.md`","id":"ported test_complete_umbrella_phases.py:38 [f4859dd4b6]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"Read `ARCHITECTURAL_INVARIANTS.md` and `ARCHITECTURAL_GUIDELINES.md` when present.","id":"ported test_complete_umbrella_phases.py:39 [fe23b6e6f9]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"`AGENTS.md` is already loaded through the `CLAUDE.md` import chain.","id":"ported test_complete_umbrella_phases.py:44 [ab98deb28a]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"It does not\nvalidate a durable plan.","id":"ported test_complete_umbrella_phases.py:88 [73222c4f70]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"named-block write","id":"ported test_complete_umbrella_phases.py:89 [761762d634]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"--marker plan","id":"ported test_complete_umbrella_phases.py:90 [529f22b3ed]"}
-{"path":"skills/complete-umbrella/references/recon-design.md","kind":"contains","needle":"bound the\n`[IMPLEMENTING]` change to the live leaf snapshot","id":"ported test_complete_umbrella_phases.py:91 [39d7cd1659]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"HANDOFF_FILE=ship-summary.md","id":"ported test_complete_umbrella_phases.py:168 [7175bfe883]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"absent","needle":"<absolute path","id":"ported test_complete_umbrella_phases.py:169 [7d69cb4424]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"ignore surrounding narration and cosmetic `HANDOFF_FILE` path slips","id":"ported test_complete_umbrella_phases.py:172 [1462160ce4]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"re-spawn that fixer in a fresh context up to two additional times","id":"ported test_complete_umbrella_phases.py:173 [372605528d]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"Read `phase-common.md` in this directory in full before acting.","id":"ported test_complete_umbrella_phases.py:22 [5eff0e301e]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"complete-umbrella ship-leaf","id":"ported test_complete_umbrella_phases.py:65 [afcf4540f8]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"refresh CI once every 300 seconds","id":"ported test_complete_umbrella_phases.py:66 [ce574614b2]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"`ci_failed`","id":"ported test_complete_umbrella_phases.py:67 [e99c75415d]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"absent","needle":"needs-orchestrator-finalize","id":"ported test_complete_umbrella_phases.py:68 [28f3f22a39]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"`needs_conflict_fix`","id":"ported test_complete_umbrella_phases.py:69 [dd40d4932d]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"conflict-fix.md","id":"ported test_complete_umbrella_phases.py:70 [d747f39dc6]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"Do not spawn a CI fixer when checks are pending or green.","id":"ported test_complete_umbrella_phases.py:71 [b37dd622d4]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"Do not spawn a conflict fixer unless the driver returned `needs_conflict_fix`.","id":"ported test_complete_umbrella_phases.py:73 [80fdb8dbeb]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"The driver's persisted state enforces the fix-attempt cap.","id":"ported test_complete_umbrella_phases.py:76 [4161ef252d]"}
-{"path":"skills/complete-umbrella/references/ship.md","kind":"contains","needle":"The driver's persisted state enforces the conflict-fix attempt cap.","id":"ported test_complete_umbrella_phases.py:77 [b936ffc145]"}
 {"path":"skills/debate/SKILL.md","kind":"contains","needle":"Require a terminal `converged`","id":"ported test_debate_skill_contract.py:100 [7cf9f489f1]"}
 {"path":"skills/debate/SKILL.md","kind":"contains","needle":"consecutive batches of up to 4","id":"ported test_debate_skill_contract.py:102 [2d071e5b98]"}
 {"path":"skills/debate/SKILL.md","kind":"contains","needle":"exactly `ceil(N/4)` `AskUserQuestion` calls","id":"ported test_debate_skill_contract.py:103 [bbc600a36a]"}
@@ -1887,6 +1734,8 @@
 {"id":"umbrella alias: hands its lifecycle context to /epic","path":"skills/umbrella/SKILL.md","kind":"contains","needle":"- args: --lifecycle-parent-context \"$CONTEXT_FILE\" $ARGUMENTS"}
 {"id":"audit-umbrella alias: forwards to /audit-epic","path":"skills/audit-umbrella/SKILL.md","kind":"contains","needle":"Try skill: \"audit-epic\" first (bare name). If no skill matches, try skill: \"larch:audit-epic\" (fully-qualified plugin name)."}
 {"id":"audit-umbrella alias: hands its lifecycle context to /audit-epic","path":"skills/audit-umbrella/SKILL.md","kind":"contains","needle":"- args: --lifecycle-parent-context \"$CONTEXT_FILE\" $ARGUMENTS"}
+{"id":"complete-umbrella alias: forwards to /implement-epic","path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"Try skill: \"implement-epic\" first (bare name). If no skill matches, try skill: \"larch:implement-epic\" (fully-qualified plugin name)."}
+{"id":"complete-umbrella alias: hands its lifecycle context to /implement-epic","path":"skills/complete-umbrella/SKILL.md","kind":"contains","needle":"- args: --lifecycle-parent-context \"$CONTEXT_FILE\" $ARGUMENTS"}
 {"id":"audit-epic: consumes a parent lifecycle context before parsing","path":"skills/audit-epic/SKILL.md","kind":"contains","needle":"${LIFECYCLE_PARENT_CONTEXT:+--lifecycle-parent-context \"$LIFECYCLE_PARENT_CONTEXT\"}"}
 {"id":"audit-epic: parses only the arguments after the parent lifecycle context","path":"skills/audit-epic/SKILL.md","kind":"contains","needle":"--arguments \"$AUDIT_ARGUMENTS\""}
 {"id":"umbrella alias: refuses the internal prepared-partition group","path":"skills/umbrella/SKILL.md","kind":"contains","needle":"If `$ARGUMENTS` contains `--prepared-root`, `--prepared-input-file`, `--prepared-deps-file`, or `--completion-sentinel`, refuse before invoking `/epic`"}

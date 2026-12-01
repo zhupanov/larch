@@ -190,48 +190,10 @@ without changing GitHub or repository state. The Rust adapter gathers its
 snapshot through typed GitHub, Git, filesystem, and in-process lint owners;
 callers enter through the verified bootstrap.
 
-`/complete-umbrella` enters Step 0 through one Rust-owned bootstrap call. The
-bootstrap composes the lifecycle, repository, resume, session setup,
-parent start, Write-hook sentinel, and model owners through `scripts/larch.sh`,
-then emits one validated KV block while retaining private diagnostic copies in
-the session tmpdir. Each failure names its stage and stops before a dependent
-stage can run.
-
-`/complete-umbrella` then launches one durable `run-leaves` bgjob for the current
-leaf set. Its Rust owner refreshes the graph once per normal iteration, verifies
-the prior child and selects the next leaf from that same snapshot, synchronizes
-clean `main`, and stops on the first bounded failure envelope. A transient
-Claude API child result stays inside that daemon: it waits for fixed Anthropic
-and GitHub endpoints with capped exponential backoff, retries the idempotent
-leaf reset with bounded backoff, and relaunches the same leaf from its existing
-handoff root. Probe rounds do not spend child attempts. The result environment
-records child, probe, transient-retry, reset, and wait counters. Prompt-side
-orchestration resumes only when the driver reaches the final audit state or the
-inner bounds produce a hard failure. A session-keyed pointer survives the
-invoking model session. Repeating the same command rebinds a live wait lease or
-resets and reselects a stale active leaf against the original tmpdir. See
-[Complete Umbrella Recovery](complete-umbrella-recovery.md).
-
-For every `/complete-umbrella` leaf, recon/design preserves an existing plan or
-writes one when absent, then produces the implementation brief. It returns a
-bounded `needs-design` outcome only for a malformed existing plan block or a
-leaf body with no discernible requested outcome, requirement, implementation
-task, or acceptance criterion. A missing plan, full M1/M2 grammar defect, leaf
-size, uncertainty, or cross-leaf sequencing concern does not block an
-otherwise actionable leaf. The prepare driver binds the `[IMPLEMENTING]`
-mutation to the live leaf snapshot without validating the plan contract. An
-eligible `needs-design` outcome occurs before that title or ship-state mutation
-and reports `/design <leaf>`. The parent clears a stale `[IMPLEMENTING]` prefix
-so the design lifecycle can admit the leaf.
-
-For a parent that names a Chief umbrella, the managed ship driver counts merge-base-to-head added
-non-generated Rust lines, including tests, immediately before queue submission
-or direct admin merge. A leaf above 1,500 lines emits an independently measured
-continue-with-warning advisory naming the leaf, PR, count, and limit; it does not
-stop the merge or require a plan mutation. The audit records closed historical
-leaves as report-only plan or Rust-budget evidence, never by fabricating a
-retrospective plan, approval, or deviation. See [Issue-Anchored Plan](issue-anchored-plan.md#complete-umbrella-leaf-admission-and-chief-migration-budget)
-for the exact count and evidence wire contract.
+The audit records closed historical Chief leaves as report-only plan or
+Rust-budget evidence, never by fabricating a retrospective plan, approval, or
+deviation. See [Issue-Anchored Plan](issue-anchored-plan.md#historical-chief-rust-line-budget-records)
+for the record's wire contract.
 
 Scheduled automation may archive the JSON and project it into one marker-keyed
 Chief issue comment. The workflow owns that write. See

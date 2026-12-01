@@ -41,7 +41,6 @@ const FAMILIES: &[&[&str]] = &[
     &["blocker", "all-open"],
     &["clarify", "state"],
     &["combine-issues", "fetch"],
-    &["complete-umbrella", "ship-leaf"],
     &["debate", "init"],
     &["decompose", "prepare"],
     &["deps", "fetch"],

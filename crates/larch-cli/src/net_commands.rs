@@ -65,11 +65,6 @@ pub fn wait_online_for(ceiling: Duration) -> Result<WaitOnlineResult, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Validate a caller's ceiling before any filesystem or network effect.
-pub fn validate_wait_online_ceiling(ceiling: Duration) -> Result<(), String> {
-    wait_online_policy(ceiling).map(|_policy| ())
-}
-
 fn wait_online_policy(ceiling: Duration) -> Result<WaitOnlinePolicy, String> {
     WaitOnlinePolicy::new(
         ceiling,

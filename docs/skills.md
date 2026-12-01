@@ -39,7 +39,6 @@ permissions or hooks only to silence the compatibility warning.
 - [`/file-bug`](#file-bug)
 - [`/cleanup`](#cleanup)
 - [`/combine-issues`](#combine-issues)
-- [`/complete-umbrella`](#complete-umbrella)
 - [`/debate`](#debate)
 - [`/deps`](#deps)
 - [`/design`](#design)
@@ -107,16 +106,6 @@ Remove stale larch session temp directories from `~/.cache/larch/sessions/`, `/t
 **Source**: [`skills/combine-issues/SKILL.md`](../skills/combine-issues/SKILL.md)
 
 Reduce open issue count by merging related open issues into combined ones (closing the sources), so fewer, broader issues mean fewer `/design` + `/implement` cycles. Candidate analysis is limited to the 100 most recent open issues. Good candidates share a code area, apply a similar change pattern across files, overlap in scope, or are small sequential dependencies. Post-combination `close-sources` comments include the durable `larch:combined-away` marker used by `/analyze-issues` combined-away docking; stale-only `close-stale` must not carry it. `--oos` switches to OOS mode: it operates only on issues whose title starts with `[OOS]`, checks each item for actuality and merit, discards stale items, stages low-merit rejections for approval, and proposes an aggressive combination scheme.
-
-### `/complete-umbrella`
-
-**Arguments**: `<umbrella-issue-N>`
-
-**Source**: [`skills/complete-umbrella/SKILL.md`](../skills/complete-umbrella/SKILL.md)
-
-Serially implement and merge every direct leaf of one existing managed umbrella. Fresh admission comes from the live reciprocal direct-leaf graph, not the `/epic` proposal marker, and requires at least one selectable leaf. One durable bgjob runs the Rust leaf-loop owner. A session-keyed pointer under `~/.cache/larch/sessions/` binds the repository, epic, tmpdir, current leaf and step, retry count, and bgjob step. Repeating `/complete-umbrella <N>` reattaches to a live wait or recovers a dead child against the same leaf handoff root. See [Complete Umbrella Recovery](complete-umbrella-recovery.md). Cursor sessions with co-installed `smarts` production guards require v2.0.3 or newer. Older guards can misclassify `--tmpdir` as PagerDuty access. A current classifier can also return the host-agnostic transient `guard is unavailable`; the skill retries only that exact denial once, then fails without requesting approval. Each normal iteration fetches the direct sub-issue graph and fresh native blocked-by edges once, uses that graph to verify the prior child and select the smallest-numbered unblocked idle open leaf, rejects an open parent blocker that is not a direct leaf, and synchronizes clean local `main` to `origin/main`. Open `[DESIGNING]`, `[DESIGNED]`, `[IMPLEMENTING]`, and open `[DONE]` leaves stay open but are excluded from candidacy. The owner then launches a thin orchestrator on the current Claude model with a fixed issue-number-only prompt, explicit tools, `dontAsk`, and slash commands disabled. The orchestrator reads no repository files. Its recon/design context preserves an existing plan or writes one when absent, then produces the implementation brief. Recon/design returns a bounded `needs-design` outcome only for a malformed existing plan block or a leaf body with no discernible requested outcome, requirement, implementation task, or acceptance criterion. A missing durable plan, full M1/M2 grammar defect, leaf size, uncertainty, or cross-leaf sequencing concern does not stop an otherwise actionable leaf. The prepare driver binds the active-title mutation to the live leaf snapshot without validating the plan contract. The owner clears only a stale `[IMPLEMENTING]` prefix left by an older run; idle and `[DESIGNED]` titles remain unchanged by that reset. The normal path continues through fresh implement, adversarial review, and ship contexts. Large handoffs stay in the session tmpdir. The deterministic ship driver polls CI every five minutes and launches a nested fixer only after failed checks. A typed orphan recovery continues only when an identity-bound whole-loop result and a fresh remote read prove the same direct leaf is already closed with its exact `[DONE]` title. Other non-zero children, malformed completion envelopes, failed remote lifecycle checks, dirty trees, non-main checkouts, stale main, graph deadlocks, or open orphan blockers write a bounded failed step, leaf, and reason envelope and stop the entire run.
-
-After all direct leaves close with exact `[DONE] [LEAF OF N]` titles, the invoking agent audits their combined implementation against the umbrella and every leaf on current `origin/main`. This audit stays inline because cross-leaf context is necessary to detect integration gaps. A concrete gap becomes one new exact leaf through `/issue`; a read-only preflight validates its confined caller-owned files before filing, and the attachment owner compares the live title and body with those files before adding and reading back both native graph relations. Selection and audit then repeat. Only a passing audit permits the freshness-checked parent title transition to `[DONE]` and a completed close.
 
 ### `/audit-epic`
 
@@ -395,6 +384,14 @@ Compatibility alias for [`/epic`](#epic), the skill's name before the epic renam
 **Source**: [`skills/audit-umbrella/SKILL.md`](../skills/audit-umbrella/SKILL.md)
 
 Compatibility alias for [`/audit-epic`](#audit-epic), the skill's name before the epic rename. `/audit-umbrella <arguments>` is equivalent to `/audit-epic <arguments>`. It stays until run logs show no use of it for 30 days.
+
+### `/complete-umbrella`
+
+**Arguments**: same as [`/implement-epic`](#implement-epic)
+
+**Source**: [`skills/complete-umbrella/SKILL.md`](../skills/complete-umbrella/SKILL.md)
+
+Compatibility alias for [`/implement-epic`](#implement-epic), which replaced the retired `/complete-umbrella` skill. `/complete-umbrella <arguments>` is equivalent to `/implement-epic <arguments>`; a leading `#` on an issue number is dropped. `/implement-epic` resumes an epic that `/complete-umbrella` left partly done and counts its closed leaves as done. The alias stays until run logs show no use of it for 30 days.
 
 ## Private skills
 

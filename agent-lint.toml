@@ -562,7 +562,6 @@ reason = "These orchestrators exceed the generic 500-line limit; progressive-dis
 [[lint.overrides]]
 files = [
   "skills/cleanup/SKILL.md",
-  "skills/complete-umbrella/SKILL.md",
   "skills/implement-epic/SKILL.md",
   "skills/debate/SKILL.md",
   "skills/difficulty-calibration/SKILL.md",
@@ -584,7 +583,6 @@ files = [
   "skills/block-issue/SKILL.md",
   "skills/file-bug/SKILL.md",
   "skills/combine-issues/SKILL.md",
-  "skills/complete-umbrella/SKILL.md",
   "skills/deps/SKILL.md",
   "skills/debate/SKILL.md",
   "skills/design/SKILL.md",
@@ -634,7 +632,6 @@ reason = "Backtick-quoted snake_case tokens in these prompts are state keys, fie
 
 [[lint.overrides]]
 files = [
-  "skills/complete-umbrella/SKILL.md",
   "skills/design/SKILL.md",
   "skills/implement/SKILL.md",
   "skills/research/SKILL.md",
@@ -680,7 +677,6 @@ files = [
   "skills/file-bug/SKILL.md",
   "skills/cleanup/SKILL.md",
   "skills/combine-issues/SKILL.md",
-  "skills/complete-umbrella/SKILL.md",
   "skills/deps/SKILL.md",
   "skills/debate/SKILL.md",
   "skills/design/SKILL.md",
@@ -741,7 +737,6 @@ files = [
   "skills/file-bug/SKILL.md",
   "skills/cleanup/SKILL.md",
   "skills/combine-issues/SKILL.md",
-  "skills/complete-umbrella/SKILL.md",
   "skills/deps/SKILL.md",
   "skills/debate/SKILL.md",
   "skills/design/SKILL.md",

@@ -39,7 +39,6 @@ ORCHESTRATORS=(
   "skills/file-bug/SKILL.md"  # invokes /issue via the Skill tool and continues to verify/cleanup/report
   "skills/triage/SKILL.md"  # invokes /block-issue and /issue, then verifies and cleans up
   "skills/epic/SKILL.md"  # invokes /issue and verifies its sentinel before graph wiring
-  "skills/complete-umbrella/SKILL.md"  # invokes /issue for audit gaps, then verifies and attaches
 )
 
 # Orchestrators that have the banner but no child Skill calls (use external
@@ -52,6 +51,7 @@ DELEGATORS=(
   "skills/im/SKILL.md"
   "skills/umbrella/SKILL.md"        # pure delegator: legacy alias for /epic
   "skills/audit-umbrella/SKILL.md"  # pure delegator: legacy alias for /audit-epic
+  "skills/complete-umbrella/SKILL.md"  # pure delegator: legacy alias for /implement-epic
   "skills/block-issue/SKILL.md"     # pure delegator: resolve node IDs + call addBlockedBy mutation; no post-delegation logic
 )
 

@@ -87,7 +87,7 @@ pub fn normal_issue(value: &str) -> Option<u64> {
 /// legacy tokens that predate both tables. Extend it whenever either table
 /// gains a state.
 pub const MANAGED_PREFIXES: [&str; 8] = [
-    "[DESIGNING] ",
+    DESIGNING_PREFIX,
     IMPLEMENTING_PREFIX,
     DONE_PREFIX,
     "[STALLED] ",
@@ -96,6 +96,9 @@ pub const MANAGED_PREFIXES: [&str; 8] = [
     "[IN PROGRESS] ",
     "[PLANNED] ",
 ];
+
+/// Open-issue title prefix written while `/design` is in flight.
+pub const DESIGNING_PREFIX: &str = "[DESIGNING] ";
 
 /// The prefix `/design` writes onto an issue it has finished planning.
 pub const DESIGNED_PREFIX: &str = "[DESIGNED] ";
