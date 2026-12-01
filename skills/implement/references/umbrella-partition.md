@@ -28,4 +28,4 @@ After the child returns, run:
   --issue "$ISSUE_NUMBER"
 ```
 
-Require exit zero, `UMBRELLA_COMPLETION_VERIFIED=true`, and exact `UMBRELLA_NUMBER=$ISSUE_NUMBER`. Missing context, invalid or stale artifacts, child failure, or failed verification leaves the original open and preserves session state. A verified split converts the original in place and ends the current implementation attempt before code, PR, or tracking-issue completion.
+Require exit zero, `UMBRELLA_COMPLETION_VERIFIED=true`, and exact `UMBRELLA_NUMBER=$REPO#$ISSUE_NUMBER`, the typed `owner/repo#N` epic reference. A bare number or any other value is a failed proof. Missing context, invalid or stale artifacts, child failure, or failed verification leaves the original open and preserves session state. A verified split converts the original in place and ends the current implementation attempt before code, PR, or tracking-issue completion.

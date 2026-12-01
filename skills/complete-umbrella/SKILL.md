@@ -167,7 +167,7 @@ If one or more concrete non-security gaps remain, choose one smallest independen
 Write these caller-owned files below `COMPLETE_UMBRELLA_TMPDIR`:
 
 - `gap-title.txt`: one plain title of at most 80 bytes, not beginning with `-`, and without any lifecycle, umbrella, or leaf prefix.
-- `gap-body.md`: its first line must be exactly `This is a leaf of umbrella #N. Read the umbrella in full before acting.`, with `N` replaced by the umbrella number. Follow it with evidence, scope, and testable acceptance criteria.
+- `gap-body.md`: its first line must be exactly `This is a leaf of epic #N. Read the epic in full before acting.`, with `N` replaced by the umbrella number. Follow it with evidence, scope, and testable acceptance criteria.
 
 If either file describes a security-sensitive gap or contains a secret, fail privately. Never run the public mutation.
 

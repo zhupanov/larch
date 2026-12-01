@@ -158,7 +158,7 @@ Write `$AUDIT_TMPDIR/proposal-input.json` as strict JSON:
 }
 ```
 
-Every residual gap appears in exactly one leaf `gap_ids` array. Each `gap_ids` value is the matching ledger entry `id`, never its `source_id`. Each leaf title is exactly `[LEAF OF <AUDIT_UMBRELLA>] <specific imperative title>`. Its first body line is exactly `This is a leaf of umbrella #<AUDIT_UMBRELLA>. Read the umbrella in full before acting.` It then contains `## Program context`, `## Problem`, `## Scope`, and `## Acceptance`. The `## Scope` section contains at least one numbered item that starts with `1.` followed by a space after optional indentation; bullets alone are invalid. Tie evidence to `AUDIT_DEFAULT_SHA`, current paths or symbols, and testable acceptance criteria. Do not include a `larch:plan` block.
+Every residual gap appears in exactly one leaf `gap_ids` array. Each `gap_ids` value is the matching ledger entry `id`, never its `source_id`. Each leaf title is exactly `[LEAF OF <AUDIT_UMBRELLA>] <specific imperative title>`. Its first body line is exactly `This is a leaf of epic #<AUDIT_UMBRELLA>. Read the epic in full before acting.` It then contains `## Program context`, `## Problem`, `## Scope`, and `## Acceptance`. The `## Scope` section contains at least one numbered item that starts with `1.` followed by a space after optional indentation; bullets alone are invalid. Tie evidence to `AUDIT_DEFAULT_SHA`, current paths or symbols, and testable acceptance criteria. Do not include a `larch:plan` block.
 
 For a dependency whose endpoint is a new leaf, set `kind` to `new` and use the exact SHA-256 identity of `title + "\\n" + body`. Write its exact title and body bytes to scratch files, then obtain the identity through:
 

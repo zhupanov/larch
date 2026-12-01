@@ -1120,14 +1120,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn managed_to_umbrella_conversion_is_atomic_and_field_scoped() {
+    async fn managed_to_epic_conversion_is_atomic_and_field_scoped() {
         let original = "Original body\n";
-        let converted = "Original body\n<!-- larch:umbrella-proposal -->\n";
+        let converted = "Original body\n<!-- larch:epic-proposal v1 -->\n";
         let (service, server) = service(vec![
             issue_response("[DESIGNING] Split", original, &[], "2026-07-19T00:00:00Z"),
             issue_response("[DESIGNING] Split", original, &[], "2026-07-19T00:00:00Z"),
-            issue_response("[UMBRELLA] Split", converted, &[], "2026-07-19T00:00:01Z"),
-            issue_response("[UMBRELLA] Split", converted, &[], "2026-07-19T00:00:01Z"),
+            issue_response("[EPIC] Split", converted, &[], "2026-07-19T00:00:01Z"),
+            issue_response("[EPIC] Split", converted, &[], "2026-07-19T00:00:01Z"),
         ]);
         let owner = IssueMutationOwner::new(&service);
         let cancellation = Cancellation::new();
@@ -1139,7 +1139,7 @@ mod tests {
                 IssueMutationField::Body,
                 IssueMutationField::UmbrellaConversion,
             ]),
-            Some("[UMBRELLA] Split"),
+            Some("[EPIC] Split"),
             Some(converted),
             None,
         );
@@ -1149,7 +1149,7 @@ mod tests {
             .await
             .expect("conversion succeeds");
         let mut invalid = request.clone();
-        invalid.title = Some(String::from("[UMBRELLA] Rewritten"));
+        invalid.title = Some(String::from("[EPIC] Rewritten"));
         assert_eq!(
             larch_core::verify_authorized_body_change(&invalid, &invalid, &before)
                 .expect_err("conversion must preserve its source title")
@@ -1159,8 +1159,8 @@ mod tests {
         let requests = server.finish().expect("stub finished");
         let edit: Value = serde_json::from_slice(&requests[2].body.bytes).expect("edit JSON");
 
-        assert_eq!(result.after.title, "[UMBRELLA] Split");
-        assert_eq!(edit["title"], "[UMBRELLA] Split");
+        assert_eq!(result.after.title, "[EPIC] Split");
+        assert_eq!(edit["title"], "[EPIC] Split");
         assert_eq!(edit["body"], converted);
         assert_eq!(
             requests
@@ -1174,7 +1174,7 @@ mod tests {
     #[tokio::test]
     async fn recordless_umbrella_adoption_is_atomic_and_keeps_the_external_title() {
         let original = "External context\n";
-        let adopted = "External context\n<!-- larch:umbrella-proposal -->\n";
+        let adopted = "External context\n<!-- larch:epic-proposal v1 -->\n";
         let title = "[UMBRELLA] External split";
         let (service, server) = service(vec![
             issue_response(title, original, &[], "2026-07-19T00:00:00Z"),
