@@ -995,4 +995,151 @@ impl GitLabClient {
             .and_then(Value::as_bool)
             .ok_or_else(|| malformed("GitLab returned no draft flag"))
     }
+
+    /// The notes of one work item (an epic's comments), oldest first.
+    ///
+    /// # Errors
+    /// Returns a typed error or a malformed-response error.
+    pub async fn work_item_notes(
+        &self,
+        id: GitLabWorkItemId,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabWorkItemNote>, GitLabError> {
+        let mut notes = Vec::new();
+        let mut after = Value::Null;
+        for _ in 0..NOTE_PAGES {
+            let data = self
+                .graphql(
+                    WORK_ITEM_NOTES_QUERY,
+                    json!({ "id": id.to_string(), "after": after }),
+                    Idempotency::Read,
+                    cancellation,
+                )
+                .await?;
+            let widgets = data
+                .pointer("/workItem/widgets")
+                .and_then(Value::as_array)
+                .ok_or_else(|| not_found("GitLab returned no such work item"))?;
+            let discussions = widgets.iter().find_map(|widget| widget.get("discussions"));
+            notes.extend(
+                discussions
+                    .and_then(|discussions| discussions.get("nodes"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|discussion| {
+                        discussion.pointer("/notes/nodes").and_then(Value::as_array)
+                    })
+                    .flatten()
+                    .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
+                    .map(work_item_note),
+            );
+            let next = discussions
+                .and_then(|discussions| discussions.get("pageInfo"))
+                .filter(|info| info.get("hasNextPage").and_then(Value::as_bool) == Some(true))
+                .and_then(|info| info.get("endCursor"))
+                .cloned();
+            match next {
+                Some(cursor) => after = cursor,
+                None => return Ok(notes),
+            }
+        }
+        Err(malformed(
+            "GitLab returned more note pages than larch reads",
+        ))
+    }
+
+    /// `createNote`: add a note to a work item. Returns the note's global id.
+    ///
+    /// # Errors
+    /// Refuses a quick-action-bearing body; returns `Rejected` when the
+    /// payload reports errors.
+    pub async fn create_work_item_note(
+        &self,
+        id: GitLabWorkItemId,
+        body: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<String, GitLabError> {
+        guard_body(body)?;
+        let input = json!({ "noteableId": id.to_string(), "body": body });
+        let data = self
+            .graphql(
+                CREATE_NOTE,
+                json!({ "input": input }),
+                Idempotency::Write,
+                cancellation,
+            )
+            .await?;
+        let payload = mutation_payload(data, "createNote")?;
+        payload
+            .pointer("/note/id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| malformed("GitLab returned no note id"))
+    }
+
+    /// `updateNote`: replace one note's body.
+    ///
+    /// # Errors
+    /// Refuses a quick-action-bearing body or a non-global id; returns
+    /// `Rejected` when the payload reports errors.
+    pub async fn update_work_item_note(
+        &self,
+        note: &str,
+        body: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        guard_body(body)?;
+        if !note.starts_with("gid://gitlab/") {
+            return Err(malformed("a note id is a GitLab global id"));
+        }
+        let input = json!({ "id": note, "body": body });
+        let data = self
+            .graphql(
+                UPDATE_NOTE,
+                json!({ "input": input }),
+                Idempotency::Write,
+                cancellation,
+            )
+            .await?;
+        mutation_payload(data, "updateNote").map(drop)
+    }
 }
+
+/// One work item note: its global id, author, and body.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitLabWorkItemNote {
+    pub id: String,
+    pub author: String,
+    pub author_id: u64,
+    pub body: String,
+}
+
+fn work_item_note(note: &Value) -> GitLabWorkItemNote {
+    let text = |pointer: &str| {
+        note.pointer(pointer)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let author_id = text("/author/id")
+        .strip_prefix("gid://gitlab/User/")
+        .and_then(|id| id.parse().ok())
+        .unwrap_or(0);
+    GitLabWorkItemNote {
+        id: text("/id"),
+        author: text("/author/username"),
+        author_id,
+        body: text("/body"),
+    }
+}
+
+/// Pages of discussions read from one work item.
+const NOTE_PAGES: usize = 50;
+const WORK_ITEM_NOTES_QUERY: &str = "query($id: WorkItemID!, $after: String) { workItem(id: $id) { widgets { \
+     ... on WorkItemWidgetNotes { discussions(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { notes(first: 100) { nodes { \
+     id body system author { id username } } } } } } } } }";
+const CREATE_NOTE: &str = "mutation($input: CreateNoteInput!) { createNote(input: $input) { \
+     note { id } errors } }";
+const UPDATE_NOTE: &str = "mutation($input: UpdateNoteInput!) { updateNote(input: $input) { \
+     note { id } errors } }";

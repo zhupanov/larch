@@ -1,0 +1,968 @@
+//! Table verbs: drafting, transitions, edits, the scheduler, briefs, logs,
+//! hand-backs, rounds, findings, and the waiting list.
+
+use super::{
+    AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
+    LogArgs, MoveArgs, Outcome, RoundPostArgs, Run, SetArgs, SplitArgs, StepArgs, StepOnlyArgs,
+    Verb, WaitingAddArgs, WaitingSettleArgs,
+    binding::{Pace, with_forge},
+    read_file,
+};
+use larch_core::implement_epic::{
+    blocks, brief, chore, draft,
+    forge::{ChangeState, RunForge},
+    found::{FoundKind, anomaly_entry, found_step, next_anomaly},
+    handback::{WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
+    ops::{ChildStatus, Op, add_step, apply, set_field, shared_status},
+    rounds, scheduler, skill_step,
+    table::{
+        FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
+        project_of,
+    },
+    utc_now, waiting, watch,
+};
+use std::{collections::BTreeMap, fs, path::Path};
+
+/// The phases an owner logs.
+const PHASES: [&str; 11] = [
+    "start", "handback", "wait", "pipeline", "escalate", "agreed", "merged", "end", "note", "ask",
+    "answer",
+];
+
+pub fn draft(args: &DraftArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let text = read_file(&args.file)?;
+    let epic = run.epic();
+    with_forge(&epic, async |forge, _| {
+        let (view, children) = epic_and_children(forge, &epic).await?;
+        let chores: std::collections::BTreeSet<String> = children
+            .iter()
+            .filter(|child| chore::is_chore(&child.body))
+            .map(|child| child.reference.clone())
+            .collect();
+        let no_skill_steps = args.no_skill_steps || draft::declares_no_skill_steps(&view.body);
+        let has_state = blocks::read_block(&view.body, "state").is_some();
+        let mut lines: Vec<String> = chores
+            .iter()
+            .map(|issue| format!("chore-child {issue}"))
+            .collect();
+        let table = match StateTable::parse(&text) {
+            Ok(table) => table,
+            Err(fault) => {
+                lines.push(format!("fault {fault}"));
+                return Ok(Outcome::with_code(lines, 1));
+            }
+        };
+        let check = draft::check(&table, &chores, no_skill_steps, has_state);
+        lines.extend(check.faults.iter().map(|fault| format!("fault {fault}")));
+        lines.extend(
+            check
+                .warnings
+                .iter()
+                .map(|warning| format!("warning {warning}")),
+        );
+        if !check.faults.is_empty() {
+            return Ok(Outcome::with_code(lines, 1));
+        }
+        run.save_table(&table)?;
+        if no_skill_steps {
+            run.write("no-skill-steps", "\n")?;
+        }
+        lines.push(format!(
+            "draft {} {}",
+            table.steps.len(),
+            check.warnings.len()
+        ));
+        Ok(Outcome::ok(lines))
+    })
+}
+
+pub fn split(args: &SplitArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let body = read_file(&args.body_file)?;
+    let epic = run.epic();
+    with_forge(&epic, async |forge, _| {
+        let mut table = run.table()?;
+        table.get_mut(&args.step)?;
+        let issue = forge
+            .create_issue(&args.project, &args.title, &body, &[])
+            .await
+            .map_err(|error| error.to_string())?;
+        forge
+            .add_child(&epic, &issue)
+            .await
+            .map_err(|error| error.to_string())?;
+        set_field(&mut table, &args.step, "issue", &issue, false)?;
+        run.save_table(&table)?;
+        Ok(Outcome::ok(vec![format!("split {} {issue}", args.step)]))
+    })
+}
+
+/// Write one child's status, reporting a refusal as a line.
+async fn write_status(forge: &dyn RunForge, issue: &str, status: ChildStatus) -> String {
+    match forge.set_status(issue, status).await {
+        Ok(()) => format!("status {issue} {}", status.as_str()),
+        Err(error) => format!("differs - {issue} status not written: {error}"),
+    }
+}
+
+pub fn step(args: &StepArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let op = Op::parse(&args.operation, args.argument.as_deref())?;
+    let epic = run.epic();
+    with_forge(&epic, async |forge, _| {
+        step_op(forge, &run, &args.step, &op).await
+    })
+}
+
+/// Apply one transition and write the child's wanted status.
+///
+/// # Errors
+/// Refuses a move the step's state does not allow, or an already-done PR that
+/// is not merged.
+pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Verb {
+    let mut table = run.table()?;
+    let mut lists = run.lists();
+    let issue = table.get(name).and_then(|step| step.issue.clone());
+    let comment = if let Op::AlreadyDone(pr) = op {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        if change.state != ChangeState::Merged {
+            return Err(format!("{pr} is not merged"));
+        }
+        let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
+        Some(format!(
+            "Done already by {pr} (merge commit {commit}); step `{name}` of the epic records it."
+        ))
+    } else {
+        None
+    };
+    let effect = apply(&mut table, &mut lists, name, op)?;
+    if *op == Op::Start {
+        run.step_dir(name)?;
+    }
+    run.save_table(&table)?;
+    run.save_lists(&lists)?;
+    let state = table.get(name).map_or(StepState::Todo, |step| step.state);
+    let mut lines = vec![format!("step {name} {state}")];
+    if let (Some(text), Some(issue)) = (comment, issue) {
+        forge
+            .post_comment(&issue, &text)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    if let Some((issue, status)) = effect.child {
+        lines.push(write_status(forge, &issue, status).await);
+    }
+    lines.extend(effect.kept);
+    Ok(Outcome::ok(lines))
+}
+
+/// Read the epic and its children.
+///
+/// # Errors
+/// Fails on a forge error.
+pub async fn epic_and_children(
+    forge: &dyn RunForge,
+    epic: &str,
+) -> Result<
+    (
+        larch_core::implement_epic::forge::EpicView,
+        Vec<larch_core::implement_epic::forge::Issue>,
+    ),
+    String,
+> {
+    let view = forge
+        .read_epic(epic)
+        .await
+        .map_err(|error| error.to_string())?;
+    let children = forge
+        .epic_children(epic)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok((view, children))
+}
+
+/// Split one `key=value` argument through the shared KV codec.
+fn pair(text: &str) -> Result<(String, String), String> {
+    larch_core::parse_single_kv_row(text, larch_core::ParseOptions::legacy())
+        .map(|row| (row.key().to_owned(), row.value().to_owned()))
+        .ok_or_else(|| format!("`{text}` is not `key=value`"))
+}
+
+/// Add a question row holding `holds`, logging it and keeping the run's
+/// question counter.
+///
+/// # Errors
+/// Names the file that could not be written.
+pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, String> {
+    let mut rows = run.waiting()?;
+    let added = waiting::add(
+        &mut rows,
+        WaitingKind::Question,
+        "",
+        holds,
+        why,
+        &utc_now(),
+        questions_given(run),
+    )?;
+    run.save_waiting(&rows)?;
+    note_question(run, &added)?;
+    Ok(added.reference)
+}
+
+pub fn set(args: &SetArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let mut table = run.table()?;
+    for field in &args.fields {
+        let (column, value) = pair(field)?;
+        set_field(&mut table, &args.step, &column, &value, args.force)?;
+    }
+    run.save_table(&table)?;
+    Ok(Outcome::ok(vec![format!("set {}", args.step)]))
+}
+
+pub fn add(args: &AddArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let mut table = run.table()?;
+    let kind =
+        StepKind::parse(&args.kind).ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
+    let mut step = Step::new(&args.step, kind, args.issue.as_deref());
+    step.blocked_by = list(args.blocked_by.as_deref().unwrap_or("-"));
+    step.merge_after = list(args.merge_after.as_deref().unwrap_or("-"));
+    step.note = args.note.as_deref().map_or_default(one_line);
+    if kind == StepKind::Skill && run.exists("no-skill-steps") {
+        return Err("the run is marked as having no skill steps".to_owned());
+    }
+    add_step(&mut table, step, args.first)?;
+    run.save_table(&table)?;
+    Ok(Outcome::ok(vec![format!("added {}", args.step)]))
+}
+
+pub fn next(run: &Run) -> Verb {
+    let table = run.table()?;
+    let waiting = run.waiting()?;
+    let mut running = run.lists().running;
+    // A scripted job of a live process holds its step without an agent.
+    for step in &table.steps {
+        let lock = run
+            .dir
+            .join("steps")
+            .join(&step.name)
+            .join(super::scripted::SCRIPT_LOCK);
+        let holder = fs::read_to_string(lock).unwrap_or_default();
+        if larch_core::implement_epic::landing::lock_pid(&holder).is_some_and(super::landing::alive)
+        {
+            larch_core::implement_epic::ops::add(&mut running, &step.name);
+        }
+    }
+    let settings = Run::settings()?;
+    let lines = scheduler::next(scheduler::Inputs {
+        table: &table,
+        waiting: &waiting,
+        running: &running,
+        agents: settings.agents,
+        draining: run.exists("draining"),
+        no_skill_steps: run.exists("no-skill-steps"),
+    })?;
+    Ok(Outcome::ok(lines))
+}
+
+/// The model each role runs on (section 3).
+const fn model(role: brief::Role) -> &'static str {
+    match role {
+        brief::Role::Reviewer => "fable",
+        _ => "opus",
+    }
+}
+
+/// The round a landing conflict or red CI left for a fixer, if any.
+fn fix_round(dir: &Path) -> Option<u32> {
+    fs::read_to_string(dir.join("fix-round"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn start_line(step: &Step, round: u32, fix_round: Option<u32>) -> String {
+    let pr = step.mr.first().map_or("-", String::as_str);
+    let head = step.head.first().map_or("-", String::as_str);
+    if let Some(fix) = fix_round {
+        return format!(
+            "Agreed at {head}, then red or in conflict at landing: start a fixer at round {fix} with findings-{fix}.md (merge the default branch in on a conflict)."
+        );
+    }
+    match step.state {
+        StepState::Todo => "New step: start at the default branch.".to_owned(),
+        StepState::Doing | StepState::Review if round > 1 => {
+            format!("In review at round {round}: continue at that round.")
+        }
+        StepState::Doing if step.mr.is_empty() => {
+            "An earlier session left the step under way with no PR recorded: look for an open PR and branch of the issue.".to_owned()
+        }
+        StepState::Doing if step.head.is_empty() => format!("PR {pr}: continue the implementation on its branch."),
+        StepState::Doing => format!("PR {pr} ready at {head}: wait for CI, then the first review."),
+        StepState::Agreed => format!(
+            "Agreed at {head}, then red or in conflict: start a fixer at round {round} with those findings."
+        ),
+        _ => format!("In review at round {round}: continue at that round."),
+    }
+}
+
+fn land_line(run: &Run, step: &Step) -> String {
+    let note = step.note.to_ascii_lowercase();
+    let check = ["before the merge", "after the merge", "around the merge"]
+        .iter()
+        .any(|phrase| note.contains(phrase));
+    if !step.merge_after.is_empty() || check {
+        let why = if step.merge_after.is_empty() {
+            "a check runs around the merge"
+        } else {
+            "it merges after other steps"
+        };
+        return format!("The driver lands this step ({why}): hand back `agreed`.");
+    }
+    let keep = if step.keeps_commits() {
+        " The step keeps its commits."
+    } else {
+        ""
+    };
+    format!(
+        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --run {} --step {}`.{keep}",
+        run.dir.display(),
+        step.name
+    )
+}
+
+fn dashed(items: &[String]) -> String {
+    if items.is_empty() {
+        "-".to_owned()
+    } else {
+        items.join(",")
+    }
+}
+
+/// The values every brief template may use.
+fn builtins(
+    run: &Run,
+    step: &Step,
+    dir: &Path,
+    description: &str,
+    (round, next): (u32, u32),
+    context: Option<&str>,
+) -> [(&'static str, String); 14] {
+    let context_line = context.map_or_else(String::new, |text| {
+        format!("\n**Context**: {}", one_line(text))
+    });
+    let note = if step.note.is_empty() {
+        "-"
+    } else {
+        &step.note
+    };
+    [
+        ("step", step.name.clone()),
+        ("epic", run.epic()),
+        ("run", run.dir.display().to_string()),
+        ("step_dir", dir.display().to_string()),
+        (
+            "issue",
+            step.issue.clone().unwrap_or_else(|| "-".to_owned()),
+        ),
+        (
+            "repo",
+            step.issue
+                .as_deref()
+                .and_then(project_of)
+                .unwrap_or("-")
+                .to_owned(),
+        ),
+        ("prs", dashed(&step.mr)),
+        ("heads", dashed(&step.head)),
+        ("description", description.to_owned()),
+        ("round", round.to_string()),
+        ("next", next.to_string()),
+        (
+            "note_line",
+            format!("**The step's note**: {note}{context_line}"),
+        ),
+        ("start_line", start_line(step, next, fix_round(dir))),
+        ("land_line", land_line(run, step)),
+    ]
+}
+
+pub fn brief(args: &BriefArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let role =
+        brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
+    let template = read_file(&args.template)?;
+    let table = run.table()?;
+    let step = table
+        .get(&args.step)
+        .ok_or_else(|| format!("no step `{}`", args.step))?;
+    let dir = run.step_dir(&args.step)?;
+    let mut values: BTreeMap<String, String> = BTreeMap::new();
+    for text in &args.values {
+        let (key, value) = pair(text)?;
+        values.insert(key, value);
+    }
+    let context = args.context_file.as_deref().map(read_file).transpose()?;
+    let findings = args.findings_file.as_deref().map(read_file).transpose()?;
+    for (key, text) in [("context", &context), ("findings", &findings)] {
+        if let Some(text) = text {
+            brief::refuse_rewrite(text).map_err(|error| format!("{key}: {error}"))?;
+            if template.contains(&format!("{{{{{key}}}}}")) {
+                values.insert(key.to_owned(), text.clone());
+            }
+        }
+    }
+    let (number, own_line) = if role == brief::Role::Owner {
+        let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+        let predecessor = step.state != StepState::Todo;
+        let (number, line) =
+            brief::owner_reason(&log, predecessor, args.why.as_deref(), &utc_now())?;
+        (number, Some(line))
+    } else {
+        (args.number.unwrap_or(1), None)
+    };
+    let description = brief::description(&args.step, role, number);
+    let names: Vec<String> = fs::read_dir(&dir).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    });
+    let next = rounds::next_round(names.iter().map(String::as_str));
+    let round = if role.is_worker() {
+        args.number.unwrap_or(next)
+    } else {
+        next
+    };
+    for (key, value) in builtins(
+        &run,
+        step,
+        &dir,
+        &description,
+        (round, next),
+        context.as_deref(),
+    ) {
+        if template.contains(&format!("{{{{{key}}}}}")) {
+            values.entry(key.to_owned()).or_insert(value);
+        }
+    }
+    let filled = brief::fill(&template, &values, &["context", "findings"])?;
+    let suffix = if number > 1 {
+        format!("-{number}")
+    } else {
+        String::new()
+    };
+    let path = dir.join(format!("brief-{}{suffix}.md", role.word()));
+    super::write_atomic(&path, &filled)?;
+    if let Some(line) = own_line {
+        run.log(&args.step, &line)?;
+    }
+    if matches!(role, brief::Role::Owner | brief::Role::Skill) {
+        // The step now has an agent: it holds a slot until its hand-back.
+        let mut lists = run.lists();
+        larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
+        run.save_lists(&lists)?;
+    }
+    Ok(Outcome::ok(vec![
+        format!("brief {}", path.display()),
+        format!("description {description}"),
+        format!("model {}", model(role)),
+        format!("prompt {}", brief::prompt_line(&path.display().to_string())),
+    ]))
+}
+
+pub fn log(args: &LogArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    if !PHASES.contains(&args.phase.as_str()) {
+        return Err(format!("unknown phase `{}`", args.phase));
+    }
+    run.log(
+        &args.step,
+        &waiting::log_line(&utc_now(), &args.phase, &args.text),
+    )?;
+    Ok(Outcome::ok(Vec::new()))
+}
+
+pub fn deadline(args: &DeadlineArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let minutes = watch::deadline_minutes(args.minutes, args.ci);
+    let now = Pace::real().now();
+    let due = now + i64::try_from(minutes * 60).unwrap_or(i64::MAX / 2);
+    let dir = run.step_dir(&args.step)?;
+    super::write_atomic(&dir.join("deadline"), &format!("{due} {minutes}\n"))?;
+    Ok(Outcome::ok(vec![format!(
+        "deadline {} {}",
+        args.step,
+        larch_core::implement_epic::utc_seconds(due)
+    )]))
+}
+
+pub fn record(args: &StepOnlyArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let dir = run.step_dir(&args.step)?;
+    let text = read_file(&dir.join("handback.md"))?;
+    let handback = parse_owner(&text, &args.step)?;
+    let epic = run.epic();
+    with_forge(&epic, async |forge, _| {
+        record_handback(forge, &run, &handback, &dir).await
+    })
+}
+
+async fn record_handback(
+    forge: &dyn RunForge,
+    run: &Run,
+    handback: &larch_core::implement_epic::handback::OwnerHandback,
+    dir: &Path,
+) -> Verb {
+    let mut table = run.table()?;
+    let mut lists = run.lists();
+    let mut rows = run.waiting()?;
+    let issue = table
+        .get(&handback.step)
+        .and_then(|step| step.issue.clone());
+    if let Some(pr) = &handback.done_by {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        if change.state != ChangeState::Merged {
+            return Err(format!("{pr} is not merged"));
+        }
+    }
+    let recorded = record_owner(&mut table, &mut lists, handback, &utc_now())?;
+    if let Some(row) = &recorded.approval {
+        let added = waiting::add(
+            &mut rows,
+            row.kind,
+            &row.reference,
+            &row.holds,
+            &row.why,
+            &row.since,
+            0,
+        )?;
+        write_logs(run, &added.logs)?;
+    }
+    run.save_table(&table)?;
+    run.save_lists(&lists)?;
+    run.save_waiting(&rows)?;
+    let _ = fs::remove_file(dir.join("deadline"));
+    let _ = fs::remove_file(dir.join("fix-round"));
+    let mut lines = recorded.lines;
+    if let (Some(pr), Some(issue)) = (&recorded.already_done, &issue) {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
+        let text = format!(
+            "Done already by {pr} (merge commit {commit}); step `{}` of the epic records it.",
+            handback.step
+        );
+        forge
+            .post_comment(issue, &text)
+            .await
+            .map_err(|error| error.to_string())?;
+        let status = shared_status(&table, issue);
+        lines.insert(0, write_status(forge, issue, status).await);
+    }
+    Ok(Outcome::ok(lines))
+}
+
+fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), String> {
+    for log in logs {
+        run.log(&log.step, &log.line)?;
+    }
+    Ok(())
+}
+
+pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
+    let text = if args.file.exists() {
+        read_file(&args.file)?
+    } else {
+        return Err(format!("{} does not exist", args.file.display()));
+    };
+    let counts: Vec<usize> = args
+        .counts
+        .split(',')
+        .map(|count| {
+            count
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| format!("`{count}` is not a count"))
+        })
+        .collect::<Result<_, _>>()?;
+    let claim = match (args.kind.as_str(), counts.as_slice()) {
+        ("findings", [blocking, not_blocking]) => WorkerClaim::Findings {
+            blocking: *blocking,
+            not_blocking: *not_blocking,
+        },
+        ("answers", [fixed, disputed, later]) => WorkerClaim::Answers {
+            fixed: *fixed,
+            disputed: *disputed,
+            later: *later,
+        },
+        _ => return Err("findings takes 2 counts and answers 3".to_owned()),
+    };
+    check_counts(&text, claim)?;
+    Ok(Outcome::ok(vec!["ok".to_owned()]))
+}
+
+pub fn round(dir: &Path) -> Verb {
+    let names: Vec<String> = fs::read_dir(dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    Ok(Outcome::ok(vec![
+        rounds::next_round(names.iter().map(String::as_str)).to_string(),
+    ]))
+}
+
+fn first_pr(run: &Run, step: &str) -> Result<String, String> {
+    run.table()?
+        .get(step)
+        .and_then(|step| step.mr.first().cloned())
+        .ok_or_else(|| format!("step `{step}` has no PR"))
+}
+
+pub fn round_post(args: &RoundPostArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    if !rounds::is_round_file_name(&args.file) {
+        return Err(format!("`{}` is not a round file name", args.file));
+    }
+    let content = read_file(&run.step_dir(&args.step)?.join(&args.file))?;
+    let body = rounds::compose_comment(&args.step, &args.file, &args.what, &content)?;
+    let pr = first_pr(&run, &args.step)?;
+    with_forge(&run.epic(), async |forge, _| {
+        forge
+            .post_comment(&pr, &body)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Outcome::ok(vec![format!("posted {} {pr}", args.file)]))
+    })
+}
+
+pub fn round_fetch(args: &StepOnlyArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let pr = first_pr(&run, &args.step)?;
+    let dir = run.step_dir(&args.step)?;
+    with_forge(&run.epic(), async |forge, _| {
+        let comments = forge
+            .comments(&pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        let marked: Vec<rounds::MarkedComment> = comments
+            .into_iter()
+            .map(|comment| rounds::MarkedComment {
+                author: comment.author,
+                trusted: comment.trusted,
+                body: comment.body,
+            })
+            .collect();
+        let present: Vec<String> = fs::read_dir(&dir).map_or_default(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        });
+        let restored = rounds::restore(&args.step, &marked, &present);
+        let mut lines = Vec::new();
+        for (file, content) in &restored.files {
+            super::write_atomic(&dir.join(file), content)?;
+            lines.push(format!("restored {file}"));
+        }
+        for ignored in &restored.ignored {
+            log_anomaly(
+                &run,
+                ignored,
+                &format!("round-fetch {}", args.step),
+                "ignored the comment",
+                "- a trade-off, not a bug",
+            )?;
+            lines.push(format!("ignored {ignored}"));
+        }
+        Ok(Outcome::ok(lines))
+    })
+}
+
+fn log_anomaly(
+    run: &Run,
+    what: &str,
+    place: &str,
+    instead: &str,
+    filed: &str,
+) -> Result<u32, String> {
+    let text = run.read("anomalies.md");
+    let number = next_anomaly(&text);
+    let mut updated = text;
+    if !updated.is_empty() && !updated.ends_with("\n\n") {
+        updated.push('\n');
+    }
+    updated.push_str(&anomaly_entry(number, what, place, instead, filed));
+    run.write("anomalies.md", &updated)?;
+    Ok(number)
+}
+
+pub fn skill_record(args: &StepOnlyArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let text = read_file(&run.step_dir(&args.step)?.join("handback.md"))?;
+    let handback = skill_step::parse(&text, &args.step)?;
+    let mut table = run.table()?;
+    let mut lists = run.lists();
+    let mut rows = run.waiting()?;
+    let moved = run.moved()?;
+    let next = skill_step::record(
+        &mut table,
+        &mut lists,
+        &mut rows,
+        &moved,
+        &handback,
+        &utc_now(),
+    )?;
+    run.save_table(&table)?;
+    run.save_lists(&lists)?;
+    run.save_waiting(&rows)?;
+    Ok(Outcome::ok(vec![next]))
+}
+
+pub fn found(args: &FoundArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let kind =
+        FoundKind::parse(&args.kind).ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
+    let body = read_file(&args.body_file)?;
+    let epic = run.epic();
+    with_forge(&epic, async |forge, _| {
+        file_found(forge, &run, args, kind, &body).await
+    })
+}
+
+async fn file_found(
+    forge: &dyn RunForge,
+    run: &Run,
+    args: &FoundArgs,
+    kind: FoundKind,
+    body: &str,
+) -> Verb {
+    let epic = run.epic();
+    let mut table = run.table()?;
+    let mut lines = Vec::new();
+    let existing = forge
+        .find_open_issue(&args.project, &args.title)
+        .await
+        .map_err(|error| error.to_string())?;
+    let issue = if let Some(issue) = existing {
+        forge
+            .post_comment(&issue, body)
+            .await
+            .map_err(|error| error.to_string())?;
+        lines.push(format!("commented {issue}"));
+        issue
+    } else {
+        let labels = if kind == FoundKind::Bug {
+            vec!["bug".to_owned()]
+        } else {
+            Vec::new()
+        };
+        forge
+            .create_issue(&args.project, &args.title, body, &labels)
+            .await
+            .map_err(|error| error.to_string())?
+    };
+    if let Err(error) = forge.add_child(&epic, &issue).await {
+        add_question(
+            run,
+            std::slice::from_ref(&args.step),
+            &format!("{issue} not adopted: {error}"),
+        )?;
+        lines.push(format!(
+            "differs {} {issue} not adopted: {error}",
+            args.step
+        ));
+    }
+    let mut found_rows = run.found()?;
+    if !found_rows.iter().any(|row| row.issue == issue) {
+        found_rows.push(FoundRow {
+            issue: issue.clone(),
+            step: args.step.clone(),
+            bug_of: args.bug_of.clone(),
+        });
+        run.save_found(&found_rows)?;
+    }
+    if !table.sharing(&issue).is_empty() {
+        lines.push(format!("found {} {issue} -", args.kind));
+        return Ok(Outcome::ok(lines));
+    }
+    let step = found_step(kind, &issue, &table)?;
+    let name = step.name.clone();
+    add_step(&mut table, step, true)?;
+    run.save_table(&table)?;
+    if kind == FoundKind::Person {
+        let mut rows = run.waiting()?;
+        let holds = list(args.holds.as_deref().unwrap_or("-"));
+        let added = waiting::add(
+            &mut rows,
+            WaitingKind::Person,
+            &name,
+            &holds,
+            &args.title,
+            &utc_now(),
+            0,
+        )?;
+        write_logs(run, &added.logs)?;
+        run.save_waiting(&rows)?;
+    }
+    lines.push(format!("found {} {issue} {name}", args.kind));
+    Ok(Outcome::ok(lines))
+}
+
+fn questions_given(run: &Run) -> u32 {
+    run.read("questions").trim().parse().unwrap_or(0)
+}
+
+fn note_question(run: &Run, added: &waiting::Added) -> Result<(), String> {
+    if let Some(number) = waiting::question_number(&added.reference) {
+        run.write(
+            "questions",
+            &format!("{}\n", number.max(questions_given(run))),
+        )?;
+    }
+    write_logs(run, &added.logs)
+}
+
+pub fn move_out(args: &MoveArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let epic = run.epic();
+    let table = run.table()?;
+    let step = table
+        .get(&args.step)
+        .ok_or_else(|| format!("no step `{}`", args.step))?;
+    let issue = step
+        .issue
+        .clone()
+        .ok_or("a step with no issue cannot move")?;
+    if step.state != StepState::Todo || !step.mr.is_empty() {
+        return Err("only a todo step with no PR can move".to_owned());
+    }
+    if table.steps.iter().any(|other| {
+        other.blocked_by.contains(&args.step) || other.merge_after.contains(&args.step)
+    }) {
+        return Err("another step depends on it".to_owned());
+    }
+    if table.sharing(&issue).len() > 1 || issue == epic || args.to.as_deref() == Some(epic.as_str())
+    {
+        return Err("a shared issue or the run's own epic cannot move".to_owned());
+    }
+    with_forge(&epic, async |forge, _| {
+        forge
+            .remove_child(&epic, &issue)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Some(to) = &args.to {
+            forge
+                .add_child(to, &issue)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        let mut table = run.table()?;
+        table.steps.retain(|step| step.name != args.step);
+        run.save_table(&table)?;
+        let mut moved = run.moved()?;
+        moved.push(MovedRow {
+            issue: issue.clone(),
+            to: args.to.clone(),
+        });
+        run.save_moved(&moved)?;
+        Ok(Outcome::ok(vec![format!(
+            "moved {issue} {}",
+            args.to.as_deref().unwrap_or("-")
+        )]))
+    })
+}
+
+pub fn anomaly(args: &AnomalyArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let settings = Run::settings()?;
+    let Some(repo) = settings.skill_bugs_repo else {
+        let number = log_anomaly(
+            &run,
+            &args.what,
+            &args.place,
+            &args.instead,
+            "- SKILL_BUGS_REPO is unset; named in the hand-back",
+        )?;
+        return Ok(Outcome::ok(vec![format!("anomaly A{number} -")]));
+    };
+    with_forge(&run.epic(), async |forge, _| {
+        let title = format!("/implement-epic: {}", one_line(&args.what));
+        let body = format!(
+            "What: {}\nWhere: {}\nInstead: {}\n",
+            args.what, args.place, args.instead
+        );
+        let filed = forge
+            .create_issue(&repo, &title, &body, &["bug".to_owned()])
+            .await
+            .map_err(|error| error.to_string())?;
+        let number = log_anomaly(&run, &args.what, &args.place, &args.instead, &filed)?;
+        Ok(Outcome::ok(vec![format!("anomaly A{number} {filed}")]))
+    })
+}
+
+pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let kind =
+        WaitingKind::parse(&args.kind).ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
+    let mut rows = run.waiting()?;
+    let added = waiting::add(
+        &mut rows,
+        kind,
+        &args.reference,
+        &list(&args.holds),
+        &args.why,
+        &utc_now(),
+        questions_given(&run),
+    )?;
+    run.save_waiting(&rows)?;
+    note_question(&run, &added)?;
+    let verb = if added.added { "added" } else { "kept" };
+    Ok(Outcome::ok(vec![format!(
+        "waiting {} {verb}",
+        added.reference
+    )]))
+}
+
+pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let mut rows = run.waiting()?;
+    let (row, logs) = waiting::settle(&mut rows, &args.reference, &args.answer, &utc_now())?;
+    run.save_waiting(&rows)?;
+    write_logs(&run, &logs)?;
+    park(&run, &row.holds)?;
+    Ok(Outcome::ok(vec![format!("settled {}", row.reference)]))
+}
+
+/// Record steps released from the waiting list that need a fresh agent.
+///
+/// # Errors
+/// Names the file that could not be written.
+pub fn park(run: &Run, steps: &[String]) -> Result<(), String> {
+    let mut parked = larch_core::implement_epic::table::parse_list(&run.read("parked"));
+    parked.extend(steps.iter().cloned());
+    run.write(
+        "parked",
+        &larch_core::implement_epic::table::render_list(&parked),
+    )
+}
+
+pub fn continuation(args: &FileArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let text = read_file(&args.file)?;
+    blocks::check_continuation(&text)?;
+    run.write("continue.md", &text)?;
+    Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
+}

@@ -1,0 +1,279 @@
+//! The configuration (section 22). Each setting is read from a
+//! `LARCH_IMPLEMENT_EPIC_<NAME>` environment variable; unset or blank keeps
+//! the default, and a malformed value is refused rather than guessed.
+
+/// One `/implement-epic` setting: its name and its default, as the docs list them.
+pub const SETTINGS: [(&str, &str); 12] = [
+    ("AGENTS", "12"),
+    ("TRIPWIRE", "20"),
+    ("TRIPWIRE_STEPS", "3"),
+    ("DRIVER_CONTEXT", "200000"),
+    ("CONTEXT", "150000"),
+    ("AWAIT_SECONDS", "150"),
+    ("AWAIT_POLL", "5"),
+    ("WATCH_SECONDS", "60"),
+    ("WAKE_SECONDS", "600"),
+    ("MERGE_METHOD", "squash,merge,rebase"),
+    ("LAND_LOCKS", "$TMPDIR/implement-epic-locks.<uid>"),
+    ("SKILL_BUGS_REPO", "-"),
+];
+
+/// The environment prefix of every setting.
+pub const ENV_PREFIX: &str = "LARCH_IMPLEMENT_EPIC_";
+
+/// Fixed limits the spec names but does not make configurable.
+pub mod limits {
+    /// A comment longer than this continues in a `:2` comment.
+    pub const COMMENT_SPLIT: usize = 65_000;
+    /// GitHub's cap on an issue body and on each comment.
+    pub const BODY_CAP: usize = 65_536;
+    /// A continuation has at most this many lines.
+    pub const CONTINUATION_LINES: usize = 60;
+    /// Fix rounds per finding before it escalates.
+    pub const ROUNDS_PER_FINDING: u32 = 2;
+    /// CI wait: poll, limit, infrastructure retries per job, no-CI probe.
+    pub const CI_POLL_SECONDS: u64 = 30;
+    pub const CI_LIMIT_SECONDS: u64 = 7_200;
+    pub const CI_INFRA_RETRIES: u32 = 2;
+    pub const CI_NONE_PROBE_SECONDS: u64 = 60;
+    /// A job is slow when it is more than this factor and this many seconds
+    /// over the base branch's same-named job.
+    pub const SLOW_FACTOR: u64 = 2;
+    pub const SLOW_SECONDS: u64 = 120;
+    /// Landing: tries, lock poll, lock note interval, merge-status wait.
+    pub const LANDING_TRIES: u32 = 5;
+    pub const LOCK_POLL_SECONDS: u64 = 10;
+    pub const LOCK_NOTE_SECONDS: u64 = 300;
+    pub const MERGE_STATUS_SECONDS: u64 = 300;
+    /// Post-merge wait on the default branch.
+    pub const POST_MERGE_SECONDS: u64 = 3_600;
+    /// Owner deadlines: the floor, and the floor with a CI wait.
+    pub const DEADLINE_MINUTES: u64 = 10;
+    pub const DEADLINE_CI_MINUTES: u64 = 30;
+    /// Agents measure their context every this many tool calls.
+    pub const MEASURE_EVERY_CALLS: u32 = 30;
+    /// The local-command timeout in seconds, set through the Bash parameter.
+    pub const LOCAL_COMMAND_SECONDS: u64 = 170;
+    /// A driver costs line is written at most this often, plus the last one.
+    pub const DRIVER_LINE_SECONDS: i64 = 600;
+}
+
+/// The resolved settings of one run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Settings {
+    pub agents: usize,
+    /// Dollars per step, in cents, for any tripwire average.
+    pub tripwire_cents: u64,
+    pub tripwire_steps: u64,
+    pub driver_context: u64,
+    pub context: u64,
+    pub await_seconds: u64,
+    pub await_poll: u64,
+    pub watch_seconds: u64,
+    pub wake_seconds: u64,
+    pub merge_method: Vec<MergeMethod>,
+    /// `None` keeps the default lock directory, resolved by the caller.
+    pub land_locks: Option<String>,
+    /// `None` logs the skill's own bugs only.
+    pub skill_bugs_repo: Option<String>,
+}
+
+/// A merge method a landing may try.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum MergeMethod {
+    Squash,
+    Merge,
+    Rebase,
+}
+
+impl MergeMethod {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Squash => "squash",
+            Self::Merge => "merge",
+            Self::Rebase => "rebase",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "squash" => Some(Self::Squash),
+            "merge" => Some(Self::Merge),
+            "rebase" => Some(Self::Rebase),
+            _ => None,
+        }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            agents: 12,
+            tripwire_cents: 2_000,
+            tripwire_steps: 3,
+            driver_context: 200_000,
+            context: 150_000,
+            await_seconds: 150,
+            await_poll: 5,
+            watch_seconds: 60,
+            wake_seconds: 600,
+            merge_method: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
+            land_locks: None,
+            skill_bugs_repo: None,
+        }
+    }
+}
+
+impl Settings {
+    /// Read every setting through `lookup`, given the name without its prefix.
+    ///
+    /// # Errors
+    /// Names the first malformed setting.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let value = |name: &str| {
+            lookup(&format!("{ENV_PREFIX}{name}"))
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
+        let number = |name: &str, default: u64| -> Result<u64, String> {
+            value(name).map_or(Ok(default), |text| {
+                text.parse::<u64>()
+                    .ok()
+                    .filter(|number| *number > 0)
+                    .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a positive integer"))
+            })
+        };
+        let defaults = Self::default();
+        let tripwire_cents = match value("TRIPWIRE") {
+            None => defaults.tripwire_cents,
+            Some(text) => parse_dollars(&text)
+                .filter(|cents| *cents > 0)
+                .ok_or_else(|| format!("{ENV_PREFIX}TRIPWIRE must be a positive dollar amount"))?,
+        };
+        let merge_method = match value("MERGE_METHOD") {
+            None => defaults.merge_method,
+            Some(text) => parse_merge_methods(&text).ok_or_else(|| {
+                format!("{ENV_PREFIX}MERGE_METHOD must list squash, merge, rebase")
+            })?,
+        };
+        Ok(Self {
+            agents: usize::try_from(number("AGENTS", 12)?).unwrap_or(usize::MAX),
+            tripwire_cents,
+            tripwire_steps: number("TRIPWIRE_STEPS", 3)?,
+            driver_context: number("DRIVER_CONTEXT", 200_000)?,
+            context: number("CONTEXT", 150_000)?,
+            await_seconds: number("AWAIT_SECONDS", 150)?,
+            await_poll: number("AWAIT_POLL", 5)?,
+            watch_seconds: number("WATCH_SECONDS", 60)?,
+            wake_seconds: number("WAKE_SECONDS", 600)?,
+            merge_method,
+            land_locks: value("LAND_LOCKS"),
+            skill_bugs_repo: value("SKILL_BUGS_REPO"),
+        })
+    }
+}
+
+/// Parse `12`, `12.5`, or `$12.50` into cents.
+#[must_use]
+pub fn parse_dollars(text: &str) -> Option<u64> {
+    let text = text.trim().trim_start_matches('$');
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty() || fraction.len() > 2 || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let cents = format!("{fraction:0<2}").parse::<u64>().ok()?;
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(100)?
+        .checked_add(cents)
+}
+
+/// Render cents as dollars with two decimals.
+#[must_use]
+pub fn dollars(cents: u64) -> String {
+    format!("{}.{:02}", cents / 100, cents % 100)
+}
+
+/// Parse a comma list of merge methods: each known, none repeated.
+#[must_use]
+pub fn parse_merge_methods(text: &str) -> Option<Vec<MergeMethod>> {
+    let mut methods = Vec::new();
+    for word in text.split(',').map(str::trim) {
+        let method = MergeMethod::parse(word)?;
+        if methods.contains(&method) {
+            return None;
+        }
+        methods.push(method);
+    }
+    Some(methods)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| (format!("{ENV_PREFIX}{key}"), (*value).to_owned()))
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    #[test]
+    fn defaults_hold_without_settings() {
+        assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
+        assert_eq!(SETTINGS.len(), 12);
+    }
+
+    #[test]
+    fn settings_parse_and_refuse_malformed_values() {
+        let settings = Settings::from_lookup(lookup(&[
+            ("AGENTS", "3"),
+            ("TRIPWIRE", "$7.5"),
+            ("MERGE_METHOD", "merge, squash"),
+            ("SKILL_BUGS_REPO", "me/bugs"),
+            ("LAND_LOCKS", " "),
+        ]))
+        .expect("settings");
+        assert_eq!(settings.agents, 3);
+        assert_eq!(settings.tripwire_cents, 750);
+        assert_eq!(
+            settings.merge_method,
+            [MergeMethod::Merge, MergeMethod::Squash]
+        );
+        assert_eq!(settings.skill_bugs_repo.as_deref(), Some("me/bugs"));
+        assert_eq!(settings.land_locks, None);
+        for (name, value) in [
+            ("AGENTS", "0"),
+            ("AGENTS", "x"),
+            ("TRIPWIRE", "1.234"),
+            ("TRIPWIRE", "0"),
+            ("MERGE_METHOD", "squash,squash"),
+            ("MERGE_METHOD", "fast"),
+        ] {
+            assert!(
+                Settings::from_lookup(lookup(&[(name, value)])).is_err(),
+                "{name}={value}"
+            );
+        }
+    }
+
+    #[test]
+    fn dollars_round_trip() {
+        assert_eq!(parse_dollars("20"), Some(2_000));
+        assert_eq!(parse_dollars("0.05"), Some(5));
+        assert_eq!(parse_dollars("x"), None);
+        assert_eq!(parse_dollars("1.x"), None);
+        assert_eq!(parse_dollars(".5"), None);
+        assert_eq!(dollars(2_005), "20.05");
+        assert_eq!(MergeMethod::Rebase.as_str(), "rebase");
+    }
+}

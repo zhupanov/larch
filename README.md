@@ -166,6 +166,12 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
     <tr><td colspan="2">Create one or more GitHub or GitLab issues with LLM-based semantic duplicate detection and inter-issue blocker-dependency analysis over at most the 100 newest issue records. Every new issue is assigned to the user authenticated in <code>gh</code> (or <code>glab</code> on a GitLab <code>origin</code>), and a GitLab project without blocking links refuses dependency edges before anything is created. <code>--no-dedup</code> skips both passes; <code>--no-dep-llm</code> keeps dedup but skips the LLM dependency pass. One Rust batch owner handles deterministic ordering, creates, dependency wiring, rollback, transitive skips, and counters. Batch/wiring flags (<code>--input-file</code>, <code>--body-file</code>, <code>--blocked-by-issue</code>, <code>--intra-batch-deps-file</code>, <code>--sentinel-file</code>) are used mainly by calling skills.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
+      <td><a href="docs/skills.md#implement-epic"><code>/implement-epic</code></a></td>
+      <td><code>&lt;owner/repo#N | N | group&amp;IID | epic URL&gt; [&lt;continuation file&gt;]</code></td>
+    </tr>
+    <tr><td colspan="2">Drive one epic's plan of steps (children possibly cross-repo, on GitHub or GitLab) to merged PRs as a DAG, up to 12 steps at a time, across a chain of fresh sessions that each start from the epic alone. Every PR except pure formatter output is reviewed to agreement by agents other than its author. Each session's cost is recorded in the epic, and a cost tripwire stops the run. See <a href="docs/implement-epic.md">docs/implement-epic.md</a>.</td></tr>
+    <tr><td colspan="2"><hr></td></tr>
+    <tr>
       <td><a href="docs/skills.md#epic"><code>/epic</code></a></td>
       <td><code>[--skip-approve|-s] [--no-dedup] [--group GROUP_PATH] &lt;issue-N | group&amp;N | description&gt;</code></td>
     </tr>

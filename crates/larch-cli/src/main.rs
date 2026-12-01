@@ -100,6 +100,7 @@ mod implement_closeout_commands;
 mod implement_commands;
 mod implement_commit_route_commands;
 mod implement_dispatch_commands;
+mod implement_epic_commands;
 mod implement_finalize_commands;
 mod implement_launcher_commands;
 mod implement_leg_commands;
@@ -211,6 +212,7 @@ use complete_umbrella_commands::CompleteUmbrellaCommand;
 use developer_tooling_commands::{AliasCommand, ResidualBashCommand, VerifyCommand};
 use external_defaults_commands::ExternalDefaultsCommand;
 use git_commands::GitCommand;
+use implement_epic_commands::ImplementEpicCommand;
 use net_commands::NetCommand;
 use plan_review_commands::PlanReviewCommand;
 use rebalance_tests::RebalanceTestsCommand;
@@ -297,6 +299,9 @@ enum Domain {
     /// Audit one managed epic and reconcile its exhaustive corrective batch.
     #[command(subcommand, name = "audit-epic", alias = "audit-umbrella")]
     AuditEpic(AuditEpicCommand),
+    /// Drive one epic's plan of steps to done across fresh sessions (`/implement-epic`).
+    #[command(subcommand, name = "implement-epic")]
+    ImplementEpic(ImplementEpicCommand),
     /// Combine related issues while preserving their dependency graph.
     #[command(subcommand, name = "combine-issues")]
     CombineIssues(CombineIssuesCommand),
@@ -3094,6 +3099,7 @@ fn run(
             }
         }),
         Domain::AuditEpic(command) => Ok(audit_epic_commands::run(command)),
+        Domain::ImplementEpic(command) => Ok(implement_epic_commands::run(command)),
         Domain::CompleteUmbrella(command) => Ok(complete_umbrella_commands::run(command)),
         Domain::Net(command) => Ok(net_commands::run(command)),
         Domain::DirtyTree(command) => Ok(match command {

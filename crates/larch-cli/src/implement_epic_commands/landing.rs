@@ -1,0 +1,1054 @@
+//! CI on one commit, the landing, its recording, and the post-merge check
+//! (section 9).
+
+use super::{
+    CiWaitArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, StepOnlyArgs, Verb,
+    binding::{Pace, with_forge},
+    read_file,
+    scripted::{GitWorkspace, Workspace},
+    steps::step_op,
+};
+use larch_core::implement_epic::{
+    ci::{self, CiVerdict, Decision},
+    forge::{ChangeState, ForgeKind, MergeResult, Mergeability, RunForge, UpdateResult},
+    landing::{Outcome as Landing, lock_line, lock_name, lock_pid, merge_methods, same_change},
+    ops::{Op, write_heads},
+    settings::{MergeMethod, Settings, limits},
+    table::{Step, StepState, project_of},
+    utc_now, waiting,
+};
+use std::fmt::Write as _;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// The result of waiting for CI on one commit.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CiResult {
+    pub verdict: CiVerdict,
+    pub lines: Vec<String>,
+}
+
+fn fetch_related(path: &str) -> bool {
+    path == ".gitmodules"
+        || path == ".lfsconfig"
+        || path == ".gitattributes"
+        || path.starts_with(".githooks/")
+}
+
+/// Wait for CI on `head` of `pr` (section 9.1): a 30 s poll and a 2 h limit.
+///
+/// # Errors
+/// Fails when the PR's head is no longer `head`, the PR is closed, or the
+/// limit passes.
+pub async fn ci_wait(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    pr: &str,
+    head: &str,
+) -> Result<CiResult, String> {
+    let project = project_of(pr)
+        .ok_or_else(|| format!("`{pr}` is no PR"))?
+        .to_owned();
+    let settings = forge
+        .settings(&project)
+        .await
+        .map_err(|error| error.to_string())?;
+    let start = pace.now();
+    let mut retries: BTreeMap<String, u32> = BTreeMap::new();
+    let mut rerun = Vec::new();
+    loop {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        if change.state == ChangeState::Closed {
+            return Err(format!("{pr} is closed"));
+        }
+        if change.state == ChangeState::Open && change.head != head {
+            return Err(format!("{pr}'s head is no longer {head}"));
+        }
+        let checks = forge
+            .checks(&project, head)
+            .await
+            .map_err(|error| error.to_string())?;
+        let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
+        match ci::decide(&checks, &retries, elapsed, settings.requires_checks) {
+            Decision::Final(verdict) => {
+                let base = if verdict == CiVerdict::Green {
+                    forge
+                        .base_durations(&project, &change.base)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    BTreeMap::new()
+                };
+                let diff = forge
+                    .diff(&project, &change.base, head)
+                    .await
+                    .unwrap_or_default();
+                let fetch_changed = diff.keys().any(|path| fetch_related(path));
+                let lines = ci::render(verdict, &checks, &rerun, &base, &change.url, fetch_changed);
+                return Ok(CiResult { verdict, lines });
+            }
+            Decision::Retry(jobs) => {
+                for job in jobs {
+                    forge
+                        .retry_job(&project, &job.job)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    *retries.entry(job.label()).or_default() += 1;
+                    rerun.push(job);
+                }
+            }
+            Decision::Wait => {}
+        }
+        if elapsed >= limits::CI_LIMIT_SECONDS {
+            return Err(format!(
+                "CI on {head} did not finish within {} s",
+                limits::CI_LIMIT_SECONDS
+            ));
+        }
+        pace.sleep(limits::CI_POLL_SECONDS).await;
+    }
+}
+
+pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, pace| {
+        let result = ci_wait(forge, pace, &args.pr, &args.head).await?;
+        Ok(Outcome::ok(result.lines))
+    })
+}
+
+/// The current user's id: the owner of the run directory this process made.
+fn uid(run: &Run) -> u32 {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::metadata(&run.dir).map_or(0, |metadata| metadata.uid())
+}
+
+/// The machine-wide lock directory.
+fn lock_dir(settings: &Settings, run: &Run) -> PathBuf {
+    if let Some(dir) = &settings.land_locks {
+        return PathBuf::from(dir);
+    }
+    let base = std::env::var("TMPDIR")
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .unwrap_or_else(|| "/tmp".to_owned());
+    PathBuf::from(base).join(format!("implement-epic-locks.{}", uid(run)))
+}
+
+pub(super) fn alive(pid: u32) -> bool {
+    i32::try_from(pid)
+        .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok())
+}
+
+/// Try once to take `path`: create it, or take it over from a dead holder by
+/// an atomic rename. Returns whether this process now holds it.
+pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
+    // The lock appears whole: its line is written first, then hard-linked in.
+    let temporary = path.with_extension(format!("new-{}", std::process::id()));
+    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    let linked = fs::hard_link(&temporary, path);
+    let _ = fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => return Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    let holder = fs::read_to_string(path).unwrap_or_default();
+    if lock_pid(&holder).is_some_and(alive) {
+        return Ok(false);
+    }
+    // Take over a dead holder's lock: only one process renames it away, and
+    // every process then competes again to create it.
+    let stale = path.with_extension(format!("stale-{}", std::process::id()));
+    if fs::rename(path, &stale).is_ok() {
+        if lock_pid(&fs::read_to_string(&stale).unwrap_or_default()).is_some_and(alive) {
+            let _ = fs::rename(&stale, path);
+            return Ok(false);
+        }
+        let _ = fs::remove_file(&stale);
+    }
+    let temporary = path.with_extension(format!("new-{}", std::process::id()));
+    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    let linked = fs::hard_link(&temporary, path);
+    let _ = fs::remove_file(&temporary);
+    Ok(linked.is_ok())
+}
+
+/// Remove a lock only when this landing holds it.
+pub(super) fn unlock(path: &Path, line: &str) {
+    if fs::read_to_string(path).unwrap_or_default() == line {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Hold the machine-wide lock of one repository, logging a note every 5
+/// minutes while waiting.
+async fn acquire(
+    pace: &Pace,
+    run: &Run,
+    step: &str,
+    path: &Path,
+    line: &str,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let start = pace.now();
+    let mut noted = start;
+    while !try_lock(path, line)? {
+        if pace.now() - noted >= i64::try_from(limits::LOCK_NOTE_SECONDS).unwrap_or(300) {
+            noted = pace.now();
+            let holder = fs::read_to_string(path).unwrap_or_default();
+            run.log(
+                step,
+                &waiting::log_line(
+                    &utc_now(),
+                    "wait",
+                    &format!("landing lock held by {}", holder.trim()),
+                ),
+            )?;
+        }
+        pace.sleep(limits::LOCK_POLL_SECONDS).await;
+    }
+    Ok(())
+}
+
+/// One landing's context.
+struct Lander<'a> {
+    forge: &'a dyn RunForge,
+    pace: &'a Pace,
+    run: &'a Run,
+    workspace: &'a dyn Workspace,
+    step: Step,
+    settings: Settings,
+    red: Vec<String>,
+}
+
+/// One PR's landing state.
+struct Attempt {
+    pr: String,
+    expected: String,
+    agreed: String,
+    merge_commit: Option<String>,
+}
+
+enum Next {
+    Again,
+    Done(Option<Landing>),
+}
+
+impl Lander<'_> {
+    fn log(&self, phase: &str, text: &str) -> Result<(), String> {
+        self.run
+            .log(&self.step.name, &waiting::log_line(&utc_now(), phase, text))
+    }
+
+    async fn same_change(
+        &self,
+        project: &str,
+        base: &str,
+        left: &str,
+        right: &str,
+    ) -> Result<bool, String> {
+        let left = self
+            .forge
+            .diff(project, base, left)
+            .await
+            .map_err(|error| error.to_string())?;
+        let right = self
+            .forge
+            .diff(project, base, right)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(same_change(&left, &right))
+    }
+
+    /// Wait for CI on the expected head; `Some` ends the landing.
+    async fn ci_settled(
+        &mut self,
+        attempt: &Attempt,
+        allow_none: bool,
+    ) -> Result<Option<Landing>, String> {
+        self.log(
+            "wait",
+            &format!("CI on {} {}", attempt.pr, attempt.expected),
+        )?;
+        let result = ci_wait(self.forge, self.pace, &attempt.pr, &attempt.expected).await?;
+        match result.verdict {
+            CiVerdict::Green => Ok(None),
+            CiVerdict::None if allow_none => Ok(None),
+            CiVerdict::None => Ok(Some(Landing::ReviewRequired {
+                pr: attempt.pr.clone(),
+                why: "no CI and the repo does not merge without checks".to_owned(),
+            })),
+            verdict => {
+                let first = result.lines.first().cloned().unwrap_or_default();
+                let mut words = first.split(' ').skip(1);
+                let status = if verdict == CiVerdict::Manual {
+                    "manual"
+                } else {
+                    words.next().unwrap_or("failed")
+                };
+                let url = first.split(' ').nth(2).unwrap_or("-").to_owned();
+                self.red.extend(result.lines.into_iter().skip(1));
+                Ok(Some(Landing::Red {
+                    pr: attempt.pr.clone(),
+                    status: status.to_owned(),
+                    url,
+                }))
+            }
+        }
+    }
+
+    async fn bring_base_in(
+        &mut self,
+        attempt: &mut Attempt,
+        change_base: &str,
+        branch: &str,
+    ) -> Result<Next, String> {
+        let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        let may_rebase = !self.step.keeps_commits() && self.forge.kind() == ForgeKind::GitLab;
+        let mut timeouts = 0;
+        loop {
+            let result = self
+                .forge
+                .update_branch(&attempt.pr, &attempt.expected, may_rebase)
+                .await
+                .map_err(|error| error.to_string())?;
+            match result {
+                UpdateResult::Updated(head) => {
+                    return self.adopt(attempt, &project, change_base, head).await;
+                }
+                UpdateResult::Timeout if timeouts == 0 => timeouts += 1,
+                UpdateResult::Timeout => {
+                    return Ok(Next::Done(Some(conflict(
+                        attempt,
+                        "the update timed out twice",
+                    ))));
+                }
+                UpdateResult::Conflict => {
+                    return Ok(Next::Done(Some(conflict(
+                        attempt,
+                        "the base does not merge cleanly",
+                    ))));
+                }
+                UpdateResult::Unavailable => {
+                    let settings = self
+                        .forge
+                        .settings(&project)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    if !self
+                        .workspace
+                        .merge_in(&settings.clone_url, branch, change_base)
+                        .await?
+                    {
+                        return Ok(Next::Done(Some(conflict(
+                            attempt,
+                            "the base does not merge cleanly",
+                        ))));
+                    }
+                    let head = self
+                        .forge
+                        .read_change(&attempt.pr)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .head;
+                    return self.adopt(attempt, &project, change_base, head).await;
+                }
+            }
+        }
+    }
+
+    async fn adopt(
+        &mut self,
+        attempt: &mut Attempt,
+        project: &str,
+        base: &str,
+        head: String,
+    ) -> Result<Next, String> {
+        if !self
+            .same_change(project, base, &attempt.agreed, &head)
+            .await?
+        {
+            return Ok(Next::Done(Some(conflict(
+                attempt,
+                "the new head makes another change",
+            ))));
+        }
+        attempt.expected = head;
+        if let Some(end) = self.ci_settled(attempt, true).await? {
+            return Ok(Next::Done(Some(end)));
+        }
+        Ok(Next::Again)
+    }
+
+    async fn try_merge(&self, attempt: &mut Attempt, queue: bool) -> Result<Next, String> {
+        let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        let repo = self
+            .forge
+            .settings(&project)
+            .await
+            .map_err(|error| error.to_string())?;
+        if queue {
+            return match self.forge.enqueue(&attempt.pr, &attempt.expected).await {
+                Ok(MergeResult::Queued) => self.await_queue(attempt).await,
+                other => Ok(Next::Done(self.merged(attempt, other)?)),
+            };
+        }
+        let order: Vec<MergeMethod> = if self.forge.kind() == ForgeKind::GitLab {
+            repo.methods.clone()
+        } else {
+            self.settings.merge_method.clone()
+        };
+        let methods = merge_methods(&order, &repo.methods, self.step.keeps_commits())
+            .map_err(|why| why.trim_start_matches("blocked ").to_owned());
+        let methods = match methods {
+            Ok(methods) => methods,
+            Err(why) => return Ok(Next::Done(Some(Landing::Blocked(why)))),
+        };
+        for method in methods {
+            let result = self
+                .forge
+                .merge(&attempt.pr, &attempt.expected, method)
+                .await;
+            if matches!(result, Ok(MergeResult::MethodNotAllowed)) {
+                continue;
+            }
+            return Ok(Next::Done(self.merged(attempt, result)?).or_again());
+        }
+        Ok(Next::Done(Some(Landing::Blocked(
+            "no merge method was allowed".to_owned(),
+        ))))
+    }
+
+    /// Re-read a change until the forge has settled its mergeability, within
+    /// the merge-status wait (GitHub reports `unknown` briefly after a push).
+    async fn settled_mergeability(
+        &self,
+        pr: &str,
+    ) -> Result<larch_core::implement_epic::forge::ChangeRequest, String> {
+        let start = self.pace.now();
+        loop {
+            let change = self
+                .forge
+                .read_change(pr)
+                .await
+                .map_err(|error| error.to_string())?;
+            let waited = u64::try_from(self.pace.now() - start).unwrap_or(0);
+            if change.mergeable != Mergeability::Pending || waited >= limits::MERGE_STATUS_SECONDS {
+                return Ok(change);
+            }
+            self.pace.sleep(limits::LOCK_POLL_SECONDS).await;
+        }
+    }
+
+    /// Wait for the merge queue's merge, within the CI wait's limit.
+    async fn await_queue(&self, attempt: &mut Attempt) -> Result<Next, String> {
+        let start = self.pace.now();
+        loop {
+            let change = self
+                .forge
+                .read_change(&attempt.pr)
+                .await
+                .map_err(|error| error.to_string())?;
+            match (change.state, &change.mergeable) {
+                (ChangeState::Merged, _) => {
+                    let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
+                    self.log("merged", &format!("{} {commit}", attempt.pr))?;
+                    attempt.merge_commit = Some(commit);
+                    return Ok(Next::Done(None));
+                }
+                (ChangeState::Closed, _) => {
+                    return Ok(Next::Done(Some(Landing::Blocked(format!(
+                        "{} is closed",
+                        attempt.pr
+                    )))));
+                }
+                (ChangeState::Open, Mergeability::Conflict) => {
+                    return Ok(Next::Done(Some(conflict(
+                        attempt,
+                        "the queue found a conflict",
+                    ))));
+                }
+                (ChangeState::Open, _) => {}
+            }
+            if u64::try_from(self.pace.now() - start).unwrap_or(0) >= limits::CI_LIMIT_SECONDS {
+                return Ok(Next::Done(Some(Landing::Red {
+                    pr: attempt.pr.clone(),
+                    status: "failed".to_owned(),
+                    url: change.url,
+                })));
+            }
+            self.pace.sleep(limits::CI_POLL_SECONDS).await;
+        }
+    }
+
+    fn merged(
+        &self,
+        attempt: &mut Attempt,
+        result: Result<MergeResult, larch_core::implement_epic::forge::Failure>,
+    ) -> Result<Option<Landing>, String> {
+        match result.map_err(|error| error.to_string())? {
+            MergeResult::Merged(commit) => {
+                self.log("merged", &format!("{} {commit}", attempt.pr))?;
+                attempt.merge_commit = Some(commit);
+                Ok(None)
+            }
+            MergeResult::HeadMoved | MergeResult::MethodNotAllowed | MergeResult::Queued => {
+                Ok(Some(Landing::Blocked("head-moved".to_owned())))
+            }
+            MergeResult::ReviewRequired(why) => Ok(Some(Landing::ReviewRequired {
+                pr: attempt.pr.clone(),
+                why,
+            })),
+            MergeResult::Conflict(why) => Ok(Some(conflict(attempt, &why))),
+            MergeResult::QueueRed(url) => Ok(Some(Landing::Red {
+                pr: attempt.pr.clone(),
+                status: "failed".to_owned(),
+                url,
+            })),
+        }
+    }
+
+    /// Land one PR: up to `TRIES` attempts.
+    async fn land_one(&mut self, attempt: &mut Attempt) -> Result<Option<Landing>, String> {
+        for _ in 0..limits::LANDING_TRIES {
+            match self.attempt(attempt).await? {
+                Next::Again => {}
+                Next::Done(end) => return Ok(end),
+            }
+        }
+        Ok(Some(Landing::Blocked(format!(
+            "tries {}",
+            limits::LANDING_TRIES
+        ))))
+    }
+
+    async fn attempt(&mut self, attempt: &mut Attempt) -> Result<Next, String> {
+        let change = self
+            .forge
+            .read_change(&attempt.pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        match change.state {
+            ChangeState::Merged => {
+                attempt.merge_commit = change.merge_commit;
+                return Ok(Next::Done(None));
+            }
+            ChangeState::Closed => {
+                return Ok(Next::Done(Some(Landing::Blocked(format!(
+                    "{} is closed",
+                    attempt.pr
+                )))));
+            }
+            ChangeState::Open => {}
+        }
+        let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        if change.head != attempt.expected {
+            let same = self
+                .same_change(&project, &change.base, &attempt.agreed, &change.head)
+                .await;
+            match same {
+                Ok(true) => attempt.expected.clone_from(&change.head),
+                Ok(false) => return Ok(Next::Done(Some(conflict(attempt, "someone pushed")))),
+                Err(_) => {
+                    return Ok(Next::Done(Some(Landing::Blocked(
+                        "the heads cannot be compared".to_owned(),
+                    ))));
+                }
+            }
+        }
+        if change.draft {
+            if change.head != attempt.agreed && change.head != attempt.expected {
+                return Ok(Next::Done(Some(conflict(
+                    attempt,
+                    "a draft at another head",
+                ))));
+            }
+            self.forge
+                .mark_ready(&attempt.pr)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        match change.mergeable {
+            Mergeability::ReviewRequired(why) => Ok(Next::Done(Some(Landing::ReviewRequired {
+                pr: attempt.pr.clone(),
+                why,
+            }))),
+            Mergeability::Conflict => Ok(Next::Done(Some(conflict(
+                attempt,
+                "the forge reports a conflict",
+            )))),
+            Mergeability::Behind if !change.queue => {
+                self.bring_base_in(attempt, &change.base, &change.branch)
+                    .await
+            }
+            Mergeability::Pending => {
+                let allow_none = self
+                    .forge
+                    .settings(&project)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .merge_without_checks;
+                if let Some(end) = self.ci_settled(attempt, allow_none).await? {
+                    return Ok(Next::Done(Some(end)));
+                }
+                // CI is green and GitHub still blocks the merge: a ruleset,
+                // code owner, or unresolved conversation wants a person.
+                let after = self.settled_mergeability(&attempt.pr).await?;
+                if self.forge.kind() == ForgeKind::GitHub
+                    && after.mergeable == Mergeability::Pending
+                {
+                    return Ok(Next::Done(Some(Landing::ReviewRequired {
+                        pr: attempt.pr.clone(),
+                        why: "branch protection blocks the merge".to_owned(),
+                    })));
+                }
+                Ok(Next::Again)
+            }
+            Mergeability::Clean | Mergeability::Behind => {
+                let allow_none = self
+                    .forge
+                    .settings(&project)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .merge_without_checks;
+                if let Some(end) = self.ci_settled(attempt, allow_none).await? {
+                    return Ok(Next::Done(Some(end)));
+                }
+                self.try_merge(attempt, change.queue).await
+            }
+        }
+    }
+}
+
+trait OrAgain {
+    fn or_again(self) -> Next;
+}
+
+impl OrAgain for Next {
+    fn or_again(self) -> Next {
+        match self {
+            Self::Done(Some(Landing::Blocked(why))) if why == "head-moved" => Self::Again,
+            other => other,
+        }
+    }
+}
+
+fn conflict(attempt: &Attempt, why: &str) -> Landing {
+    Landing::Conflict {
+        pr: attempt.pr.clone(),
+        why: why.to_owned(),
+    }
+}
+
+/// Land a step (section 9.3). Returns the output lines.
+///
+/// # Errors
+/// Fails on a forge or file error before any outcome.
+pub async fn land(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    workspace: &dyn Workspace,
+    name: &str,
+) -> Result<Vec<String>, String> {
+    let table = run.table()?;
+    let step = table
+        .get(name)
+        .ok_or_else(|| format!("no step `{name}`"))?
+        .clone();
+    if step.state != StepState::Agreed {
+        return Ok(vec![
+            Landing::Blocked(format!("{name} is {}", step.state)).line(name),
+        ]);
+    }
+    let unmet: Vec<&str> = step
+        .merge_after
+        .iter()
+        .filter(|other| {
+            table
+                .get(other)
+                .is_none_or(|other| !other.state.is_landed())
+        })
+        .map(String::as_str)
+        .collect();
+    if !unmet.is_empty() {
+        return Ok(vec![
+            Landing::Blocked(format!("merge_after {}", unmet.join(","))).line(name),
+        ]);
+    }
+    let dir = run.step_dir(name)?;
+    let line = lock_line(std::process::id(), name, &run.epic());
+    let step_lock = dir.join("landing.lock");
+    if !try_lock(&step_lock, &line)? {
+        return Ok(vec![
+            Landing::Blocked("a landing of this step runs".to_owned()).line(name),
+        ]);
+    }
+    let result = land_locked(forge, pace, run, workspace, step, &line).await;
+    unlock(&step_lock, &line);
+    result
+}
+
+async fn land_locked(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    workspace: &dyn Workspace,
+    step: Step,
+    line: &str,
+) -> Result<Vec<String>, String> {
+    let settings = Run::settings()?;
+    let first = step.mr.first().cloned().ok_or("the step has no PR")?;
+    let project = project_of(&first).unwrap_or_default().to_owned();
+    let repo = forge
+        .settings(&project)
+        .await
+        .map_err(|error| error.to_string())?;
+    let host = repo
+        .clone_url
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or("forge");
+    let lock = lock_dir(&settings, run).join(lock_name(host, &project));
+    acquire(pace, run, &step.name, &lock, line).await?;
+    let result = land_held(forge, pace, run, workspace, step, settings).await;
+    unlock(&lock, line);
+    result
+}
+
+async fn land_held(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    workspace: &dyn Workspace,
+    step: Step,
+    settings: Settings,
+) -> Result<Vec<String>, String> {
+    let name = step.name.clone();
+    let now = run.table()?.get(&name).cloned();
+    if now
+        .as_ref()
+        .is_none_or(|now| now.state != step.state || now.mr != step.mr || now.head != step.head)
+    {
+        return Ok(vec![
+            Landing::Blocked("the step changed".to_owned()).line(&name),
+        ]);
+    }
+    let mut lander = Lander {
+        forge,
+        pace,
+        run,
+        workspace,
+        step: step.clone(),
+        settings,
+        red: Vec::new(),
+    };
+    let mut heads = Vec::new();
+    let mut outcome = None;
+    let mut merged_any = false;
+    for (pr, head) in step.mr.iter().zip(&step.head) {
+        let mut attempt = Attempt {
+            pr: pr.clone(),
+            expected: head.clone(),
+            agreed: head.clone(),
+            merge_commit: None,
+        };
+        let before = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?
+            .state;
+        let end = lander.land_one(&mut attempt).await?;
+        merged_any |= before != ChangeState::Merged && attempt.merge_commit.is_some();
+        heads.push(format!(
+            "head {pr} {} {}",
+            attempt.expected,
+            attempt.merge_commit.as_deref().unwrap_or("-")
+        ));
+        if end.is_some() {
+            outcome = end;
+            break;
+        }
+    }
+    let last = outcome.unwrap_or(if merged_any {
+        Landing::Merged
+    } else {
+        Landing::AlreadyMerged
+    });
+    let mut lines = lander.red;
+    lines.extend(heads);
+    lines.push(last.line(&name));
+    Ok(lines)
+}
+
+pub fn land_verb(args: &StepOnlyArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, pace| {
+        let lines = land(forge, pace, &run, &GitWorkspace, &args.step).await?;
+        Ok(Outcome::ok(lines))
+    })
+}
+
+/// Record a landing's output (section 9.3): write each PR's last head when it
+/// makes the same change, then act on the last line.
+///
+/// # Errors
+/// Refuses a landing output without a last line.
+pub async fn record_landing(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    output: &str,
+) -> Result<Vec<String>, String> {
+    let last = last_line(output);
+    let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
+    let mut table = run.table()?;
+    let step = table
+        .get(name)
+        .ok_or_else(|| format!("no step `{name}`"))?
+        .clone();
+    let mut heads = Vec::new();
+    for line in output.lines().filter_map(|line| line.strip_prefix("head ")) {
+        let words: Vec<&str> = line.split(' ').collect();
+        let (Some(pr), Some(head)) = (words.first(), words.get(1)) else {
+            continue;
+        };
+        let index = step.mr.iter().position(|item| item == pr);
+        let agreed = index.and_then(|index| step.head.get(index));
+        if let (Some(agreed), Some(project)) = (agreed, project_of(pr)) {
+            let base = forge
+                .read_change(pr)
+                .await
+                .map_err(|error| error.to_string())?
+                .base;
+            let left = forge
+                .diff(project, &base, agreed)
+                .await
+                .map_err(|error| error.to_string())?;
+            let right = forge
+                .diff(project, &base, head)
+                .await
+                .map_err(|error| error.to_string())?;
+            if agreed != head && same_change(&left, &right) {
+                heads.push(((*pr).to_owned(), (*head).to_owned()));
+            }
+        }
+    }
+    if let Ok(step) = table.get_mut(name) {
+        write_heads(step, &heads)?;
+    }
+    run.save_table(&table)?;
+    let mut lines = Vec::new();
+    match &landing {
+        Landing::Merged | Landing::AlreadyMerged => {
+            lines.extend(step_op(forge, run, name, &Op::Merged).await?.lines);
+            for line in output.lines().filter_map(|line| line.strip_prefix("head ")) {
+                let words: Vec<&str> = line.split(' ').collect();
+                if let [pr, _, commit] = words.as_slice()
+                    && *commit != "-"
+                {
+                    lines.push(format!("landed {} {commit}", project_of(pr).unwrap_or(pr)));
+                }
+            }
+        }
+        Landing::ReviewRequired { pr, why } => {
+            let mut rows = run.waiting()?;
+            waiting::add(
+                &mut rows,
+                larch_core::implement_epic::table::WaitingKind::Approval,
+                pr,
+                &[name.to_owned()],
+                why,
+                &utc_now(),
+                0,
+            )?;
+            run.save_waiting(&rows)?;
+            lines.push(format!("approval {pr}"));
+        }
+        Landing::Conflict { .. } | Landing::Red { .. } => {
+            let mut table = run.table()?;
+            if let Ok(step) = table.get_mut(name) {
+                if matches!(landing, Landing::Red { .. }) {
+                    step.red_after += 1;
+                }
+                if step.kind == larch_core::implement_epic::table::StepKind::Reformat {
+                    step.kind = larch_core::implement_epic::table::StepKind::Issue;
+                    step.note = larch_core::implement_epic::reformat::fallback_note(
+                        "conflict or red at landing",
+                    );
+                }
+            }
+            run.save_table(&table)?;
+            lines.extend(step_op(forge, run, name, &Op::Review).await?.lines);
+            let why = if matches!(landing, Landing::Conflict { .. }) {
+                "conflict"
+            } else {
+                "red"
+            };
+            let round = write_landing_findings(run, name, &landing, output)?;
+            lines.push(format!("findings {name} findings-{round}.md"));
+            lines.push(format!("owner {name} why={why}"));
+        }
+        Landing::Blocked(why) => lines.push(format!("blocked {name} {why}")),
+    }
+    Ok(lines)
+}
+
+/// Write a landing's conflict or failed jobs as the next round's blocking
+/// findings (the conflict is finding 1), and mark the round a fixer starts
+/// at. Returns the round.
+///
+/// # Errors
+/// Names the file that could not be written.
+pub fn write_landing_findings(
+    run: &Run,
+    name: &str,
+    landing: &Landing,
+    output: &str,
+) -> Result<u32, String> {
+    let dir = run.step_dir(name)?;
+    let names: Vec<String> = fs::read_dir(&dir).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        },
+    );
+    let round = larch_core::implement_epic::rounds::next_round(names.iter().map(String::as_str));
+    let mut text = String::new();
+    if let Landing::Conflict { pr, why } = landing {
+        let _ = writeln!(
+            text,
+            "## 1. blocking: {pr} conflicts at landing\n{why}\nFix: merge the default branch in, never rewriting history."
+        );
+    } else {
+        for (index, line) in output
+            .lines()
+            .filter(|line| line.starts_with("failed "))
+            .enumerate()
+        {
+            let _ = writeln!(
+                text,
+                "## {}. blocking: CI failed after agreement\n{line}\nFix: make the job pass.",
+                index + 1
+            );
+        }
+        if text.is_empty() {
+            let _ = writeln!(
+                text,
+                "## 1. blocking: CI failed after agreement\n{}\nFix: make CI pass.",
+                last_line(output)
+            );
+        }
+    }
+    super::write_atomic(&dir.join(format!("findings-{round}.md")), &text)?;
+    super::write_atomic(&dir.join("fix-round"), &format!("{round}\n"))?;
+    Ok(round)
+}
+
+/// The output files the driver records.
+#[derive(Clone, Copy)]
+pub enum Recorded {
+    Landing,
+    Reformat,
+}
+
+/// Record one output file of a landing or a reformat step.
+pub fn record_file(run: &Path, step: &str, file: &Path, kind: Recorded) -> Verb {
+    let run = Run::open(run)?;
+    let output = read_file(file)?;
+    with_forge(&run.epic(), async |forge, _| {
+        let lines = match kind {
+            Recorded::Landing => record_landing(forge, &run, step, &output).await?,
+            Recorded::Reformat => {
+                super::scripted::reformat_settle(forge, &run, step, &output).await?
+            }
+        };
+        Ok(Outcome::ok(lines))
+    })
+}
+
+/// The last non-blank line of an output.
+#[must_use]
+pub fn last_line(output: &str) -> &str {
+    output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+}
+
+pub fn land_record(args: &LandRecordArgs) -> Verb {
+    record_file(&args.run, &args.step, &args.file, Recorded::Landing)
+}
+
+/// Wait for the default branch's CI on a merge commit (section 9.4).
+///
+/// # Errors
+/// Fails on a forge error.
+pub async fn post_merge(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    project: &str,
+    commit: &str,
+) -> Result<Vec<String>, String> {
+    let settings = forge
+        .settings(project)
+        .await
+        .map_err(|error| error.to_string())?;
+    let start = pace.now();
+    let retries = BTreeMap::new();
+    let verdict = loop {
+        let checks = forge
+            .checks(project, commit)
+            .await
+            .map_err(|error| error.to_string())?;
+        let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
+        match ci::decide(&checks, &retries, elapsed, settings.requires_checks) {
+            Decision::Final(verdict) => break (verdict, checks),
+            Decision::Retry(_) if elapsed >= limits::POST_MERGE_SECONDS => {
+                break (CiVerdict::Red, checks);
+            }
+            _ if elapsed >= limits::POST_MERGE_SECONDS => {
+                return Ok(vec![format!("pipeline timeout - {commit}")]);
+            }
+            _ => pace.sleep(limits::CI_POLL_SECONDS).await,
+        }
+    };
+    let (verdict, checks) = verdict;
+    let status = match verdict {
+        CiVerdict::Green => "success",
+        CiVerdict::Red => "failed",
+        CiVerdict::Manual => "manual",
+        CiVerdict::None => "-",
+    };
+    let url = checks.first().map_or("-", |check| check.url.as_str());
+    let mut lines = vec![format!("pipeline {} {status} {url}", verdict.as_str())];
+    let tags = forge
+        .commit_tags(project, commit)
+        .await
+        .map_err(|error| error.to_string())?;
+    lines.extend(tags.into_iter().map(|tag| format!("tag {tag}")));
+    Ok(lines)
+}
+
+pub fn post_merge_verb(args: &PostMergeArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, pace| {
+        Ok(Outcome::ok(
+            post_merge(forge, pace, &args.project, &args.commit).await?,
+        ))
+    })
+}

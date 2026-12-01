@@ -10,6 +10,7 @@ mod epic_forge;
 mod graphql;
 mod issue_mutation;
 mod rest;
+mod run_forge;
 
 #[cfg(test)]
 mod fake;
@@ -17,6 +18,7 @@ mod fake;
 mod tests;
 
 pub use epic_forge::GitLabEpicForge;
+pub use graphql::GitLabWorkItemNote;
 pub use issue_mutation::{
     GitLabIssueCreateRequest, GitLabIssueMutationOwner, GitLabMutationRequest,
     GitLabMutationSnapshot, VerifiedLifecycle,
@@ -26,6 +28,7 @@ pub use rest::{
     GitLabMergeOptions, GitLabMergeRequestCreate, GitLabMergeStatusWait, GitLabPoll,
     GitLabRebaseOutcome,
 };
+pub use run_forge::GitLabRunForge;
 
 use larch_core::{
     ExternalProcessRunner, ProcessCancellation, RuntimeRedactor,

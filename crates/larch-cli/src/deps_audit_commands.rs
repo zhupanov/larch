@@ -32,12 +32,12 @@ use larch_core::{
     DepsEdge, DepsFetchedIssue, DepsIssueMap, DepsLiveIssue, DepsPlanInputs, GH_ERROR_CHARS,
     GitHubIssue, GitHubIssueBodyMode, GitHubIssueList, GitHubIssueListMode, GitHubIssueState,
     GitHubOperationError, GitHubOperationErrorKind, GitHubRepositoryRef, GitHubService as _,
-    IssueMutationField, IssueMutationRequest, IssueMutationSnapshot, MUTATION_ERROR_CHARS,
-    deps_compact_json, deps_explicit_refs, deps_failed_fetch, deps_fetch_artifacts,
-    deps_flat_error, deps_issue_map, deps_normal_edge, deps_plan, deps_plan_writes_allowed,
-    deps_pretty_json, deps_proposal_edges, deps_proposal_mutations, deps_revalidate_edge,
-    deps_sanitize_outbound_body, deps_snapshot_numbers, deps_validate_snapshot_membership,
-    deps_warning, emit_kv, json_positive_integer, python_str,
+    IssueMutationRequest, IssueMutationSnapshot, MUTATION_ERROR_CHARS, deps_compact_json,
+    deps_explicit_refs, deps_failed_fetch, deps_fetch_artifacts, deps_flat_error, deps_issue_map,
+    deps_normal_edge, deps_plan, deps_plan_writes_allowed, deps_pretty_json, deps_proposal_edges,
+    deps_proposal_mutations, deps_revalidate_edge, deps_sanitize_outbound_body,
+    deps_snapshot_numbers, deps_validate_snapshot_membership, deps_warning, emit_kv,
+    json_positive_integer, python_str,
 };
 use serde_json::{Value, json};
 
@@ -216,18 +216,7 @@ fn live_state(state: GitHubIssueState) -> String {
 
 /// Compose the body-only compare-and-swap one approved rewrite applies.
 fn body_mutation_request(snapshot: &IssueMutationSnapshot, body: &str) -> IssueMutationRequest {
-    IssueMutationRequest {
-        repository: snapshot.repository.clone(),
-        issue: snapshot.issue,
-        expected_updated_at: snapshot.updated_at.clone(),
-        expected_state: snapshot.state,
-        fields: BTreeSet::from([IssueMutationField::Body]),
-        title: None,
-        body: Some(body.to_owned()),
-        labels: None,
-        marker: None,
-        lease: None,
-    }
+    IssueMutationRequest::replace_body(snapshot, body.to_owned())
 }
 
 impl DepsGateway for LiveDeps {

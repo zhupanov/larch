@@ -7,6 +7,7 @@ mod issue_mutation;
 mod mutation_auth;
 mod operations;
 mod release;
+mod run_forge;
 
 pub use attestation::{
     AttestationFuture, AttestationOperations, AttestationQuery, AttestationServiceError,
@@ -35,6 +36,7 @@ pub use release::{
     PublicReleaseAsset, PublicReleaseDownloader, ReleaseFuture, ReleaseOperations,
     ReleaseServiceError, ReleaseTransport, RepoSlug, find_asset, validate_download_redirect,
 };
+pub use run_forge::GitHubRunForge;
 
 use crate::forge::refuse_unported_forge;
 use bytes::Bytes;

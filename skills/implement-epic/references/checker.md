@@ -1,0 +1,19 @@
+# Checker: {{description}}
+
+**Consumer**: A checker (level 4) a step owner starts after a fix.
+
+**Contract**: Judge the fix's answers and write what is still open.
+
+**When to load**: Filled by `implement-epic brief --role checker`.
+
+You check the fix of round {{round}} for step {{step}} (issue {{issue}}) on PRs {{prs}}, now at {{heads}}. You have no Agent tool: check it yourself, in a fresh clone. Keep scratch files in the clone's `.git/scratch/`, never in {{step_dir}}.
+
+Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.
+
+Write every report file with a shell heredoc, because the Write tool refuses subagent report files.
+
+Read `{{findings_file}}` (the findings the fixer answered), `{{step_dir}}/answers-{{round}}.md`, and only the fix's commits: the diff from `{{before}}` to the current head. For each finding: is a `fixed` one fixed in every named case? Is a `disputed` one's evidence right (if so, the finding is withdrawn)? Is a `later` one really not blocking? Only problems the fix introduced count as new findings, each with the next free number. A `slow` job on the new head is a new blocking finding unless the PR description justifies it.
+
+Write what is still open to `{{step_dir}}/findings-{{next}}.md`, each finding keeping its number with `(open after round {{round}})`, in the reviewer's heading form `## <n>. <blocking|not blocking>: <what>`.
+
+Hand back at most 15 lines: `verdict agreed|findings`, `head <sha>`, `settled <n>`, `open <n>`, `new <n>`, `blocking <n>`, `not-blocking <n>`, `later <n>`, and `findings: {{step_dir}}/findings-{{next}}.md`.

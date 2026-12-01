@@ -1,0 +1,486 @@
+//! The forge-neutral interface `/implement-epic` runs through.
+//!
+//! Every forge operation of a run (issues, epics, comments, PRs, CI, merges)
+//! goes through [`RunForge`], never through `gh` or `glab`. The CLI binds it
+//! to GitHub or GitLab from the epic's reference; tests bind it to a fake with
+//! either forge's semantics. References are text: `owner/repo#n` for a GitHub
+//! issue or PR, `group/project#iid` for a GitLab issue, `group/project!iid`
+//! for a GitLab merge request, `group&iid` for a GitLab epic.
+
+pub use super::ci::Check;
+pub use super::landing::Change;
+pub use super::ops::ChildStatus;
+pub use super::settings::MergeMethod;
+use std::{collections::BTreeMap, fmt, future::Future, pin::Pin};
+
+/// Which forge's semantics apply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ForgeKind {
+    GitHub,
+    GitLab,
+}
+
+impl ForgeKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::GitLab => "gitlab",
+        }
+    }
+}
+
+/// Why a forge operation failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FailureKind {
+    /// The run lacks a right it needs: the run stops with `denied`.
+    Denied,
+    NotFound,
+    /// The forge refused the change as it stands.
+    Rejected,
+    /// The item changed since it was read.
+    Conflict,
+    /// The request may need asking again.
+    Timeout,
+    Other,
+}
+
+/// A secret-free forge failure.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Failure {
+    pub kind: FailureKind,
+    pub detail: String,
+}
+
+impl Failure {
+    #[must_use]
+    pub fn new(kind: FailureKind, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            detail: crate::redact(&detail.into()).text().to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self.kind {
+            FailureKind::Denied => "denied",
+            FailureKind::NotFound => "not found",
+            FailureKind::Rejected => "rejected",
+            FailureKind::Conflict => "conflict",
+            FailureKind::Timeout => "timeout",
+            FailureKind::Other => "failed",
+        };
+        write!(
+            formatter,
+            "{kind}: {}",
+            self.detail.replace(['\r', '\n'], " ")
+        )
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// A boxed forge future.
+pub type RunFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + Send + 'a>>;
+
+/// An epic as read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EpicView {
+    pub reference: String,
+    pub title: String,
+    pub body: String,
+    pub open: bool,
+    pub url: String,
+}
+
+/// An issue as read.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Issue {
+    pub reference: String,
+    pub title: String,
+    pub body: String,
+    pub open: bool,
+    /// To do or In progress while open; `None` for any other open status.
+    pub status: Option<ChildStatus>,
+    pub labels: Vec<String>,
+    pub url: String,
+    /// The author has write access to the issue's repository.
+    pub author_trusted: bool,
+    /// The last editor has write access, where the forge says who edited.
+    pub editor_trusted: bool,
+}
+
+/// A comment as read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Comment {
+    pub id: String,
+    pub author: String,
+    /// The author has write access to the repository.
+    pub trusted: bool,
+    pub body: String,
+}
+
+/// A PR's or MR's state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChangeState {
+    Open,
+    Merged,
+    Closed,
+}
+
+/// Whether the forge would merge a change now.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Mergeability {
+    Clean,
+    /// The head does not contain the base tip.
+    Behind,
+    Conflict,
+    /// Branch protection or rules want a review, a code owner, or resolved
+    /// conversations, or changes were requested.
+    ReviewRequired(String),
+    /// Still computing, or CI not finished.
+    Pending,
+}
+
+/// A PR or MR as read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeRequest {
+    pub reference: String,
+    pub state: ChangeState,
+    pub head: String,
+    pub branch: String,
+    pub base: String,
+    pub draft: bool,
+    pub merge_commit: Option<String>,
+    pub url: String,
+    pub mergeable: Mergeability,
+    /// The base branch merges through a merge queue or train.
+    pub queue: bool,
+    /// The merge base of the head and its target, when the forge reports it.
+    pub merge_base: Option<String>,
+}
+
+/// What a merge or enqueue did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MergeResult {
+    Merged(String),
+    /// The method is not allowed: try the next one.
+    MethodNotAllowed,
+    /// The head moved before the merge.
+    HeadMoved,
+    ReviewRequired(String),
+    Conflict(String),
+    /// The PR joined the merge queue; the caller waits for its merge.
+    Queued,
+    /// The queue removed the PR: its checks failed.
+    QueueRed(String),
+}
+
+/// What a non-rewriting branch update did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpdateResult {
+    Updated(String),
+    /// The forge offers no non-rewriting update here.
+    Unavailable,
+    /// The forge asked to try again.
+    Timeout,
+    Conflict,
+}
+
+/// A repository's merge settings.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RepoSettings {
+    pub default_branch: String,
+    /// The methods the repository allows. On GitLab the project's merge
+    /// method decides, so it lists that one method and `MERGE_METHOD` is ignored.
+    pub methods: Vec<MergeMethod>,
+    /// The base branch requires a status check.
+    pub requires_checks: bool,
+    /// The repository allows merging without checks.
+    pub merge_without_checks: bool,
+    /// The forge's clone URL.
+    pub clone_url: String,
+}
+
+/// A branch as read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Branch {
+    pub protected: bool,
+    pub default: bool,
+}
+
+/// What closed an issue.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Closer {
+    /// A merged PR or MR.
+    Change(String),
+    /// A person or a direct push.
+    Other,
+}
+
+/// A head that lacks the base tip is behind even when the forge would merge
+/// it: the merged result was never tested (section 9.3, stale base).
+#[must_use]
+pub fn with_stale_base(mergeable: Mergeability, stale: bool) -> Mergeability {
+    match mergeable {
+        Mergeability::Clean if stale => Mergeability::Behind,
+        other => other,
+    }
+}
+
+/// The body-only write of an epic whose description still equals `before`.
+///
+/// # Errors
+/// A conflict when the description changed since it was read.
+pub fn body_write<P: Clone>(
+    snapshot: &crate::IssueMutationSnapshot<P>,
+    before: &str,
+    after: &str,
+) -> Result<crate::IssueMutationRequest<P>, Failure> {
+    if snapshot.body != before {
+        return Err(Failure::new(
+            FailureKind::Conflict,
+            "the epic description changed since it was read",
+        ));
+    }
+    Ok(crate::IssueMutationRequest::replace_body(
+        snapshot,
+        after.to_owned(),
+    ))
+}
+
+impl From<crate::epic_forge::ItemCloser> for Closer {
+    fn from(closer: crate::epic_forge::ItemCloser) -> Self {
+        match closer {
+            crate::epic_forge::ItemCloser::ChangeRequest { reference } => Self::Change(reference),
+            crate::epic_forge::ItemCloser::Commit { .. } | crate::epic_forge::ItemCloser::Other => {
+                Self::Other
+            }
+        }
+    }
+}
+
+/// The run's forge.
+pub trait RunForge: Send + Sync {
+    fn kind(&self) -> ForgeKind;
+    fn read_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, EpicView>;
+    /// Write the epic body if it still equals `before`.
+    fn write_epic_body<'a>(
+        &'a self,
+        epic: &'a str,
+        before: &'a str,
+        after: &'a str,
+    ) -> RunFuture<'a, ()>;
+    fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>>;
+    /// Make `issue` a child of `epic`; a refusal names why.
+    fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
+    /// Stop `issue` being a child of `epic`.
+    fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
+    fn close_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, ()>;
+    fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue>;
+    /// Move a child to To do, In progress, or closed (reopening it if needed).
+    fn set_status<'a>(&'a self, issue: &'a str, status: ChildStatus) -> RunFuture<'a, ()>;
+    fn closed_by<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Option<Closer>>;
+    fn create_issue<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+        body: &'a str,
+        labels: &'a [String],
+    ) -> RunFuture<'a, String>;
+    fn find_open_issue<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+    ) -> RunFuture<'a, Option<String>>;
+    /// Comments of an epic, issue, or change, oldest first.
+    fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>>;
+    fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String>;
+    fn edit_comment<'a>(&'a self, target: &'a str, id: &'a str, body: &'a str)
+    -> RunFuture<'a, ()>;
+    fn read_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ChangeRequest>;
+    /// The open change from `branch`, if any.
+    fn find_change<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, Option<ChangeRequest>>;
+    #[allow(clippy::too_many_arguments)] // one change request's fields
+    fn create_change<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+        title: &'a str,
+        body: &'a str,
+        draft: bool,
+        labels: &'a [String],
+    ) -> RunFuture<'a, ChangeRequest>;
+    /// The diff of `head` against the merge base with `base`, by path.
+    fn diff<'a>(&'a self, project: &'a str, base: &'a str, head: &'a str) -> RunFuture<'a, Change>;
+    /// Every check run and commit status on `sha`.
+    fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
+    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()>;
+    /// Job durations, by label, of the base branch's last successful run.
+    fn base_durations<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, BTreeMap<String, u64>>;
+    fn settings<'a>(&'a self, project: &'a str) -> RunFuture<'a, RepoSettings>;
+    /// Bring the base in. On GitHub this merges the base in. On GitLab it uses
+    /// the rebase API only when `may_rebase` (no kept commits and no stale
+    /// base on a merge-commit project) and otherwise merges the base in.
+    fn update_branch<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        may_rebase: bool,
+    ) -> RunFuture<'a, UpdateResult>;
+    fn mark_ready<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
+    fn merge<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        method: MergeMethod,
+    ) -> RunFuture<'a, MergeResult>;
+    fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, MergeResult>;
+    fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
+    fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>>;
+    fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()>;
+    fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>>;
+}
+
+/// Implement [`RunForge`] by boxing a forge adapter's inherent async methods
+/// of the same names; `$kind` is the forge's [`ForgeKind`].
+#[macro_export]
+macro_rules! impl_run_forge {
+    ($forge:ty, $kind:expr) => {
+        impl $crate::implement_epic::forge::RunForge for $forge {
+            fn kind(&self) -> $crate::implement_epic::forge::ForgeKind {
+                $kind
+            }
+
+            fn read_epic<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::EpicView> {
+                Box::pin(self.read_epic(epic))
+            }
+
+            fn write_epic_body<'a>(&'a self, epic: &'a str, before: &'a str, after: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.write_epic_body(epic, before, after))
+            }
+
+            fn epic_children<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Issue>> {
+                Box::pin(self.epic_children(epic))
+            }
+
+            fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.add_child(epic, issue))
+            }
+
+            fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.remove_child(epic, issue))
+            }
+
+            fn close_epic<'a>(&'a self, epic: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.close_epic(epic))
+            }
+
+            fn read_issue<'a>(&'a self, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Issue> {
+                Box::pin(self.read_issue(issue))
+            }
+
+            fn set_status<'a>(&'a self, issue: &'a str, status: $crate::implement_epic::forge::ChildStatus) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.set_status(issue, status))
+            }
+
+            fn closed_by<'a>(&'a self, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::Closer>> {
+                Box::pin(self.closed_by(issue))
+            }
+
+            fn create_issue<'a>(&'a self, project: &'a str, title: &'a str, body: &'a str, labels: &'a [String],) -> $crate::implement_epic::forge::RunFuture<'a, String> {
+                Box::pin(self.create_issue(project, title, body, labels))
+            }
+
+            fn find_open_issue<'a>(&'a self, project: &'a str, title: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.find_open_issue(project, title))
+            }
+
+            fn comments<'a>(&'a self, target: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Comment>> {
+                Box::pin(self.comments(target))
+            }
+
+            fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, String> {
+                Box::pin(self.post_comment(target, body))
+            }
+
+            fn edit_comment<'a>(&'a self, target: &'a str, id: &'a str, body: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.edit_comment(target, id, body))
+            }
+
+            fn read_change<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::ChangeRequest> {
+                Box::pin(self.read_change(change))
+            }
+
+            fn find_change<'a>(&'a self, project: &'a str, branch: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::ChangeRequest>> {
+                Box::pin(self.find_change(project, branch))
+            }
+
+            fn create_change<'a>(&'a self, project: &'a str, branch: &'a str, title: &'a str, body: &'a str, draft: bool, labels: &'a [String],) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::ChangeRequest> {
+                Box::pin(self.create_change(project, branch, title, body, draft, labels))
+            }
+
+            fn diff<'a>(&'a self, project: &'a str, base: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Change> {
+                Box::pin(self.diff(project, base, head))
+            }
+
+            fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Check>> {
+                Box::pin(self.checks(project, sha))
+            }
+
+            fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.retry_job(project, job))
+            }
+
+            fn base_durations<'a>(&'a self, project: &'a str, branch: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, ::std::collections::BTreeMap<String, u64>> {
+                Box::pin(self.base_durations(project, branch))
+            }
+
+            fn settings<'a>(&'a self, project: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::RepoSettings> {
+                Box::pin(self.settings(project))
+            }
+
+            fn update_branch<'a>(&'a self, change: &'a str, head: &'a str, may_rebase: bool,) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::UpdateResult> {
+                Box::pin(self.update_branch(change, head, may_rebase))
+            }
+
+            fn mark_ready<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.mark_ready(change))
+            }
+
+            fn merge<'a>(&'a self, change: &'a str, head: &'a str, method: $crate::implement_epic::forge::MergeMethod,) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::MergeResult> {
+                Box::pin(self.merge(change, head, method))
+            }
+
+            fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::MergeResult> {
+                Box::pin(self.enqueue(change, head))
+            }
+
+            fn close_change<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.close_change(change))
+            }
+
+            fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::Branch>> {
+                Box::pin(self.branch(project, name))
+            }
+
+            fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.delete_branch(project, name))
+            }
+
+            fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {
+                Box::pin(self.commit_tags(project, sha))
+            }
+        }
+    };
+}

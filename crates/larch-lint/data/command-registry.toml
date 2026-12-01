@@ -6244,6 +6244,366 @@ planning_issue = 7679
 migration_issue = 8438
 clean_install_test = "clean-install-voting-write-tally"
 
+[[commands]]
+domain = "implement-epic"
+verb = "start-run"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-start-run"
+
+[[commands]]
+domain = "implement-epic"
+verb = "draft"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-draft"
+
+[[commands]]
+domain = "implement-epic"
+verb = "split"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-split"
+
+[[commands]]
+domain = "implement-epic"
+verb = "step"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-step"
+
+[[commands]]
+domain = "implement-epic"
+verb = "set"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-set"
+
+[[commands]]
+domain = "implement-epic"
+verb = "add"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-add"
+
+[[commands]]
+domain = "implement-epic"
+verb = "next"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-next"
+
+[[commands]]
+domain = "implement-epic"
+verb = "brief"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-brief"
+
+[[commands]]
+domain = "implement-epic"
+verb = "log"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-log"
+
+[[commands]]
+domain = "implement-epic"
+verb = "deadline"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-deadline"
+
+[[commands]]
+domain = "implement-epic"
+verb = "record"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-record"
+
+[[commands]]
+domain = "implement-epic"
+verb = "check-worker"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-check-worker"
+
+[[commands]]
+domain = "implement-epic"
+verb = "round"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-round"
+
+[[commands]]
+domain = "implement-epic"
+verb = "round-post"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-round-post"
+
+[[commands]]
+domain = "implement-epic"
+verb = "round-fetch"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-round-fetch"
+
+[[commands]]
+domain = "implement-epic"
+verb = "ci-wait"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-ci-wait"
+
+[[commands]]
+domain = "implement-epic"
+verb = "land"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-land"
+
+[[commands]]
+domain = "implement-epic"
+verb = "land-record"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-land-record"
+
+[[commands]]
+domain = "implement-epic"
+verb = "post-merge"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-post-merge"
+
+[[commands]]
+domain = "implement-epic"
+verb = "reformat-do"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-reformat-do"
+
+[[commands]]
+domain = "implement-epic"
+verb = "reformat-check"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-reformat-check"
+
+[[commands]]
+domain = "implement-epic"
+verb = "reformat-record"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-reformat-record"
+
+[[commands]]
+domain = "implement-epic"
+verb = "chore"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-chore"
+
+[[commands]]
+domain = "implement-epic"
+verb = "skill-record"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-skill-record"
+
+[[commands]]
+domain = "implement-epic"
+verb = "watch"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-watch"
+
+[[commands]]
+domain = "implement-epic"
+verb = "found"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-found"
+
+[[commands]]
+domain = "implement-epic"
+verb = "move"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-move"
+
+[[commands]]
+domain = "implement-epic"
+verb = "anomaly"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-anomaly"
+
+[[commands]]
+domain = "implement-epic"
+verb = "context"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-context"
+
+[[commands]]
+domain = "implement-epic"
+verb = "price"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-price"
+
+[[commands]]
+domain = "implement-epic"
+verb = "checkpoint"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-checkpoint"
+
+[[commands]]
+domain = "implement-epic"
+verb = "sync"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-sync"
+
+[[commands]]
+domain = "implement-epic"
+verb = "waiting-add"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-waiting-add"
+
+[[commands]]
+domain = "implement-epic"
+verb = "waiting-check"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-waiting-check"
+
+[[commands]]
+domain = "implement-epic"
+verb = "waiting-settle"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-waiting-settle"
+
+[[commands]]
+domain = "implement-epic"
+verb = "continuation"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-continuation"
+
+[[commands]]
+domain = "implement-epic"
+verb = "finish"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-finish"
+
+[[commands]]
+domain = "implement-epic"
+verb = "loop-start"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-loop-start"
+
+[[commands]]
+domain = "implement-epic"
+verb = "loop-end"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-loop-end"
+
+[[commands]]
+domain = "implement-epic"
+verb = "loop-answer"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-loop-answer"
+
 [[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"
@@ -6978,6 +7338,11 @@ rust = ["audit-runs scan-run", "final-report write", "oos file", "run-log verify
 path = "skills/implement/scripts/write-final-report.sh"
 kind = "skill"
 rust = ["final-report write"]
+
+[[callers]]
+path = "skills/implement-epic/SKILL.md"
+kind = "skill"
+rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-start"]
 
 [[callers]]
 path = "skills/issue/SKILL.md"

@@ -1,0 +1,766 @@
+//! An in-memory [`RunForge`] with either forge's semantics, for
+//! `/implement-epic` tests and the end-to-end dry runs.
+//!
+//! GitHub references look like `o/r#1` for issues and PRs and the epic is an
+//! `[EPIC]` issue; a child's status lives in its title prefix. GitLab issues
+//! look like `g/p#1`, merge requests `g/p!1`, epics `g&1`; a child's status
+//! lives in its status widget. Scripts queue answers (CI snapshots, update and
+//! merge results), and every mutation is logged in `calls`.
+
+use larch_core::implement_epic::{
+    ci::Check,
+    forge::{
+        Branch, ChangeRequest, ChangeState, Closer, Comment, EpicView, Failure, FailureKind,
+        ForgeKind, Issue, MergeResult, Mergeability, RepoSettings, RunForge, RunFuture,
+        UpdateResult,
+    },
+    landing::Change,
+    ops::ChildStatus,
+    settings::MergeMethod,
+};
+use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Mutex, MutexGuard};
+
+/// One fake issue or epic.
+#[derive(Clone, Debug, Default)]
+pub struct FakeIssue {
+    pub title: String,
+    pub body: String,
+    pub open: bool,
+    /// The GitLab status widget value, or the GitHub title prefix's meaning.
+    pub status: Option<ChildStatus>,
+    pub labels: Vec<String>,
+    pub author_trusted: bool,
+    pub comments: Vec<Comment>,
+    pub closer: Option<Closer>,
+    /// The epic this issue is a child of.
+    pub parent: Option<String>,
+}
+
+/// One fake PR or MR.
+#[derive(Clone, Debug)]
+pub struct FakeChange {
+    pub project: String,
+    pub state: ChangeState,
+    pub head: String,
+    pub branch: String,
+    pub base: String,
+    pub draft: bool,
+    pub merge_commit: Option<String>,
+    pub mergeable: Mergeability,
+    pub queue: bool,
+    pub merge_base: Option<String>,
+    pub comments: Vec<Comment>,
+}
+
+/// The fake's whole state.
+#[derive(Debug, Default)]
+pub struct FakeState {
+    pub issues: BTreeMap<String, FakeIssue>,
+    pub changes: BTreeMap<String, FakeChange>,
+    /// CI snapshots per `project@sha`: each read pops one, the last repeats.
+    pub checks: BTreeMap<String, VecDeque<Vec<Check>>>,
+    pub settings: BTreeMap<String, RepoSettings>,
+    pub branches: BTreeMap<String, Branch>,
+    pub tags: BTreeMap<String, Vec<String>>,
+    pub durations: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Scripted update results per change; empty means `Updated` to a new head.
+    pub updates: BTreeMap<String, VecDeque<UpdateResult>>,
+    /// Scripted merge results per change; empty means merged.
+    pub merges: BTreeMap<String, VecDeque<MergeResult>>,
+    /// The diff each head makes against its target, by head SHA.
+    pub diffs: BTreeMap<String, Change>,
+    /// Operation names that fail as denied.
+    pub denied: BTreeSet<String>,
+    /// Every mutation, in order.
+    pub calls: Vec<String>,
+    pub next_number: u64,
+}
+
+/// The fake forge.
+#[derive(Debug)]
+pub struct FakeRunForge {
+    kind: ForgeKind,
+    state: Mutex<FakeState>,
+}
+
+fn not_found(what: &str) -> Failure {
+    Failure::new(FailureKind::NotFound, what)
+}
+
+impl FakeRunForge {
+    #[must_use]
+    pub fn new(kind: ForgeKind) -> Self {
+        Self {
+            kind,
+            state: Mutex::new(FakeState {
+                next_number: 100,
+                ..FakeState::default()
+            }),
+        }
+    }
+
+    /// Lock the state for setup or assertions.
+    ///
+    /// # Panics
+    /// Panics when a previous holder panicked.
+    pub fn state(&self) -> MutexGuard<'_, FakeState> {
+        self.state.lock().expect("fake forge state")
+    }
+
+    /// The change separator of this forge.
+    #[must_use]
+    pub const fn change_separator(&self) -> char {
+        match self.kind {
+            ForgeKind::GitHub => '#',
+            ForgeKind::GitLab => '!',
+        }
+    }
+
+    /// Add an open issue (or epic) with a trusted author.
+    pub fn add_issue(&self, reference: &str, title: &str, body: &str) {
+        self.state().issues.insert(
+            reference.to_owned(),
+            FakeIssue {
+                title: title.to_owned(),
+                body: body.to_owned(),
+                open: true,
+                status: Some(ChildStatus::ToDo),
+                author_trusted: true,
+                ..FakeIssue::default()
+            },
+        );
+    }
+
+    /// Add an open change.
+    pub fn add_change(&self, reference: &str, branch: &str, head: &str) {
+        let project = reference
+            .rsplit_once(['#', '!'])
+            .map_or(reference, |(project, _)| project)
+            .to_owned();
+        self.state().changes.insert(
+            reference.to_owned(),
+            FakeChange {
+                project,
+                state: ChangeState::Open,
+                head: head.to_owned(),
+                branch: branch.to_owned(),
+                base: "main".to_owned(),
+                draft: false,
+                merge_commit: None,
+                mergeable: Mergeability::Clean,
+                queue: false,
+                merge_base: Some("ba5e000".to_owned()),
+                comments: Vec::new(),
+            },
+        );
+    }
+
+    /// Default settings for a project: every method, checks required.
+    pub fn add_project(&self, project: &str) {
+        let methods = match self.kind {
+            ForgeKind::GitHub => vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
+            ForgeKind::GitLab => vec![MergeMethod::Merge],
+        };
+        self.state().settings.insert(
+            project.to_owned(),
+            RepoSettings {
+                default_branch: "main".to_owned(),
+                methods,
+                requires_checks: true,
+                merge_without_checks: false,
+                clone_url: format!("https://forge.test/{project}.git"),
+            },
+        );
+    }
+
+    /// Queue CI snapshots for one commit.
+    pub fn script_checks(&self, project: &str, sha: &str, snapshots: Vec<Vec<Check>>) {
+        self.state()
+            .checks
+            .insert(format!("{project}@{sha}"), snapshots.into());
+    }
+
+    fn check(&self, operation: &str) -> Result<(), Failure> {
+        if self.state().denied.contains(operation) {
+            return Err(Failure::new(FailureKind::Denied, operation));
+        }
+        Ok(())
+    }
+
+    fn log(&self, call: String) {
+        self.state().calls.push(call);
+    }
+
+    fn title_for(&self, title: &str, status: ChildStatus) -> String {
+        if self.kind == ForgeKind::GitLab {
+            return title.to_owned();
+        }
+        let bare = title
+            .strip_prefix(IMPLEMENTING_PREFIX)
+            .or_else(|| title.strip_prefix(DONE_PREFIX))
+            .unwrap_or(title);
+        match status {
+            ChildStatus::InProgress => format!("{IMPLEMENTING_PREFIX}{bare}"),
+            ChildStatus::Done => format!("{DONE_PREFIX}{bare}"),
+            ChildStatus::ToDo | ChildStatus::NotPlanned => bare.to_owned(),
+        }
+    }
+
+    fn new_number(&self) -> u64 {
+        let mut state = self.state();
+        state.next_number += 1;
+        state.next_number
+    }
+
+    fn comments_of<'s>(state: &'s mut FakeState, target: &str) -> Option<&'s mut Vec<Comment>> {
+        if let Some(issue) = state.issues.get_mut(target) {
+            return Some(&mut issue.comments);
+        }
+        state
+            .changes
+            .get_mut(target)
+            .map(|change| &mut change.comments)
+    }
+
+    fn next_snapshot(state: &mut FakeState, key: &str) -> Option<Vec<Check>> {
+        let queue = state.checks.entry(key.to_owned()).or_default();
+        if queue.len() > 1 {
+            queue.pop_front()
+        } else {
+            queue.front().cloned()
+        }
+    }
+
+    fn issue_view(reference: &str, issue: &FakeIssue) -> Issue {
+        Issue {
+            reference: reference.to_owned(),
+            title: issue.title.clone(),
+            body: issue.body.clone(),
+            open: issue.open,
+            status: if issue.open { issue.status } else { None },
+            labels: issue.labels.clone(),
+            url: format!("https://forge.test/{reference}"),
+            author_trusted: issue.author_trusted,
+            editor_trusted: issue.author_trusted,
+        }
+    }
+
+    fn change_view(reference: &str, change: &FakeChange) -> ChangeRequest {
+        ChangeRequest {
+            reference: reference.to_owned(),
+            state: change.state,
+            head: change.head.clone(),
+            branch: change.branch.clone(),
+            base: change.base.clone(),
+            draft: change.draft,
+            merge_commit: change.merge_commit.clone(),
+            url: format!("https://forge.test/{reference}"),
+            mergeable: change.mergeable.clone(),
+            queue: change.queue,
+            merge_base: change.merge_base.clone(),
+        }
+    }
+
+    fn do_merge(
+        &self,
+        change: &str,
+        head: &str,
+        method: MergeMethod,
+    ) -> Result<MergeResult, Failure> {
+        self.check("merge")?;
+        let mut state = self.state();
+        let scripted = state.merges.get_mut(change).and_then(VecDeque::pop_front);
+        let allowed = state
+            .changes
+            .get(change)
+            .and_then(|item| state.settings.get(&item.project))
+            .is_none_or(|settings| settings.methods.contains(&method));
+        let item = state
+            .changes
+            .get_mut(change)
+            .ok_or_else(|| not_found(change))?;
+        if let Some(result) = scripted {
+            return Ok(result);
+        }
+        if !allowed {
+            return Ok(MergeResult::MethodNotAllowed);
+        }
+        if item.head != head {
+            return Ok(MergeResult::HeadMoved);
+        }
+        let commit = format!("{:07x}", 0x0a00_0000 + state.calls.len());
+        let item = state
+            .changes
+            .get_mut(change)
+            .ok_or_else(|| not_found(change))?;
+        item.state = ChangeState::Merged;
+        item.merge_commit = Some(commit.clone());
+        state
+            .calls
+            .push(format!("merge {change} {head} {}", method.as_str()));
+        drop(state);
+        Ok(MergeResult::Merged(commit))
+    }
+}
+
+fn boxed<'a, T: Send + 'a>(result: Result<T, Failure>) -> RunFuture<'a, T> {
+    Box::pin(std::future::ready(result))
+}
+
+impl RunForge for FakeRunForge {
+    fn kind(&self) -> ForgeKind {
+        self.kind
+    }
+
+    fn read_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, EpicView> {
+        let state = self.state();
+        boxed(
+            state
+                .issues
+                .get(epic)
+                .ok_or_else(|| not_found(epic))
+                .map(|issue| EpicView {
+                    reference: epic.to_owned(),
+                    title: issue.title.clone(),
+                    body: issue.body.clone(),
+                    open: issue.open,
+                    url: format!("https://forge.test/{epic}"),
+                }),
+        )
+    }
+
+    fn write_epic_body<'a>(
+        &'a self,
+        epic: &'a str,
+        before: &'a str,
+        after: &'a str,
+    ) -> RunFuture<'a, ()> {
+        boxed(self.check("write_epic_body").and_then(|()| {
+            let mut state = self.state();
+            let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
+            if issue.body != before {
+                return Err(Failure::new(FailureKind::Conflict, "the body changed"));
+            }
+            after.clone_into(&mut issue.body);
+            state.calls.push(format!("write-body {epic}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>> {
+        let state = self.state();
+        boxed(Ok(state
+            .issues
+            .iter()
+            .filter(|(_, issue)| issue.parent.as_deref() == Some(epic))
+            .map(|(reference, issue)| Self::issue_view(reference, issue))
+            .collect()))
+    }
+
+    fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("add_child").and_then(|()| {
+            let mut state = self.state();
+            let item = state
+                .issues
+                .get_mut(issue)
+                .ok_or_else(|| not_found(issue))?;
+            match item.parent.as_deref() {
+                Some(parent) if parent != epic => {
+                    return Err(Failure::new(
+                        FailureKind::Rejected,
+                        "the issue already has another parent",
+                    ));
+                }
+                Some(_) => return Ok(()),
+                None => item.parent = Some(epic.to_owned()),
+            }
+            state.calls.push(format!("add-child {epic} {issue}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn close_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("close_epic").and_then(|()| {
+            let mut state = self.state();
+            let open_child = state
+                .issues
+                .values()
+                .any(|issue| issue.parent.as_deref() == Some(epic) && issue.open);
+            if open_child {
+                return Err(Failure::new(
+                    FailureKind::Rejected,
+                    "the epic still has open children",
+                ));
+            }
+            state
+                .issues
+                .get_mut(epic)
+                .ok_or_else(|| not_found(epic))?
+                .open = false;
+            state.calls.push(format!("close-epic {epic}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue> {
+        let state = self.state();
+        boxed(
+            state
+                .issues
+                .get(issue)
+                .map(|item| Self::issue_view(issue, item))
+                .ok_or_else(|| not_found(issue)),
+        )
+    }
+
+    fn set_status<'a>(&'a self, issue: &'a str, status: ChildStatus) -> RunFuture<'a, ()> {
+        boxed(self.check("set_status").and_then(|()| {
+            let title = {
+                let state = self.state();
+                state
+                    .issues
+                    .get(issue)
+                    .ok_or_else(|| not_found(issue))?
+                    .title
+                    .clone()
+            };
+            let title = self.title_for(&title, status);
+            let mut state = self.state();
+            let item = state
+                .issues
+                .get_mut(issue)
+                .ok_or_else(|| not_found(issue))?;
+            item.title = title;
+            item.open = !status.is_closed();
+            item.status = Some(status);
+            state
+                .calls
+                .push(format!("status {issue} {}", status.as_str()));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn closed_by<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Option<Closer>> {
+        let state = self.state();
+        boxed(
+            state
+                .issues
+                .get(issue)
+                .map(|item| if item.open { None } else { item.closer.clone() })
+                .ok_or_else(|| not_found(issue)),
+        )
+    }
+
+    fn create_issue<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+        body: &'a str,
+        labels: &'a [String],
+    ) -> RunFuture<'a, String> {
+        boxed(self.check("create_issue").map(|()| {
+            let reference = format!("{project}#{}", self.new_number());
+            self.add_issue(&reference, title, body);
+            let mut state = self.state();
+            if let Some(issue) = state.issues.get_mut(&reference) {
+                issue.labels = labels.to_vec();
+            }
+            state
+                .calls
+                .push(format!("create-issue {reference} {title}"));
+            drop(state);
+            reference
+        }))
+    }
+
+    fn find_open_issue<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+    ) -> RunFuture<'a, Option<String>> {
+        let state = self.state();
+        boxed(Ok(state
+            .issues
+            .iter()
+            .find(|(reference, issue)| {
+                issue.open && issue.title == title && reference.starts_with(&format!("{project}#"))
+            })
+            .map(|(reference, _)| reference.clone())))
+    }
+
+    fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
+        let mut state = self.state();
+        boxed(
+            Self::comments_of(&mut state, target)
+                .map(|comments| comments.clone())
+                .ok_or_else(|| not_found(target)),
+        )
+    }
+
+    fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
+        boxed(self.check("post_comment").and_then(|()| {
+            let id = self.new_number().to_string();
+            let mut state = self.state();
+            let comments =
+                Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
+            comments.push(Comment {
+                id: id.clone(),
+                author: "run-bot".to_owned(),
+                trusted: true,
+                body: body.to_owned(),
+            });
+            state.calls.push(format!("comment {target}"));
+            drop(state);
+            Ok(id)
+        }))
+    }
+
+    fn edit_comment<'a>(
+        &'a self,
+        target: &'a str,
+        id: &'a str,
+        body: &'a str,
+    ) -> RunFuture<'a, ()> {
+        boxed(self.check("edit_comment").and_then(|()| {
+            let mut state = self.state();
+            let comments =
+                Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
+            let comment = comments
+                .iter_mut()
+                .find(|comment| comment.id == id)
+                .ok_or_else(|| not_found(id))?;
+            body.clone_into(&mut comment.body);
+            state.calls.push(format!("edit-comment {target} {id}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn read_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ChangeRequest> {
+        let state = self.state();
+        boxed(
+            state
+                .changes
+                .get(change)
+                .map(|item| Self::change_view(change, item))
+                .ok_or_else(|| not_found(change)),
+        )
+    }
+
+    fn find_change<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, Option<ChangeRequest>> {
+        let state = self.state();
+        boxed(Ok(state
+            .changes
+            .iter()
+            .find(|(_, item)| {
+                item.project == project && item.branch == branch && item.state == ChangeState::Open
+            })
+            .map(|(reference, item)| Self::change_view(reference, item))))
+    }
+
+    fn create_change<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+        title: &'a str,
+        _body: &'a str,
+        draft: bool,
+        _labels: &'a [String],
+    ) -> RunFuture<'a, ChangeRequest> {
+        boxed(self.check("create_change").and_then(|()| {
+            let reference = format!("{project}{}{}", self.change_separator(), self.new_number());
+            let head = {
+                let state = self.state();
+                state
+                    .branches
+                    .get(&format!("{project}:{branch}"))
+                    .map(|_| "b0b0b0b".to_owned())
+            }
+            .unwrap_or_else(|| "c0ffee1".to_owned());
+            self.add_change(&reference, branch, &head);
+            let mut state = self.state();
+            let item = state
+                .changes
+                .get_mut(&reference)
+                .ok_or_else(|| not_found(&reference))?;
+            item.draft = draft;
+            let view = Self::change_view(&reference, item);
+            state
+                .calls
+                .push(format!("create-change {reference} {title}"));
+            drop(state);
+            Ok(view)
+        }))
+    }
+
+    fn diff<'a>(
+        &'a self,
+        _project: &'a str,
+        _base: &'a str,
+        head: &'a str,
+    ) -> RunFuture<'a, Change> {
+        let diff = self.state().diffs.get(head).cloned().unwrap_or_default();
+        boxed(Ok(diff))
+    }
+
+    fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("remove_child").and_then(|()| {
+            let mut state = self.state();
+            let item = state
+                .issues
+                .get_mut(issue)
+                .ok_or_else(|| not_found(issue))?;
+            if item.parent.as_deref() == Some(epic) {
+                item.parent = None;
+            }
+            state.calls.push(format!("remove-child {epic} {issue}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>> {
+        let snapshot = Self::next_snapshot(&mut self.state(), &format!("{project}@{sha}"));
+        boxed(Ok(snapshot.unwrap_or_default()))
+    }
+
+    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()> {
+        self.log(format!("retry {project} {job}"));
+        boxed(Ok(()))
+    }
+
+    fn base_durations<'a>(
+        &'a self,
+        project: &'a str,
+        _branch: &'a str,
+    ) -> RunFuture<'a, BTreeMap<String, u64>> {
+        let state = self.state();
+        boxed(Ok(state
+            .durations
+            .get(project)
+            .cloned()
+            .unwrap_or_default()))
+    }
+
+    fn settings<'a>(&'a self, project: &'a str) -> RunFuture<'a, RepoSettings> {
+        let state = self.state();
+        boxed(
+            state
+                .settings
+                .get(project)
+                .cloned()
+                .ok_or_else(|| not_found(project)),
+        )
+    }
+
+    fn update_branch<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        may_rebase: bool,
+    ) -> RunFuture<'a, UpdateResult> {
+        boxed(self.check("update_branch").and_then(|()| {
+            let mut state = self.state();
+            let scripted = state.updates.get_mut(change).and_then(VecDeque::pop_front);
+            state
+                .calls
+                .push(format!("update {change} {head} rebase={may_rebase}"));
+            let result = scripted.unwrap_or_else(|| {
+                UpdateResult::Updated(format!("{}e", &head[..head.len().min(6)]))
+            });
+            let item = state
+                .changes
+                .get_mut(change)
+                .ok_or_else(|| not_found(change))?;
+            if let UpdateResult::Updated(new_head) = &result {
+                item.head.clone_from(new_head);
+                item.mergeable = Mergeability::Clean;
+                if !state.diffs.contains_key(new_head)
+                    && let Some(diff) = state.diffs.get(head).cloned()
+                {
+                    state.diffs.insert(new_head.clone(), diff);
+                }
+            }
+            drop(state);
+            Ok(result)
+        }))
+    }
+
+    fn mark_ready<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("mark_ready").and_then(|()| {
+            let mut state = self.state();
+            state
+                .changes
+                .get_mut(change)
+                .ok_or_else(|| not_found(change))?
+                .draft = false;
+            state.calls.push(format!("ready {change}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn merge<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        method: MergeMethod,
+    ) -> RunFuture<'a, MergeResult> {
+        boxed(self.do_merge(change, head, method))
+    }
+
+    fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, MergeResult> {
+        self.log(format!("enqueue {change}"));
+        boxed(self.do_merge(change, head, MergeMethod::Merge))
+    }
+
+    fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("close_change").and_then(|()| {
+            let mut state = self.state();
+            state
+                .changes
+                .get_mut(change)
+                .ok_or_else(|| not_found(change))?
+                .state = ChangeState::Closed;
+            state.calls.push(format!("close-change {change}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>> {
+        let state = self.state();
+        boxed(Ok(state
+            .branches
+            .get(&format!("{project}:{name}"))
+            .cloned()))
+    }
+
+    fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("delete_branch").map(|()| {
+            let mut state = self.state();
+            state.branches.remove(&format!("{project}:{name}"));
+            state.calls.push(format!("delete-branch {project} {name}"));
+            drop(state);
+        }))
+    }
+
+    fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>> {
+        let state = self.state();
+        boxed(Ok(state
+            .tags
+            .get(&format!("{project}@{sha}"))
+            .cloned()
+            .unwrap_or_default()))
+    }
+}

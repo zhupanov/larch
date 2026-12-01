@@ -1,0 +1,766 @@
+//! `larch implement-epic`: the deterministic commands behind `/implement-epic`
+//! (#9096).
+//!
+//! Each verb works on one session's run directory and, where it must, on the
+//! forge through [`larch_core::implement_epic::forge::RunForge`]. The skill's
+//! agents call these verbs and read their line-oriented output; the verbs
+//! never interpret issue text, comments, or hand-backs beyond their fixed
+//! grammars. Only the session agent writes the state tables.
+
+mod binding;
+mod checkpoint;
+mod landing;
+mod looping;
+mod scripted;
+mod steps;
+mod watching;
+
+#[cfg(test)]
+mod tests;
+
+use clap::{Args, Subcommand};
+use larch_core::implement_epic::{
+    ops::RunLists,
+    settings::Settings,
+    table::{
+        FoundRow, MovedRow, StateTable, WaitingRow, parse_found, parse_list, parse_moved,
+        parse_waiting, render_found, render_list, render_moved, render_waiting,
+    },
+};
+use std::{
+    env, fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+/// The `implement-epic` verbs.
+#[derive(Subcommand)]
+pub enum ImplementEpicCommand {
+    /// Create a session's run directory and load the epic's state (section 20).
+    #[command(name = "start-run")]
+    StartRun(StartRunArgs),
+    /// Validate a drafted state table and keep it (section 6).
+    Draft(DraftArgs),
+    /// File one part of a cross-repo step as its own sub-issue (section 6).
+    Split(SplitArgs),
+    /// Move a step through one transition and sync its child issue (section 5.1).
+    Step(StepArgs),
+    /// Set columns of a step (section 4.2).
+    Set(SetArgs),
+    /// Add a step (section 4.2).
+    Add(AddArgs),
+    /// Run the scheduler (section 7).
+    Next(RunArgs),
+    /// Fill a brief into a file and print the one-line Agent prompt (sections 3 and 8).
+    Brief(BriefArgs),
+    /// Append one phase line to a step's log (section 8).
+    Log(LogArgs),
+    /// Set an owner's deadline (section 13).
+    Deadline(DeadlineArgs),
+    /// Record an owner hand-back in one operation (section 8.1).
+    Record(StepOnlyArgs),
+    /// Check a worker hand-back's counts against its file (section 8.2).
+    #[command(name = "check-worker")]
+    CheckWorker(CheckWorkerArgs),
+    /// Print the next round number of a step directory (section 4.5).
+    Round(RoundArgs),
+    /// Post a final round file on the step's first PR (section 4.5).
+    #[command(name = "round-post")]
+    RoundPost(RoundPostArgs),
+    /// Restore round files from the step's first PR (section 4.5).
+    #[command(name = "round-fetch")]
+    RoundFetch(StepOnlyArgs),
+    /// Wait for CI on one commit (section 9.1).
+    #[command(name = "ci-wait")]
+    CiWait(CiWaitArgs),
+    /// Land a step's PRs at their agreed heads (section 9.3).
+    Land(StepOnlyArgs),
+    /// Record a landing's outcome (section 9.3).
+    #[command(name = "land-record")]
+    LandRecord(LandRecordArgs),
+    /// Wait for the default branch's CI on a merge commit (section 9.4).
+    #[command(name = "post-merge")]
+    PostMerge(PostMergeArgs),
+    /// Make a reformat step's PR by script (section 10).
+    #[command(name = "reformat-do")]
+    ReformatDo(StepOnlyArgs),
+    /// Check a reformat PR against the formatters (section 10).
+    #[command(name = "reformat-check")]
+    ReformatCheck(StepOnlyArgs),
+    /// Record a reformat verdict, or fall back to the full path (section 10).
+    #[command(name = "reformat-record")]
+    ReformatRecord(ReformatRecordArgs),
+    /// Run a chore step's guarded actions (section 11).
+    Chore(StepOnlyArgs),
+    /// Record a skill step's hand-back (section 12).
+    #[command(name = "skill-record")]
+    SkillRecord(StepOnlyArgs),
+    /// The session agent's watcher wait (section 13).
+    Watch(WatchArgs),
+    /// File what a run found and make it a step (section 14).
+    Found(FoundArgs),
+    /// Move a todo step's issue out of the run (section 14).
+    Move(MoveArgs),
+    /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 14).
+    Anomaly(AnomalyArgs),
+    /// Measure an agent's last-request context (section 15).
+    Context(ContextArgs),
+    /// Price the session and check the tripwire (section 16).
+    Price(PriceArgs),
+    /// Write the run's state into the epic and sync its children (section 17).
+    Checkpoint(CheckpointArgs),
+    /// Sync the epic's child issues (section 18).
+    Sync(RunArgs),
+    /// Add a waiting row (section 21).
+    #[command(name = "waiting-add")]
+    WaitingAdd(WaitingAddArgs),
+    /// Ask the forge which waiting rows are settled (section 21).
+    #[command(name = "waiting-check")]
+    WaitingCheck(RunArgs),
+    /// Settle a waiting row (section 21).
+    #[command(name = "waiting-settle")]
+    WaitingSettle(WaitingSettleArgs),
+    /// Check a continuation's form and keep it (section 20).
+    Continuation(FileArgs),
+    /// Close the epic when everything is done and write the summary (section 20).
+    Finish(FileArgs),
+    /// Start the next session of the loop (section 19).
+    #[command(name = "loop-start")]
+    LoopStart(LoopStartArgs),
+    /// Read a session's hand-back and tell the loop what to do (section 19).
+    #[command(name = "loop-end")]
+    LoopEnd(LoopDirArgs),
+    /// Record the operator's answer to one question (section 19).
+    #[command(name = "loop-answer")]
+    LoopAnswer(LoopAnswerArgs),
+}
+
+#[derive(Args)]
+pub struct RunArgs {
+    /// The session's run directory.
+    #[arg(long)]
+    run: PathBuf,
+}
+
+#[derive(Args)]
+pub struct StepOnlyArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+}
+
+#[derive(Args)]
+pub struct FileArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    file: PathBuf,
+}
+
+#[derive(Args)]
+pub struct StartRunArgs {
+    #[arg(long)]
+    scratch: PathBuf,
+    #[arg(long)]
+    epic: String,
+    #[arg(long)]
+    session: u32,
+}
+
+#[derive(Args)]
+pub struct DraftArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    file: PathBuf,
+    /// The operator declared no skill steps.
+    #[arg(long)]
+    no_skill_steps: bool,
+}
+
+#[derive(Args)]
+pub struct SplitArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    #[arg(long)]
+    project: String,
+    #[arg(long)]
+    title: String,
+    #[arg(long)]
+    body_file: PathBuf,
+}
+
+#[derive(Args)]
+pub struct StepArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// start, review, agreed, merged, close, already-done, give-up, or drop.
+    operation: String,
+    step: String,
+    /// The PR of `already-done`.
+    argument: Option<String>,
+}
+
+#[derive(Args)]
+pub struct SetArgs {
+    #[arg(long)]
+    run: PathBuf,
+    step: String,
+    /// `<column>=<value>` pairs.
+    #[arg(required = true)]
+    fields: Vec<String>,
+    /// Allow a lower first-review count.
+    #[arg(short = 'f')]
+    force: bool,
+}
+
+#[derive(Args)]
+pub struct AddArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    #[arg(long)]
+    kind: String,
+    #[arg(long)]
+    issue: Option<String>,
+    #[arg(long)]
+    blocked_by: Option<String>,
+    #[arg(long)]
+    merge_after: Option<String>,
+    #[arg(long)]
+    note: Option<String>,
+    /// Insert the step as row 1.
+    #[arg(long)]
+    first: bool,
+}
+
+#[derive(Args)]
+pub struct BriefArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// owner, implementer, reviewer, fixer, checker, or skill.
+    #[arg(long)]
+    role: String,
+    #[arg(long)]
+    template: PathBuf,
+    /// Why a step with a predecessor gets a new owner.
+    #[arg(long)]
+    why: Option<String>,
+    /// A round number for a fixer or checker, or a successor's number.
+    #[arg(long)]
+    number: Option<u32>,
+    /// A file whose text fills `{{context}}`.
+    #[arg(long)]
+    context_file: Option<PathBuf>,
+    /// A file whose text fills `{{findings}}`.
+    #[arg(long)]
+    findings_file: Option<PathBuf>,
+    /// `key=value` fills.
+    #[arg(long = "set")]
+    values: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct LogArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    #[arg(long)]
+    phase: String,
+    #[arg(long)]
+    text: String,
+}
+
+#[derive(Args)]
+pub struct DeadlineArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    #[arg(long, default_value_t = 10)]
+    minutes: u64,
+    /// The owner waits on CI.
+    #[arg(long)]
+    ci: bool,
+}
+
+#[derive(Args)]
+pub struct CheckWorkerArgs {
+    #[arg(long)]
+    file: PathBuf,
+    /// findings or answers.
+    #[arg(long)]
+    kind: String,
+    /// The claimed counts, comma-separated.
+    #[arg(long)]
+    counts: String,
+}
+
+#[derive(Args)]
+pub struct RoundArgs {
+    #[arg(long)]
+    dir: PathBuf,
+}
+
+#[derive(Args)]
+pub struct RoundPostArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The file's name in the step directory.
+    #[arg(long)]
+    file: String,
+    #[arg(long)]
+    what: String,
+}
+
+#[derive(Args)]
+pub struct CiWaitArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    pr: String,
+    #[arg(long)]
+    head: String,
+}
+
+#[derive(Args)]
+pub struct LandRecordArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The landing's output file.
+    #[arg(long)]
+    file: PathBuf,
+}
+
+#[derive(Args)]
+pub struct PostMergeArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    project: String,
+    #[arg(long)]
+    commit: String,
+}
+
+#[derive(Args)]
+pub struct ReformatRecordArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The do or check output file.
+    #[arg(long)]
+    file: PathBuf,
+}
+
+#[derive(Args)]
+pub struct WatchArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The Claude Code session directory holding `subagents/`.
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct FoundArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// bug, work, or person.
+    #[arg(long)]
+    kind: String,
+    /// The step it was found in.
+    #[arg(long)]
+    step: String,
+    #[arg(long)]
+    project: String,
+    #[arg(long)]
+    title: String,
+    #[arg(long)]
+    body_file: PathBuf,
+    /// The merged step it is a bug of.
+    #[arg(long)]
+    bug_of: Option<String>,
+    /// Steps a person step holds.
+    #[arg(long)]
+    holds: Option<String>,
+}
+
+#[derive(Args)]
+pub struct MoveArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The epic it moves to; none leaves it on no epic.
+    #[arg(long)]
+    to: Option<String>,
+}
+
+#[derive(Args)]
+pub struct AnomalyArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    what: String,
+    #[arg(long = "where")]
+    place: String,
+    #[arg(long)]
+    instead: String,
+}
+
+#[derive(Args)]
+pub struct ContextArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    description: String,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+    /// Measure against `DRIVER_CONTEXT` instead of `CONTEXT`.
+    #[arg(long)]
+    driver: bool,
+}
+
+#[derive(Args)]
+pub struct PriceArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct CheckpointArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+    /// Record a session that died without its last checkpoint, with no averages.
+    #[arg(long)]
+    late: bool,
+    /// The epic closed: drop the continuation block.
+    #[arg(long)]
+    epic_closed: bool,
+}
+
+#[derive(Args)]
+pub struct WaitingAddArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// approval, decision, person, or question.
+    #[arg(long)]
+    kind: String,
+    /// The ref; a question takes the next q<n>.
+    #[arg(long, default_value = "")]
+    reference: String,
+    #[arg(long, default_value = "-")]
+    holds: String,
+    #[arg(long)]
+    why: String,
+}
+
+#[derive(Args)]
+pub struct WaitingSettleArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    reference: String,
+    #[arg(long, default_value = "-")]
+    answer: String,
+}
+
+#[derive(Args)]
+pub struct LoopStartArgs {
+    #[arg(long)]
+    scratch: PathBuf,
+    #[arg(long)]
+    epic: String,
+    /// A continuation file for the first pass.
+    #[arg(long)]
+    continuation: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct LoopDirArgs {
+    #[arg(long = "loop")]
+    dir: PathBuf,
+}
+
+#[derive(Args)]
+pub struct LoopAnswerArgs {
+    #[arg(long = "loop")]
+    dir: PathBuf,
+    #[arg(long)]
+    reference: String,
+    #[arg(long)]
+    answer: String,
+}
+
+/// A verb's result: its output lines and exit code.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct Outcome {
+    pub lines: Vec<String>,
+    pub code: u8,
+}
+
+impl Outcome {
+    const fn ok(lines: Vec<String>) -> Self {
+        Self { lines, code: 0 }
+    }
+
+    const fn with_code(lines: Vec<String>, code: u8) -> Self {
+        Self { lines, code }
+    }
+}
+
+type Verb = Result<Outcome, String>;
+
+/// Dispatch one verb.
+pub fn run(command: ImplementEpicCommand) -> ExitCode {
+    let result = dispatch(command);
+    let mut stdout = std::io::stdout().lock();
+    match result {
+        Ok(outcome) => {
+            for line in &outcome.lines {
+                let _ = writeln!(stdout, "{line}");
+            }
+            ExitCode::from(outcome.code)
+        }
+        Err(error) => {
+            eprintln!("refused {}", error.replace(['\r', '\n'], " "));
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn dispatch(command: ImplementEpicCommand) -> Verb {
+    use ImplementEpicCommand as C;
+    match command {
+        C::StartRun(args) => checkpoint::start_run(&args),
+        C::Draft(args) => steps::draft(&args),
+        C::Split(args) => steps::split(&args),
+        C::Step(args) => steps::step(&args),
+        C::Set(args) => steps::set(&args),
+        C::Add(args) => steps::add(&args),
+        C::Next(args) => steps::next(&Run::open(&args.run)?),
+        C::Brief(args) => steps::brief(&args),
+        C::Log(args) => steps::log(&args),
+        C::Deadline(args) => steps::deadline(&args),
+        C::Record(args) => steps::record(&args),
+        C::CheckWorker(args) => steps::check_worker(&args),
+        C::Round(args) => steps::round(&args.dir),
+        C::RoundPost(args) => steps::round_post(&args),
+        C::RoundFetch(args) => steps::round_fetch(&args),
+        C::CiWait(args) => landing::ci_wait_verb(&args),
+        C::Land(args) => landing::land_verb(&args),
+        C::LandRecord(args) => landing::land_record(&args),
+        C::PostMerge(args) => landing::post_merge_verb(&args),
+        C::ReformatDo(args) => scripted::reformat_do(&args),
+        C::ReformatCheck(args) => scripted::reformat_check(&args),
+        C::ReformatRecord(args) => scripted::reformat_record(&args),
+        C::Chore(args) => scripted::chore(&args),
+        C::SkillRecord(args) => steps::skill_record(&args),
+        C::Watch(args) => watching::watch(&args),
+        C::Found(args) => steps::found(&args),
+        C::Move(args) => steps::move_out(&args),
+        C::Anomaly(args) => steps::anomaly(&args),
+        C::Context(args) => watching::context(&args),
+        C::Price(args) => watching::price(&args),
+        C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
+        C::Sync(args) => checkpoint::sync_verb(&args),
+        C::WaitingAdd(args) => steps::waiting_add(&args),
+        C::WaitingCheck(args) => checkpoint::waiting_check(&args),
+        C::WaitingSettle(args) => steps::waiting_settle(&args),
+        C::Continuation(args) => steps::continuation(&args),
+        C::Finish(args) => checkpoint::finish(&args),
+        C::LoopStart(args) => looping::start(&args),
+        C::LoopEnd(args) => looping::end(&args),
+        C::LoopAnswer(args) => looping::answer(&args),
+    }
+}
+
+/// One session's run directory.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub dir: PathBuf,
+}
+
+impl Run {
+    /// Open an existing run directory.
+    ///
+    /// # Errors
+    /// Refuses a directory that holds no `epic` file.
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        if !dir.join("epic").is_file() {
+            return Err(format!("{} is no run directory", dir.display()));
+        }
+        Ok(Self {
+            dir: dir.to_path_buf(),
+        })
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// A file's text, or empty when it is missing.
+    #[must_use]
+    pub fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap_or_default()
+    }
+
+    /// Write a file atomically.
+    ///
+    /// # Errors
+    /// Names the file that could not be written.
+    pub fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        write_atomic(&self.path(name), text)
+    }
+
+    pub fn exists(&self, name: &str) -> bool {
+        self.path(name).exists()
+    }
+
+    /// The epic reference.
+    #[must_use]
+    pub fn epic(&self) -> String {
+        self.read("epic").trim().to_owned()
+    }
+
+    /// The session number and key.
+    #[must_use]
+    pub fn session(&self) -> (u32, String) {
+        let text = self.read("session");
+        let mut words = text.split_whitespace();
+        let number = words.next().and_then(|word| word.parse().ok()).unwrap_or(1);
+        (number, words.next().unwrap_or("session").to_owned())
+    }
+
+    /// # Errors
+    /// Refuses a malformed table.
+    pub fn table(&self) -> Result<StateTable, String> {
+        StateTable::parse(&self.read("state.tsv"))
+    }
+
+    /// # Errors
+    /// Refuses an invalid table, writing nothing.
+    pub fn save_table(&self, table: &StateTable) -> Result<(), String> {
+        table.validate()?;
+        self.write("state.tsv", &table.render())
+    }
+
+    /// # Errors
+    /// Refuses a malformed list.
+    pub fn waiting(&self) -> Result<Vec<WaitingRow>, String> {
+        parse_waiting(&self.read("waiting.tsv"))
+    }
+
+    /// # Errors
+    /// Names the file that could not be written.
+    pub fn save_waiting(&self, rows: &[WaitingRow]) -> Result<(), String> {
+        self.write("waiting.tsv", &render_waiting(rows))
+    }
+
+    /// # Errors
+    /// Refuses a malformed list.
+    pub fn found(&self) -> Result<Vec<FoundRow>, String> {
+        parse_found(&self.read("found.tsv"))
+    }
+
+    /// # Errors
+    /// Names the file that could not be written.
+    pub fn save_found(&self, rows: &[FoundRow]) -> Result<(), String> {
+        self.write("found.tsv", &render_found(rows))
+    }
+
+    /// # Errors
+    /// Refuses a malformed list.
+    pub fn moved(&self) -> Result<Vec<MovedRow>, String> {
+        parse_moved(&self.read("moved.tsv"))
+    }
+
+    /// # Errors
+    /// Names the file that could not be written.
+    pub fn save_moved(&self, rows: &[MovedRow]) -> Result<(), String> {
+        self.write("moved.tsv", &render_moved(rows))
+    }
+
+    #[must_use]
+    pub fn lists(&self) -> RunLists {
+        RunLists {
+            started: parse_list(&self.read("started")),
+            finished: parse_list(&self.read("finished")),
+            running: parse_list(&self.read("running")),
+        }
+    }
+
+    /// # Errors
+    /// Names the file that could not be written.
+    pub fn save_lists(&self, lists: &RunLists) -> Result<(), String> {
+        self.write("started", &render_list(&lists.started))?;
+        self.write("finished", &render_list(&lists.finished))?;
+        self.write("running", &render_list(&lists.running))
+    }
+
+    /// The step's directory, created on demand.
+    ///
+    /// # Errors
+    /// Refuses an unsafe step name.
+    pub fn step_dir(&self, step: &str) -> Result<PathBuf, String> {
+        if !larch_core::implement_epic::is_token(step) {
+            return Err(format!("`{step}` is not a step name"));
+        }
+        let dir = self.dir.join("steps").join(step);
+        fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        Ok(dir)
+    }
+
+    /// Append one line to a step's `log.md`, or the run's own `log.md` for `-`.
+    ///
+    /// # Errors
+    /// Names the file that could not be written.
+    pub fn log(&self, step: &str, line: &str) -> Result<(), String> {
+        let path = if step == "-" {
+            self.path("log.md")
+        } else {
+            self.step_dir(step)?.join("log.md")
+        };
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        writeln!(file, "{line}").map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// The run's settings.
+    ///
+    /// # Errors
+    /// Names a malformed setting.
+    pub fn settings() -> Result<Settings, String> {
+        Settings::from_lookup(|name| env::var(name).ok())
+    }
+}
+
+pub use crate::implement_commands::write_atomic;
+
+/// Read a file a caller named.
+///
+/// # Errors
+/// Names the file that could not be read.
+pub fn read_file(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}

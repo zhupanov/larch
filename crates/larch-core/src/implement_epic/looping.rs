@@ -1,0 +1,311 @@
+//! The loop driver (section 19) and the session hand-back (section 20).
+//!
+//! The loop driver keeps its context tiny: it runs one helper, reads its
+//! output and one hand-back per session, and never reads a state table.
+
+use super::table::{WaitingKind, WaitingRow};
+
+/// A session's verdict.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionVerdict {
+    Next,
+    Done,
+    Blocked,
+    Tripwire,
+    Denied,
+}
+
+impl SessionVerdict {
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "next" => Self::Next,
+            "done" => Self::Done,
+            "blocked" => Self::Blocked,
+            "tripwire" => Self::Tripwire,
+            "denied" => Self::Denied,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Next => "next",
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::Tripwire => "tripwire",
+            Self::Denied => "denied",
+        }
+    }
+}
+
+/// A validated session hand-back.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionHandback {
+    pub session: u32,
+    pub verdict: SessionVerdict,
+    pub run: String,
+    pub continuation: Option<String>,
+    pub summary: Option<String>,
+    pub why: String,
+    /// The report after the key lines.
+    pub report: String,
+}
+
+const KEYS: [&str; 6] = [
+    "session",
+    "verdict",
+    "run",
+    "continuation",
+    "summary",
+    "why",
+];
+/// A session hand-back is at most this many lines.
+pub const HANDBACK_LINES: usize = 30;
+
+/// Parse a session hand-back for session `n`: the six key lines first, then
+/// the report.
+///
+/// # Errors
+/// Names the first fault.
+pub fn parse_session(text: &str, n: u32) -> Result<SessionHandback, String> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() > HANDBACK_LINES {
+        return Err(format!("{} lines, more than {HANDBACK_LINES}", lines.len()));
+    }
+    let mut values = Vec::new();
+    for (index, key) in KEYS.iter().enumerate() {
+        let line = lines.get(index).ok_or_else(|| format!("missing `{key}`"))?;
+        let value = line
+            .strip_prefix(&format!("{key}:"))
+            .ok_or_else(|| format!("line {} is not `{key}: ...`", index + 1))?
+            .trim();
+        values.push(value);
+    }
+    if values[0].parse::<u32>().ok() != Some(n) {
+        return Err(format!(
+            "the hand-back is for session `{}`, not {n}",
+            values[0]
+        ));
+    }
+    let verdict = SessionVerdict::parse(values[1])
+        .ok_or_else(|| format!("unknown verdict `{}`", values[1]))?;
+    let path = |value: &str| (value != "none" && !value.is_empty()).then(|| value.to_owned());
+    let handback = SessionHandback {
+        session: n,
+        verdict,
+        run: values[2].to_owned(),
+        continuation: path(values[3]),
+        summary: path(values[4]),
+        why: values[5].to_owned(),
+        report: lines[KEYS.len()..].join("\n"),
+    };
+    if handback.run.is_empty() || handback.why.is_empty() {
+        return Err("run and why must be set".to_owned());
+    }
+    match verdict {
+        SessionVerdict::Done if handback.summary.is_none() => {
+            Err("done needs a summary".to_owned())
+        }
+        SessionVerdict::Done => Ok(handback),
+        _ if handback.continuation.is_none() => {
+            Err(format!("{} needs a continuation", verdict.as_str()))
+        }
+        _ => Ok(handback),
+    }
+}
+
+/// What `end` tells the loop driver.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum End {
+    /// Loop with this continuation (a path, or `epic`).
+    Start(String),
+    /// The hand-back is missing or malformed: start one more session.
+    Broken(String),
+    /// A second malformed hand-back in a row.
+    StopBroken,
+    /// Put these questions to the operator, one at a time.
+    Ask {
+        why: String,
+        questions: Vec<String>,
+    },
+    /// Stop with the verdict and why.
+    Stop {
+        verdict: SessionVerdict,
+        why: String,
+    },
+    Done,
+}
+
+/// Decide `end` from a parse result and whether the previous session also broke.
+#[must_use]
+pub fn decide_end(
+    parsed: Result<SessionHandback, String>,
+    previous_broken: bool,
+    waiting: &[WaitingRow],
+) -> End {
+    let handback = match parsed {
+        Ok(handback) => handback,
+        Err(_) if previous_broken => return End::StopBroken,
+        Err(why) => return End::Broken(why),
+    };
+    match handback.verdict {
+        SessionVerdict::Next => {
+            End::Start(handback.continuation.unwrap_or_else(|| "epic".to_owned()))
+        }
+        SessionVerdict::Done => End::Done,
+        SessionVerdict::Blocked => {
+            let questions: Vec<String> = waiting
+                .iter()
+                .filter(|row| row.kind == WaitingKind::Question)
+                .map(question_line)
+                .collect();
+            if questions.is_empty() {
+                End::Stop {
+                    verdict: SessionVerdict::Blocked,
+                    why: handback.why,
+                }
+            } else {
+                End::Ask {
+                    why: handback.why,
+                    questions,
+                }
+            }
+        }
+        verdict => End::Stop {
+            verdict,
+            why: handback.why,
+        },
+    }
+}
+
+/// One `question <ref> <holds> <question>` line.
+#[must_use]
+pub fn question_line(row: &WaitingRow) -> String {
+    let holds = if row.holds.is_empty() {
+        "-".to_owned()
+    } else {
+        row.holds.join(",")
+    };
+    format!("question {} {holds} {}", row.reference, row.why)
+}
+
+/// Render `end`'s output lines.
+#[must_use]
+pub fn end_lines(end: &End, epic: &str, summary: Option<&str>) -> Vec<String> {
+    let resume = format!("resume /implement-epic {epic}");
+    match end {
+        End::Start(continuation) => vec![format!("start {continuation}")],
+        End::Broken(why) => vec![format!("start broken {}", super::table::one_line(why))],
+        End::StopBroken => vec!["stop broken".to_owned(), resume],
+        End::Ask { why, questions } => {
+            let mut lines = vec![format!("ask blocked {why}")];
+            lines.extend(questions.iter().cloned());
+            lines.push(resume);
+            lines
+        }
+        End::Stop { verdict, why } => vec![format!("stop {} {why}", verdict.as_str()), resume],
+        End::Done => {
+            let mut lines = vec!["done".to_owned()];
+            lines.extend(summary.unwrap_or("").lines().map(str::to_owned));
+            lines
+        }
+    }
+}
+
+/// Append one recorded answer to `answers.md`, verbatim.
+#[must_use]
+pub fn answer_entry(reference: &str, answer: &str) -> String {
+    let mut entry = format!("## {reference}\n{answer}");
+    if !entry.ends_with('\n') {
+        entry.push('\n');
+    }
+    entry
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handback(verdict: &str, continuation: &str, summary: &str) -> String {
+        format!(
+            "session: 2\nverdict: {verdict}\nrun: /r\ncontinuation: {continuation}\nsummary: {summary}\nwhy: because\nsteps: 3 done\n"
+        )
+    }
+
+    fn question() -> WaitingRow {
+        WaitingRow {
+            kind: WaitingKind::Question,
+            reference: "q1".to_owned(),
+            holds: vec!["4".to_owned()],
+            since: "t".to_owned(),
+            why: "which api?".to_owned(),
+        }
+    }
+
+    #[test]
+    fn session_hand_backs_parse_and_refuse_faults() {
+        let parsed = parse_session(&handback("next", "/r/continue.md", "none"), 2).expect("next");
+        assert_eq!(parsed.continuation.as_deref(), Some("/r/continue.md"));
+        assert_eq!(parsed.report, "steps: 3 done");
+        assert!(parse_session(&handback("done", "none", "/r/summary.md"), 2).is_ok());
+        for text in [
+            handback("next", "/c", "none").replace("session: 2", "session: 3"),
+            handback("odd", "/c", "none"),
+            handback("next", "none", "none"),
+            handback("done", "none", "none"),
+            handback("next", "/c", "none").replace("run: /r", "run:"),
+            "session: 2\n".to_owned(),
+            "verdict: next\n".to_owned(),
+            format!("{}{}", handback("next", "/c", "none"), "x\n".repeat(30)),
+        ] {
+            assert!(parse_session(&text, 2).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn end_decides_the_loop() {
+        let next = parse_session(&handback("next", "/c", "none"), 2);
+        assert_eq!(decide_end(next, false, &[]), End::Start("/c".to_owned()));
+        assert_eq!(
+            decide_end(Err("missing".to_owned()), false, &[]),
+            End::Broken("missing".to_owned())
+        );
+        assert_eq!(
+            decide_end(Err("missing".to_owned()), true, &[]),
+            End::StopBroken
+        );
+        let blocked = parse_session(&handback("blocked", "/c", "none"), 2);
+        let ask = decide_end(blocked.clone(), false, &[question()]);
+        assert_eq!(
+            end_lines(&ask, "o/r#1", None),
+            [
+                "ask blocked because",
+                "question q1 4 which api?",
+                "resume /implement-epic o/r#1"
+            ]
+        );
+        assert_eq!(
+            end_lines(&decide_end(blocked, false, &[]), "o/r#1", None),
+            ["stop blocked because", "resume /implement-epic o/r#1"]
+        );
+        let trip = parse_session(&handback("tripwire", "/c", "none"), 2);
+        assert_eq!(
+            end_lines(&decide_end(trip, false, &[]), "e", None)[0],
+            "stop tripwire because"
+        );
+        let done = parse_session(&handback("done", "none", "/s"), 2);
+        assert_eq!(
+            end_lines(&decide_end(done, false, &[]), "e", Some("FYI\nx")),
+            ["done", "FYI", "x"]
+        );
+        assert_eq!(
+            end_lines(&End::Broken("a\nb".to_owned()), "e", None),
+            ["start broken a b"]
+        );
+        assert_eq!(end_lines(&End::StopBroken, "e", None).len(), 2);
+        assert_eq!(answer_entry("q1", "go ahead"), "## q1\ngo ahead\n");
+        assert_eq!(SessionVerdict::Denied.as_str(), "denied");
+    }
+}

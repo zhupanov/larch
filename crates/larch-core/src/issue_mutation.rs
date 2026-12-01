@@ -80,6 +80,23 @@ pub struct IssueMutationRequest<P = GitHubRepositoryRef> {
 }
 
 impl<P: Clone> IssueMutationRequest<P> {
+    /// Build a body-only freshness-checked mutation from a live snapshot.
+    #[must_use]
+    pub fn replace_body(snapshot: &IssueMutationSnapshot<P>, body: String) -> Self {
+        Self {
+            repository: snapshot.repository.clone(),
+            issue: snapshot.issue,
+            expected_updated_at: snapshot.updated_at.clone(),
+            expected_state: snapshot.state,
+            fields: BTreeSet::from([IssueMutationField::Body]),
+            title: None,
+            body: Some(body),
+            labels: None,
+            marker: None,
+            lease: None,
+        }
+    }
+
     /// Build a labels-only freshness-checked mutation from a live snapshot.
     #[must_use]
     pub fn replace_labels(snapshot: &IssueMutationSnapshot<P>, labels: BTreeSet<String>) -> Self {

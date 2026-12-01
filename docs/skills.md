@@ -47,6 +47,7 @@ permissions or hooks only to silence the compatibility warning.
 - [`/epic`](#epic)
 - [`/fluff-analysis`](#fluff-analysis)
 - [`/implement`](#implement)
+- [`/implement-epic`](#implement-epic)
 - [`/issue`](#issue)
 - [`/learn-from-bugs`](#learn-from-bugs)
 - [`/pause`](#pause)
@@ -226,6 +227,14 @@ Full implementation workflow spanning design through PR merge. Preflight consume
 Create or resume a flat `[EPIC]` issue from an open issue number or a verbal task. Every new issue is assigned to the GitHub user authenticated in `gh`. One approval precedes all mutations; `--skip-approve` follows the same durable proposal, sentinel, and graph-verification path. A Rust composer derives exact leaf identities, `[LEAF OF N]` prefixes, opening text, and parser-normalized body bytes from the approved generic batch. A record-less existing epic can be adopted only when typed reads prove it has no direct sub-issues and no open blockers; closed blockers are already satisfied and their bodies are not read. Adoption retains its exact title and full original body. A nested `/design` or `/implement` partition uses internal prepared-artifact flags with an immutable parent lifecycle context. The child persists the exact already-approved leaves and edges before filing, keeps default `/issue` deduplication, atomically converts the managed original while preserving its full body, and writes the parent completion sentinel only after final verification. Direct leaves use `[LEAF OF N]` titles and begin with the fixed instruction to read epic `#N` in full. `--no-dedup` uses dependency-only analysis and fails closed if analysis is incomplete. Normal filing and exact in-flight recovery inspect at most the 100 newest issue candidates. Proposal state persists `pending`, `in-flight`, and resolved leaves so a resume reconciles only an exact title/body match before creating anything else. The final graph is one level deep: every resolved leaf is a native sub-issue and blocks the epic. After the conversion, `epic wire` adds the leaves and edges through the forge-neutral epic interface and reads the whole graph back. Untrusted issue text, proposal records, and child output never authorize a mutation without freshness, authorization, redaction, sentinel, and read-back checks.
 
 On a GitLab `origin`, `/epic` creates a new group epic with no title prefix, in the project's immediate parent group or in `--group <path>`. The source issue's body becomes the epic's context, and the source is closed with a note that links the epic. Leaves are `[LEAF OF group&iid]` issues in the `origin` project, filed through `/issue`, children of the epic, and blocked by one another through `is_blocked_by` links. The proposal record lives in the epic's description, and `/epic group&iid` resumes from it only when the description's last editor has the Developer role or higher in the project. A project in a personal namespace, a group without epics, and dependency edges in a group that cannot be shown to offer blocking links are refused before anything is created. The prepared-partition path stays GitHub-only. `/epic` and `/implement-epic` share the epic's description: each writes only its own blocks and refuses a write that would change the other's.
+
+### `/implement-epic`
+
+**Arguments**: `<owner/repo#N | N | group&IID | epic URL> [<continuation file>]`
+
+**Source**: [`skills/implement-epic/SKILL.md`](../skills/implement-epic/SKILL.md)
+
+Drive one epic's plan of steps to done without a person in the loop. The loop driver starts a chain of fresh session agents; each reads the epic's `plan`, `state`, and `continuation` blocks, schedules ready steps as a DAG (up to 12 with an agent at once), starts a step owner per step that runs an implementer, a first review by a different model, and fix and check rounds (at most 2 per finding), and lands agreed PRs under a machine-wide lock. Reformat and chore steps run by script. Every checkpoint writes the state and the session's timeline, anomalies, and costs into the epic, and a cost tripwire winds the session down. A blocked run asks the operator its open questions through the loop driver. The interface (configuration, blocks, commands) is in [`docs/implement-epic.md`](implement-epic.md).
 
 ### `/issue`
 
