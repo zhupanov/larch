@@ -1,0 +1,460 @@
+//! The GitLab epic forge against a stateful loopback GitLab. Its REST and
+//! GraphQL answers follow GitLab's API documentation; it models group epics,
+//! project issues, the hierarchy widget, linked items, and state events.
+
+#[cfg(test)]
+mod gitlab_epic_forge_tests {
+    use super::super::{GitLabEpicForge, child_reference, epic_reference, item_state};
+    use crate::gitlab::{GitLabClient, GitLabCredentialSource, GlabCredentialSource};
+    use larch_core::{
+        ExternalProcessRunner,
+        epic_forge::{EpicForge, EpicForgeError, EpicForgeErrorKind, ItemCloser, ItemState},
+        forge::{EpicChildRef, EpicRef},
+        gitlab::{GitLabHost, GitLabTransportPolicy, GitLabWorkItemState},
+    };
+    use larch_test_support::{
+        EpicScenarioWorld, FakeProcessRunner, HttpResponse, HttpResponseBuilder, IssueServiceStub,
+        NeverCancelled, ProcessOutputBuilder, StubRequest, run_epic_forge_scenarios,
+    };
+    use serde_json::{Value, json};
+    use std::{
+        collections::BTreeMap,
+        sync::{Arc, Mutex},
+    };
+
+    const EPIC_TYPE_ID: &str = "gid://gitlab/WorkItems::Type/8";
+
+    #[derive(Clone)]
+    struct Item {
+        namespace: String,
+        iid: u64,
+        epic: bool,
+        title: String,
+        description: String,
+        open: bool,
+        parent: Option<u64>,
+        merge_request_closer: Option<u64>,
+    }
+
+    #[derive(Default)]
+    struct Model {
+        items: BTreeMap<u64, Item>,
+        /// `(blocked, blocker)` pairs.
+        blocked_by: Vec<(u64, u64)>,
+        personal: bool,
+    }
+
+    fn response(status: u16, body: &Value) -> HttpResponse {
+        HttpResponseBuilder::new(status)
+            .header("content-type", "application/json")
+            .expect("content type")
+            .body(body.to_string())
+            .build()
+            .expect("response")
+    }
+
+    fn gid(id: u64) -> String {
+        format!("gid://gitlab/WorkItem/{id}")
+    }
+
+    fn id_from(gid: &Value) -> u64 {
+        gid.as_str()
+            .and_then(|text| text.strip_prefix("gid://gitlab/WorkItem/"))
+            .and_then(|number| number.parse().ok())
+            .expect("work item gid")
+    }
+
+    impl Model {
+        fn seeded() -> Self {
+            let mut model = Self::default();
+            for (iid, title) in [(1, "Ship epics"), (6, "Parent"), (7, "Nested")] {
+                model.insert(Item::epic(iid, title));
+            }
+            for iid in [2, 3, 4, 5, 8] {
+                model.insert(Item::issue(iid));
+            }
+            let closed = model.items.get_mut(&204).expect("closed leaf");
+            closed.open = false;
+            closed.merge_request_closer = Some(9);
+            for (parent, child) in [(101, 202), (101, 203), (101, 204), (106, 107), (106, 208)] {
+                model.items.get_mut(&child).expect("child").parent = Some(parent);
+            }
+            model
+        }
+
+        fn insert(&mut self, item: Item) {
+            let id = if item.epic { 100 } else { 200 } + item.iid;
+            self.items.insert(id, item);
+        }
+
+        fn find(&self, namespace: &str, iid: u64) -> Option<u64> {
+            self.items
+                .iter()
+                .find(|(_, item)| item.namespace == namespace && item.iid == iid)
+                .map(|(id, _)| *id)
+        }
+
+        fn reference(&self, id: u64) -> String {
+            let item = &self.items[&id];
+            let mark = if item.epic { '&' } else { '#' };
+            format!("{}{mark}{}", item.namespace, item.iid)
+        }
+
+        fn work_item(&self, id: u64) -> Value {
+            let item = &self.items[&id];
+            json!({
+                "id": gid(id),
+                "iid": item.iid.to_string(),
+                "title": item.title,
+                "state": if item.open { "OPEN" } else { "CLOSED" },
+                "reference": self.reference(id),
+                "workItemType": { "name": if item.epic { "Epic" } else { "Issue" } },
+                "widgets": [
+                    { "type": "DESCRIPTION", "description": item.description },
+                    { "type": "HIERARCHY", "parent": item.parent.map(|parent| json!({ "id": gid(parent) })) },
+                    { "type": "NOTES" },
+                ],
+            })
+        }
+
+        fn connection(nodes: &[Value]) -> Value {
+            json!({ "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": nodes })
+        }
+
+        fn handle(&mut self, request: &StubRequest) -> HttpResponse {
+            if request.path == "/api/graphql" {
+                let body: Value = serde_json::from_slice(&request.body).expect("graphql body");
+                let query = body["query"].as_str().expect("query").to_owned();
+                return response(
+                    200,
+                    &json!({ "data": self.graphql(&query, &body["variables"]) }),
+                );
+            }
+            let path = request.path.split('?').next().unwrap_or_default();
+            let rest = path
+                .strip_prefix("/api/v4/projects/g%2Fp")
+                .expect("project route");
+            let segments: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
+            match segments.as_slice() {
+                [] => response(
+                    200,
+                    &json!({
+                        "id": 42, "path_with_namespace": "g/p", "merge_method": "merge",
+                        "namespace": { "id": 3, "full_path": "g", "kind": if self.personal { "user" } else { "group" } },
+                    }),
+                ),
+                ["issues", iid] => self.rest_issue(iid),
+                ["issues", iid, "resource_state_events"] => self.rest_events(iid),
+                _ => response(404, &json!({ "message": "404 Not found" })),
+            }
+        }
+
+        fn rest_issue(&self, iid: &str) -> HttpResponse {
+            let iid: u64 = iid.parse().expect("iid");
+            let Some(id) = self.find("g/p", iid) else {
+                return response(404, &json!({ "message": "404 Not found" }));
+            };
+            let item = &self.items[&id];
+            response(
+                200,
+                &json!({
+                    "id": 1000 + iid, "iid": iid, "project_id": 42, "title": item.title,
+                    "description": null, "state": if item.open { "opened" } else { "closed" },
+                    "labels": [], "web_url": format!("https://gitlab.example.com/g/p/-/issues/{iid}"),
+                }),
+            )
+        }
+
+        fn rest_events(&self, iid: &str) -> HttpResponse {
+            let id = self.find("g/p", iid.parse().expect("iid")).expect("issue");
+            let events: Vec<Value> = self.items[&id]
+            .merge_request_closer
+            .iter()
+            .map(|merge_request| {
+                json!({ "id": 1, "state": "closed", "source_merge_request_id": merge_request })
+            })
+            .collect();
+            response(200, &Value::Array(events))
+        }
+
+        fn graphql(&mut self, query: &str, variables: &Value) -> Value {
+            let input = &variables["input"];
+            if query.contains("workItemCreate(") {
+                return self.create(input);
+            }
+            if query.contains("workItemUpdate(") {
+                return self.update(input);
+            }
+            if query.contains("workItemAddLinkedItems(") {
+                let blocked = id_from(&input["id"]);
+                assert_eq!(input["linkType"], "BLOCKED_BY");
+                for target in input["workItemsIds"].as_array().expect("ids") {
+                    self.blocked_by.push((blocked, id_from(target)));
+                }
+                return json!({ "workItemAddLinkedItems": { "message": "linked", "errors": [] } });
+            }
+            if query.contains("workItemRemoveLinkedItems(") {
+                let item = id_from(&input["id"]);
+                for target in input["workItemsIds"].as_array().expect("ids") {
+                    let target = id_from(target);
+                    self.blocked_by
+                        .retain(|pair| *pair != (item, target) && *pair != (target, item));
+                }
+                return json!({ "workItemRemoveLinkedItems": { "message": "unlinked", "errors": [] } });
+            }
+            if query.contains("linkedItems(") {
+                return self.linked(id_from(&variables["id"]));
+            }
+            if query.contains("children(") {
+                let parent = id_from(&variables["id"]);
+                let children: Vec<Value> = self
+                    .items
+                    .iter()
+                    .filter(|(_, item)| item.parent == Some(parent))
+                    .map(|(id, _)| self.work_item(*id))
+                    .collect();
+                return json!({ "workItem": { "widgets": [
+                { "type": "HIERARCHY", "children": Self::connection(&children) },
+            ] } });
+            }
+            if query.contains("availableFeatures") {
+                return json!({ "namespace": { "availableFeatures": {
+                "hasEpicsFeature": true, "hasBlockedIssuesFeature": true,
+            } } });
+            }
+            if query.contains("workItemTypes(") {
+                return json!({ "namespace": { "workItemTypes": Self::connection(&[
+                json!({ "id": "gid://gitlab/WorkItems::Type/1", "name": "Issue" }),
+                json!({ "id": EPIC_TYPE_ID, "name": "Epic" }),
+            ]) } });
+            }
+            let path = variables["path"].as_str().expect("path");
+            let iid: u64 = variables["iid"]
+                .as_str()
+                .expect("iid")
+                .parse()
+                .expect("iid");
+            let found = self.find(path, iid);
+            if query.contains("project(fullPath") {
+                let nodes: Vec<Value> = found
+                    .map(|id| json!({ "id": gid(id) }))
+                    .into_iter()
+                    .collect();
+                return json!({ "project": { "workItems": { "nodes": nodes } } });
+            }
+            json!({ "namespace": { "workItem": found.map(|id| self.work_item(id)) } })
+        }
+
+        fn create(&mut self, input: &Value) -> Value {
+            assert_eq!(input["workItemTypeId"], EPIC_TYPE_ID);
+            let namespace = input["namespacePath"].as_str().expect("namespace");
+            let iid = self
+                .items
+                .values()
+                .filter(|item| item.namespace == namespace)
+                .map(|item| item.iid)
+                .max()
+                .unwrap_or_default()
+                + 1;
+            let mut item = Item::epic(iid, input["title"].as_str().expect("title"));
+            input["descriptionWidget"]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .clone_into(&mut item.description);
+            self.insert(item);
+            json!({ "workItemCreate": { "workItem": self.work_item(100 + iid), "errors": [] } })
+        }
+
+        fn update(&mut self, input: &Value) -> Value {
+            let id = id_from(&input["id"]);
+            let item = self.items.get_mut(&id).expect("item");
+            if let Some(parent) = input.pointer("/hierarchyWidget/parentId") {
+                item.parent = Some(id_from(parent));
+            }
+            if input["stateEvent"] == "CLOSE" {
+                item.open = false;
+            }
+            json!({ "workItemUpdate": { "workItem": self.work_item(id), "errors": [] } })
+        }
+
+        fn linked(&self, id: u64) -> Value {
+            let nodes: Vec<Value> = self
+            .blocked_by
+            .iter()
+            .filter_map(|(blocked, blocker)| {
+                if *blocked == id {
+                    Some(("is_blocked_by", *blocker))
+                } else if *blocker == id {
+                    Some(("blocks", *blocked))
+                } else {
+                    None
+                }
+            })
+            .map(|(link_type, other)| json!({ "linkType": link_type, "workItem": self.work_item(other) }))
+            .collect();
+            json!({ "workItem": { "widgets": [
+            { "type": "LINKED_ITEMS", "linkedItems": Self::connection(&nodes) },
+        ] } })
+        }
+    }
+
+    impl Item {
+        fn epic(iid: u64, title: &str) -> Self {
+            Self {
+                namespace: "g".to_owned(),
+                iid,
+                epic: true,
+                title: title.to_owned(),
+                description: String::new(),
+                open: true,
+                parent: None,
+                merge_request_closer: None,
+            }
+        }
+
+        fn issue(iid: u64) -> Self {
+            Self {
+                namespace: "g/p".to_owned(),
+                iid,
+                epic: false,
+                title: format!("Leaf {iid}"),
+                description: String::new(),
+                open: true,
+                parent: None,
+                merge_request_closer: None,
+            }
+        }
+    }
+
+    fn token_source() -> Box<dyn GitLabCredentialSource> {
+        let runner: Arc<dyn ExternalProcessRunner> = Arc::new(FakeProcessRunner::new([Ok(
+            ProcessOutputBuilder::success()
+                .stdout(b"glpat-epic\n".to_vec())
+                .build(),
+        )]));
+        let cwd = std::env::current_dir().expect("cwd");
+        Box::new(GlabCredentialSource::new(runner, &cwd, host()))
+    }
+
+    fn host() -> GitLabHost {
+        GitLabHost::parse("gitlab.example.com").expect("host")
+    }
+
+    async fn start(model: Model) -> (Arc<Mutex<Model>>, IssueServiceStub, GitLabClient) {
+        let model = Arc::new(Mutex::new(model));
+        let served = Arc::clone(&model);
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            served.lock().expect("model").handle(request)
+        })
+        .expect("stateful GitLab stub");
+        let client = GitLabClient::for_test(
+            stub.base_url(),
+            token_source(),
+            GitLabTransportPolicy::for_host(host()),
+        )
+        .await
+        .expect("client");
+        (model, stub, client)
+    }
+
+    fn kind<T: std::fmt::Debug>(result: Result<T, EpicForgeError>) -> EpicForgeErrorKind {
+        result.expect_err("must fail").kind()
+    }
+
+    #[tokio::test]
+    async fn the_gitlab_epic_forge_passes_the_shared_scenarios() {
+        let world = EpicScenarioWorld::gitlab();
+        let (model, stub, client) = start(Model::seeded()).await;
+        let forge = GitLabEpicForge::new(&client);
+        run_epic_forge_scenarios(&forge, &world).await;
+        let model = model.lock().expect("model");
+        // GitLab never makes a leaf block its epic: the only link is between leaves,
+        // and the scenarios removed it again.
+        assert_eq!(model.blocked_by, []);
+        assert_eq!(model.items[&205].parent, Some(101));
+        drop(model);
+        stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
+    async fn the_gitlab_epic_forge_refuses_personal_namespaces_and_non_epics() {
+        let world = EpicScenarioWorld::gitlab();
+        let (model, stub, client) = start(Model::seeded()).await;
+        let forge = GitLabEpicForge::new(&client);
+        let cancel = &NeverCancelled;
+        let EpicRef::GitLab { group, .. } = &world.epic else {
+            unreachable!("gitlab world");
+        };
+        let nested_as_child = EpicChildRef::GitLab {
+            project: larch_core::gitlab::GitLabProjectPath::parse("g/p").expect("project"),
+            iid: 2,
+        };
+        // An issue iid addressed as an epic in the group finds no epic.
+        let missing = EpicRef::GitLab {
+            group: group.clone(),
+            iid: 2,
+        };
+        assert_eq!(
+            kind(forge.read_epic(&missing, cancel).await),
+            EpicForgeErrorKind::NotFound
+        );
+        model
+            .lock()
+            .expect("model")
+            .items
+            .get_mut(&202)
+            .expect("leaf")
+            .epic = true;
+        assert_eq!(
+            kind(
+                forge
+                    .add_child(&world.nesting_epic, &nested_as_child, cancel)
+                    .await
+            ),
+            EpicForgeErrorKind::NestedEpic
+        );
+        model.lock().expect("model").personal = true;
+        assert_eq!(
+            kind(forge.capabilities(&world.project, cancel).await),
+            EpicForgeErrorKind::PersonalNamespace
+        );
+        assert_eq!(
+            kind(forge.create_epic(&world.project, "t", "", cancel).await),
+            EpicForgeErrorKind::PersonalNamespace
+        );
+        stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn gitlab_references_and_states_convert() {
+        assert_eq!(
+            epic_reference("g/sub&7").expect("ampersand").to_string(),
+            "g/sub&7"
+        );
+        assert_eq!(
+            epic_reference("g/sub#7").expect("hash").to_string(),
+            "g/sub&7"
+        );
+        assert_eq!(
+            epic_reference("nothing").expect_err("bad").kind(),
+            EpicForgeErrorKind::MalformedResponse
+        );
+        assert_eq!(
+            child_reference("g&7")
+                .expect_err("an epic is not a child issue")
+                .kind(),
+            EpicForgeErrorKind::MalformedResponse
+        );
+        assert_eq!(item_state(&GitLabWorkItemState::Open), ItemState::Open);
+        assert_eq!(
+            item_state(&GitLabWorkItemState::Other("ARCHIVED".to_owned())),
+            ItemState::Closed
+        );
+        assert_ne!(
+            ItemCloser::Other,
+            ItemCloser::Commit {
+                sha: "abc".to_owned()
+            }
+        );
+    }
+}

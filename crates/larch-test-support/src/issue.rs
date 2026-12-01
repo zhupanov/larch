@@ -583,19 +583,33 @@ impl IssueServiceStub {
     /// Returns the loopback bind or worker setup error. It never resolves DNS
     /// or contacts a non-loopback address.
     pub fn start(exchanges: impl IntoIterator<Item = IssueServiceExchange>) -> io::Result<Self> {
+        Self::start_responder(Responder::Scripted(VecDeque::from_iter(exchanges)))
+    }
+
+    /// Start a private loopback listener that answers every request through
+    /// `handler`, so a test can model a stateful service.
+    ///
+    /// # Errors
+    /// Returns the loopback bind or worker setup error.
+    pub fn start_with_handler(
+        handler: impl FnMut(&StubRequest) -> HttpResponse + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_responder(Responder::Handler(Box::new(handler)))
+    }
+
+    fn start_responder(responder: Responder) -> io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let base_url = format!("http://{}/", listener.local_addr()?);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let worker_requests = Arc::clone(&requests);
-        let exchanges = VecDeque::from_iter(exchanges);
         let (shutdown, receiver) = mpsc::channel();
         let (complete, completed) = mpsc::channel();
-        if exchanges.is_empty() {
+        if responder.is_exhausted() {
             let _ = complete.send(());
         }
         let worker = thread::spawn(move || {
-            serve_issue_stub(listener, exchanges, worker_requests, receiver, complete)
+            serve_issue_stub(listener, responder, worker_requests, receiver, complete)
         });
         Ok(Self {
             base_url,
@@ -1029,10 +1043,33 @@ fn json_response(status: u16, body: Vec<u8>) -> Result<HttpResponse, HttpRespons
         .build()
 }
 
+/// One request handed to a stateful stub handler, unredacted and complete.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StubRequest {
+    pub method: String,
+    pub path: String,
+    pub body: Vec<u8>,
+}
+
+/// How the stub answers: a recorded queue, or a handler that models a service.
+enum Responder {
+    Scripted(VecDeque<IssueServiceExchange>),
+    Handler(Box<dyn FnMut(&StubRequest) -> HttpResponse + Send>),
+}
+
+impl Responder {
+    fn is_exhausted(&self) -> bool {
+        match self {
+            Self::Scripted(exchanges) => exchanges.is_empty(),
+            Self::Handler(_) => true,
+        }
+    }
+}
+
 #[allow(clippy::needless_pass_by_value)] // The worker owns its listener and channels for the thread lifetime.
 fn serve_issue_stub(
     listener: TcpListener,
-    mut exchanges: VecDeque<IssueServiceExchange>,
+    mut responder: Responder,
     requests: Arc<Mutex<Vec<IssueServiceRequest>>>,
     shutdown: mpsc::Receiver<()>,
     complete: mpsc::Sender<()>,
@@ -1044,8 +1081,8 @@ fn serve_issue_stub(
         }
         match listener.accept() {
             Ok((socket, _)) => {
-                serve_issue_request(socket, &mut exchanges, &requests)?;
-                if exchanges.is_empty() {
+                serve_issue_request(socket, &mut responder, &requests)?;
+                if responder.is_exhausted() {
                     let _ = complete.send(());
                 }
             }
@@ -1053,19 +1090,18 @@ fn serve_issue_stub(
             Err(error) => return Err(error),
         }
     }
-    if exchanges.is_empty() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
+    match responder {
+        Responder::Scripted(exchanges) if !exchanges.is_empty() => Err(io::Error::other(format!(
             "issue stub stopped with {} unconsumed exchanges",
             exchanges.len()
-        )))
+        ))),
+        _ => Ok(()),
     }
 }
 
 fn serve_issue_request(
     mut socket: TcpStream,
-    exchanges: &mut VecDeque<IssueServiceExchange>,
+    responder: &mut Responder,
     requests: &Arc<Mutex<Vec<IssueServiceRequest>>>,
 ) -> io::Result<()> {
     socket.set_nonblocking(false)?;
@@ -1074,6 +1110,17 @@ fn serve_issue_request(
         .lock()
         .map_err(|_| io::Error::other("issue stub request log lock poisoned"))?
         .push(capture_issue_request(&request));
+    let exchanges = match responder {
+        Responder::Scripted(exchanges) => exchanges,
+        Responder::Handler(handler) => {
+            let response = handler(&StubRequest {
+                method: request.method,
+                path: request.path,
+                body: request.body,
+            });
+            return write_issue_response(&mut socket, IssueServiceResponse::Http(response));
+        }
+    };
     let exchange = exchanges.pop_front().ok_or_else(|| {
         io::Error::other(format!(
             "unexpected issue stub request: expected no remaining exchange, got {}",

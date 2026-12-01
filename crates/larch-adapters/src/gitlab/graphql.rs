@@ -1,5 +1,5 @@
 //! Typed GitLab GraphQL operations: work items (epics and their children),
-//! statuses, and merge request drafts.
+//! linked items, epic capabilities, statuses, and merge request drafts.
 //!
 //! GraphQL reports errors with HTTP 200, so every answer's top-level `errors`
 //! and every mutation payload's own `errors` are checked.
@@ -8,9 +8,10 @@ use super::{GRAPHQL_PATH, GitLabClient, Idempotency, Request, guard_body, limit_
 use larch_core::{
     ProcessCancellation,
     gitlab::{
-        GitLabError, GitLabErrorKind, GitLabNamespacePath, GitLabProjectPath,
-        GitLabStateEventInput, GitLabStatus, GitLabStatusId, GitLabWorkItem, GitLabWorkItemChild,
-        GitLabWorkItemId, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
+        GitLabEpicCapabilities, GitLabError, GitLabErrorKind, GitLabIssueLinkType,
+        GitLabLinkedWorkItem, GitLabNamespacePath, GitLabProjectPath, GitLabStateEventInput,
+        GitLabStatus, GitLabStatusId, GitLabWorkItem, GitLabWorkItemChild, GitLabWorkItemId,
+        GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, parse_iid,
     },
 };
 use reqwest::Method;
@@ -52,11 +53,32 @@ const WORK_ITEM_UPDATE: &str = concat!(
      workItem { ...WorkItemFields } errors } } ",
     work_item_fields!()
 );
+const WORK_ITEM_TYPES_QUERY: &str = "query($path: ID!, $after: String) { \
+     namespace(fullPath: $path) { workItemTypes(first: 100, after: $after) { \
+     pageInfo { hasNextPage endCursor } nodes { id name } } } }";
+const WORK_ITEM_CREATE: &str = concat!(
+    "mutation($input: WorkItemCreateInput!) { workItemCreate(input: $input) { \
+     workItem { ...WorkItemFields } errors } } ",
+    work_item_fields!()
+);
+const LINKED_ITEMS_QUERY: &str = "query($id: WorkItemID!, $after: String) { workItem(id: $id) { \
+     widgets { ... on WorkItemWidgetLinkedItems { linkedItems(first: 100, after: $after) { \
+     pageInfo { hasNextPage endCursor } nodes { linkType workItem { id iid state \
+     reference(full: true) workItemType { name } } } } } } } }";
+const ADD_LINKED_ITEMS: &str = "mutation($input: WorkItemAddLinkedItemsInput!) { \
+     workItemAddLinkedItems(input: $input) { message errors } }";
+const REMOVE_LINKED_ITEMS: &str = "mutation($input: WorkItemRemoveLinkedItemsInput!) { \
+     workItemRemoveLinkedItems(input: $input) { message errors } }";
+const AVAILABLE_FEATURES_QUERY: &str = "query($path: ID!) { namespace(fullPath: $path) { \
+     availableFeatures { hasEpicsFeature hasBlockedIssuesFeature } } }";
 const MERGE_REQUEST_SET_DRAFT: &str = "mutation($path: ID!, $iid: String!, $draft: Boolean!) { \
      mergeRequestSetDraft(input: { projectPath: $path, iid: $iid, draft: $draft }) { \
      mergeRequest { draft } errors } }";
 
 const NOT_FOUND_TEXT: &str = "does not exist or you don't have permission";
+const WORK_ITEM_TYPE_GID_PREFIX: &str = "gid://gitlab/WorkItems::Type/";
+/// `workItemAddLinkedItems` and `workItemRemoveLinkedItems` accept at most this many ids.
+const MAX_LINKED_ITEMS: usize = 10;
 
 #[derive(Deserialize)]
 struct WireName {
@@ -197,6 +219,61 @@ fn convert_child(value: Value) -> Result<GitLabWorkItemChild, GitLabError> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireLinkedItem {
+    link_type: GitLabIssueLinkType,
+    #[serde(default)]
+    work_item: Option<Value>,
+}
+
+fn convert_linked_item(value: Value) -> Result<GitLabLinkedWorkItem, GitLabError> {
+    let wire: WireLinkedItem = serde_json::from_value(value)
+        .map_err(|_| malformed("GitLab returned an invalid linked item"))?;
+    Ok(GitLabLinkedWorkItem {
+        link_type: wire.link_type,
+        work_item: wire
+            .work_item
+            .filter(|item| !item.is_null())
+            .map(convert_child)
+            .transpose()?,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireAvailableFeatures {
+    #[serde(default)]
+    has_epics_feature: bool,
+    #[serde(default)]
+    has_blocked_issues_feature: bool,
+}
+
+/// Map a link type to `WorkItemRelatedLinkType`.
+fn related_link_type(link_type: &GitLabIssueLinkType) -> Result<&'static str, GitLabError> {
+    match link_type {
+        GitLabIssueLinkType::RelatesTo => Ok("RELATED"),
+        GitLabIssueLinkType::Blocks => Ok("BLOCKS"),
+        GitLabIssueLinkType::IsBlockedBy => Ok("BLOCKED_BY"),
+        GitLabIssueLinkType::Other(_) => Err(GitLabError::new(
+            GitLabErrorKind::InvalidInput,
+            None,
+            "unknown work item link type",
+        )),
+    }
+}
+
+fn linked_ids(targets: &[GitLabWorkItemId]) -> Result<Vec<String>, GitLabError> {
+    if targets.is_empty() || targets.len() > MAX_LINKED_ITEMS {
+        return Err(GitLabError::new(
+            GitLabErrorKind::InvalidInput,
+            None,
+            format!("a linked items change names 1 to {MAX_LINKED_ITEMS} work items"),
+        ));
+    }
+    Ok(targets.iter().map(ToString::to_string).collect())
+}
+
 fn error_messages(errors: &[Value]) -> String {
     errors
         .iter()
@@ -240,6 +317,9 @@ fn mutation_payload(mut data: Value, field: &str) -> Result<Value, GitLabError> 
 fn update_input(update: &GitLabWorkItemUpdate) -> Value {
     let mut input = Map::new();
     input.insert("id".to_owned(), json!(update.id.to_string()));
+    if let Some(title) = &update.title {
+        input.insert("title".to_owned(), json!(title));
+    }
     if let Some(description) = &update.description {
         input.insert(
             "descriptionWidget".to_owned(),
@@ -484,7 +564,7 @@ impl GitLabClient {
             .collect()
     }
 
-    /// `workItemUpdate`: description, state, parent, or status. Returns the item
+    /// `workItemUpdate`: title, description, state, parent, or status. Returns the item
     /// as GitLab reads it back, so a status that closed it shows in `state`.
     ///
     /// # Errors
@@ -520,6 +600,199 @@ impl GitLabClient {
             .filter(|item| !item.is_null())
             .ok_or_else(|| malformed("GitLab returned no updated work item"))?;
         convert_work_item(item)
+    }
+
+    /// Report whether a group can hold epics and whether its work items can
+    /// block one another, from the features GitLab makes available to the
+    /// group. This needs no administrator access and no tier lookup.
+    ///
+    /// # Errors
+    /// Returns not-found-or-no-access for an unknown group.
+    pub async fn epic_capabilities(
+        &self,
+        group: &GitLabNamespacePath,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabEpicCapabilities, GitLabError> {
+        let data = self
+            .graphql(
+                AVAILABLE_FEATURES_QUERY,
+                json!({ "path": group.as_str() }),
+                Idempotency::Read,
+                cancellation,
+            )
+            .await?;
+        let features = data
+            .pointer("/namespace/availableFeatures")
+            .filter(|features| !features.is_null())
+            .cloned()
+            .ok_or_else(|| not_found("GitLab returned no such group"))?;
+        let features: WireAvailableFeatures = serde_json::from_value(features)
+            .map_err(|_| malformed("GitLab returned invalid available features"))?;
+        Ok(GitLabEpicCapabilities {
+            epics: features.has_epics_feature,
+            blocking_links: features.has_blocked_issues_feature,
+        })
+    }
+
+    /// `workItemCreate`: create an epic in a group. The group's own list of
+    /// work item types supplies the Epic type id.
+    ///
+    /// # Errors
+    /// Returns `FeatureUnavailable` when the group offers no Epic type, refuses
+    /// an empty title or an unfenced quick action, and returns `Rejected` when
+    /// the payload reports errors.
+    pub async fn create_group_epic(
+        &self,
+        group: &GitLabNamespacePath,
+        title: &str,
+        description: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabWorkItem, GitLabError> {
+        if title.trim().is_empty() {
+            return Err(GitLabError::new(
+                GitLabErrorKind::InvalidInput,
+                None,
+                "an epic title must not be empty",
+            ));
+        }
+        guard_body(description)?;
+        let types = self
+            .graphql_connection(
+                WORK_ITEM_TYPES_QUERY,
+                json!({ "path": group.as_str(), "after": null }),
+                |data| {
+                    data.pointer("/namespace/workItemTypes")
+                        .filter(|connection| !connection.is_null())
+                        .map(Some)
+                        .ok_or_else(|| not_found("GitLab returned no such group"))
+                },
+                cancellation,
+            )
+            .await?;
+        let type_id = types
+            .iter()
+            .find(|node| {
+                node.get("name").and_then(Value::as_str) == Some(GitLabWorkItemType::Epic.as_wire())
+            })
+            .and_then(|node| node.get("id").and_then(Value::as_str))
+            .ok_or_else(|| {
+                GitLabError::new(
+                    GitLabErrorKind::FeatureUnavailable,
+                    None,
+                    format!("GitLab group {group} offers no Epic work item type"),
+                )
+            })?;
+        if type_id
+            .strip_prefix(WORK_ITEM_TYPE_GID_PREFIX)
+            .is_none_or(|number| parse_iid(number).is_err())
+        {
+            return Err(malformed("GitLab returned an invalid work item type id"));
+        }
+        let input = json!({
+            "namespacePath": group.as_str(),
+            "title": title,
+            "workItemTypeId": type_id,
+            "descriptionWidget": { "description": description },
+        });
+        let data = self
+            .graphql(
+                WORK_ITEM_CREATE,
+                json!({ "input": input }),
+                Idempotency::Write,
+                cancellation,
+            )
+            .await?;
+        let mut payload = mutation_payload(data, "workItemCreate")?;
+        let item = payload
+            .get_mut("workItem")
+            .map(Value::take)
+            .filter(|item| !item.is_null())
+            .ok_or_else(|| malformed("GitLab returned no created work item"))?;
+        let item = convert_work_item(item)?;
+        if item.work_item_type != GitLabWorkItemType::Epic {
+            return Err(malformed("GitLab created a work item that is not an epic"));
+        }
+        Ok(item)
+    }
+
+    /// List a work item's linked items, every page. An item without the linked
+    /// items widget has none.
+    ///
+    /// # Errors
+    /// Returns not-found-or-no-access for an unknown work item.
+    pub async fn linked_items(
+        &self,
+        id: GitLabWorkItemId,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabLinkedWorkItem>, GitLabError> {
+        let nodes = self
+            .graphql_connection(
+                LINKED_ITEMS_QUERY,
+                json!({ "id": id.to_string(), "after": null }),
+                |data| {
+                    let widgets = data
+                        .pointer("/workItem/widgets")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| not_found("GitLab returned no such work item"))?;
+                    Ok(widgets.iter().find_map(|widget| widget.get("linkedItems")))
+                },
+                cancellation,
+            )
+            .await?;
+        nodes.into_iter().map(convert_linked_item).collect()
+    }
+
+    /// `workItemAddLinkedItems`: link up to ten work items to `id`.
+    /// `IsBlockedBy` makes each target block `id`.
+    ///
+    /// # Errors
+    /// Refuses an empty or oversized list or an unknown link type; returns
+    /// `Rejected` when the payload reports errors.
+    pub async fn add_linked_items(
+        &self,
+        id: GitLabWorkItemId,
+        targets: &[GitLabWorkItemId],
+        link_type: &GitLabIssueLinkType,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        let input = json!({
+            "id": id.to_string(),
+            "workItemsIds": linked_ids(targets)?,
+            "linkType": related_link_type(link_type)?,
+        });
+        let data = self
+            .graphql(
+                ADD_LINKED_ITEMS,
+                json!({ "input": input }),
+                Idempotency::Write,
+                cancellation,
+            )
+            .await?;
+        mutation_payload(data, "workItemAddLinkedItems").map(drop)
+    }
+
+    /// `workItemRemoveLinkedItems`: remove every link between `id` and up to
+    /// ten work items.
+    ///
+    /// # Errors
+    /// Refuses an empty or oversized list; returns `Rejected` when the payload
+    /// reports errors.
+    pub async fn remove_linked_items(
+        &self,
+        id: GitLabWorkItemId,
+        targets: &[GitLabWorkItemId],
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        let input = json!({ "id": id.to_string(), "workItemsIds": linked_ids(targets)? });
+        let data = self
+            .graphql(
+                REMOVE_LINKED_ITEMS,
+                json!({ "input": input }),
+                Idempotency::Write,
+                cancellation,
+            )
+            .await?;
+        mutation_payload(data, "workItemRemoveLinkedItems").map(drop)
     }
 
     /// `mergeRequestSetDraft`: mark a merge request draft or ready without

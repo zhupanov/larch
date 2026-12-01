@@ -29,8 +29,35 @@ GitLab client owner, refuses `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, and
 The credential and transport contract lives in
 [`supply-chain-credentials-and-services.md`](security/supply-chain-credentials-and-services.md#gitlab-credential-and-transport-boundary).
 
-No consumer calls the adapter yet. Forge selection (#9105), GitLab epics
-(#9109), and GitLab issue workflows (#9110) build on it.
+Forge selection (#9105) reads the GitLab login. The epic interface below is
+the adapter's first consumer. GitLab issue workflows (#9110) build on both.
+
+## Epic interface
+
+`larch_core::epic_forge::EpicForge` is one epic interface for both forges. It
+reads an epic, lists its children with their state, blockers, and full project
+references, creates an epic, adds a child, adds or removes a leaf blocker,
+closes an epic, and reads what closed an item. Every change is idempotent and
+read back. It has no title or body edit: those writes stay with the
+centralized issue-mutation owner.
+
+- `crates/larch-adapters/src/github/epic_forge.rs` wraps the existing typed
+  GitHub operations. A child is a native sub-issue that also blocks the epic.
+- `crates/larch-adapters/src/gitlab/epic_forge.rs` uses the operations below.
+  An epic is a group work item. On GitLab an epic is never blocked by its
+  leaves; the hierarchy widget plus the close guard
+  `larch_core::epic_forge::require_closable` (every child closed) replaces
+  GitHub's leaf-blocks-parent edges. A child of type Epic is reported as a
+  nested epic, read only: larch never creates nested epics.
+- An epic lives in the project's parent group. A project in a personal
+  namespace fails with the typed `PersonalNamespace` error.
+- The capability probe reads the group's `availableFeatures`
+  (`hasEpicsFeature`, `hasBlockedIssuesFeature`, GitLab 18.3 or later). It
+  needs no administrator access and no tier lookup.
+- `larch_test_support::FakeEpicForge` is an in-memory implementation with
+  either forge's semantics. `run_epic_forge_scenarios` runs one scenario suite
+  against the fake on both forges and against both adapters, each over a
+  stateful loopback fake written from the forge's API documentation.
 
 ## Adapter operation ownership
 
@@ -45,7 +72,7 @@ keys are unique, and every required operation has a row.
 operation	adapter_owner	api	adapter_methods	fake_server_tests
 version	crates/larch-adapters/src/gitlab/mod.rs	rest	require_supported_version	version_check_rejects_instances_older_than_18_1
 membership	crates/larch-adapters/src/gitlab/rest.rs	rest	current_user,member	ci_branch_and_membership_operations_use_the_documented_rest_paths,unauthorized_with_an_unchanged_token_checks_the_user_first
-projects	crates/larch-adapters/src/gitlab/rest.rs	rest	project,ci_configured_at,repository_file_exists	head_pipeline_matching_covers_branch_merged_results_and_missing,ci_branch_and_membership_operations_use_the_documented_rest_paths
+projects	crates/larch-adapters/src/gitlab/rest.rs	rest	project,project_group,ci_configured_at,repository_file_exists	head_pipeline_matching_covers_branch_merged_results_and_missing,ci_branch_and_membership_operations_use_the_documented_rest_paths,epic_creation_capabilities_and_project_groups_follow_the_documented_shapes
 issues	crates/larch-adapters/src/gitlab/rest.rs	rest	issue,create_issue,update_issue	issue_operations_use_the_documented_rest_paths,requests_carry_a_bearer_token_and_errors_redact_it,insufficient_scope_is_a_credential_error_naming_the_scope
 issue-notes	crates/larch-adapters/src/gitlab/rest.rs	rest	issue_notes,create_issue_note	paged_reads_follow_link_and_next_page_headers_on_one_origin,posted_bodies_never_start_a_quick_action_outside_a_fence,rate_limited_reads_back_off_and_writes_report_retry_after
 issue-state-events	crates/larch-adapters/src/gitlab/rest.rs	rest	issue_state_events	issue_operations_use_the_documented_rest_paths
@@ -57,7 +84,10 @@ merge-request-reads	crates/larch-adapters/src/gitlab/rest.rs	rest	merge_request_
 merge-request-notes	crates/larch-adapters/src/gitlab/rest.rs	rest	merge_request_notes,create_merge_request_note	merge_request_operations_use_the_documented_rest_paths,posted_bodies_never_start_a_quick_action_outside_a_fence
 ci	crates/larch-adapters/src/gitlab/rest.rs	rest	head_pipeline,pipelines_for_sha,pipeline_jobs,pipeline_bridges,retry_job,job_trace,commit_tags	head_pipeline_matching_covers_branch_merged_results_and_missing,ci_branch_and_membership_operations_use_the_documented_rest_paths
 branches	crates/larch-adapters/src/gitlab/rest.rs	rest	branches,branch,delete_branch,protected_branches,protected_branch	ci_branch_and_membership_operations_use_the_documented_rest_paths
-work-items	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item,group_epics,issue_work_item_id,update_work_item	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures
+work-items	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item,group_epics,issue_work_item_id,update_work_item	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures,epic_creation_capabilities_and_project_groups_follow_the_documented_shapes
+work-item-create	crates/larch-adapters/src/gitlab/graphql.rs	graphql	create_group_epic	epic_creation_capabilities_and_project_groups_follow_the_documented_shapes,linked_items_page_keep_unknown_link_types_and_fail_closed
+work-item-linked-items	crates/larch-adapters/src/gitlab/graphql.rs	graphql	linked_items,add_linked_items,remove_linked_items	linked_items_page_keep_unknown_link_types_and_fail_closed
+epic-capabilities	crates/larch-adapters/src/gitlab/graphql.rs	graphql	epic_capabilities	epic_creation_capabilities_and_project_groups_follow_the_documented_shapes
 work-item-hierarchy	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item_children	work_items_detect_widgets_and_page_connections
 work-item-statuses	crates/larch-adapters/src/gitlab/graphql.rs	graphql	work_item_statuses	work_items_detect_widgets_and_page_connections
 merge-request-drafts	crates/larch-adapters/src/gitlab/graphql.rs	graphql	set_merge_request_draft	work_items_detect_widgets_and_page_connections,graphql_errors_with_http_200_are_failures

@@ -865,7 +865,8 @@ later.
 `crates/larch-adapters/src/gitlab/`. Callers get `larch_core::gitlab` DTOs and
 typed errors: credential, insufficient scope, not found or no access (GitLab
 hides what a token cannot see), no permission, rate limited, conflict,
-unsupported version, and merge-specific outcomes. Every GitLab enum keeps an
+unsupported version, personal namespace, feature unavailable, and
+merge-specific outcomes. Every GitLab enum keeps an
 unknown value as `Other`. GraphQL answers are checked for top-level `errors`
 and for each mutation payload's own `errors`, since both arrive with HTTP 200.
 
@@ -894,6 +895,15 @@ other than github.com. The GitHub
 client repeats the check before it asks `gh` for a token, so no GitHub request
 is made for a recognized GitLab repository. Any other `origin` keeps the
 unchanged GitHub path, whose repository resolution accepts only github.com.
+
+**Epic writes.** The forge-neutral `EpicForge` interface creates and closes
+epics, attaches children, and adds or removes blocking links. It has no title
+or body edit. On GitHub every write goes through the existing gated typed
+operations and the issue-mutation owner, so the live-mutation authorization
+and read-back proofs are unchanged. On GitLab an epic's title and body are
+secret-redacted before they are sent, the description keeps the quick-action
+guard, and each change is proven by a read-back or fails as ambiguous. An epic
+closes only when every child is closed.
 
 ## Typed Service Boundaries
 

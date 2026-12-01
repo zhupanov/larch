@@ -3,6 +3,7 @@
 mod clock;
 mod design;
 mod environment;
+mod epic_forge;
 mod filesystem;
 mod git;
 mod http;
@@ -19,6 +20,7 @@ pub use design::{
     DesignStdoutSnapshot,
 };
 pub use environment::TestEnvironment;
+pub use epic_forge::{EpicScenarioWorld, FakeEpicForge, run_epic_forge_scenarios};
 pub use filesystem::TestWorkspace;
 pub use git::{
     BoundedBytes, ExecutionSnapshot, ExitClass, FixtureCapability, FixtureSkip, GitCommandOutput,
@@ -30,6 +32,7 @@ pub use issue::{
     IssueEdge, IssueFixture, IssueGraph, IssueGraphBuilder, IssueGraphSnapshot, IssueGraphState,
     IssueNodeSnapshot, IssueParityOracle, IssueRecord, IssueServiceExchange, IssueServiceRequest,
     IssueServiceResponse, IssueServiceStub, IssueState, IssueStdoutField, IssueStdoutSnapshot,
+    StubRequest,
 };
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
 pub use run_log::{

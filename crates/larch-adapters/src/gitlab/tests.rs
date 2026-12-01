@@ -1712,4 +1712,362 @@ mod gitlab_tests {
             Some("api")
         );
     }
+
+    fn project_json(namespace: &str) -> String {
+        format!(
+            r#"{{"id":42,"path_with_namespace":"group/sub/project","merge_method":"merge"{namespace}}}"#
+        )
+    }
+
+    fn epic_node(iid: u64, kind: &str) -> String {
+        format!(
+            r#"{{"id":"gid://gitlab/WorkItem/{iid}0","iid":"{iid}","title":"Ship it","state":"OPEN",
+            "reference":"group/sub&{iid}","workItemType":{{"name":"{kind}"}},"widgets":[
+            {{"type":"DESCRIPTION","description":"Plan"}},{{"type":"HIERARCHY","parent":null}}]}}"#
+        )
+    }
+
+    fn types_page(next: Option<&str>, nodes: &str) -> String {
+        let info = next.map_or_else(
+            || r#"{"hasNextPage":false,"endCursor":null}"#.to_owned(),
+            |cursor| format!(r#"{{"hasNextPage":true,"endCursor":"{cursor}"}}"#),
+        );
+        format!(
+            r#"{{"data":{{"namespace":{{"workItemTypes":{{"pageInfo":{info},"nodes":[{nodes}]}}}}}}}}"#
+        )
+    }
+
+    const ISSUE_TYPE: &str = r#"{"id":"gid://gitlab/WorkItems::Type/1","name":"Issue"}"#;
+    const EPIC_TYPE: &str = r#"{"id":"gid://gitlab/WorkItems::Type/8","name":"Epic"}"#;
+
+    #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
+    fn epic_creation_capabilities_and_project_groups_follow_the_documented_shapes() {
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    &project_json(
+                        r#","namespace":{"id":3,"full_path":"group/sub","kind":"group"}"#,
+                    ),
+                ),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    &project_json(r#","namespace":{"id":4,"full_path":"ann","kind":"user"}"#),
+                ),
+                Exchange::new("GET", P, 200, &project_json("")),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    &project_json(r#","namespace":{"id":5,"full_path":"x","kind":"enterprise"}"#),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"namespace":{"availableFeatures":{"hasEpicsFeature":true,"hasBlockedIssuesFeature":false,"hasOkrsFeature":true}}}}"#,
+                ),
+                Exchange::new("POST", GQL, 200, r#"{"data":{"namespace":null}}"#),
+                Exchange::new("POST", GQL, 200, &types_page(Some("t1"), ISSUE_TYPE)),
+                Exchange::new("POST", GQL, 200, &types_page(None, EPIC_TYPE)),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"workItemCreate":{{"workItem":{},"errors":[]}}}}}}"#,
+                        epic_node(5, "Epic")
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"workItemUpdate":{{"workItem":{},"errors":[]}}}}}}"#,
+                        epic_node(5, "Epic")
+                    ),
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let cancel = &NeverCancelled;
+        assert_eq!(
+            harness
+                .run(client.project_group(&project(), cancel))
+                .expect("group")
+                .as_str(),
+            "group/sub"
+        );
+        assert_eq!(
+            error_kind(harness.run(client.project_group(&project(), cancel))),
+            GitLabErrorKind::PersonalNamespace
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                error_kind(harness.run(client.project_group(&project(), cancel))),
+                GitLabErrorKind::MalformedResponse
+            );
+        }
+        let group = GitLabNamespacePath::parse("group/sub").expect("group");
+        let capabilities = harness
+            .run(client.epic_capabilities(&group, cancel))
+            .expect("capabilities");
+        assert!(capabilities.epics && !capabilities.blocking_links);
+        assert_eq!(
+            error_kind(harness.run(client.epic_capabilities(&group, cancel))),
+            GitLabErrorKind::NotFoundOrNoAccess
+        );
+        let epic = harness
+            .run(client.create_group_epic(&group, "Ship it", "Plan", cancel))
+            .expect("created epic");
+        assert_eq!(epic.work_item_type, GitLabWorkItemType::Epic);
+        assert_eq!(epic.iid, 5);
+        let mut update = GitLabWorkItemUpdate::new(epic.id);
+        update.title = Some("Ship it now".to_owned());
+        harness
+            .run(client.update_work_item(&update, cancel))
+            .expect("title write");
+        let recorded = harness.finish();
+        let bodies: Vec<Value> = recorded[4..]
+            .iter()
+            .map(|request| serde_json::from_str(&request.body).expect("graphql body"))
+            .collect();
+        assert_eq!(bodies[0]["variables"], json!({"path":"group/sub"}));
+        assert!(
+            bodies[0]["query"]
+                .as_str()
+                .expect("query")
+                .contains("availableFeatures { hasEpicsFeature hasBlockedIssuesFeature }")
+        );
+        assert_eq!(bodies[3]["variables"]["after"], "t1");
+        assert_eq!(
+            bodies[4]["variables"]["input"],
+            json!({
+                "namespacePath": "group/sub",
+                "title": "Ship it",
+                "workItemTypeId": "gid://gitlab/WorkItems::Type/8",
+                "descriptionWidget": {"description": "Plan"},
+            })
+        );
+        assert_eq!(
+            bodies[5]["variables"]["input"],
+            json!({"id":"gid://gitlab/WorkItem/50","title":"Ship it now"})
+        );
+    }
+
+    #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
+    fn linked_items_page_keep_unknown_link_types_and_fail_closed() {
+        let linked = |link_type: &str, item: &str| {
+            format!(r#"{{"linkType":"{link_type}","workItem":{item}}}"#)
+        };
+        let issue = |id: u64, iid: u64| {
+            format!(
+                r#"{{"id":"gid://gitlab/WorkItem/{id}","iid":"{iid}","state":"OPEN","reference":"group/sub/project#{iid}","workItemType":{{"name":"Issue"}}}}"#
+            )
+        };
+        let page = |info: &str, nodes: &str| {
+            format!(
+                r#"{{"data":{{"workItem":{{"widgets":[{{}},{{"type":"LINKED_ITEMS","linkedItems":{{"pageInfo":{info},"nodes":[{nodes}]}}}}]}}}}}}"#
+            )
+        };
+        let group = GitLabNamespacePath::parse("group/sub").expect("group");
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &page(
+                        r#"{"hasNextPage":true,"endCursor":"l1"}"#,
+                        &linked("is_blocked_by", &issue(2, 3)),
+                    ),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &page(
+                        r#"{"hasNextPage":false}"#,
+                        &format!(
+                            "{},{}",
+                            linked("mentioned_in", &issue(4, 5)),
+                            linked("blocks", "null")
+                        ),
+                    ),
+                ),
+                Exchange::new("POST", GQL, 200, r#"{"data":{"workItem":{"widgets":[]}}}"#),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"workItemAddLinkedItems":{"message":"Successfully linked","errors":[]}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"workItemAddLinkedItems":{"message":"","errors":["Blocked issues are not available"]}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"errors":[{"message":"No more than 10 work items can be modified at the same time."}]}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"workItemRemoveLinkedItems":{"message":"Successfully unlinked","errors":[]}}}"#,
+                ),
+                Exchange::new("POST", GQL, 200, &types_page(None, ISSUE_TYPE)),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &types_page(None, r#"{"id":"gid://gitlab/Other/8","name":"Epic"}"#),
+                ),
+                Exchange::new("POST", GQL, 200, &types_page(None, EPIC_TYPE)),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"workItemCreate":{"workItem":null,"errors":["Title is too long"]}}}"#,
+                ),
+                Exchange::new("POST", GQL, 200, &types_page(None, EPIC_TYPE)),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"workItemCreate":{{"workItem":{},"errors":[]}}}}}}"#,
+                        epic_node(6, "Issue")
+                    ),
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let cancel = &NeverCancelled;
+        let leaf = GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("leaf");
+        let blocker = GitLabWorkItemId::parse("gid://gitlab/WorkItem/2").expect("blocker");
+        let links = harness
+            .run(client.linked_items(leaf, cancel))
+            .expect("two pages of links");
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0].link_type, GitLabIssueLinkType::IsBlockedBy);
+        assert_eq!(
+            links[0].work_item.as_ref().map(|item| item.id),
+            Some(blocker)
+        );
+        assert_eq!(
+            links[1].link_type,
+            GitLabIssueLinkType::Other("mentioned_in".to_owned())
+        );
+        assert_eq!(links[2].link_type, GitLabIssueLinkType::Blocks);
+        assert_eq!(links[2].work_item, None);
+        assert_eq!(
+            harness
+                .run(client.linked_items(leaf, cancel))
+                .expect("no linked items widget"),
+            []
+        );
+        harness
+            .run(client.add_linked_items(
+                leaf,
+                &[blocker],
+                &GitLabIssueLinkType::IsBlockedBy,
+                cancel,
+            ))
+            .expect("linked");
+        let error = harness
+            .run(client.add_linked_items(leaf, &[blocker], &GitLabIssueLinkType::Blocks, cancel))
+            .expect_err("payload errors");
+        assert_eq!(error.kind(), GitLabErrorKind::Rejected);
+        assert!(
+            error
+                .to_string()
+                .contains("Blocked issues are not available")
+        );
+        assert_eq!(
+            error_kind(harness.run(client.add_linked_items(
+                leaf,
+                &[blocker],
+                &GitLabIssueLinkType::RelatesTo,
+                cancel
+            ))),
+            GitLabErrorKind::Rejected
+        );
+        harness
+            .run(client.remove_linked_items(leaf, &[blocker], cancel))
+            .expect("unlinked");
+        assert_eq!(
+            error_kind(harness.run(client.remove_linked_items(leaf, &[blocker; 11], cancel))),
+            GitLabErrorKind::InvalidInput
+        );
+        assert_eq!(
+            error_kind(harness.run(client.remove_linked_items(leaf, &[], cancel))),
+            GitLabErrorKind::InvalidInput
+        );
+        assert_eq!(
+            error_kind(harness.run(client.add_linked_items(
+                leaf,
+                &[blocker],
+                &GitLabIssueLinkType::Other("x".to_owned()),
+                cancel
+            ))),
+            GitLabErrorKind::InvalidInput
+        );
+        assert_eq!(
+            error_kind(harness.run(client.create_group_epic(&group, " ", "", cancel))),
+            GitLabErrorKind::InvalidInput
+        );
+        assert_eq!(
+            error_kind(harness.run(client.create_group_epic(&group, "t", "/close", cancel))),
+            GitLabErrorKind::InvalidInput
+        );
+        for expected in [
+            GitLabErrorKind::FeatureUnavailable,
+            GitLabErrorKind::MalformedResponse,
+            GitLabErrorKind::Rejected,
+            GitLabErrorKind::MalformedResponse,
+        ] {
+            assert_eq!(
+                error_kind(harness.run(client.create_group_epic(&group, "t", "", cancel))),
+                expected
+            );
+        }
+        let mut update = GitLabWorkItemUpdate::new(leaf);
+        update.title = Some("  ".to_owned());
+        assert_eq!(
+            error_kind(harness.run(client.update_work_item(&update, cancel))),
+            GitLabErrorKind::InvalidInput
+        );
+        let recorded = harness.finish();
+        let bodies: Vec<Value> = recorded
+            .iter()
+            .map(|request| serde_json::from_str(&request.body).expect("graphql body"))
+            .collect();
+        assert_eq!(bodies[1]["variables"]["after"], "l1");
+        assert_eq!(
+            bodies[3]["variables"]["input"],
+            json!({"id":"gid://gitlab/WorkItem/1","workItemsIds":["gid://gitlab/WorkItem/2"],"linkType":"BLOCKED_BY"})
+        );
+        assert_eq!(bodies[4]["variables"]["input"]["linkType"], "BLOCKS");
+        assert_eq!(bodies[5]["variables"]["input"]["linkType"], "RELATED");
+        assert_eq!(
+            bodies[6]["variables"]["input"],
+            json!({"id":"gid://gitlab/WorkItem/1","workItemsIds":["gid://gitlab/WorkItem/2"]})
+        );
+    }
 }

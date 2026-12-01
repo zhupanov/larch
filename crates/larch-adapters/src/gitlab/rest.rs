@@ -8,9 +8,10 @@ use larch_core::{
         GitLabApprovals, GitLabBranch, GitLabBridge, GitLabCiConfigSource, GitLabCommitRef,
         GitLabCompare, GitLabDiff, GitLabError, GitLabErrorKind, GitLabHeadPipeline, GitLabIssue,
         GitLabIssueLinkType, GitLabJob, GitLabLinkedIssue, GitLabMember, GitLabMergeRequest,
-        GitLabMergeRequestVersion, GitLabMergeStatusClass, GitLabNote, GitLabPipeline,
-        GitLabProject, GitLabProjectPath, GitLabProtectedBranch, GitLabStateEvent,
-        GitLabStateEventInput, GitLabUser, match_head_pipeline, runs_on_merge_commit,
+        GitLabMergeRequestVersion, GitLabMergeStatusClass, GitLabNamespaceKind,
+        GitLabNamespacePath, GitLabNote, GitLabPipeline, GitLabProject, GitLabProjectPath,
+        GitLabProtectedBranch, GitLabStateEvent, GitLabStateEventInput, GitLabUser,
+        match_head_pipeline, runs_on_merge_commit,
     },
 };
 use reqwest::{Method, StatusCode};
@@ -176,6 +177,42 @@ impl GitLabClient {
     ) -> Result<GitLabProject, GitLabError> {
         self.get_json(&["projects", project.as_str()], &[], cancellation)
             .await
+    }
+
+    /// Return the group that owns a project, from `GET projects/:id`.
+    ///
+    /// # Errors
+    /// Returns `PersonalNamespace` for a project in a user's namespace, which
+    /// holds no group epics, and a malformed-response error for a missing
+    /// namespace or an unknown namespace kind.
+    pub async fn project_group(
+        &self,
+        project: &GitLabProjectPath,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabNamespacePath, GitLabError> {
+        let malformed = || {
+            GitLabError::new(
+                GitLabErrorKind::MalformedResponse,
+                None,
+                "GitLab returned no usable project namespace",
+            )
+        };
+        let namespace = self
+            .project(project, cancellation)
+            .await?
+            .namespace
+            .ok_or_else(malformed)?;
+        match namespace.kind {
+            GitLabNamespaceKind::Group => {
+                GitLabNamespacePath::parse(&namespace.full_path).map_err(|_| malformed())
+            }
+            GitLabNamespaceKind::User => Err(GitLabError::new(
+                GitLabErrorKind::PersonalNamespace,
+                None,
+                format!("{project} is in a personal namespace, which has no group epics"),
+            )),
+            GitLabNamespaceKind::Other(_) => Err(malformed()),
+        }
     }
 
     /// `GET projects/:id/issues/:iid`.

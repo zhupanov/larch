@@ -44,9 +44,10 @@ const GITLAB_TESTS: &str = "crates/larch-adapters/src/gitlab/tests.rs";
 const GITLAB_INVENTORY_START: &str = "<!-- gitlab-service-ownership:start -->";
 const GITLAB_INVENTORY_END: &str = "<!-- gitlab-service-ownership:end -->";
 const GITLAB_INVENTORY_HEADER: &str = "operation\tadapter_owner\tapi\tadapter_methods\tfake_server_tests";
-const REQUIRED_GITLAB_OPERATIONS: [&str; 18] = [
+const REQUIRED_GITLAB_OPERATIONS: [&str; 21] = [
     "branches",
     "ci",
+    "epic-capabilities",
     "issue-links",
     "issue-notes",
     "issue-state-events",
@@ -60,7 +61,9 @@ const REQUIRED_GITLAB_OPERATIONS: [&str; 18] = [
     "projects",
     "rebase",
     "version",
+    "work-item-create",
     "work-item-hierarchy",
+    "work-item-linked-items",
     "work-item-statuses",
     "work-items",
 ];

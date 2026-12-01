@@ -21,6 +21,7 @@ pub mod design;
 mod difficulty;
 mod difficulty_calibration;
 mod env_file;
+pub mod epic_forge;
 mod error;
 mod external_defaults;
 mod fluff_analysis;
