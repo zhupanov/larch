@@ -12,6 +12,8 @@ allowed-tools: Bash, Agent, AskUserQuestion, SendMessage
 
 **MANDATORY: READ ENTIRE FILE before composing user-facing prose: `${CLAUDE_PLUGIN_ROOT}/skills/shared/readability-style.md`.**
 
+This skill drives one epic's plan of steps to done: an `[EPIC]` GitHub issue or a GitLab group epic whose children may be cross-repo issues. Each step ends as merged PRs reviewed to agreement by agents other than their author, across a chain of fresh sessions, and a cost tripwire stops the run when any average cost per step passes its limit.
+
 You are the loop driver (section 19 of `${CLAUDE_PLUGIN_ROOT}/docs/implement-epic.md`). You keep your context tiny: you run one helper, read its output and one hand-back per session, and never read a state table, a diff, or a log. Each session is a fresh session agent that works from the epic alone; the epic's blocks are the run's durable state.
 
 Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.
@@ -58,6 +60,10 @@ Act on its first line:
   With one or more answers, go to Step 1. With none, print the `resume` line and finish.
 - `stop <blocked|tripwire|denied> <why>`: print the reason and the `resume` line, then finish.
 - `done`: print the summary lines that follow for the operator to post, then finish.
+
+## Verification
+
+Every helper exits 0 on success and prints `refused <why>` on stderr with exit 1 on a refusal; stop and report a refusal of `loop-start` or `loop-end`. Verify that `loop-start` printed all eight lines and that the session's Agent call returned before running `loop-end`. Runtime prerequisites are in `${CLAUDE_PLUGIN_ROOT}/docs/installation-and-setup.md`.
 
 ## Step 4: Finish
 
