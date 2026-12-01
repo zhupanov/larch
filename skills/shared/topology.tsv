@@ -7,15 +7,15 @@ design.plan_review.codex_archetypes	Codex	Architecture/Standards Innovation/Expl
 design.plan_review.dynamic_archetypes	up to 1	scout proposes specialists fanned into Cursor+Codex dyn slots	crates/larch-cli/src/scout_commands.rs
 design.plan_review.panel_slots	round gated static plus dynamic	NDJSON manifest from scripts/larch.sh plan-review panel-dispatch via paths-file sidecar	crates/larch-cli/src/plan_review_commands.rs
 design.decompose.split_path	AskUserQuestion	main-agent inline proposal + single AskUserQuestion Partition/Override/chat	skills/design/references/decompose-panel.md
-design.decompose.umbrella_handoff	/umbrella	exact approved batch + dependencies + in-place original conversion	skills/design/references/decompose-panel.md
-implement.partition.umbrella_handoff	/umbrella	multi-issue target replacement owner	skills/implement/SKILL.md
-umbrella.leaf_filing	/issue	deduplication + prepared dependency wiring + identity-bound verified sentinel	skills/umbrella/SKILL.md
+design.decompose.epic_handoff	/epic	exact approved batch + dependencies + in-place original conversion	skills/design/references/decompose-panel.md
+implement.partition.epic_handoff	/epic	multi-issue target replacement owner	skills/implement/SKILL.md
+epic.leaf_filing	/issue	deduplication + prepared dependency wiring + identity-bound verified sentinel	skills/epic/SKILL.md
 complete_umbrella.audit_gap_filing	complete-umbrella file-gap	exact Rust-owned leaf filing + caller-bound graph attachment	skills/complete-umbrella/SKILL.md
 complete_umbrella.leaf_execution	bgjob	serial thin Claude orchestrator with larch skills disabled	skills/complete-umbrella/SKILL.md
 complete_umbrella.leaf_phases	fresh phase contexts	recon/design + implement + adversarial review + ship	skills/complete-umbrella/SKILL.md
 complete_umbrella.leaf_ship	Deterministic leaf ship driver	one umbrella leaf	crates/larch-cli/src/complete_umbrella_ship_commands.rs
-audit_umbrella.inline_audit	one inline context	exhaustive evidence ledger and residual-gap partition	skills/audit-umbrella/SKILL.md
-audit_umbrella.batch_mutation	AuditUmbrellaCommand	immutable snapshot + exact leaf creation + native graph reconciliation + read-back	crates/larch-cli/src/audit_umbrella_commands.rs
+audit_epic.inline_audit	one inline context	exhaustive evidence ledger and residual-gap partition	skills/audit-epic/SKILL.md
+audit_epic.batch_mutation	AuditEpicCommand	immutable snapshot + exact leaf creation + native graph reconciliation + read-back	crates/larch-cli/src/audit_epic_commands.rs
 design.decompose.harness_panel	decompose panel-dispatch	offline panel regression coverage	crates/larch-cli/src/decompose_commands.rs
 design.decompose.harness_agg	decompose aggregate	offline aggregator merge coverage	crates/larch-cli/src/decompose_commands.rs
 design.decompose.harness_file	decompose prepare	offline prepare annotate close-original coverage	crates/larch-cli/src/decompose_commands.rs

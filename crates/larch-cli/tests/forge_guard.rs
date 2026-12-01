@@ -21,7 +21,7 @@ const FAMILIES: &[&[&str]] = &[
     &["analyze-issues", "fetch"],
     &["audit-runs", "preflight"],
     &[
-        "audit-umbrella",
+        "audit-epic",
         "snapshot",
         "--repository",
         "group/project",
@@ -47,6 +47,7 @@ const FAMILIES: &[&[&str]] = &[
     &["design", "step0-parse"],
     &["diagrams", "upsert"],
     &["difficulty", "sync-labels"],
+    &["epic", "prepare"],
     &["execution-issues", "flush"],
     &["final-report", "write"],
     &["forked-repo", "setup"],
@@ -68,7 +69,6 @@ const FAMILIES: &[&[&str]] = &[
     &["tracking", "post-issue"],
     &["tracking-issue", "read"],
     &["triage", "inspect"],
-    &["umbrella", "prepare"],
     &["voter-calibration", "snapshot"],
 ];
 
@@ -165,7 +165,7 @@ fn github_and_unknown_origins_keep_the_github_path() {
         GITLAB_ORIGIN,
     ] {
         let repository = repository_with_origin(origin);
-        for arguments in [["issue", "state"], ["umbrella", "prepare"]] {
+        for arguments in [["issue", "state"], ["epic", "prepare"]] {
             let output = run(&arguments, &repository, &tools, None);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(!stderr.contains("unsupported forge"), "{origin} {arguments:?}: {stderr}");

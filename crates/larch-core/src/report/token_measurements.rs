@@ -256,18 +256,38 @@ fn transcript_path(run: &MeasurementRun) -> Option<PathBuf> {
 
 fn skill_runs(corpus_root: &Path) -> BTreeMap<String, Vec<MeasurementRun>> {
     let mut grouped: BTreeMap<String, Vec<MeasurementRun>> = BTreeMap::new();
+    let mut runs = Vec::new();
+    // A legacy-name alias run (`/umbrella`) whose own child run carries the
+    // canonical name (`/epic`) is one invocation, so only the child counts.
+    let mut canonical_parents = BTreeSet::new();
     for event in RunLogCorpus::new(corpus_root).select(RunLogSelection::all()) {
         let RunLogCorpusEvent::Run(run) = event else {
             continue;
         };
-        grouped
-            .entry(canonical_run_log_skill(run.layout().skill().as_str()).to_owned())
-            .or_default()
-            .push(MeasurementRun {
+        let skill = run.layout().skill().as_str().to_owned();
+        let canonical = canonical_run_log_skill(&skill).to_owned();
+        if skill == canonical
+            && let Some(Value::String(parent)) = run.manifest().field("parent_run_id")
+        {
+            let _ = canonical_parents.insert((canonical.clone(), parent.clone()));
+        }
+        runs.push((
+            skill,
+            canonical,
+            MeasurementRun {
                 path: run.directory().to_owned(),
                 run_id: run.layout().run_id().as_str().to_owned(),
                 issue: Some(run.manifest().issue_number()),
-            });
+            },
+        ));
+    }
+    for (skill, canonical, run) in runs {
+        if skill != canonical
+            && canonical_parents.contains(&(canonical.clone(), run.run_id.clone()))
+        {
+            continue;
+        }
+        grouped.entry(canonical).or_default().push(run);
     }
     let review_root = corpus_root.join("review");
     let seen: BTreeSet<PathBuf> = grouped
@@ -1278,6 +1298,35 @@ mod tests {
             total as f64 / 2.0,
             reference_tokens as f64 / 2.0
         )));
+    }
+
+    #[test]
+    fn an_alias_run_and_its_canonical_child_count_once() {
+        let temporary = tempdir().unwrap();
+        let repo = temporary.path();
+        let corpus = repo.join("corpus");
+        let _alias = run(&corpus, "umbrella", "run-1", 1);
+        let child = run(&corpus, "epic", "run-2", 1);
+        write(
+            &child.join("manifest.json"),
+            &json!({
+                "issue_number": 1,
+                "title": "Issue 1",
+                "started_at": "2026-06-01T00:00:00Z",
+                "parent_run_id": "run-1"
+            })
+            .to_string(),
+        );
+        let _standalone_legacy = run(&corpus, "umbrella", "run-3", 3);
+
+        let grouped = super::skill_runs(&corpus);
+        let ids: Vec<&str> = grouped["epic"]
+            .iter()
+            .map(|run| run.run_id.as_str())
+            .collect();
+        assert_eq!(grouped.len(), 1, "{grouped:?}");
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&"run-2") && ids.contains(&"run-3"), "{ids:?}");
     }
 
     #[test]

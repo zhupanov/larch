@@ -355,9 +355,9 @@ On direct-entry paths, bind plan-size KVs from `.design-postplan-emit-result.env
 
 #### Split-path (decomposition panel)
 
-**MANDATORY: READ ENTIRE FILE**: Read `${CLAUDE_PLUGIN_ROOT}/skills/design/references/decompose-panel.md` completely. It is the single normative source for inline proposal construction, the one-question contract, validation, and exact `/umbrella` handoff.
+**MANDATORY: READ ENTIRE FILE**: Read `${CLAUDE_PLUGIN_ROOT}/skills/design/references/decompose-panel.md` completely. It is the single normative source for inline proposal construction, the one-question contract, validation, and exact `/epic` handoff.
 Execute `decompose-panel.md` Split-path inline. The main agent computes and repairs the proposal without subagents.
-On an approved split whose `/umbrella` completion sentinel verifies: export `SUMMARY_OUTCOME=approved-partition`, run the Final summary block through Read/cache, print `**ℹ /design exited: #<original> converted to an umbrella with N filed leaves.**`, emit the cached summary as terminal plain chat, and exit 0.
+On an approved split whose `/epic` completion sentinel verifies: export `SUMMARY_OUTCOME=approved-partition`, run the Final summary block through Read/cache, print `**ℹ /design exited: #<original> converted to an epic with N filed leaves.**`, emit the cached summary as terminal plain chat, and exit 0.
 On Other/chat, exit the structured partition path without another `AskUserQuestion`; apply the caller's normal non-exiting completion boundary when continuing.
 On unavailable Partition selection, record the validation failure, preserve `$DESIGN_TMPDIR`, and end Split-path without another question.
 For Step 5c, only Override reruns `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" design step5c --session-env-path "$HOME/.cache/larch/sessions/current-design-env-$PPID.sh" --claude-pid "$PPID" --fresh-attempt`.

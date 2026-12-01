@@ -135,10 +135,10 @@ fn has_epic_title_payload(title: &str) -> bool {
     strip_epic_title_prefix(title).is_some_and(|rest| !rest.is_empty())
 }
 
-/// Validate the durable `/umbrella` identity carried by the parent body, in
+/// Validate the durable `/epic` identity carried by the parent body, in
 /// either the legacy umbrella or the new epic marker form.
 #[must_use]
-pub fn has_umbrella_proposal(body: &str) -> bool {
+pub fn has_epic_proposal(body: &str) -> bool {
     has_proposal_marker(body)
 }
 
@@ -838,9 +838,9 @@ mod tests {
             assert!(complete_umbrella_start_title(prefix).is_err());
             assert!(complete_umbrella_done_title(&original).is_err());
         }
-        assert!(has_umbrella_proposal("<!-- larch:umbrella-proposal v1 -->"));
-        assert!(has_umbrella_proposal("<!-- larch:epic-proposal v1 -->"));
-        assert!(!has_umbrella_proposal("larch:epic-proposal"));
+        assert!(has_epic_proposal("<!-- larch:umbrella-proposal v1 -->"));
+        assert!(has_epic_proposal("<!-- larch:epic-proposal v1 -->"));
+        assert!(!has_epic_proposal("larch:epic-proposal"));
 
         for opening in [umbrella_leaf_opening(5), epic_leaf_opening_text("5")] {
             let mut child = leaf("[LEAF OF 5] Task", GitHubIssueState::Open);

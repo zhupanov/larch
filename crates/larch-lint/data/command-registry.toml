@@ -2061,6 +2061,78 @@ migration_issue = 8060
 clean_install_test = "clean-install-dirty-tree-scope-marker"
 
 [[commands]]
+domain = "epic"
+verb = "mark-in-flight"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7682
+migration_issue = 8173
+clean_install_test = "clean-install-epic-mark-in-flight"
+
+[[commands]]
+domain = "epic"
+verb = "mutate"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7682
+migration_issue = 8174
+clean_install_test = "clean-install-epic-mutate"
+
+[[commands]]
+domain = "epic"
+verb = "persist-proposal"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7682
+migration_issue = 8173
+clean_install_test = "clean-install-epic-persist-proposal"
+
+[[commands]]
+domain = "epic"
+verb = "prepare"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7682
+migration_issue = 8173
+clean_install_test = "clean-install-epic-prepare"
+
+[[commands]]
+domain = "epic"
+verb = "reconcile-in-flight"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7682
+migration_issue = 8173
+clean_install_test = "clean-install-epic-reconcile-in-flight"
+
+[[commands]]
+domain = "epic"
+verb = "record-resolved"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7682
+migration_issue = 8173
+clean_install_test = "clean-install-epic-record-resolved"
+
+[[commands]]
+domain = "epic"
+verb = "verify"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7682
+migration_issue = 8174
+clean_install_test = "clean-install-epic-verify"
+
+[[commands]]
+domain = "epic"
+verb = "verify-completion"
+machine_stdout = false
+owner = "rust"
+planning_issue = 7682
+migration_issue = 8174
+clean_install_test = "clean-install-epic-verify-completion"
+
+[[commands]]
 domain = "eval"
 verb = "research"
 machine_stdout = false
@@ -5763,78 +5835,6 @@ migration_issue = 8172
 clean_install_test = "clean-install-triage-probe"
 
 [[commands]]
-domain = "umbrella"
-verb = "mark-in-flight"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8173
-clean_install_test = "clean-install-umbrella-mark-in-flight"
-
-[[commands]]
-domain = "umbrella"
-verb = "mutate"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8174
-clean_install_test = "clean-install-umbrella-mutate"
-
-[[commands]]
-domain = "umbrella"
-verb = "persist-proposal"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8173
-clean_install_test = "clean-install-umbrella-persist-proposal"
-
-[[commands]]
-domain = "umbrella"
-verb = "prepare"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8173
-clean_install_test = "clean-install-umbrella-prepare"
-
-[[commands]]
-domain = "umbrella"
-verb = "reconcile-in-flight"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8173
-clean_install_test = "clean-install-umbrella-reconcile-in-flight"
-
-[[commands]]
-domain = "umbrella"
-verb = "record-resolved"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8173
-clean_install_test = "clean-install-umbrella-record-resolved"
-
-[[commands]]
-domain = "umbrella"
-verb = "verify"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8174
-clean_install_test = "clean-install-umbrella-verify"
-
-[[commands]]
-domain = "umbrella"
-verb = "verify-completion"
-machine_stdout = false
-owner = "rust"
-planning_issue = 7682
-migration_issue = 8174
-clean_install_test = "clean-install-umbrella-verify-completion"
-
-[[commands]]
 domain = "untrusted"
 verb = "content-block"
 machine_stdout = false
@@ -6333,7 +6333,7 @@ kind = "skill"
 rust = ["alias generate", "alias resolve-target", "checks run-relevant", "verify skill-called"]
 
 [[callers]]
-path = "skills/audit-umbrella/SKILL.md"
+path = "skills/audit-epic/SKILL.md"
 kind = "skill"
 rust = ["gh resolve-repo", "run-log lifecycle-start", "session setup"]
 
@@ -6425,7 +6425,7 @@ rust = ["agent collect-results", "agent launch-review", "bgjob start", "bgjob wa
 [[callers]]
 path = "skills/design/references/decompose-panel.md"
 kind = "skill"
-rust = ["decompose prepare", "design step5c", "umbrella verify-completion"]
+rust = ["decompose prepare", "design step5c", "epic verify-completion"]
 
 [[callers]]
 path = "skills/design/references/design-outline.md"
@@ -6573,6 +6573,11 @@ kind = "skill"
 rust = ["difficulty-calibration analyze"]
 
 [[callers]]
+path = "skills/epic/SKILL.md"
+kind = "skill"
+rust = ["epic mark-in-flight", "epic mutate", "epic persist-proposal", "epic prepare", "epic reconcile-in-flight", "epic record-resolved", "epic verify", "issue add-blocked-by", "issue add-sub-issue", "session setup", "verify skill-called"]
+
+[[callers]]
 path = "skills/file-bug/SKILL.md"
 kind = "skill"
 rust = ["verify skill-called"]
@@ -6626,6 +6631,11 @@ rust = ["difficulty render-rubric", "implement step2-dispatch", "redact secrets"
 path = "skills/implement/references/conflict-resolution.md"
 kind = "skill"
 rust = ["git rebase-abort", "push rebase"]
+
+[[callers]]
+path = "skills/implement/references/epic-partition.md"
+kind = "skill"
+rust = ["epic verify-completion"]
 
 [[callers]]
 path = "skills/implement/references/execution-issues-tracking.md"
@@ -6696,11 +6706,6 @@ rust = ["checks run-relevant", "ci main-health", "implement run-dispatch"]
 path = "skills/implement/references/step5-review-branches.md"
 kind = "skill"
 rust = ["bgjob wait", "implement clone-tag", "review tally-code-votes", "review-and-fix step5"]
-
-[[callers]]
-path = "skills/implement/references/umbrella-partition.md"
-kind = "skill"
-rust = ["umbrella verify-completion"]
 
 [[callers]]
 path = "skills/implement/scripts/flush-execution-issues.md"
@@ -7066,11 +7071,6 @@ rust = ["status check"]
 path = "skills/triage/SKILL.md"
 kind = "skill"
 rust = ["issue list-issues", "issue title-eligibility", "triage apply", "triage inspect", "triage probe", "untrusted file-block", "verify skill-called"]
-
-[[callers]]
-path = "skills/umbrella/SKILL.md"
-kind = "skill"
-rust = ["issue add-blocked-by", "issue add-sub-issue", "session setup", "umbrella mark-in-flight", "umbrella mutate", "umbrella persist-proposal", "umbrella prepare", "umbrella reconcile-in-flight", "umbrella record-resolved", "umbrella verify", "verify skill-called"]
 
 [[callers]]
 path = "skills/upgrade-larch/SKILL.md"

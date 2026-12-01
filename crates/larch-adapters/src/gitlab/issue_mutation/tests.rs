@@ -677,8 +677,8 @@ mod gitlab_issue_mutation_tests {
             .expect("snapshot");
 
         for field in [
-            IssueMutationField::UmbrellaConversion,
-            IssueMutationField::UmbrellaAdoption,
+            IssueMutationField::EpicConversion,
+            IssueMutationField::EpicAdoption,
         ] {
             let mut convert = request(
                 &before,

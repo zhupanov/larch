@@ -601,7 +601,7 @@ pub enum DependencyMutation {
 pub enum DependencySecurityCheck {
     /// Preserve the shared fail-closed triage policy for public mutation callers.
     Enforce,
-    /// Skip keyword triage for `/audit-umbrella`, whose evidence may discuss security work.
+    /// Skip keyword triage for `/audit-epic`, whose evidence may discuss security work.
     SkipKeywordTriage,
 }
 

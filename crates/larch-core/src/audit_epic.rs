@@ -1,4 +1,4 @@
-//! Durable data contracts for `/audit-umbrella`.
+//! Durable data contracts for `/audit-epic`.
 //!
 //! The audit judgment stays in the public skill, but its inputs and outputs
 //! cross a trust boundary.  This module owns the bounded JSON shapes that make
@@ -35,9 +35,9 @@ pub const MAX_AUDIT_ARTIFACT_BYTES: usize = 4 * 1024 * 1024;
 
 /// One stable, non-user-facing refusal token from an audit data contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AuditUmbrellaRefusal(&'static str);
+pub struct AuditEpicRefusal(&'static str);
 
-impl AuditUmbrellaRefusal {
+impl AuditEpicRefusal {
     /// Return the stable refusal token.
     #[must_use]
     pub const fn reason(self) -> &'static str {
@@ -46,15 +46,13 @@ impl AuditUmbrellaRefusal {
 }
 
 /// Snapshot JSON did not have the exact bounded shape required by the audit.
-pub const INVALID_AUDIT_SNAPSHOT: AuditUmbrellaRefusal =
-    AuditUmbrellaRefusal("invalid-audit-snapshot");
+pub const INVALID_AUDIT_SNAPSHOT: AuditEpicRefusal = AuditEpicRefusal("invalid-audit-snapshot");
 /// Ledger JSON did not cover every immutable source item or was malformed.
-pub const INVALID_AUDIT_LEDGER: AuditUmbrellaRefusal = AuditUmbrellaRefusal("invalid-audit-ledger");
+pub const INVALID_AUDIT_LEDGER: AuditEpicRefusal = AuditEpicRefusal("invalid-audit-ledger");
 /// A proposal draft did not form a complete, acyclic corrective batch.
-pub const INVALID_AUDIT_PROPOSAL: AuditUmbrellaRefusal =
-    AuditUmbrellaRefusal("invalid-audit-proposal");
+pub const INVALID_AUDIT_PROPOSAL: AuditEpicRefusal = AuditEpicRefusal("invalid-audit-proposal");
 /// A persisted proposal no longer binds the snapshot or ledger supplied to it.
-pub const STALE_AUDIT_PROPOSAL: AuditUmbrellaRefusal = AuditUmbrellaRefusal("stale-audit-proposal");
+pub const STALE_AUDIT_PROPOSAL: AuditEpicRefusal = AuditEpicRefusal("stale-audit-proposal");
 /// The bounded immutable fields one GitHub issue contributes to an audit.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,7 +83,7 @@ pub struct AuditSnapshot {
     pub repository: String,
     pub default_branch: String,
     pub audited_sha: String,
-    pub umbrella: AuditIssue,
+    pub epic: AuditIssue,
     pub sources: Vec<AuditSource>,
     pub historical_leaf_numbers: Vec<u64>,
 }
@@ -145,7 +143,7 @@ pub struct AuditLedgerSummary {
 /// The first constraint a ledger violated, named for a diagnostic surface.
 ///
 /// This is the diagnostic granularity behind [`validate_audit_ledger`]'s stable
-/// [`AuditUmbrellaRefusal`]. Each variant maps back to exactly one refusal token
+/// [`AuditEpicRefusal`]. Each variant maps back to exactly one refusal token
 /// through [`AuditLedgerViolation::refusal`], so the accept/reject outcome and
 /// exit contract stay unchanged while the failure is now nameable.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -233,7 +231,7 @@ impl AuditLedgerViolation {
 
     /// Map this violation to the stable refusal token that owns the exit contract.
     #[must_use]
-    pub const fn refusal(&self) -> AuditUmbrellaRefusal {
+    pub const fn refusal(&self) -> AuditEpicRefusal {
         match self {
             Self::Snapshot => INVALID_AUDIT_SNAPSHOT,
             _ => INVALID_AUDIT_LEDGER,
@@ -244,7 +242,7 @@ impl AuditLedgerViolation {
 /// The first constraint a proposal draft or lifecycle transition violated.
 ///
 /// This is the diagnostic granularity behind [`build_audit_proposal`]'s stable
-/// [`AuditUmbrellaRefusal`] and the durable proposal transition helpers. Draft
+/// [`AuditEpicRefusal`] and the durable proposal transition helpers. Draft
 /// leaf-scoped variants retain a one-based draft index and the bounded title
 /// supplied by the draft. Lifecycle variants retain the offending leaf identity.
 /// Gap-scoped variants also retain the exact offending ledger entry id.
@@ -264,7 +262,7 @@ pub enum AuditProposalViolation {
     MissingLeaves { gap_id: String },
     /// The draft carried more than [`MAX_AUDIT_PROPOSAL_LEAVES`] leaves.
     TooManyLeaves,
-    /// One leaf title did not start with the exact umbrella prefix.
+    /// One leaf title did not start with the exact epic prefix.
     LeafTitlePrefix { leaf: usize, title: String },
     /// One leaf title was empty, multiline, untrimmed, or oversized.
     LeafTitleShape { leaf: usize, title: String },
@@ -490,7 +488,7 @@ impl AuditProposalViolation {
 
     /// Map this violation to the stable refusal token that owns the exit contract.
     #[must_use]
-    pub const fn refusal(&self) -> AuditUmbrellaRefusal {
+    pub const fn refusal(&self) -> AuditEpicRefusal {
         match self {
             Self::Snapshot => INVALID_AUDIT_SNAPSHOT,
             Self::Ledger { violation } => violation.refusal(),
@@ -599,7 +597,7 @@ pub struct AuditIssueFingerprint {
 pub struct AuditProposal {
     pub version: u8,
     pub repository: String,
-    pub umbrella: u64,
+    pub epic: u64,
     pub audited_sha: String,
     pub snapshot_sha256: String,
     pub ledger_sha256: String,
@@ -616,10 +614,10 @@ pub struct AuditProposal {
     pub complete: bool,
 }
 
-/// Return one exact leaf title prefix for an audited umbrella.
+/// Return one exact leaf title prefix for an audited epic.
 #[must_use]
-pub fn audit_leaf_prefix(umbrella: u64) -> String {
-    format!("[LEAF OF {umbrella}] ")
+pub fn audit_leaf_prefix(epic: u64) -> String {
+    format!("[LEAF OF {epic}] ")
 }
 
 /// Render a snapshot deterministically for a private session artifact.
@@ -628,7 +626,7 @@ pub fn audit_leaf_prefix(umbrella: u64) -> String {
 ///
 /// Returns [`INVALID_AUDIT_SNAPSHOT`] when the snapshot violates its bounded
 /// contract or cannot be serialized.
-pub fn render_audit_snapshot(snapshot: &AuditSnapshot) -> Result<String, AuditUmbrellaRefusal> {
+pub fn render_audit_snapshot(snapshot: &AuditSnapshot) -> Result<String, AuditEpicRefusal> {
     validate_snapshot(snapshot)?;
     render_artifact(snapshot, INVALID_AUDIT_SNAPSHOT)
 }
@@ -639,7 +637,7 @@ pub fn render_audit_snapshot(snapshot: &AuditSnapshot) -> Result<String, AuditUm
 ///
 /// Returns [`INVALID_AUDIT_SNAPSHOT`] for malformed, duplicate-keyed, or
 /// contract-invalid JSON.
-pub fn parse_audit_snapshot(text: &str) -> Result<AuditSnapshot, AuditUmbrellaRefusal> {
+pub fn parse_audit_snapshot(text: &str) -> Result<AuditSnapshot, AuditEpicRefusal> {
     if text.len() > MAX_AUDIT_ARTIFACT_BYTES {
         return Err(INVALID_AUDIT_SNAPSHOT);
     }
@@ -688,7 +686,7 @@ pub fn audit_source_items(snapshot: &AuditSnapshot) -> Vec<AuditSourceItem> {
 ///
 /// Returns [`INVALID_AUDIT_LEDGER`] if serialization cannot produce the
 /// durable artifact.
-pub fn render_audit_ledger(ledger: &AuditLedger) -> Result<String, AuditUmbrellaRefusal> {
+pub fn render_audit_ledger(ledger: &AuditLedger) -> Result<String, AuditEpicRefusal> {
     render_artifact(ledger, INVALID_AUDIT_LEDGER)
 }
 
@@ -697,7 +695,7 @@ pub fn render_audit_ledger(ledger: &AuditLedger) -> Result<String, AuditUmbrella
 /// # Errors
 ///
 /// Returns [`INVALID_AUDIT_LEDGER`] for malformed or duplicate-keyed JSON.
-pub fn parse_audit_ledger(text: &str) -> Result<AuditLedger, AuditUmbrellaRefusal> {
+pub fn parse_audit_ledger(text: &str) -> Result<AuditLedger, AuditEpicRefusal> {
     if text.len() > MAX_AUDIT_ARTIFACT_BYTES {
         return Err(INVALID_AUDIT_LEDGER);
     }
@@ -708,7 +706,7 @@ pub fn parse_audit_ledger(text: &str) -> Result<AuditLedger, AuditUmbrellaRefusa
 /// Validate full coverage and evidence of one ledger against an immutable snapshot.
 ///
 /// This is the thin, refusal-typed wrapper over [`diagnose_audit_ledger`]. It
-/// preserves the exact [`AuditUmbrellaRefusal`] contract every caller relies on;
+/// preserves the exact [`AuditEpicRefusal`] contract every caller relies on;
 /// use [`diagnose_audit_ledger`] directly when the named constraint is wanted.
 ///
 /// # Errors
@@ -718,13 +716,13 @@ pub fn parse_audit_ledger(text: &str) -> Result<AuditLedger, AuditUmbrellaRefusa
 pub fn validate_audit_ledger(
     snapshot: &AuditSnapshot,
     ledger: &AuditLedger,
-) -> Result<AuditLedgerSummary, AuditUmbrellaRefusal> {
+) -> Result<AuditLedgerSummary, AuditEpicRefusal> {
     diagnose_audit_ledger(snapshot, ledger).map_err(|violation| violation.refusal())
 }
 
 /// Validate one ledger, naming the first violated constraint on failure.
 ///
-/// The single validation authority for `/audit-umbrella`. Accept/reject outcome
+/// The single validation authority for `/audit-epic`. Accept/reject outcome
 /// and the refusal token surfaced by [`validate_audit_ledger`] are unchanged;
 /// this variant additionally names the failing constraint, the offending entry
 /// id, and the uncovered/unknown coverage counts.
@@ -882,13 +880,13 @@ pub fn build_audit_proposal(
     snapshot: &AuditSnapshot,
     ledger: &AuditLedger,
     draft: &AuditProposalDraft,
-) -> Result<AuditProposal, AuditUmbrellaRefusal> {
+) -> Result<AuditProposal, AuditEpicRefusal> {
     diagnose_audit_proposal(snapshot, ledger, draft).map_err(|violation| violation.refusal())
 }
 
 /// Build a durable proposal while naming the first violated draft constraint.
 ///
-/// The single proposal-draft validation authority for `/audit-umbrella`.
+/// The single proposal-draft validation authority for `/audit-epic`.
 /// Accept/reject outcomes and refusal tokens surfaced by
 /// [`build_audit_proposal`] remain unchanged. This variant additionally names
 /// the leaf, field, gap id, or dependency that caused the rejection.
@@ -941,7 +939,7 @@ pub fn diagnose_audit_proposal(
     let proposal = AuditProposal {
         version: AUDIT_PROPOSAL_VERSION,
         repository: snapshot.repository.clone(),
-        umbrella: snapshot.umbrella.number,
+        epic: snapshot.epic.number,
         audited_sha: snapshot.audited_sha.clone(),
         snapshot_sha256: audit_snapshot_sha256(snapshot),
         ledger_sha256: audit_ledger_sha256(ledger),
@@ -982,10 +980,10 @@ fn diagnose_proposal_leaves(
     let mut identities = BTreeSet::new();
     for (index, leaf) in draft.leaves.iter().enumerate() {
         let leaf_index = index + 1;
-        diagnose_leaf_draft(leaf, snapshot.umbrella.number, leaf_index)?;
+        diagnose_leaf_draft(leaf, snapshot.epic.number, leaf_index)?;
         // A stored proposal may still carry the legacy opening, but a fresh
         // draft files new leaves, which open only in the epic form.
-        if !first_line_opens_new_leaf(&leaf.body, &snapshot.umbrella.number.to_string()) {
+        if !first_line_opens_new_leaf(&leaf.body, &snapshot.epic.number.to_string()) {
             return Err(AuditProposalViolation::LeafOpening {
                 leaf: leaf_index,
                 title: leaf.title.clone(),
@@ -1045,7 +1043,7 @@ fn diagnose_proposal_leaves(
 ///
 /// Returns [`INVALID_AUDIT_PROPOSAL`] for malformed, duplicate-keyed, or
 /// self-inconsistent JSON.
-pub fn parse_audit_proposal(text: &str) -> Result<AuditProposal, AuditUmbrellaRefusal> {
+pub fn parse_audit_proposal(text: &str) -> Result<AuditProposal, AuditEpicRefusal> {
     if text.len() > MAX_AUDIT_ARTIFACT_BYTES {
         return Err(INVALID_AUDIT_PROPOSAL);
     }
@@ -1063,7 +1061,7 @@ pub fn parse_audit_proposal(text: &str) -> Result<AuditProposal, AuditUmbrellaRe
 ///
 /// Returns [`INVALID_AUDIT_PROPOSAL`] when the proposal is invalid or cannot
 /// be serialized.
-pub fn render_audit_proposal(proposal: &AuditProposal) -> Result<String, AuditUmbrellaRefusal> {
+pub fn render_audit_proposal(proposal: &AuditProposal) -> Result<String, AuditEpicRefusal> {
     validate_audit_proposal(proposal, None)?;
     render_artifact(proposal, INVALID_AUDIT_PROPOSAL)
 }
@@ -1078,11 +1076,11 @@ pub fn validate_audit_proposal_binding(
     proposal: &AuditProposal,
     snapshot: &AuditSnapshot,
     ledger: &AuditLedger,
-) -> Result<(), AuditUmbrellaRefusal> {
+) -> Result<(), AuditEpicRefusal> {
     let summary = validate_audit_ledger(snapshot, ledger)?;
     if summary.blocked != 0
         || proposal.repository != snapshot.repository
-        || proposal.umbrella != snapshot.umbrella.number
+        || proposal.epic != snapshot.epic.number
         || proposal.audited_sha != snapshot.audited_sha
         || proposal.snapshot_sha256 != audit_snapshot_sha256(snapshot)
         || proposal.ledger_sha256 != audit_ledger_sha256(ledger)
@@ -1140,7 +1138,7 @@ pub fn audit_proposal_existing_numbers(proposal: &AuditProposal) -> BTreeSet<u64
                 AuditDependencyNode::New { .. } => None,
             }),
     );
-    let _ = numbers.insert(proposal.umbrella);
+    let _ = numbers.insert(proposal.epic);
     for leaf in &proposal.leaves {
         if leaf.state == AuditLeafState::Resolved {
             let _ = numbers.insert(leaf.number);
@@ -1341,18 +1339,18 @@ pub fn mark_audit_graph_in_flight(
 pub fn replace_audit_issue_fingerprints(
     proposal: &mut AuditProposal,
     fingerprints: Vec<AuditIssueFingerprint>,
-) -> Result<(), AuditUmbrellaRefusal> {
+) -> Result<(), AuditEpicRefusal> {
     proposal.expected_issues = fingerprints;
     validate_audit_proposal(proposal, None)
 }
 
-fn validate_snapshot(snapshot: &AuditSnapshot) -> Result<(), AuditUmbrellaRefusal> {
+fn validate_snapshot(snapshot: &AuditSnapshot) -> Result<(), AuditEpicRefusal> {
     if snapshot.version != AUDIT_SNAPSHOT_VERSION
         || !valid_repository(&snapshot.repository)
         || !valid_branch(&snapshot.default_branch)
         || !valid_object_id(&snapshot.audited_sha)
-        || snapshot.umbrella.number == 0
-        || snapshot.umbrella.id == 0
+        || snapshot.epic.number == 0
+        || snapshot.epic.id == 0
         || snapshot.sources.is_empty()
         || snapshot.sources.len() > MAX_AUDIT_SOURCES
         || snapshot.historical_leaf_numbers.len() > MAX_AUDIT_SOURCES
@@ -1360,11 +1358,11 @@ fn validate_snapshot(snapshot: &AuditSnapshot) -> Result<(), AuditUmbrellaRefusa
     {
         return Err(INVALID_AUDIT_SNAPSHOT);
     }
-    validate_issue(&snapshot.umbrella)?;
+    validate_issue(&snapshot.epic)?;
     let mut source_ids = BTreeSet::new();
     let mut source_numbers = BTreeSet::new();
     let mut historical_source_numbers = BTreeSet::new();
-    let mut umbrella_seen = false;
+    let mut epic_seen = false;
     for source in &snapshot.sources {
         if !valid_source_id(&source.id)
             || !source_ids.insert(source.id.as_str())
@@ -1384,18 +1382,16 @@ fn validate_snapshot(snapshot: &AuditSnapshot) -> Result<(), AuditUmbrellaRefusa
         {
             let _ = historical_source_numbers.insert(source.issue.number);
         }
-        if source.issue.number == snapshot.umbrella.number {
-            umbrella_seen = true;
-            if source.issue != snapshot.umbrella
-                || !source.roles.iter().any(|role| role == "umbrella")
-            {
+        if source.issue.number == snapshot.epic.number {
+            epic_seen = true;
+            if source.issue != snapshot.epic || !source.roles.iter().any(|role| role == "epic") {
                 return Err(INVALID_AUDIT_SNAPSHOT);
             }
         }
     }
-    if !umbrella_seen
+    if !epic_seen
         || snapshot.historical_leaf_numbers.iter().any(|number| {
-            *number == snapshot.umbrella.number
+            *number == snapshot.epic.number
                 || !source_numbers.contains(number)
                 || !historical_source_numbers.contains(number)
         })
@@ -1405,7 +1401,7 @@ fn validate_snapshot(snapshot: &AuditSnapshot) -> Result<(), AuditUmbrellaRefusa
     Ok(())
 }
 
-fn validate_issue(issue: &AuditIssue) -> Result<(), AuditUmbrellaRefusal> {
+fn validate_issue(issue: &AuditIssue) -> Result<(), AuditEpicRefusal> {
     if issue.number == 0
         || issue.id == 0
         || !valid_text(&issue.title, MAX_AUDIT_LEAF_BODY_BYTES)
@@ -1422,16 +1418,16 @@ fn validate_issue(issue: &AuditIssue) -> Result<(), AuditUmbrellaRefusal> {
     Ok(())
 }
 
-fn validate_leaf_draft(leaf: &AuditLeafDraft, umbrella: u64) -> Result<(), AuditUmbrellaRefusal> {
-    diagnose_leaf_draft(leaf, umbrella, 1).map_err(|violation| violation.refusal())
+fn validate_leaf_draft(leaf: &AuditLeafDraft, epic: u64) -> Result<(), AuditEpicRefusal> {
+    diagnose_leaf_draft(leaf, epic, 1).map_err(|violation| violation.refusal())
 }
 
 fn diagnose_leaf_draft(
     leaf: &AuditLeafDraft,
-    umbrella: u64,
+    epic: u64,
     leaf_index: usize,
 ) -> Result<(), AuditProposalViolation> {
-    let prefix = audit_leaf_prefix(umbrella);
+    let prefix = audit_leaf_prefix(epic);
     if !leaf.title.starts_with(&prefix) {
         return Err(AuditProposalViolation::LeafTitlePrefix {
             leaf: leaf_index,
@@ -1453,7 +1449,7 @@ fn diagnose_leaf_draft(
             title: leaf.title.clone(),
         });
     }
-    if !first_line_opens_leaf(&leaf.body, &umbrella.to_string()) {
+    if !first_line_opens_leaf(&leaf.body, &epic.to_string()) {
         return Err(AuditProposalViolation::LeafOpening {
             leaf: leaf_index,
             title: leaf.title.clone(),
@@ -1540,18 +1536,16 @@ fn has_numbered_scope(body: &str) -> bool {
 fn validate_audit_proposal(
     proposal: &AuditProposal,
     expected_gap_ids: Option<&BTreeSet<&str>>,
-) -> Result<(), AuditUmbrellaRefusal> {
+) -> Result<(), AuditEpicRefusal> {
     if proposal.version != AUDIT_PROPOSAL_VERSION
         || !valid_repository(&proposal.repository)
-        || proposal.umbrella == 0
+        || proposal.epic == 0
         || !valid_object_id(&proposal.audited_sha)
         || !is_sha256(&proposal.snapshot_sha256)
         || !is_sha256(&proposal.ledger_sha256)
         || proposal.historical_leaf_numbers.len() > MAX_AUDIT_SOURCES
         || normalized_numbers(&proposal.historical_leaf_numbers) != proposal.historical_leaf_numbers
-        || proposal
-            .historical_leaf_numbers
-            .contains(&proposal.umbrella)
+        || proposal.historical_leaf_numbers.contains(&proposal.epic)
         || proposal.leaves.len() > MAX_AUDIT_PROPOSAL_LEAVES
         || normalized_numbers(&proposal.direct_leaf_numbers) != proposal.direct_leaf_numbers
         || proposal.direct_leaf_numbers != proposal.historical_leaf_numbers
@@ -1584,7 +1578,7 @@ fn validate_audit_proposal(
         .map(|issue| issue.number)
         .collect::<BTreeSet<_>>();
     if expected_numbers.len() != proposal.expected_issues.len()
-        || !expected_numbers.contains(&proposal.umbrella)
+        || !expected_numbers.contains(&proposal.epic)
         || proposal
             .expected_issues
             .iter()
@@ -1607,7 +1601,7 @@ fn validate_audit_proposal(
 
 fn validate_proposal_leaves(
     proposal: &AuditProposal,
-) -> Result<BTreeSet<String>, AuditUmbrellaRefusal> {
+) -> Result<BTreeSet<String>, AuditEpicRefusal> {
     let mut leaf_identities = BTreeSet::new();
     let mut leaf_numbers = BTreeSet::new();
     let mut observed_gaps = BTreeSet::new();
@@ -1618,7 +1612,7 @@ fn validate_proposal_leaves(
                 body: leaf.body.clone(),
                 gap_ids: leaf.gap_ids.clone(),
             },
-            proposal.umbrella,
+            proposal.epic,
         )?;
         if leaf.identity != audit_leaf_identity(&leaf.title, &leaf.body)
             || !leaf.body.contains(&proposal.audited_sha)
@@ -1655,7 +1649,7 @@ fn validate_dependencies(
     removals: &[AuditDependency],
     expected_numbers: &BTreeSet<u64>,
     known_new: &BTreeSet<&str>,
-) -> Result<(), AuditUmbrellaRefusal> {
+) -> Result<(), AuditEpicRefusal> {
     diagnose_draft_dependencies(dependencies, removals, expected_numbers, known_new)
         .map_err(|violation| violation.refusal())
 }
@@ -1782,7 +1776,7 @@ fn graph_cycle_at(
 
 fn snapshot_issue_fingerprints(
     snapshot: &AuditSnapshot,
-) -> Result<Vec<AuditIssueFingerprint>, AuditUmbrellaRefusal> {
+) -> Result<Vec<AuditIssueFingerprint>, AuditEpicRefusal> {
     let mut values = snapshot
         .sources
         .iter()
@@ -1820,7 +1814,7 @@ fn node_key(node: &AuditDependencyNode) -> String {
     }
 }
 
-fn parse_unique(text: &str, refusal: AuditUmbrellaRefusal) -> Result<(), AuditUmbrellaRefusal> {
+fn parse_unique(text: &str, refusal: AuditEpicRefusal) -> Result<(), AuditEpicRefusal> {
     OrderedJson::parse_unique(text)
         .map(|_value| ())
         .map_err(|_error| refusal)
@@ -1828,8 +1822,8 @@ fn parse_unique(text: &str, refusal: AuditUmbrellaRefusal) -> Result<(), AuditUm
 
 fn render_artifact<T: Serialize>(
     artifact: &T,
-    refusal: AuditUmbrellaRefusal,
-) -> Result<String, AuditUmbrellaRefusal> {
+    refusal: AuditEpicRefusal,
+) -> Result<String, AuditEpicRefusal> {
     let text = serde_json::to_string_pretty(artifact)
         .map(|text| format!("{text}\n"))
         .map_err(|_error| refusal)?;
@@ -1894,14 +1888,14 @@ fn valid_source_id(value: &str) -> bool {
     let Some((kind, number)) = value.split_once(':') else {
         return false;
     };
-    matches!(kind, "umbrella" | "leaf" | "control")
+    matches!(kind, "epic" | "leaf" | "control")
         && number.parse::<u64>().is_ok_and(|number| number != 0)
 }
 
 fn valid_role(value: &str) -> bool {
     matches!(
         value,
-        "umbrella" | "native" | "explicit" | "title" | "backlink" | "control"
+        "epic" | "native" | "explicit" | "title" | "backlink" | "control"
     )
 }
 
@@ -1961,7 +1955,7 @@ mod tests {
     }
 
     fn snapshot() -> AuditSnapshot {
-        let umbrella = issue(
+        let epic = issue(
             40,
             "[UMBRELLA] Fixture",
             "## Requirement\n- cover the success path\n",
@@ -1971,12 +1965,12 @@ mod tests {
             repository: "o/r".to_owned(),
             default_branch: "main".to_owned(),
             audited_sha: "a".repeat(40),
-            umbrella: umbrella.clone(),
+            epic: epic.clone(),
             sources: vec![
                 AuditSource {
-                    id: "umbrella:40".to_owned(),
-                    roles: vec!["umbrella".to_owned()],
-                    issue: umbrella,
+                    id: "epic:40".to_owned(),
+                    roles: vec!["epic".to_owned()],
+                    issue: epic,
                 },
                 AuditSource {
                     id: "leaf:41".to_owned(),
@@ -2612,7 +2606,7 @@ mod tests {
     fn leaf_body(snapshot: &AuditSnapshot) -> String {
         format!(
             "{}\n\n## Program context\n\nEvidence at {}.\n\n## Problem\n\nA durable audit gap remains.\n\n## Scope\n\n1. Repair the audited behavior.\n\n## Acceptance\n\n- The audit gap is covered.\n",
-            epic_leaf_opening_text(&snapshot.umbrella.number.to_string()),
+            epic_leaf_opening_text(&snapshot.epic.number.to_string()),
             snapshot.audited_sha,
         )
     }
@@ -2623,7 +2617,7 @@ mod tests {
             leaves: vec![AuditLeafDraft {
                 title: format!(
                     "[LEAF OF {}] Repair the exhaustive audit gap",
-                    snapshot.umbrella.number
+                    snapshot.epic.number
                 ),
                 body: leaf_body(snapshot),
                 gap_ids: ledger
@@ -2786,10 +2780,10 @@ mod tests {
             Err(INVALID_AUDIT_SNAPSHOT)
         );
 
-        let mut missing_umbrella = valid.clone();
-        missing_umbrella.sources.remove(0);
+        let mut missing_epic = valid.clone();
+        missing_epic.sources.remove(0);
         assert_eq!(
-            render_audit_snapshot(&missing_umbrella),
+            render_audit_snapshot(&missing_epic),
             Err(INVALID_AUDIT_SNAPSHOT)
         );
 
@@ -2814,10 +2808,10 @@ mod tests {
             Err(INVALID_AUDIT_SNAPSHOT)
         );
 
-        let mut mismatched_umbrella = valid;
-        mismatched_umbrella.sources[0].issue.title = "different".to_owned();
+        let mut mismatched_epic = valid;
+        mismatched_epic.sources[0].issue.title = "different".to_owned();
         assert_eq!(
-            render_audit_snapshot(&mismatched_umbrella),
+            render_audit_snapshot(&mismatched_epic),
             Err(INVALID_AUDIT_SNAPSHOT)
         );
     }
@@ -2827,15 +2821,12 @@ mod tests {
         let snapshot = snapshot();
         let ledger = ledger(&snapshot);
         let valid = gap_draft(&snapshot, &ledger).leaves.remove(0);
-        assert_eq!(
-            validate_leaf_draft(&valid, snapshot.umbrella.number),
-            Ok(())
-        );
+        assert_eq!(validate_leaf_draft(&valid, snapshot.epic.number), Ok(()));
 
         let mut wrong_title = valid.clone();
         wrong_title.title = "Repair the audit gap".to_owned();
         assert_eq!(
-            validate_leaf_draft(&wrong_title, snapshot.umbrella.number),
+            validate_leaf_draft(&wrong_title, snapshot.epic.number),
             Err(INVALID_AUDIT_PROPOSAL)
         );
 
@@ -2845,21 +2836,21 @@ mod tests {
                 .body
                 .replacen("This is a leaf", "This audit concerns", 1);
         assert_eq!(
-            validate_leaf_draft(&missing_opening, snapshot.umbrella.number),
+            validate_leaf_draft(&missing_opening, snapshot.epic.number),
             Err(INVALID_AUDIT_PROPOSAL)
         );
 
         let mut missing_scope_item = valid.clone();
         missing_scope_item.body = missing_scope_item.body.replace("1. Repair", "- Repair");
         assert_eq!(
-            validate_leaf_draft(&missing_scope_item, snapshot.umbrella.number),
+            validate_leaf_draft(&missing_scope_item, snapshot.epic.number),
             Err(INVALID_AUDIT_PROPOSAL)
         );
 
         let mut protected_marker = valid.clone();
         protected_marker.body.push_str("\n<!-- larch:plan v1 -->\n");
         assert_eq!(
-            validate_leaf_draft(&protected_marker, snapshot.umbrella.number),
+            validate_leaf_draft(&protected_marker, snapshot.epic.number),
             Err(INVALID_AUDIT_PROPOSAL)
         );
 
@@ -2868,19 +2859,19 @@ mod tests {
             .gap_ids
             .push(duplicate_gaps.gap_ids[0].clone());
         assert_eq!(
-            validate_leaf_draft(&duplicate_gaps, snapshot.umbrella.number),
+            validate_leaf_draft(&duplicate_gaps, snapshot.epic.number),
             Err(INVALID_AUDIT_PROPOSAL)
         );
 
         let mut security_terms = valid;
         security_terms.title = format!(
             "{}Preserve secret-scrub guarantees",
-            audit_leaf_prefix(snapshot.umbrella.number)
+            audit_leaf_prefix(snapshot.epic.number)
         );
         security_terms
             .body
             .push_str("\nRCE details must remain private.\n");
-        validate_leaf_draft(&security_terms, snapshot.umbrella.number)
+        validate_leaf_draft(&security_terms, snapshot.epic.number)
             .expect("security terms do not invalidate a leaf proposal");
     }
 
@@ -3086,9 +3077,9 @@ mod tests {
         let valid_leaf = &valid.leaves[0];
 
         let mut title_shape = valid_leaf.clone();
-        title_shape.title = audit_leaf_prefix(snapshot.umbrella.number);
+        title_shape.title = audit_leaf_prefix(snapshot.epic.number);
         assert_eq!(
-            diagnose_leaf_draft(&title_shape, snapshot.umbrella.number, 2)
+            diagnose_leaf_draft(&title_shape, snapshot.epic.number, 2)
                 .expect_err("empty leaf title")
                 .constraint(),
             "leaf-title-shape"
@@ -3097,7 +3088,7 @@ mod tests {
         let mut body_shape = valid_leaf.clone();
         body_shape.body.clear();
         assert_eq!(
-            diagnose_leaf_draft(&body_shape, snapshot.umbrella.number, 2)
+            diagnose_leaf_draft(&body_shape, snapshot.epic.number, 2)
                 .expect_err("empty leaf body")
                 .constraint(),
             "leaf-body-shape"
@@ -3106,7 +3097,7 @@ mod tests {
         let mut missing_section = valid_leaf.clone();
         missing_section.body = missing_section.body.replace("## Acceptance", "## Outcome");
         assert_eq!(
-            diagnose_leaf_draft(&missing_section, snapshot.umbrella.number, 2)
+            diagnose_leaf_draft(&missing_section, snapshot.epic.number, 2)
                 .expect_err("missing required section")
                 .constraint(),
             "leaf-section"
@@ -3115,7 +3106,7 @@ mod tests {
         let mut empty_gaps = valid_leaf.clone();
         empty_gaps.gap_ids.clear();
         assert_eq!(
-            diagnose_leaf_draft(&empty_gaps, snapshot.umbrella.number, 2)
+            diagnose_leaf_draft(&empty_gaps, snapshot.epic.number, 2)
                 .expect_err("empty gap list")
                 .constraint(),
             "leaf-gap-ids-empty"
@@ -3124,7 +3115,7 @@ mod tests {
         let mut too_many_gaps = valid_leaf.clone();
         too_many_gaps.gap_ids = vec!["R-1".to_owned(); MAX_AUDIT_REQUIREMENTS + 1];
         assert_eq!(
-            diagnose_leaf_draft(&too_many_gaps, snapshot.umbrella.number, 2)
+            diagnose_leaf_draft(&too_many_gaps, snapshot.epic.number, 2)
                 .expect_err("too many gap ids")
                 .constraint(),
             "leaf-gap-ids-too-many"

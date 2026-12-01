@@ -203,7 +203,9 @@ larch-logs/                 # session staging only
 
 The token-measurement reports treat the `umbrella` and `epic` skill
 directories as one skill, and `audit-umbrella` and `audit-epic` as another.
-They group each pair under the epic name. `complete-umbrella` runs keep their
+They group each pair under the epic name. A legacy `/umbrella` or
+`/audit-umbrella` alias run whose child run under the epic name records it as
+its parent run counts once, as that child. `complete-umbrella` runs keep their
 own name.
 
 Bgjob result envs and daemon logs are session-local routing inputs before

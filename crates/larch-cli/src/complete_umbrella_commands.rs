@@ -38,7 +38,7 @@ use larch_core::{
     build_claude_argv, checked_dir, child_liveness, complete_umbrella_child_prompt,
     complete_umbrella_done_title, complete_umbrella_leaf_non_candidate,
     complete_umbrella_relaunch_title, complete_umbrella_start_title, daemon_liveness, emit_kv,
-    git_output_is_unreachable, is_controlling_umbrella_title, is_transient_claude_api_error,
+    git_output_is_unreachable, is_controlling_epic_title, is_transient_claude_api_error,
     is_valid_claude_pid, iter_entries, parse_claude_envelope, private_atomic_write,
     read_confined_regular_tail, redact, redact_issue_create_request, redact_issue_mutation_request,
     refresh_wait_lease_for_pid, result_env_path, retry_while_unreachable,
@@ -3699,7 +3699,7 @@ async fn read_graph(
             .issue(repository, reference.issue_number(), cancellation)
             .await
             .map_err(|error| net.record(&error))?;
-        if is_controlling_umbrella_title(&issue.title) {
+        if is_controlling_epic_title(&issue.title) {
             return Err("nested umbrellas are not supported".to_owned());
         }
         // Closed leaves are already resolved: exclude them from candidacy and
@@ -3855,7 +3855,7 @@ async fn require_top_level_umbrella(
             .issue(repository, reference.issue_number(), cancellation)
             .await
             .map_err(|error| net.record(&error))?;
-        if is_controlling_umbrella_title(&child.title) {
+        if is_controlling_epic_title(&child.title) {
             return Err("nested umbrellas are not supported".to_owned());
         }
     }

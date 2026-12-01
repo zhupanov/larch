@@ -1,46 +1,46 @@
-//! End-to-end coverage for `/umbrella` command discovery.
+//! End-to-end coverage for `/epic` command discovery.
 
 use std::process::{Command, Output};
 
-const UMBRELLA_VERBS: [(&str, &str); 8] = [
-    ("prepare", "Usage: umbrella prepare "),
-    ("persist-proposal", "Usage: umbrella persist-proposal "),
-    ("mark-in-flight", "Usage: umbrella mark-in-flight "),
-    ("record-resolved", "Usage: umbrella record-resolved "),
+const EPIC_VERBS: [(&str, &str); 8] = [
+    ("prepare", "Usage: epic prepare "),
+    ("persist-proposal", "Usage: epic persist-proposal "),
+    ("mark-in-flight", "Usage: epic mark-in-flight "),
+    ("record-resolved", "Usage: epic record-resolved "),
     (
         "reconcile-in-flight",
-        "Usage: umbrella reconcile-in-flight ",
+        "Usage: epic reconcile-in-flight ",
     ),
-    ("mutate", "Usage: umbrella mutate "),
-    ("verify", "Usage: umbrella verify "),
-    ("verify-completion", "Usage: umbrella verify-completion "),
+    ("mutate", "Usage: epic mutate "),
+    ("verify", "Usage: epic verify "),
+    ("verify-completion", "Usage: epic verify-completion "),
 ];
 
 fn run(verb: &str, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_larch"))
-        .args(["umbrella", verb])
+        .args(["epic", verb])
         .args(arguments)
         .output()
-        .expect("run umbrella command")
+        .expect("run epic command")
 }
 
 #[test]
-fn every_umbrella_verb_prints_usage_for_help_and_usage_refusals() {
-    for (verb, usage_prefix) in UMBRELLA_VERBS {
+fn every_epic_verb_prints_usage_for_help_and_usage_refusals() {
+    for (verb, usage_prefix) in EPIC_VERBS {
         let refusal = run(verb, &[]);
         assert_eq!(
             refusal.status.code(),
             Some(2),
-            "umbrella {verb} missing arguments must refuse"
+            "epic {verb} missing arguments must refuse"
         );
         assert_eq!(
-            refusal.stdout, b"UMBRELLA_FAILED=true\nREASON=usage\n",
-            "umbrella {verb} must preserve its machine refusal envelope"
+            refusal.stdout, b"EPIC_FAILED=true\nREASON=usage\n",
+            "epic {verb} must preserve its machine refusal envelope"
         );
         let usage = String::from_utf8(refusal.stderr).expect("usage stderr is UTF-8");
         assert!(
             usage.starts_with(usage_prefix),
-            "umbrella {verb} usage stderr: {usage:?}"
+            "epic {verb} usage stderr: {usage:?}"
         );
 
         for help in ["-h", "--help"] {
@@ -48,16 +48,16 @@ fn every_umbrella_verb_prints_usage_for_help_and_usage_refusals() {
             assert_eq!(
                 output.status.code(),
                 Some(0),
-                "umbrella {verb} {help} must succeed"
+                "epic {verb} {help} must succeed"
             );
             assert!(
                 output.stdout.is_empty(),
-                "umbrella {verb} {help} must not emit machine rows"
+                "epic {verb} {help} must not emit machine rows"
             );
             let stderr = String::from_utf8(output.stderr).expect("help stderr is UTF-8");
             assert_eq!(
                 stderr, usage,
-                "umbrella {verb} {help} must print the usage refusal text"
+                "epic {verb} {help} must print the usage refusal text"
             );
             if verb == "persist-proposal" {
                 assert!(
@@ -67,6 +67,44 @@ fn every_umbrella_verb_prints_usage_for_help_and_usage_refusals() {
             }
         }
     }
+}
+
+fn larch(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_larch"))
+        .args(arguments)
+        .output()
+        .expect("run larch")
+}
+
+#[test]
+fn legacy_umbrella_verbs_are_hidden_aliases_of_the_epic_verbs() {
+    for (verb, _) in EPIC_VERBS {
+        let current = run(verb, &[]);
+        let legacy = larch(&["umbrella", verb]);
+        assert_eq!(legacy.status.code(), current.status.code(), "umbrella {verb}");
+        assert_eq!(legacy.stdout, current.stdout, "umbrella {verb}");
+        assert_eq!(legacy.stderr, current.stderr, "umbrella {verb}");
+    }
+
+    let current = larch(&["audit-epic", "parse", "--arguments", "#12"]);
+    let legacy = larch(&["audit-umbrella", "parse", "--arguments", "#12"]);
+    assert_eq!(current.status.code(), Some(0));
+    assert_eq!(current.stdout, b"AUDIT_EPIC=12\n");
+    assert_eq!(legacy.status.code(), current.status.code());
+    assert_eq!(legacy.stdout, current.stdout);
+
+    let help = larch(&["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    let help = String::from_utf8(help.stdout).expect("help stdout is UTF-8");
+    let commands: Vec<&str> = help
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert!(commands.contains(&"epic"), "{help}");
+    assert!(commands.contains(&"audit-epic"), "{help}");
+    assert!(!commands.contains(&"umbrella"), "{help}");
+    assert!(!commands.contains(&"audit-umbrella"), "{help}");
 }
 
 /// Bind every recorded leaf to issue 21, 22, ... and return the live rows.
@@ -172,6 +210,6 @@ fn verify_completion_publishes_the_epic_as_a_typed_reference() {
     assert_eq!(completed.status.code(), Some(0), "{completed:?}");
     assert_eq!(
         completed.stdout,
-        b"UMBRELLA_COMPLETION_VERIFIED=true\nUMBRELLA_NUMBER=owner/repo#12\n"
+        b"EPIC_COMPLETION_VERIFIED=true\nEPIC_REF=owner/repo#12\n"
     );
 }

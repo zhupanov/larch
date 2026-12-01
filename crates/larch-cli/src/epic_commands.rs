@@ -1,14 +1,14 @@
-//! The eight `/umbrella` verbs that prepare a source issue, own its record,
+//! The eight `/epic` verbs that prepare a source issue, own its record,
 //! and close the run out.
 //!
-//! `/umbrella` files a flat set of leaf issues from one approved decomposition.
+//! `/epic` files a flat set of leaf issues from one approved decomposition.
 //! The skill decides what the leaves are; these verbs decide what survives a
 //! crash between two of them:
 //!
 //! * `prepare` reads the source issue once and refuses everything the flow
 //!   cannot convert — a closed issue, a pull request, an issue already carrying
 //!   a plan block, and an ambiguous record-less `[UMBRELLA]`. A record-less
-//!   umbrella is adopted only after its graph has no ambiguous larch-owned
+//!   epic is adopted only after its graph has no ambiguous larch-owned
 //!   state. The one
 //!   protected-title carve-out is the prepared-partition path, and it is only
 //!   reachable with `--managed-partition true`.
@@ -26,9 +26,9 @@
 //!   still the exact issue the record bound it to, and only then publishes the
 //!   completion sentinel. `verify-completion` is the parent's half of that
 //!   proof: it rebuilds the expected sentinel from the batch it approved and
-//!   compares every row. It publishes the epic as `UMBRELLA_NUMBER=owner/repo#N`.
+//!   compares every row. It publishes the epic as `EPIC_REF=owner/repo#N`.
 //!
-//! Every refusal publishes `UMBRELLA_FAILED=true` and one stable `REASON=`
+//! Every refusal publishes `EPIC_FAILED=true` and one stable `REASON=`
 //! token at exit code 2, matching the Python contract callers branch on. Issue
 //! text and stored records are untrusted (G-Sec-2): they are hashed, compared,
 //! and re-rendered, never interpreted.
@@ -45,14 +45,14 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::{
-    ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel,
+    ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel, EpicSnapshot,
     GitHubIssueState, GitHubService, ISSUE_DEDUP_LIMIT, IssueMutationField, IssueMutationRequest,
-    ProposalRecord, RemoteLeaf, ResolvedLeaf, UmbrellaSnapshot, check_leaf_cap,
-    classify_umbrella_source, completion_sentinel_for_record, emit_kv,
-    expected_completion_sentinel, has_proposal_token, is_managed_partition_title,
-    is_positive_decimal, is_umbrella_title, mark_leaf_in_flight, parse_drafted_proposal,
-    parse_proposal, prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved,
-    render_proposal, render_snapshot, validate_final_umbrella, verify_graph_state,
+    ProposalRecord, RemoteLeaf, ResolvedLeaf, check_leaf_cap, classify_epic_source,
+    completion_sentinel_for_record, emit_kv, expected_completion_sentinel, has_proposal_token,
+    is_epic_title, is_managed_partition_title, is_positive_decimal, mark_leaf_in_flight,
+    parse_drafted_proposal, parse_proposal, prepare_proposal_from_batch, reconcile_in_flight,
+    record_leaf_resolved, render_proposal, render_snapshot, validate_final_epic,
+    verify_graph_state,
 };
 use serde_json::Value;
 use std::{
@@ -64,27 +64,26 @@ use std::{
     process::ExitCode,
 };
 
-/// Exit code every refused umbrella verb reports.
+/// Exit code every refused epic verb reports.
 const EXIT_REFUSED: u8 = 2;
 /// Mode bits a published record and snapshot carry.
 const RECORD_MODE: u32 = 0o600;
-/// Stable refusal emitted when a record-less umbrella is still blocked.
+/// Stable refusal emitted when a record-less epic is still blocked.
 const OPEN_BLOCKERS: &str = "open-blockers";
 
-const PREPARE_USAGE: &str = "Usage: umbrella prepare --repo OWNER/REPO --issue N --output PATH [--managed-partition true|false]";
-const PERSIST_PROPOSAL_USAGE: &str = "Usage: umbrella persist-proposal (--proposal PATH --output PATH | --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH | --snapshot PATH --prepared-root PATH --prepared-input PATH --prepared-deps PATH --completion-sentinel PATH --output-root PATH --output PATH --issue-input-output PATH --deps-output PATH)\n--proposal must name a ProposalRecord JSON object with umbrella, repository, expected_updated_at, common_context, and non-empty leaves; see larch_core::issue::umbrella::ProposalRecord.";
-const MARK_IN_FLIGHT_USAGE: &str =
-    "Usage: umbrella mark-in-flight --proposal PATH --identity SHA256";
-const RECORD_RESOLVED_USAGE: &str = "Usage: umbrella record-resolved --proposal PATH --identity SHA256 --number N --url URL [--issue-id ID]";
+const PREPARE_USAGE: &str = "Usage: epic prepare --repo OWNER/REPO --issue N --output PATH [--managed-partition true|false]";
+const PERSIST_PROPOSAL_USAGE: &str = "Usage: epic persist-proposal (--proposal PATH --output PATH | --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH | --snapshot PATH --prepared-root PATH --prepared-input PATH --prepared-deps PATH --completion-sentinel PATH --output-root PATH --output PATH --issue-input-output PATH --deps-output PATH)\n--proposal must name a ProposalRecord JSON object with epic, repository, expected_updated_at, common_context, and non-empty leaves; see larch_core::issue::epic::ProposalRecord.";
+const MARK_IN_FLIGHT_USAGE: &str = "Usage: epic mark-in-flight --proposal PATH --identity SHA256";
+const RECORD_RESOLVED_USAGE: &str = "Usage: epic record-resolved --proposal PATH --identity SHA256 --number N --url URL [--issue-id ID]";
 const RECONCILE_IN_FLIGHT_USAGE: &str =
-    "Usage: umbrella reconcile-in-flight --proposal PATH --identity SHA256 --candidates PATH";
-const MUTATE_USAGE: &str = "Usage: umbrella mutate --repo OWNER/REPO --issue N --title TITLE --body-file PATH [--managed-partition true|false] [--adopted-umbrella true|false]";
-const VERIFY_USAGE: &str = "Usage: umbrella verify --proposal PATH --leaves PATH [--sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH]";
-const VERIFY_COMPLETION_USAGE: &str = "Usage: umbrella verify-completion --repo OWNER/REPO --issue N --sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH";
+    "Usage: epic reconcile-in-flight --proposal PATH --identity SHA256 --candidates PATH";
+const MUTATE_USAGE: &str = "Usage: epic mutate --repo OWNER/REPO --issue N --title TITLE --body-file PATH [--managed-partition true|false] [--adopted-epic true|false]";
+const VERIFY_USAGE: &str = "Usage: epic verify --proposal PATH --leaves PATH [--sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH]";
+const VERIFY_COMPLETION_USAGE: &str = "Usage: epic verify-completion --repo OWNER/REPO --issue N --sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH";
 
 /// Publish the refusal contract two rows at a time and report its exit code.
 fn refuse(reason: &str) -> ExitCode {
-    emit_kv("UMBRELLA_FAILED", "true");
+    emit_kv("EPIC_FAILED", "true");
     emit_kv("REASON", reason);
     ExitCode::from(EXIT_REFUSED)
 }
@@ -149,9 +148,9 @@ fn managed_partition(values: &BTreeMap<String, String>) -> Option<bool> {
     optional_boolean(values, "--managed-partition")
 }
 
-/// Read the optional `--adopted-umbrella` boolean.
-fn adopted_umbrella(values: &BTreeMap<String, String>) -> Option<bool> {
-    optional_boolean(values, "--adopted-umbrella")
+/// Read the optional `--adopted-epic` boolean.
+fn adopted_epic(values: &BTreeMap<String, String>) -> Option<bool> {
+    optional_boolean(values, "--adopted-epic")
 }
 
 /// Resolve one command-line path against the working directory.
@@ -200,7 +199,7 @@ fn publish(path: &str, text: &str, reason: &'static str) -> Result<(), &'static 
 /// Read one durable record from a caller-named path.
 fn load_record(path: &str) -> Result<ProposalRecord, &'static str> {
     let text = fs::read_to_string(path).map_err(|_| "invalid-proposal-record")?;
-    let record = parse_proposal(&text).map_err(larch_core::UmbrellaRefusal::reason)?;
+    let record = parse_proposal(&text).map_err(larch_core::EpicRefusal::reason)?;
     if validate_repo_slug(&record.repository) {
         Ok(record)
     } else {
@@ -211,7 +210,7 @@ fn load_record(path: &str) -> Result<ProposalRecord, &'static str> {
 /// Read one caller-drafted record with actionable leaf-contract refusals.
 fn load_drafted_record(path: &str) -> Result<ProposalRecord, &'static str> {
     let text = fs::read_to_string(path).map_err(|_| "invalid-proposal-record")?;
-    let record = parse_drafted_proposal(&text).map_err(larch_core::UmbrellaRefusal::reason)?;
+    let record = parse_drafted_proposal(&text).map_err(larch_core::EpicRefusal::reason)?;
     if validate_repo_slug(&record.repository) {
         Ok(record)
     } else {
@@ -221,18 +220,18 @@ fn load_drafted_record(path: &str) -> Result<ProposalRecord, &'static str> {
 
 /// Publish one record after proving it stays inside the leaf bound.
 fn persist_record(path: &str, record: &ProposalRecord) -> Result<(), &'static str> {
-    check_leaf_cap(record).map_err(larch_core::UmbrellaRefusal::reason)?;
+    check_leaf_cap(record).map_err(larch_core::EpicRefusal::reason)?;
     publish(path, &render_proposal(record), "proposal-write-failed")
 }
 
-/// The one GitHub effect `/umbrella` preparation performs, behind one seam.
+/// The one GitHub effect `/epic` preparation performs, behind one seam.
 ///
 /// Preparation is a judgement about a source issue: which titles and bodies may
-/// become an umbrella, which may resume one, and which may not be touched at
+/// become an epic, which may resume one, and which may not be touched at
 /// all. That judgement is only testable if the read is replaceable, so it goes
 /// through this trait and the live implementation provides only graph evidence.
 struct SnapshotRead {
-    snapshot: UmbrellaSnapshot,
+    snapshot: EpicSnapshot,
     adoption_safe: bool,
 }
 
@@ -291,11 +290,11 @@ async fn read_source_snapshot(
         return Err("invalid-read-back".to_owned());
     }
     let adoption_safe = subject.state == GitHubIssueState::Open
-        && is_umbrella_title(&subject.title)
+        && is_epic_title(&subject.title)
         && !has_proposal_token(&subject.body)
         && adoption_graph_is_unambiguous(service, cancellation, reference, number).await?;
     Ok(SnapshotRead {
-        snapshot: UmbrellaSnapshot {
+        snapshot: EpicSnapshot {
             repository: repository.to_owned(),
             number: issue.to_owned(),
             title: subject.title,
@@ -306,33 +305,33 @@ async fn read_source_snapshot(
             }
             .to_owned(),
             updated_at: subject.updated_at,
-            adopted_umbrella: false,
+            adopted_epic: false,
         },
         adoption_safe,
     })
 }
 
-/// Prove a record-less umbrella has no graph state that blocks its adoption.
+/// Prove a record-less epic has no graph state that blocks its adoption.
 ///
 /// Closed blockers are already satisfied and need no inspection. An open
-/// blocker means the umbrella is not ready, while direct children make the
+/// blocker means the epic is not ready, while direct children make the
 /// graph incompatible. Dependency metadata supplies those facts, so this must
 /// never fetch a blocker issue or its body.
 async fn adoption_graph_is_unambiguous(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
     reference: &larch_core::GitHubRepositoryRef,
-    umbrella: u64,
+    epic: u64,
 ) -> Result<bool, String> {
     let direct_children = service
-        .list_sub_issues(cancellation, reference.owner(), reference.name(), umbrella)
+        .list_sub_issues(cancellation, reference.owner(), reference.name(), epic)
         .await
         .map_err(|error| error.to_string())?;
     if !direct_children.is_empty() {
         return Ok(false);
     }
     let blockers = service
-        .list_blocked_by(cancellation, reference.owner(), reference.name(), umbrella)
+        .list_blocked_by(cancellation, reference.owner(), reference.name(), epic)
         .await
         .map_err(|error| error.to_string())?;
     if blockers.iter().any(DependencyRef::is_open) {
@@ -378,7 +377,7 @@ pub fn prepare(arguments: &[OsString]) -> ExitCode {
         managed,
     ) {
         Ok(updated_at) => {
-            emit_kv("UMBRELLA_READY", "true");
+            emit_kv("EPIC_READY", "true");
             emit_kv("UPDATED_AT", &updated_at);
             ExitCode::SUCCESS
         }
@@ -395,15 +394,15 @@ fn prepare_with(
     managed: bool,
 ) -> Result<String, &'static str> {
     let mut source = source.read(repository, issue)?;
-    let classification = classify_umbrella_source(
+    let classification = classify_epic_source(
         &source.snapshot.title,
         &source.snapshot.body,
         &source.snapshot.state,
         managed,
         source.adoption_safe,
     )
-    .map_err(larch_core::UmbrellaRefusal::reason)?;
-    source.snapshot.adopted_umbrella = classification.is_adopted();
+    .map_err(larch_core::EpicRefusal::reason)?;
+    source.snapshot.adopted_epic = classification.is_adopted();
     publish(
         output,
         &render_snapshot(&source.snapshot),
@@ -560,7 +559,7 @@ fn persist_standard_proposal(values: &BTreeMap<String, String>) -> Result<usize,
         |path| read_utf8(path).map_err(|_| "invalid-prepared-partition"),
     )?;
     let (record, issue_input) = prepare_proposal_from_batch(&snapshot, &input_text, &deps_text)
-        .map_err(larch_core::UmbrellaRefusal::reason)?;
+        .map_err(larch_core::EpicRefusal::reason)?;
     // The proposal is the durable mutation prerequisite, so publish it last.
     // A failed companion write can leave only overwrite-safe scratch output,
     // never a proposal that appears ready for leaf filing.
@@ -648,7 +647,7 @@ fn persist_prepared_proposal(values: &BTreeMap<String, String>) -> Result<usize,
     let deps_text = read_utf8(&roots.prepared(&values["--prepared-deps"], PathIntent::Read)?)
         .map_err(|_| "invalid-prepared-partition")?;
     let (record, issue_input) = prepare_proposal_from_batch(&snapshot, &input_text, &deps_text)
-        .map_err(larch_core::UmbrellaRefusal::reason)?;
+        .map_err(larch_core::EpicRefusal::reason)?;
     for (flag, text) in [
         ("--output", render_proposal(&record)),
         ("--issue-input-output", issue_input),
@@ -665,20 +664,17 @@ fn persist_prepared_proposal(values: &BTreeMap<String, String>) -> Result<usize,
 }
 
 /// Read the managed source snapshot the parent partition was approved against.
-fn read_prepared_snapshot(
-    roots: &PreparedRoots,
-    path: &str,
-) -> Result<UmbrellaSnapshot, &'static str> {
+fn read_prepared_snapshot(roots: &PreparedRoots, path: &str) -> Result<EpicSnapshot, &'static str> {
     let text = read_utf8(&roots.output(path, PathIntent::Read)?)
         .map_err(|_| "invalid-prepared-partition")?;
     parse_snapshot(&text, true)
 }
 
 /// Decode the snapshot fields shared by the standard and prepared composers.
-fn parse_snapshot(text: &str, require_managed: bool) -> Result<UmbrellaSnapshot, &'static str> {
+fn parse_snapshot(text: &str, require_managed: bool) -> Result<EpicSnapshot, &'static str> {
     let value: Value = serde_json::from_str(text).map_err(|_| "invalid-prepared-partition")?;
     let row = value.as_object().ok_or("invalid-prepared-partition")?;
-    let mut snapshot = UmbrellaSnapshot::default();
+    let mut snapshot = EpicSnapshot::default();
     for (field, slot) in [
         ("repository", &mut snapshot.repository),
         ("number", &mut snapshot.number),
@@ -692,7 +688,7 @@ fn parse_snapshot(text: &str, require_managed: bool) -> Result<UmbrellaSnapshot,
             _ => return Err("invalid-snapshot"),
         }
     }
-    snapshot.adopted_umbrella = match row.get("source") {
+    snapshot.adopted_epic = match row.get("source") {
         None => false,
         Some(Value::String(source))
             if source == ADOPTED_EPIC_SOURCE || source == ADOPTED_UMBRELLA_SOURCE =>
@@ -702,14 +698,14 @@ fn parse_snapshot(text: &str, require_managed: bool) -> Result<UmbrellaSnapshot,
         Some(_) => return Err("invalid-snapshot"),
     };
     if !is_positive_decimal(&snapshot.number) {
-        return Err("invalid-umbrella");
+        return Err("invalid-epic");
     }
     if !validate_repo_slug(&snapshot.repository)
         || !snapshot.state.eq_ignore_ascii_case("open")
         || snapshot.updated_at.is_empty()
         || snapshot.title.is_empty()
         || (require_managed && !is_managed_partition_title(&snapshot.title))
-        || (require_managed && snapshot.adopted_umbrella)
+        || (require_managed && snapshot.adopted_epic)
     {
         return Err("invalid-snapshot");
     }
@@ -729,7 +725,7 @@ pub fn mark_in_flight(arguments: &[OsString]) -> ExitCode {
     }
     let outcome = load_record(&values["--proposal"]).and_then(|record| {
         let updated = mark_leaf_in_flight(&record, &values["--identity"])
-            .map_err(larch_core::UmbrellaRefusal::reason)?;
+            .map_err(larch_core::EpicRefusal::reason)?;
         persist_record(&values["--proposal"], &updated)
     });
     match outcome {
@@ -791,7 +787,7 @@ fn resolve_into(path: &str, resolved: &ResolvedLeaf) -> Result<(), &'static str>
     }
     let record = load_record(path)?;
     let updated =
-        record_leaf_resolved(&record, resolved).map_err(larch_core::UmbrellaRefusal::reason)?;
+        record_leaf_resolved(&record, resolved).map_err(larch_core::EpicRefusal::reason)?;
     persist_record(path, &updated)
 }
 
@@ -836,7 +832,7 @@ fn reconcile(
     let rows = value.as_array().ok_or("ambiguous-in-flight-recovery")?;
     if rows.len() > ISSUE_DEDUP_LIMIT {
         eprintln!(
-            "WARN: umbrella in-flight reconciliation was capped at the first {ISSUE_DEDUP_LIMIT} candidate rows; remaining rows were omitted"
+            "WARN: epic in-flight reconciliation was capped at the first {ISSUE_DEDUP_LIMIT} candidate rows; remaining rows were omitted"
         );
     }
     let mut parsed = Vec::with_capacity(rows.len().min(ISSUE_DEDUP_LIMIT));
@@ -844,8 +840,8 @@ fn reconcile(
         parsed.push(candidate_issue(row).ok_or("ambiguous-in-flight-recovery")?);
     }
     let record = load_record(proposal)?;
-    let resolved = reconcile_in_flight(&record, identity, &parsed)
-        .map_err(larch_core::UmbrellaRefusal::reason)?;
+    let resolved =
+        reconcile_in_flight(&record, identity, &parsed).map_err(larch_core::EpicRefusal::reason)?;
     resolve_into(proposal, &resolved)?;
     Ok(resolved)
 }
@@ -966,7 +962,7 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
             "--title",
             "--body-file",
             "--managed-partition",
-            "--adopted-umbrella",
+            "--adopted-epic",
         ],
     ) else {
         return refuse_with_usage("usage", MUTATE_USAGE);
@@ -977,14 +973,14 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
     let Some(managed) = managed_partition(&values) else {
         return refuse_with_usage("usage", MUTATE_USAGE);
     };
-    let Some(adopted) = adopted_umbrella(&values) else {
+    let Some(adopted) = adopted_epic(&values) else {
         return refuse_with_usage("usage", MUTATE_USAGE);
     };
-    let Some(mode) = UmbrellaMutationMode::from_flags(managed, adopted) else {
+    let Some(mode) = EpicMutationMode::from_flags(managed, adopted) else {
         return refuse_with_usage("usage", MUTATE_USAGE);
     };
     match mutate_with(
-        &LiveUmbrellaMutation,
+        &LiveEpicIssueMutation,
         &values["--repo"],
         &values["--issue"],
         &values["--title"],
@@ -992,39 +988,39 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
         mode,
     ) {
         Ok(()) => {
-            emit_kv("UMBRELLA_MUTATED", "true");
+            emit_kv("EPIC_MUTATED", "true");
             ExitCode::SUCCESS
         }
         Err(reason) => refuse_with_usage(reason, MUTATE_USAGE),
     }
 }
 
-/// The source contract the final umbrella mutation must preserve.
+/// The source contract the final epic mutation must preserve.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum UmbrellaMutationMode {
+enum EpicMutationMode {
     Standard,
     ManagedPartition,
-    AdoptedUmbrella,
+    AdoptedEpic,
 }
 
-impl UmbrellaMutationMode {
+impl EpicMutationMode {
     /// Reject the mutually exclusive managed-partition and adoption paths.
-    const fn from_flags(managed_partition: bool, adopted_umbrella: bool) -> Option<Self> {
-        match (managed_partition, adopted_umbrella) {
+    const fn from_flags(managed_partition: bool, adopted_epic: bool) -> Option<Self> {
+        match (managed_partition, adopted_epic) {
             (false, false) => Some(Self::Standard),
             (true, false) => Some(Self::ManagedPartition),
-            (false, true) => Some(Self::AdoptedUmbrella),
+            (false, true) => Some(Self::AdoptedEpic),
             (true, true) => None,
         }
     }
 }
 
-/// The one GitHub effect `/umbrella` finalization performs, behind one seam.
+/// The one GitHub effect `/epic` finalization performs, behind one seam.
 ///
 /// Finalization is a judgement about what may replace a live issue's title and
 /// body, and that judgement is only provable if the write is replaceable. The
 /// live implementation below makes no decision the seam does not carry.
-trait UmbrellaMutation {
+trait EpicIssueMutation {
     /// Write the final title and body, or name the refusal reason.
     fn finalize(
         &self,
@@ -1032,7 +1028,7 @@ trait UmbrellaMutation {
         issue: &str,
         title: &str,
         body: &str,
-        mode: UmbrellaMutationMode,
+        mode: EpicMutationMode,
     ) -> Result<(), &'static str>;
 }
 
@@ -1042,30 +1038,30 @@ trait UmbrellaMutation {
 /// about the body, exactly as the Python owner ordered it: a caller that names
 /// an unreadable file learns that first.
 fn mutate_with(
-    sink: &impl UmbrellaMutation,
+    sink: &impl EpicIssueMutation,
     repository: &str,
     issue: &str,
     title: &str,
     body_file: &str,
-    mode: UmbrellaMutationMode,
+    mode: EpicMutationMode,
 ) -> Result<(), &'static str> {
     let body = fs::read_to_string(body_file).map_err(|_| "mutation-failed")?;
-    validate_final_umbrella(title, &body, mode == UmbrellaMutationMode::AdoptedUmbrella)
-        .map_err(larch_core::UmbrellaRefusal::reason)?;
+    validate_final_epic(title, &body, mode == EpicMutationMode::AdoptedEpic)
+        .map_err(larch_core::EpicRefusal::reason)?;
     sink.finalize(repository, issue, title, &body, mode)
 }
 
 /// The live write: one compare-and-swap through the shared mutation owner.
-struct LiveUmbrellaMutation;
+struct LiveEpicIssueMutation;
 
-impl UmbrellaMutation for LiveUmbrellaMutation {
+impl EpicIssueMutation for LiveEpicIssueMutation {
     fn finalize(
         &self,
         repository: &str,
         issue: &str,
         title: &str,
         body: &str,
-        mode: UmbrellaMutationMode,
+        mode: EpicMutationMode,
     ) -> Result<(), &'static str> {
         if !validate_repo_slug(repository) || !is_positive_decimal(issue) {
             return Err("invalid-identity");
@@ -1074,7 +1070,7 @@ impl UmbrellaMutation for LiveUmbrellaMutation {
             .map_err(|()| "invalid-identity")?;
         let number: u64 = issue.parse().map_err(|_| "invalid-identity")?;
         let outcome = with_github_service(async |service, cancellation| {
-            Ok(finalize_umbrella(
+            Ok(finalize_epic(
                 &IssueMutationOwner::new(service),
                 cancellation,
                 &reference,
@@ -1092,15 +1088,15 @@ impl UmbrellaMutation for LiveUmbrellaMutation {
 
 /// Apply the final title and body as one field-scoped, read-back-proved write.
 ///
-/// The managed carve-out adds the umbrella-conversion field, which is what
+/// The managed carve-out adds the epic-conversion field, which is what
 /// permits a protected `[DESIGNING]` or `[IMPLEMENTING]` body to be replaced at
 /// all; the mutation owner then enforces the conversion's own shape.
-async fn finalize_umbrella(
+async fn finalize_epic(
     owner: &IssueMutationOwner<'_>,
     cancellation: &Cancellation,
     reference: &larch_core::GitHubRepositoryRef,
     issue: u64,
-    contract: (&str, &str, UmbrellaMutationMode),
+    contract: (&str, &str, EpicMutationMode),
 ) -> Result<(), &'static str> {
     let (title, body, mode) = contract;
     let before = owner
@@ -1109,12 +1105,12 @@ async fn finalize_umbrella(
         .map_err(larch_core::IssueMutationError::reason)?;
     let mut fields = BTreeSet::from([IssueMutationField::Title, IssueMutationField::Body]);
     match mode {
-        UmbrellaMutationMode::Standard => {}
-        UmbrellaMutationMode::ManagedPartition => {
-            let _ = fields.insert(IssueMutationField::UmbrellaConversion);
+        EpicMutationMode::Standard => {}
+        EpicMutationMode::ManagedPartition => {
+            let _ = fields.insert(IssueMutationField::EpicConversion);
         }
-        UmbrellaMutationMode::AdoptedUmbrella => {
-            let _ = fields.insert(IssueMutationField::UmbrellaAdoption);
+        EpicMutationMode::AdoptedEpic => {
+            let _ = fields.insert(IssueMutationField::EpicAdoption);
         }
     }
     let request = IssueMutationRequest {
@@ -1129,7 +1125,7 @@ async fn finalize_umbrella(
         marker: None,
         lease: None,
     };
-    // `/umbrella` is an operator-invoked skill and the Python owner took no
+    // `/epic` is an operator-invoked skill and the Python owner took no
     // authorization of its own here, so the gate is satisfied in operator mode
     // rather than re-deriving a session context this verb never receives.
     owner
@@ -1181,7 +1177,7 @@ fn verify_graph(
 ) -> Result<(), &'static str> {
     let record = load_record(proposal)?;
     verify_graph_state(&record, &read_remote_leaves(leaves)?)
-        .map_err(larch_core::UmbrellaRefusal::reason)?;
+        .map_err(larch_core::EpicRefusal::reason)?;
     let Some(paths) = completion else {
         return Ok(());
     };
@@ -1193,7 +1189,7 @@ fn verify_graph(
     let input_text = root.read(paths.prepared_input, reason)?;
     let deps_text = root.read(paths.prepared_deps, reason)?;
     let sentinel = completion_sentinel_for_record(&record, &input_text, &deps_text)
-        .map_err(larch_core::UmbrellaRefusal::reason)?;
+        .map_err(larch_core::EpicRefusal::reason)?;
     atomic_write_utf8(
         &root.confine(paths.sentinel_file, PathIntent::Write, reason)?,
         &sentinel.render(),
@@ -1259,8 +1255,8 @@ pub fn verify_completion(arguments: &[OsString]) -> ExitCode {
     }
     match check_completion(&values["--repo"], &values["--issue"], &paths) {
         Ok(epic) => {
-            emit_kv("UMBRELLA_COMPLETION_VERIFIED", "true");
-            emit_kv("UMBRELLA_NUMBER", &epic);
+            emit_kv("EPIC_COMPLETION_VERIFIED", "true");
+            emit_kv("EPIC_REF", &epic);
             ExitCode::SUCCESS
         }
         Err(reason) => refuse_with_usage(reason, VERIFY_COMPLETION_USAGE),
@@ -1275,7 +1271,7 @@ fn check_completion(
     paths: &CompletionPaths<'_>,
 ) -> Result<String, &'static str> {
     if !is_positive_decimal(issue) {
-        return Err("invalid-umbrella");
+        return Err("invalid-epic");
     }
     if !validate_repo_slug(repository) {
         return Err("invalid-repository");
@@ -1283,16 +1279,16 @@ fn check_completion(
     let reason = "invalid-completion-sentinel";
     let root = SentinelRoot::resolve(paths.sentinel_root, reason)?;
     let stored = CompletionSentinel::parse(&root.read(paths.sentinel_file, reason)?)
-        .map_err(larch_core::UmbrellaRefusal::reason)?;
+        .map_err(larch_core::EpicRefusal::reason)?;
     let expected = expected_completion_sentinel(
         repository,
         issue,
         &root.read(paths.prepared_input, reason)?,
         &root.read(paths.prepared_deps, reason)?,
     )
-    .map_err(larch_core::UmbrellaRefusal::reason)?;
+    .map_err(larch_core::EpicRefusal::reason)?;
     if stored == expected {
-        Ok(expected.umbrella)
+        Ok(expected.epic)
     } else {
         Err(larch_core::STALE_COMPLETION_SENTINEL.reason())
     }
@@ -1301,9 +1297,9 @@ fn check_completion(
 #[cfg(test)]
 mod tests {
     use super::{
-        CompletionPaths, LiveSnapshotSource, OPEN_BLOCKERS, SnapshotRead, SnapshotSource,
-        UmbrellaMutation, UmbrellaMutationMode, absolute, candidate_issue, check_completion,
-        load_record, mark_in_flight, mutate, mutate_with, parse_values, persist_prepared_proposal,
+        CompletionPaths, EpicIssueMutation, EpicMutationMode, LiveSnapshotSource, OPEN_BLOCKERS,
+        SnapshotRead, SnapshotSource, absolute, candidate_issue, check_completion, load_record,
+        mark_in_flight, mutate, mutate_with, parse_values, persist_prepared_proposal,
         persist_proposal, persist_standard_proposal, prepare, prepare_with, reconcile,
         reconcile_in_flight_command, record_resolved, resolve_into, row_number, verify,
         verify_completion, verify_graph,
@@ -1311,8 +1307,8 @@ mod tests {
     use crate::github_service::with_test_github_service;
     use larch_adapters::github::OctocrabGitHubService;
     use larch_core::{
-        ExpectedLeaf, LeafState, MANAGED_PARTITION_PREFIXES, ProposalRecord, RemoteLeaf,
-        ResolvedLeaf, UmbrellaSnapshot, epic_leaf_opening_text, leaf_identity, mark_leaf_in_flight,
+        EpicSnapshot, ExpectedLeaf, LeafState, MANAGED_PARTITION_PREFIXES, ProposalRecord,
+        RemoteLeaf, ResolvedLeaf, epic_leaf_opening_text, leaf_identity, mark_leaf_in_flight,
         prepare_proposal_from_batch, render_proposal, render_snapshot, umbrella_leaf_opening_text,
         verify_graph_state,
     };
@@ -1355,7 +1351,7 @@ mod tests {
         )
     }
 
-    struct FixedSource(Result<UmbrellaSnapshot, &'static str>, bool);
+    struct FixedSource(Result<EpicSnapshot, &'static str>, bool);
 
     impl SnapshotSource for FixedSource {
         fn read(&self, _repository: &str, _issue: &str) -> Result<SnapshotRead, &'static str> {
@@ -1370,15 +1366,15 @@ mod tests {
         values.iter().map(OsString::from).collect()
     }
 
-    fn snapshot(title: &str, body: &str, state: &str) -> UmbrellaSnapshot {
-        UmbrellaSnapshot {
+    fn snapshot(title: &str, body: &str, state: &str) -> EpicSnapshot {
+        EpicSnapshot {
             repository: "owner/repo".to_owned(),
             number: "12".to_owned(),
             title: title.to_owned(),
             body: body.to_owned(),
             state: state.to_owned(),
             updated_at: "2026-08-03T00:00:00Z".to_owned(),
-            adopted_umbrella: false,
+            adopted_epic: false,
         }
     }
 
@@ -1448,7 +1444,7 @@ mod tests {
         );
         let title = "[LEAF OF 12] One".to_owned();
         ProposalRecord {
-            umbrella: "12".to_owned(),
+            epic: "12".to_owned(),
             repository: "owner/repo".to_owned(),
             expected_updated_at: "2026-07-26T00:00:00Z".to_owned(),
             common_context: "context".to_owned(),
@@ -1526,7 +1522,7 @@ mod tests {
             (
                 snapshot("[UMBRELLA] Work", "Body.", "OPEN"),
                 false,
-                "incompatible-umbrella",
+                "incompatible-epic",
             ),
         ] {
             assert_eq!(
@@ -1562,7 +1558,7 @@ mod tests {
                 ),
                 "owner/repo",
                 "12",
-                "/larch-umbrella-missing-root/snapshot.json",
+                "/larch-epic-missing-root/snapshot.json",
                 true
             ),
             Err("snapshot-failed")
@@ -1587,7 +1583,7 @@ mod tests {
     }
 
     #[test]
-    fn live_preparation_adopts_only_a_recordless_umbrella_without_children_or_open_blockers() {
+    fn live_preparation_adopts_only_a_recordless_epic_without_children_or_open_blockers() {
         let (_directory, output) = snapshot_output();
         let source = issue_response(12, 120, "[UMBRELLA] External split", "External context.");
 
@@ -1736,7 +1732,7 @@ mod tests {
             Err("unknown-leaf-identity")
         );
         assert_eq!(
-            load_record("/larch-umbrella-absent.json"),
+            load_record("/larch-epic-absent.json"),
             Err("invalid-proposal-record")
         );
         let foreign = write(
@@ -1792,7 +1788,7 @@ mod tests {
             Err("ambiguous-in-flight-recovery")
         );
         assert_eq!(
-            reconcile(&path, &identity, "/larch-umbrella-absent.json"),
+            reconcile(&path, &identity, "/larch-epic-absent.json"),
             Err("invalid-proposal-record")
         );
         assert_eq!(
@@ -1957,7 +1953,7 @@ mod tests {
         let child_directory = TempDir::new().expect("child root");
         let parent = root(&parent_directory);
         let child = root(&child_directory);
-        let sentinel = parent.join("umbrella-complete.sentinel");
+        let sentinel = parent.join("epic-complete.sentinel");
         let mut values = BTreeMap::from([
             (
                 "--snapshot".to_owned(),
@@ -2031,7 +2027,7 @@ mod tests {
             "--snapshot".to_owned(),
             write(&child, "zero.json", &managed_snapshot("0")),
         );
-        assert_eq!(persist_prepared_proposal(&values), Err("invalid-umbrella"));
+        assert_eq!(persist_prepared_proposal(&values), Err("invalid-epic"));
         let _ = values.insert(
             "--snapshot".to_owned(),
             write(&child, "malformed.json", "[]"),
@@ -2159,7 +2155,7 @@ mod tests {
             ("--prepared-deps".to_owned(), write(&parent, "deps.tsv", "")),
             (
                 "--completion-sentinel".to_owned(),
-                text_path(&parent.join("umbrella-complete.sentinel")),
+                text_path(&parent.join("epic-complete.sentinel")),
             ),
             ("--output-root".to_owned(), text_path(&child)),
             (
@@ -2197,7 +2193,7 @@ mod tests {
     /// The exact parent-approved batch every completion case is built from.
     const PREPARED_BATCH: &str = "### One\n\nFirst.\n\n### Two\n\nSecond.\n";
 
-    /// The six paths one completed `/umbrella` run leaves behind.
+    /// The six paths one completed `/epic` run leaves behind.
     struct Completion {
         proposal: String,
         leaves: String,
@@ -2239,14 +2235,14 @@ mod tests {
 
     /// Publish one prepared partition whose two leaves are already resolved.
     fn completion_fixture(parent: &Path) -> Completion {
-        let source = UmbrellaSnapshot {
+        let source = EpicSnapshot {
             repository: "owner/repo".to_owned(),
             number: "12".to_owned(),
             title: managed_title("Split"),
             body: "Shared.".to_owned(),
             state: "OPEN".to_owned(),
             updated_at: "2026-08-03T00:00:00Z".to_owned(),
-            adopted_umbrella: false,
+            adopted_epic: false,
         };
         let (mut record, _issue_input) =
             prepare_proposal_from_batch(&source, PREPARED_BATCH, "1\t2\n")
@@ -2280,14 +2276,14 @@ mod tests {
     /// One finalization sink that records the contract it was handed.
     struct RecordingMutation(RefCell<Vec<String>>);
 
-    impl UmbrellaMutation for RecordingMutation {
+    impl EpicIssueMutation for RecordingMutation {
         fn finalize(
             &self,
             repository: &str,
             issue: &str,
             title: &str,
             body: &str,
-            mode: UmbrellaMutationMode,
+            mode: EpicMutationMode,
         ) -> Result<(), &'static str> {
             self.0
                 .borrow_mut()
@@ -2299,21 +2295,21 @@ mod tests {
     /// One finalization sink standing in for a refused live mutation.
     struct RefusedMutation;
 
-    impl UmbrellaMutation for RefusedMutation {
+    impl EpicIssueMutation for RefusedMutation {
         fn finalize(
             &self,
             _repository: &str,
             _issue: &str,
             _title: &str,
             _body: &str,
-            _mode: UmbrellaMutationMode,
+            _mode: EpicMutationMode,
         ) -> Result<(), &'static str> {
             Err("stale-identity")
         }
     }
 
     #[test]
-    fn finalization_writes_only_a_body_that_keeps_the_umbrella_contract() {
+    fn finalization_writes_only_a_body_that_keeps_the_epic_contract() {
         let directory = TempDir::new().expect("temporary directory");
         let sandbox = root(&directory);
         let body = write(
@@ -2331,7 +2327,7 @@ mod tests {
                 "12",
                 "[EPIC] Split",
                 &body,
-                UmbrellaMutationMode::ManagedPartition,
+                EpicMutationMode::ManagedPartition,
             ),
             Ok(())
         );
@@ -2349,7 +2345,7 @@ mod tests {
                 "12",
                 "[UMBRELLA] External split",
                 &body,
-                UmbrellaMutationMode::AdoptedUmbrella,
+                EpicMutationMode::AdoptedEpic,
             ),
             Ok(())
         );
@@ -2360,9 +2356,9 @@ mod tests {
                 "12",
                 &managed_title("Split"),
                 &body,
-                UmbrellaMutationMode::Standard
+                EpicMutationMode::Standard
             ),
-            Err("invalid-final-umbrella")
+            Err("invalid-final-epic")
         );
         assert_eq!(
             mutate_with(
@@ -2371,9 +2367,9 @@ mod tests {
                 "12",
                 "[EPIC] Split",
                 &bare,
-                UmbrellaMutationMode::Standard,
+                EpicMutationMode::Standard,
             ),
-            Err("invalid-final-umbrella")
+            Err("invalid-final-epic")
         );
         assert_eq!(
             mutate_with(
@@ -2381,8 +2377,8 @@ mod tests {
                 "owner/repo",
                 "12",
                 "[EPIC] Split",
-                "/larch-umbrella-absent-body.md",
-                UmbrellaMutationMode::Standard
+                "/larch-epic-absent-body.md",
+                EpicMutationMode::Standard
             ),
             Err("mutation-failed")
         );
@@ -2393,7 +2389,7 @@ mod tests {
                 "12",
                 "[EPIC] Split",
                 &body,
-                UmbrellaMutationMode::Standard
+                EpicMutationMode::Standard
             ),
             Err("stale-identity")
         );
@@ -2418,12 +2414,12 @@ mod tests {
         let sink = RecordingMutation(RefCell::new(Vec::new()));
         for (title, body) in [("[UMBRELLA] Split", &body), ("[EPIC] Split", &legacy)] {
             for mode in [
-                UmbrellaMutationMode::Standard,
-                UmbrellaMutationMode::ManagedPartition,
+                EpicMutationMode::Standard,
+                EpicMutationMode::ManagedPartition,
             ] {
                 assert_eq!(
                     mutate_with(&sink, "owner/repo", "12", title, body, mode),
-                    Err("invalid-final-umbrella"),
+                    Err("invalid-final-epic"),
                     "{title} {mode:?}"
                 );
             }
@@ -2435,9 +2431,9 @@ mod tests {
                 "12",
                 "[UMBRELLA] External split",
                 &legacy,
-                UmbrellaMutationMode::AdoptedUmbrella,
+                EpicMutationMode::AdoptedEpic,
             ),
-            Err("invalid-final-umbrella")
+            Err("invalid-final-epic")
         );
         assert!(sink.0.borrow().is_empty());
     }
@@ -2455,7 +2451,7 @@ mod tests {
         );
         let published = fs::read_to_string(&fixture.sentinel).expect("sentinel published");
         assert!(published.starts_with(
-            "UMBRELLA_SENTINEL_VERSION=3\nREPOSITORY=owner/repo\nUMBRELLA_NUMBER=owner/repo#12\n"
+            "EPIC_SENTINEL_VERSION=3\nREPOSITORY=owner/repo\nEPIC_REF=owner/repo#12\n"
         ));
         assert!(published.ends_with("GRAPH_VERIFIED=true\n"));
         assert_eq!(
@@ -2489,7 +2485,7 @@ mod tests {
         let paths = fixture.paths();
 
         assert_eq!(
-            verify_graph(&fixture.proposal, "/larch-umbrella-absent.json", None),
+            verify_graph(&fixture.proposal, "/larch-epic-absent.json", None),
             Err("invalid-proposal-record")
         );
         let unusable = write(&parent, "object.json", "{}\n");
@@ -2520,7 +2516,7 @@ mod tests {
         assert!(!Path::new(&fixture.sentinel).exists());
 
         let missing_root = CompletionPaths {
-            sentinel_root: "/larch-umbrella-missing-root",
+            sentinel_root: "/larch-epic-missing-root",
             ..paths
         };
         assert_eq!(
@@ -2528,7 +2524,7 @@ mod tests {
             Err("sentinel-write-failed")
         );
         let escaping = CompletionPaths {
-            prepared_input: "/larch-umbrella-outside/input.txt",
+            prepared_input: "/larch-epic-outside/input.txt",
             ..paths
         };
         assert_eq!(
@@ -2550,7 +2546,7 @@ mod tests {
 
         assert_eq!(
             check_completion("owner/repo", "0", &paths),
-            Err("invalid-umbrella")
+            Err("invalid-epic")
         );
         assert_eq!(
             check_completion("owner", "12", &paths),
@@ -2688,8 +2684,8 @@ mod tests {
                 "--title",
                 "[UMBRELLA] Split",
                 "--body-file",
-                "/larch-umbrella-body.md",
-                "--adopted-umbrella",
+                "/larch-epic-body.md",
+                "--adopted-epic",
                 "maybe",
             ])),
             refused
@@ -2703,10 +2699,10 @@ mod tests {
                 "--title",
                 "[UMBRELLA] Split",
                 "--body-file",
-                "/larch-umbrella-body.md",
+                "/larch-epic-body.md",
                 "--managed-partition",
                 "true",
-                "--adopted-umbrella",
+                "--adopted-epic",
                 "true",
             ])),
             refused
@@ -2720,7 +2716,7 @@ mod tests {
         IssueServiceExchange::any_json(200, value.to_string()).expect("issue response")
     }
 
-    /// Run `umbrella mutate` against the fake GitHub service and return the
+    /// Run `epic mutate` against the fake GitHub service and return the
     /// one PATCH it sent: the before-read, the owner's fresh read, the edit,
     /// and the read-back of `title` and `body`.
     fn mutate_live(before: (&str, &str), title: &str, body: &str, mode_flag: &[&str]) -> Value {
@@ -2758,7 +2754,7 @@ mod tests {
     }
 
     /// Prepare issue 12 through the fake GitHub service and return its snapshot.
-    fn prepare_snapshot(title: &str, body: &str, recordless_umbrella: bool) -> UmbrellaSnapshot {
+    fn prepare_snapshot(title: &str, body: &str, recordless_epic: bool) -> EpicSnapshot {
         let (_directory, output) = snapshot_output();
         let mut exchanges = vec![
             IssueServiceExchange::json(
@@ -2769,7 +2765,7 @@ mod tests {
             )
             .expect("source response"),
         ];
-        if recordless_umbrella {
+        if recordless_epic {
             exchanges.push(
                 IssueServiceExchange::json(
                     "GET",
@@ -2840,7 +2836,7 @@ mod tests {
 
         // Create: a regular issue is prepared, and its leaves are composed.
         let source = prepare_snapshot("Ship the thing", "Shared.", false);
-        assert!(!source.adopted_umbrella);
+        assert!(!source.adopted_epic);
         let snapshot_path = write(&sandbox, "snapshot.json", &render_snapshot(&source));
         let batch = write(&sandbox, "batch.md", PREPARED_BATCH);
         let deps = write(&sandbox, "deps.tsv", "1\t2\n");
@@ -2920,7 +2916,7 @@ mod tests {
         // Resume: the finalized `[EPIC]` resumes from its record, not as a
         // fresh conversion or an adoption.
         let resumed = prepare_snapshot("[EPIC] Ship the thing", body, false);
-        assert!(!resumed.adopted_umbrella);
+        assert!(!resumed.adopted_epic);
         assert_eq!(resumed.title, "[EPIC] Ship the thing");
     }
 
@@ -2941,14 +2937,14 @@ mod tests {
     fn a_recordless_epic_is_adopted_with_its_exact_title_on_github_fakes() {
         for title in ["[UMBRELLA] External split", "[EPIC] External split"] {
             let source = prepare_snapshot(title, "External context.", true);
-            assert!(source.adopted_umbrella, "{title}");
+            assert!(source.adopted_epic, "{title}");
             assert!(render_snapshot(&source).contains("\"source\": \"adopted-epic\""));
             let body = "External context.\n<!-- larch:epic-proposal v1 -->\n";
             let edit = mutate_live(
                 (title, "External context."),
                 title,
                 body,
-                &["--adopted-umbrella", "true"],
+                &["--adopted-epic", "true"],
             );
             assert_eq!(edit["title"], title);
             assert_eq!(edit["body"], body);
@@ -2957,8 +2953,8 @@ mod tests {
 
     #[test]
     fn a_snapshot_reads_both_adoption_source_values() {
-        let adopted = UmbrellaSnapshot {
-            adopted_umbrella: true,
+        let adopted = EpicSnapshot {
+            adopted_epic: true,
             ..snapshot("[UMBRELLA] External split", "External context.", "OPEN")
         };
         let written = render_snapshot(&adopted);
@@ -2974,12 +2970,12 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_umbrella_from_before_the_upgrade_resumes_and_verifies() {
+    fn a_legacy_epic_from_before_the_upgrade_resumes_and_verifies() {
         let directory = TempDir::new().expect("temporary directory");
         let sandbox = root(&directory);
         let legacy_body = "Shared.\n<!-- larch:umbrella-proposal v1 -->\n";
         let resumed = prepare_snapshot("[UMBRELLA] Ship the thing", legacy_body, false);
-        assert!(!resumed.adopted_umbrella);
+        assert!(!resumed.adopted_epic);
 
         // Its stored record still carries the legacy leaf opening.
         let proposal = write(&sandbox, "proposal.json", &render_proposal(&record()));

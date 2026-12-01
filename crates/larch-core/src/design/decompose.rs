@@ -4,7 +4,7 @@
 //! module holds the offline-deterministic core: partition-file parsing, the
 //! filed-issue title prefixer, the dependency-graph acyclicity check, the
 //! prepared-partition body builder whose artifacts stay hash-compatible with the
-//! `/umbrella` consumer, and the dependency-migration algorithm over an
+//! `/epic` consumer, and the dependency-migration algorithm over an
 //! injectable graph seam. The impure orchestration (filesystem, GitHub, external
 //! waterfall dispatch, redaction) lives in `larch-cli`.
 
@@ -518,7 +518,7 @@ fn parse_pieces(text: &str) -> Vec<Piece> {
 ///
 /// `parent_plan_text` is `""` when the parent plan is absent; `original_title`
 /// is the Step 0 route title (`""` when unbound). The returned artifacts are the
-/// hash-compatible input the `/umbrella` consumer reads.
+/// hash-compatible input the `/epic` consumer reads.
 ///
 /// # Panics
 ///

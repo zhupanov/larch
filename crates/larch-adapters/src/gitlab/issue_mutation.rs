@@ -9,7 +9,7 @@
 //! proof. Two GitLab rules are added on top:
 //!
 //! - GitLab carries no lifecycle title prefixes. A title with one is refused,
-//!   and so are the GitHub-only umbrella conversion and adoption. Lifecycle
+//!   and so are the GitHub-only epic conversion and adoption. Lifecycle
 //!   state lives in the work item status, or in labels when the item has no
 //!   status widget, and only [`GitLabIssueMutationOwner::set_lifecycle`]
 //!   changes it.
@@ -369,12 +369,8 @@ impl<'client> GitLabIssueMutationOwner<'client> {
 /// prefix, and its epics are group work items created through the epic
 /// interface rather than converted from an issue title.
 fn refuse_github_only_shape(request: &GitLabMutationRequest) -> Result<(), IssueMutationError> {
-    if request
-        .fields
-        .contains(&IssueMutationField::UmbrellaConversion)
-        || request
-            .fields
-            .contains(&IssueMutationField::UmbrellaAdoption)
+    if request.fields.contains(&IssueMutationField::EpicConversion)
+        || request.fields.contains(&IssueMutationField::EpicAdoption)
     {
         return Err(IssueMutationError::new("unsupported-transition"));
     }

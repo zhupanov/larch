@@ -19,7 +19,7 @@ pub const IMPLEMENTING_PREFIX: &str = "[IMPLEMENTING] ";
 pub const DONE_PREFIX: &str = "[DONE] ";
 /// The blocked implementation lifecycle prefix.
 pub const STALLED_PREFIX: &str = "[STALLED] ";
-/// The managed umbrella identity prefix.
+/// The legacy epic identity prefix. Readers still accept it; writers emit [`EPIC_PREFIX`].
 pub const UMBRELLA_PREFIX: &str = "[UMBRELLA] ";
 /// The GitHub epic identity prefix. GitLab epics carry no title prefix.
 pub const EPIC_PREFIX: &str = "[EPIC] ";

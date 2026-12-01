@@ -64,12 +64,12 @@ issue-mutation owner and the reader drives the typed issue read, so the
 `gh` calls. The same leaf moved `issue insert-signal-marker`,
 `issue title-archival-jq`, and `issue title-eligibility` to Rust; they reach no
 GitHub service at all, so they left the `comments`, `issues`, and `labels` rows
-without joining another. The `umbrella-conversion` row records the #8174
-cutover of `umbrella mutate`, the one live write `/umbrella` performs: it
+without joining another. The `epic-conversion` row records the #8174
+cutover of `epic mutate`, the one live write `/epic` performs: it
 drives the shared issue-mutation owner's field-scoped compare-and-swap. Its
-managed conversion and record-less umbrella adoption modes each have a
-shape-restricted field that the owner validates. The same leaf moved `umbrella verify` and
-`umbrella verify-completion` to Rust; both prove a completed run entirely from
+managed conversion and record-less epic adoption modes each have a
+shape-restricted field that the owner validates. The same leaf moved `epic verify` and
+`epic verify-completion` to Rust; both prove a completed run entirely from
 recorded artifacts and reach no GitHub service, so neither joins a row.
 
 Issue #8932 added `issue search-implementing` to the `issue-reads` row. It uses
@@ -218,7 +218,7 @@ issue-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7682,#76
 issue-sub-issues	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	issue add-sub-issue
 issue-creation	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682,#8946	complete	complete	complete	issue cleanup-failed,issue create-batch,issue create-one,issue write-sentinel
 issue-body-blocks	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680,#7682	complete	complete	complete	named-block write,plan-block read,plan-block write
-issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#7685,#8927	complete	complete	complete	design pause-load,design pause-save,gh agnix-issue,issue context,issue fetch-issue-details,issue info,issue list-issues,issue search-implementing,issue state,umbrella prepare
+issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#7685,#8927	complete	complete	complete	design pause-load,design pause-save,gh agnix-issue,issue context,issue fetch-issue-details,issue info,issue list-issues,issue search-implementing,issue state,epic prepare
 stall-report-reads	crates/larch-adapters/src/github_rest.rs	rust	#7677,#7680,#8928	complete	complete	complete	stall-recovery file-report
 stall-report-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7677,#7680,#8928	complete	complete	complete	stall-recovery file-report
 design-issue-read	crates/larch-adapters/src/github/operations.rs	rust	#7680	complete	complete	complete	design step0-route
@@ -251,7 +251,7 @@ repository-metadata	crates/larch-adapters/src/github/mod.rs	rust	#7676,#7681,#87
 tracking-issue-comment-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7681,#7682,#8789,#8837	complete	complete	complete	diagrams upsert,tracking post-issue,tracking-issue append-comment,tracking-issue read,tracking-issue upsert-summary
 tracking-issue-comment-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680,#7681,#7682,#8789,#8837	complete	complete	complete	diagrams upsert,tracking post-issue,tracking-issue append-comment,tracking-issue upsert-summary
 tracking-issue-lifecycle	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680,#7682	complete	complete	complete	design init-runparams,tracking-issue create-issue,tracking-issue mark-false-positive,tracking-issue rename
-umbrella-conversion	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	complete	complete	complete	umbrella mutate
+epic-conversion	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	complete	complete	complete	epic mutate
 ```
 <!-- github-service-ownership:end -->
 <!-- markdownlint-enable MD010 -->
