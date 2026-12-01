@@ -711,11 +711,7 @@ fn validate_dependency_graph(
     let mut ordered = 0_usize;
     while let Some(identity) = ready.pop() {
         ordered += 1;
-        for next in unblocks
-            .get(identity)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
+        for next in unblocks.get(identity).map_or_default(Vec::as_slice) {
             let count = blocked_by.get_mut(*next).ok_or(reason)?;
             *count -= 1;
             if *count == 0 {
@@ -1591,7 +1587,7 @@ mod tests {
             }]
         );
         assert_eq!(record.common_context, "Shared context.");
-        assert!(!record.prepared_input_sha256.is_empty());
+        assert_ne!(record.prepared_input_sha256, "");
         assert!(issue_input.starts_with("### [BUG] split-12-1 First\n"));
 
         let adopted = UmbrellaSnapshot {

@@ -2240,7 +2240,7 @@ mod release_tests {
         ]
         .map(|kind| ReleaseDataError::new(kind).to_string());
         for message in rendered {
-            assert!(!message.is_empty());
+            assert_ne!(message, "");
             assert!(!message.contains("sha256:"));
         }
     }

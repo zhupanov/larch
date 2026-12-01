@@ -453,7 +453,7 @@ mod tests {
             .expect("clean body must compose");
 
         assert_eq!(first.len(), 2);
-        assert!(second.is_empty());
+        assert_eq!(second, [] as [std::string::String; 0]);
     }
 
     #[test]

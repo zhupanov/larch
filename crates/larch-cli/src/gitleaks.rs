@@ -37,7 +37,7 @@ const VERSION: &str = "8.18.4";
 const ARCHIVE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const BINARY_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
-const SCAN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const SCAN_TIMEOUT: Duration = Duration::from_mins(15);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -86,7 +86,6 @@ impl ReleaseAssetDownloader for PublicReleaseDownloader {
 }
 
 /// Run the checksum-pinned Gitleaks command.
-#[must_use]
 pub fn run(arguments: &GitleaksArguments) -> ExitCode {
     match run_inner(arguments) {
         Ok(exit) => exit,
@@ -518,7 +517,7 @@ fn extract_binary(archive: &[u8]) -> Result<Vec<u8>, Failure> {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    larch_core::hex_lower(&Sha256::digest(bytes))
 }
 
 fn sha256_file(path: &Path) -> Result<String, Failure> {
@@ -532,7 +531,7 @@ fn sha256_file(path: &Path) -> Result<String, Failure> {
             Failure::preparation(format!("cannot read cached gitleaks binary: {error}"))
         })?;
         if read == 0 {
-            return Ok(format!("{:x}", digest.finalize()));
+            return Ok(larch_core::hex_lower(&digest.finalize()));
         }
         digest.update(&buffer[..read]);
     }
@@ -967,7 +966,7 @@ mod tests {
                 &ExternalProgram::Scanner(ScannerProgram::gitleaks("/tmp/gitleaks-cache/gitleaks"))
             );
             assert_eq!(requests[0].arguments(), &[OsString::from("version")]);
-            assert!(requests[0].environment().is_empty());
+            assert_eq!(requests[0].environment(), []);
             drop(requests);
         }
     }

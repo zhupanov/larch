@@ -65,7 +65,7 @@ fn manifest_command_updates_full_run_log_tree() {
     );
     assert_eq!(
         envelope.get("SHA256"),
-        Some(&format!("{:x}", Sha256::digest(&manifest_bytes)))
+        Some(&larch_core::hex_lower(&Sha256::digest(&manifest_bytes)))
     );
     assert_eq!(envelope.get("COMMIT_SHA"), Some(&String::new()));
     assert_eq!(envelope.get("UNCHANGED"), Some(&"false".to_owned()));

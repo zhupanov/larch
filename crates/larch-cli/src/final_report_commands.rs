@@ -176,7 +176,6 @@ struct WriteOptions {
 }
 
 /// Run the `final-report write` command.
-#[must_use]
 pub fn write(arguments: &[OsString]) -> ExitCode {
     let outcome = execute_write(arguments);
     emit_kv("COMMENT_URL", &outcome.comment_url);
@@ -265,7 +264,6 @@ fn execute_write(arguments: &[OsString]) -> ReportOutcome {
 }
 
 /// Run the `final-report step18b` command.
-#[must_use]
 pub fn step18b(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments,
@@ -1279,8 +1277,7 @@ fn resolve_needs_user_execution_issue(
                 "implement",
                 &run_dir
                     .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|name| name.to_string_lossy().into_owned()),
                 "execution-issues",
                 &staged,
             );

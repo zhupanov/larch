@@ -237,12 +237,11 @@ fn repair_snapshot_delta_and_identity_contracts_preserve_python_baselines() {
         collect_repair_stage_paths(RepairSnapshotMode::Full, "post-coder", &tracked, &untracked),
         ["fixed.py", "new.tmp"]
     );
-    assert!(
-        collect_repair_stage_paths(RepairSnapshotMode::Full, "", &tracked, &untracked).is_empty()
+    assert_eq!(
+        collect_repair_stage_paths(RepairSnapshotMode::Full, "", &tracked, &untracked), [] as [std::string::String; 0]
     );
-    assert!(
-        collect_repair_stage_paths(RepairSnapshotMode::Missing, "base", &tracked, &untracked)
-            .is_empty()
+    assert_eq!(
+        collect_repair_stage_paths(RepairSnapshotMode::Missing, "base", &tracked, &untracked), [] as [std::string::String; 0]
     );
     assert_eq!(
         cleanup_plan(RepairSnapshotMode::HeadUntracked, true),
@@ -253,7 +252,7 @@ fn repair_snapshot_delta_and_identity_contracts_preserve_python_baselines() {
             RepairCleanupAction::Verify,
         ]
     );
-    assert!(cleanup_plan(RepairSnapshotMode::Full, false).is_empty());
+    assert_eq!(cleanup_plan(RepairSnapshotMode::Full, false), [] as [larch_core::review::RepairCleanupAction; 0]);
 
     let identity = SnapshotArtifactIdentity {
         name: "pre-coder-head.txt".to_owned(),

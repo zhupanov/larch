@@ -189,6 +189,16 @@ pub fn is_sha256_hex(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Encode `bytes` as lowercase hexadecimal, two digits per byte.
+#[must_use]
+pub fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 /// A trailing boundary does not produce a final empty element.
 #[must_use]
 pub fn split_text_lines(text: &str) -> Vec<&str> {

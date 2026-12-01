@@ -105,11 +105,11 @@ fn non_substantive_parse_rate_writes_a_bounded_matching_diagnostic() {
     let output = run(&arguments, sandbox.path(), &environment);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(output.stdout, b"PARSE_RATE_STATUS=NOT_SUBSTANTIVE\n");
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     let diagnostic = sandbox.path().join("voter-parse-rate-diag.txt");
     let body = fs::read_to_string(&diagnostic).expect("read diagnostic");
     assert!(body.contains("judge_error_count=2\ntotal_findings=2\ntotal_ballot_items=2\n"));
-    assert!(body.contains(&format!("voter_sha256={:x}", Sha256::digest("X".repeat(1_000)))));
+    assert!(body.contains(&format!("voter_sha256={}", larch_core::hex_lower(&Sha256::digest("X".repeat(1_000))))));
     assert!(body.contains(&format!("--- first 200 bytes of voter output ---\n{}\n", "X".repeat(200))));
     assert!(!body.contains(&"X".repeat(201)));
     let match_arguments = ["parse-rate-diag-matches", "--voter-file", voter.to_str().expect("voter path")].map(str::to_owned).to_vec();
@@ -121,7 +121,7 @@ fn non_substantive_parse_rate_writes_a_bounded_matching_diagnostic() {
         let original = fs::metadata(&voter).expect("voter metadata").permissions();
         fs::set_permissions(&voter, fs::Permissions::from_mode(0o0)).expect("deny voter read");
         let denied = run(&arguments, sandbox.path(), &environment);
-        assert_eq!(denied.status.code(), Some(1)); assert!(denied.stdout.is_empty()); assert!(!denied.stderr.is_empty());
+        assert_eq!(denied.status.code(), Some(1)); assert_eq!(denied.stdout, [] as [u8; 0]); assert_ne!(denied.stderr, [] as [u8; 0]);
         fs::set_permissions(&voter, original).expect("restore voter permissions");
     }
 }

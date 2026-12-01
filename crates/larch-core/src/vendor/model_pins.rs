@@ -469,7 +469,10 @@ mod tests {
         assert_eq!(pin.detail(), "detail\nline");
 
         let codex_pins = codex_pinned_models();
-        assert!(!codex_pins.is_empty());
+        assert_ne!(
+            codex_pins,
+            [] as [crate::vendor::model_pins::PinnedModel; 0]
+        );
         assert!(
             codex_pins
                 .windows(2)

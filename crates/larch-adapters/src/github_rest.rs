@@ -1122,8 +1122,7 @@ fn issue_from_list_model(
         closed_at: value
             .closed_at
             .as_ref()
-            .map(github_utc_timestamp)
-            .unwrap_or_default(),
+            .map_or_default(github_utc_timestamp),
         updated_at: github_utc_timestamp(&value.updated_at),
         is_pull_request: value.pull_request.is_some(),
     })
@@ -1806,7 +1805,7 @@ mod tests {
             .await
             .expect("search succeeds");
 
-        assert!(result.issues.is_empty());
+        assert_eq!(result.issues, [] as [larch_core::GitHubIssue; 0]);
         assert_eq!(result.total_count, Some(0));
         assert_eq!(result.incomplete_results, Some(false));
         assert_eq!(result.raw_rows_scanned, 0);

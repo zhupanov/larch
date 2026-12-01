@@ -1766,7 +1766,7 @@ mod tests {
             validate_process_identity(&host, &recorded()).reason,
             "missing-pid"
         );
-        assert!(collect_process_group_members(&host, 123).is_empty());
+        assert_eq!(collect_process_group_members(&host, 123), [] as [i32; 0]);
         assert!(
             confirm_process_group_absent(
                 &host,
@@ -1962,7 +1962,10 @@ mod tests {
         );
         assert_eq!(result.reason, "command-mismatch");
         let signals = host.signals.borrow().clone();
-        assert!(signals.is_empty());
+        assert_eq!(
+            signals,
+            [] as [(i32, crate::process_identity::TerminateSignal, bool); 0]
+        );
         assert!(
             host.files
                 .borrow()

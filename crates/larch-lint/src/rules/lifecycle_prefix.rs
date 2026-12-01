@@ -468,12 +468,12 @@ mod tests {
     fn exempts_literal_owner_definitions() {
         // A bare literal, a concat! definition, an array, static, impl, and
         // trait-default owners are all exempt.
-        assert!(scan("const DONE: &str = \"[DONE] \";").is_empty());
-        assert!(scan("const DONE: &str = concat!(\"[DONE] \", \"x\");").is_empty());
-        assert!(scan("const PREFIXES: &[&str] = &[\"[DONE] \", \"[BUG]\"];").is_empty());
-        assert!(scan("static DONE: &str = concat!(\"[DONE] \", \"x\");").is_empty());
-        assert!(scan("struct S; impl S { const DONE: &str = concat!(\"[DONE] \", \"x\"); }").is_empty());
-        assert!(scan("trait T { const DONE: &str = \"[DONE] \"; }").is_empty());
+        assert_eq!(scan("const DONE: &str = \"[DONE] \";"), [] as [std::string::String; 0]);
+        assert_eq!(scan("const DONE: &str = concat!(\"[DONE] \", \"x\");"), [] as [std::string::String; 0]);
+        assert_eq!(scan("const PREFIXES: &[&str] = &[\"[DONE] \", \"[BUG]\"];"), [] as [std::string::String; 0]);
+        assert_eq!(scan("static DONE: &str = concat!(\"[DONE] \", \"x\");"), [] as [std::string::String; 0]);
+        assert_eq!(scan("struct S; impl S { const DONE: &str = concat!(\"[DONE] \", \"x\"); }"), [] as [std::string::String; 0]);
+        assert_eq!(scan("trait T { const DONE: &str = \"[DONE] \"; }"), [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -491,7 +491,7 @@ mod tests {
     fn suppresses_with_a_reason_on_the_same_line() {
         let source =
             "fn f(x: &str) {\n    let _ = x == \"[DONE]\"; // lint-lifecycle-prefix: ok legacy compare\n}";
-        assert!(scan(source).is_empty());
+        assert_eq!(scan(source), [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -505,7 +505,7 @@ mod tests {
         // Not a prefix; a comparison literal that is longer than the prefix
         // (equality context) does not match.
         let source = "fn f(x: &str) { let _ = x == \"[FOO]\"; let _ = x == \"[DONE] later\"; }";
-        assert!(scan(source).is_empty());
+        assert_eq!(scan(source), [] as [std::string::String; 0]);
     }
 
     #[test]

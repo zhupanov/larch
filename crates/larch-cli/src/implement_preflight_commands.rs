@@ -236,8 +236,9 @@ fn session_environment() -> Vec<(ChildEnvironment, OsString)> {
         env::var("IMPLEMENT_TMPDIR")
             .ok()
             .filter(|value| !value.is_empty())
-            .map(|tmpdir| read_kv_first(&Path::new(&tmpdir).join("parent-issue.md"), "RUN_ID"))
-            .unwrap_or_default()
+            .map_or_default(|tmpdir| {
+                read_kv_first(&Path::new(&tmpdir).join("parent-issue.md"), "RUN_ID")
+            })
     } else {
         run_id
     };
@@ -652,10 +653,7 @@ fn trailer_value(plan: &str, key: TrailerKey) -> String {
     if trailers.matches.is_empty() {
         return String::new();
     }
-    trailers
-        .get(key)
-        .map(|item| item.value.clone())
-        .unwrap_or_default()
+    trailers.get(key).map_or_default(|item| item.value.clone())
 }
 
 /// Return the first malformed recognized trailer adjacent to terminal metadata.
@@ -754,8 +752,7 @@ fn emit_success_envelope(
 fn envelope_value(rows: &[(&str, String)], key: &str) -> String {
     rows.iter()
         .find(|(name, _value)| *name == key)
-        .map(|(_name, value)| value.clone())
-        .unwrap_or_default()
+        .map_or_default(|(_name, value)| value.clone())
 }
 
 fn envelope_error(
@@ -857,9 +854,7 @@ fn append_bypass(tmpdir: &Path, kind: &str, issue: &str) -> Result<(), String> {
 }
 
 fn bypass_count(tmpdir: &Path) -> usize {
-    fs::read_to_string(tmpdir.join("force-bypass.log"))
-        .map(|text| text.lines().count())
-        .unwrap_or(0)
+    fs::read_to_string(tmpdir.join("force-bypass.log")).map_or(0, |text| text.lines().count())
 }
 
 /// Assemble the Rust `issue governance-gate` command line.
@@ -1273,7 +1268,7 @@ mod tests {
         );
 
         assert_eq!(code, 1);
-        assert!(stdout.is_empty());
+        assert_eq!(stdout, "");
         assert!(
             fs::read_to_string(root.path().join("admission.stderr"))
                 .expect("stderr")
@@ -1349,10 +1344,9 @@ mod tests {
         .refusal();
 
         assert_eq!(refused, ExitCode::from(2));
-        assert!(
-            !fs::read_to_string(root.path().join("gh-issue-view.stderr"))
-                .expect("stderr")
-                .is_empty()
+        assert_ne!(
+            fs::read_to_string(root.path().join("gh-issue-view.stderr")).expect("stderr"),
+            ""
         );
         let _ = server.join();
         clear_hooks();
@@ -1494,7 +1488,7 @@ mod tests {
             .expect("clean verdict");
 
         assert!(!scope.revalidation);
-        assert!(scope.previous_base_sha.is_empty());
+        assert_eq!(scope.previous_base_sha, "");
         assert!(root.path().join("governance-body.md").is_file());
         clear_hooks();
     }
@@ -1717,7 +1711,7 @@ mod tests {
             ]);
         let refused = with_test_github_service(refusing, || read_main_health(&subject));
         assert_eq!(refused[0], ("MAIN_CI_STATUS", "error".to_owned()));
-        assert!(!refused[3].1.is_empty());
+        assert_ne!(refused[3].1, "");
         drop(refusing_server);
 
         let unresolvable = Request {
@@ -2025,7 +2019,7 @@ mod tests {
         });
 
         read_plan_block(&subject, &[], &root.path().join("plan-from-issue.txt")).expect("read");
-        assert!(subject.repo_arguments().is_empty());
+        assert_eq!(subject.repo_arguments(), [] as [std::ffi::OsString; 0]);
         clear_hooks();
     }
 

@@ -152,9 +152,7 @@ impl ShipResult {
             ("FAILED_RUN_ID", scalar(&self.failed_run_id)),
             (
                 "PR_NUMBER",
-                self.pr_number
-                    .map(|value| value.to_string())
-                    .unwrap_or_default(),
+                self.pr_number.map_or_default(|value| value.to_string()),
             ),
             ("PR_URL", scalar(&self.pr_url)),
             ("MERGE_RESULT", scalar(&self.merge_result)),
@@ -168,8 +166,7 @@ impl ShipResult {
             (
                 "ledger_exit_code",
                 self.ledger_exit_code
-                    .map(|value| value.to_string())
-                    .unwrap_or_default(),
+                    .map_or_default(|value| value.to_string()),
             ),
             (
                 "ledger_failure_detail_log",

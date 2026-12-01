@@ -140,7 +140,7 @@ fn archive_command(staging: &Path, output: &Path, run_id: &str) -> Output {
 fn public_archive_argument_parsing_keeps_the_python_contract() {
     let archive_missing = larch(&["run-log", "archive"]);
     assert_eq!(archive_missing.status.code(), Some(2));
-    assert!(archive_missing.stdout.is_empty());
+    assert_eq!(archive_missing.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8(archive_missing.stderr).expect("UTF-8 archive error"),
         "usage: cli.py run-log archive [-h] --staging-root STAGING_ROOT --output-dir\n                              OUTPUT_DIR --skill SKILL --run-id RUN_ID\ncli.py run-log archive: error: the following arguments are required: --staging-root, --output-dir, --skill, --run-id\n"
@@ -148,7 +148,7 @@ fn public_archive_argument_parsing_keeps_the_python_contract() {
 
     let archive_help = larch(&["run-log", "archive", "--help"]);
     assert!(archive_help.status.success());
-    assert!(archive_help.stderr.is_empty());
+    assert_eq!(archive_help.stderr, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8(archive_help.stdout).expect("UTF-8 archive help"),
         "usage: cli.py run-log archive [-h] --staging-root STAGING_ROOT --output-dir\n                              OUTPUT_DIR --skill SKILL --run-id RUN_ID\n\noptions:\n  -h, --help            show this help message and exit\n  --staging-root STAGING_ROOT\n  --output-dir OUTPUT_DIR\n  --skill SKILL\n  --run-id RUN_ID\n"
@@ -156,7 +156,7 @@ fn public_archive_argument_parsing_keeps_the_python_contract() {
 
     let materialize_missing = larch(&["run-log", "materialize"]);
     assert_eq!(materialize_missing.status.code(), Some(2));
-    assert!(materialize_missing.stdout.is_empty());
+    assert_eq!(materialize_missing.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8(materialize_missing.stderr).expect("UTF-8 materialize error"),
         "usage: cli.py run-log materialize [-h] --archive-path ARCHIVE_PATH --run-dir\n                                  RUN_DIR --skill SKILL --run-id RUN_ID\ncli.py run-log materialize: error: the following arguments are required: --archive-path, --run-dir, --skill, --run-id\n"

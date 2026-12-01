@@ -291,10 +291,10 @@ fn cleanup_reaps_stale_entries_without_following_legacy_symlinks() {
 
     let now = SystemTime::now();
     let stale = now
-        .checked_sub(Duration::from_secs(8 * 86_400))
+        .checked_sub(Duration::from_hours(192))
         .expect("stale timestamp");
     let fresh = now
-        .checked_sub(Duration::from_secs(86_400))
+        .checked_sub(Duration::from_hours(24))
         .expect("fresh timestamp");
     for path in [old_run.join("breadcrumbs.log"), legacy] {
         fs::File::open(path)

@@ -1509,6 +1509,9 @@ mod tests {
         run_manual(&root, &candidates, &effects).unwrap();
         assert!(run_gatec(&root, false, &effects).is_ok());
         let conflict = "DECISION_1: THESIS\nDECISION_1: ANTI_THESIS";
-        assert!(parse_judge_votes(conflict, 1, &candidates).is_empty());
+        assert_eq!(
+            parse_judge_votes(conflict, 1, &candidates),
+            [] as [(std::string::String, std::string::String); 0]
+        );
     }
 }

@@ -407,8 +407,7 @@ fn is_kv_print_macro(mac: &syn::Macro) -> bool {
         .path
         .segments
         .last()
-        .map(|segment| segment.ident.to_string())
-        .unwrap_or_default();
+        .map_or_default(|segment| segment.ident.to_string());
     if !matches!(
         name.as_str(),
         "print" | "println" | "eprint" | "eprintln" | "write" | "writeln"
@@ -513,24 +512,22 @@ mod tests {
             "crates/larch-example/src/lib.rs",
             "fn parse(args: &[String]) {\n    for arg in args {\n        let _ = arg.split_once('=');\n    }\n}\n",
         )]);
-        assert!(
+        assert_eq!(
             KvCodecRule
                 .check(&option.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
 
         let owner = repository_with(&[(
             READER_OWNERS[0],
             "fn parse(rows: &[String]) {\n    for line in rows {\n        let _ = line.split_once('=');\n    }\n}\n",
         )]);
-        assert!(
+        assert_eq!(
             KvCodecRule
                 .check(&owner.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 
@@ -568,12 +565,11 @@ mod tests {
             EMITTER_OWNER,
             "pub fn emit_kv(key: &str, value: &str) {\n    println!(\"{key}={value}\");\n}\n",
         )]);
-        assert!(
+        assert_eq!(
             KvCodecRule
                 .check(&fixture.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 
@@ -583,12 +579,11 @@ mod tests {
             "crates/larch-example/src/lib.rs",
             "fn parse(rows: &[String]) {\n    for line in rows {\n        let _ = line.split_once(':');\n        let _ = line.splitn(2, ',');\n    }\n}\n",
         )]);
-        assert!(
+        assert_eq!(
             KvCodecRule
                 .check(&fixture.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 

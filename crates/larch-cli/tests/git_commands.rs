@@ -278,7 +278,7 @@ fn branch_info_emits_head_and_branch() {
         .output()
         .expect("branch-info should run");
     assert!(output.status.success());
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("HEAD_SHA="));
     assert!(stdout.contains("CURRENT_BRANCH=topic\n"));
@@ -1019,7 +1019,7 @@ fn protected_original_branch_refuses_staging() {
         .code(1)
         .stderr("refusing commit or push on forbidden original branch: main\n");
 
-    assert!(git_stdout(&repo, &["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(git_stdout(&repo, &["diff", "--cached", "--name-only"]), "");
 }
 
 #[test]

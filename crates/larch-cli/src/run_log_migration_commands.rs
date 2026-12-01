@@ -87,7 +87,6 @@ const MAX_ARCHIVE_EXPANDED_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_COMPRESSION_RATIO: u64 = 1_000;
 
 /// Execute the one-time v3 session-transcript sweep.
-#[must_use]
 pub fn retro_v3_sweep(arguments: &[OsString]) -> ExitCode {
     if has_help(arguments) {
         println!("{RETRO_V3_HELP}");
@@ -134,7 +133,6 @@ pub fn retro_v3_sweep(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Execute the one-time Cursor cost repair sweep.
-#[must_use]
 pub fn retro_fix_cursor(arguments: &[OsString]) -> ExitCode {
     if has_help(arguments) {
         println!("{RETRO_CURSOR_HELP}");
@@ -474,7 +472,7 @@ fn transform_cursor_summary(path: &Path, dry_run: bool) -> Result<CursorStatus, 
         (cursor_start, cursor_end, format!("{cost:.2}")),
         (total_start, total_end, format!("{new_total:.2}")),
     ];
-    replacements.sort_unstable_by(|left, right| right.0.cmp(&left.0));
+    replacements.sort_unstable_by_key(|left| std::cmp::Reverse(left.0));
     for (start, end, replacement) in replacements {
         updated.replace_range(start..end, &replacement);
     }
@@ -746,7 +744,6 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 // Layout migration stays beside the repair sweeps so a second command owner
 // cannot be reintroduced.
-#[must_use]
 pub fn migrate_layout(arguments: &[OsString]) -> ExitCode {
     if arguments.is_empty() {
         return migrate_argument_failure(
@@ -1269,7 +1266,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
         }
         digest.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(larch_core::hex_lower(&digest.finalize()))
 }
 
 fn canonical_json(value: &Value) -> Result<Vec<u8>, String> {
@@ -2619,7 +2616,10 @@ fn self_hashed(value: &Value, field: &str) -> Result<Value, String> {
         .ok_or_else(|| "self-hashed migration payload is not an object".to_owned())?;
     object.remove(field);
     let digest = Sha256::digest(&canonical_json(&Value::Object(object.clone()))?);
-    object.insert(field.to_owned(), Value::String(format!("{digest:x}")));
+    object.insert(
+        field.to_owned(),
+        Value::String(larch_core::hex_lower(&digest)),
+    );
     Ok(Value::Object(object))
 }
 
@@ -3044,7 +3044,7 @@ fn validate_member_path(value: &str) -> Result<(), String> {
 }
 
 fn sha256_bytes(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    larch_core::hex_lower(&Sha256::digest(bytes))
 }
 
 fn materialize_legacy_for_check(
@@ -3184,7 +3184,7 @@ fn materialize_legacy_to_staging(
         destination_file
             .sync_all()
             .map_err(|error| format!("could not sync legacy archive member: {error}"))?;
-        if copied != expected.size || format!("{:x}", digest.finalize()) != expected.sha256 {
+        if copied != expected.size || larch_core::hex_lower(&digest.finalize()) != expected.sha256 {
             return Err("legacy archive member digest differs from migration inventory".to_owned());
         }
         set_legacy_mode(&destination, expected.mode)?;
@@ -3348,7 +3348,7 @@ mod tests {
         RemoteObject {
             key: key.to_owned(),
             size: value.len() as u64,
-            etag: Some(format!("{:x}", Sha256::digest(value))),
+            etag: Some(larch_core::hex_lower(&Sha256::digest(value))),
             version: None,
         }
     }
@@ -3523,13 +3523,13 @@ mod tests {
         fs::write(&path, &archive).expect("legacy archive fixture");
         let legacy = super::LegacyArchive {
             archive_size: archive.len() as u64,
-            archive_sha256: format!("{:x}", Sha256::digest(&archive)),
+            archive_sha256: larch_core::hex_lower(&Sha256::digest(&archive)),
             member_count: 1,
             expanded_size: content.len() as u64,
             members: vec![super::LegacyMember {
                 path: "result.txt".to_owned(),
                 size: content.len() as u64,
-                sha256: format!("{:x}", Sha256::digest(content)),
+                sha256: larch_core::hex_lower(&Sha256::digest(content)),
                 mode: 0o644,
             }],
         };
@@ -3663,8 +3663,8 @@ mod tests {
         let transcript_repeat = retro_v3_sweep_impl(directory.path(), false).expect("v3 repeat");
         let cursor_repeat =
             retro_fix_cursor_impl(directory.path(), false, None).expect("cursor repeat");
-        assert!(transcript_repeat.changed.is_empty());
-        assert!(cursor_repeat.changed.is_empty());
+        assert_eq!(transcript_repeat.changed, [] as [std::string::String; 0]);
+        assert_eq!(cursor_repeat.changed, [] as [std::string::String; 0]);
         assert_eq!(transcript_repeat.counts.skipped, 1);
         assert_eq!(cursor_repeat.counts.already_correct, 1);
     }
@@ -3980,10 +3980,9 @@ mod tests {
     #[test]
     fn run_log_discovery_keeps_summaries_inside_a_real_root() {
         let directory = tempfile::tempdir().expect("temporary directory");
-        assert!(
-            super::summary_files(directory.path(), None)
-                .expect("missing logs")
-                .is_empty()
+        assert_eq!(
+            super::summary_files(directory.path(), None).expect("missing logs"),
+            [] as [std::path::PathBuf; 0]
         );
         let implement = directory.path().join("larch-logs/implement/run-1");
         let design = directory.path().join("larch-logs/design/run-1");
@@ -4156,7 +4155,7 @@ mod tests {
                 "member_count": 1,
                 "object_key": "larch/run-logs/design/legacy-run.tar.gz",
                 "run_id": "legacy-run",
-                "sha256": format!("{:x}", Sha256::digest(&legacy_archive)),
+                "sha256": larch_core::hex_lower(&Sha256::digest(&legacy_archive)),
                 "skill": "design",
                 "uncompressed_bytes": legacy_content.len()
             }],
@@ -4169,7 +4168,7 @@ mod tests {
                 "git_oid": "2222222222222222222222222222222222222222",
                 "mode": "100644",
                 "path": "larch-logs/design/legacy-run/result.txt",
-                "sha256": format!("{:x}", Sha256::digest(legacy_content))
+                "sha256": larch_core::hex_lower(&Sha256::digest(legacy_content))
             }],
             "storage_root": "s3://zhupanov/larch",
             "totals": {
@@ -4187,7 +4186,7 @@ mod tests {
             source_commit: "1111111111111111111111111111111111111111".to_owned(),
             storage_root: "s3://zhupanov/larch".to_owned(),
             inventory_key: "migration/inventory.json".to_owned(),
-            inventory_sha256: format!("{:x}", Sha256::digest(&inventory)),
+            inventory_sha256: larch_core::hex_lower(&Sha256::digest(&inventory)),
         };
         let mappings = vec![
             LayoutMapping {

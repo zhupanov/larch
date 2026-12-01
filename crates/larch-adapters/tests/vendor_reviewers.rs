@@ -687,8 +687,8 @@ fn cursor_model_list_spawn_error_is_non_timeout_failure() {
     ));
     assert!(!outcome.timed_out);
     assert_eq!(outcome.returncode, 1);
-    assert!(outcome.stdout.is_empty());
-    assert!(outcome.stderr.is_empty());
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(outcome.stderr, "");
 }
 
 #[test]

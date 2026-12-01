@@ -211,7 +211,7 @@ fn detailed_cursor_split_adds_its_vendor_rows() {
     let (issue, omitted) =
         assemble_issue_body(&sections, BODY_LIMIT, "implement").expect("assemble");
     assert_eq!(issue, fixture("issue-detailed.txt"));
-    assert!(omitted.is_empty());
+    assert_eq!(omitted, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn daily_costs_match_the_recorded_contract() {
 
 #[test]
 fn daily_costs_of_no_runs_are_empty() {
-    assert!(daily_costs(&[]).is_empty());
+    assert_eq!(daily_costs(&[]), [] as [(std::string::String, f64); 0]);
 }
 
 #[test]

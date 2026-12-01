@@ -93,17 +93,14 @@ fn json_positive_integer(value: &Value) -> Option<u64> {
 }
 
 fn label_names(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| match item {
-                    Value::Object(object) => python_str(object.get("name")),
-                    other => python_str(Some(other)),
-                })
-                .filter(|name| !name.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
+    value.and_then(Value::as_array).map_or_default(|items| {
+        items
+            .iter()
+            .map(|item| match item {
+                Value::Object(object) => python_str(object.get("name")),
+                other => python_str(Some(other)),
+            })
+            .filter(|name| !name.is_empty())
+            .collect()
+    })
 }

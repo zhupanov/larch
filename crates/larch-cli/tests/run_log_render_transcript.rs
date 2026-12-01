@@ -68,7 +68,7 @@ fn a_rendered_transcript_reaches_stdout_and_an_output_file_alike() {
     let streamed = render(&[Path::new("--input"), &input]);
     assert!(streamed.status.success());
     assert_eq!(String::from_utf8_lossy(&streamed.stdout), RENDERED);
-    assert!(streamed.stderr.is_empty());
+    assert_eq!(streamed.stderr, [] as [u8; 0]);
 
     let destination = directory.path().join("session-transcript.jsonl");
     let written = render(&[
@@ -78,7 +78,7 @@ fn a_rendered_transcript_reaches_stdout_and_an_output_file_alike() {
         &destination,
     ]);
     assert!(written.status.success());
-    assert!(written.stdout.is_empty());
+    assert_eq!(written.stdout, [] as [u8; 0]);
     assert_eq!(fs::read_to_string(&destination).expect("output"), RENDERED);
 }
 

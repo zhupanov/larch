@@ -94,13 +94,11 @@ impl PriorityEffects for LivePriorityEffects {
 }
 
 /// Entry point for `larch design file-oos-prepare`.
-#[must_use]
 pub fn file_oos_prepare_main(arguments: &[OsString]) -> ExitCode {
     ExitCode::from(prepare(arguments))
 }
 
 /// Entry point for `larch design file-oos-annotate`.
-#[must_use]
 pub fn file_oos_annotate_main(arguments: &[OsString]) -> ExitCode {
     ExitCode::from(annotate(arguments, &LivePriorityEffects))
 }

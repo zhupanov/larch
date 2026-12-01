@@ -124,7 +124,7 @@ fn the_recorded_batch_plans_the_recorded_dependency_rows_and_order() {
     assert_eq!(parsed.items.len(), 4);
     let plan = plan_file_conflict_deps(&parsed.items, 200, 500).expect("plan");
     assert_eq!(plan.deps, [(1, 2), (3, 4)]);
-    assert!(plan.warnings.is_empty());
+    assert_eq!(plan.warnings, [] as [std::string::String; 0]);
     assert_eq!(render_deps_tsv(&plan.deps), "1\t2\n3\t4\n");
     assert_eq!(
         topological_create_order(parsed.items.len(), &plan.deps),

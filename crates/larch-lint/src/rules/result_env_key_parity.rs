@@ -250,8 +250,7 @@ fn literal_keys(expr: &Expr) -> Option<BTreeSet<String>> {
                 .path
                 .segments
                 .last()
-                .map(|segment| segment.ident.to_string())
-                .unwrap_or_default();
+                .map_or_default(|segment| segment.ident.to_string());
             if name == "vec" {
                 parse_vec_macro_keys(&mac.mac.tokens.to_string())
             } else {
@@ -301,8 +300,7 @@ fn optional_keys_for(basename: &str) -> BTreeSet<String> {
     OPTIONAL_KEYS
         .iter()
         .find(|(name, _)| *name == basename)
-        .map(|(_, keys)| keys.iter().map(|key| (*key).to_owned()).collect())
-        .unwrap_or_default()
+        .map_or_default(|(_, keys)| keys.iter().map(|key| (*key).to_owned()).collect())
 }
 
 fn findings_for_writers(
@@ -443,12 +441,11 @@ mod tests {
                 &writer_src("slot.env", &["A", "B"], false),
             ),
         ]);
-        assert!(
+        assert_eq!(
             ResultEnvKeyParityRule
                 .check(&fixture.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 
@@ -480,12 +477,11 @@ mod tests {
             "crates/a/src/lib.rs",
             &writer_src("solo.env", &["A", "B", "C"], false),
         )]);
-        assert!(
+        assert_eq!(
             ResultEnvKeyParityRule
                 .check(&solo.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
 
         let dynamic = repository_with(&[
@@ -498,12 +494,11 @@ mod tests {
                 "fn emit(rows: &[(&str, &str)]) {\n    write_result_env(\"slot.env\", rows);\n}\n",
             ),
         ]);
-        assert!(
+        assert_eq!(
             ResultEnvKeyParityRule
                 .check(&dynamic.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 
@@ -519,12 +514,11 @@ mod tests {
                 &writer_src("slot.env", &["A"], true),
             ),
         ]);
-        assert!(
+        assert_eq!(
             ResultEnvKeyParityRule
                 .check(&fixture.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 
@@ -551,6 +545,6 @@ mod tests {
 
     #[test]
     fn optional_keys_table_is_the_declared_exception_surface() {
-        assert!(OPTIONAL_KEYS.is_empty());
+        assert_eq!(OPTIONAL_KEYS, []);
     }
 }

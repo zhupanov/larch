@@ -5,14 +5,14 @@ use std::{error::Error, fmt, future::Future, pin::Pin, time::Duration};
 use crate::{AsyncClock, Deadline, ProcessCancellation};
 
 /// Default awake-time ceiling for one connectivity wait.
-pub const DEFAULT_NET_WAIT_CEILING: Duration = Duration::from_secs(6 * 60 * 60);
+pub const DEFAULT_NET_WAIT_CEILING: Duration = Duration::from_hours(6);
 /// Largest configurable ceiling, keeping every individual wait bounded and
 /// avoiding oversized asynchronous timer deadlines.
-pub const MAX_NET_WAIT_CEILING: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const MAX_NET_WAIT_CEILING: Duration = Duration::from_hours(168);
 /// Initial delay after the first offline probe.
 pub const DEFAULT_NET_WAIT_INITIAL_BACKOFF: Duration = Duration::from_secs(5);
 /// Maximum delay between offline probes.
-pub const DEFAULT_NET_WAIT_MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
+pub const DEFAULT_NET_WAIT_MAX_BACKOFF: Duration = Duration::from_mins(5);
 
 /// One fixed-endpoint connectivity probe result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

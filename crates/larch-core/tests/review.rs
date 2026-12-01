@@ -706,7 +706,7 @@ fn frozen_vote_tables_have_pinned_hashes_and_structural_examples() {
                 .count(),
             rows
         );
-        assert_eq!(format!("{:x}", Sha256::digest(table.as_bytes())), digest);
+        assert_eq!(larch_core::hex_lower(&Sha256::digest(table.as_bytes())), digest);
     }
 }
 

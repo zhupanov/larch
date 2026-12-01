@@ -443,7 +443,7 @@ pub fn validate_run_id(value: &str) -> Result<String, BgjobError> {
 pub fn default_run_id(tmpdir: &Path, _clone_path: &Path) -> String {
     let material = canonical_or_absolute(tmpdir);
     let digest = Sha256::digest(material.display().to_string().as_bytes());
-    format!("{digest:x}")[..16].to_owned()
+    crate::hex_lower(&digest)[..16].to_owned()
 }
 
 /// Resolve the run id a session process owns, without the active-run pointer.
@@ -1213,7 +1213,7 @@ fn completion_required(rows: &BTreeMap<String, String>, key: &str) -> Result<Str
 }
 
 fn completion_digest(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    crate::hex_lower(&Sha256::digest(text.as_bytes()))
 }
 
 fn valid_completion_digest(value: &str) -> bool {
@@ -3292,7 +3292,7 @@ mod tests {
         assert!(legacy_entry.daemon.birth_identity.is_none());
         assert!(legacy_entry.merge_result_env.is_none());
         assert!(legacy_entry.terminal_stdout_key.is_none());
-        assert!(legacy_entry.sentinel_paths.is_empty());
+        assert_eq!(legacy_entry.sentinel_paths, [] as [std::path::PathBuf; 0]);
         assert!(!legacy_entry.recovery_inputs_recorded);
         assert_eq!(legacy_entry.heartbeat_epoch, legacy_entry.start_epoch);
         assert!(
@@ -3412,7 +3412,10 @@ mod tests {
 
         let rows = identity_rows("TEST", Some(&record.daemon));
         assert_eq!(rows.len(), 6);
-        assert!(identity_rows("TEST", None).is_empty());
+        assert_eq!(
+            identity_rows("TEST", None),
+            [] as [(std::string::String, std::string::String); 0]
+        );
         let values = rows.into_iter().collect::<BTreeMap<_, _>>();
         assert_eq!(
             values.get("TEST_BIRTH_IDENTITY"),
@@ -3504,6 +3507,12 @@ mod tests {
         assert!(validated_path(&entry_link, sandbox.path()).is_none());
         assert!(resolved_directory(entry_link.to_str().expect("utf8 path")).is_none());
         assert!(ensure_directory(&parent_link, "link").is_err());
-        assert!(iter_entries_at(&sandbox.path().join("missing-registry")).is_empty());
+        assert_eq!(
+            iter_entries_at(&sandbox.path().join("missing-registry")),
+            [] as [(
+                std::path::PathBuf,
+                std::option::Option<crate::bgjob::RegistryEntry>
+            ); 0]
+        );
     }
 }

@@ -112,8 +112,7 @@ fn plugin_version() -> String {
 
 fn parse_kv(text: &str) -> std::collections::BTreeMap<String, String> {
     KvDocument::parse(text, ParseOptions::legacy())
-        .map(|document| document.select(DuplicatePolicy::Last))
-        .unwrap_or_default()
+        .map_or_default(|document| document.select(DuplicatePolicy::Last))
 }
 
 fn value(values: &std::collections::BTreeMap<String, String>, key: &str, fallback: &str) -> String {

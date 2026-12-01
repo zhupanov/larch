@@ -216,9 +216,7 @@ fn validate_design_tmpdir_allowlist(candidate: &str, label: &str) -> Result<(), 
             env::var_os("XDG_CACHE_HOME").as_deref(),
             env::var_os("HOME").as_deref(),
         )),
-        env::var_os("TMPDIR")
-            .map(|value| canonical_prefix(Path::new(&value)))
-            .unwrap_or_default(),
+        env::var_os("TMPDIR").map_or_default(|value| canonical_prefix(Path::new(&value))),
         canonical_prefix(Path::new("/tmp")),
     ];
     let resolved_cmp = format!("{}/", resolved.display().to_string().trim_end_matches('/'));
@@ -240,8 +238,7 @@ fn split_ancestor_tail(candidate: &str) -> (String, String) {
         Some(parent) if !parent.as_os_str().is_empty() => (
             parent.display().to_string(),
             path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map_or_default(|name| name.to_string_lossy().into_owned()),
         ),
         _ => (candidate.to_owned(), String::new()),
     }

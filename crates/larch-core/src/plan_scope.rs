@@ -267,7 +267,13 @@ mod tests {
         );
 
         assert_eq!(extract_firm_scope_paths(plan), vec!["a.rs".to_owned()]);
-        assert!(extract_firm_scope_paths("### MAY_UPDATE: `only.rs`\n").is_empty());
-        assert!(extract_firm_scope_paths("prose only\n").is_empty());
+        assert_eq!(
+            extract_firm_scope_paths("### MAY_UPDATE: `only.rs`\n"),
+            [] as [std::string::String; 0]
+        );
+        assert_eq!(
+            extract_firm_scope_paths("prose only\n"),
+            [] as [std::string::String; 0]
+        );
     }
 }

@@ -408,7 +408,7 @@ fn snapshot_rows(repo: &str, closed_window: u64) -> Result<Vec<String>, String> 
         }
     }
     // Preserve deterministic newest-first issue order even in test fixtures.
-    rows.sort_by(|left, right| right.0.cmp(&left.0));
+    rows.sort_by_key(|left| std::cmp::Reverse(left.0));
     Ok(rows.into_iter().map(|(_, row)| row).collect())
 }
 

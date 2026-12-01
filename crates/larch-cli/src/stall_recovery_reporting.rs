@@ -1663,7 +1663,7 @@ fn truthy(value: &str) -> bool {
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    larch_core::hex_lower(&Sha256::digest(bytes))
 }
 
 #[cfg(test)]

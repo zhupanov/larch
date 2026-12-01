@@ -174,12 +174,11 @@ mod tests {
 
     #[test]
     fn accepts_reasoned_suppressions_and_rejects_empty_ones() {
-        assert!(check_rust(
+        assert_eq!(check_rust(
             "fixture.rs",
             "fn emit() { println!(\"bad \u{2014} text\"); // lint-em-dash-output: ok legacy fixture\n}"
         )
-        .expect("scan")
-        .is_empty());
+        .expect("scan"), [] as [crate::runner::Finding; 0]);
         assert!(check_markdown(
             "fixture.md",
             "Print: `bad \u{2014} template` <!-- lint-em-dash-output: ok -->"

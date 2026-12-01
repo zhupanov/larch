@@ -645,8 +645,7 @@ fn snapshot_source_root(arguments: &FileReportArguments) -> Result<PathBuf, &'st
         Ok(arguments
             .body_file
             .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default())
+            .map_or_default(Path::to_path_buf))
     } else {
         absolute_path(&arguments.trusted_root).ok_or("invalid-trusted-root")
     }

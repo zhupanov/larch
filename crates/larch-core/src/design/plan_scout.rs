@@ -452,7 +452,10 @@ mod tests {
         });
         let result = validate_dynamic_manifest(&data, 3, "review").expect("manifest");
 
-        assert!(result.archetypes.is_empty());
+        assert_eq!(
+            result.archetypes,
+            [] as [crate::design::plan_scout::DynamicArchetype; 0]
+        );
         assert!(
             result
                 .warnings

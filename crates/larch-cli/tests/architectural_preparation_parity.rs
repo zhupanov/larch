@@ -295,7 +295,7 @@ fn prepare_guidelines_emits_redacted_knowledge_and_persists_diff() {
 
     let diff_path = implement.join("architectural-guideline-materialized-diff.txt");
     let diff = fs::read_to_string(&diff_path).expect("diff");
-    let fingerprint = format!("{:x}", Sha256::digest(diff.as_bytes()));
+    let fingerprint = larch_core::hex_lower(&Sha256::digest(diff.as_bytes()));
     let metadata = fs::read_to_string(implement.join("architectural-guideline-materialize.env"))
         .expect("metadata");
     assert_eq!(
@@ -513,7 +513,7 @@ fn prepare_compose_writes_full_metadata_and_detects_head_drift() {
 
     let diff_path = implement.join("architectural-guideline-materialized-diff.txt");
     let diff = fs::read_to_string(&diff_path).expect("diff");
-    let fingerprint = format!("{:x}", Sha256::digest(diff.as_bytes()));
+    let fingerprint = larch_core::hex_lower(&Sha256::digest(diff.as_bytes()));
     let metadata = fs::read_to_string(implement.join("architectural-guideline-materialize.env"))
         .expect("metadata");
     for row in [

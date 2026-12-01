@@ -329,13 +329,11 @@ fn parse_bullet_line(line: &str) -> Option<IssueEvent> {
     if let Some(captures) = BOLD_BULLET_RE.captures(line) {
         let mut label = captures
             .get(1)
-            .map(|m| m.as_str().trim().trim_end_matches(':').trim())
-            .unwrap_or_default()
+            .map_or_default(|m| m.as_str().trim().trim_end_matches(':').trim())
             .to_owned();
         let mut description = captures
             .get(2)
-            .map(|m| m.as_str().trim())
-            .unwrap_or_default()
+            .map_or_default(|m| m.as_str().trim())
             .to_owned();
         if description.starts_with(':') {
             description = description[1..].trim().to_owned();
@@ -590,12 +588,10 @@ fn parse_ndjson_legacy(path: &Path) -> LoadResult {
         .filter_map(|row| row.as_ref())
         .filter_map(|row| row.as_object())
         .map(|row| {
-            row.get("body")
-                .map(|body| match body {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                })
-                .unwrap_or_default()
+            row.get("body").map_or_default(|body| match body {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
         })
         .collect();
     let body_text = body_parts.join("\n");

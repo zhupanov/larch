@@ -265,7 +265,7 @@ pub fn active_ledger_vendor(tool: &str) -> Option<&'static str> {
 /// Hex SHA-256 of one UTF-8 value, matching Python's `_sha256_hex`.
 #[must_use]
 pub fn sha256_hex(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    crate::hex_lower(&Sha256::digest(value.as_bytes()))
 }
 
 /// Sanitize a lane name the same way Python does for sidecar filenames.

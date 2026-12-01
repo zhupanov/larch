@@ -190,12 +190,11 @@ fn wait_for_setup_pause(root: &Path, prefix: &str, marker: &str) -> PathBuf {
 fn assert_no_uncommitted_setup(root: &Path, prefix: &str) {
     let sessions = root.join("cache/larch/sessions");
     let has_unpublished_directory = fs::read_dir(sessions)
-        .map(|entries| {
+        .is_ok_and(|entries| {
             entries.flatten().any(|entry| {
                 entry.file_name().to_string_lossy().starts_with(prefix) && entry.path().is_dir()
             })
-        })
-        .unwrap_or(false);
+        });
     assert!(
         !has_unpublished_directory,
         "unpublished {prefix} session survived"
@@ -216,7 +215,7 @@ fn wait_for_path(path: &Path, description: &str) {
 
 fn age_path(path: &Path) {
     let old = SystemTime::now()
-        .checked_sub(Duration::from_secs(10 * 86_400))
+        .checked_sub(Duration::from_hours(240))
         .expect("old timestamp");
     fs::File::open(path)
         .expect("open stale fixture")
@@ -628,7 +627,7 @@ fn rejected_setup_does_not_create_a_partial_session_directory() {
     let output = sandbox.run(&["--skip-preflight", "--skip-repo-check"]);
     let (stdout, stderr) = output_text(&output);
     assert_eq!(output.status.code(), Some(4));
-    assert!(stdout.is_empty());
+    assert_eq!(stdout, "");
     assert_eq!(stderr, "session-setup.sh: --prefix is required\n");
     assert!(!sandbox.path("cache/larch/sessions").exists());
 }
@@ -648,7 +647,7 @@ fn ordinary_post_creation_failure_removes_its_unpublished_session_directory() {
     );
     let (stdout, stderr) = output_text(&output);
     assert_eq!(output.status.code(), Some(1));
-    assert!(stdout.is_empty());
+    assert_eq!(stdout, "");
     assert_eq!(
         stderr,
         "session-setup.sh: test-induced post-creation failure\n"
@@ -680,7 +679,7 @@ fn closed_stdout_pipe_fails_without_publishing_or_stranding_a_session() {
         .expect("wait for closed stdout setup");
     let (stdout, stderr) = output_text(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stdout.is_empty());
+    assert_eq!(stdout, "");
     assert!(
         stderr.starts_with("session-setup.sh: failed to publish session setup:"),
         "{stderr}"
@@ -1031,7 +1030,7 @@ fn setup_deny_edit_write_unknown_token_is_a_usage_error_before_any_work() {
     ]);
     let (stdout, stderr) = output_text(&output);
     assert_eq!(output.status.code(), Some(4));
-    assert!(stdout.is_empty());
+    assert_eq!(stdout, "");
     assert!(
         stderr.contains("argument --deny-edit-write: invalid choice: 'bogus'"),
         "{stderr}"
@@ -1057,7 +1056,7 @@ fn setup_deny_edit_write_fails_closed_without_a_cache_home() {
     );
     let (stdout, stderr) = output_text(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stdout.is_empty());
+    assert_eq!(stdout, "");
     assert!(
         stderr.contains(
             "failed to activate deny-edit-write sentinel: XDG_CACHE_HOME and HOME are unset"
@@ -1082,7 +1081,7 @@ fn malformed_caller_env_aborts_before_session_creation() {
     ]);
     let (stdout, stderr) = output_text(&output);
     assert_eq!(output.status.code(), Some(1));
-    assert!(stdout.is_empty());
+    assert_eq!(stdout, "");
     assert!(stderr.contains("session env file contains carriage return"));
     assert!(!sandbox.path("cache/larch/sessions").exists());
 }
@@ -1099,7 +1098,7 @@ fn unsafe_setup_prefix_cannot_escape_the_session_root() {
     ]);
     let (stdout, stderr) = output_text(&output);
     assert_eq!(output.status.code(), Some(1));
-    assert!(stdout.is_empty());
+    assert_eq!(stdout, "");
     assert!(stderr.starts_with("session-setup.sh: failed to create session temp directory:"));
     let escaped = fs::read_dir(&sandbox.root)
         .expect("sandbox entries")

@@ -201,7 +201,7 @@ impl ShipState {
         if observed != expected {
             return Err("ship state has missing, unknown, or duplicate keys".to_owned());
         }
-        let value = |key: &str| values.get(key).map(String::as_str).unwrap_or_default();
+        let value = |key: &str| values.get(key).map_or_default(String::as_str);
         if value("SCHEMA") != "1" {
             return Err("ship state schema is unsupported".to_owned());
         }
@@ -371,7 +371,6 @@ enum MergeResult {
     RetryCi,
 }
 
-#[must_use]
 pub fn run(arguments: &ShipLeafArguments) -> ExitCode {
     let parsed = match parse_arguments(&arguments.arguments) {
         Ok(parsed) => parsed,
@@ -431,7 +430,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<ParsedArguments, ExitCode> 
         return Err(usage_error(USAGE, PROGRAM, &error, 2));
     }
     let parsed = parse_required_with_help(arguments, PROGRAM, USAGE, HELP, OPTIONS, &[], REQUIRED)?;
-    let text = |option: &str| parsed.value(option).map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
+    let text = |option: &str| parsed.value(option).map_or_default(|value| value.to_string_lossy().into_owned());
     let mode = match text("--mode").as_str() {
         "prepare" => ShipMode::Prepare,
         "ship" => ShipMode::Ship,
@@ -450,7 +449,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<ParsedArguments, ExitCode> 
 }
 
 fn integer_argument(parsed: &ParsedCommandLine, option: &str) -> Result<i64, ExitCode> {
-    let raw = parsed.value(option).map(|value| value.to_string_lossy()).unwrap_or_default();
+    let raw = parsed.value(option).map_or_default(|value| value.to_string_lossy());
     parse_python_int(&raw).ok_or_else(|| {
         usage_error(USAGE, PROGRAM, &format!("argument {option}: invalid int value: {}", python_repr(&raw)), 2)
     })
@@ -936,7 +935,7 @@ fn pull_review_state(request: &Request, number: u64, expected_head: &str) -> Res
 fn wait_ci(request: &Request, pr: u64) -> Result<(String, String), String> {
     for poll in 0..CI_POLLS {
         let fields = ci_status(request, pr)?;
-        let status = fields.get("CI_STATUS").map(String::as_str).unwrap_or_default();
+        let status = fields.get("CI_STATUS").map_or_default(String::as_str);
         match status {
             "pass" | "merged" => return Ok((status.to_owned(), String::new())),
             "fail" => {
@@ -1050,7 +1049,7 @@ fn submit_merge(request: &Request, state: &ShipState) -> Result<MergeResult, Str
         return Err("merge result output was truncated".to_owned());
     }
     let fields = output_fields(output.stdout())?;
-    let result = fields.get("MERGE_RESULT").map(String::as_str).unwrap_or_default();
+    let result = fields.get("MERGE_RESULT").map_or_default(String::as_str);
     match result {
         "merged" | "admin_merged" | "already_merged" => {
             confirm_merged(request, state)?;
@@ -1496,7 +1495,7 @@ fn emit_budget(outcome: &RustBudget) {
     println!("RUST_LINE_BUDGET_LIMIT={RUST_LINE_LIMIT}");
     println!(
         "RUST_LINE_BUDGET_ADDED_LINES={}",
-        outcome.added_lines.map(|value| value.to_string()).unwrap_or_default()
+        outcome.added_lines.map_or_default(|value| value.to_string())
     );
     println!("RUST_LINE_BUDGET_BASE_SHA={}", outcome.base_sha);
     println!("RUST_LINE_BUDGET_HEAD_SHA={}", outcome.head_sha);
@@ -1711,7 +1710,7 @@ mod tests {
     fn fixed_poll_interval_is_exactly_five_minutes() {
         assert_eq!(CI_POLL, Duration::from_secs(300));
         assert_eq!(u64::try_from(CI_POLLS).expect("CI poll count fits u64") * CI_POLL.as_secs(), 86_400);
-        assert!(MERGE_WAIT > Duration::from_secs(86_400));
+        assert!(MERGE_WAIT > Duration::from_hours(24));
     }
 
     #[test]

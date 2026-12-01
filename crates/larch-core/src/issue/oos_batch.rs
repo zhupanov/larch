@@ -582,12 +582,15 @@ mod tests {
         assert_eq!(existing_oos_titles(text), ["alpha", "beta"]);
         assert_eq!(next_oos_number(text), 8);
         assert_eq!(next_oos_number(""), 1);
-        assert!(existing_oos_titles("").is_empty());
+        assert_eq!(existing_oos_titles(""), [] as [std::string::String; 0]);
     }
 
     #[test]
     fn a_batch_whose_counts_disagree_is_refused() {
-        assert!(validate_issue_cap_input("").expect("empty").is_empty());
+        assert_eq!(
+            validate_issue_cap_input("").expect("empty"),
+            [] as [crate::issue::input::ParsedItem; 0]
+        );
         assert_eq!(
             validate_issue_cap_input("### Item\n- **Description**: d\n"),
             Err(IssueCapError::NotOosShaped)

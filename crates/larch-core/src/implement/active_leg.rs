@@ -316,7 +316,7 @@ mod tests {
         )
         .expect("record");
         assert_eq!(recorded.pid, 5);
-        assert!(recorded.expected_signature.is_empty());
+        assert_eq!(recorded.expected_signature, "");
         assert!(recorded_identity_from_payload(&json!({"pid": 1})).is_none());
         assert!(recorded_identity_from_payload(&json!(["not", "object"])).is_none());
         assert!(
@@ -343,7 +343,7 @@ mod tests {
         let event = refusal_event(REASON_MALFORMED, Some(&payload()));
         assert_eq!(event.pid, 123);
         assert_eq!(event.caller, ACTIVE_LEG_CALLER);
-        assert!(event.signal.is_empty());
+        assert_eq!(event.signal, "");
         let legacy = refusal_event(
             REASON_LEGACY_PGID,
             Some(&json!({"pid": "not-a-pid", "pgid": "", "command_signature": ""})),
@@ -352,6 +352,6 @@ mod tests {
         assert_eq!(legacy.pgid, 0);
         let bare = refusal_event(REASON_MISSING_TOKEN, None);
         assert_eq!(bare.pid, 0);
-        assert!(bare.command.is_empty());
+        assert_eq!(bare.command, "");
     }
 }

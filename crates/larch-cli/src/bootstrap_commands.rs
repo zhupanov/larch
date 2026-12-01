@@ -703,8 +703,7 @@ fn write_claude_source_snapshot(state: &BootstrapState) {
         source
             .session_dir
             .as_deref()
-            .map(|dir| dir.display().to_string())
-            .unwrap_or_default(),
+            .map_or_default(|dir| dir.display().to_string()),
         source.session_uuid,
     );
     let _ignored = write_session_text(&state.implement_tmpdir, "claude-source.env", &text, 0o600);
@@ -945,8 +944,7 @@ fn read_env_file(path: &Path, key: &str) -> String {
         .and_then(|_| read_text_lossy(path).ok())
         // The retired `_read_key` used the first matching row.  Keep that
         // precedence for trusted session state and PID-keyed resume pointers.
-        .map(|text| first_kv_value(&text, key))
-        .unwrap_or_default()
+        .map_or_default(|text| first_kv_value(&text, key))
 }
 
 fn first_kv_value(text: &str, expected: &str) -> String {
@@ -957,8 +955,7 @@ fn first_kv_value(text: &str, expected: &str) -> String {
         .rows()
         .iter()
         .find(|row| row.key() == expected)
-        .map(|row| row.value().to_owned())
-        .unwrap_or_default()
+        .map_or_default(|row| row.value().to_owned())
 }
 
 fn read_text_lossy(path: &Path) -> Result<String, std::io::Error> {
@@ -1036,9 +1033,7 @@ fn resolve_repo_root() -> String {
     first_nonempty(&[
         env::var("CLAUDE_PROJECT_DIR").unwrap_or_default(),
         env::var("REPO_ROOT").unwrap_or_default(),
-        env::current_dir()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
+        env::current_dir().map_or_default(|path| path.display().to_string()),
     ])
 }
 

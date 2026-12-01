@@ -251,8 +251,7 @@ fn voter_label(row: &BTreeMap<String, String>, pos: usize, panel: &str, compact:
     if !compact {
         let tool = row
             .get(&format!("v{pos}_tool"))
-            .map(|value| value.trim())
-            .unwrap_or_default();
+            .map_or_default(|value| value.trim());
         if !tool.is_empty() {
             return tool.to_owned();
         }
@@ -390,12 +389,10 @@ pub fn voter_agreement_rows_from_tsv(text: &str, panel_kind: &str) -> VoterAgree
 fn false_negative_scope_is_oos(row: &BTreeMap<String, String>) -> bool {
     let scope = row
         .get("scope")
-        .map(|value| value.trim().to_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|value| value.trim().to_lowercase());
     let finding_id = row
         .get("finding_id")
-        .map(|value| value.trim().to_uppercase())
-        .unwrap_or_default();
+        .map_or_default(|value| value.trim().to_uppercase());
     FALSE_NEGATIVE_OOS_SCOPES.contains(&scope.as_str()) || finding_id.starts_with("OOS_")
 }
 
@@ -408,8 +405,7 @@ pub fn false_negative_rows_from_tsv(text: &str, panel_kind: &str) -> Vec<FalseNe
         let result = prep
             .row
             .get("voting_result")
-            .map(|value| value.trim().to_lowercase())
-            .unwrap_or_default();
+            .map_or_default(|value| value.trim().to_lowercase());
         if !FALSE_NEGATIVE_COUNTABLE.contains(&result.as_str()) {
             continue;
         }

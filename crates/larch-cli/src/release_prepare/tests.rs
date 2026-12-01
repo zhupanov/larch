@@ -34,73 +34,79 @@ mod release_prepare_tests {
     }
 
     impl ReleasePlanningService for FakeReleaseService {
-        async fn latest_release_tag(
+        fn latest_release_tag(
             &self,
             _cancellation: &dyn ProcessCancellation,
             _owner: &str,
             _repo: &str,
-        ) -> Result<Option<String>, GitHubOperationError> {
-            if self.fail_latest {
+        ) -> impl Future<Output = Result<Option<String>, GitHubOperationError>> {
+            std::future::ready(if self.fail_latest {
                 Err(GitHubOperationError::Malformed("latest release"))
             } else {
                 Ok(self.latest.clone())
-            }
+            })
         }
 
-        async fn list_open_pull_requests(
+        fn list_open_pull_requests(
             &self,
             _cancellation: &dyn ProcessCancellation,
             _owner: &str,
             _repo: &str,
-        ) -> Result<Vec<ReleasePullRequest>, GitHubOperationError> {
-            if self.fail_open {
+        ) -> impl Future<Output = Result<Vec<ReleasePullRequest>, GitHubOperationError>> {
+            std::future::ready(if self.fail_open {
                 Err(GitHubOperationError::Malformed("open pull requests"))
             } else {
                 Ok(self.open.clone())
-            }
+            })
         }
 
-        async fn pull_request(
+        fn pull_request(
             &self,
             _cancellation: &dyn ProcessCancellation,
             _owner: &str,
             _repo: &str,
             number: u64,
-        ) -> Result<ReleasePullRequest, GitHubOperationError> {
+        ) -> impl Future<Output = Result<ReleasePullRequest, GitHubOperationError>> {
             if self.failed_pulls.contains(&number) {
-                return Err(GitHubOperationError::Malformed("missing pull request"));
+                return std::future::ready(Err(GitHubOperationError::Malformed(
+                    "missing pull request",
+                )));
             }
-            self.pulls
-                .get(&number)
-                .cloned()
-                .ok_or(GitHubOperationError::Malformed("missing pull request"))
+            std::future::ready(
+                self.pulls
+                    .get(&number)
+                    .cloned()
+                    .ok_or(GitHubOperationError::Malformed("missing pull request")),
+            )
         }
 
-        async fn commit_pull_requests(
+        fn commit_pull_requests(
             &self,
             _cancellation: &dyn ProcessCancellation,
             _owner: &str,
             _repo: &str,
             _commit: &str,
-        ) -> Result<Vec<ReleasePullRequest>, GitHubOperationError> {
-            if self.fail_associated {
+        ) -> impl Future<Output = Result<Vec<ReleasePullRequest>, GitHubOperationError>> {
+            std::future::ready(if self.fail_associated {
                 Err(GitHubOperationError::Malformed("associated lookup failed"))
             } else {
                 Ok(self.associated.clone())
-            }
+            })
         }
 
-        async fn issue_title(
+        fn issue_title(
             &self,
             _cancellation: &dyn ProcessCancellation,
             _owner: &str,
             _repo: &str,
             number: u64,
-        ) -> Result<String, GitHubOperationError> {
-            self.issues
-                .get(&number)
-                .cloned()
-                .ok_or(GitHubOperationError::Malformed("missing issue"))
+        ) -> impl Future<Output = Result<String, GitHubOperationError>> {
+            std::future::ready(
+                self.issues
+                    .get(&number)
+                    .cloned()
+                    .ok_or(GitHubOperationError::Malformed("missing issue")),
+            )
         }
     }
 
@@ -278,7 +284,7 @@ mod release_prepare_tests {
         assert!(!is_release_subject("Release v1.2.3 trailing"));
         assert!(!is_release_subject("Release v1.2.3 (#bad)"));
         assert_eq!(frontmatter("---\nname: demo\n---"), "name: demo");
-        assert!(frontmatter("---\nname: demo").is_empty());
+        assert_eq!(frontmatter("---\nname: demo"), "");
     }
 
     #[test]
@@ -1078,7 +1084,7 @@ mod release_prepare_tests {
             .expect("excluded added");
         assert!(excluded_full.contains("42\t"));
         assert!(!excluded_full.contains("99\t"));
-        assert!(excluded_added.is_empty());
+        assert_eq!(excluded_added, "");
     }
 
     #[test]

@@ -898,22 +898,18 @@ pub fn format_preflight_stdout(resolution: &RunLogStorageResolution) -> String {
     let _ = writeln!(
         output,
         "STORAGE_BASE_URI={}",
-        storage
-            .map(|repository| repository.base.uri())
-            .unwrap_or_default()
+        storage.map_or_default(|repository| repository.base.uri())
     );
     let _ = writeln!(output, "CLIENT_REPO={}", resolution.client_repo());
     let _ = writeln!(
         output,
         "TOOL_REPO_URI={}",
-        storage.map(ToolRepositoryStorage::uri).unwrap_or_default()
+        storage.map_or_default(ToolRepositoryStorage::uri)
     );
     let _ = writeln!(
         output,
         "RUN_LOGS_URI={}",
-        storage
-            .map(ToolRepositoryStorage::run_logs_uri)
-            .unwrap_or_default()
+        storage.map_or_default(ToolRepositoryStorage::run_logs_uri)
     );
     let _ = writeln!(
         output,

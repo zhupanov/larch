@@ -266,12 +266,11 @@ mod tests {
                 "fn invalidate_guidelines_note() {}\nfn run() {\n    pin_or_invalidate_guidelines_note();\n    _pin_or_invalidate_guidelines_note();\n}\n",
             ),
         ]);
-        assert!(
+        assert_eq!(
             GuidelinesNoteWrapperBypassRule
                 .check(&fixture.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 
@@ -281,12 +280,11 @@ mod tests {
             "crates/demo/src/lib.rs",
             "fn run() {\n    invalidate_guidelines_note(); // lint-guidelines-note-wrapper-bypass: ok fixture\n}\n",
         )]);
-        assert!(
+        assert_eq!(
             GuidelinesNoteWrapperBypassRule
                 .check(&ok.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
 
         let bad = repository_with(&[(

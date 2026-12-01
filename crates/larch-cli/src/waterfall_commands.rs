@@ -789,8 +789,7 @@ fn snippet_from_file(path: &Path) -> String {
 fn first_nonblank_trimmed(text: &str) -> String {
     text.lines()
         .find(|line| !line.trim().is_empty())
-        .map(|line| line.trim().to_owned())
-        .unwrap_or_default()
+        .map_or_default(|line| line.trim().to_owned())
 }
 
 fn read_lossy(path: &Path) -> Option<String> {

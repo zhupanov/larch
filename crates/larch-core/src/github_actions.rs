@@ -133,7 +133,8 @@ fn render_archive(archive: &WorkflowLogArchive, failed_jobs: &[&str]) -> Result<
         if entry.size() > WorkflowLogArchive::MAX_BYTES as u64 {
             return Err(());
         }
-        let job = entry.name().split('/').next().unwrap_or_default();
+        let name = entry.name().map_err(|_| ())?;
+        let job = name.split('/').next().unwrap_or_default();
         if !failed_jobs.contains(&job) {
             continue;
         }

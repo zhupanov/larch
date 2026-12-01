@@ -168,7 +168,6 @@ pub struct RemoveWorktreeArguments {
     worktree: PathBuf,
 }
 
-#[must_use]
 pub fn run(command: AuditUmbrellaCommand) -> ExitCode {
     let result = match command {
         AuditUmbrellaCommand::Parse(arguments) => parse(&arguments),
@@ -307,8 +306,7 @@ fn validate_ledger(arguments: &ValidateLedgerArguments) -> Result<(), String> {
         Err(violation) => {
             let entry = violation
                 .entry_id()
-                .map(|id| format!(" entry={}", sanitize_entry_id(id)))
-                .unwrap_or_default();
+                .map_or_default(|id| format!(" entry={}", sanitize_entry_id(id)));
             let coverage = match violation {
                 AuditLedgerViolation::Coverage { uncovered, unknown } => {
                     format!(" uncovered={uncovered} unknown={unknown}")
@@ -2957,13 +2955,13 @@ mod tests {
             .len(),
             1
         );
-        assert!(
+        assert_eq!(
             exact_open_leaf_matches(
                 "[LEAF OF 10] Repair the audit gap",
                 "remaining distinct scope",
                 &[existing],
-            )
-            .is_empty()
+            ),
+            [] as [&larch_core::GitHubIssue; 0]
         );
     }
 

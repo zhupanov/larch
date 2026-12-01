@@ -589,7 +589,7 @@ fn cross_repo_response_helpers_preserve_stdout_and_exit_contracts() {
         String::from_utf8_lossy(&comment.stdout),
         "https://github.com/owner/repo/issues/7#issuecomment-99\n"
     );
-    assert!(comment.stderr.is_empty());
+    assert_eq!(comment.stderr, [] as [u8; 0]);
 
     let issue_arguments = [
         "--implement-tmpdir".to_owned(),
@@ -605,14 +605,14 @@ fn cross_repo_response_helpers_preserve_stdout_and_exit_contracts() {
     let found = fixture.run("find-open-stall-issue", &issue_arguments);
     assert!(found.status.success());
     assert_eq!(String::from_utf8_lossy(&found.stdout), "7\n");
-    assert!(found.stderr.is_empty());
+    assert_eq!(found.stderr, [] as [u8; 0]);
 
     let mut absent_arguments = issue_arguments;
     absent_arguments[5] = "f".repeat(64);
     let absent = fixture.run("find-open-stall-issue", &absent_arguments);
     assert_eq!(absent.status.code(), Some(1));
-    assert!(absent.stdout.is_empty());
-    assert!(absent.stderr.is_empty());
+    assert_eq!(absent.stdout, [] as [u8; 0]);
+    assert_eq!(absent.stderr, [] as [u8; 0]);
 }
 
 #[test]
@@ -662,5 +662,5 @@ fn file_report_honors_the_test_mutation_deny_before_github_setup() {
         "FILE_FAILURE_REPORT_STATUS=mutation-refused\n\
 FILE_FAILURE_REPORT_FALLBACK_REASON=unauthorized-mutation:test-denied\n"
     );
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
 }

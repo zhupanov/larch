@@ -620,8 +620,7 @@ impl ReviewSession {
         for name in ["IMPLEMENT_TMPDIR", "DESIGN_TMPDIR"] {
             if let Some(candidate) = session_file_path(name, "session-id") {
                 let token = fs::read(&candidate)
-                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                    .unwrap_or_default()
+                    .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .replace(['\r', '\n'], "");
                 if !token.is_empty() {
                     session.token_session_id = token;
@@ -2186,10 +2185,7 @@ fn append_panel_prompt_size(
         round_num,
         env::var("LARCH_PANEL_SLOT").unwrap_or_default(),
         kind.to_owned(),
-        args.tool
-            .map(ReviewTool::as_str)
-            .unwrap_or_default()
-            .to_owned(),
+        args.tool.map_or_default(ReviewTool::as_str).to_owned(),
         artifacts
             .output()
             .file_name()

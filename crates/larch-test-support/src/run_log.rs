@@ -1230,8 +1230,7 @@ fn render_bytes(output: &mut String, name: &str, bytes: &BoundedBytes) {
 fn unique_suffix() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0)
+        .map_or(0, |duration| duration.as_nanos())
 }
 
 const TOKEN_REPORT: &str =
@@ -1286,7 +1285,7 @@ mod tests {
         match fixture {
             RunLogFixture::Absent => {
                 assert_eq!(snapshot.durability, DurabilityState::Absent);
-                assert!(snapshot.entries.is_empty());
+                assert_eq!(snapshot.entries, [] as [crate::git::SnapshotEntry; 0]);
             }
             RunLogFixture::PartialStaging => {
                 assert_eq!(snapshot.durability, DurabilityState::Partial);
@@ -1488,10 +1487,9 @@ mod tests {
             ReportSnapshot::capture(&left.run_dir(), left.root()).expect("left report");
         let right_report =
             ReportSnapshot::capture(&right.run_dir(), right.root()).expect("right report");
-        assert!(
-            oracle
-                .compare_reports(&left_report, &right_report)
-                .is_empty()
+        assert_eq!(
+            oracle.compare_reports(&left_report, &right_report),
+            [] as [crate::run_log::ParityDifference; 0]
         );
     }
 

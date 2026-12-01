@@ -155,19 +155,13 @@ fn resolve_seed_durable(tmpdir: &Path) -> Result<SeedDurable, &'static str> {
     let issue = first_nonempty([
         read_first(&bootstrap, "ISSUE_NUMBER"),
         read_first(&parent, "ISSUE_NUMBER"),
-        sentinel
-            .as_ref()
-            .map(|row| row.0.clone())
-            .unwrap_or_default(),
+        sentinel.as_ref().map_or_default(|row| row.0.clone()),
     ]);
     let run_id = first_nonempty([
         read_first(&bootstrap, "RUN_ID"),
         read_first(&session, "LARCH_RUN_ID"),
         read_first(&parent, "RUN_ID"),
-        sentinel
-            .as_ref()
-            .map(|row| row.1.clone())
-            .unwrap_or_default(),
+        sentinel.as_ref().map_or_default(|row| row.1.clone()),
     ]);
     let repo = first_nonempty([read_first(&bootstrap, "REPO"), read_first(&session, "REPO")]);
     validate_seed_identity(&branch, &issue, &run_id, &repo)?;
@@ -555,8 +549,7 @@ fn resolve_disposition_run_id(tmpdir: &Path) -> String {
     if matches.len() == 1 {
         return matches[0]
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
     }
     String::new()
 }
@@ -698,9 +691,7 @@ fn read_kv_document(path: &Path) -> Option<KvDocument> {
 }
 
 fn read_trimmed(path: &Path) -> String {
-    read_universal_newlines(path)
-        .map(|text| text.trim().to_owned())
-        .unwrap_or_default()
+    read_universal_newlines(path).map_or_default(|text| text.trim().to_owned())
 }
 
 fn first_nonempty<const N: usize>(values: [String; N]) -> String {

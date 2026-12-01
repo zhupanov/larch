@@ -125,7 +125,7 @@ impl AnalysisIssue {
         let comments = object
             .get("comments")
             .and_then(Value::as_array)
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(|item| match item {
@@ -134,8 +134,7 @@ impl AnalysisIssue {
                         _ => None,
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let degraded_fields = object
             .get("_larch_degraded_fields")
             .and_then(Value::as_array)
@@ -209,7 +208,6 @@ struct RunOptions {
 }
 
 /// Fetch a bounded private JSON issue snapshot through the typed GitHub service.
-#[must_use]
 pub fn fetch(arguments: &[OsString]) -> ExitCode {
     let help = help_position(arguments);
     let parsed = parse_with_flags(
@@ -313,7 +311,6 @@ pub fn fetch(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Analyze one recorded JSON issue snapshot.
-#[must_use]
 pub fn analyze(arguments: &[OsString]) -> ExitCode {
     let options = match parse_analyze(arguments) {
         Ok(options) => options,
@@ -323,7 +320,6 @@ pub fn analyze(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Fetch a snapshot and analyze it with the synchronized corpus by default.
-#[must_use]
 pub fn run(arguments: &[OsString]) -> ExitCode {
     let options = match parse_run(arguments) {
         Ok(options) => options,
@@ -680,8 +676,7 @@ fn integer_option(
 fn option_text(parsed: &crate::argparse_compat::ParsedCommandLine, name: &str) -> String {
     parsed
         .value(name)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 fn option_text_or(
@@ -3646,7 +3641,7 @@ mod tests {
             with_test_github_service(service, || fetch_filed_issue_details("o/r", &records, &[]));
         let detail = details.get(&77).expect("targeted detail");
         assert_eq!(degradation, None);
-        assert!(detail.comments.is_empty());
+        assert_eq!(detail.comments, [] as [std::string::String; 0]);
         assert_eq!(
             detail.summary.closed_by_pull_requests,
             vec!["https://github.com/o/r/pull/8"]

@@ -1374,8 +1374,7 @@ fn frontmatter_field<'a>(frontmatter: &'a str, field: &str) -> &'a str {
     frontmatter
         .lines()
         .find_map(|line| line.strip_prefix(&prefix))
-        .map(str::trim)
-        .unwrap_or_default()
+        .map_or_default(str::trim)
 }
 
 fn flag_tokens(text: &str) -> BTreeSet<String> {

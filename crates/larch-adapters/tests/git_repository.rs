@@ -436,7 +436,7 @@ fn configured_status_matches_git_for_clean_and_dirty_worktrees() {
         vec![&GitPath::new("tracked.txt")]
     );
     assert!(scoped.tree_to_index.is_empty());
-    assert!(scoped.untracked.is_empty());
+    assert_eq!(scoped.untracked, [] as [larch_core::GitPath; 0]);
     assert_eq!(scoped.tracked.len(), 1);
     assert_eq!(scoped.tracked[0].path, GitPath::new("tracked.txt"));
 
@@ -459,7 +459,7 @@ fn configured_status_matches_git_for_clean_and_dirty_worktrees() {
             ..StatusOptions::default()
         })
         .unwrap();
-    assert!(ignored_without_untracked.untracked.is_empty());
+    assert_eq!(ignored_without_untracked.untracked, [] as [larch_core::GitPath; 0]);
     assert_eq!(
         ignored_without_untracked.ignored[0].path,
         GitPath::new("ignored.txt")
@@ -737,7 +737,9 @@ fn tree_changes_report_names_statuses_modes_and_configured_rewrites() {
         .write("renamed.txt", b"rename me\nsame line\nchanged\n")
         .unwrap();
     repository.write("copy.txt", b"copy changed\n").unwrap();
-    repository.write("copy-2.txt", b"copy changed\n").unwrap();
+    // Git detects copies from the source's pre-change content, so the copy
+    // keeps the original bytes while its source is modified.
+    repository.write("copy-2.txt", b"copy me\n").unwrap();
     git_ok(&repository, ["add", "--all"]);
     git_ok(&repository, ["commit", "--quiet", "-m", "rewrites"]);
     let new_tree = git_id(&repository, ["rev-parse", "HEAD^{tree}"]);
@@ -1041,7 +1043,7 @@ fn id_from_hex(hex: &[u8]) -> ObjectId {
         _ => panic!("unexpected object ID length"),
     };
     let digest = hex
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|pair| (nibble(pair[0]) << 4) | nibble(pair[1]))
         .collect::<Vec<_>>();
     ObjectId::new(hash, digest).unwrap()

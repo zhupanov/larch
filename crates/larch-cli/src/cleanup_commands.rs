@@ -650,7 +650,7 @@ mod tests {
 
     fn age(path: &std::path::Path) {
         let old = SystemTime::now()
-            .checked_sub(Duration::from_secs(10 * 86_400))
+            .checked_sub(Duration::from_hours(240))
             .expect("old timestamp");
         fs::File::open(path)
             .expect("open stale fixture")

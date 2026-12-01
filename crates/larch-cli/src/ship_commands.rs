@@ -113,8 +113,7 @@ fn seed(parsed: &ParsedCommandLine) -> Result<(), String> {
     let text = |name: &str| {
         parsed
             .value(name)
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|value| value.to_string_lossy().into_owned())
     };
     let tmpdir = PathBuf::from(text("--tmpdir"));
     validate_tmpdir(&tmpdir)?;

@@ -226,7 +226,7 @@ fn path_conflicts<'a>(
     })
 }
 
-fn find_parent(parent: &mut [usize], node: usize) -> usize {
+const fn find_parent(parent: &mut [usize], node: usize) -> usize {
     let mut root = node;
     while parent[root] != root {
         root = parent[root];
@@ -487,8 +487,11 @@ mod tests {
 
     #[test]
     fn traversal_candidates_are_dropped_rather_than_repaired() {
-        assert!(paths("../secrets/keys.py").is_empty());
-        assert!(paths("see ../../etc/passwd.py here").is_empty());
+        assert_eq!(paths("../secrets/keys.py"), [] as [std::string::String; 0]);
+        assert_eq!(
+            paths("see ../../etc/passwd.py here"),
+            [] as [std::string::String; 0]
+        );
         assert_eq!(paths("x/a.py"), ["x/a.py"]);
     }
 
@@ -532,7 +535,7 @@ mod tests {
         )
         .expect("plan");
         assert_eq!(overlap.deps, [(1, 2)]);
-        assert!(overlap.warnings.is_empty());
+        assert_eq!(overlap.warnings, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -598,7 +601,7 @@ mod tests {
             parse_intra_batch_deps("\n\nx\ty\n1\t2\t3\n1\t2\n"),
             [(1, 2)]
         );
-        assert!(parse_intra_batch_deps("").is_empty());
+        assert_eq!(parse_intra_batch_deps(""), [] as [(usize, usize); 0]);
     }
 
     #[test]
@@ -608,7 +611,7 @@ mod tests {
         assert_eq!(forward, [3, 1, 4, 2]);
         assert_eq!(forward, reversed);
         assert_eq!(topological_create_order(3, &[]), [1, 2, 3]);
-        assert!(topological_create_order(0, &[(1, 2)]).is_empty());
+        assert_eq!(topological_create_order(0, &[(1, 2)]), [] as [usize; 0]);
     }
 
     #[test]

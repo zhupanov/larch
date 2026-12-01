@@ -118,7 +118,6 @@ fn every_recorded_run_report_prices_exactly_like_the_python_owner() {
         let from_argv = TokenCounts::from_cost_argv(&argv);
         if let Some(kv) = case["kv"].as_str() {
             let counts = from_record
-                .clone()
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
             let (argv_counts, argv_model) = from_argv
                 .clone()

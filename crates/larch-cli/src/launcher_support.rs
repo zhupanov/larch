@@ -620,7 +620,7 @@ pub fn run_claude_fix_lane(lane: &ClaudeFixLane<'_>) -> i32 {
     if exit_code != 0 {
         let _written = write_failure_diag(&artifacts.root, &artifacts.paths, None, None, None);
     }
-    record_vendor_timing(
+    let _recorded = record_vendor_timing(
         "claude",
         lane.timing_task_kind,
         start,
@@ -1287,7 +1287,7 @@ pub fn run_vendor_launch_execution(execution: &VendorLaunchExecution<'_>) -> i32
         }
     };
     let timing = |result: &larch_core::VendorProcessResult| {
-        record_vendor_timing(
+        let _recorded = record_vendor_timing(
             execution.plan.program.executable(),
             execution.timing_kind,
             started_at(&started),

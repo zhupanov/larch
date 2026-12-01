@@ -180,7 +180,7 @@ pub fn evaluate_events(events: &[ClarifyEvent]) -> ClarifyState {
 
     let max_all = events.iter().map(|event| event.id).max().unwrap_or(0);
 
-    let last_req_text = last_req.map(|id| id.to_string()).unwrap_or_default();
+    let last_req_text = last_req.map_or_default(|id| id.to_string());
     if ambiguous {
         return ClarifyState::new("ambiguous", &last_req_text, &last_resp);
     }

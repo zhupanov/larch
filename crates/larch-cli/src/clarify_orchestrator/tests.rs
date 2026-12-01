@@ -112,8 +112,7 @@ mod clarify_orchestrator_tests {
                 .borrow()
                 .iter()
                 .find(|(recorded_verb, name, _value)| recorded_verb == verb && name == key)
-                .map(|(_verb, _name, value)| value.clone())
-                .unwrap_or_default()
+                .map_or_default(|(_verb, _name, value)| value.clone())
         }
     }
 
@@ -821,7 +820,7 @@ mod clarify_orchestrator_tests {
         // the failure sidecars the caller writes are diagnosable.
         let failed = CapturedRun::from_output(Err("verified bootstrap missing".to_owned()));
         assert_eq!(failed.rc, 1);
-        assert!(failed.stdout.is_empty());
+        assert_eq!(failed.stdout, "");
         assert_eq!(failed.stderr, "verified bootstrap missing");
     }
 
@@ -833,7 +832,7 @@ mod clarify_orchestrator_tests {
         fs::create_dir(&occupied).unwrap();
         let error = write_result_env(&occupied, &[("REQUEST_ID", "1")], &CLARIFY_RESULT_ENV_ALLOW)
             .expect_err("a directory cannot be replaced by the result env");
-        assert!(!error.is_empty());
+        assert_ne!(error, "");
         // The abandoned temp file is cleaned up rather than left behind.
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .unwrap()

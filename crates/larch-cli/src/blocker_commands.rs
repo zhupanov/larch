@@ -210,8 +210,11 @@ mod tests {
         );
 
         assert_eq!(found, vec![9, 12], "sorted, distinct, never self-blocking");
-        assert!(prose_candidates(&documents(&["no references here"]), 8059).is_empty());
-        assert!(prose_candidates(&[], 8059).is_empty());
+        assert_eq!(
+            prose_candidates(&documents(&["no references here"]), 8059),
+            [] as [u64; 0]
+        );
+        assert_eq!(prose_candidates(&[], 8059), [] as [u64; 0]);
     }
 
     #[test]

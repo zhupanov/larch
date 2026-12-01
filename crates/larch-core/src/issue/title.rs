@@ -220,13 +220,10 @@ pub fn insert_signal_marker(title: &str, marker: &str) -> String {
 #[must_use]
 pub fn bug_title_match(title: &str) -> bool {
     let mut normalized = trim_leading_whitespace(title);
-    loop {
-        let Some(stripped) = BUG_TITLE_LIFECYCLE_PREFIXES
-            .iter()
-            .find_map(|prefix| strip_prefix_ignore_ascii_case(normalized, prefix))
-        else {
-            break;
-        };
+    while let Some(stripped) = BUG_TITLE_LIFECYCLE_PREFIXES
+        .iter()
+        .find_map(|prefix| strip_prefix_ignore_ascii_case(normalized, prefix))
+    {
         normalized = trim_leading_whitespace(stripped);
     }
     strip_prefix_ignore_ascii_case(normalized, BUG_PREFIX).is_some()
@@ -259,13 +256,12 @@ pub fn leading_square_bracket_prefix(title: &str) -> String {
     square_bracket_prefix_pattern()
         .captures(title)
         .and_then(|captures| captures.get(1))
-        .map(|run| {
+        .map_or_default(|run| {
             square_bracket_token_pattern()
                 .find_iter(run.as_str())
                 .map(|token| token.as_str())
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 /// Insert `tag` after a leading bug prefix, or prepend it.

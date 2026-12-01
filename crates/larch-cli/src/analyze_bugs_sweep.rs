@@ -905,14 +905,12 @@ fn build_commit(
             .old_id
             .as_ref()
             .and_then(|id| repository.object(id).ok().flatten())
-            .map(|object| object.data)
-            .unwrap_or_default();
+            .map_or_default(|object| object.data);
         let after = change
             .new_id
             .as_ref()
             .and_then(|id| repository.object(id).ok().flatten())
-            .map(|object| object.data)
-            .unwrap_or_default();
+            .map_or_default(|object| object.data);
         let header = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
         full_diff.push_str(&header);
         match unified_blob_diff(&before, &after) {
@@ -1108,8 +1106,7 @@ fn extract_changed_symbols(diff_text: &str) -> (Vec<String>, bool) {
         };
         let name = found
             .get(1)
-            .map(|value| value.as_str().to_owned())
-            .unwrap_or_default();
+            .map_or_default(|value| value.as_str().to_owned());
         if !seen.insert(name.clone()) {
             continue;
         }

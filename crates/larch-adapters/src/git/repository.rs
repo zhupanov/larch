@@ -173,17 +173,12 @@ impl GixRepository {
     /// # Errors
     /// Returns a stable, redacted repository error class.
     pub fn discover(path: impl AsRef<Path>) -> Result<Self, RepositoryError> {
-        let options = read_options();
-        let trust = gix::sec::trust::Mapping {
-            full: options.clone(),
-            reduced: options,
-        };
         let repository = gix::ThreadSafeRepository::discover_opts(
             path.as_ref(),
             gix::discover::upwards::Options::default(),
-            trust,
+            |_, _| read_options(),
         )
-        .map_err(|error| map_discover_error(&error))?;
+        .map_err(|error| map_open_error(&error))?;
         Ok(Self::from_repository(&repository))
     }
 
@@ -229,7 +224,8 @@ impl GixRepository {
             .map(|submodule| {
                 let work_dir = submodule
                     .work_dir()
-                    .map_err(|_| error(RepositoryErrorKind::MalformedConfig))?;
+                    .map_err(|_| error(RepositoryErrorKind::MalformedConfig))?
+                    .ok_or_else(|| error(RepositoryErrorKind::MalformedConfig))?;
                 let git_dir = submodule
                     .git_dir_try_old_form()
                     .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
@@ -365,6 +361,9 @@ impl GixRepository {
         let index = repository
             .index_or_empty()
             .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
+        if index.is_sparse() {
+            return Err(error(RepositoryErrorKind::UnsupportedSemantics));
+        }
         let untracked = if options.include_untracked || options.include_ignored {
             gix::status::UntrackedFiles::Files
         } else {
@@ -390,14 +389,14 @@ impl GixRepository {
         let tracked = tracked_entries(&repository, &index, &patterns)?;
         let iter = platform
             .into_iter(patterns)
-            .map_err(|error_value| map_status_init_error(&error_value))?;
+            .map_err(|error_value| map_status_error(&error_value))?;
         let mut staged = Vec::new();
         let mut unstaged = Vec::new();
         let mut untracked_paths = Vec::new();
         let mut ignored = Vec::new();
         let mut unmerged = Vec::new();
         for item in iter {
-            match item.map_err(|error_value| map_status_item_error(&error_value))? {
+            match item.map_err(|error_value| map_status_error(&error_value))? {
                 gix::status::Item::TreeIndex(change) => staged.push(index_change(change, &index)),
                 gix::status::Item::IndexWorktree(item) => collect_worktree_item(
                     item,
@@ -595,7 +594,7 @@ impl RepositoryRead for GixRepository {
                     .values(value_name)
                     .into_iter()
                     .map(|value| ConfigValue {
-                        value: value.into_owned().into(),
+                        value: value.into(),
                         scope: config_scope(section.meta().source),
                         include_depth: section.meta().level,
                     }),
@@ -611,10 +610,10 @@ impl RepositoryRead for GixRepository {
             .into_iter()
             .map(|name| {
                 let remote = repository
-                    .find_remote(name.as_ref())
+                    .find_remote(name.as_bstr())
                     .map_err(|_| error(RepositoryErrorKind::MalformedConfig))?;
                 Ok(Remote {
-                    name: name.as_ref().to_vec(),
+                    name: name.to_vec(),
                     fetch_url: remote
                         .url(gix::remote::Direction::Fetch)
                         .map(|url| url.to_bstring().into()),
@@ -701,15 +700,12 @@ impl RepositoryRead for GixRepository {
                 PrefixLookup::Unique => {}
             }
         }
-        match repository.rev_parse_single(value.as_bstr()) {
-            Ok(id) => Ok(object_id(id.as_ref())),
-            Err(gix::revision::spec::parse::single::Error::RangedRev { .. }) => {
-                Err(error(RepositoryErrorKind::UnsupportedRevision))
-            }
-            Err(gix::revision::spec::parse::single::Error::Parse(_)) => {
-                Err(error(RepositoryErrorKind::RevisionNotFound))
-            }
-        }
+        let spec = repository
+            .rev_parse(value.as_bstr())
+            .map_err(|_| error(RepositoryErrorKind::RevisionNotFound))?;
+        spec.single()
+            .map(|id| object_id(id.as_ref()))
+            .ok_or_else(|| error(RepositoryErrorKind::UnsupportedRevision))
     }
 
     fn references(&self) -> Result<Vec<Reference>, RepositoryError> {
@@ -816,8 +812,10 @@ impl RepositoryRead for GixRepository {
         let right = gix_id(right, repository.object_hash())?;
         repository
             .merge_base(left, right)
+            .ok()
+            .flatten()
             .map(|id| object_id(id.as_ref()))
-            .map_err(|_| error(RepositoryErrorKind::RevisionNotFound))
+            .ok_or_else(|| error(RepositoryErrorKind::RevisionNotFound))
     }
 
     fn is_ancestor(
@@ -829,8 +827,8 @@ impl RepositoryRead for GixRepository {
         let ancestor = gix_id(ancestor, repository.object_hash())?;
         let descendant = gix_id(descendant, repository.object_hash())?;
         match repository.merge_base(ancestor, descendant) {
-            Ok(base) => Ok(base.as_ref() == ancestor),
-            Err(gix::repository::merge_base::Error::NotFound { .. }) => Ok(false),
+            Ok(Some(base)) => Ok(base.as_ref() == ancestor),
+            Ok(None) => Ok(false),
             Err(_) => Err(error(RepositoryErrorKind::RevisionNotFound)),
         }
     }
@@ -840,9 +838,13 @@ impl RepositoryRead for GixRepository {
         let mut output = Vec::new();
         let mut current_is_linked = false;
         if let Some(worktree) = repository.worktree() {
-            current_is_linked = worktree.id().is_some();
+            let id = worktree
+                .id()
+                .map_err(|_| error(RepositoryErrorKind::Io))?
+                .map(|id| id.to_vec());
+            current_is_linked = id.is_some();
             output.push(Worktree {
-                id: worktree.id().map(|id| id.to_vec()),
+                id,
                 path: path(worktree.base()),
                 git_dir: path(repository.path()),
                 locked: worktree.is_locked(),
@@ -866,7 +868,12 @@ impl RepositoryRead for GixRepository {
             .map_err(|_| error(RepositoryErrorKind::Io))?
         {
             output.push(Worktree {
-                id: Some(proxy.id().to_vec()),
+                id: Some(
+                    proxy
+                        .id()
+                        .map_err(|_| error(RepositoryErrorKind::Io))?
+                        .to_vec(),
+                ),
                 path: path(&proxy.base().map_err(|_| error(RepositoryErrorKind::Io))?),
                 git_dir: path(proxy.git_dir()),
                 locked: proxy.is_locked(),
@@ -907,7 +914,7 @@ impl RepositoryRead for GixRepository {
         configured
             .for_each_to_obtain_tree(&new, |change| {
                 changes.push(tree_change(change));
-                Ok::<_, std::convert::Infallible>(std::ops::ControlFlow::Continue(()))
+                Ok(std::ops::ControlFlow::Continue(()))
             })
             .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
         let copy_sources = changes
@@ -938,7 +945,7 @@ impl RepositoryRead for GixRepository {
                     {
                         changes.push(change);
                     }
-                    Ok::<_, std::convert::Infallible>(std::ops::ControlFlow::Continue(()))
+                    Ok(std::ops::ControlFlow::Continue(()))
                 })
                 .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?;
         }
@@ -1064,7 +1071,8 @@ fn attribute_semantics(
     for entry in index.entries() {
         merge_path_attribute_semantics(
             &mut stack,
-            gix::path::from_bstr(entry.path(&index)),
+            gix::path::from_bstr(entry.path(&index))
+                .map_err(|_| error(RepositoryErrorKind::InvalidInput))?,
             Some(entry.mode),
             &mut output,
         )?;
@@ -1196,26 +1204,14 @@ fn tracked_entries(
     Ok(output)
 }
 
-const fn map_status_init_error(error_value: &gix::status::into_iter::Error) -> RepositoryError {
-    match error_value {
-        gix::status::into_iter::Error::HeadTreeDiff(
-            gix::status::tree_index::Error::TreeIndexDiff(gix::diff::index::Error::IsSparse),
-        ) => error(RepositoryErrorKind::UnsupportedSemantics),
-        gix::status::into_iter::Error::Pathspec(_) => error(RepositoryErrorKind::InvalidInput),
-        gix::status::into_iter::Error::ConfigSkipHash(_)
-        | gix::status::into_iter::Error::PrepareSubmodules(_) => {
-            error(RepositoryErrorKind::MalformedConfig)
-        }
-        _ => error(RepositoryErrorKind::CorruptRepository),
-    }
-}
-
-const fn map_status_item_error(error_value: &gix::status::iter::Error) -> RepositoryError {
-    match error_value {
-        gix::status::iter::Error::TreeIndex(gix::status::tree_index::Error::TreeIndexDiff(
-            gix::diff::index::Error::IsSparse,
-        )) => error(RepositoryErrorKind::UnsupportedSemantics),
-        _ => error(RepositoryErrorKind::CorruptRepository),
+/// Sparse indexes are rejected before status runs, and pathspecs are validated
+/// by `tracked_entries`, so the remaining status failures are configuration or
+/// repository-content failures.
+fn map_status_error(status_error: &gix::Error) -> RepositoryError {
+    if is_config_error(status_error) {
+        error(RepositoryErrorKind::MalformedConfig)
+    } else {
+        error(RepositoryErrorKind::CorruptRepository)
     }
 }
 
@@ -1308,7 +1304,7 @@ fn collect_worktree_item(
         } => changes.push(worktree_rewrite(
             &source,
             &dirwalk_entry,
-            &dirwalk_entry_id,
+            dirwalk_entry_id.as_ref(),
             copy,
         )),
     }
@@ -1337,7 +1333,7 @@ fn collect_directory_entry(
 fn worktree_rewrite(
     source: &gix::status::index_worktree::RewriteSource,
     destination: &gix::dir::Entry,
-    destination_id: &gix::hash::ObjectId,
+    destination_id: Option<&gix::hash::ObjectId>,
     copy: bool,
 ) -> Change {
     Change {
@@ -1351,7 +1347,9 @@ fn worktree_rewrite(
         old_mode: None,
         new_mode: None,
         old_id: None,
-        new_id: (!destination_id.is_null()).then(|| object_id(destination_id)),
+        new_id: destination_id
+            .filter(|id| !id.is_null())
+            .map(|id| object_id(id)),
         index_flags: rewrite_source_flags(source),
     }
 }
@@ -1614,12 +1612,13 @@ fn lookup_prefix(
     let candidate = object_id_from_hex_prefix(value, hash)?;
     let prefix = gix::hash::Prefix::new(&candidate, value.len())
         .map_err(|_| error(RepositoryErrorKind::InvalidInput))?;
-    let options = gix::odb::store::init::Options {
-        object_hash: hash,
-        ..Default::default()
-    };
-    let database =
-        gix::odb::at_opts(objects_dir, [], options).map_err(|_| error(RepositoryErrorKind::Io))?;
+    let database = gix::odb::at_opts(
+        objects_dir,
+        hash,
+        [],
+        gix::odb::store::init::Options::default(),
+    )
+    .map_err(|_| error(RepositoryErrorKind::Io))?;
     match database
         .lookup_prefix(prefix, None)
         .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
@@ -1636,38 +1635,47 @@ fn read_options() -> gix::open::Options {
         .strict_config(true)
 }
 
-const fn map_open_error(open_error: &gix::open::Error) -> RepositoryError {
-    match open_error {
-        gix::open::Error::UnsafeGitDir { .. } => error(RepositoryErrorKind::UntrustedRepository),
-        gix::open::Error::Config(_) => error(RepositoryErrorKind::MalformedConfig),
-        gix::open::Error::NotARepository { .. } => error(RepositoryErrorKind::NotRepository),
-        gix::open::Error::Io(_) | gix::open::Error::EnvironmentAccessDenied(_) => {
-            error(RepositoryErrorKind::Io)
-        }
-        gix::open::Error::PrefixNotRelative(_) => error(RepositoryErrorKind::InvalidInput),
-    }
+/// Report whether a gix failure comes from repository configuration: a syntax
+/// error or a rejected configuration key.
+fn is_config_error(failure: &gix::Error) -> bool {
+    failure
+        .downcast_any_ref::<gix::config::parse::Error>()
+        .is_some()
+        || failure.metadata().any(|values| values.contains_key("key"))
 }
 
-const fn map_discover_error(discover_error: &gix::discover::Error) -> RepositoryError {
-    match discover_error {
-        gix::discover::Error::Open(error) => map_open_error(error),
-        gix::discover::Error::Discover(upwards_error) => match upwards_error {
-            gix::discover::upwards::Error::InvalidInput { .. }
-            | gix::discover::upwards::Error::NoMatchingCeilingDir => {
-                error(RepositoryErrorKind::InvalidInput)
-            }
-            gix::discover::upwards::Error::NoTrustedGitRepository { .. } => {
-                error(RepositoryErrorKind::UntrustedRepository)
-            }
-            gix::discover::upwards::Error::NoGitRepository { .. }
-            | gix::discover::upwards::Error::NoGitRepositoryWithinCeiling { .. }
-            | gix::discover::upwards::Error::NoGitRepositoryWithinFs { .. } => {
-                error(RepositoryErrorKind::NotRepository)
-            }
-            gix::discover::upwards::Error::CurrentDir(_)
-            | gix::discover::upwards::Error::InaccessibleDirectory { .. }
-            | gix::discover::upwards::Error::CheckTrust { .. } => error(RepositoryErrorKind::Io),
-        },
+/// Return the highest-precedence class gix raised explicitly, ignoring classes
+/// it infers from native I/O error kinds.
+fn explicit_class(failure: &gix::Error) -> Option<gix::error::Class> {
+    failure
+        .classify()
+        .filter(|classification| classification.error().is::<gix::error::Message>())
+        .map(|classification| classification.class())
+        .min()
+}
+
+fn map_open_error(open_error: &gix::Error) -> RepositoryError {
+    use gix::discover::upwards::Error as Upwards;
+    match open_error.downcast_any_ref::<Upwards>() {
+        Some(Upwards::NoTrustedGitRepository { .. }) => {
+            return error(RepositoryErrorKind::UntrustedRepository);
+        }
+        Some(
+            Upwards::NoGitRepository { .. }
+            | Upwards::NoGitRepositoryWithinCeiling { .. }
+            | Upwards::NoGitRepositoryWithinFs { .. },
+        ) => return error(RepositoryErrorKind::NotRepository),
+        Some(_) | None => {}
+    }
+    if is_config_error(open_error) {
+        return error(RepositoryErrorKind::MalformedConfig);
+    }
+    match explicit_class(open_error) {
+        Some(gix::error::Class::PermissionDenied) => {
+            error(RepositoryErrorKind::UntrustedRepository)
+        }
+        Some(gix::error::Class::NotFound) => error(RepositoryErrorKind::NotRepository),
+        _ => error(RepositoryErrorKind::Io),
     }
 }
 
@@ -1676,7 +1684,11 @@ const fn error(kind: RepositoryErrorKind) -> RepositoryError {
 }
 
 fn path(value: &Path) -> GitPath {
-    GitPath::new(gix::path::into_bstr(value).into_owned())
+    GitPath::new(
+        gix::path::into_bstr(value)
+            .expect("Unix paths convert to Git bytes without failure")
+            .into_owned(),
+    )
 }
 
 fn hash_kind(kind: gix::hash::Kind) -> ObjectHash {
@@ -1789,9 +1801,13 @@ mod tests {
     #[test]
     fn unsafe_repository_errors_do_not_render_the_path() {
         let secret_path = PathBuf::from("/private/credential-bearing/repository");
-        let error = map_open_error(&gix::open::Error::UnsafeGitDir {
-            path: secret_path.clone(),
-        });
+        let error = map_open_error(
+            &gix::error::permission_denied(format!(
+                "The git directory at \"{}\" is considered unsafe as it's not owned by the current user.",
+                secret_path.display()
+            ))
+            .permission_denied_error(),
+        );
 
         assert_eq!(error.kind(), RepositoryErrorKind::UntrustedRepository);
         assert!(

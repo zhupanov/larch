@@ -1304,8 +1304,7 @@ fn valid_rating(object: &serde_json::Map<String, Value>) -> Option<(String, Stri
     let rationale = object
         .get("rationale")
         .and_then(Value::as_str)
-        .map(sanitize_rationale)
-        .unwrap_or_default();
+        .map_or_default(sanitize_rationale);
     (["TRIVIAL", "MODERATE", "HARD"].contains(&predicted.as_str())
         && ["low", "medium", "high"].contains(&confidence.as_str())
         && !rationale.trim().is_empty())
@@ -1387,8 +1386,7 @@ fn materialize_design_panel_manifest(round_dir: &Path) -> Result<i64, String> {
         round_dir
             .parent()
             .and_then(Path::parent)
-            .map(|path| path.join("plan-review-slots.ndjson"))
-            .unwrap_or_default()
+            .map_or_default(|path| path.join("plan-review-slots.ndjson"))
     };
     let mut output = String::new();
     let mut count = 0;
@@ -1435,9 +1433,7 @@ fn append_json_field(output: &mut String, key: &str, value: &str, comma: bool) {
 }
 
 fn json_string(value: &str) -> String {
-    serde_json::to_string(value)
-        .map(|value| ensure_ascii_json(&value))
-        .unwrap_or_default()
+    serde_json::to_string(value).map_or_default(|value| ensure_ascii_json(&value))
 }
 
 fn count_panel_manifest(path: &Path) -> i64 {
@@ -1479,8 +1475,7 @@ fn design_collector(round_dir: &Path, failure_count: i64) -> String {
         round_dir
             .parent()
             .and_then(Path::parent)
-            .map(|path| path.join("collector-results.env"))
-            .unwrap_or_default()
+            .map_or_default(|path| path.join("collector-results.env"))
     };
     let records: Vec<String> = collector_records(&read_text(&source))
         .into_iter()
@@ -1894,8 +1889,7 @@ fn token_count(value: Option<&Value>) -> Result<i64, ()> {
             .trim()
             .replace(',', "")
             .parse::<f64>()
-            .map(legacy_float_to_i64)
-            .unwrap_or(0),
+            .map_or(0, legacy_float_to_i64),
         _other => 0,
     };
     (value >= 0).then_some(value).ok_or(())
@@ -2286,8 +2280,7 @@ fn attribution_labels(round_dirs: &[PathBuf]) -> BTreeSet<String> {
             directory
                 .parent()
                 .and_then(Path::parent)
-                .map(|path| path.join("plan-review-prune-label-map.tsv"))
-                .unwrap_or_default(),
+                .map_or_default(|path| path.join("plan-review-prune-label-map.tsv")),
         ] {
             for line in read_lines(Some(&map)) {
                 if let Some((_slot, label)) = line.split_once('\t')

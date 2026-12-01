@@ -241,10 +241,9 @@ mod design_finalize_commands_tests {
     #[test]
     fn plan_composition_helpers_cover_headers_trailers_and_acceptance() {
         let (_sandbox, design, _plugin) = fixture();
-        assert!(
-            split_plan_body_and_trailers(strings(&["one\n", "two\n"]))
-                .1
-                .is_empty()
+        assert_eq!(
+            split_plan_body_and_trailers(strings(&["one\n", "two\n"])).1,
+            [] as [std::string::String; 0]
         );
         let (body, trailers) =
             split_plan_body_and_trailers(strings(&["## Plan\n", "Body.\n", "diff_lines: 7\n"]));
@@ -262,7 +261,10 @@ mod design_finalize_commands_tests {
             "diff_added=10\ndiff_deleted=no\nmechanical_churn=true\nmechanical_churn=maybe\noversize_override=operator\nunknown=value\n",
         );
         assert_eq!(optional_trailer_lines(&optional).len(), 3);
-        assert!(optional_trailer_lines(&design.join("missing")).is_empty());
+        assert_eq!(
+            optional_trailer_lines(&design.join("missing")),
+            [] as [std::string::String; 0]
+        );
         let (peeled_body, peeled) = peel_optional_trailers(strings(&[
             "Body\n",
             "diff_added: 2\n",
@@ -272,16 +274,14 @@ mod design_finalize_commands_tests {
         assert_eq!(peeled_body, strings(&["Body\n"]));
         assert_eq!(peeled.len(), 2);
 
-        assert!(
-            trailers_from_sidecars(&design, strings(&["Body\n"]))
-                .1
-                .is_empty()
+        assert_eq!(
+            trailers_from_sidecars(&design, strings(&["Body\n"])).1,
+            [] as [std::string::String; 0]
         );
         write(design.join("diff-lines.txt"), "not-a-number\n");
-        assert!(
-            trailers_from_sidecars(&design, strings(&["Body\n"]))
-                .1
-                .is_empty()
+        assert_eq!(
+            trailers_from_sidecars(&design, strings(&["Body\n"])).1,
+            [] as [std::string::String; 0]
         );
         write(design.join("diff-lines.txt"), "42\n");
         assert_eq!(
@@ -461,7 +461,7 @@ mod design_finalize_commands_tests {
         write(design.join(".step3-review-result.env"), "review-result\n");
         assert_eq!(
             step5c_input_fingerprint(&design),
-            format!("{:x}", Sha256::digest(b"review-result\n"))
+            larch_core::hex_lower(&Sha256::digest(b"review-result\n"))
         );
         assert_eq!(
             step5c_input_fingerprint_with(&design, |_| {
@@ -507,7 +507,7 @@ mod design_finalize_commands_tests {
         drop(calls);
 
         write(design.join(".step3-review-result.env"), "review-result\n");
-        let expected = format!("{:x}", Sha256::digest(b"review-result\n"));
+        let expected = larch_core::hex_lower(&Sha256::digest(b"review-result\n"));
         let runner = QueueRunner::new([
             child(0, &resolved, ""),
             child(0, "BGJOB_STATUS=STARTED STEP=design-step5c PGID=10\n", ""),

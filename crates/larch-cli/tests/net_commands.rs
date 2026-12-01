@@ -23,7 +23,7 @@ fn forced_offline_probe_waits_to_the_ceiling_without_extra_attempts() {
         String::from_utf8(output.stdout).expect("UTF-8 stdout"),
         "NET_ONLINE=false\nNET_PROBE_ATTEMPT_COUNT=1\nNET_WAIT_SECONDS=1\n"
     );
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, [] as [u8; 0]);
     assert!(started.elapsed() >= Duration::from_millis(900));
 }
 

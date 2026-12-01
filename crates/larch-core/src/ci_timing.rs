@@ -439,7 +439,7 @@ fn archive_log_entries(archive: &WorkflowLogArchive) -> Result<Vec<ArchiveLogEnt
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_owned();
+        let name = entry.name().map_err(|_| ())?.into_owned();
         if name.len() > MAX_ARCHIVE_ENTRY_NAME_BYTES {
             return Err(());
         }

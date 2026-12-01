@@ -519,8 +519,7 @@ fn postplan_emit_run(
 
     let plan_path = design_tmpdir.join("plan.txt");
     let entry_plan_bytes = fs::read(&plan_path).unwrap_or_default();
-    let plan_empty =
-        !plan_path.is_file() || fs::metadata(&plan_path).map(|m| m.len()).unwrap_or(0) == 0;
+    let plan_empty = !plan_path.is_file() || fs::metadata(&plan_path).map_or(0, |m| m.len()) == 0;
     if plan_empty {
         kv.set("POSTPLAN_EMIT_STATUS", "missing-plan");
         postplan_flush(out, &result_env, &kv);
@@ -1705,14 +1704,13 @@ fn folded_step2a_sentinel_prep(design_tmpdir: &Path) -> i32 {
     }
 
     let approach_conflict = approach.exists()
-        && approach.metadata().map(|m| m.len()).unwrap_or(0) > 0
+        && approach.metadata().map_or(0, |m| m.len()) > 0
         && !exact_line_file(&approach, no_sketches)
         && !legacy_no_sketches;
     let contested_conflict = contested.exists()
-        && contested.metadata().map(|m| m.len()).unwrap_or(0) > 0
+        && contested.metadata().map_or(0, |m| m.len()) > 0
         && !exact_line_file(&contested, no_contested);
-    let dialectic_conflict =
-        dialectic.exists() && dialectic.metadata().map(|m| m.len()).unwrap_or(0) > 0;
+    let dialectic_conflict = dialectic.exists() && dialectic.metadata().map_or(0, |m| m.len()) > 0;
     if approach_conflict || contested_conflict || dialectic_conflict {
         eprintln!(
             "**⚠ Step 2a: sentinel repair refused: non-sentinel artifacts already exist. Inspect before continuing.**"
@@ -1894,7 +1892,7 @@ fn reset_step2b_drafter_artifacts(design_tmpdir: &Path) {
 
 fn validate_step2b_drafter_feature_description(design_tmpdir: &Path) -> i32 {
     let feature = design_tmpdir.join("feature-description.txt");
-    if !feature.is_file() || feature.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+    if !feature.is_file() || feature.metadata().map_or(0, |m| m.len()) == 0 {
         eprintln!(
             "**⚠ 2b: feature-description.txt missing or empty; repair Step 0 init before drafting the plan.**"
         );
@@ -1975,7 +1973,7 @@ fn run_step2b_external_drafter(
 /// `_append_codex_token_sidecars`: best-effort codex token accounting.
 fn append_codex_token_sidecars(design_tmpdir: &Path, plugin_root: &Path) {
     let token_record = design_tmpdir.join("step2b-drafter-status.txt.token-record");
-    if !token_record.is_file() || token_record.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+    if !token_record.is_file() || token_record.metadata().map_or(0, |m| m.len()) == 0 {
         return;
     }
     let append = run_larch(
@@ -2045,7 +2043,7 @@ fn read_step2b_drafter_result(design_tmpdir: &Path, drafter_rc: i32) -> DrafterR
     };
     let structural_ok = drafter_rc == 0
         && plan_path.is_file()
-        && plan_path.metadata().map(|m| m.len()).unwrap_or(0) > 0
+        && plan_path.metadata().map_or(0, |m| m.len()) > 0
         && terminal_diff_lines(&plan_text).is_some()
         && status_text.contains("PLAN_WRITTEN=true");
     DrafterResult {
@@ -2104,7 +2102,7 @@ fn detect_step2b_drafter_dirty_block(design_tmpdir: &Path) -> DirtyState {
             };
         }
     } else if baseline.is_file()
-        && baseline.metadata().map(|m| m.len()).unwrap_or(0) > 0
+        && baseline.metadata().map_or(0, |m| m.len()) > 0
         && git_status_porcelain().is_some_and(|current| current != read_lossy(&baseline))
     {
         return DirtyState {
@@ -2483,7 +2481,7 @@ fn compose_drafter_prompt(design_tmpdir: &Path, plugin_root: &Path) {
         "- A dialectic candidate requires two concrete approaches and a material, non-obvious tradeoff. Do not classify scope questions, naming/style choices, or internal implementation preferences as dialectic candidates.".to_owned(),
         "- Cap dialectic candidates at the top 1-2 decisions. Use JSON with decisions[] entries containing id, title, option_a, option_b, tradeoff, drafter_pick (option_a or option_b), and why_this_matters.".to_owned(),
         "- Dialectic candidates are advisory and are promoted only after postplan succeeds; dialectic-resolutions.md remains an empty legacy placeholder for this clarifier flow.".to_owned(),
-        format!("- Write a best-effort dynamic plan-review archetype scout block after the plan. Use {{\"archetypes\":[]}} when static reviewers suffice. The launcher validates, filters, caps, and materializes this block; invalid post-plan scout output is ignored."),
+        "- Write a best-effort dynamic plan-review archetype scout block after the plan. Use {\"archetypes\":[]} when static reviewers suffice. The launcher validates, filters, caps, and materializes this block; invalid post-plan scout output is ignored.".to_string(),
         "- Scout and dialectic sentinels inside the summary or plan are fatal format errors. Never put LARCH_SCOUT_* or LARCH_DIALECTIC_* markers in the plan body.".to_owned(),
         String::new(),
         "Readability style (trusted):".to_owned(),
@@ -2539,7 +2537,7 @@ fn compose_drafter_prompt(design_tmpdir: &Path, plugin_root: &Path) {
         ("brainstorm.md", "Untrusted brainstorm:", "brainstorm"),
     ] {
         let path = design_tmpdir.join(filename);
-        if path.is_file() && path.metadata().map(|m| m.len()).unwrap_or(0) > 0 {
+        if path.is_file() && path.metadata().map_or(0, |m| m.len()) > 0 {
             lines.push(String::new());
             lines.push(heading.to_owned());
             lines.push(untrusted_file_block_trimmed(tag, &path));
@@ -2570,7 +2568,7 @@ fn compose_drafter_prompt(design_tmpdir: &Path, plugin_root: &Path) {
     }
     let outline = design_tmpdir.join("design-outline.md");
     if outline.is_file()
-        && outline.metadata().map(|m| m.len()).unwrap_or(0) > 0
+        && outline.metadata().map_or(0, |m| m.len()) > 0
         && design_tmpdir.join(".outline-approved").is_file()
     {
         lines.push(String::new());
@@ -3068,8 +3066,11 @@ mod tests {
             false,
         );
         assert!(!decision.inline_retry_scheduled);
-        assert!(decision.touches.is_empty());
-        assert!(decision.writes.is_empty());
+        assert_eq!(decision.touches, [] as [std::path::PathBuf; 0]);
+        assert_eq!(
+            decision.writes,
+            [] as [(std::path::PathBuf, std::string::String); 0]
+        );
     }
 
     #[test]
@@ -4028,7 +4029,7 @@ mod tests {
 
     #[test]
     fn postplan_emit_entrypoint_help_succeeds() {
-        assert!(postplan_emit(&["--help".into()]) == ExitCode::SUCCESS);
+        assert_eq!(postplan_emit(&["--help".into()]), ExitCode::SUCCESS);
     }
 
     #[test]

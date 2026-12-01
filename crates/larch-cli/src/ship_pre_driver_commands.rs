@@ -431,8 +431,7 @@ fn run_governance_refresh(tmpdir: &Path) -> Result<GovernanceRefreshReport, Stri
         &String::from_utf8_lossy(output.stdout()),
         ParseOptions::legacy(),
     )
-    .map(|document| document.select(DuplicatePolicy::Last))
-    .unwrap_or_default();
+    .map_or_default(|document| document.select(DuplicatePolicy::Last));
     let refreshed = output.status().success()
         && published.get("PLAN_RECEIPT_REFRESHED").map(String::as_str) == Some("true")
         && published.get("PLAN_RECEIPT_BASE_SHA").map(String::as_str)
@@ -631,7 +630,7 @@ pub fn pre_driver(arguments: &[OsString]) -> ExitCode {
     );
     let oos_rc = forward_child_to_stderr(&oos);
     if oos_rc != 0 {
-        let security_sidecar = oos.as_ref().ok().is_some_and(|output| {
+        let security_sidecar = oos.as_ref().is_ok_and(|output| {
             serde_json::from_slice::<serde_json::Value>(output.stdout())
                 .ok()
                 .and_then(|value| {
@@ -843,18 +842,11 @@ fn run_rebase_command(cwd: &Path, remote: &str, no_push: bool) -> RebaseCommandR
                 &String::from_utf8_lossy(output.stdout()),
                 ParseOptions::legacy(),
             )
-            .map(|document| document.select(DuplicatePolicy::Last))
-            .unwrap_or_default();
+            .map_or_default(|document| document.select(DuplicatePolicy::Last));
             let stderr = String::from_utf8_lossy(output.stderr());
             let detail = [
-                fields
-                    .get("REBASE_ERROR")
-                    .map(String::as_str)
-                    .unwrap_or_default(),
-                fields
-                    .get("PUSH_ERROR")
-                    .map(String::as_str)
-                    .unwrap_or_default(),
+                fields.get("REBASE_ERROR").map_or_default(String::as_str),
+                fields.get("PUSH_ERROR").map_or_default(String::as_str),
                 stderr.trim(),
             ]
             .into_iter()
@@ -890,10 +882,7 @@ fn run_rebase_command(cwd: &Path, remote: &str, no_push: bool) -> RebaseCommandR
 
 fn validate_checkout(cwd: &Path, state: &BTreeMap<String, String>) -> Option<String> {
     let branch = current_branch_from(cwd);
-    let expected_branch = state
-        .get("BRANCH_NAME")
-        .map(String::as_str)
-        .unwrap_or_default();
+    let expected_branch = state.get("BRANCH_NAME").map_or_default(String::as_str);
     if branch.as_deref() != Some(expected_branch) {
         return Some(format!(
             "checked-out branch {} does not match ship-pr-state.sh BRANCH_NAME {}",
@@ -915,7 +904,7 @@ fn validate_checkout(cwd: &Path, state: &BTreeMap<String, String>) -> Option<Str
         .ok()
         .filter(|output| output.status().success())
         .map(|output| String::from_utf8_lossy(output.stdout()).trim().to_owned());
-    let expected_repo = state.get("REPO").map(String::as_str).unwrap_or_default();
+    let expected_repo = state.get("REPO").map_or_default(String::as_str);
     if resolved.as_deref() != Some(expected_repo) {
         return Some(format!(
             "checked-out repo {} does not match ship-pr-state.sh REPO {}",
@@ -1201,10 +1190,7 @@ fn read_route_result(tmpdir: &Path) -> Result<(i32, BTreeMap<String, String>), S
     if fields.get("STEP").map(String::as_str) != Some(SHIP_STEP) {
         return Err("bgjob result env has an unexpected step".to_owned());
     }
-    let raw_rc = fields
-        .get("BGJOB_RC")
-        .map(String::as_str)
-        .unwrap_or_default();
+    let raw_rc = fields.get("BGJOB_RC").map_or_default(String::as_str);
     if matches!(raw_rc, "timeout" | "orphaned") {
         return Err(format!("bgjob result blocks route-exit: BGJOB_RC={raw_rc}"));
     }
@@ -1342,7 +1328,7 @@ fn write_route_handoff(
         ("FAILED_RUN_ID", "FAILED_RUN_ID"),
         ("NEEDS_USER_REASON", "NEEDS_USER_REASON"),
     ] {
-        let value = safe_line(fields.get(source).map(String::as_str).unwrap_or_default());
+        let value = safe_line(fields.get(source).map_or_default(String::as_str));
         if !value.is_empty() {
             lines.push(format!("{target}={value}"));
         }
@@ -1363,12 +1349,7 @@ fn write_route_handoff(
             .unwrap_or(0)
             .max(0);
         lines.push(format!("FAILED_JOBS_COUNT={failed}"));
-        let errors = safe_line(
-            fields
-                .get("CI_ERRORS_FILE")
-                .map(String::as_str)
-                .unwrap_or_default(),
-        );
+        let errors = safe_line(fields.get("CI_ERRORS_FILE").map_or_default(String::as_str));
         lines.push(format!("CI_ERRORS_FILE={errors}"));
         if errors.is_empty() {
             lines.push(format!(
@@ -1376,8 +1357,7 @@ fn write_route_handoff(
                 safe_line(
                     fields
                         .get("CI_ERRORS_DISTILL_CLASS")
-                        .map(String::as_str)
-                        .unwrap_or_default()
+                        .map_or_default(String::as_str)
                 )
             ));
         }
@@ -1488,11 +1468,7 @@ fn normalize_handoff(tmpdir: &Path) -> Result<String, String> {
         .map_err(|_| "missing or unsafe .ship-route-exit-handoff.env".to_owned())?;
     let fields =
         parse_fields(&text, false).map_err(|key| format!("duplicate handoff key: {key}"))?;
-    let raw = match fields
-        .get("NEXT_ACTION")
-        .map(String::as_str)
-        .unwrap_or_default()
-    {
+    let raw = match fields.get("NEXT_ACTION").map_or_default(String::as_str) {
         "invariants-assessment" => "invariants".to_owned(),
         "guidelines-assessment" => "guidelines".to_owned(),
         "assessments" => assessment_detail(tmpdir, &fields)?,
@@ -1584,8 +1560,7 @@ fn parse_fields(text: &str, reject_malformed: bool) -> Result<BTreeMap<String, S
 fn read_kv(path: &Path) -> BTreeMap<String, String> {
     read_universal_newlines(path)
         .and_then(|text| KvDocument::parse(&text, ParseOptions::legacy()).ok())
-        .map(|document| document.select(DuplicatePolicy::First))
-        .unwrap_or_default()
+        .map_or_default(|document| document.select(DuplicatePolicy::First))
 }
 
 fn read_confined_regular(path: &Path, root: &Path) -> Result<String, String> {

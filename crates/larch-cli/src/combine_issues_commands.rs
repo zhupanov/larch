@@ -91,8 +91,7 @@ fn parsed(
 fn value(command: &ParsedCommandLine, name: &str) -> String {
     command
         .value(name)
-        .map(|item| item.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|item| item.to_string_lossy().into_owned())
 }
 
 fn failure(message: impl AsRef<str>) -> ExitCode {
@@ -1187,21 +1186,19 @@ fn close_eligible(arguments: &[OsString]) -> ExitCode {
     let mut eligible: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut ineligible = Vec::new();
     for (source, hosts) in &mapping {
-        let mut active: Vec<String> = reasons
-            .get(source)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|reason| !reason.starts_with("inherited_exception_rejected:"))
-            .collect();
+        let has_active_reason = hosts.len() != 1
+            || reasons.get(source).is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|reason| !reason.starts_with("inherited_exception_rejected:"))
+            });
         if hosts.len() != 1 {
-            active.push("multi_combined_host_closure_unsupported".to_owned());
             reasons
                 .entry(*source)
                 .or_default()
                 .push("multi_combined_host_closure_unsupported".to_owned());
         }
-        if blocked_sources.contains(source) || !active.is_empty() {
+        if blocked_sources.contains(source) || has_active_reason {
             ineligible.push(*source);
         } else {
             eligible.entry(hosts[0]).or_default().push(*source);
@@ -1758,11 +1755,9 @@ fn apply(arguments: &[OsString]) -> ExitCode {
         let created = create_with_rollback(service, cancellation, &authorization, &request)
             .await
             .map_err(|(error, rollback)| {
-                let rollback = rollback
-                    .map(|(issue, outcome)| {
-                        format!("; orphan #{issue} rollback={}", outcome.is_ok())
-                    })
-                    .unwrap_or_default();
+                let rollback = rollback.map_or_default(|(issue, outcome)| {
+                    format!("; orphan #{issue} rollback={}", outcome.is_ok())
+                });
                 format!("{}{}", error.message(), rollback)
             })?;
         let mut applied = 0_usize;

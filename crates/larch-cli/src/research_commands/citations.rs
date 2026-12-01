@@ -476,7 +476,6 @@ fn render_credibility_block(hosts: &[String]) -> String {
 const USAGE: &str = "Usage: validate-citations --report <path> --output <path> --tmpdir <path> [--budget-seconds N] [--per-fetch-timeout N] [--max-claims N]";
 
 /// Execute `research validate-citations`.
-#[must_use]
 pub fn run(arguments: &[OsString]) -> ExitCode {
     if super::is_help(arguments) {
         println!("{USAGE}");

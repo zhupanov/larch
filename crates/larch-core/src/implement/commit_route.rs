@@ -598,7 +598,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tmp");
         let missing = dir.path().join("absent");
         assert_eq!(read_redacted_message(&missing), "");
-        assert!(read_nul_pathspec(&missing).is_empty());
+        assert_eq!(read_nul_pathspec(&missing), [] as [std::string::String; 0]);
         assert!(!path_readable_nonempty(&missing));
     }
 
@@ -621,6 +621,9 @@ mod tests {
         let additions = step3_self_edit_additions(&tmpdir, &repo, &["fixed.rs".to_owned()]);
         assert_eq!(additions, vec!["fixed.rs".to_owned()]);
         // A path outside the dirty set is not unioned back in.
-        assert!(step3_self_edit_additions(&tmpdir, &repo, &[]).is_empty());
+        assert_eq!(
+            step3_self_edit_additions(&tmpdir, &repo, &[]),
+            [] as [std::string::String; 0]
+        );
     }
 }

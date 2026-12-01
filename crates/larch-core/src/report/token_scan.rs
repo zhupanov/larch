@@ -752,9 +752,8 @@ pub fn claude_usage_rows(
             ..TokenUsageRow::default()
         };
         let request_id = truthy_text(row.get("requestId"));
-        let message_id = object_field(row, "message")
-            .map(|message| truthy_text(message.get("id")))
-            .unwrap_or_default();
+        let message_id =
+            object_field(row, "message").map_or_default(|message| truthy_text(message.get("id")));
         let fingerprint = if request_id.is_empty() && message_id.is_empty() {
             format!("{input}/{cache_read}/{cache5}/{cache1}/{output}")
         } else {
@@ -1397,7 +1396,7 @@ pub fn run_log_ledger_path(run_dir: &Path) -> Option<PathBuf> {
     {
         let session_id = String::from_utf8_lossy(&bytes).trim().to_owned();
         if !session_id.is_empty() {
-            let digest = format!("{:x}", Sha256::digest(session_id.as_bytes()));
+            let digest = crate::hex_lower(&Sha256::digest(session_id.as_bytes()));
             let ledger = run_dir.join(format!("larch-tokens-{digest}.jsonl"));
             if is_regular_file(&ledger) {
                 return Some(ledger);
@@ -1695,8 +1694,7 @@ pub fn run_record(
         .manifest()
         .field("model_roster")
         .and_then(Value::as_object)
-        .map(|roster| truthy_text(roster.get("main")))
-        .unwrap_or_default();
+        .map_or_default(|roster| truthy_text(roster.get("main")));
     Some(TokenRunRecord {
         number,
         title: if title.is_empty() {

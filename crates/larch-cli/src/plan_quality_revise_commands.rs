@@ -67,7 +67,7 @@ fn sha256_file(path: &Path) -> String {
     if let Ok(bytes) = fs::read(path) {
         hasher.update(bytes);
     }
-    format!("{:x}", hasher.finalize())
+    larch_core::hex_lower(&hasher.finalize())
 }
 
 fn binary_arg(value: &str, binary: &str) -> String {
@@ -1482,13 +1482,13 @@ mod tests {
         let replacement =
             extract_file_replacement("## Plan\n### NEW: a\n\nbody\n\ndiff_lines: 1\n");
         assert!(replacement.contains("diff_lines: 1"));
-        assert!(extract_file_replacement("no plan here").is_empty());
+        assert_eq!(extract_file_replacement("no plan here"), "");
 
         let patch =
             extract_unified_diff("--- a/plan.txt\n+++ b/plan.txt\n@@\n-a\n+b\n```\ntrailer\n");
         assert!(validate_unified_headers(&patch));
         assert!(!validate_unified_headers("bad"));
-        assert!(extract_unified_diff("no diff").is_empty());
+        assert_eq!(extract_unified_diff("no diff"), "");
 
         let findings = root.join("findings.md");
         let feature = root.join("feature.txt");

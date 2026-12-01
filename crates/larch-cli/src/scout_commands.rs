@@ -134,9 +134,7 @@ fn file_size(path: &Path) -> u64 {
 }
 
 fn read_lossy(path: &Path) -> String {
-    fs::read(path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
+    fs::read(path).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Publish `text` through a same-directory temporary, matching the retired
@@ -150,8 +148,7 @@ fn publish_text(path: &Path, text: &str) -> Result<(), String> {
     }
     let name = path
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let temporary = path.with_file_name(format!("{name}.tmp.{}", std::process::id()));
     fs::write(&temporary, text).map_err(|error| error.to_string())?;
     fs::rename(&temporary, path).map_err(|error| error.to_string())
@@ -329,8 +326,7 @@ fn refuse(prefix: &str, error: &UsageError) -> ExitCode {
 fn option(parsed: &ParsedCommandLine, name: &str) -> String {
     parsed
         .value(name)
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 fn option_or(parsed: &ParsedCommandLine, name: &str, default: &str) -> String {

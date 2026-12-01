@@ -809,8 +809,7 @@ fn python_suffix(name: &str) -> &str {
 /// Return the file name the way `pathlib.PurePath.name` does.
 fn basename(path: &Path) -> String {
     path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|name| name.to_string_lossy().into_owned())
 }
 
 fn one_line(text: &str) -> String {
@@ -866,7 +865,7 @@ mod tests {
             vec![&b"a"[..], &b"b"[..], &b"c"[..], &b"d"[..]]
         );
         assert_eq!(universal_lines(b"a\n"), vec![&b"a"[..]]);
-        assert!(universal_lines(b"").is_empty());
+        assert_eq!(universal_lines(b""), [] as [&[u8]; 0]);
     }
 
     #[test]

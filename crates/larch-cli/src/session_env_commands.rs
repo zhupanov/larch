@@ -1063,7 +1063,7 @@ fn environment_value(key: &str) -> String {
 }
 
 fn text(value: Option<&OsStr>) -> String {
-    value.map(text_of).unwrap_or_default()
+    value.map_or_default(text_of)
 }
 
 fn text_of(value: &OsStr) -> String {

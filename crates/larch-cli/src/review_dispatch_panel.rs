@@ -96,8 +96,7 @@ impl PanelOptions {
         let value = |name: &str| {
             parsed
                 .value(name)
-                .map(|value| value.to_string_lossy().into_owned())
-                .unwrap_or_default()
+                .map_or_default(|value| value.to_string_lossy().into_owned())
         };
         let mode = value("--mode");
         let review_tmpdir = PathBuf::from(value("--review-tmpdir"));
@@ -715,8 +714,8 @@ fn synthesize_dynamic_rows(
                     .saturating_add(archetype.prompt_body.len()),
                 output.prompt,
             ),
-            Ok(_output) => (read_payload_bytes(&payload_sidecar), body.clone()),
-            _ => (0, body.clone()),
+            Ok(_output) => (read_payload_bytes(&payload_sidecar), body),
+            _ => (0, body),
         };
         write_required(&prompt, &prompt_text)?;
         for (tool, default_model) in panel_tools(options) {
@@ -1137,13 +1136,12 @@ fn implement_scout_status() -> (Option<PathBuf>, String) {
     };
     let status = fs::read_to_string(directory.join("step2-scout-coder-status.env"))
         .ok()
-        .map(|text| {
+        .map_or_default(|text| {
             parse_dispatch_kv(&text)
                 .get("SCOUT_CODER_STATUS")
                 .cloned()
                 .unwrap_or_default()
-        })
-        .unwrap_or_default();
+        });
     (Some(directory), status)
 }
 

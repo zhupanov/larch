@@ -97,7 +97,7 @@ fn parse(arguments: &[OsString]) -> Result<Request, &'static str> {
     if let Some(error) = parsed.error() {
         eprintln!("{USAGE}\n{PROGRAM}: error: {error}"); return Err("usage");
     }
-    let value = |name| parsed.value(name).map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
+    let value = |name| parsed.value(name).map_or_default(|value| value.to_string_lossy().into_owned());
     let raw_pr = value("--pr");
     let number = parse_python_int(&raw_pr).ok_or_else(|| {
         eprintln!("{USAGE}\n{PROGRAM}: error: argument --pr: invalid int value: '{raw_pr}'");
@@ -120,8 +120,7 @@ fn reconcile(request: &Request) -> Result<(), String> {
     let session = read_layer(&tmpdir, "session-env.sh", true)?;
     let run_id = session
         .get("LARCH_RUN_ID")
-        .map(String::as_str)
-        .unwrap_or_default()
+        .map_or_default(String::as_str)
         .trim();
     validate_run_id(run_id).map_err(|_| "invalid-run-id".to_owned())?;
     validate_run_identity(run_id, [&ship, &finalize, &session])?;

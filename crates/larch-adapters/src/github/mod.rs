@@ -580,7 +580,7 @@ mod tests {
         // metadata JSON), and it must not add a second user-agent (Octocrab
         // already sets one; a duplicate User-Agent makes the release-assets CDN
         // reject the download with HTTP 400 "invalid header name").
-        assert!(OctocrabGitHubService::download_headers().is_empty());
+        assert_eq!(OctocrabGitHubService::download_headers().as_slice(), []);
         // The API client keeps the JSON Accept it needs.
         assert!(
             OctocrabGitHubService::required_headers()

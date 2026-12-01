@@ -334,8 +334,8 @@ fn tally_restores_neutralized_reviewer_from_a_valid_proposer_map() {
     fs::write(
         &proposer_map,
         format!(
-            "# neutral_ballot_sha256={:x}\nitem_id\treviewer\treviewer_line\nFINDING_1\talice-output.txt\t- **Reviewer**: alice-output.txt\n",
-            Sha256::digest(ballot_text.as_bytes())
+            "# neutral_ballot_sha256={}\nitem_id\treviewer\treviewer_line\nFINDING_1\talice-output.txt\t- **Reviewer**: alice-output.txt\n",
+            larch_core::hex_lower(&Sha256::digest(ballot_text.as_bytes()))
         ),
     )
     .expect("write proposer map");
@@ -452,10 +452,9 @@ fn tally_reroutes_high_severity_neutral_findings_to_oos() {
     assert!(!tally.contains("FINDING_1_REJECTED_SUBTYPE"));
     let oos = fs::read_to_string(review.join("oos.md")).expect("read OOS artifact");
     assert!(oos.contains("neutral-rescued"));
-    assert!(
+    assert_eq!(
         fs::read_to_string(review.join("rejected-findings.md"))
-            .expect("read rejected artifact")
-            .is_empty()
+            .expect("read rejected artifact"), ""
     );
 }
 
@@ -979,8 +978,8 @@ fn tally_restores_neutralized_proposer_and_rejects_missing_map_rows() {
     fs::write(
         &map_path,
         format!(
-            "# neutral_ballot_sha256={:x}\nFINDING_1\tCodex-Structure\t- **Reviewer**: Codex-Structure\n",
-            Sha256::digest(ballot.as_bytes())
+            "# neutral_ballot_sha256={}\nFINDING_1\tCodex-Structure\t- **Reviewer**: Codex-Structure\n",
+            larch_core::hex_lower(&Sha256::digest(ballot.as_bytes()))
         ),
     )
     .expect("write proposer map");
@@ -1019,8 +1018,8 @@ fn tally_restores_neutralized_proposer_and_rejects_missing_map_rows() {
     fs::write(
         &invalid_map,
         format!(
-            "# neutral_ballot_sha256={:x}\n",
-            Sha256::digest(ballot.as_bytes())
+            "# neutral_ballot_sha256={}\n",
+            larch_core::hex_lower(&Sha256::digest(ballot.as_bytes()))
         ),
     )
     .expect("write invalid proposer map");
@@ -1319,10 +1318,9 @@ fn tally_requires_manual_adjudication_when_all_three_slots_are_narrative_only() 
     assert!(tally.contains("Panel tier: main-agent-required"));
     assert!(tally.contains("3 reviewer slot(s) emitted narrative-only output"));
     assert!(tally.contains("3 voter slot(s) emitted narrative-only output"));
-    assert!(
+    assert_eq!(
         fs::read_to_string(parent.join("oos-accepted-review.md"))
-            .expect("read parent OOS output")
-            .is_empty()
+            .expect("read parent OOS output"), ""
     );
 }
 

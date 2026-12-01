@@ -123,7 +123,7 @@ mod publication_tests {
             ]))
         })
         .expect("issue-prepare succeeds");
-        assert!(server.finish().expect("stub finished").len() == 1);
+        assert_eq!(server.finish().expect("stub finished").len(), 1);
 
         assert_eq!(
             prepared.metadata.debating_title,

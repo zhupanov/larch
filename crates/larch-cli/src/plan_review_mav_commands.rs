@@ -672,7 +672,6 @@ fn run_post(runtime: &MavRuntime<'_>, state: &mut BTreeMap<String, String>) -> E
 }
 
 /// Run the deferred Step 3 `MainAgent` transaction.
-#[must_use]
 pub fn run(arguments: &[OsString]) -> ExitCode {
     let options = match parse_options(arguments) {
         Ok(Some(options)) => options,

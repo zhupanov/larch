@@ -672,7 +672,7 @@ pub fn candidate_evidence(
             Some((overlap, position))
         })
         .collect();
-    ranked_issues.sort_by(|left, right| right.0.cmp(&left.0));
+    ranked_issues.sort_by_key(|left| std::cmp::Reverse(left.0));
     let issue_candidates = ranked_issues
         .into_iter()
         .filter_map(|(_, position)| issues.get(position).cloned());

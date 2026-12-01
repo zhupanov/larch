@@ -483,7 +483,7 @@ mod tests {
             &mut |msg| warnings.push(msg),
         );
         assert_eq!(got, "header\nSAFE\nfooter\n");
-        assert!(warnings.is_empty());
+        assert_eq!(warnings, [] as [std::string::String; 0]);
         assert!(!got.contains("still-inside"));
         assert!(!got.contains("<!-- report-end --> mid-line"));
     }

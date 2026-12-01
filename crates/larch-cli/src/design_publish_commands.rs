@@ -222,8 +222,7 @@ fn random_hex() -> String {
         buffer = u64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
-                .unwrap_or_default()
+                .map_or_default(|elapsed| elapsed.as_nanos())
                 % u128::from(u64::MAX),
         )
         .unwrap_or_default()

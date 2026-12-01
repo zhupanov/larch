@@ -57,7 +57,7 @@ mod design_publish_commands_tests {
             *self.calls.borrow_mut() += 1;
             self.run_ids
                 .borrow_mut()
-                .push(lease.map(|lease| lease.run_id.clone()).unwrap_or_default());
+                .push(lease.map_or_default(|lease| lease.run_id.clone()));
             self.detail.map_or(Ok(()), |detail| Err(detail.to_owned()))
         }
     }
@@ -167,8 +167,7 @@ mod design_publish_commands_tests {
                 .borrow()
                 .iter()
                 .find(|(call, name, _value)| call.starts_with(prefix) && name == key)
-                .map(|(_call, _name, value)| value.clone())
-                .unwrap_or_default()
+                .map_or_default(|(_call, _name, value)| value.clone())
         }
     }
 
@@ -418,7 +417,7 @@ mod design_publish_commands_tests {
 
         assert_eq!(rc, RC_FAILED);
         assert!(runner.calls.borrow().is_empty());
-        assert!(session.result_env().is_empty());
+        assert_eq!(session.result_env(), "");
     }
 
     #[test]
@@ -651,7 +650,7 @@ mod design_publish_commands_tests {
         .expect("documented argv");
 
         assert_eq!(parsed.issue, "8591");
-        assert!(parsed.session_id.is_empty());
+        assert_eq!(parsed.session_id, "");
         assert!(parsed.skip_validate);
     }
 
@@ -1582,7 +1581,7 @@ mod design_publish_commands_tests {
         assert_eq!(lease.is_some(), ambient);
         if let Some(lease) = lease {
             assert_eq!(lease.marker, larch_core::PLAN_MARKER);
-            assert!(!lease.run_id.is_empty());
+            assert_ne!(lease.run_id, "");
         }
     }
 

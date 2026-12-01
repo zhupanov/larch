@@ -23,7 +23,7 @@ fn help_retains_the_frozen_python_wire_and_exit() {
     ] {
         let output = run(arguments);
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stderr, [] as [u8; 0]);
         assert_eq!(
             String::from_utf8(output.stdout).expect("UTF-8 help"),
             expected
@@ -34,7 +34,7 @@ fn help_retains_the_frozen_python_wire_and_exit() {
 fn argparse_refusals_retain_exit_one_and_exact_diagnostics() {
     let missing = run(&["merge", "pr"]);
     assert_eq!(missing.status.code(), Some(1));
-    assert!(missing.stdout.is_empty());
+    assert_eq!(missing.stdout, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8(missing.stderr).expect("UTF-8 stderr"),
         "usage: cli.py merge pr [-h] --pr PR --repo REPO [--no-admin-fallback]\n                       [--method {squash,merge}]\ncli.py merge pr: error: the following arguments are required: --pr, --repo\n"
@@ -42,7 +42,7 @@ fn argparse_refusals_retain_exit_one_and_exact_diagnostics() {
 
     let invalid = run(&["merge", "pr", "--pr", "nope", "--repo", "o/r"]);
     assert_eq!(invalid.status.code(), Some(1));
-    assert!(invalid.stdout.is_empty());
+    assert_eq!(invalid.stdout, [] as [u8; 0]);
     assert!(
         String::from_utf8_lossy(&invalid.stderr)
             .ends_with("cli.py merge pr: error: argument --pr: invalid int value: 'nope'\n")
@@ -61,6 +61,6 @@ fn setup_failures_use_the_frozen_result_envelopes() {
         let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
         assert!(stdout.starts_with("MERGE_RESULT=error\nERROR="));
         assert_eq!(stdout.lines().count(), 2);
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stderr, [] as [u8; 0]);
     }
 }

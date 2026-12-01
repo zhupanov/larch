@@ -1214,7 +1214,6 @@ fn write_issue_response(socket: &mut TcpStream, response: IssueServiceResponse) 
     match response {
         IssueServiceResponse::Disconnect => {
             let _ = socket.shutdown(Shutdown::Both);
-            Ok(())
         }
         IssueServiceResponse::Http(response) => {
             write!(socket, "HTTP/1.1 {} Stub\r\n", response.status())?;
@@ -1230,9 +1229,9 @@ fn write_issue_response(socket: &mut TcpStream, response: IssueServiceResponse) 
             )?;
             socket.write_all(response.body())?;
             socket.flush()?;
-            Ok(())
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1447,7 +1446,10 @@ mod tests {
             request_status(&stub, "POST", "/repos/o/r/issues/2/labels", b"[]"),
             409
         );
-        assert!(raw_response_bytes(&stub, "GET", "/repos/o/r/issues/3", b"").is_empty());
+        assert_eq!(
+            raw_response_bytes(&stub, "GET", "/repos/o/r/issues/3", b""),
+            [] as [u8; 0]
+        );
 
         let requests = stub.finish().expect("stub completed");
         assert_eq!(requests.len(), 6);

@@ -117,7 +117,6 @@ fn parse_options(
     }
     finish_parse(parsed, usage, program, required)
 }
-#[must_use]
 pub fn findings_classification_header(arguments: &[OsString]) -> ExitCode {
     if !arguments.is_empty() {
         eprintln!("usage: findings-classification-header");
@@ -126,7 +125,6 @@ pub fn findings_classification_header(arguments: &[OsString]) -> ExitCode {
     println!("{FINDINGS_CLASSIFICATION_HEADER}");
     ExitCode::SUCCESS
 }
-#[must_use]
 pub fn code_review_classification_header_command(arguments: &[OsString]) -> ExitCode {
     if !arguments.is_empty() {
         eprintln!("usage: code-review-classification-header");
@@ -135,7 +133,6 @@ pub fn code_review_classification_header_command(arguments: &[OsString]) -> Exit
     println!("{}", code_review_classification_header(true, true));
     ExitCode::SUCCESS
 }
-#[must_use]
 pub fn vote_for_id(arguments: &[OsString]) -> ExitCode {
     let values = positionals!(arguments, 2, "usage: vote-for-id <id> <voter-file>");
     let vote = fs::read(&values[1]).map_or("JUDGE_ERROR", |bytes| {
@@ -145,7 +142,6 @@ pub fn vote_for_id(arguments: &[OsString]) -> ExitCode {
     println!("{vote}");
     ExitCode::SUCCESS
 }
-#[must_use]
 pub fn reviewer_for_block(arguments: &[OsString]) -> ExitCode {
     let values = positionals!(arguments, 1, "usage: reviewer-for-block <block-file>");
     let reviewer = fs::read(&values[0]).map_or_else(
@@ -154,7 +150,6 @@ pub fn reviewer_for_block(arguments: &[OsString]) -> ExitCode {
     );
     write_stdout(&reviewer)
 }
-#[must_use]
 pub fn is_security_block(arguments: &[OsString]) -> ExitCode {
     let values = positionals!(arguments, 1, "usage: is-security-block <block-file>");
     let path = Path::new(&values[0]);
@@ -178,7 +173,6 @@ pub fn is_security_block(arguments: &[OsString]) -> ExitCode {
         ExitCode::FAILURE
     }
 }
-#[must_use]
 pub fn accept_finding_command(arguments: &[OsString]) -> ExitCode {
     let values = positionals!(
         arguments,
@@ -200,7 +194,6 @@ pub fn accept_finding_command(arguments: &[OsString]) -> ExitCode {
         ExitCode::FAILURE
     }
 }
-#[must_use]
 pub fn classify_result(arguments: &[OsString]) -> ExitCode {
     let values = positionals!(
         arguments,
@@ -218,7 +211,6 @@ pub fn classify_result(arguments: &[OsString]) -> ExitCode {
     let eligible = &counts[3];
     write_stdout(classify_unbounded_result(yes, eligible))
 }
-#[must_use]
 pub fn panel_tier_command(arguments: &[OsString]) -> ExitCode {
     let values = positionals!(arguments, 1, "usage: panel-tier <eligible>");
     let Some(eligible) = larch_core::python_bigint(&values[0]) else {
@@ -226,7 +218,6 @@ pub fn panel_tier_command(arguments: &[OsString]) -> ExitCode {
     };
     write_stdout(panel_tier(&eligible))
 }
-#[must_use]
 pub fn split_ballot(arguments: &[OsString]) -> ExitCode {
     let values = positionals!(arguments, 2, "usage: split-ballot <ballot-file> <out-dir>");
     let out_dir = Path::new(&values[1]);
@@ -257,7 +248,6 @@ pub fn split_ballot(arguments: &[OsString]) -> ExitCode {
     }
     ExitCode::SUCCESS
 }
-#[must_use]
 pub fn parse_judge_vote(arguments: &[OsString]) -> ExitCode {
     let values = positionals!(
         arguments,
@@ -289,7 +279,7 @@ fn diag_path(voter: &Path) -> PathBuf {
     text.strip_suffix(".txt").map_or_else(|| PathBuf::from(format!("{text}-parse-rate-diag.txt")), |stem| PathBuf::from(format!("{stem}-parse-rate-diag.txt")))
 }
 fn sha256_file(path: &Path) -> Result<String, std::io::Error> {
-    fs::read(path).map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+    fs::read(path).map(|bytes| larch_core::hex_lower(&Sha256::digest(bytes)))
 }
 #[rustfmt::skip]
 fn darwin_aliases(path: &Path) -> BTreeSet<String> {
@@ -304,7 +294,6 @@ fn darwin_aliases(path: &Path) -> BTreeSet<String> {
 }
 #[rustfmt::skip]
 fn python_path_text(path: &Path) -> String { let text = path.to_string_lossy(); let mut normalized = path.components().filter(|component| !matches!(component, std::path::Component::CurDir)).collect::<PathBuf>().to_string_lossy().into_owned(); if text.starts_with("//") && !text.starts_with("///") { normalized.insert(0, '/'); } else if normalized.is_empty() { normalized.push('.'); } normalized }
-#[must_use]
 pub fn parse_rate_diag_matches(arguments: &[OsString]) -> ExitCode {
     const USAGE: &str = "usage: parse-rate-diag-matches [-h] --voter-file VOTER_FILE";
     let parsed = match parse_options(
@@ -516,7 +505,10 @@ fn check_parse_rate(request: &ParseRateRequest, ambient: bool) -> io::Result<&'s
             .map(|alias| format!("voter_file={alias}")),
     );
     lines.extend([
-        format!("voter_sha256={:x}", Sha256::digest(&bytes)),
+        format!(
+            "voter_sha256={}",
+            larch_core::hex_lower(&Sha256::digest(&bytes))
+        ),
         "--- first 200 bytes of voter output ---".to_owned(),
         first_bytes.into_owned(),
     ]);
@@ -593,7 +585,6 @@ fn parse_rate_request(arguments: &[OsString], retry: bool) -> Result<ParseRateRe
         ),
     })
 }
-#[must_use]
 #[rustfmt::skip]
 pub fn parse_rate_check(arguments: &[OsString]) -> ExitCode {
     let request = match parse_rate_request(arguments, false) {
@@ -649,7 +640,6 @@ fn extract_ctx(arguments: &[OsString]) -> Result<Vec<OsString>, ExitCode> {
     }
     Ok(rest)
 }
-#[must_use]
 #[rustfmt::skip]
 pub fn parse_rate_retry(arguments: &[OsString]) -> ExitCode {
     match parse_rate_retry_result(arguments, true) {
@@ -663,7 +653,6 @@ pub fn parse_rate_retry_status(arguments: &[OsString]) -> Result<&'static str, E
 fn parse_rate_retry_result(arguments: &[OsString], ambient: bool) -> Result<&'static str, ExitCode> {
     let arguments = extract_ctx(arguments)?; let request = parse_rate_request(&arguments, true)?; parse_rate_status(&request, ambient)
 }
-#[must_use]
 pub fn false_positive_match_command(arguments: &[OsString]) -> ExitCode {
     let values = positionals!(arguments, 1, "usage: false-positive-match <text>");
     if false_positive_match(&values[0]) {
@@ -672,7 +661,6 @@ pub fn false_positive_match_command(arguments: &[OsString]) -> ExitCode {
         ExitCode::FAILURE
     }
 }
-#[must_use]
 pub fn file_line_regex_command(arguments: &[OsString]) -> ExitCode {
     const USAGE: &str = concat!(
         "usage: file-line-regex [-h] --name\n",
@@ -694,7 +682,6 @@ pub fn file_line_regex_command(arguments: &[OsString]) -> ExitCode {
     println!("{source}");
     ExitCode::SUCCESS
 }
-#[must_use]
 pub fn ballot_parse(arguments: &[OsString]) -> ExitCode {
     const USAGE: &str = "usage: ballot-parse [-h] --ballot-file BALLOT_FILE";
     let parsed = match parse_options(
@@ -726,7 +713,6 @@ pub fn ballot_parse(arguments: &[OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[must_use]
 pub fn effective_judges(arguments: &[OsString]) -> ExitCode {
     let records: Vec<String> = if arguments.is_empty() {
         let mut input = String::new();
@@ -769,7 +755,6 @@ pub fn effective_judges(arguments: &[OsString]) -> ExitCode {
 
 #[rustfmt::skip]
 fn integer_value_error(value: &str) -> ExitCode { eprintln!("ValueError: invalid literal for int() with base 10: {}", python_repr(value)); ExitCode::FAILURE }
-#[must_use]
 pub fn degraded_warning(arguments: &[OsString]) -> ExitCode {
     let values = match positional(
         arguments,
@@ -799,7 +784,6 @@ pub fn degraded_warning(arguments: &[OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[must_use]
 pub fn voter_status_block(arguments: &[OsString]) -> ExitCode {
     let mut row_layout = "plan_review_interleaved".to_owned();
     let mut paths_file_policy = "nonempty".to_owned();
@@ -844,7 +828,7 @@ pub fn voter_status_block(arguments: &[OsString]) -> ExitCode {
     #[rustfmt::skip]
     let paths_file_policy = if paths_file_policy == "always" { VoterPathsFilePolicy::Always } else { VoterPathsFilePolicy::Nonempty };
     #[rustfmt::skip]
-    let voters = values[..12].chunks_exact(4).map(|fields| VoterSlotState { path: fields[0].clone(), tool: fields[1].clone(), status: fields[2].clone(), parse_rate_status: fields[3].clone() }).collect::<Vec<_>>();
+    let voters = values[..12].as_chunks::<4>().0.iter().map(|fields| VoterSlotState { path: fields[0].clone(), tool: fields[1].clone(), status: fields[2].clone(), parse_rate_status: fields[3].clone() }).collect::<Vec<_>>();
     let paths = Path::new(&values[12]);
     #[rustfmt::skip]
     let paths_file_nonempty = matches!(paths_file_policy, VoterPathsFilePolicy::Nonempty) && !values[12].is_empty() && paths.is_file() && paths.metadata().is_ok_and(|metadata| metadata.len() > 0);
@@ -1042,7 +1026,6 @@ fn tally_record(arguments: &TallyArguments) -> Result<(String, &'static str), Ex
     ))
 }
 
-#[must_use]
 pub fn compose_tally_record(arguments: &[OsString]) -> ExitCode {
     if arguments
         .first()
@@ -1155,7 +1138,6 @@ fn unrecognized_code_review_header(body_file: &str) -> Result<Option<String>, St
     Ok(None)
 }
 
-#[must_use]
 pub fn write_tally(arguments: &[OsString]) -> ExitCode {
     let parsed = match tally_arguments(arguments, true) {
         Ok(parsed) => parsed,
@@ -1331,7 +1313,6 @@ fn tally_vote_parse(arguments: &[OsString]) -> Result<(String, Vec<String>), Exi
     Ok((ballot, voters))
 }
 
-#[must_use]
 pub fn tally_vote(arguments: &[OsString]) -> ExitCode {
     let (ballot, voter_files) = match tally_vote_parse(arguments) {
         Ok(parsed) => parsed,
@@ -1476,7 +1457,6 @@ fn trim_decimal(mut value: String) -> String {
 #[rustfmt::skip]
 pub fn format_score(value: f64) -> String { if value == 0.0 { "0".to_owned() } else if value.fract() == 0.0 { format!("{value:.0}") } else if !value.is_finite() { value.to_string().to_ascii_lowercase() } else { let scientific = format!("{value:.5e}"); let (mantissa, raw_exponent) = scientific.split_once('e').expect("Rust scientific float formatting includes an exponent"); let exponent = raw_exponent.parse::<i32>().expect("Rust scientific float formatting uses a decimal exponent"); if (-4..6).contains(&exponent) { let decimal_places = usize::try_from(5 - exponent).unwrap_or(0); trim_decimal(format!("{value:.decimal_places$}")) } else { format!("{}e{exponent:+03}", trim_decimal(mantissa.to_owned())) } } }
 
-#[must_use]
 #[allow(clippy::too_many_lines)] // Validation and rendering stay one atomic output transaction.
 pub fn scoreboard(arguments: &[OsString]) -> ExitCode {
     let parsed = match scoreboard_parse(arguments) {

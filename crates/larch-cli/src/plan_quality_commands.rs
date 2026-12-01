@@ -143,7 +143,7 @@ fn sha256_text(text: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
-    format!("{:x}", hasher.finalize())
+    larch_core::hex_lower(&hasher.finalize())
 }
 
 /// `plan parse-commands`
@@ -1657,7 +1657,7 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
         let repo = root.canonicalize().expect("canonicalize root");
         let (resolved, defect) = resolve_repo_script("scripts/demo.sh", &repo, None);
         assert!(resolved.is_some());
-        assert!(defect.is_empty());
+        assert_eq!(defect, "");
         let (missing, defect) = resolve_repo_script("scripts/nope.sh", &repo, None);
         assert!(missing.is_none());
         assert_eq!(defect, "non-canonical-path");

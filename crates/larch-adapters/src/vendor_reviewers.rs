@@ -311,8 +311,7 @@ async fn probe_cursor<R: ExternalProcessRunner>(
         CodexModelRole::Default,
         context.env_map,
     )
-    .map(|result| result.argv().to_vec())
-    .unwrap_or_default();
+    .map_or_default(|result| result.argv().to_vec());
 
     let mut loop_state = CursorProbeLoop::new(retry_limits);
     let conclusion = loop {

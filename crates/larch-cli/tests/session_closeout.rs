@@ -140,7 +140,7 @@ fn local_cleanup_fast_forwards_main_and_removes_the_feature_branch() {
 
     assert_eq!(git_stdout(&repository, &["rev-parse", "HEAD"]), ahead);
     assert!(repository.join("operator-note.txt").is_file());
-    assert!(git_stdout(&repository, &["branch", "--list", "feature"]).is_empty());
+    assert_eq!(git_stdout(&repository, &["branch", "--list", "feature"]), "");
 }
 
 #[test]

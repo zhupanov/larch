@@ -74,7 +74,7 @@ pub fn parse_pause_marker(body: &str) -> PauseMarker {
 #[must_use]
 pub fn pause_body_hash(body: &str) -> String {
     let stripped = strip_pause_markers(body);
-    format!("{:x}", Sha256::digest(stripped.as_bytes()))
+    crate::hex_lower(&Sha256::digest(stripped.as_bytes()))
 }
 
 /// Select the first resumable step from completion truth and the step registry.

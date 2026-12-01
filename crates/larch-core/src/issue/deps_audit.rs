@@ -739,7 +739,7 @@ fn count_latent_edges(proposals: &Value) -> usize {
         .get("desired_edges")
         .or_else(|| proposals.get("edges"))
         .and_then(Value::as_array)
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .filter(|item| {
@@ -752,7 +752,6 @@ fn count_latent_edges(proposals: &Value) -> usize {
                 })
                 .count()
         })
-        .unwrap_or_default()
 }
 
 /// Resolve whether this pass may write dependency edges at all.
@@ -1202,7 +1201,7 @@ mod tests {
         );
 
         assert_eq!(parse_prose_blocks(text), vec![12, 13]);
-        assert!(parse_prose_blocks("").is_empty());
+        assert_eq!(parse_prose_blocks(""), [] as [u64; 0]);
     }
 
     #[test]

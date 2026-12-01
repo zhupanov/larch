@@ -1981,7 +1981,7 @@ fn inventory_sha256(inventory: &[RemoteRunArchive]) -> String {
         digest.update(archive.remote_key.as_bytes());
         digest.update(archive.size.to_be_bytes());
     }
-    format!("{:x}", digest.finalize())
+    larch_core::hex_lower(&digest.finalize())
 }
 
 fn repository_cache_root(homes: &LifecycleHomes, storage: &ToolRepositoryStorage) -> PathBuf {
@@ -3391,7 +3391,7 @@ fn sha256_file(path: &Path) -> Result<(String, u64), LifecycleError> {
             path.display()
         )));
     }
-    Ok((format!("{:x}", hasher.finalize()), expected.len()))
+    Ok((larch_core::hex_lower(&hasher.finalize()), expected.len()))
 }
 
 fn read_stable_regular_file(path: &Path) -> Result<(Vec<u8>, fs::Metadata), LifecycleError> {
@@ -3458,7 +3458,7 @@ fn same_file_snapshot(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    larch_core::hex_lower(&Sha256::digest(bytes))
 }
 
 fn now() -> String {

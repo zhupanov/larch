@@ -1211,8 +1211,7 @@ fn record_escalations_for_round(data: &Map<String, Value>, round_num: Option<i64
             item.as_object().is_some_and(|entry| {
                 json_string(entry.get("round"))
                     .parse::<i64>()
-                    .ok()
-                    .is_some_and(|value| value == round_num)
+                    .is_ok_and(|value| value == round_num)
             })
         })
         .cloned()
@@ -1730,7 +1729,7 @@ mod tests {
                 .expect("refresh");
         assert_eq!(refreshed["override_source"], json!("floor"));
         assert!(load_record_data(&dir.path().join("missing.json")).is_empty());
-        assert!(read_changed_paths(None).is_empty());
+        assert_eq!(read_changed_paths(None), [] as [std::string::String; 0]);
         let list = dir.path().join("paths.txt");
         std::fs::write(&list, "hooks/a.sh\n\nskills/x.md\n").expect("paths");
         assert_eq!(

@@ -775,7 +775,7 @@ mod deps_audit_tests {
             receipt["skipped"][0]["reason"],
             json!("regular refresh not allowed")
         );
-        assert!(gateway.calls().is_empty());
+        assert_eq!(gateway.calls(), [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -1187,12 +1187,15 @@ mod deps_audit_tests {
         );
         // An unnamed label never reaches the snapshot.
         assert_eq!(rows[0].labels, vec!["bug".to_owned()]);
-        assert!(open_rows_from(Vec::new()).is_empty());
+        assert_eq!(
+            open_rows_from(Vec::new()),
+            [] as [crate::deps_audit_commands::DepsOpenIssue; 0]
+        );
     }
 
     #[test]
     fn a_dependency_read_reduces_to_distinct_sorted_numbers() {
-        assert!(edge_numbers(&[]).is_empty());
+        assert_eq!(edge_numbers(&[]), [] as [u64; 0]);
     }
 
     #[test]
@@ -1384,6 +1387,6 @@ mod deps_audit_tests {
             receipt["counts"],
             json!({"applied": 0, "skipped": 0, "failed": 0, "warnings": 0})
         );
-        assert!(gateway.calls().is_empty());
+        assert_eq!(gateway.calls(), [] as [std::string::String; 0]);
     }
 }

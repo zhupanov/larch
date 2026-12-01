@@ -168,12 +168,12 @@ mod tests {
     #[test]
     fn honors_reason_bearing_suppressions() {
         let source = "fn _plugin_root() -> &'static str { \"x\" } // lint-root-resolution: ok fixture helper\n";
-        assert!(scan_source("demo.rs", source).expect("scan").is_empty());
+        assert_eq!(scan_source("demo.rs", source).expect("scan"), [] as [crate::runner::Finding; 0]);
     }
 
     #[test]
     fn ignores_partial_git_argv_literals() {
         let source = "fn demo() { let one = [\"rev-parse\"]; let two = [\"--show-toplevel\"]; }\n";
-        assert!(scan_source("demo.rs", source).expect("scan").is_empty());
+        assert_eq!(scan_source("demo.rs", source).expect("scan"), [] as [crate::runner::Finding; 0]);
     }
 }

@@ -636,12 +636,12 @@ mod tests {
 
     #[test]
     fn the_block_is_empty_without_a_present_file_and_names_empty_present_files() {
-        assert!(
+        assert_eq!(
             knowledge_block(
                 &ArchitecturalKnowledge::absent(),
                 &ArchitecturalKnowledge::invalid("unreadable"),
-            )
-            .is_empty()
+            ),
+            ""
         );
         let block = knowledge_block(
             &ArchitecturalKnowledge::present(""),

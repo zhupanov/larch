@@ -271,8 +271,7 @@ fn copy_if_file(source: &Path, dest: &Path) {
 fn utc_now_stamp() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let rem = secs % 86_400;
     let (hour, minute, second) = (rem / 3600, (rem % 3600) / 60, rem % 60);
@@ -342,9 +341,9 @@ fn parse_read_result_env_args(argv: &[String]) -> Option<ReadResultEnvArgs> {
                 value
             } else {
                 index += 1;
-                match argv.get(index) {
-                    Some(value) => value.clone(),
-                    None => return None,
+                {
+                    let value = argv.get(index)?;
+                    value.clone()
                 }
             };
             match name {
@@ -474,8 +473,7 @@ pub fn read_result_env(arguments: &[OsString]) -> ExitCode {
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+            .map_or(0, |d| d.as_nanos())
     ));
     replay_result_env_warn_error(&source_path);
     let allow_refs: Vec<&str> = parsed.allow.iter().map(String::as_str).collect();
@@ -602,9 +600,9 @@ fn parse_stage_args(argv: &[String]) -> Option<StageArgs> {
                 value
             } else {
                 index += 1;
-                match argv.get(index) {
-                    Some(value) => value.clone(),
-                    None => return None,
+                {
+                    let value = argv.get(index)?;
+                    value.clone()
                 }
             };
             let _ = seen.insert(name.to_owned(), value);
@@ -1138,8 +1136,7 @@ impl FailureCtx<'_> {
         }
         // `repo_root_probe`: resolve the working-tree root like the Python owner.
         std::env::current_dir()
-            .map(|dir| resolve_like_python(&dir).display().to_string())
-            .unwrap_or_default()
+            .map_or_default(|dir| resolve_like_python(&dir).display().to_string())
     }
 
     fn tier_a_eligible(&self) -> bool {
@@ -1297,10 +1294,7 @@ fn failure_report_core(
         return (0, Vec::new());
     }
     if operator_sentinel.exists() {
-        let chat_empty = operator_chat
-            .metadata()
-            .map(|m| m.len() == 0)
-            .unwrap_or(true);
+        let chat_empty = operator_chat.metadata().map_or(true, |m| m.len() == 0);
         if chat_empty {
             ctx.write_operator_action_audit("operator-sentinel-present");
         }
@@ -1652,7 +1646,7 @@ fn escalation_evidence_present(ctx: &FailureCtx) -> bool {
     if ledger_file_has_escalation_evidence(&fallback) {
         return true;
     }
-    if marker.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+    if marker.metadata().is_ok_and(|m| m.len() > 0) {
         return true;
     }
     let ex = ctx.path("execution-issues.md");
@@ -1825,7 +1819,7 @@ fn handle_compose_outcome(
     last_output: &Path,
 ) {
     let mut status = ctx.compose_env_key("STALL_RECOVERY_REPORT_STATUS");
-    let last_output_nonempty = last_output.metadata().map(|m| m.len() > 0).unwrap_or(false);
+    let last_output_nonempty = last_output.metadata().is_ok_and(|m| m.len() > 0);
     let retry_evidence_present = panel_failure_evidence_present(ctx)
         || (kind == "escalation-success" && escalation_evidence_present(ctx));
     if status == "" && retry_evidence_present && last_output_nonempty {
@@ -2159,7 +2153,7 @@ fn summary_ctx(env: &Env) -> SummaryCtx {
 }
 
 fn has_nonempty_final_summary(path: &Path) -> bool {
-    !is_symlink(path) && path.is_file() && path.metadata().map(|m| m.len() > 0).unwrap_or(false)
+    !is_symlink(path) && path.is_file() && path.metadata().is_ok_and(|m| m.len() > 0)
 }
 
 /// The `step-final-summary` entry point.
@@ -2281,12 +2275,7 @@ fn pause_save(
 /// Port of `_emit_and_complete_final_summary`.
 fn emit_and_complete_final_summary(design_tmpdir: &Path, final_summary_path: &str) -> i32 {
     let summary_path = PathBuf::from(final_summary_path);
-    if summary_path.is_file()
-        && summary_path
-            .metadata()
-            .map(|m| m.len() > 0)
-            .unwrap_or(false)
-    {
+    if summary_path.is_file() && summary_path.metadata().is_ok_and(|m| m.len() > 0) {
         println!("{ENV_FINAL_SUMMARY_PATH}={final_summary_path}");
         println!("{LARCH_FINAL_SUMMARY_BEGIN_MARKER}");
         println!("{LARCH_FINAL_SUMMARY_END_MARKER}");
@@ -2315,7 +2304,7 @@ pub fn report_gate_sidecar_files(design_tmpdir: &Path) -> Vec<PathBuf> {
         design_tmpdir.join("design-failure-operator-action-chat.md"),
     ]
     .into_iter()
-    .filter(|sidecar| sidecar.is_file() && sidecar.metadata().map(|m| m.len() > 0).unwrap_or(false))
+    .filter(|sidecar| sidecar.is_file() && sidecar.metadata().is_ok_and(|m| m.len() > 0))
     .collect()
 }
 
@@ -2333,7 +2322,7 @@ pub fn emit_report_gate_sidecars_from_disk(design_tmpdir: &Path) {
         format!("{}\n", chunks.join("\n").trim_end_matches('\n'))
     };
     let _ = fs::write(&handoff, &text);
-    if handoff.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+    if handoff.metadata().is_ok_and(|m| m.len() > 0) {
         println!("REPORT_GATE_SIDECARS_FILE={}", handoff.display());
     }
 }
@@ -2484,10 +2473,7 @@ fn upsert_final_summary_from_disk(
 ) -> bool {
     if is_symlink(final_summary_path)
         || !final_summary_path.is_file()
-        || final_summary_path
-            .metadata()
-            .map(|m| m.len() == 0)
-            .unwrap_or(true)
+        || final_summary_path.metadata().map_or(true, |m| m.len() == 0)
     {
         return false;
     }
@@ -2573,9 +2559,7 @@ fn try_deactivate_design_run(runner: &dyn Step0Runner, plugin_root: &Path, desig
     let Some(run_id) = resolve_owned_run_id(design_tmpdir) else {
         return;
     };
-    let cwd = std::env::current_dir()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
+    let cwd = std::env::current_dir().map_or_default(|path| path.display().to_string());
     let _ = runner.run(
         plugin_root,
         &[

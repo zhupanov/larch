@@ -864,11 +864,11 @@ mod tests {
 
     #[rustfmt::skip]
     impl CiStatusService for FakeCiService {
-        async fn read_pull_state(&self, _repository: &GitHubRepositoryRef, _number: u64, _cancellation: &dyn ProcessCancellation) -> Result<PullRequestCiState, GitHubActionsError> {
-            self.pulls.lock().unwrap().pop_front().unwrap()
+        fn read_pull_state(&self, _repository: &GitHubRepositoryRef, _number: u64, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<PullRequestCiState, GitHubActionsError>> {
+            std::future::ready(self.pulls.lock().unwrap().pop_front().unwrap())
         }
-        async fn read_checks(&self, _repository: &GitHubRepositoryRef, _git_reference: &str, _cancellation: &dyn ProcessCancellation) -> Result<Vec<CheckRun>, GitHubActionsError> {
-            self.checks.lock().unwrap().pop_front().unwrap()
+        fn read_checks(&self, _repository: &GitHubRepositoryRef, _git_reference: &str, _cancellation: &dyn ProcessCancellation) -> impl Future<Output = Result<Vec<CheckRun>, GitHubActionsError>> {
+            std::future::ready(self.checks.lock().unwrap().pop_front().unwrap())
         }
     }
 

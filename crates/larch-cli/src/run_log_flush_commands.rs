@@ -66,7 +66,6 @@ impl TranscriptOutcome {
 }
 
 /// Refresh recoverable local artifacts at a commit-tail checkpoint.
-#[must_use]
 pub fn checkpoint(arguments: &[OsString]) -> ExitCode {
     if let Some(argument) = arguments.first() {
         eprintln!(
@@ -96,7 +95,6 @@ pub fn checkpoint(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Render and stage a filtered session transcript.
-#[must_use]
 pub fn capture_transcript(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments, &[
@@ -136,7 +134,6 @@ pub fn capture_transcript(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Refresh the mutable implement run-log tree without publishing it.
-#[must_use]
 pub fn refresh(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments, &[
@@ -211,7 +208,6 @@ pub fn refresh(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Prepare the complete mutable snapshot immediately before publication.
-#[must_use]
 pub fn prepare_terminal_snapshot(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments, &[
@@ -668,13 +664,13 @@ fn token_ledger_path(context: &FlushContext) -> PathBuf {
         } else {
             // The owned string lives until this function returns.
             return context.tmpdir.join(format!(
-                "larch-tokens-{:x}.jsonl", Sha256::digest(local.trim().as_bytes())
+                "larch-tokens-{}.jsonl", larch_core::hex_lower(&Sha256::digest(local.trim().as_bytes()))
             ));
         }
     } else {
         context.token_session_id.as_str()
     }; context.tmpdir.join(format!(
-        "larch-tokens-{:x}.jsonl", Sha256::digest(session_id.as_bytes())
+        "larch-tokens-{}.jsonl", larch_core::hex_lower(&Sha256::digest(session_id.as_bytes()))
     ))
 }
 
@@ -842,9 +838,9 @@ fn flush_execution_issues(
         if terminal && !batch.exists() {
             write_run_log_file(&batch, "")?;
         } return Ok(());
-    } let digest = format!(
-        "{:x}", Sha256::digest(fs::read(&issue_log).map_err(|error| error.to_string())?)
-    ); let record = NamedTempFile::new_in(&context.tmpdir).map_err(|error| error.to_string())?;
+    } let digest = larch_core::hex_lower(&Sha256::digest(
+        fs::read(&issue_log).map_err(|error| error.to_string())?,
+    )); let record = NamedTempFile::new_in(&context.tmpdir).map_err(|error| error.to_string())?;
     let record_path = record.path().to_path_buf();
     record.close().map_err(|error| error.to_string())?;
     let result = (|| {

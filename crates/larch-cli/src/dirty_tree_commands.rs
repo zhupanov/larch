@@ -342,8 +342,7 @@ pub fn capture_untracked_baseline_for_review(
         data.push(0);
     }
     root.confine(baseline, PathIntent::Write)
-        .ok()
-        .is_some_and(|path| atomic_write_bytes(&path, &data, 0o600).is_ok())
+        .is_ok_and(|path| atomic_write_bytes(&path, &data, 0o600).is_ok())
 }
 
 /// Compute the cursor review dirty-tree comparison through a confined root.
@@ -456,8 +455,7 @@ fn write_nul_paths_under(root: &TemporaryRoot, path: &Path, paths: &BTreeSet<Vec
         data.push(b'\0');
     }
     root.confine(path, PathIntent::Write)
-        .ok()
-        .is_some_and(|path| atomic_write_bytes(&path, &data, 0o600).is_ok())
+        .is_ok_and(|path| atomic_write_bytes(&path, &data, 0o600).is_ok())
 }
 
 fn checkpoint_lines(cwd: Option<&Path>) -> Vec<String> {

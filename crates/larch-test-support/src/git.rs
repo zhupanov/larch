@@ -1188,12 +1188,15 @@ mod tests {
                 assert!(contains(&snapshot.refs.stdout.bytes, b"refs/tags/v1"));
             }
             GitFixture::Changes => {
-                assert!(!snapshot.untracked.stdout.bytes.is_empty());
-                assert!(!snapshot.ignored.stdout.bytes.is_empty());
+                assert_ne!(snapshot.untracked.stdout.bytes, [] as [u8; 0]);
+                assert_ne!(snapshot.ignored.stdout.bytes, [] as [u8; 0]);
             }
             GitFixture::Conflict => {
                 assert!(contains(&snapshot.index.stdout.bytes, b" 1\ttracked.txt"));
-                assert!(!snapshot.operation_state.is_empty());
+                assert_ne!(
+                    snapshot.operation_state,
+                    [] as [crate::git::SnapshotEntry; 0]
+                );
             }
             GitFixture::NonUtf8Path => {
                 assert!(
@@ -1218,7 +1221,7 @@ mod tests {
                 );
             }
             GitFixture::AttributesAndFilters => {
-                assert!(!snapshot.transcripts.is_empty());
+                assert_ne!(snapshot.transcripts, [] as [crate::git::SnapshotEntry; 0]);
                 assert!(contains(
                     &snapshot.config.stdout.bytes,
                     b"filter.larch.clean"
@@ -1261,7 +1264,7 @@ mod tests {
             let snapshot = SemanticSnapshot::capture(&repository, ExecutionSnapshot::success())
                 .expect("semantic snapshot");
             assert_eq!(snapshot.schema, SNAPSHOT_SCHEMA);
-            assert!(snapshot.fsck.exit_class == ExitClass::Success);
+            assert_eq!(snapshot.fsck.exit_class, ExitClass::Success);
             assert!(snapshot.render().starts_with("larch-git-snapshot-v1\n"));
             assert_named_semantics(fixture, &snapshot);
         }
@@ -1315,7 +1318,10 @@ mod tests {
             }
         }
         assert_ne!(snapshots[3].fsck.exit_class, ExitClass::Success);
-        assert!(!snapshots[2].operation_state.is_empty());
+        assert_ne!(
+            snapshots[2].operation_state,
+            [] as [crate::git::SnapshotEntry; 0]
+        );
     }
 
     #[test]

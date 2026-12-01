@@ -231,8 +231,7 @@ pub fn prepare_main(arguments: &[OsString]) -> ExitCode {
     let partition_file = PathBuf::from(parsed.value("--partition-file").unwrap_or_default());
     let issue_number = parsed
         .value("--issue-number")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     match run_prepare(&design_tmpdir, &partition_file, &issue_number) {
         Ok((status, witness)) => {
             emit_kv("DECOMPOSE_PARTITION_STATUS", &status);
@@ -304,8 +303,7 @@ fn annotate_partition(design_tmpdir: &Path, issue_stdout_file: &Path) -> Result<
     };
     let created_matches_expected = created
         .parse::<u64>()
-        .map(|value| value == expected_pieces)
-        .unwrap_or(false);
+        .is_ok_and(|value| value == expected_pieces);
     let url_keys: std::collections::BTreeSet<u64> = urls.keys().copied().collect();
     let expected_keys: std::collections::BTreeSet<u64> = (1..=expected_pieces).collect();
     let complete_mapping = expected_pieces >= larch_core::MIN_PARTITION_PIECES as u64
@@ -685,8 +683,7 @@ fn migrate_dependencies(design_tmpdir: &Path, original_issue: &str, repo: &str) 
     if !larch_core::is_ascii_digits(original_issue)
         || original_issue
             .parse::<u64>()
-            .map(|value| value < 1)
-            .unwrap_or(true)
+            .map_or(true, |value| value < 1)
         || Regex::new(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
             .expect("repo regex")
             .find(repo)
@@ -748,12 +745,10 @@ pub fn migrate_deps_main(arguments: &[OsString]) -> ExitCode {
         };
     let original_issue = parsed
         .value("--original-issue")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     let repo = parsed
         .value("--repo")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     let status = migrate_dependencies(&design_tmpdir, &original_issue, &repo);
     if status == "invalid" {
         return ExitCode::from(2);
@@ -959,12 +954,10 @@ pub fn close_original_main(arguments: &[OsString]) -> ExitCode {
         };
     let original_issue = parsed
         .value("--original-issue")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     let repo = parsed
         .value("--repo")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     let status = close_original(&design_tmpdir, &original_issue, &repo);
     if status == "usage-error" {
         return ExitCode::from(2);
@@ -1300,8 +1293,7 @@ fn dispatch_panel(
     let match_resolved = |manifest_out: &str| -> String {
         let base = Path::new(manifest_out)
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         for candidate in &resolved_paths {
             if candidate == manifest_out
                 || Path::new(candidate)
@@ -1561,8 +1553,7 @@ pub fn panel_dispatch_main(arguments: &[OsString]) -> ExitCode {
         };
     let mode = parsed
         .value("--mode")
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|value| value.to_string_lossy().into_owned());
     let timeout = match positive_int(parsed.value("--timeout")) {
         Ok(value) => value,
         Err(message) => {
@@ -1576,15 +1567,13 @@ pub fn panel_dispatch_main(arguments: &[OsString]) -> ExitCode {
     let codex_present = binary_bool(
         &parsed
             .value("--codex-binary-found")
-            .map(|v| v.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+            .map_or_default(|v| v.to_string_lossy().into_owned()),
         "codex",
     );
     let cursor_present = binary_bool(
         &parsed
             .value("--cursor-binary-found")
-            .map(|v| v.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+            .map_or_default(|v| v.to_string_lossy().into_owned()),
         "cursor",
     );
     match dispatch_panel(
@@ -1777,15 +1766,13 @@ pub fn aggregate_main(arguments: &[OsString]) -> ExitCode {
     let codex_present = binary_bool(
         &parsed
             .value("--codex-binary-found")
-            .map(|v| v.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+            .map_or_default(|v| v.to_string_lossy().into_owned()),
         "codex",
     );
     let cursor_present = binary_bool(
         &parsed
             .value("--cursor-binary-found")
-            .map(|v| v.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+            .map_or_default(|v| v.to_string_lossy().into_owned()),
         "cursor",
     );
     match aggregate_partition(
@@ -1856,8 +1843,7 @@ mod tests {
             let map = self.blocked_by.borrow();
             let incoming = map
                 .get(&issue)
-                .map(|set| set.iter().copied().collect())
-                .unwrap_or_default();
+                .map_or_default(|set| set.iter().copied().collect());
             let outgoing = map
                 .iter()
                 .filter(|(_key, value)| value.contains(&issue))

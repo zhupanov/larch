@@ -482,8 +482,7 @@ pub fn file(arguments: &[OsString]) -> ExitCode {
     let text = |option: &str| -> String {
         parsed
             .value(option)
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|value| value.to_string_lossy().into_owned())
     };
     let codex_timeout = text("--codex-timeout");
     let request = FileRequest {
@@ -646,8 +645,7 @@ fn read_working_batch(tmpdir: &Path) -> (Vec<AcceptedBlock>, Vec<FiledIssue>) {
         };
         stems.push(
             path.file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map_or_default(|stem| stem.to_string_lossy().into_owned()),
         );
         texts.push(text);
     }
@@ -665,12 +663,10 @@ fn read_working_batch(tmpdir: &Path) -> (Vec<AcceptedBlock>, Vec<FiledIssue>) {
 /// Recover every filed issue the run's durable records already carry.
 fn persisted_filed_evidence(run: &Session) -> Vec<FiledIssue> {
     let mut filed = read_universal_newlines(&run.tmpdir.join(SENTINEL_FILE))
-        .map(|text| sentinel_urls(&text))
-        .unwrap_or_default();
+        .map_or_default(|text| sentinel_urls(&text));
     filed.extend(
         read_universal_newlines(&run.run_dir().join("oos-issues.ndjson"))
-            .map(|text| ndjson_filed_evidence(&text))
-            .unwrap_or_default(),
+            .map_or_default(|text| ndjson_filed_evidence(&text)),
     );
     dedupe_filed(filed)
 }
@@ -749,8 +745,7 @@ fn drive(run: &Session, gateway: &dyn FilingGateway) -> (u8, Payload) {
     let combined_text = read_universal_newlines(&combined_path);
     let stable_ids = combined_text
         .as_ref()
-        .map(|text| stable_ids_by_combined_item(&recovered.all_blocks, text))
-        .unwrap_or_default();
+        .map_or_default(|text| stable_ids_by_combined_item(&recovered.all_blocks, text));
 
     let repo = run.repo();
     let carve_out = run.carve_out();
@@ -1135,8 +1130,7 @@ fn run_issue_batch(
     let edges = inputs
         .deps
         .and_then(read_universal_newlines)
-        .map(|text| parse_intra_batch_deps(&text))
-        .unwrap_or_default();
+        .map_or_default(|text| parse_intra_batch_deps(&text));
     let mut state = BatchState {
         filed: Vec::new(),
         failures: 0,
@@ -2024,7 +2018,7 @@ mod tests {
                 priority: &HashSet::new(),
             },
         );
-        assert!(result.filed.is_empty());
+        assert_eq!(result.filed, [] as [larch_core::FiledIssue; 0]);
         assert_eq!(result.failure_mode, FailureMode::None);
         assert!(gateway.created.borrow().is_empty());
         let ledger =

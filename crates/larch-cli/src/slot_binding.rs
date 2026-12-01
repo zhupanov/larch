@@ -46,8 +46,7 @@ pub fn bind_manifest_slot_outputs(
     let resolved = resolved_paths(values);
     let tools: Vec<&str> = values
         .get("ALL_OUTPUT_TOOLS")
-        .map(|value| value.split_whitespace().collect())
-        .unwrap_or_default();
+        .map_or_default(|value| value.split_whitespace().collect());
     let dropped = dropped_slots(values);
     let mut bound: BTreeSet<usize> = BTreeSet::new();
     let mut bindings = BTreeMap::new();
@@ -68,7 +67,7 @@ pub fn bind_manifest_slot_outputs(
         };
         let _inserted = bound.insert(index);
         bindings.insert(
-            row.name.clone(),
+            row.name,
             SlotOutputBinding {
                 path: resolved[index].clone(),
                 tool: tools.get(index).copied().unwrap_or_default().to_owned(),
@@ -95,8 +94,7 @@ fn resolved_paths(values: &BTreeMap<String, String>) -> Vec<String> {
     }
     values
         .get("ALL_OUTPUT_FILES")
-        .map(|value| value.split_whitespace().map(str::to_owned).collect())
-        .unwrap_or_default()
+        .map_or_default(|value| value.split_whitespace().map(str::to_owned).collect())
 }
 
 fn dropped_slots(values: &BTreeMap<String, String>) -> BTreeSet<String> {

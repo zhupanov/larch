@@ -237,9 +237,7 @@ pub fn step2_dispatch(arguments: &[OsString]) -> ExitCode {
 }
 
 fn text(value: Option<&OsStr>) -> String {
-    value
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    value.map_or_default(|value| value.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -570,7 +568,7 @@ mod commands_tests {
             "implement-step2-dispatch"
         );
         assert_eq!(option_value(&arguments, "--budget-s"), "7200");
-        assert!(!option_value(&arguments, "--owner-pid").is_empty());
+        assert_ne!(option_value(&arguments, "--owner-pid"), "");
         assert!(
             arguments
                 .iter()

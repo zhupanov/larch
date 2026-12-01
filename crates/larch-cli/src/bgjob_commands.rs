@@ -158,7 +158,6 @@ impl Default for WaitArguments {
 }
 
 /// Launch a detached background job, or run the detached monitor loop.
-#[must_use]
 pub fn start(arguments: &[OsString]) -> ExitCode {
     if env::var_os(ENV_WORKER_ROLE).is_some() {
         return worker(arguments);
@@ -196,7 +195,6 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Report the completed result, a chunk timeout, or an unrecoverable daemon.
-#[must_use]
 pub fn wait(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help("usage: bgjob wait --step STEP [--tmpdir PATH] [--max-wait-s SECONDS]");
@@ -218,7 +216,6 @@ pub fn wait(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Write or copy one session-confined merge-result envelope.
-#[must_use]
 pub fn write_merge_result_env(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help(
@@ -291,7 +288,6 @@ fn write_merge_result_env_body(arguments: &WriteMergeResultEnvArguments) -> Resu
 }
 
 /// Print one row per durable registry entry with its child liveness.
-#[must_use]
 pub fn status(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help("usage: bgjob status");
@@ -316,7 +312,6 @@ pub fn status(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Remove finished, unreadable, and recoverably abandoned registry entries.
-#[must_use]
 pub fn reap(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help("usage: bgjob reap");
@@ -436,8 +431,8 @@ pub fn spawn_daemon(spec: &JobSpec, extra_env: &[(String, String)]) -> Result<St
     if pgid
         .parse::<i32>()
         .ok()
-        .filter(|value| *value > 0)
-        .is_none()
+        .as_ref()
+        .is_none_or(|value| *value <= 0)
     {
         teardown_unacknowledged_daemon(&mut child, spec, None);
         return Err("daemon-start-failed".to_owned());
@@ -479,13 +474,13 @@ fn read_acknowledgement(
     if child_pid
         .parse::<i32>()
         .ok()
-        .filter(|value| *value > 0)
-        .is_none()
+        .as_ref()
+        .is_none_or(|value| *value <= 0)
         || pgid
             .parse::<i32>()
             .ok()
-            .filter(|value| *value > 0)
-            .is_none()
+            .as_ref()
+            .is_none_or(|value| *value <= 0)
     {
         return Err(AcknowledgementFailure { reader: None });
     }
@@ -1345,13 +1340,12 @@ fn teardown_registered_startup(
             if let Some(startup) = startup {
                 let _ = fs::remove_file(startup);
             }
-            Err(reason.to_owned())
         }
         Err(teardown_reason) => {
             append_teardown_diagnostic(spec, "startup-failed", &teardown_reason);
-            Err(reason.to_owned())
         }
     }
+    Err(reason.to_owned())
 }
 
 fn worker(arguments: &[OsString]) -> ExitCode {
@@ -1894,14 +1888,14 @@ fn daemon_termination_evidence(entry: &RegistryEntry) -> (String, String) {
 
 fn child_log_tail(entry: &RegistryEntry, path: &Path, message: &str) -> String {
     let byte_limit = u64::try_from(BGJOB_LOG_TAIL_BYTES.saturating_add(1)).unwrap_or(u64::MAX);
-    read_confined_regular_tail(path, &entry.log_dir, byte_limit, message)
-        .map(|(bytes, earlier_omitted)| {
+    read_confined_regular_tail(path, &entry.log_dir, byte_limit, message).map_or_default(
+        |(bytes, earlier_omitted)| {
             log_tail_bytes(
                 &bytes,
                 earlier_omitted || bytes.len() > BGJOB_LOG_TAIL_BYTES,
             )
-        })
-        .unwrap_or_default()
+        },
+    )
 }
 
 fn done_rows(rows: &[(String, String)]) -> String {

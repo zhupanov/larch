@@ -260,7 +260,7 @@ fn map_touched_to_firm(plan_paths: &[String], raw_touched: &[String]) -> Vec<Str
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    larch_core::hex_lower(&Sha256::digest(bytes))
 }
 
 fn is_object_sha(value: &str) -> bool {
@@ -415,8 +415,7 @@ fn frozen_fallback_touched_paths(
     }
     let mut path_signatures = active
         .as_ref()
-        .map(|provenance| provenance.path_signatures.clone())
-        .unwrap_or_default();
+        .map_or_default(|provenance| provenance.path_signatures.clone());
     for path in &porcelain_plan {
         let _ = path_signatures.insert(path.clone(), fallback_path_signature(repo_root, path));
     }
@@ -679,7 +678,7 @@ fn as_bool(value: Option<&Value>) -> bool {
 fn as_strings(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .map(|item| {
@@ -688,14 +687,12 @@ fn as_strings(value: Option<&Value>) -> Vec<String> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn as_text(value: Option<&Value>) -> String {
     value
         .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_default()
+        .map_or_default(str::to_owned)
 }
 
 fn coverage_from_value(parsed: &Value, tmpdir: &Path) -> Result<PlanCoverage, String> {
@@ -1089,8 +1086,7 @@ fn require_cli_success(
     let stdout = String::from_utf8_lossy(output.stdout()).into_owned();
     let stderr = String::from_utf8_lossy(output.stderr()).into_owned();
     let fields = KvDocument::parse(&stdout, ParseOptions::legacy())
-        .map(|document| document.select(DuplicatePolicy::Last))
-        .unwrap_or_default();
+        .map_or_default(|document| document.select(DuplicatePolicy::Last));
     let failed = fields
         .iter()
         .any(|(key, value)| key.ends_with("FAILED") && value == "true");
@@ -1424,8 +1420,7 @@ fn plan_coverage_summary_line(
     let followup = record
         .as_ref()
         .filter(|value| !value.followup_issue_number.is_empty())
-        .map(|value| format!("; follow-up #{}", value.followup_issue_number))
-        .unwrap_or_default();
+        .map_or_default(|value| format!("; follow-up #{}", value.followup_issue_number));
     Ok(format!(
         "{}/{} firm headings; band: {}; disposition: {}; todos_left: {}{followup}",
         coverage.touched,

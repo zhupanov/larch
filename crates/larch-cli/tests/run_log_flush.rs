@@ -138,8 +138,8 @@ impl Fixture {
         )
         .expect("source");
         let ledger = self.tmpdir.join(format!(
-            "larch-tokens-{:x}.jsonl",
-            Sha256::digest(self.run_id.as_bytes())
+            "larch-tokens-{}.jsonl",
+            larch_core::hex_lower(&Sha256::digest(self.run_id.as_bytes()))
         ));
         fs::write(
             ledger,
@@ -397,7 +397,7 @@ fn terminal_flush_is_complete_atomic_and_idempotent() {
         golden.update(bytes);
     }
     assert_eq!(
-        format!("{:x}", golden.finalize()),
+        larch_core::hex_lower(&golden.finalize()),
         "63ed4f3c6290c510fe37e72b5b6b8c8c353d566f1127a816558c3599b2201294",
         // Fixture-controlled timing and version inputs keep this snapshot
         // independent of release metadata.
@@ -810,9 +810,8 @@ fn failed_capture_preserves_the_shared_terminal_fixture() {
     );
     let after = RunLogSnapshot::capture(&tree, ExecutionSnapshot::success())
         .expect("snapshot after capture");
-    assert!(
+    assert_eq!(
         ReportingParityOracle::new()
-            .compare_run_logs(&before, &after)
-            .is_empty()
+            .compare_run_logs(&before, &after), [] as [larch_test_support::ParityDifference; 0]
     );
 }

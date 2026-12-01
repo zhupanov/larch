@@ -268,8 +268,7 @@ fn projection_errors(
             .map_err(|_| format!("runtime projection differs from its source: {path}"))?;
         let copy = projection.join(path);
         let matching = fs::symlink_metadata(&copy)
-            .ok()
-            .is_some_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+            .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
             && fs::read(source.path()).ok() == fs::read(&copy).ok();
         if !matching {
             errors.push(format!(
@@ -548,10 +547,10 @@ mod tests {
 
         sync(&root, &root.path().join("plugin"), &paths).expect("projection generation");
 
-        assert!(
+        assert_eq!(
             projection_errors(&root, &root.path().join("plugin"), &paths)
-                .expect("projection validation")
-                .is_empty()
+                .expect("projection validation"),
+            [] as [std::string::String; 0]
         );
         assert!(paths.contains("agents/reviewer.md"));
         assert!(paths.contains("ARCHITECTURE.md"));
@@ -615,19 +614,17 @@ mod tests {
 
         generate_projection(&root, &destination).expect("external projection generation");
 
-        assert!(
-            projection_errors(&root, &destination, &paths)
-                .expect("projection validation")
-                .is_empty()
+        assert_eq!(
+            projection_errors(&root, &destination, &paths).expect("projection validation"),
+            [] as [std::string::String; 0]
         );
 
         // A re-run replaces the existing external tree in place and validates.
         generate_projection(&root, &destination)
             .expect("idempotent external projection generation");
-        assert!(
-            projection_errors(&root, &destination, &paths)
-                .expect("projection validation")
-                .is_empty()
+        assert_eq!(
+            projection_errors(&root, &destination, &paths).expect("projection validation"),
+            [] as [std::string::String; 0]
         );
     }
 

@@ -201,7 +201,7 @@ impl<'source> BranchVisitor<'source> {
         let condition = expression_key(&branch.expr, source)?;
         let mut next = state;
         for arm in &branch.arms {
-            if arm.guard.is_some() || !is_true_pattern(&arm.pat) {
+            if matches!(arm.pat, Pat::Guard(_)) || !is_true_pattern(&arm.pat) {
                 continue;
             }
             let Some(returned) = expression_return_value(&arm.body, source)? else {

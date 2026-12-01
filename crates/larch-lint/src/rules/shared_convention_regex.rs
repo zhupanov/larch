@@ -534,12 +534,11 @@ mod tests {
                 "use larch_core::BUG_PREFIX;\nconst SEARCH: &str = \"clean\";\n",
             ),
         ]);
-        assert!(
+        assert_eq!(
             SharedConventionRegexRule
                 .check(&fixture.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 
@@ -549,12 +548,11 @@ mod tests {
             "crates/demo/src/lib.rs",
             "const DEFAULT_SEARCH: &str = \"[BUG] in:title\"; // lint-shared-convention-regex: ok fixture\n",
         )]);
-        assert!(
+        assert_eq!(
             SharedConventionRegexRule
                 .check(&suppressed.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
 
         let missing = repository_with(&[(
@@ -573,12 +571,11 @@ mod tests {
             "crates/demo/src/lib.rs",
             "fn compile(title: &str) -> bool {\n    let _ = regex::Regex::new(r\"^\\\\| (FINDING_[0-9]+) \\\\|\").unwrap();\n    title.starts_with(\"[BUG]\")\n}\n",
         )]);
-        assert!(
+        assert_eq!(
             SharedConventionRegexRule
                 .check(&clean.repository)
                 .expect("check")
-                .findings()
-                .is_empty()
+                .findings(), []
         );
     }
 

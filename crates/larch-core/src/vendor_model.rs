@@ -461,7 +461,7 @@ mod tests {
         assert_eq!(ok.argv()[1], CODEX_DEFAULT_MODEL);
         assert_eq!(ok.argv()[2], "-c");
         assert_eq!(ok.argv()[3], "model_reasoning_effort=\"high\"");
-        assert!(ok.warning().is_empty());
+        assert_eq!(ok.warning(), "");
 
         let warned = resolve_model_args(
             ModelTool::Codex,

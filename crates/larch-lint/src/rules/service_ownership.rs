@@ -1103,10 +1103,9 @@ mod tests {
         );
         let fixture = repository_with(&[(GITHUB_INVENTORY, &contents)]);
 
-        assert!(
+        assert_eq!(
             unresolved_github_service_operations_for_issue(&fixture.repository, 7685)
-                .expect("closure proof")
-                .is_empty()
+                .expect("closure proof"), [] as [(std::string::String, u32); 0]
         );
     }
 

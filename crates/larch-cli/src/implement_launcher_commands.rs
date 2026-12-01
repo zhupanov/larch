@@ -1527,7 +1527,7 @@ mod tests {
 
     #[test]
     fn the_resume_block_names_the_coder_prompt_and_is_empty_without_answers() {
-        assert!(resume_block(Coder::Codex, "").is_empty());
+        assert_eq!(resume_block(Coder::Codex, ""), "");
         let block = resume_block(Coder::Cursor, "/tmp/answers.md");
         assert!(block.contains("skills/implement/prompts/cursor-implementer.md"));
         assert!(block.contains("/tmp/answers.md"));

@@ -798,7 +798,7 @@ pub fn format_gate_refusal(site: &str, verdict: &GovernanceGateVerdict) -> Strin
     format!("**❌ {site}: migration governance blocked: `{tokens}`.**")
 }
 fn sha256_text(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    crate::hex_lower(&Sha256::digest(text.as_bytes()))
 }
 fn sha1_hex(value: &str) -> bool {
     value.len() == 40

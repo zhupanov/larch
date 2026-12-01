@@ -13,7 +13,7 @@ use larch_core::{ DuplicatePolicy, KvDocument, ParseOptions, SafeText, emit_kv, 
 use regex::Regex;
 use crate::{ launcher_support::{append_confined_checked, copy_confined_checked, read_optional_confined_checked, write_confined_checked}, oos_commands::atomic_write, runtime_entrypoint::run_verified_larch_with_timeout, };
 // Voter dispatch may consume 1,200 seconds plus a 900-second collection margin.
-const REVIEW_CORE_PHASE_TIMEOUT: Duration = Duration::from_secs(2_160);
+const REVIEW_CORE_PHASE_TIMEOUT: Duration = Duration::from_mins(36);
 const CORE_USAGE: &str = "Usage: review core --mode diff|description --output-dir DIR --codex-available true|false --cursor-available true|false [--dynamic-archetypes 0-1] [--pre-scouted-manifest FILE] [--site SITE] [context flags]";
 const CORE_OPTIONS: &[&str] = &[ "--mode", "--diff-file", "--commit-count", "--scope-files", "--codex-available", "--cursor-available", "--plan-file", "--feature-file", "--description-text", "--session-env-path", "--panel", "--tier", "--escalated-round", "--dynamic-archetypes", "--pre-scouted-manifest", "--round-num",
     "--prune-ledger", "--site", "--output-dir", "--run-id", ];
@@ -144,7 +144,7 @@ fn dispatch_voters<F>(context: &VoteContext<'_, F>, rows: &mut Rows) -> (Vec<Str
         &context.options.session_env_path, ); add_if(&mut args, "--diff-file", context.diff_file); add_if( &mut args, "--plan-file", context.options.value("--plan-file"), ); let output = call(context.runner, "agent", "dispatch-voters", args).unwrap_or_default(); let _ = write_text(
         &context.options.review_tmpdir.join("review-core-voters.env"), &output.stdout, ); let values = parse_kv(&output.stdout); let mut files = Vec::new(); let mut tools = Vec::new(); for (index, default_tool) in [ (1, "codex-validity"), (2, "codex-plan-fidelity"), (3, "codex-pragmatism"), ] {
         let path_value = get(&values, &format!("VOTER_{index}_PATH"), ""); let status = get(&values, &format!("VOTER_{index}_STATUS"), ""); let reported_tool = get(&values, &format!("VOTER_{index}_TOOL"), ""); let tool = if reported_tool.is_empty() { default_tool.to_owned() } else { reported_tool.clone() };
-        tools.push(tool.clone()); files.push( if !matches!(status.as_str(), "failed" | "skipped") && file_nonempty(Path::new(&path_value)) { path_value } else { String::new() }, ); if !reported_tool.is_empty() { rows.push(row(&format!("VOTER_{index}_TOOL"), reported_tool)); } if !status.is_empty() {
+        tools.push(tool); files.push( if !matches!(status.as_str(), "failed" | "skipped") && file_nonempty(Path::new(&path_value)) { path_value } else { String::new() }, ); if !reported_tool.is_empty() { rows.push(row(&format!("VOTER_{index}_TOOL"), reported_tool)); } if !status.is_empty() {
             rows.push(row(&format!("VOTER_{index}_STATUS"), status)); } } (files, tools) }
 fn tally<F>( context: &VoteContext<'_, F>, voter_files: Vec<String>, voter_tools: Vec<String>, proposer_map: Option<&Path>, output_name: &str, ) -> TallyResult where F: Fn(&[String]) -> Result<Output, String>, { let mut args = strings(&[ "--ballot-file", path(&context.options.review_tmpdir.join("findings.md")),
         "--review-tmpdir", path(&context.options.review_tmpdir), "--cursor-available", &context.options.cursor_available, "--codex-available", &context.options.codex_available, "--round-num", &context.options.round_num.to_string(), ]); if let Some(map_path) = proposer_map {
@@ -180,8 +180,8 @@ fn get(values: &BTreeMap<String, String>, key: &str, default: &str) -> String { 
 fn parse_number(value: &str, default: u64) -> u64 { crate::claude_commands::parse_uint(value).unwrap_or(default) }
 fn split_paths(value: &str) -> Vec<String> { value.split_whitespace().map(str::to_owned).collect() }
 fn file_exists(path: &Path) -> bool { path.is_file() }
-fn file_nonempty(path: &Path) -> bool { file_exists(path) && fs::metadata(path) .map(|metadata| metadata.len() > 0) .unwrap_or(false) }
-fn read_text(path: &Path) -> String { fs::read(path) .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) .unwrap_or_default() }
+fn file_nonempty(path: &Path) -> bool { file_exists(path) && fs::metadata(path) .is_ok_and(|metadata| metadata.len() > 0) }
+fn read_text(path: &Path) -> String { fs::read(path) .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned()) }
 fn write_text(path: &Path, text: &str) -> Result<(), String> { write_confined_checked(path, text) }
 fn append_text(path: &Path, text: &str) -> Result<(), String> { append_confined_checked(path, text) }
 fn copy_checked(source: &Path, dest: &Path) -> Result<(), String> { copy_confined_checked(source, dest) }
@@ -245,7 +245,7 @@ fn record_prune_round<F>(context: &VoteContext<'_, F>, classification: &str, row
 fn prepare_proposer_map(ballot: &Path, map: &Path) -> Result<PathBuf, String> { let text = fs::read(ballot) .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) .map_err(|error| error.to_string())?; let (rendered, neutral) = crate::plan_review_commands::proposer_map(&text)?; atomic_write(map, &rendered)?;
     write_text(ballot, &neutral)?; Ok(map.to_path_buf()) }
 #[cfg(test)]
-mod tests { use super::*; #[test] fn phase_timeout_covers_the_nested_voter_budget() { assert!(REVIEW_CORE_PHASE_TIMEOUT >= Duration::from_secs(2_100)); } }
+mod tests { use super::*; #[test] fn phase_timeout_covers_the_nested_voter_budget() { assert!(REVIEW_CORE_PHASE_TIMEOUT >= Duration::from_mins(35)); } }
 }
 
 pub use implementation::core;

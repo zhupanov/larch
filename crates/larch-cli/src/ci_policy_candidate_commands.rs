@@ -459,14 +459,22 @@ fn read_text(path: &Path, label: &str) -> CandidateResult<String> {
 }
 
 fn sha256_file(path: &Path) -> CandidateResult<String> {
+    use std::io::Read as _;
     require_regular_file(path, "bundle executable")?;
-    let file = fs::File::open(path)
+    let mut file = fs::File::open(path)
         .map_err(|_| CandidateError::new("could not hash bundle executable"))?;
-    let mut reader = std::io::BufReader::with_capacity(HASH_CHUNK_BYTES, file);
     let mut hasher = Sha256::new();
-    std::io::copy(&mut reader, &mut hasher)
-        .map_err(|_| CandidateError::new("could not hash bundle executable"))?;
-    Ok(format!("{:x}", hasher.finalize()))
+    let mut buffer = vec![0_u8; HASH_CHUNK_BYTES];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|_| CandidateError::new("could not hash bundle executable"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(larch_core::hex_lower(&hasher.finalize()))
 }
 
 fn read_binary_version(binary: &Path) -> CandidateResult<String> {

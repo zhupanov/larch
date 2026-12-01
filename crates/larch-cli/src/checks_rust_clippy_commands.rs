@@ -560,8 +560,7 @@ fn plan_from_packages(
         let package = by_id[package_id.as_str()];
         let mut selected_targets: Vec<TargetSelection> = targets
             .get(package_id)
-            .map(|set| set.iter().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|set| set.iter().cloned().collect());
         selected_targets.sort_by(|left, right| {
             target_kind_order(&left.kind)
                 .cmp(&target_kind_order(&right.kind))

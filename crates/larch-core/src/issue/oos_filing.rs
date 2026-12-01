@@ -136,7 +136,7 @@ pub fn stable_identifier(title: &str, body: &str, source_key: &str) -> String {
     } else {
         let normalized = normalize_title(&format!("{title}\n{body}")).to_lowercase();
         let digest = Sha256::digest(normalized.as_bytes());
-        format!("{digest:x}")[..16].to_owned()
+        crate::hex_lower(&digest)[..16].to_owned()
     };
     if source_key.is_empty() {
         bare
@@ -1007,7 +1007,10 @@ mod tests {
             .find(|issue| issue.url.ends_with("/4"))
             .expect("recovered table row");
         assert_eq!(tabled.title, "Table title");
-        assert!(sentinel_urls("").is_empty());
+        assert_eq!(
+            sentinel_urls(""),
+            [] as [crate::issue::oos_filing::FiledIssue; 0]
+        );
     }
 
     #[test]
@@ -1052,11 +1055,11 @@ mod tests {
         }];
         let (remaining, matched) = split_persisted_matches(&blocks, &persisted);
         assert_eq!(remaining.len(), 2);
-        assert!(matched.is_empty());
+        assert_eq!(matched, [] as [crate::issue::oos_filing::FiledIssue; 0]);
 
         let unique = vec![block("Same", "s:OOS_1")];
         let (left, bound) = split_persisted_matches(&unique, &persisted);
-        assert!(left.is_empty());
+        assert_eq!(left, [] as [crate::issue::oos_filing::AcceptedBlock; 0]);
         assert_eq!(bound.len(), 1);
     }
 

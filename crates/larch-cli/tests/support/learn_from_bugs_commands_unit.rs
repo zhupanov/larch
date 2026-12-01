@@ -941,7 +941,7 @@ fn integer_options_and_filesystem_primitives_preserve_boundaries() {
     assert!(canonical_root(&directory.path().join("missing")).is_err());
     assert_eq!(resolve_repo("owner/repo"), Ok("owner/repo".to_owned()));
     assert!(resolve_repo("not a repository").is_err());
-    assert!(
+    assert_eq!(
         fetch_issues(
             "owner/repo",
             "query",
@@ -951,8 +951,8 @@ fn integer_options_and_filesystem_primitives_preserve_boundaries() {
             None,
         )
         .unwrap()
-        .issues
-        .is_empty()
+        .issues,
+        [] as [larch_core::GitHubIssue; 0]
     );
     assert_eq!(
         fetch_issues(
@@ -1019,10 +1019,9 @@ fn newest_first_order_prevents_old_best_matches_from_spending_the_incremental_bu
         issue(97, "[BUG] another old match", ""),
     ];
 
-    assert!(
-        select_issue_window(&best_match_order, 2, Some(100), true)
-            .issues
-            .is_empty()
+    assert_eq!(
+        select_issue_window(&best_match_order, 2, Some(100), true).issues,
+        [] as [larch_core::GitHubIssue; 0]
     );
     assert_eq!(
         select_issue_window(&newest_first_order, 2, Some(100), true)
@@ -1055,8 +1054,14 @@ fn unread_transport_warning_names_the_unfilled_new_issue_count() {
 #[test]
 fn coverage_scanners_handle_missing_marked_unmarked_and_sorted_sources() {
     let directory = tempfile::tempdir().unwrap();
-    assert!(scan_guidelines(&directory.path().join("missing.md")).is_empty());
-    assert!(scan_marked(&directory.path().join("missing.md"), &INVARIANT_HEADING_RE).is_empty());
+    assert_eq!(
+        scan_guidelines(&directory.path().join("missing.md")),
+        [] as [(std::string::String, std::string::String); 0]
+    );
+    assert_eq!(
+        scan_marked(&directory.path().join("missing.md"), &INVARIANT_HEADING_RE),
+        [] as [(std::string::String, std::string::String); 0]
+    );
     assert_eq!(
         coverage_index(directory.path()).guidelines_status,
         "missing"

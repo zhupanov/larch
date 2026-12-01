@@ -990,14 +990,14 @@ fn porcelain_snapshot(repo_root: &Path) -> Option<PorcelainSnapshot> {
     for change in status.tree_to_index.entries() {
         index_nonempty = true;
         rows.entry(change.path.as_bytes().to_vec())
-            .or_insert([b' ', b' '])[0] = status_byte(change.kind);
+            .or_insert(*b"  ")[0] = status_byte(change.kind);
     }
     for change in status.index_to_worktree.entries() {
         rows.entry(change.path.as_bytes().to_vec())
-            .or_insert([b' ', b' '])[1] = status_byte(change.kind);
+            .or_insert(*b"  ")[1] = status_byte(change.kind);
     }
     for path in &status.untracked {
-        rows.insert(path.as_bytes().to_vec(), [b'?', b'?']);
+        rows.insert(path.as_bytes().to_vec(), *b"??");
     }
     let mut data = Vec::new();
     for (path, code) in rows {
@@ -1028,14 +1028,14 @@ pub fn capture_postlaunch_porcelain(repo_root: &Path, tmpdir: &Path) -> u8 {
     let mut rows = std::collections::BTreeMap::<Vec<u8>, [u8; 2]>::new();
     for change in status.tree_to_index.entries() {
         rows.entry(change.path.as_bytes().to_vec())
-            .or_insert([b' ', b' '])[0] = status_byte(change.kind);
+            .or_insert(*b"  ")[0] = status_byte(change.kind);
     }
     for change in status.index_to_worktree.entries() {
         rows.entry(change.path.as_bytes().to_vec())
-            .or_insert([b' ', b' '])[1] = status_byte(change.kind);
+            .or_insert(*b"  ")[1] = status_byte(change.kind);
     }
     for path in &status.untracked {
-        rows.insert(path.as_bytes().to_vec(), [b'?', b'?']);
+        rows.insert(path.as_bytes().to_vec(), *b"??");
     }
     for (path, code) in rows {
         data.extend_from_slice(&code);
@@ -1269,9 +1269,7 @@ pub fn forward_output(output: &ProcessOutput) {
 }
 
 pub fn opt_string(value: Option<&OsStr>) -> String {
-    value
-        .map(|v| v.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    value.map_or_default(|v| v.to_string_lossy().into_owned())
 }
 
 fn kv_value(text: &str, key: &str) -> Option<String> {
@@ -1732,7 +1730,7 @@ mod tests {
         assert_eq!(observed[0].1, worker_deadline(15_600));
         assert!(observed[1].0.starts_with("implement checks-commit-route"));
         assert_eq!(observed[1].1, worker_deadline(10_800));
-        assert!(observed[0].1 > Duration::from_secs(15_600));
+        assert!(observed[0].1 > Duration::from_mins(260));
         assert!(observed[1].1 > Duration::from_secs(10_800));
         drop(observed);
         clear_hooks();

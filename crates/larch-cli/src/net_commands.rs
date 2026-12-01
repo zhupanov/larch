@@ -29,7 +29,6 @@ pub struct WaitOnlineArguments {
     ceiling_s: u64,
 }
 
-#[must_use]
 pub fn run(command: NetCommand) -> ExitCode {
     match command {
         NetCommand::WaitOnline(arguments) => run_wait_online(&arguments),

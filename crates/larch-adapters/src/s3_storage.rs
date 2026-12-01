@@ -103,7 +103,7 @@ fn config_loader(environment: &HashMap<String, String>) -> Result<ConfigLoader, 
         .operation_attempt_timeout(Duration::from_secs(120))
         .operation_timeout(Duration::from_secs(300))
         .build();
-    Ok(aws_config::defaults(BehaviorVersion::v2026_01_12())
+    Ok(aws_config::defaults(BehaviorVersion::v2026_11_17())
         .profile_files(profile_files)
         .retry_config(RetryConfig::standard().with_max_attempts(3))
         .timeout_config(timeouts))
@@ -478,7 +478,7 @@ mod tests {
         }
         .into_shared();
         let config = Builder::new()
-            .behavior_version(BehaviorVersion::v2026_01_12())
+            .behavior_version(BehaviorVersion::v2026_11_17())
             .region(Region::new("us-east-1"))
             .credentials_provider(Credentials::new(
                 "test-access",

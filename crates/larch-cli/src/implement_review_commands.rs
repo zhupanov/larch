@@ -923,7 +923,7 @@ fn run_step7a(tmpdir: &Path, args: &Step7aArgs, merge_env: Option<&Path>) -> i32
     let section = tmpdir.join("code-flow-section.md");
     if !issue_number.is_empty()
         && section.is_file()
-        && section.metadata().map(|m| m.len() > 0).unwrap_or(false)
+        && section.metadata().is_ok_and(|m| m.len() > 0)
     {
         let mut upsert_args = vec![
             OsString::from("diagrams"),
@@ -1218,8 +1218,7 @@ fn is_non_runtime_path(path: &str) -> bool {
     }
     let base = Path::new(path)
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     if base == "README.md" {
         return true;
     }
@@ -1469,8 +1468,7 @@ fn record_step5_handoff_timing(tmpdir: &Path, final_round_num: &str) {
     let (accepted, rejected) = step5_round_timing_counts(&round_dir);
     let end_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
         .to_string();
     let _ = larch_env(
         &[
@@ -2295,12 +2293,10 @@ mod tests {
         install_test_larch(|_c, _r, args| {
             let first = args
                 .first()
-                .map(|a| a.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|a| a.to_string_lossy().into_owned());
             let second = args
                 .get(1)
-                .map(|a| a.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|a| a.to_string_lossy().into_owned());
             let body = match (first.as_str(), second.as_str()) {
                 ("diagrams", "upsert") => "UPSERT_STATUS=ok\nCOMMENT_URL=http://c\n",
                 ("push", "checkpoint-probe") => "REBASE_OUTCOME=rebased\n",
@@ -2344,8 +2340,7 @@ mod tests {
         install_test_larch(|_c, _r, args| {
             let first = args
                 .first()
-                .map(|a| a.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|a| a.to_string_lossy().into_owned());
             if first == "push" {
                 Ok(out(1, "REBASE_OUTCOME=conflict\n"))
             } else {
@@ -2437,8 +2432,7 @@ mod tests {
 
     fn arg_at(args: &[OsString], index: usize) -> String {
         args.get(index)
-            .map(|a| a.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|a| a.to_string_lossy().into_owned())
     }
 
     #[test]
@@ -2697,8 +2691,8 @@ mod tests {
         });
         let (status, path, reason) = generate_code_flow_diagram(tmp.path(), "origin", "main");
         assert_eq!(status, "failed");
-        assert!(path.is_empty());
-        assert!(!reason.is_empty());
+        assert_eq!(path, "");
+        assert_ne!(reason, "");
     }
 
     #[test]

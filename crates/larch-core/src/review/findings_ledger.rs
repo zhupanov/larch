@@ -348,12 +348,10 @@ pub fn prompt_section(root: &Path, role: &str) -> Result<String, LedgerError> {
         .chain(kept)
         .collect::<Vec<_>>()
         .join("\n");
-    let keep_neutral = env::var("LARCH_LEDGER_KEEP_NEUTRAL")
-        .map(|value| {
-            !value.is_empty()
-                && !["0", "false", "no", "off"].contains(&value.to_ascii_lowercase().as_str())
-        })
-        .unwrap_or(false);
+    let keep_neutral = env::var("LARCH_LEDGER_KEEP_NEUTRAL").is_ok_and(|value| {
+        !value.is_empty()
+            && !["0", "false", "no", "off"].contains(&value.to_ascii_lowercase().as_str())
+    });
     let suppressed = if keep_neutral {
         "`rejected` or `oos`"
     } else {

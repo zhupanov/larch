@@ -909,8 +909,7 @@ fn runs_route(
     let workflow = filters
         .workflow
         .as_ref()
-        .map(|value| format!("/workflows/{}", encode_path_segment(value)))
-        .unwrap_or_default();
+        .map_or_default(|value| format!("/workflows/{}", encode_path_segment(value)));
     let mut query = form_urlencoded::Serializer::new(String::new());
     query.append_pair("per_page", &remaining.min(PAGE_SIZE).to_string());
     query.append_pair("page", &page.to_string());

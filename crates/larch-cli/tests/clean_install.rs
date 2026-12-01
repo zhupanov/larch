@@ -3302,7 +3302,7 @@ fn sessionstart_health_shim_keeps_only_fixed_stripped_path_fallbacks() {
         .output()
         .expect("run health hook with stripped PATH");
     assert!(both_missing.status.success());
-    assert!(both_missing.stderr.is_empty());
+    assert_eq!(both_missing.stderr, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&both_missing.stdout),
         "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"larch hook preflight: jq not on PATH and git not on PATH; install jq and git for advisory hook output.\"}}\n"
@@ -3326,7 +3326,7 @@ fn sessionstart_health_shim_keeps_only_fixed_stripped_path_fallbacks() {
         .output()
         .expect("run health hook with only git on PATH");
     assert!(jq_missing.status.success());
-    assert!(jq_missing.stderr.is_empty());
+    assert_eq!(jq_missing.stderr, [] as [u8; 0]);
     assert_eq!(
         String::from_utf8_lossy(&jq_missing.stdout),
         "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"larch hook preflight: jq not on PATH (install jq for advisory hook output).\"}}\n"
@@ -3348,8 +3348,8 @@ fn sessionstart_health_shim_keeps_only_fixed_stripped_path_fallbacks() {
         .output()
         .expect("run unavailable health hook with tools on PATH");
     assert!(tools_present.status.success());
-    assert!(tools_present.stdout.is_empty());
-    assert!(tools_present.stderr.is_empty());
+    assert_eq!(tools_present.stdout, [] as [u8; 0]);
+    assert_eq!(tools_present.stderr, [] as [u8; 0]);
     assert!(!fixture.root.join("bin").exists());
 }
 
@@ -4011,8 +4011,8 @@ fn git_output(directory: &Path, arguments: &[&str]) -> String {
 #[cfg(unix)]
 fn tracking_issue_body(base_sha: &str) -> String {
     let plan = "## Plan\nNo shared owner changes.\n";
-    let plan_sha = format!("{:x}", Sha256::digest(plan.as_bytes()));
-    let empty_sha = format!("{:x}", Sha256::digest(b""));
+    let plan_sha = larch_core::hex_lower(&Sha256::digest(plan.as_bytes()));
+    let empty_sha = larch_core::hex_lower(&Sha256::digest(b""));
     format!(
         "<!-- larch:plan:start -->\n{plan}<!-- larch:plan:end -->\n<!-- larch:plan-receipt v1 plan_sha256={plan_sha} base_sha={base_sha} blockers_sha256={empty_sha} owners_sha256={empty_sha} -->\n"
     )
@@ -4027,7 +4027,7 @@ fn cleanup_run_preserves_live_session_directory() {
     let live = fixture.home.join(".cache/larch/sessions/live-session");
     fs::create_dir_all(&live).expect("create live session");
     let old = SystemTime::now()
-        .checked_sub(Duration::from_secs(2 * 86_400))
+        .checked_sub(Duration::from_hours(48))
         .expect("old timestamp");
     fs::File::open(&live)
         .expect("open live session")

@@ -779,8 +779,7 @@ fn read_kv_checked(path: &Path, key: &str) -> Result<String, String> {
     Ok(text
         .split('\n')
         .find_map(|line| line.strip_prefix(&prefix))
-        .map(|value| value.trim_matches('\r').to_owned())
-        .unwrap_or_default())
+        .map_or_default(|value| value.trim_matches('\r').to_owned()))
 }
 
 /// What one refresh decided.
@@ -1047,7 +1046,6 @@ fn is_replaced_metadata_row(line: &str) -> bool {
 }
 
 /// Run the Rust-owned `execution-issues append` command.
-#[must_use]
 pub fn append(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments,
@@ -1104,7 +1102,6 @@ pub fn append(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Run the Rust-owned `execution-issues flush` command.
-#[must_use]
 pub fn flush(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments,
@@ -1138,7 +1135,6 @@ pub fn flush(arguments: &[OsString]) -> ExitCode {
 }
 
 /// Run the Rust-owned `execution-issues flush-safety-net` command.
-#[must_use]
 pub fn flush_safety_net(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(
         arguments,
@@ -1263,7 +1259,6 @@ fn confined_record_destination(
 }
 
 /// Run the Rust-owned `execution-issues refresh` command.
-#[must_use]
 pub fn refresh(arguments: &[OsString]) -> ExitCode {
     let parsed = parse_with_flags(arguments, &["--implement-tmpdir"], &["--best-effort"], 0);
     if parsed.error().is_some() {

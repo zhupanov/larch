@@ -453,7 +453,7 @@ fn run_rebase_checkpoint(
         OsString::from("--forked-target"),
         OsString::from(forked_target),
     ];
-    match run_larch(plugin_root, cwd, &args, &[], Duration::from_secs(900)) {
+    match run_larch(plugin_root, cwd, &args, &[], Duration::from_mins(15)) {
         Ok(output) => {
             for line in stdout_text(&output).lines() {
                 if !line.is_empty() {
@@ -538,12 +538,10 @@ pub fn checks_commit_route(arguments: &[OsString]) -> ExitCode {
     let args = ChecksArgs {
         checks_site: parsed
             .value("--checks-site")
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+            .map_or_default(|value| value.to_string_lossy().into_owned()),
         commit_site: parsed
             .value("--commit-site")
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+            .map_or_default(|value| value.to_string_lossy().into_owned()),
         checks_deadline_ms,
         commit_deadline_ms,
         emit_step7_breadcrumb: parsed.flag("--emit-step7-breadcrumb"),
