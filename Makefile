@@ -1,7 +1,7 @@
 # Larch Makefile
 # Thin wrapper around pre-commit. Linter definitions live in .pre-commit-config.yaml.
 
-CARGO_DENY_VERSION ?= 0.20.2
+CARGO_DENY_VERSION ?= 0.22.2
 # `timing harness-mark` is Rust-owned (#8083). The dependency-free
 # `larch-harness-mark` boundary lets developer and CI harnesses start that timer
 # without compiling the released CLI. The separate target directory keeps this
@@ -894,7 +894,7 @@ gitleaks:
 # the PR range (different subcommand and scan scope). Image/tag and
 # `--only-verified` are identical between the two — the rest is not.
 trufflehog:
-	docker run --rm -v "$(PWD):/repo" ghcr.io/trufflesecurity/trufflehog:3.82.13 \
+	docker run --rm -v "$(PWD):/repo" ghcr.io/trufflesecurity/trufflehog:3.100.1 \
 		filesystem /repo --only-verified
 
 setup:

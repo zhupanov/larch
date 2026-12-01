@@ -101,8 +101,8 @@ runs:
         AGNIX_VERSION: "0.62.1"
         CARGO_INPUTS_HASH: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/**/Cargo.toml') }}
         COVERAGE_TARGET_HASH: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/**/Cargo.toml', '.cargo/**') }}
-        GITLEAKS_BINARY_SHA256: "46a05260e7cce527f132cb618de59d22262b8b5eb47f66c288447b95c7a98b7e"
-        GITLEAKS_VERSION: "8.18.4"
+        GITLEAKS_BINARY_SHA256: "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
+        GITLEAKS_VERSION: "8.30.1"
         PIP_AGENT_LINTERS_HASH: ${{ hashFiles('.github/workflows/requirements-agent-linters.txt') }}
         PIP_LINT_HASH: ${{ hashFiles('.github/workflows/requirements-lint.txt') }}
         PIP_SHELLCHECK_HASH: ${{ hashFiles('.pre-commit-config.yaml') }}

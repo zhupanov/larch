@@ -138,9 +138,9 @@ Larch uses three distinct scanner layers:
    pattern scanning because revoked, synthetic, or otherwise unverifiable
    token-shaped values may still be sensitive.
 
-The local Rust wrapper and CI installer both pin Gitleaks `v8.18.4`.
-TruffleHog currently pins the action commit corresponding to `v3.82.13` and
-sets `version: 3.82.13`. Scanner or checksum drift fails closed. Both Gitleaks
+The local Rust wrapper and CI installer both pin Gitleaks `v8.30.1`.
+TruffleHog currently pins the action commit corresponding to `v3.100.1` and
+sets `version: 3.100.1`. Scanner or checksum drift fails closed. Both Gitleaks
 paths execute the verified cache file by its absolute path, rather than
 resolving a scanner from `PATH`; the child retains its normal `PATH` only so
 Gitleaks can invoke Git for bounded history scans. The CI installer rechecks

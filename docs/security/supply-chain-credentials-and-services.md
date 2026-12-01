@@ -161,7 +161,7 @@ The dedicated `gitleaks` job builds the typed Rust history resolver, then uses
 That resolver proves the checked-out `HEAD`, resolves an ancestor merge base
 against `origin/main` when available, and falls back only to `HEAD^`; it fails
 closed if neither boundary can be proven. The scanner itself remains a fixed
-Linux `v8.18.4` release with a fixed archive SHA-256 and extracted-binary
+Linux `v8.30.1` release with a fixed archive SHA-256 and extracted-binary
 SHA-256 in the workflow. The cache key binds the runner OS and architecture,
 scanner version, and binary digest. On every restore, the job requires real
 cache directories and a regular non-symlink binary with the expected SHA-256
