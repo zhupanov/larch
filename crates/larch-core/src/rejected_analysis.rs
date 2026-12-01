@@ -2205,12 +2205,29 @@ struct IngestStatusRow {
     launcher_exit: i64,
 }
 
+/// Refuse a work directory that `prepare` did not create.
+///
+/// Every later artifact read treats an absent file as empty, so without this
+/// check a mistyped `--work-dir` would finalize or record nothing and succeed.
+fn require_work_dir(work_dir: &Path) -> Result<(), String> {
+    if work_dir.is_dir() {
+        Ok(())
+    } else {
+        Err(format!(
+            "work directory does not exist or is not a directory: {}",
+            work_dir.display()
+        ))
+    }
+}
+
 /// Finalize verifier outcomes into bounded issue batches and pending ledger rows.
 ///
 /// # Errors
 ///
-/// Returns an error when a work artifact cannot be confined and written.
+/// Returns an error when the work directory is absent or not a directory, or
+/// when a work artifact cannot be confined and written.
 pub fn finalize_artifacts(work_dir: &Path, now: Timestamp) -> Result<FinalizeResult, String> {
+    require_work_dir(work_dir)?;
     let candidates = load_candidates(work_dir);
     let status_map = load_ingest_status_map(work_dir)?;
     let verdicts = load_verdicts(work_dir);
@@ -2596,8 +2613,8 @@ fn issue_cluster_json(clusters: &[IssueCluster]) -> Value {
 ///
 /// # Errors
 ///
-/// Returns an error when a work-directory artifact is malformed or cannot be
-/// safely read.
+/// Returns an error when the work directory is absent or not a directory, or
+/// when a work-directory artifact is malformed or cannot be safely read.
 pub fn record_plan(
     work_dir: &Path,
     issue_output: Option<&Path>,
@@ -2606,6 +2623,7 @@ pub fn record_plan(
     launch_failures: i64,
     now: Timestamp,
 ) -> Result<RecordPlan, String> {
+    require_work_dir(work_dir)?;
     let pending_rows = merge_ledger_rows(read_ledger_rows(&work_dir.join("ledger-pending.tsv")));
     let status_map = load_ingest_status_map(work_dir)?;
     let candidates: BTreeMap<String, Candidate> = load_candidates(work_dir)
@@ -4262,5 +4280,35 @@ mod tests {
         )
         .expect("later manifest");
         assert!(run_started_at(&stopped).is_none());
+    }
+
+    #[test]
+    fn finalize_and_record_refuse_a_missing_or_non_directory_work_dir() {
+        let fixture = tempdir().expect("fixture directory");
+        let missing = fixture.path().join("missing-work");
+        let regular = fixture.path().join("work-file");
+        fs::write(&regular, "not a directory").expect("regular file");
+        for work_dir in [&missing, &regular] {
+            let expected = format!(
+                "work directory does not exist or is not a directory: {}",
+                work_dir.display()
+            );
+            assert_eq!(
+                finalize_artifacts(work_dir, test_now()).err(),
+                Some(expected.clone())
+            );
+            assert_eq!(
+                record_plan(work_dir, None, None, 0, 0, test_now()).err(),
+                Some(expected)
+            );
+        }
+        assert!(
+            !missing.exists(),
+            "a refused work directory is never created"
+        );
+        assert_eq!(
+            fs::read_to_string(&regular).expect("regular file"),
+            "not a directory"
+        );
     }
 }
