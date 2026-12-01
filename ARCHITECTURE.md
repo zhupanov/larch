@@ -165,6 +165,11 @@ work:
   single-origin HTTPS policy and returns typed DTOs and errors. The
   [GitLab service inventory](docs/gitlab-service-inventory.md) lists its
   operations.
+- `larch-core::forge` selects the forge from the `origin` remote and owns the
+  forge-neutral `EpicRef` and `EpicChildRef`. `larch-adapters::forge` reads
+  `origin` and the `glab` login. Until a command family is ported to GitLab,
+  `larch-cli` refuses it on a GitLab `origin` before it runs, and the GitHub
+  client refuses to build there.
 - Attestation domain inputs fix the repository to `zhupanov/larch`, the
   release workflow to `.github/workflows/rust-release-assets.yaml`, GitHub's
   OIDC issuer and signer identities, and the trust roots. Callers provide only

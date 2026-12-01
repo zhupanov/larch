@@ -126,9 +126,14 @@ pub enum GitLabReference {
         group: GitLabNamespacePath,
         iid: u64,
     },
-    /// `.../-/work_items/7` under a project or a group.
+    /// `<project>/-/work_items/7`.
     WorkItem {
         namespace: GitLabNamespacePath,
+        iid: u64,
+    },
+    /// `/groups/<group>/-/work_items/7`, the web form of a group-level epic.
+    GroupWorkItem {
+        group: GitLabNamespacePath,
         iid: u64,
     },
 }
@@ -192,8 +197,8 @@ impl GitLabReference {
                 group: GitLabNamespacePath::parse(group)?,
                 iid,
             }),
-            (Some(group), "work_items") => Ok(Self::WorkItem {
-                namespace: GitLabNamespacePath::parse(group)?,
+            (Some(group), "work_items") => Ok(Self::GroupWorkItem {
+                group: GitLabNamespacePath::parse(group)?,
                 iid,
             }),
             (None, "issues") => Ok(Self::Issue {
@@ -392,7 +397,7 @@ mod tests {
             ),
             (
                 "https://gitlab.example.com/groups/group/-/work_items/8",
-                "work_item",
+                "group_work_item",
             ),
         ];
         for (url, kind) in cases {
@@ -402,6 +407,7 @@ mod tests {
                 GitLabReference::MergeRequest { .. } => "merge_request",
                 GitLabReference::Epic { .. } => "epic",
                 GitLabReference::WorkItem { .. } => "work_item",
+                GitLabReference::GroupWorkItem { .. } => "group_work_item",
             };
             assert_eq!(actual, kind, "{url}");
         }

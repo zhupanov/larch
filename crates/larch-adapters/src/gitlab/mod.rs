@@ -20,11 +20,11 @@ pub use rest::{
 };
 
 use larch_core::{
-    ExternalProcessRunner, ProcessCancellation, RuntimeRedactor, env as larch_env,
+    ExternalProcessRunner, ProcessCancellation, RuntimeRedactor,
     gitlab::{
-        GitLabError, GitLabErrorKind, GitLabHost, GitLabHostError, GitLabToken, GitLabTokenError,
+        GitLabError, GitLabErrorKind, GitLabHost, GitLabToken, GitLabTokenError,
         GitLabTransportPolicy, GitLabVersion, MINIMUM_GITLAB_VERSION, acquire_gitlab_token,
-        resolve_gitlab_host, unfenced_quick_action_line,
+        unfenced_quick_action_line,
     },
 };
 use reqwest::{Method, StatusCode, header::HeaderMap};
@@ -46,25 +46,6 @@ const USER_AGENT: &str = "larch";
 const PER_PAGE: &str = "100";
 const MAX_REDIRECTS: usize = 3;
 const MAX_DETAIL_BYTES: usize = 512;
-
-/// Select the GitLab host: `LARCH_GITLAB_HOST` when set and non-empty, else
-/// the host of `origin_url`, the repository's `origin` remote.
-///
-/// # Errors
-/// Returns the host error of the source that was selected, or
-/// [`GitLabHostError::Missing`] when neither is available.
-pub fn select_gitlab_host(origin_url: Option<&str>) -> Result<GitLabHost, GitLabHostError> {
-    select_gitlab_host_with(|name| std::env::var(name).ok(), origin_url)
-}
-
-/// [`select_gitlab_host`] with an injected environment lookup.
-fn select_gitlab_host_with(
-    lookup: impl Fn(&str) -> Option<String>,
-    origin_url: Option<&str>,
-) -> Result<GitLabHost, GitLabHostError> {
-    let explicit = lookup(larch_env::LARCH_GITLAB_HOST);
-    resolve_gitlab_host(explicit.as_deref(), origin_url)
-}
 
 /// Boxed credential future returned by [`GitLabCredentialSource::read`].
 pub type GitLabCredentialFuture<'a> =

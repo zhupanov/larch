@@ -69,7 +69,7 @@ pub mod env {
     pub const GH_CONFIG_DIR: &str = "GH_CONFIG_DIR";
     /// Explicit GitLab CLI configuration directory used by the typed `glab` operation.
     pub const GLAB_CONFIG_DIR: &str = "GLAB_CONFIG_DIR";
-    /// Explicit GitLab host (`host` or `host:port`) that overrides the `origin` remote's host.
+    /// GitLab host (`host` or `host:port`) that marks the `origin` remote's host as GitLab.
     pub const LARCH_GITLAB_HOST: &str = "LARCH_GITLAB_HOST";
     /// Optional Google Application Default Credentials file.
     pub const GOOGLE_APPLICATION_CREDENTIALS: &str = "GOOGLE_APPLICATION_CREDENTIALS";

@@ -6905,7 +6905,7 @@ rust = ["final-report write"]
 [[callers]]
 path = "skills/issue/SKILL.md"
 kind = "skill"
-rust = ["issue add-blocked-by", "issue allocate-candidates", "issue cleanup-failed", "issue create-batch", "issue create-one", "issue fetch-issue-details", "issue list-issues", "issue parse-input", "issue write-sentinel", "oos file-conflict-deps", "redact secrets", "session setup", "verify skill-called"]
+rust = ["gh resolve-repo", "issue add-blocked-by", "issue allocate-candidates", "issue cleanup-failed", "issue create-batch", "issue create-one", "issue fetch-issue-details", "issue list-issues", "issue parse-input", "issue write-sentinel", "oos file-conflict-deps", "redact secrets", "session setup", "verify skill-called"]
 
 [[callers]]
 path = "skills/learn-from-bugs/SKILL.md"

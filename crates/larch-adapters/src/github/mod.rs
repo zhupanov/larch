@@ -33,13 +33,14 @@ pub use release::{
     ReleaseServiceError, ReleaseTransport, RepoSlug, find_asset, validate_download_redirect,
 };
 
+use crate::forge::refuse_unported_forge;
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, HeaderName};
 use http_body_util::{BodyExt, Limited};
 use jiff::Timestamp;
 use larch_core::{
     ExternalProcessRunner, GitHubToken, GitHubTransportPolicy, ProcessCancellation,
-    RuntimeRedactor, SafeText, acquire_github_token,
+    RuntimeRedactor, SafeText, acquire_github_token, forge::ForgeGuardError,
 };
 pub use larch_core::{
     GitHubTokenError as GitHubCredentialError, GitHubTokenErrorKind as GitHubCredentialErrorKind,
@@ -65,6 +66,8 @@ pub(crate) fn github_utc_timestamp(value: Timestamp) -> String {
 pub enum GitHubClientError {
     Credential(GitHubCredentialError),
     Configuration(SafeText),
+    /// The command is not yet ported to GitLab and `origin` is, or may be, on GitLab.
+    UnsupportedForge(ForgeGuardError),
 }
 
 impl fmt::Display for GitHubClientError {
@@ -74,6 +77,7 @@ impl fmt::Display for GitHubClientError {
             Self::Configuration(detail) => {
                 write!(formatter, "cannot configure GitHub transport: {detail}")
             }
+            Self::UnsupportedForge(error) => error.fmt(formatter),
         }
     }
 }
@@ -231,6 +235,9 @@ impl OctocrabGitHubService {
         cancellation: &dyn ProcessCancellation,
         policy: GitHubTransportPolicy,
     ) -> Result<Self, GitHubClientError> {
+        refuse_unported_forge(runner, working_directory, cancellation)
+            .await
+            .map_err(GitHubClientError::UnsupportedForge)?;
         let credential = acquire_github_token(runner, working_directory, cancellation).await?;
         let credential = GitHubCredential::from(credential);
         Self::from_credential_with_policy(&credential, policy)

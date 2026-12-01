@@ -823,9 +823,10 @@ live-mutation context; direct recovery requires explicit operator mode.
 ### GitLab credential and transport boundary
 
 The Rust GitLab adapter talks to one GitLab instance: gitlab.com or a
-self-managed host. The host comes from `LARCH_GITLAB_HOST` when set, else from
-the repository's `origin` remote. Larch always names the host, because `glab`
-with no host talks to gitlab.com.
+self-managed host. The host is the `origin` remote's host once forge
+selection (below) has marked it as GitLab; `LARCH_GITLAB_HOST` can add its
+HTTPS port. Larch always names the host, because `glab` with no host talks to
+gitlab.com.
 
 **Credential.** The only source is `glab config get token --host <host>`,
 the core-owned closed process operation. The runner clears the environment and
@@ -878,6 +879,21 @@ crate, and refuses `glab` in production shell. The
 [GitLab service inventory](../gitlab-service-inventory.md) names the client and
 operation owners. Tests use a fake GitLab server only; nothing runs against a
 live GitLab.
+
+**Forge selection and the unsupported-forge guard.** Larch picks the forge
+from the `origin` remote of the repository it runs in, never from a command
+flag. `github.com` means GitHub. A host equal to `LARCH_GITLAB_HOST`, or one
+`glab` holds a login for, means GitLab. Any other host, a missing `origin`, or
+a malformed one is a typed error for commands ported to GitLab. The `glab`
+check runs the same closed token lookup, once per process, and only tests that
+a token exists; the token is dropped unused. Until a command family is ported
+to GitLab, it stops with the unsupported-forge error before it reads or
+mutates forge state when `origin` is a recognized GitLab host, or when
+`LARCH_GITLAB_HOST` is malformed and `origin` is an ssh or https URL on a host
+other than github.com. The GitHub
+client repeats the check before it asks `gh` for a token, so no GitHub request
+is made for a recognized GitLab repository. Any other `origin` keeps the
+unchanged GitHub path, whose repository resolution accepts only github.com.
 
 ## Typed Service Boundaries
 
@@ -1128,7 +1144,7 @@ duplicating their operation ledgers:
 | --- | --- |
 | Release, attestations, bootstrap, upgrade | `.github/workflows/rust-release-assets.yaml`, `scripts/larch.sh`, `crates/larch-cli/src/release_plugin_runtime.rs`, `crates/larch-adapters/src/github/attestation.rs`, `crates/larch-cli/tests/release_assets.rs`, and the clean-install cases in `crates/larch-cli/tests/parity.rs` |
 | GitHub credentials and operations | `crates/larch-adapters/src/github/`, `crates/larch-adapters/src/github_actions.rs`, the [GitHub service inventory](../github-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
-| GitLab credentials and operations | `crates/larch-core/src/gitlab/`, `crates/larch-adapters/src/gitlab/`, the [GitLab service inventory](../gitlab-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
+| GitLab credentials and operations | `crates/larch-core/src/gitlab/`, `crates/larch-adapters/src/gitlab/`, forge selection in `crates/larch-core/src/forge.rs`, `crates/larch-adapters/src/forge.rs`, and `crates/larch-cli/src/forge_guard.rs`, the [GitLab service inventory](../gitlab-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | Connectivity availability | `crates/larch-core/src/connectivity.rs`, `crates/larch-adapters/src/http_client.rs`, `crates/larch-cli/src/net_commands.rs`, and their focused Rust tests |
 | Google ADC | `crates/larch-adapters/src/google_auth.rs`, the [Google service inventory](../google-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | Vendor processes, credentials, descendants, and diagnostics | `crates/larch-core/src/process.rs`, `crates/larch-core/src/vendor/`, `crates/larch-core/src/vendor_diagnostics.rs`, `crates/larch-adapters/src/process.rs`, `crates/larch-adapters/src/vendor_diagnostics.rs`, `crates/larch-cli/src/launcher_support.rs`, and the `agent-python-free`, `codex-exec-auth`, and `subprocess-via-runner` rules and tests in `crates/larch-lint/` |

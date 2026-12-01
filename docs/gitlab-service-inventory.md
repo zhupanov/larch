@@ -18,8 +18,9 @@ file that owns it, and the fake-server tests that cover it. The
 - `crates/larch-core/src/gitlab/` owns host parsing, the transport policy,
   addressing, DTOs, and pure rules (merge status classes, failure classes,
   quick-action safety, and head-pipeline matching).
-- `select_gitlab_host` in the adapter reads `LARCH_GITLAB_HOST`, else uses
-  the host of the `origin` remote URL its caller passes.
+- `larch_core::forge::resolve_forge` selects the forge, and with it the GitLab
+  host, from the `origin` remote; `crates/larch-adapters/src/forge.rs` reads
+  `origin`, `LARCH_GITLAB_HOST`, and the `glab` login for it.
 
 `service-ownership` keeps the GitLab API roots (`/api/v4`, `/api/graphql`),
 GraphQL documents, and `reqwest` inside `crates/larch-adapters`. It allows one

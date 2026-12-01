@@ -78,11 +78,12 @@ Validations:
 <!-- step:2 — Resolve Repository -->
 
 ```bash
-REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>/dev/null)
+REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>/dev/null) ||
+  REPO=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" gh resolve-repo)
 ```
 
-If `--repo` was passed, use it instead. If `REPO` is empty:
-- Batch mode or `--dry-run`: emit `**ERROR: Could not determine the current repository.**` and abort.
+The fallback prints `ERROR=unsupported forge: ...` and fails when `origin` is on GitLab, which `/issue` does not support yet. If `--repo` was passed, use it instead. If `REPO` is empty:
+- Batch mode or `--dry-run`: emit `**ERROR: Could not determine the current repository.**`, followed by any `ERROR=` line the fallback printed, and abort.
 - Single mode non-dry-run: same error, abort.
 
 <!-- step:3 — Build the Item List -->

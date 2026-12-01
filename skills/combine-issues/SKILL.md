@@ -90,7 +90,7 @@ Resolve the target repository once before OOS commands that require `--repo`:
 
 ```bash
 # lint-consecutive-bash: ok repo resolution and tempdir setup are separate documented setup steps
-REPO=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" gh resolve-repo 2>/dev/null || true)
+REPO=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" gh resolve-repo || true)
 if [ -z "$REPO" ]; then
   REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>/dev/null || true)
 fi
@@ -99,6 +99,8 @@ if [ -z "$REPO" ]; then
   exit 1
 fi
 ```
+
+On a GitLab `origin`, `gh resolve-repo` prints `ERROR=unsupported forge: ...`. `/combine-issues` does not support GitLab yet, so report that line and stop.
 
 Create a unique temp directory for body files and state files for this run:
 

@@ -332,10 +332,10 @@ for the canonical trust boundary.
 
 ### GitLab host and CLI authentication
 
-`LARCH_GITLAB_HOST` names the GitLab host as `host` or `host:port`. When it is
-unset or empty, larch uses the host of the repository's `origin` remote (SSH or
-HTTPS; an `http` remote is refused). Larch talks to that one host over HTTPS
-only.
+The GitLab host is always the host of the repository's `origin` remote (SSH
+or HTTPS; an `http` remote is refused). `LARCH_GITLAB_HOST`, written `host` or
+`host:port`, marks that host as GitLab and can add its HTTPS port. Larch talks
+to that one host over HTTPS only.
 
 The GitLab credential comes only from `glab config get token --host <host>`,
 run through the closed process runner. That child keeps `GLAB_CONFIG_DIR`,
@@ -343,6 +343,16 @@ run through the closed process runner. That child keeps `GLAB_CONFIG_DIR`,
 or `OAUTH_TOKEN`, so a token only reaches a host you logged in to with `glab`.
 Run `glab auth login --hostname <host>` first; with no login, the lookup
 prints nothing and larch reports a credential error naming that command.
+
+Larch also uses the `origin` remote to pick the forge. `github.com` means
+GitHub. A host that matches `LARCH_GITLAB_HOST`, or one `glab` is logged in to,
+means GitLab. No command supports GitLab yet: on a GitLab `origin`, every
+command that reads or changes issues, pull requests, or branches stops with an
+`unsupported forge` error before it changes anything. A malformed
+`LARCH_GITLAB_HOST` stops them too when `origin` is an ssh or https URL on a
+host other than github.com. These
+commands treat any other `origin` as GitHub, as before, so a self-managed
+GitLab needs `LARCH_GITLAB_HOST` or a `glab` login to be recognized.
 
 See the [GitLab credential and transport security contract](security/supply-chain-credentials-and-services.md#gitlab-credential-and-transport-boundary)
 for the canonical trust boundary.

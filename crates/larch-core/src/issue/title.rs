@@ -21,6 +21,8 @@ pub const DONE_PREFIX: &str = "[DONE] ";
 pub const STALLED_PREFIX: &str = "[STALLED] ";
 /// The managed umbrella identity prefix.
 pub const UMBRELLA_PREFIX: &str = "[UMBRELLA] ";
+/// The GitHub epic identity prefix. GitLab epics carry no title prefix.
+pub const EPIC_PREFIX: &str = "[EPIC] ";
 
 /// Every managed or legacy tracking lifecycle prefix, in match order.
 ///

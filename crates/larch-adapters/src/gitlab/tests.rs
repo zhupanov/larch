@@ -1690,38 +1690,6 @@ mod gitlab_tests {
     }
 
     #[test]
-    fn host_selection_prefers_the_setting_then_the_origin_remote() {
-        let origin = Some("git@gitlab.origin.example:group/project.git");
-        let setting = |value: Option<&'static str>| {
-            move |name: &str| {
-                assert_eq!(name, larch_core::env::LARCH_GITLAB_HOST);
-                value.map(str::to_owned)
-            }
-        };
-        assert_eq!(
-            select_gitlab_host_with(setting(Some("gitlab.explicit.example")), origin)
-                .expect("explicit host")
-                .name(),
-            "gitlab.explicit.example"
-        );
-        for unset in [None, Some(" ")] {
-            assert_eq!(
-                select_gitlab_host_with(setting(unset), origin)
-                    .expect("origin host")
-                    .name(),
-                "gitlab.origin.example"
-            );
-        }
-        assert_eq!(
-            select_gitlab_host_with(setting(None), None),
-            Err(GitLabHostError::Missing)
-        );
-        // The process-environment wrapper delegates; its result depends on the
-        // caller's environment, so only exercise it.
-        let _ = select_gitlab_host(origin);
-    }
-
-    #[test]
     fn helpers_parse_headers_and_encode_segments() {
         assert_eq!(
             encode_segment("group/sub/my.project"),

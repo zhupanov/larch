@@ -84,6 +84,7 @@ mod external_agent;
 mod external_defaults_commands;
 pub(crate) mod final_report_commands;
 mod fluff_analysis_commands;
+mod forge_guard;
 mod forked_repo_commands;
 mod git_command_runtime;
 mod git_commands;
@@ -5067,6 +5068,12 @@ fn main() -> ExitCode {
     let matches = Cli::command().version(metadata.version()).get_matches();
     let cli = Cli::from_arg_matches(&matches)
         .expect("arguments already validated by the generated Clap command");
+    if forge_guard::forge_scoped(&cli.domain)
+        && let Err(error) = forge_guard::refuse_unported_forge()
+    {
+        eprintln!("ERROR={error}");
+        return ExitCode::FAILURE;
+    }
     match run(cli, metadata) {
         Ok(exit_code) => exit_code,
         Err(error) => {

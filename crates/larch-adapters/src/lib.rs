@@ -3,6 +3,7 @@
 pub mod clock;
 pub mod codex_home;
 pub mod cursor_config;
+pub mod forge;
 pub mod git;
 pub mod github;
 mod github_actions;
