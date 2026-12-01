@@ -14,7 +14,7 @@
 #[cfg(test)]
 mod audit_epic_forge_scenarios {
     use super::super::{
-        ApplyRun, AuditForgeHost, FilingFailure, PROTECTED_TARGET, Unpublishable,
+        ApplyRun, AuditForgeHost, DependencyTarget, FilingFailure, PROTECTED_TARGET, Unpublishable,
         check_publishable, collect_snapshot, persist_remote,
     };
     use larch_core::{
@@ -242,10 +242,12 @@ mod audit_epic_forge_scenarios {
             })))
         }
 
+        /// A GitLab item a larch run owns carries the `larch::implementing`
+        /// lifecycle label; a GitHub one carries the title prefix instead.
         fn dependency_target(
             &self,
             item: &EpicChildRef,
-        ) -> impl Future<Output = Result<(AuditIssue, Vec<String>), String>> + Send {
+        ) -> impl Future<Output = Result<DependencyTarget, String>> + Send {
             let labels = self
                 .labels
                 .lock()
@@ -259,7 +261,12 @@ mod audit_epic_forge_scenarios {
                     .expect("lock")
                     .get(&item.to_string())
                     .cloned()
-                    .map(|issue| (issue, labels))
+                    .map(|issue| DependencyTarget {
+                        issue,
+                        managed: self.gitlab
+                            && labels.iter().any(|label| label == "larch::implementing"),
+                        labels,
+                    })
                     .ok_or_else(|| format!("no issue {item}")),
             )
         }
@@ -723,6 +730,17 @@ mod audit_epic_forge_scenarios {
             block_on(collect_snapshot(&host, &host.world.epic, "main", SHA)),
             Err("epic target is not a managed epic".to_owned())
         );
+        // A leaf list without the proposal record marks only a GitHub epic
+        // that predates the record; GitLab epics never do.
+        let legacy = "## Leaf issues\n\n- #3\n";
+        host.forge.set_epic_body(&host.world.epic, legacy);
+        assert_eq!(
+            block_on(collect_snapshot(&host, &host.world.epic, "main", SHA)),
+            Err("epic target is not a managed epic".to_owned())
+        );
+        let github = FakeHost::github();
+        github.forge.set_epic_body(&github.world.epic, legacy);
+        assert!(block_on(collect_snapshot(&github, &github.world.epic, "main", SHA)).is_ok());
         assert_eq!(
             block_on(collect_snapshot(&host, &host.world.epic, "develop", SHA)),
             Err("repository default branch changed during snapshot".to_owned())
@@ -730,19 +748,21 @@ mod audit_epic_forge_scenarios {
     }
 
     #[test]
-    fn a_changed_snapshot_stops_the_batch_before_mutation() {
-        let host = FakeHost::gitlab();
-        let snapshot = snapshot(&host);
-        let ledger = ledger(&snapshot, 1);
-        let only = leaf(&snapshot, "Add the parser", "", 0);
-        let (mut proposal, _) =
-            persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new())).expect("persist");
-        host.put(&host.world.open_leaf, "Retitled", "Body.", true);
-        assert_eq!(
-            apply(&host, &snapshot, &ledger, &mut proposal).0,
-            Err("audit snapshot changed before public mutation".to_owned())
-        );
-        assert!(host.assigned.lock().expect("lock").is_empty());
+    fn a_changed_snapshot_stops_the_batch_before_mutation_on_both_forges() {
+        both_forges(|host| {
+            let snapshot = snapshot(&host);
+            let ledger = ledger(&snapshot, 1);
+            let only = leaf(&snapshot, "Add the parser", "", 0);
+            let (mut proposal, _) =
+                persist(&host, &snapshot, &ledger, &draft(vec![only], Vec::new()))
+                    .expect("persist");
+            host.put(&host.world.open_leaf, "Retitled", "Body.", true);
+            assert_eq!(
+                apply(&host, &snapshot, &ledger, &mut proposal).0,
+                Err("audit snapshot changed before public mutation".to_owned())
+            );
+            assert!(host.assigned.lock().expect("lock").is_empty());
+        });
     }
 
     #[test]
@@ -822,13 +842,17 @@ mod audit_epic_forge_scenarios {
 
     #[test]
     fn a_protected_leaf_keeps_its_dependencies_on_both_forges() {
-        for protect in ["title", "marker", "label"] {
+        for protect in ["lifecycle", "marker", "label"] {
             both_forges(|host| {
                 let label = host.label();
                 let target = host.world.open_leaf.clone();
                 let opening = epic_leaf_opening_text(&label);
                 match protect {
-                    "title" => host.put(
+                    // Each forge records a run that owns a leaf its own way.
+                    "lifecycle" if host.gitlab => {
+                        host.label_issue(&target, "larch::implementing");
+                    }
+                    "lifecycle" => host.put(
                         &target,
                         &format!("{IMPLEMENTING_PREFIX}[LEAF OF {label}] Part 1"),
                         &format!("{opening}\n\nDo part 1."),
@@ -856,7 +880,10 @@ mod audit_epic_forge_scenarios {
                         .expect("persist");
                 let (outcome, _) = apply(&host, &snapshot, &ledger, &mut proposal);
                 assert_eq!(outcome, Err(PROTECTED_TARGET.to_owned()), "{protect}");
+                // The refusal comes before the batch's first public mutation.
                 assert!(!proposal.complete);
+                assert!(host.assigned.lock().expect("lock").is_empty(), "{protect}");
+                assert_eq!(host.child_count(), 3, "{protect}");
                 let children =
                     block_on(host.forge.list_children(&host.world.epic, &NeverCancelled))
                         .expect("children");
@@ -932,6 +959,33 @@ mod audit_epic_forge_scenarios {
                 assert!(error.contains("epic-dependency"), "{error}");
             }
             assert!(host.assigned.lock().expect("lock").is_empty());
+        });
+    }
+
+    #[test]
+    fn an_edge_to_an_issue_outside_the_leaf_graph_is_refused() {
+        both_forges(|host| {
+            let snapshot = snapshot(&host);
+            let ledger = ledger(&snapshot, 1);
+            let only = leaf(&snapshot, "Add the parser", "", 0);
+            let mut proposal =
+                diagnose_audit_proposal(&snapshot, &ledger, &draft(vec![only.clone()], Vec::new()))
+                    .expect("draft");
+            // An issue the snapshot holds that is not a leaf, such as a GitHub
+            // control epic, never takes part in the leaf graph.
+            proposal.historical_leaf_numbers.remove(0);
+            proposal.dependencies = vec![AuditDependency {
+                dependent: new_node(&only),
+                prerequisite: AuditDependencyNode::Existing {
+                    number: snapshot.historical_leaf_numbers[0],
+                },
+            }];
+            assert_eq!(
+                check_publishable(&proposal),
+                Err(Unpublishable::Refused(
+                    "proposal-violation constraint=non-leaf-dependency dependency=1".to_owned()
+                ))
+            );
         });
     }
 

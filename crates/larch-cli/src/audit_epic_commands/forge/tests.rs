@@ -387,6 +387,29 @@ mod audit_epic_forge_tests {
         assert!(!root.join("persisted.json").exists());
     }
 
+    /// GitLab records a run that owns an issue in its lifecycle label or
+    /// status, so the dependency guard reads it from there, not the title.
+    #[test]
+    fn the_live_host_reads_a_dependency_target_lifecycle() {
+        let mut tracker = IssueTracker::with_open_issues(2);
+        tracker
+            .issues
+            .get_mut(&1)
+            .expect("issue")
+            .labels
+            .push("larch::implementing".to_owned());
+        let served = serve_gitlab(tracker).expect("tracker");
+        with_test_gitlab(origin(), served.stub.base_url(), || {
+            let managed = on_gitlab(&origin(), async |host| {
+                Ok((
+                    host.dependency_target(&issue(1)).await?.managed,
+                    host.dependency_target(&issue(2)).await?.managed,
+                ))
+            });
+            assert_eq!(managed, Ok((true, false)));
+        });
+    }
+
     #[test]
     fn the_live_host_reads_and_files_through_the_gitlab_owner() {
         let served = serve_gitlab(IssueTracker::with_open_issues(2)).expect("tracker");

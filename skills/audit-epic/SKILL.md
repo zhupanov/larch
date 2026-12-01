@@ -173,7 +173,7 @@ For a dependency whose endpoint is a new leaf, set `kind` to `new` and use the e
   >"$AUDIT_TMPDIR/leaf-N-identity.env"
 ```
 
-Use the exact same bytes in `proposal-input.json`. Existing endpoints use `{"kind":"existing","number":N}`. Express every edge as `dependent <- prerequisite`. Include only leaf-to-leaf prerequisites in `dependencies`: each endpoint is a new leaf or a `historical_leaf_numbers` entry, and persist refuses any other edge. Do not declare `epic <- leaf` edges: apply's native-graph phase already makes every direct leaf a child of the epic, and final verification re-proves that set independently. Identify only demonstrably false leaf-to-leaf edges in `remove_dependencies`. Apply refuses to rewire a leaf that is closed, carries a lifecycle title prefix, a clarification label, or a larch marker in its body.
+Use the exact same bytes in `proposal-input.json`. Existing endpoints use `{"kind":"existing","number":N}`. Express every edge as `dependent <- prerequisite`. Include only leaf-to-leaf prerequisites in `dependencies`: each endpoint is a new leaf or a `historical_leaf_numbers` entry, and persist refuses any other edge. Do not declare `epic <- leaf` edges: apply's native-graph phase already makes every direct leaf a child of the epic, and final verification re-proves that set independently. Identify only demonstrably false leaf-to-leaf edges in `remove_dependencies`. Before filing anything, apply refuses a batch that rewires a leaf a run owns (a lifecycle title prefix on GitHub, a lifecycle label or status on GitLab), a closed leaf, or one with a clarification label or a larch marker in its body.
 
 ## Step 4: Persist, apply, and verify the batch
 

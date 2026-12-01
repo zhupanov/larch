@@ -195,9 +195,10 @@ mod audit_epic_github_tests {
 
     /// For an epic whose leaves are all native sub-issues, GitHub's
     /// search-based snapshot audits exactly what the hierarchy snapshot GitLab
-    /// uses audits. A `[LEAF OF]` orphan is the one GitHub-only addition:
-    /// GitHub's leaves predate native sub-issues, and apply attaches it, after
-    /// which the two snapshots agree again.
+    /// uses audits. GitHub adds what its older leaf conventions name: a
+    /// `[LEAF OF]` orphan and a leaf listed only in the epic's leaf section,
+    /// which apply attaches, and a controlling epic the body references, which
+    /// stays program context. GitLab epics predate none of these conventions.
     #[test]
     fn the_github_snapshot_audits_the_same_items_as_the_epic_hierarchy() {
         let mut tracker = plain_tracker();
@@ -208,17 +209,24 @@ mod audit_epic_github_tests {
                 ..TrackedIssue::open("[LEAF OF 10] Orphan leaf")
             },
         );
+        let ids = |snapshot: &AuditSnapshot| {
+            snapshot
+                .sources
+                .iter()
+                .map(|source| source.id.clone())
+                .collect::<Vec<_>>()
+        };
         let served = serve_github(tracker).expect("tracker");
+        let snapshots = || {
+            on_github(&repository(), async |host| {
+                Ok((
+                    host.snapshot(&epic(), "main", SHA).await?,
+                    collect_snapshot(host, &epic(), "main", SHA).await?,
+                ))
+            })
+            .expect("snapshots")
+        };
         on_served(&served, || {
-            let snapshots = || {
-                on_github(&repository(), async |host| {
-                    Ok((
-                        host.snapshot(&epic(), "main", SHA).await?,
-                        collect_snapshot(host, &epic(), "main", SHA).await?,
-                    ))
-                })
-                .expect("snapshots")
-            };
             let (search, hierarchy) = snapshots();
             assert_eq!(search.historical_leaf_numbers, [11, 12]);
             assert_eq!(hierarchy.historical_leaf_numbers, [11]);
@@ -231,6 +239,90 @@ mod audit_epic_github_tests {
         let state = served.snapshot();
         assert_eq!(state.issues[&12].parent, Some(10));
         assert_eq!(state.issues[&10].blocked_by, [11, 12]);
+
+        let mut tracker = plain_tracker();
+        tracker
+            .issues
+            .get_mut(&10)
+            .expect("epic")
+            .body
+            .push_str("\n## Leaf issues\n\n- [ ] #13\n\nRead #14 for program context.\n");
+        tracker.issues.insert(13, TrackedIssue::open("Listed leaf"));
+        tracker
+            .issues
+            .insert(14, TrackedIssue::open("[EPIC] Program"));
+        let served = serve_github(tracker).expect("tracker");
+        on_served(&served, || {
+            let (search, hierarchy) = snapshots();
+            assert_eq!(
+                ids(&search),
+                ["control:14", "epic:10", "leaf:11", "leaf:13"]
+            );
+            assert_eq!(ids(&hierarchy), ["epic:10", "leaf:11"]);
+            let (_, _, proposal) = audit(0, &draft(Vec::new(), Vec::new())).expect("audit");
+            assert!(proposal.complete);
+            let (search, hierarchy) = snapshots();
+            assert_eq!(
+                ids(&search),
+                ["control:14", "epic:10", "leaf:11", "leaf:13"]
+            );
+            assert_eq!(ids(&hierarchy), ["epic:10", "leaf:11", "leaf:13"]);
+        });
+        assert_eq!(served.snapshot().issues[&14].parent, None);
+    }
+
+    /// Persist binds the batch to GitHub's search snapshot, and apply refuses
+    /// it when an audited source changed in between.
+    #[test]
+    fn a_github_snapshot_that_changes_after_persist_stops_apply() {
+        let served = serve_github(plain_tracker()).expect("tracker");
+        on_served(&served, || {
+            let outcome = on_github(&repository(), async |host| {
+                let snapshot = host.snapshot(&epic(), "main", SHA).await?;
+                let ledger = ledger(&snapshot, 1);
+                let mut proposal = diagnose_audit_proposal(
+                    &snapshot,
+                    &ledger,
+                    &draft(vec![leaf("Add the parser", 0)], Vec::new()),
+                )
+                .expect("proposal");
+                let _ = persist_remote(host, &snapshot, &mut proposal).await?;
+                served
+                    .tracker
+                    .lock()
+                    .expect("tracker")
+                    .issues
+                    .get_mut(&11)
+                    .expect("leaf")
+                    .title = "[LEAF OF 10] Retitled".to_owned();
+                apply_with(host, &snapshot, &ledger, &mut proposal).await
+            });
+            assert_eq!(
+                outcome,
+                Err("audit snapshot changed before public mutation".to_owned())
+            );
+        });
+        assert_eq!(served.snapshot().issues.len(), 2);
+    }
+
+    /// GitHub's epic interface supports only blockers in the leaf's own
+    /// repository, so a child blocked from another repository stops apply
+    /// before its first public mutation.
+    #[test]
+    fn a_github_child_blocked_from_another_repository_stops_apply() {
+        let mut tracker = plain_tracker();
+        tracker.issues.get_mut(&11).expect("leaf").blocked_by = vec![99];
+        let served = serve_github(tracker).expect("tracker");
+        let outcome = on_served(&served, || {
+            audit(1, &draft(vec![leaf("Add the parser", 0)], Vec::new()))
+        });
+        assert!(
+            outcome
+                .map(|_| ())
+                .expect_err("foreign blocker")
+                .contains("in another repository")
+        );
+        assert_eq!(served.snapshot().issues.len(), 2);
     }
 
     /// The `snapshot`, `persist-proposal`, and `apply` verbs on a GitHub
@@ -386,7 +478,8 @@ mod audit_epic_github_tests {
     }
 
     /// A leaf that is being implemented or clarified, or whose body carries a
-    /// larch marker, keeps its dependencies; the corrective leaf is still filed.
+    /// larch marker, keeps its dependencies, and the batch stops before it
+    /// files anything.
     #[test]
     fn a_protected_github_leaf_refuses_rewiring() {
         let implementing = tracker(
@@ -414,10 +507,12 @@ mod audit_epic_github_tests {
             let outcome = on_served(&served, || audit(1, &draft(vec![only], vec![edge])));
             assert_eq!(outcome.map(|_| ()), Err(PROTECTED_TARGET.to_owned()));
             let state = served.snapshot();
+            assert_eq!(state.issues.len(), 2);
             assert_eq!(state.issues[&11].blocked_by, Vec::<u64>::new());
             assert!(
-                !requests(&served)
-                    .contains(&"POST /repos/o/r/issues/11/dependencies/blocked_by".to_owned())
+                requests(&served)
+                    .iter()
+                    .all(|request| !request.starts_with("POST "))
             );
         }
     }

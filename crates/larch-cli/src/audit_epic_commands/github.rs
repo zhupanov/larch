@@ -8,7 +8,7 @@
 
 use super::{
     audit_issue, collect_snapshot_remote,
-    forge::{AuditForgeHost, FilingFailure, filing_failure},
+    forge::{AuditForgeHost, DependencyTarget, FilingFailure, filing_failure},
     list_recent_dedup_issues, operator_authorization, validate_audit_parent,
 };
 use crate::{
@@ -153,17 +153,18 @@ impl AuditForgeHost for GitHubAuditHost<'_> {
         audit_issue(&self.read(self.item_number(item)?).await?)
     }
 
-    async fn dependency_target(
-        &self,
-        item: &EpicChildRef,
-    ) -> Result<(AuditIssue, Vec<String>), String> {
+    /// A GitHub lifecycle lives in the title, so `managed` is never set here.
+    async fn dependency_target(&self, item: &EpicChildRef) -> Result<DependencyTarget, String> {
         let issue = self.read(self.item_number(item)?).await?;
-        let labels = issue
-            .labels
-            .iter()
-            .map(|label| label.name.clone())
-            .collect();
-        Ok((audit_issue(&issue)?, labels))
+        Ok(DependencyTarget {
+            issue: audit_issue(&issue)?,
+            labels: issue
+                .labels
+                .iter()
+                .map(|label| label.name.clone())
+                .collect(),
+            managed: false,
+        })
     }
 
     async fn newest_open_issues(&self) -> Result<Vec<AuditIssue>, String> {
