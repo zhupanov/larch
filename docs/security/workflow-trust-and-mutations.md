@@ -686,8 +686,9 @@ discard the row after an unverified timeout or orphan cleanup.
 
 Active `bgjob wait` refreshes a session-local wait lease on every poll so an
 ephemeral start-time owner cannot orphan a live child mid-wait. The default
-wait chunk remains 270 seconds; the hard maximum is 7200 seconds. While a registry row is live for the clone,
-the Rust-owned `hook deny-run-in-background` command, reached through
+wait chunk remains 270 seconds; the hard maximum is 7200 seconds. While a
+registry row is live for the clone, the Rust-owned `hook deny-run-in-background`
+command, reached through
 `scripts/hook-deny-run-in-background.sh`, denies Bash `run_in_background`
 launches. A combinator-free documented `scripts/larch.sh bgjob wait` command
 that owns its own `--max-wait-s` deadline remains allowed.

@@ -391,7 +391,7 @@ Compatibility alias for [`/audit-epic`](#audit-epic), the skill's name before th
 
 **Source**: [`skills/complete-umbrella/SKILL.md`](../skills/complete-umbrella/SKILL.md)
 
-Compatibility alias for [`/implement-epic`](#implement-epic), which replaced the retired `/complete-umbrella` skill. `/complete-umbrella <arguments>` is equivalent to `/implement-epic <arguments>`; a leading `#` on an issue number is dropped. `/implement-epic` resumes an epic that `/complete-umbrella` left partly done and counts its closed leaves as done. The alias stays until run logs show no use of it for 30 days.
+Compatibility alias for [`/implement-epic`](#implement-epic), which replaced the retired `/complete-umbrella` skill. `/complete-umbrella <arguments>` is equivalent to `/implement-epic <arguments>`. `/implement-epic` resumes an epic that `/complete-umbrella` left partly done and counts its closed leaves as done. The alias stays until run logs show no use of it for 30 days.
 
 ## Private skills
 

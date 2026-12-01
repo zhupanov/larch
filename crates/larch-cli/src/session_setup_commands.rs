@@ -1102,7 +1102,7 @@ pub fn activate_named_write_sentinel(token: &str, pid: u32) -> Result<PathBuf, S
 }
 
 /// Activate the scoped deny-edit-write sentinel under an explicit cache home.
-pub fn activate_named_write_sentinel_in(
+fn activate_named_write_sentinel_in(
     cache_home: &Path,
     token: &str,
     pid: u32,

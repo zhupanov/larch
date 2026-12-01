@@ -122,7 +122,6 @@ mod learn_from_bugs_commands;
 mod merge_commands;
 mod migration_audit_commands;
 mod migration_governance_commands;
-mod net_commands;
 mod oos_commands;
 mod oos_file_commands;
 mod plan_prompt_commands;
@@ -210,7 +209,6 @@ use developer_tooling_commands::{AliasCommand, ResidualBashCommand, VerifyComman
 use external_defaults_commands::ExternalDefaultsCommand;
 use git_commands::GitCommand;
 use implement_epic_commands::ImplementEpicCommand;
-use net_commands::NetCommand;
 use plan_review_commands::PlanReviewCommand;
 use rebalance_tests::RebalanceTestsCommand;
 use repo_size_commands::RepoCommand;
@@ -444,9 +442,6 @@ enum Domain {
     /// Narrow provider transports used by Rust-owned run-log workflows.
     #[command(subcommand)]
     ObjectStore(ObjectStoreCommand),
-    /// Fixed-endpoint connectivity helpers.
-    #[command(subcommand)]
-    Net(NetCommand),
     /// Composition, capping, ordering, and disposition of a run's OOS batch.
     #[command(subcommand)]
     Oos(OosCommand),
@@ -3094,7 +3089,6 @@ fn run(
         }),
         Domain::AuditEpic(command) => Ok(audit_epic_commands::run(command)),
         Domain::ImplementEpic(command) => Ok(implement_epic_commands::run(command)),
-        Domain::Net(command) => Ok(net_commands::run(command)),
         Domain::DirtyTree(command) => Ok(match command {
             DirtyTreeCommand::Baseline(arguments) => {
                 let raw = dirty_tree_raw_arguments("baseline");

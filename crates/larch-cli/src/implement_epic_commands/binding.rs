@@ -113,8 +113,8 @@ pub fn with_forge<T>(
     }
 }
 
-/// Normalize an epic argument: `owner/repo#n`, `<n>` in the current GitHub
-/// repository, `group&iid`, or a URL of either.
+/// Normalize an epic argument: `owner/repo#n`, `<n>` or `#<n>` in the current
+/// GitHub repository, `group&iid`, or a URL of either.
 ///
 /// # Errors
 /// Refuses anything else.
@@ -131,10 +131,11 @@ pub fn normalize_epic(text: &str) -> Result<String, String> {
             .map(|epic| epic.to_string())
             .map_err(|error| error.to_string());
     }
-    if text.bytes().all(|byte| byte.is_ascii_digit()) && !text.is_empty() {
+    let number = text.strip_prefix('#').unwrap_or(text);
+    if number.bytes().all(|byte| byte.is_ascii_digit()) && !number.is_empty() {
         let repo = crate::github_repository_resolution::ambient_repo()
             .ok_or("cannot resolve the origin repository for a bare epic number")?;
-        return Ok(format!("{repo}#{text}"));
+        return Ok(format!("{repo}#{number}"));
     }
     let gitlab = larch_core::gitlab::GitLabReference::parse(text).is_ok() && text.contains('&');
     let github = larch_core::implement_epic::table::is_issue_ref(text);
@@ -142,5 +143,19 @@ pub fn normalize_epic(text: &str) -> Result<String, String> {
         Ok(text.to_owned())
     } else {
         Err(format!("`{text}` is not an epic reference"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_epic;
+
+    #[test]
+    fn a_leading_hash_on_a_bare_number_is_the_same_epic() {
+        assert_eq!(normalize_epic("#42"), normalize_epic("42"));
+        assert_eq!(normalize_epic(" #42 "), normalize_epic("42"));
+        assert!(normalize_epic("#").is_err());
+        assert!(normalize_epic("##42").is_err());
+        assert!(normalize_epic("#4x").is_err());
     }
 }

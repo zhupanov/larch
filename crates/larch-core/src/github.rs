@@ -190,9 +190,8 @@ impl GitHubOperationError {
     }
 
     /// Return whether the request never reached GitHub (DNS failure, connect
-    /// timeout, or a refused or reset connection). Offline-aware callers retry
-    /// this class within a bounded connectivity window; every other kind,
-    /// including HTTP 4xx and 5xx, stays fail-closed.
+    /// timeout, or a refused or reset connection). Every other kind, including
+    /// HTTP 4xx and 5xx, reached GitHub.
     #[must_use]
     pub const fn is_unreachable(&self) -> bool {
         matches!(self.kind, GitHubOperationErrorKind::Unreachable)

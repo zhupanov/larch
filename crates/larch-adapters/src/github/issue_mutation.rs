@@ -586,8 +586,7 @@ pub fn authorize(authorization: &LiveMutationRequest<'_>) -> Result<(), IssueMut
 }
 
 /// Build a mutation refusal that preserves its stable reason token while
-/// carrying whether the underlying GitHub failure never reached the server, so
-/// an offline-aware caller can retry the network-unreachable class.
+/// carrying whether the underlying GitHub failure never reached the server.
 const fn mutation_error_for(
     reason: &'static str,
     error: &GitHubOperationError,

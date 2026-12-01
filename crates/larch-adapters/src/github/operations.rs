@@ -157,9 +157,8 @@ impl Error for GitHubOperationError {}
 
 impl GitHubOperationError {
     /// Return whether the request never reached GitHub (DNS failure, connect
-    /// timeout, or a refused or reset connection). Offline-aware callers retry
-    /// this class within a bounded connectivity window; every other variant,
-    /// HTTP 4xx and 5xx included, stays fail-closed.
+    /// timeout, or a refused or reset connection). Every other variant, HTTP
+    /// 4xx and 5xx included, reached GitHub.
     #[must_use]
     pub const fn is_unreachable(&self) -> bool {
         matches!(self, Self::Unreachable(_))

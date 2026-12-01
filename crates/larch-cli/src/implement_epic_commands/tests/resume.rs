@@ -30,9 +30,11 @@ mod resume_tests {
         );
         let mut state = world.forge.state();
         let issue = state.issues.get_mut(&reference).expect("leaf");
+        // A closed GitHub issue reads with no status, as in production.
         issue.open = !status.is_closed();
-        issue.status = Some(status);
+        issue.status = issue.open.then_some(status);
         issue.parent = Some(EPIC.to_owned());
+        drop(state);
     }
 
     fn partly_done() -> World {

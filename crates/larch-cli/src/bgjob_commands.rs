@@ -2219,7 +2219,7 @@ mod tests {
             "--max-wait-s",
             "7200",
         ]))
-        .expect("long leaf wait");
+        .expect("long wait");
         assert_eq!(long.max_wait_s, BGJOB_WAIT_MAX_CHUNK_S);
         assert_eq!(
             parse_wait(&arguments(&[

@@ -67,9 +67,10 @@ raw issue prose or the issue title as a plan.
 
 A leaf of a Chief epic (a parent body declaring a `#<N> [CHIEF UMBRELLA]` or
 `#<N> [CHIEF EPIC]` relationship) shipped by the retired serial leaf workflow
-may carry an optional durable plan section that documents a split decision. It
-counted added non-generated Rust lines from `git merge-base origin/main HEAD` to
-`HEAD` against a 1,500-line limit. When present, the section uses this shape:
+may carry an optional durable plan section that documents a split decision.
+That workflow counted added non-generated Rust lines from
+`git merge-base origin/main HEAD` to `HEAD` against a 1,500-line limit. When
+present, the section uses this shape:
 
 ```text
 ## Rust line budget deviation

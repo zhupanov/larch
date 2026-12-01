@@ -11,7 +11,6 @@ mod ci_failure;
 mod ci_monitor;
 mod ci_timing;
 mod config;
-mod connectivity;
 mod context;
 /// Debate-domain protocol vocabulary, ledger grammar, and fingerprints (#8597).
 pub mod debate;
@@ -144,12 +143,11 @@ pub use bgjob::{
     finish_completion_transaction, has_live_entry, iter_entries, log_paths, phase_barrier,
     prepare_completion_transaction, private_atomic_write, read_completion_transaction,
     read_confined_regular_tail, read_confined_regular_text, read_confined_result_env, read_entry,
-    read_for, read_merge_result_env, recovery_claim_entry_path, refresh_wait_lease,
-    refresh_wait_lease_for_pid, registry_path, registry_root, reject_line_value,
-    release_recovery_claim, remove_regular_file_if_present, resolve_run_id, result_env_path,
-    startup_env_path, unlink_entry, validate_initial_merge_rows, validate_merge_result_env,
-    validate_run_id, validate_slug, validate_terminal_stdout_key, wait_lease_is_fresh,
-    wait_lease_is_fresh_at, wait_lease_path, worker_status_path, write_entry, write_entry_at,
+    read_for, read_merge_result_env, recovery_claim_entry_path, refresh_wait_lease, registry_path,
+    registry_root, reject_line_value, release_recovery_claim, remove_regular_file_if_present,
+    resolve_run_id, result_env_path, startup_env_path, unlink_entry, validate_initial_merge_rows,
+    validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
+    wait_lease_is_fresh, wait_lease_is_fresh_at, worker_status_path, write_entry, write_entry_at,
     write_merge_result_env,
 };
 pub use bgjob_daemon::{
@@ -175,11 +173,6 @@ pub use ci_timing::{
     TargetTiming, collect_harness_timing, collect_job_timing, collect_rust_coverage_job_timing,
 };
 pub use config::{GIT_COMMIT_CO_AUTHORED_BY_TRAILER, env};
-pub use connectivity::{
-    ConnectivityProbe, ConnectivityProbeFuture, ConnectivityStatus, DEFAULT_NET_WAIT_CEILING,
-    DEFAULT_NET_WAIT_INITIAL_BACKOFF, DEFAULT_NET_WAIT_MAX_BACKOFF, MAX_NET_WAIT_CEILING,
-    WaitOnlineError, WaitOnlinePolicy, WaitOnlinePolicyError, WaitOnlineResult, wait_online,
-};
 
 pub use ci_failure::{
     CI_FIXER_STATUS_HEALTH_BAIL, JobClass, MAIN_HEALTH_DEFAULT_WORKFLOW,

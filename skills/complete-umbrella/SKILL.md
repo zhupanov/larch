@@ -20,8 +20,6 @@ Auto-generated alias created by larch /alias. Invokes /implement-epic with prese
 
 ## Behavior
 
-`/complete-umbrella` accepted `#N`; `/implement-epic` takes `N`. Drop one leading `#` from `$ARGUMENTS` before invoking it.
-
 Invoke the Skill tool:
 - Try skill: "implement-epic" first (bare name). If no skill matches, try skill: "larch:implement-epic" (fully-qualified plugin name).
 - args: --lifecycle-parent-context "$CONTEXT_FILE" $ARGUMENTS

@@ -606,22 +606,6 @@ The Rust Step 16/17 closeout composition forwards the webhook as a typed child
 environment override only to `slack issue-announce`; timing, report, run-log,
 and rejected-finding children do not receive it.
 
-### Connectivity availability probe
-
-`net wait-online` enters through `${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh` and
-uses a credential-free fixed-endpoint probe. The adapter sends unauthenticated
-`HEAD` requests only to `https://api.anthropic.com/` and
-`https://api.github.com/`. It follows no redirects, sends no request body or
-workflow credential, applies fixed connection and request deadlines, and treats
-any received HTTP status as endpoint reachability. Transport errors collapse to
-the offline state and never enter diagnostics.
-
-Core owns the capped exponential-backoff policy, monotonic awake-time ceiling,
-and seven-day hard maximum, plus probe counts and wait duration. The CLI exposes only `NET_ONLINE`,
-`NET_PROBE_ATTEMPT_COUNT`, and `NET_WAIT_SECONDS`. The
-`LARCH_TEST_NET_FORCE_OFFLINE=true` fault hook can only force the adapter
-offline; it cannot select a URL, add headers, or weaken transport policy.
-
 ### Object storage credentials and transport
 
 Cloud Storage uses the larch-owned `ObjectStore` port, the official Rust client,

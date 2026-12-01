@@ -273,7 +273,7 @@
 {"path":"docs/configuration-and-permissions.md","kind":"contains","needle":"/debate","id":"ported test_debate_skill_contract.py:176 [39fad84426]"}
 {"path":"docs/linting.md","kind":"contains","needle":"make test-implement-fence-shape","id":"ported _structure_implement_specialized.py:94 [c8a8c5fb16]"}
 {"path":"docs/security/artifacts-redaction-and-publication.md","kind":"contains","needle":"/debate","id":"ported test_debate_skill_contract.py:176 [a60dc34347]"}
-{"path":"docs/security/workflow-trust-and-mutations.md","kind":"contains","needle":"## Co-installed PreToolUse gates","id":"ported test_complete_umbrella_phases.py:322 [e0cca588b6]"}
+{"path":"docs/security/workflow-trust-and-mutations.md","kind":"contains","needle":"## Co-installed PreToolUse gates","id":"workflow trust: co-installed PreToolUse gates heading"}
 {"path":"docs/security/workflow-trust-and-mutations.md","kind":"contains","needle":"/debate","id":"ported test_debate_skill_contract.py:176 [1123181a05]"}
 {"path":"docs/skills.md","kind":"absent","needle":"`/design` Step 5b, `/implement` Step 9a.1, `/bug`","id":"ported _structure_implement_specialized.py:103 [90e73abd8f]"}
 {"path":"docs/skills.md","kind":"contains","needle":"`/implement` Step 9a.1 is not an `/issue` caller","id":"ported _structure_implement_specialized.py:94 [8936b3ca3b]"}
@@ -1692,8 +1692,8 @@
 {"path":"skills/review/references","kind":"path_is_dir","id":"ported _structure_review_specialized.py:41 [e6777b46fd]"}
 {"path":"skills/review/references/domain-rules.md","kind":"path_exists","id":"ported _structure_review_specialized.py:102 [a2fe3cdec9]"}
 {"path":"skills/review/scripts","kind":"path_is_dir","id":"ported _structure_review_specialized.py:42 [5516ba9c27]"}
-{"path":"skills/shared/bgjob-wait.md","kind":"contains","needle":"LARCH_CLAUDE_PID=\"$PPID\"","id":"ported test_complete_umbrella_phases.py:217 [1f36f70c79]"}
-{"path":"skills/shared/bgjob-wait.md","kind":"contains","needle":"wait lease","id":"ported test_complete_umbrella_phases.py:218 [2719c49da0]"}
+{"path":"skills/shared/bgjob-wait.md","kind":"contains","needle":"LARCH_CLAUDE_PID=\"$PPID\"","id":"bgjob wait: owner pid prefix"}
+{"path":"skills/shared/bgjob-wait.md","kind":"contains","needle":"wait lease","id":"bgjob wait: wait lease"}
 {"path":"skills/shared/external-reviewers.md","kind":"contains","needle":"/debate","id":"ported test_debate_skill_contract.py:176 [ae4fee6c58]"}
 {"id":"design: Shared orchestrator never must document identical wait repeats","path":"skills/shared/orchestrator-never.md","kind":"contains","needle":"After `BGJOB_STATUS=WAIT`, run the identical wait again with no intervening prose"}
 {"id":"design: Shared orchestrator never must not claim session-start loading","path":"skills/shared/orchestrator-never.md","kind":"absent","needle":"Load once per session"}

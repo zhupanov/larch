@@ -73,7 +73,6 @@ Commands:
   learn-from-bugs           Prepare compact bug-learning evidence and maintain its durable marker
   validate-merged           Inspect recent first-parent merges for possible unfiled bugs
   object-store              Narrow provider transports used by Rust-owned run-log workflows
-  net                       Fixed-endpoint connectivity helpers
   oos                       Composition, capping, ordering, and disposition of a run's OOS batch
   release                   Release-maintenance commands
   repo                      Repository-scoped developer commands
