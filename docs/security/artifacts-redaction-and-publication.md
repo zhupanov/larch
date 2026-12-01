@@ -396,8 +396,8 @@ It uses create-only writes, never deletes or overwrites remote objects, and
 verifies every downloaded target. Its published report contains identities,
 hashes, sizes, aggregate counts, and fixed status tokens. It excludes
 credentials, provider diagnostics, archive contents, and local absolute paths.
-The retained old prefixes remain rollback evidence until the separate cleanup
-issue passes its retention gates.
+The old prefixes served as rollback evidence until the separate cleanup issue
+retired them on 2026-12-01.
 
 The Rust-owned, operator-only `run-log cleanup-old-prefixes` command (#7957)
 is that cleanup. Its destructive `apply` phase deletes only exact keys named

@@ -54,10 +54,8 @@ the current canonical archive manifest. Every target then passes the normal
 manifest-based materializer.
 
 The migration writes its immutable audit report under
-`s3://zhupanov/larch/larch/migration-reports/`, outside `run-logs/`. It retains
-the old source prefixes and migration provenance for rollback. Issue
-`character-ai/larch#7967` owns any later source deletion after its retention
-and verification gates pass. See the
+`s3://zhupanov/larch/larch/migration-reports/`, outside `run-logs/`. The old
+source prefixes were retired on 2026-12-01 (see below). See the
 [2026-07-24 operational record](run-log-layout-migration-2026-07-24.md) for
 the final plan, report, corpus totals, cache validation, and cutover evidence.
 
@@ -70,9 +68,15 @@ only exact keys named by a reviewed, self-hashed plan, using ETag-conditional
 deletes. It retains every target object, the migration reports, the legacy
 inventory, and the residual archive as audit provenance. Bucket versioning is
 off, so a completed cleanup removes rollback to the old layout. Local legacy
-caches and state are outside this remote cleanup. The operational record will
-link the published cleanup report. See the
+caches and state are outside this remote cleanup. See the
 [Run-log CLI contract](run-log-cli.md#old-run-log-prefix-cleanup).
+
+The cleanup ran on 2026-12-01. Both old prefixes are retired and empty, and
+rollback to the old layout is no longer available. The tool-first prefixes are
+the only supported remote run-log locations. Future cleanup of the retained
+provenance objects needs a separate retention decision. The
+[2026-12-01 operational record](run-log-old-prefix-cleanup-2026-12-01.md)
+names the published cleanup report and its digest.
 
 ## Universal skill lifecycle
 

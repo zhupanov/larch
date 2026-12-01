@@ -322,6 +322,10 @@ single-line `run-log cleanup-old-prefixes failed:` message. Keep the plan,
 audit file, and work directory outside the repository until verification
 succeeds.
 
+The live cleanup completed on 2026-12-01. Both old prefixes are empty, and the
+command has no remaining live work. See the
+[2026-12-01 operational record](run-log-old-prefix-cleanup-2026-12-01.md).
+
 `exists` exits 0 only after argument, log-root, slug, and batch validation
 succeed. It sets `UNCHANGED=true` when the batch file exists.
 
