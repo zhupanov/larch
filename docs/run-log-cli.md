@@ -36,6 +36,7 @@ make a log public-safe. See the canonical
 ## Rust-owned one-time maintenance verbs
 
 - `run-log migrate-layout plan|apply|verify`
+- `run-log cleanup-old-prefixes plan|apply|verify`
 - `run-log retro-v3-sweep [--root <repo-root>] [--dry-run]`
 - `run-log retro-fix-cursor [--root <repo-root>] [--run-id <id>] [--dry-run]`
 - `run-log cleanup-implement-logs [--execute] [--run-dir <run-dir>]`
@@ -266,6 +267,64 @@ Pinned legacy larch archives are rebuilt with a canonical root
 `archive-manifest.json`, then checked against the pinned source-member
 inventory. Keep the private work directory, plan, and partial report until
 verification succeeds so an interrupted apply can resume from the same plan.
+
+## Old run-log prefix cleanup
+
+`run-log cleanup-old-prefixes` is the Rust-owned, operator-only command for
+issue #7957 (originally `character-ai/larch#7967`). It deletes the retired
+source objects under:
+
+```text
+s3://zhupanov/larch/run-logs/
+s3://zhupanov/agent-lint/run-logs/
+```
+
+It never writes, copies, or deletes a target object, migration report, legacy
+inventory, residual archive, or any key outside those two prefixes. Every
+phase accepts only the four live roots that `migrate-layout` accepts.
+
+The frozen #7966 plan file is unavailable, so the self-hashed #7966 final
+report is the authority. The cleanup plan records the report's pinned plan
+digest and marks the plan file as `unavailable-pinned-by-final-report`.
+
+- `plan` is read-only. It requires the report key and digest, the pinned plan
+  digest, a JSON export (`url`, `state`, `closedAt`) of the closed migration
+  issue, the migration completion time, the legacy inventory descriptor, the
+  active release and config digests, and the operator. It refuses to run until
+  30 full days after completion. Each old prefix must hold exactly the report's
+  source keys, and each source must match its proven digest. Each report target
+  must match its size and digest and pass the normal materializer. Valid
+  target-only keys, such as post-cutover runs, are recorded and retained. The
+  output is a canonical, self-hashed plan.
+- `apply` requires `--plan-sha256`, `--approved-at`,
+  `--authorize-old-prefix-deletion`, and `--confirm-rollback-not-required`.
+  Both flags must be spelled in full. It rechecks both complete inventories
+  before the first delete. Then, in plan order, it checks each source and
+  target, deletes the one exact key with an ETag `If-Match` condition, confirms
+  the source is absent and the target unchanged, and appends one synced line
+  to the NDJSON `--audit` file. Any mismatch stops all deletes and appends a
+  failure line with the last attempted key, a fixed error token, and fresh
+  prefix counts. A rerun with the same plan and audit file resumes. An absent
+  source without a completed audit row stops for operator review.
+- `verify` requires `--authorize-report-publication`. Both old prefixes must
+  list empty, and every planned and retained target must be unchanged. It
+  downloads, hashes, and materializes every planned target. The legacy
+  inventory, residual archive, and migration reports must match their planned
+  size and ETag. It also requires a completed audit row for every planned
+  source and `--sync-evidence` that proves a full cold sync and a
+  zero-download, zero-repair warm sync. It writes a self-hashed report and
+  publishes it create-only under `migration-reports/` with an
+  `-old-prefix-cleanup-v1.json` suffix.
+
+Success lines are `CLEANUP_PLAN_OK=true`, `CLEANUP_APPLY_OK=true`, and
+`CLEANUP_VERIFY_OK=true`. Argument errors exit 2. Gate failures exit 1 with a
+single-line `run-log cleanup-old-prefixes failed:` message. Keep the plan,
+audit file, and work directory outside the repository until verification
+succeeds.
+
+The live cleanup completed on 2026-12-01. Both old prefixes are empty, and the
+command has no remaining live work. See the
+[2026-12-01 operational record](run-log-old-prefix-cleanup-2026-12-01.md).
 
 `exists` exits 0 only after argument, log-root, slug, and batch validation
 succeed. It sets `UNCHANGED=true` when the batch file exists.

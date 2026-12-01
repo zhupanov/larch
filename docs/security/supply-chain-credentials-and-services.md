@@ -680,6 +680,16 @@ and report uploads are create-only. Source objects, target objects, provider
 credentials, and provider diagnostics are never mutated or disclosed by the
 migration report.
 
+Deletion uses a separate `ObjectDelete` port, so the shared `ObjectStore` port
+and its publish, sync, and migration consumers cannot delete. Only the #7957
+`run-log cleanup-old-prefixes apply` phase uses it. The S3 adapter sends one
+`DeleteObject` request per exact key with the planned ETag in `If-Match`. It
+never deletes by prefix, wildcard, shell command, or lifecycle rule. Apply
+requires both `--authorize-old-prefix-deletion` and
+`--confirm-rollback-not-required`, spelled in full, and accepts only the two
+old `run-logs/` prefixes. Report publication requires its own authorization
+flag and stays create-only.
+
 ### GitHub credential and transport boundary
 
 The Rust GitHub service acquires exactly one credential by invoking the fixed

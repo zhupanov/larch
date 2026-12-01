@@ -2608,6 +2608,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "cleanup-implement-logs",
     ),
     CleanInstallCase::new(
+        "clean-install-run-log-cleanup-old-prefixes",
+        "run-log",
+        "cleanup-old-prefixes",
+    ),
+    CleanInstallCase::new(
         "clean-install-run-log-migrate-layout",
         "run-log",
         "migrate-layout",

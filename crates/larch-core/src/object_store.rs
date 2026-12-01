@@ -58,3 +58,17 @@ pub trait ObjectStore: Send + Sync {
     fn metadata<'a>(&'a self, bucket: &'a str, key: &'a str)
     -> ObjectStoreFuture<'a, RemoteObject>;
 }
+
+/// Separate destructive port for exact-key conditional deletion.
+///
+/// It is intentionally not part of [`ObjectStore`], so every read, publish,
+/// and sync consumer stays unable to delete remote objects.
+pub trait ObjectDelete: Send + Sync {
+    /// Delete one exact key only while its current entity tag equals `etag`.
+    fn delete_if_match<'a>(
+        &'a self,
+        bucket: &'a str,
+        key: &'a str,
+        etag: &'a str,
+    ) -> ObjectStoreFuture<'a, ()>;
+}

@@ -115,14 +115,15 @@ s3://zhupanov/larch/agent-lint/run-logs/status/7966-agent-lint-smoke.tar.gz
 Neither smoke key exists under an old source prefix. Both were promoted to the
 expected v2 storage-origin cache.
 
-## Rollback and retention
+## Rollback and retention (historical)
 
-The old run-log prefixes and the pinned migration inventory remain unchanged
-for rollback. If a rollback becomes necessary, freeze writers, validate each
-post-report target-only archive, copy it create-only to the corresponding old
-root, verify exact bytes and normal materialization, then restore the previous
-release and config.
+This section is historical. Issue #7957 deleted both old run-log prefixes on
+2026-12-01, so rollback to the old layout is no longer available. See the
+[2026-12-01 cleanup record](run-log-old-prefix-cleanup-2026-12-01.md). The
+pinned migration inventory and residual archive remain as audit provenance.
 
-Issue `character-ai/larch#7967` owns any later source deletion. It must honor
-its retention period and account for the post-report smoke archives before
-deleting an old prefix.
+At migration time, the old run-log prefixes and the pinned migration inventory
+stayed unchanged for rollback. The rollback procedure was to freeze writers,
+validate each post-report target-only archive, copy it create-only to the
+corresponding old root, verify exact bytes and normal materialization, then
+restore the previous release and config.

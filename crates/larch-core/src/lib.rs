@@ -474,7 +474,7 @@ pub use migration_governance::{
     validate_receipt_freshness,
 };
 pub use object_store::{
-    ObjectPage, ObjectStore, ObjectStoreError, ObjectStoreFuture, RemoteObject,
+    ObjectDelete, ObjectPage, ObjectStore, ObjectStoreError, ObjectStoreFuture, RemoteObject,
 };
 pub use offline_retry::{
     ConnectivityWait, OfflineRetryMetrics, Unreachable, git_output_is_unreachable,
