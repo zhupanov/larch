@@ -52,6 +52,7 @@ mod cost_tests {
                 &usage(0, 1_000_000, 1_000_000, 1_000_000, 1_000_000),
             ),
             json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "a background event"}}).to_string(),
+            json!({"type": "attachment", "attachment": {"type": "queued_command", "origin": {"kind": "peer"}, "prompt": "a hand-back"}}).to_string(),
         ]
         .join("\n");
         let transcript = parse_transcript(&text).expect("parse");

@@ -241,8 +241,15 @@ fn read_user(entry: &Value, transcript: &mut Transcript) {
 
 /// A background event delivered to an agent while it waited: Claude Code
 /// records it as a `queued_command` attachment.
+/// A peer message (a hand-back or a forwarded message) is no wait notice.
 fn read_attachment(entry: &Value, transcript: &mut Transcript) {
-    if entry.pointer("/attachment/type").and_then(Value::as_str) == Some("queued_command") {
+    let queued =
+        entry.pointer("/attachment/type").and_then(Value::as_str) == Some("queued_command");
+    let peer = entry
+        .pointer("/attachment/origin/kind")
+        .and_then(Value::as_str)
+        == Some("peer");
+    if queued && !peer {
         transcript.notices += 1;
     }
 }
