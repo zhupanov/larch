@@ -17,10 +17,11 @@ use larch_core::{
     ProcessCancellation,
     epic_forge::{
         Epic, EpicCapabilities, EpicChildren, EpicForgeError, EpicForgeErrorKind, EpicLeaf,
-        EpicMutation, ForgeProject, ItemCloser, ItemState, LinkedItem, is_github_epic_title,
-        require_closable, wrong_forge,
+        EpicMutation, ForgeProject, ItemCloser, ItemState, LinkedItem, require_closable,
+        wrong_forge,
     },
     forge::{EpicChildRef, EpicRef},
+    is_controlling_umbrella_title,
 };
 use std::collections::BTreeSet;
 
@@ -66,7 +67,7 @@ impl<'a> GitHubEpicForge<'a> {
     ) -> Result<(GitHubRepositoryRef, GitHubIssue), EpicForgeError> {
         let (repository, number) = epic_parts(epic)?;
         let issue = self.service.issue(repository, number, cancellation).await?;
-        if issue.is_pull_request || !is_github_epic_title(&issue.title) {
+        if issue.is_pull_request || !is_controlling_umbrella_title(&issue.title) {
             return Err(EpicForgeError::new(
                 EpicForgeErrorKind::NotAnEpic,
                 epic.to_string(),
@@ -103,7 +104,7 @@ impl<'a> GitHubEpicForge<'a> {
                     format!("sub-issue #{number} is not an issue of {epic}'s repository"),
                 ));
             }
-            if is_github_epic_title(&issue.title) {
+            if is_controlling_umbrella_title(&issue.title) {
                 children.nested_epics.push(EpicRef::GitHub {
                     repository: repository.clone(),
                     number,
@@ -247,7 +248,7 @@ impl<'a> GitHubEpicForge<'a> {
                 format!("{child} is a pull request"),
             ));
         }
-        if is_github_epic_title(&issue.title) {
+        if is_controlling_umbrella_title(&issue.title) {
             return Err(EpicForgeError::new(
                 EpicForgeErrorKind::NestedEpic,
                 format!("{child} is an epic"),

@@ -12,12 +12,10 @@
 //! title or body edit: those writes keep going through that owner.
 
 use crate::{
-    DONE_PREFIX, GitHubOperationError, GitHubOperationErrorKind, GitHubRepositoryRef,
-    IMPLEMENTING_PREFIX, ProcessCancellation, SafeText,
+    GitHubOperationError, GitHubOperationErrorKind, GitHubRepositoryRef, ProcessCancellation,
+    SafeText,
     forge::{EpicChildRef, EpicRef},
     gitlab::{GitLabError, GitLabErrorKind, GitLabProjectPath},
-    is_controlling_umbrella_title,
-    issue::EPIC_PREFIX,
 };
 use std::{error::Error, fmt, future::Future, pin::Pin};
 
@@ -357,8 +355,7 @@ macro_rules! impl_epic_forge {
                 &'a self,
                 project: &'a $crate::epic_forge::ForgeProject,
                 cancellation: &'a dyn $crate::ProcessCancellation,
-            ) -> $crate::epic_forge::EpicForgeFuture<'a, $crate::epic_forge::EpicCapabilities>
-            {
+            ) -> $crate::epic_forge::EpicForgeFuture<'a, $crate::epic_forge::EpicCapabilities> {
                 Box::pin(self.probe(project, cancellation))
             }
 
@@ -427,10 +424,8 @@ macro_rules! impl_epic_forge {
                 &'a self,
                 item: &'a $crate::forge::EpicChildRef,
                 cancellation: &'a dyn $crate::ProcessCancellation,
-            ) -> $crate::epic_forge::EpicForgeFuture<
-                'a,
-                Option<$crate::epic_forge::ItemCloser>,
-            > {
+            ) -> $crate::epic_forge::EpicForgeFuture<'a, Option<$crate::epic_forge::ItemCloser>>
+            {
                 Box::pin(self.closer(item, cancellation))
             }
         }
@@ -470,17 +465,6 @@ fn join<T: fmt::Display>(items: impl Iterator<Item = T>) -> String {
         .map(|item| item.to_string())
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// Report whether a GitHub issue title marks an epic: `[EPIC] ` or a legacy
-/// umbrella form, after an optional `[IMPLEMENTING] ` or `[DONE] ` prefix.
-#[must_use]
-pub fn is_github_epic_title(title: &str) -> bool {
-    let bare = title
-        .strip_prefix(IMPLEMENTING_PREFIX)
-        .or_else(|| title.strip_prefix(DONE_PREFIX))
-        .unwrap_or(title);
-    bare.starts_with(EPIC_PREFIX) || is_controlling_umbrella_title(title)
 }
 
 /// Build the `InvalidInput` error for a reference or project on the other forge.
@@ -533,22 +517,6 @@ mod tests {
         let error = require_closable(&nested).expect_err("nested epic");
         assert_eq!(error.kind(), EpicForgeErrorKind::NestedEpic);
         assert_eq!(error.to_string(), "nested epics are not supported: g&3");
-    }
-
-    #[test]
-    fn github_epic_titles_accept_epic_and_legacy_umbrella_forms() {
-        for title in [
-            "[EPIC] Ship it",
-            "[IMPLEMENTING] [EPIC] Ship it",
-            "[DONE] [EPIC] Ship it",
-            "[UMBRELLA] Ship it",
-            "[IMPLEMENTING] [UMBRELLA] Ship it",
-        ] {
-            assert!(is_github_epic_title(title), "{title}");
-        }
-        for title in ["Ship it", "[LEAF OF 3] Ship it", "[EPIC]Ship it"] {
-            assert!(!is_github_epic_title(title), "{title}");
-        }
     }
 
     #[test]
