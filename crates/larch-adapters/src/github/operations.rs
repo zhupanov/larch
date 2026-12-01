@@ -80,8 +80,7 @@ pub enum GitHubOperationError {
     Transport(SafeText),
     /// The request never reached GitHub: DNS failure, connect timeout, or a
     /// refused or reset connection. Distinct from `Transport`, which also
-    /// covers HTTP 5xx and other post-connection faults, so an offline-aware
-    /// caller can retry this class while HTTP-level failures stay fail-closed.
+    /// covers HTTP 5xx and other post-connection faults.
     Unreachable(SafeText),
     /// A response did not match the typed contract at the named field.
     Malformed(&'static str),
@@ -157,9 +156,8 @@ impl Error for GitHubOperationError {}
 
 impl GitHubOperationError {
     /// Return whether the request never reached GitHub (DNS failure, connect
-    /// timeout, or a refused or reset connection). Offline-aware callers retry
-    /// this class within a bounded connectivity window; every other variant,
-    /// HTTP 4xx and 5xx included, stays fail-closed.
+    /// timeout, or a refused or reset connection). Every other variant, HTTP
+    /// 4xx and 5xx included, reached GitHub.
     #[must_use]
     pub const fn is_unreachable(&self) -> bool {
         matches!(self, Self::Unreachable(_))
@@ -2384,8 +2382,7 @@ impl OctocrabGitHubService {
         let bounded: String = error.to_string().chars().take(DIAGNOSTIC_LIMIT).collect();
         let detail = self.redactor.safe_text(bounded);
         // A connection-level failure never reached GitHub, so classify it
-        // distinctly from a post-connection transport fault such as HTTP 5xx,
-        // which an offline-aware caller must not retry.
+        // distinctly from a post-connection transport fault such as HTTP 5xx.
         if octocrab_is_unreachable(error) {
             GitHubOperationError::Unreachable(detail)
         } else {

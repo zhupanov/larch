@@ -27,9 +27,9 @@ pub const BGJOB_RC_ORPHANED: &str = "orphaned";
 pub const BGJOB_WAIT_DEFAULT_CHUNK_S: i64 = 270;
 /// Maximum allowed wait chunk, in seconds (#8707).
 ///
-/// Sized for `/complete-umbrella` leaf waits that run as background Bash so a
-/// typical hour-scale leaf finishes in one or two wait calls. A continuous
-/// wait refreshes the wait lease on every poll for the whole chunk.
+/// Sized for hour-scale waits that run as background Bash so a typical job
+/// finishes in one or two wait calls. A continuous wait refreshes the wait
+/// lease on every poll for the whole chunk.
 pub const BGJOB_WAIT_MAX_CHUNK_S: i64 = 7200;
 /// Extra seconds before a wait abandons its chunk unconditionally.
 pub const BGJOB_WAIT_HARD_DEADLINE_GRACE_S: u64 = 30;

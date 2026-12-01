@@ -606,22 +606,6 @@ The Rust Step 16/17 closeout composition forwards the webhook as a typed child
 environment override only to `slack issue-announce`; timing, report, run-log,
 and rejected-finding children do not receive it.
 
-### Connectivity availability probe
-
-`net wait-online` enters through `${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh` and
-uses a credential-free fixed-endpoint probe. The adapter sends unauthenticated
-`HEAD` requests only to `https://api.anthropic.com/` and
-`https://api.github.com/`. It follows no redirects, sends no request body or
-workflow credential, applies fixed connection and request deadlines, and treats
-any received HTTP status as endpoint reachability. Transport errors collapse to
-the offline state and never enter diagnostics.
-
-Core owns the capped exponential-backoff policy, monotonic awake-time ceiling,
-and seven-day hard maximum, plus probe counts and wait duration. The CLI exposes only `NET_ONLINE`,
-`NET_PROBE_ATTEMPT_COUNT`, and `NET_WAIT_SECONDS`. The
-`LARCH_TEST_NET_FORCE_OFFLINE=true` fault hook can only force the adapter
-offline; it cannot select a URL, add headers, or weaken transport policy.
-
 ### Object storage credentials and transport
 
 Cloud Storage uses the larch-owned `ObjectStore` port, the official Rust client,
@@ -1159,7 +1143,6 @@ duplicating their operation ledgers:
 | Release, attestations, bootstrap, upgrade | `.github/workflows/rust-release-assets.yaml`, `scripts/larch.sh`, `crates/larch-cli/src/release_plugin_runtime.rs`, `crates/larch-adapters/src/github/attestation.rs`, `crates/larch-cli/tests/release_assets.rs`, and the clean-install cases in `crates/larch-cli/tests/parity.rs` |
 | GitHub credentials and operations | `crates/larch-adapters/src/github/`, `crates/larch-adapters/src/github_actions.rs`, the [GitHub service inventory](../github-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | GitLab credentials and operations | `crates/larch-core/src/gitlab/`, `crates/larch-adapters/src/gitlab/`, forge selection in `crates/larch-core/src/forge.rs`, `crates/larch-adapters/src/forge.rs`, and `crates/larch-cli/src/forge_guard.rs`, the [GitLab service inventory](../gitlab-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
-| Connectivity availability | `crates/larch-core/src/connectivity.rs`, `crates/larch-adapters/src/http_client.rs`, `crates/larch-cli/src/net_commands.rs`, and their focused Rust tests |
 | Google ADC | `crates/larch-adapters/src/google_auth.rs`, the [Google service inventory](../google-service-inventory.md), and the `service-ownership` rule and tests in `crates/larch-lint/` |
 | Vendor processes, credentials, descendants, and diagnostics | `crates/larch-core/src/process.rs`, `crates/larch-core/src/vendor/`, `crates/larch-core/src/vendor_diagnostics.rs`, `crates/larch-adapters/src/process.rs`, `crates/larch-adapters/src/vendor_diagnostics.rs`, `crates/larch-cli/src/launcher_support.rs`, and the `agent-python-free`, `codex-exec-auth`, and `subprocess-via-runner` rules and tests in `crates/larch-lint/` |
 | Object storage | `crates/larch-core/src/object_store.rs`, `crates/larch-adapters/src/google_storage.rs`, `crates/larch-adapters/src/s3_storage.rs`, `crates/larch-adapters/src/run_lifecycle.rs`, the [Google service inventory](../google-service-inventory.md), and their focused Rust tests |

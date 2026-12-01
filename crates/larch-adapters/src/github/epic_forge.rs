@@ -3,7 +3,7 @@
 //!
 //! An epic is a repository issue titled `[EPIC] <title>` (or a legacy
 //! `[UMBRELLA]` form). Its children are native sub-issues, and each child also
-//! blocks the epic, as `/epic` and `/complete-umbrella` already require.
+//! blocks the epic, as `/epic` already requires.
 //! Creation and closing go through [`IssueMutationOwner`], the centralized
 //! issue-mutation owner.
 

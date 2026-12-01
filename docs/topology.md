@@ -20,10 +20,6 @@ This document is a consumer-doc projection of runtime authorities. The runtime a
 | <a id="design.decompose.epic_handoff"></a>`design.decompose.epic_handoff` | /epic | exact approved batch + dependencies + in-place original conversion | `skills/design/references/decompose-panel.md` |
 | <a id="implement.partition.epic_handoff"></a>`implement.partition.epic_handoff` | /epic | multi-issue target replacement owner | `skills/implement/SKILL.md` |
 | <a id="epic.leaf_filing"></a>`epic.leaf_filing` | /issue | deduplication + prepared dependency wiring + identity-bound verified sentinel | `skills/epic/SKILL.md` |
-| <a id="complete_umbrella.audit_gap_filing"></a>`complete_umbrella.audit_gap_filing` | complete-umbrella file-gap | exact Rust-owned leaf filing + caller-bound graph attachment | `skills/complete-umbrella/SKILL.md` |
-| <a id="complete_umbrella.leaf_execution"></a>`complete_umbrella.leaf_execution` | bgjob | serial thin Claude orchestrator with larch skills disabled | `skills/complete-umbrella/SKILL.md` |
-| <a id="complete_umbrella.leaf_phases"></a>`complete_umbrella.leaf_phases` | fresh phase contexts | recon/design + implement + adversarial review + ship | `skills/complete-umbrella/SKILL.md` |
-| <a id="complete_umbrella.leaf_ship"></a>`complete_umbrella.leaf_ship` | Deterministic leaf ship driver | one umbrella leaf | `crates/larch-cli/src/complete_umbrella_ship_commands.rs` |
 | <a id="audit_epic.inline_audit"></a>`audit_epic.inline_audit` | one inline context | exhaustive evidence ledger and residual-gap partition | `skills/audit-epic/SKILL.md` |
 | <a id="audit_epic.batch_mutation"></a>`audit_epic.batch_mutation` | AuditEpicCommand | immutable snapshot + exact leaf creation + native graph reconciliation + read-back | `crates/larch-cli/src/audit_epic_commands.rs` |
 | <a id="design.decompose.harness_panel"></a>`design.decompose.harness_panel` | decompose panel-dispatch | offline panel regression coverage | `crates/larch-cli/src/decompose_commands.rs` |

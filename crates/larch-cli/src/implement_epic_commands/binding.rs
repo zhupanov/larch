@@ -113,8 +113,14 @@ pub fn with_forge<T>(
     }
 }
 
-/// Normalize an epic argument: `owner/repo#n`, `<n>` in the current GitHub
-/// repository, `group&iid`, or a URL of either.
+/// The issue number of a bare epic argument, `<n>` or `#<n>`.
+fn bare_epic_number(text: &str) -> Option<&str> {
+    let number = text.strip_prefix('#').unwrap_or(text);
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(number)
+}
+
+/// Normalize an epic argument: `owner/repo#n`, `<n>` or `#<n>` in the current
+/// GitHub repository, `group&iid`, or a URL of either.
 ///
 /// # Errors
 /// Refuses anything else.
@@ -131,10 +137,10 @@ pub fn normalize_epic(text: &str) -> Result<String, String> {
             .map(|epic| epic.to_string())
             .map_err(|error| error.to_string());
     }
-    if text.bytes().all(|byte| byte.is_ascii_digit()) && !text.is_empty() {
+    if let Some(number) = bare_epic_number(text) {
         let repo = crate::github_repository_resolution::ambient_repo()
             .ok_or("cannot resolve the origin repository for a bare epic number")?;
-        return Ok(format!("{repo}#{text}"));
+        return Ok(format!("{repo}#{number}"));
     }
     let gitlab = larch_core::gitlab::GitLabReference::parse(text).is_ok() && text.contains('&');
     let github = larch_core::implement_epic::table::is_issue_ref(text);
@@ -142,5 +148,21 @@ pub fn normalize_epic(text: &str) -> Result<String, String> {
         Ok(text.to_owned())
     } else {
         Err(format!("`{text}` is not an epic reference"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bare_epic_number;
+
+    #[test]
+    fn a_bare_epic_number_may_lead_with_one_hash() {
+        assert_eq!(bare_epic_number("42"), Some("42"));
+        assert_eq!(bare_epic_number("#42"), Some("42"));
+        assert_eq!(bare_epic_number("#"), None);
+        assert_eq!(bare_epic_number(""), None);
+        assert_eq!(bare_epic_number("##42"), None);
+        assert_eq!(bare_epic_number("#4x"), None);
+        assert_eq!(bare_epic_number("o/r#42"), None);
     }
 }

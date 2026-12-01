@@ -1,11 +1,6 @@
 //! CLI composition for the five shared run-lifecycle commands.
 
-use std::{
-    collections::HashMap,
-    fmt::Write as _,
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use std::{collections::HashMap, fmt::Write as _, path::PathBuf, process::ExitCode};
 
 use clap::Args;
 use larch_adapters::{
@@ -62,27 +57,6 @@ pub struct LifecycleTerminalArguments {
     run_id: String,
     #[arg(long, default_value_t = 0, hide = true)]
     pre_scrub_violations: u64,
-}
-
-/// Start a lifecycle for an in-process composer that owns stdout.
-#[must_use]
-pub fn start_for_composer(
-    repo_root: &Path,
-    skill: &str,
-    lifecycle_parent_context: Option<&Path>,
-) -> (u8, String, String) {
-    start_captured(&LifecycleStartArguments {
-        repo_root: repo_root.to_path_buf(),
-        skill: skill.to_owned(),
-        run_id: None,
-        log_root: None,
-        parent_skill: String::new(),
-        parent_run_id: String::new(),
-        issue: String::new(),
-        lifecycle_parent_context: lifecycle_parent_context.map(Path::to_path_buf),
-        adopt_existing: false,
-        rehydrate: false,
-    })
 }
 
 /// Execute `run-log lifecycle-start`.

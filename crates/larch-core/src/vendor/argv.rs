@@ -426,11 +426,6 @@ pub fn build_claude_argv(
         "workflow-write" => {
             claude_workflow_write_args(model, &request.workdir, "Bash,Read,Edit,Write,Glob,Grep")
         }
-        "workflow-write-orchestrator" => claude_workflow_write_args(
-            model,
-            &request.workdir,
-            "Bash,Read,Edit,Write,Glob,Grep,Agent",
-        ),
         _ => {
             return Err(VendorArgvError::new(
                 VendorArgvErrorKind::UnknownProfile,

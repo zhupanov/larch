@@ -1244,7 +1244,7 @@ fn map_octocrab_error(
 /// A connection-level failure never carried an HTTP status, so it classifies as
 /// `Unreachable` before the status table maps its `None` status to the broader
 /// `Transport` class. HTTP 5xx keeps its `Some(5xx)` status and stays
-/// `Transport`, so an offline-aware caller retries only the former.
+/// `Transport`.
 fn classify_octocrab_kind(
     unreachable: bool,
     status: Option<u16>,
@@ -1573,8 +1573,7 @@ mod tests {
         assert_eq!(classify_status(Some(429), "slow down"), RateLimited);
         assert_eq!(classify_status(Some(200), "invalid"), MalformedResponse);
         // A connection-level failure classifies as Unreachable, while HTTP 5xx,
-        // 4xx, and status-less non-connection faults keep their existing kinds
-        // so an offline-aware caller retries only the unreachable class.
+        // 4xx, and status-less non-connection faults keep their existing kinds.
         assert_eq!(
             classify_octocrab_kind(true, None, "Service Error: connection refused"),
             Unreachable

@@ -4,17 +4,12 @@
 //! thread-local answer per composed child so a unit test never starts a
 //! process and never depends on an installed plugin root.
 
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 use larch_core::{ChildEnvironment, DuplicatePolicy, KvDocument, ParseOptions, ProcessOutput};
 
 use crate::runtime_entrypoint::{
     plugin_root, run_verified_larch_with_environment, run_verified_larch_with_options,
-    run_verified_larch_with_options_in,
 };
 
 #[cfg(test)]
@@ -112,20 +107,6 @@ pub fn delegate_larch_with_options(
         return hook(arguments, environment);
     }
     run_verified_larch_with_options(arguments, environment, timeout)
-}
-
-/// Run one already-owned larch command from a validated repository directory.
-pub fn delegate_larch_with_options_in(
-    arguments: &[OsString],
-    environment: &[(ChildEnvironment, OsString)],
-    working_directory: &Path,
-    timeout: Duration,
-) -> Result<ProcessOutput, String> {
-    #[cfg(test)]
-    if let Some(hook) = TEST_LARCH.with(|slot| slot.borrow().clone()) {
-        return hook(arguments, environment);
-    }
-    run_verified_larch_with_options_in(arguments, environment, working_directory, timeout)
 }
 
 /// Resolve the active plugin root that owns the verified larch entrypoint.

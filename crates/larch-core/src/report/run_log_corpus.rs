@@ -256,6 +256,11 @@ impl Error for RunLogTimeWindowError {}
 const RUN_LOG_SKILL_ALIASES: [[&str; 2]; 2] =
     [["umbrella", "epic"], ["audit-umbrella", "audit-epic"]];
 
+/// Alias skills that forward to another skill without sharing its history: the
+/// alias name, then the skill it forwards to. Historical runs of the alias name
+/// keep their own name.
+const RUN_LOG_FORWARDING_ALIASES: [[&str; 2]; 1] = [["complete-umbrella", "implement-epic"]];
+
 /// Return every run-log skill directory name that holds runs of `skill`,
 /// `skill` itself first.
 #[must_use]
@@ -278,6 +283,18 @@ pub fn canonical_run_log_skill(skill: &str) -> &str {
         .iter()
         .find(|pair| pair.contains(&skill))
         .map_or(skill, |pair| pair[1])
+}
+
+/// Return the skill whose child run stands for an alias run of `skill`: the
+/// epic name for a legacy umbrella name, the target of a forwarding alias, and
+/// `None` for any other skill.
+#[must_use]
+pub fn alias_child_skill(skill: &str) -> Option<&str> {
+    RUN_LOG_SKILL_ALIASES
+        .iter()
+        .chain(RUN_LOG_FORWARDING_ALIASES.iter())
+        .find(|pair| pair[0] == skill)
+        .map(|pair| pair[1])
 }
 
 /// Typed filters for [`RunLogCorpus::select`].
@@ -1377,7 +1394,7 @@ mod timestamp_tests {
 }
 #[cfg(test)]
 mod alias_tests {
-    use super::{canonical_run_log_skill, run_log_skill_names};
+    use super::{alias_child_skill, canonical_run_log_skill, run_log_skill_names};
 
     #[test]
     fn umbrella_and_epic_names_are_one_skill() {
@@ -1397,5 +1414,17 @@ mod alias_tests {
             canonical_run_log_skill("complete-umbrella"),
             "complete-umbrella"
         );
+    }
+
+    #[test]
+    fn an_alias_run_stands_for_its_target_child() {
+        assert_eq!(alias_child_skill("umbrella"), Some("epic"));
+        assert_eq!(alias_child_skill("audit-umbrella"), Some("audit-epic"));
+        assert_eq!(
+            alias_child_skill("complete-umbrella"),
+            Some("implement-epic")
+        );
+        assert_eq!(alias_child_skill("epic"), None);
+        assert_eq!(alias_child_skill("implement-epic"), None);
     }
 }

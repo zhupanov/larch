@@ -153,9 +153,8 @@ impl IssueMutationError {
     }
 
     /// Build a refusal whose underlying GitHub failure never reached the server
-    /// (DNS failure, connect timeout, or a refused or reset connection). An
-    /// offline-aware caller retries this class within a bounded connectivity
-    /// window; the reason token is unchanged for every existing consumer.
+    /// (DNS failure, connect timeout, or a refused or reset connection). The
+    /// reason token is unchanged for every existing consumer.
     #[must_use]
     pub const fn unreachable(reason: &'static str) -> Self {
         Self {

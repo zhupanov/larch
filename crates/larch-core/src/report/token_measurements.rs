@@ -23,8 +23,8 @@ use std::{
 use tiktoken_rs::cl100k_base_singleton;
 
 use super::run_log_corpus::{
-    RunLogFileIter, canonical_run_log_skill, is_contained_regular_file, run_log_skill_names,
-    safe_child_directories,
+    RunLogFileIter, alias_child_skill, canonical_run_log_skill, is_contained_regular_file,
+    run_log_skill_names, safe_child_directories,
 };
 use super::session_transcript::{REDACTED_OPERATOR_REPO, strip_plugin_cache_read_suffix};
 
@@ -257,19 +257,18 @@ fn transcript_path(run: &MeasurementRun) -> Option<PathBuf> {
 fn skill_runs(corpus_root: &Path) -> BTreeMap<String, Vec<MeasurementRun>> {
     let mut grouped: BTreeMap<String, Vec<MeasurementRun>> = BTreeMap::new();
     let mut runs = Vec::new();
-    // A legacy-name alias run (`/umbrella`) whose own child run carries the
-    // canonical name (`/epic`) is one invocation, so only the child counts.
-    let mut canonical_parents = BTreeSet::new();
+    // An alias run (`/umbrella`, `/complete-umbrella`) whose own child run
+    // carries the alias target's name (`/epic`, `/implement-epic`) is one
+    // invocation, so only the child counts.
+    let mut child_parents = BTreeSet::new();
     for event in RunLogCorpus::new(corpus_root).select(RunLogSelection::all()) {
         let RunLogCorpusEvent::Run(run) = event else {
             continue;
         };
         let skill = run.layout().skill().as_str().to_owned();
         let canonical = canonical_run_log_skill(&skill).to_owned();
-        if skill == canonical
-            && let Some(Value::String(parent)) = run.manifest().field("parent_run_id")
-        {
-            let _ = canonical_parents.insert((canonical.clone(), parent.clone()));
+        if let Some(Value::String(parent)) = run.manifest().field("parent_run_id") {
+            let _ = child_parents.insert((skill.clone(), parent.clone()));
         }
         runs.push((
             skill,
@@ -282,8 +281,8 @@ fn skill_runs(corpus_root: &Path) -> BTreeMap<String, Vec<MeasurementRun>> {
         ));
     }
     for (skill, canonical, run) in runs {
-        if skill != canonical
-            && canonical_parents.contains(&(canonical.clone(), run.run_id.clone()))
+        if alias_child_skill(&skill)
+            .is_some_and(|child| child_parents.contains(&(child.to_owned(), run.run_id.clone())))
         {
             continue;
         }
@@ -1327,6 +1326,37 @@ mod tests {
         assert_eq!(grouped.len(), 1, "{grouped:?}");
         assert_eq!(ids.len(), 2, "{ids:?}");
         assert!(ids.contains(&"run-2") && ids.contains(&"run-3"), "{ids:?}");
+    }
+
+    #[test]
+    fn a_forwarding_alias_run_counts_once_and_its_history_keeps_its_name() {
+        let temporary = tempdir().unwrap();
+        let repo = temporary.path();
+        let corpus = repo.join("corpus");
+        let _alias = run(&corpus, "complete-umbrella", "run-1", 1);
+        let child = run(&corpus, "implement-epic", "run-2", 1);
+        write(
+            &child.join("manifest.json"),
+            &json!({
+                "issue_number": 1,
+                "title": "Issue 1",
+                "started_at": "2026-06-01T00:00:00Z",
+                "parent_run_id": "run-1"
+            })
+            .to_string(),
+        );
+        let _historical = run(&corpus, "complete-umbrella", "run-3", 3);
+
+        let grouped = super::skill_runs(&corpus);
+        let ids = |skill: &str| -> Vec<String> {
+            grouped[skill]
+                .iter()
+                .map(|run| run.run_id.clone())
+                .collect()
+        };
+        assert_eq!(grouped.len(), 2, "{grouped:?}");
+        assert_eq!(ids("implement-epic"), ["run-2"]);
+        assert_eq!(ids("complete-umbrella"), ["run-3"]);
     }
 
     #[test]

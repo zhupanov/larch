@@ -138,89 +138,6 @@ pub fn setup(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-/// Set up one skipped-preflight session for an in-process composer that owns stdout.
-#[must_use]
-pub fn setup_for_composer(prefix: &str) -> (u8, String, String) {
-    let options = SetupOptions {
-        prefix: prefix.to_owned(),
-        deny_edit_write: String::new(),
-        preflight: PreflightOptions {
-            skip: true,
-            skip_branch_check: true,
-        },
-        skip_repo_check: true,
-        reviewers: ReviewerOptions {
-            check: false,
-            skip_codex_probe: false,
-            skip_cursor_probe: false,
-        },
-        write_session_env: String::new(),
-        caller_env: String::new(),
-    };
-    let transfer = SetupTransfer::new();
-    let listener = match SetupSignalListener::install(transfer.clone()) {
-        Ok(listener) => listener,
-        Err(message) => {
-            return (1, String::new(), format!("session-setup.sh: {message}\n"));
-        }
-    };
-    match run_setup(&options, listener.cancellation()) {
-        Ok(pending) => captured_setup_success(pending, listener.cancellation(), &transfer),
-        Err(failure) => (failure.exit_code, failure.stdout, failure.stderr),
-    }
-}
-
-fn captured_setup_success(
-    pending: PendingSetup,
-    cancellation: &Cancellation,
-    transfer: &SetupTransfer,
-) -> (u8, String, String) {
-    let PendingSetup { result, session } = pending;
-    if let Err(failure) = test_setup_before_publication(&session, cancellation) {
-        let failure = session.discard(failure);
-        return (failure.exit_code, failure.stdout, failure.stderr);
-    }
-    if let Err(failure) = check_setup_cancellation(cancellation) {
-        let failure = session.discard(failure);
-        return (failure.exit_code, failure.stdout, failure.stderr);
-    }
-    let mut stdout = Vec::new();
-    if let Err(error) = write_setup_envelope(&result, &mut stdout) {
-        let failure = session.discard(SetupFailure {
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: format!("session-setup.sh: failed to publish session setup: {error}\n"),
-        });
-        return (failure.exit_code, failure.stdout, failure.stderr);
-    }
-    if transfer.is_cancelled() {
-        let failure = session.discard(cancelled_setup_failure());
-        return (failure.exit_code, failure.stdout, failure.stderr);
-    }
-    if let Err(failure) = transfer.transfer() {
-        let failure = session.discard(failure);
-        return (failure.exit_code, failure.stdout, failure.stderr);
-    }
-    test_setup_after_transfer(&session, cancellation);
-    if let Err(failure) = session.commit_after_publication() {
-        // Publication already happened into `stdout`; keep that envelope so the
-        // in-process composer can preserve SESSION_TMPDIR the same way a
-        // subprocess capture of the CLI would.
-        return (
-            failure.exit_code,
-            String::from_utf8_lossy(&stdout).into_owned(),
-            failure.stderr,
-        );
-    }
-    let stdout = String::from_utf8_lossy(&stdout).into_owned();
-    let mut stderr = String::new();
-    for diagnostic in &result.diagnostics {
-        stderr.push_str(diagnostic);
-        stderr.push('\n');
-    }
-    (result.exit_code, stdout, stderr)
-}
-
 #[derive(Clone, Debug)]
 struct SetupOptions {
     prefix: String,
@@ -1185,7 +1102,7 @@ pub fn activate_named_write_sentinel(token: &str, pid: u32) -> Result<PathBuf, S
 }
 
 /// Activate the scoped deny-edit-write sentinel under an explicit cache home.
-pub fn activate_named_write_sentinel_in(
+fn activate_named_write_sentinel_in(
     cache_home: &Path,
     token: &str,
     pid: u32,

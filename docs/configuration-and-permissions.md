@@ -39,6 +39,7 @@ Residual non-Rust Git owners are listed in
 "Skill(epic)",
 "Skill(im)",
 "Skill(implement)",
+"Skill(implement-epic)",
 "Skill(issue)",
 "Skill(larch:alias)",
 "Skill(larch:audit-epic)",
@@ -53,6 +54,7 @@ Residual non-Rust Git owners are listed in
 "Skill(larch:epic)",
 "Skill(larch:im)",
 "Skill(larch:implement)",
+"Skill(larch:implement-epic)",
 "Skill(larch:issue)",
 "Skill(larch:rejected-analysis)",
 "Skill(larch:report-tokens)",
@@ -72,17 +74,15 @@ Strict-permissions consumers invoking `/rejected-analysis` also need `Skill(issu
 
 Strict-permissions consumers invoking `/debate` need `Skill(issue)` and `Skill(larch:issue)` for free-form source creation and proposal filing. They must also expose the Agent and `SendMessage` tool surfaces for the persistent Claude seat. Missing `SendMessage` is a pre-title hard failure, not a fresh-agent fallback.
 
-Strict-permissions consumers invoking `/complete-umbrella` also need `Skill(issue)` and `Skill(larch:issue)` for audit-gap filing. Its leaf subprocess uses the fixed Claude CLI tool list `Bash,Read,Edit,Write,Glob,Grep,Agent`; slash commands are disabled, so no child Skill permission is used. `Agent` is available only to the leaf orchestrator for the recon/design admission context and, on the normal implementation path, the remaining three serial phase contexts. The ship phase may add a conditional CI fixer. The top-level skill does not call `Agent`. The original `workflow-write` profile remains unchanged without `Agent`.
-
 `/audit-epic` has no child Skill invocation. It needs its own paired Skill entries plus `Bash`, `Read`, `Write`, `Grep`, and `Glob` permission surfaces. Its Write hook permits scratch artifacts only below the temporary session root while it is active.
 
-The legacy `/umbrella` and `/audit-umbrella` aliases forward to `/epic` and `/audit-epic` through the Skill tool, so a consumer that keeps using them needs the paired Skill entries for both the alias and its target.
+The legacy `/umbrella`, `/audit-umbrella`, and `/complete-umbrella` aliases forward to `/epic`, `/audit-epic`, and `/implement-epic` through the Skill tool, so a consumer that keeps using them needs the paired Skill entries for both the alias and its target.
 
 Note the ordering: because `Skill(larch:...)` begins with `l` followed by `a`, all `larch:`-prefixed entries sort **before** `Skill(research)` and `Skill(review)` (whose first letters are `r` and `r`). Sort the whole block with `sort -u` to verify if you extend it. This section reflects currently-documented Claude Code behavior; consult the upstream docs above if matching semantics change in a future release.
 
 ## `claude -p` permission propagation
 
-Larch's loop drivers spawn `claude -p` subprocesses after selecting an explicit repository working directory. **Direct caller**: `scripts/larch.sh eval research`. The Rust-owned `/complete-umbrella` child instead supplies an exact allowed-tool list, `--permission-mode dontAsk`, `--disable-slash-commands`, and `--no-session-persistence` through the shared process runner. This section documents how project-level `.claude/settings.json` propagates to children that do not override those surfaces. Audit issue: [#586](https://github.com/character-ai/larch/issues/586). Tested against Claude Code CLI version `2.1.119`.
+Larch's loop drivers spawn `claude -p` subprocesses after selecting an explicit repository working directory. **Direct caller**: `scripts/larch.sh eval research`. This section documents how project-level `.claude/settings.json` propagates to `claude -p` children. Audit issue: [#586](https://github.com/character-ai/larch/issues/586). Tested against Claude Code CLI version `2.1.119`.
 
 ### Empirical findings
 

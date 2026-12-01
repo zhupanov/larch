@@ -176,12 +176,6 @@ parent check use the typed repository-metadata read, whose bounded repository
 DTO now retains the validated parent slug. Git transport remains separately
 owned by the closed Git adapter.
 
-Issue #8629 moved `complete-umbrella ship-leaf` to Rust. Pull-request reads and
-creation joined the typed ship service, while exact leaf-title transitions and
-their freshness/read-back checks use the shared issue-mutation owner. The
-Rust owner has no direct raw `gh` boundary; it composes the separately owned
-merge commands through the reviewed process seam.
-
 Issue #8788 moved `merge pr` and `merge wait` to Rust. The command owner uses
 the typed pull-request, Actions, direct-merge, and fixed merge-queue operations.
 Every ship and release consumer now reaches that owner through verified larch
@@ -230,7 +224,6 @@ audit-report-issues	crates/larch-adapters/src/github_rest.rs	rust	#7682	complete
 audit-pull-requests	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	audit-runs map-runs,audit-runs preflight,audit-runs resolve-prs
 rebalance-pull-requests	crates/larch-adapters/src/github/operations.rs	rust	#7685	complete	complete	complete	issue migration-audit,rebalance-tests run
 combine-issues	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682	complete	complete	complete	combine-issues *
-complete-umbrella-leaf-lifecycle	crates/larch-adapters/src/github/issue_mutation.rs	rust	#8282,#8629	complete	complete	complete	complete-umbrella ship-leaf
 label-dependency-mutations	crates/larch-adapters/src/github_rest.rs	rust	#7682	complete	complete	complete	block-issue *
 labels	crates/larch-adapters/src/github_rest.rs	rust	#7680	complete	complete	complete	clarify label,design file-oos-annotate
 design-oos-label-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680	complete	complete	complete	design file-oos-annotate
@@ -244,7 +237,7 @@ pull-request-ci-monitor	crates/larch-adapters/src/github_actions.rs	rust	#7681	c
 pull-request-design-migrated	crates/larch-adapters/src/github/operations.rs	rust	#7680	complete	complete	complete	design dialectic-clear-stale,design dialectic-gatec,design dialectic-manual,design dialectic-promote-candidates,design dialectic-validate-candidates,design dialectic-write-candidates,design driver,design failure-report,design file-oos-annotate,design file-oos-prepare,design pause-load,design pause-save,design prelude,design publish,design read-result-env,design render-final-summary,design render-gate,design stage-terminal-state,design step-final-summary,design step1d5,design step1d7,design step1e-reentry,design step2b5,design step35-settle,design step3-continuation-entry,design step5b-annotate,design step5b-prepare,design step5c,design step6,design step6-cleanup,design step6-prelude
 pull-request-line-counts	crates/larch-adapters/src/github/operations.rs	rust	#7681,#8797	complete	complete	complete	token compute-pr-line-counts,token compute-pr-lines
 pull-request-merge	crates/larch-adapters/src/github/operations.rs	rust	#7681,#8788	complete	complete	complete	merge pr,merge wait
-pull-request-ship-pr	crates/larch-adapters/src/github/operations.rs	rust	#7681,#8282,#8626,#8628,#8629	complete	complete	complete	complete-umbrella ship-leaf,ship pr,ship reconcile-manual-merge
+pull-request-ship-pr	crates/larch-adapters/src/github/operations.rs	rust	#7681,#8282,#8626,#8628,#8629	complete	complete	complete	ship pr,ship reconcile-manual-merge
 pull-requests	crates/larch-adapters/src/github/operations.rs	rust	#7681,#8790	complete	complete	complete	pr body-update,pr checks,pr closes-issue,pr create,pr create-branch
 releases	crates/larch-adapters/src/github/release.rs	rust	#7674	complete	complete	complete	release *
 repository-metadata	crates/larch-adapters/src/github/mod.rs	rust	#7676,#7681,#8798	complete	complete	complete	forked-repo setup,gh remote-repo,gh resolve-repo,ship pre-fix-rebase

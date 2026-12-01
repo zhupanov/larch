@@ -1231,24 +1231,6 @@ migration_issue = 8181
 clean_install_test = "clean-install-combine-issues-prose-audit"
 
 [[commands]]
-domain = "complete-umbrella"
-verb = "bootstrap"
-machine_stdout = true
-owner = "rust"
-planning_issue = 8651
-migration_issue = 8897
-clean_install_test = "clean-install-complete-umbrella-bootstrap"
-
-[[commands]]
-domain = "complete-umbrella"
-verb = "ship-leaf"
-machine_stdout = true
-owner = "rust"
-planning_issue = 8282
-migration_issue = 8629
-clean_install_test = "clean-install-complete-umbrella-ship-leaf"
-
-[[commands]]
 domain = "debate"
 verb = "abort"
 machine_stdout = true
@@ -6783,31 +6765,6 @@ rust = ["cleanup run"]
 path = "skills/combine-issues/SKILL.md"
 kind = "skill"
 rust = ["block-issue add-blocked-by", "combine-issues apply", "combine-issues close-eligible", "combine-issues close-sources", "combine-issues close-stale", "combine-issues fetch", "combine-issues fetch-deps", "combine-issues list-open", "combine-issues plan-audit", "combine-issues plan-inherited", "combine-issues prose-audit", "gh resolve-repo", "issue add-blocked-by", "issue search-implementing"]
-
-[[callers]]
-path = "skills/complete-umbrella/SKILL.md"
-kind = "skill"
-rust = ["bgjob start", "bgjob wait", "complete-umbrella bootstrap", "session cleanup-tmpdir"]
-
-[[callers]]
-path = "skills/complete-umbrella/references/adversarial-review.md"
-kind = "skill"
-rust = ["complete-umbrella ship-leaf"]
-
-[[callers]]
-path = "skills/complete-umbrella/references/conflict-fix.md"
-kind = "skill"
-rust = ["git rebase-abort"]
-
-[[callers]]
-path = "skills/complete-umbrella/references/recon-design.md"
-kind = "skill"
-rust = ["complete-umbrella ship-leaf", "named-block write", "plan-block read"]
-
-[[callers]]
-path = "skills/complete-umbrella/references/ship.md"
-kind = "skill"
-rust = ["complete-umbrella ship-leaf"]
 
 [[callers]]
 path = "skills/debate/SKILL.md"

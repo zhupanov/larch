@@ -16,7 +16,7 @@ Active development, issues, and releases are hosted at [zhupanov/larch](https://
 
 ## Support Skills
 
-- Manage issues and their dependencies: `/issue`, `/epic`, `/complete-umbrella`, `/audit-epic`, `/file-bug`, `/triage`, `/combine-issues`, `/block-issue`, `/deps`
+- Manage issues and their dependencies: `/issue`, `/epic`, `/implement-epic`, `/audit-epic`, `/file-bug`, `/triage`, `/combine-issues`, `/block-issue`, `/deps`
 - Various analysis tools: `/report-tokens`, `/fluff-analysis`, `/difficulty-calibration`, `/rejected-analysis`, `/analyze-issues`, `/audit-runs`
 - `larch` management: `/status`, `/upgrade-larch`, `/larch-size`
 
@@ -110,12 +110,6 @@ larch ships **public skills** with the plugin (`skills/`); **private** skills li
       <td><code>[--oos]</code></td>
     </tr>
     <tr><td colspan="2">Combine related issues from the 100 most recent open issues into fewer broader ones (closing the sources) to reduce token spend. <code>--oos</code> operates only on <code>[OOS]</code>-prefixed issues, discards stale items, and proposes an aggressive combination scheme.</td></tr>
-    <tr><td colspan="2"><hr></td></tr>
-    <tr>
-      <td><a href="docs/skills.md#complete-umbrella"><code>/complete-umbrella</code></a></td>
-      <td><code>&lt;umbrella-issue-N&gt;</code></td>
-    </tr>
-    <tr><td colspan="2">Implement every direct leaf of one managed umbrella serially. Fresh admission comes from the live reciprocal direct-leaf graph, not the <code>/epic</code> proposal marker, and requires at least one selectable leaf. One durable Rust-driven bgjob owns the full leaf loop: each iteration fetches one live graph, uses it to verify the prior child and select the smallest-numbered unblocked open leaf, synchronizes clean <code>main</code>, and launches a thin child on the same Claude model with larch skills disabled. A session-keyed pointer makes the same command reattach to a live loop or recover a dead child without replacing its leaf handoff root. Before implementation, recon/design preserves or creates the issue plan and writes an executable brief. It routes to <code>/design</code> only for a malformed existing plan block or a leaf body with no discernible requirements. A missing plan, leaf size, or cross-leaf sequencing concern does not stop an actionable leaf. The normal path runs fresh implement, adversarial-review, and ship contexts; a standalone driver handles PR, five-minute CI, merge-queue submission or direct admin merge, issue lifecycle, and branch cleanup. An exact orphaned bgjob result may continue only after a fresh remote proof that the same leaf is already closed <code>[DONE]</code>. Other failed children write a bounded step, leaf, and reason envelope and hard-stop the run. After all leaves close, the invoking agent audits the combined result, files and attaches exact new leaves for concrete gaps, and repeats until it can mark the parent <code>[DONE]</code> and close it.</td></tr>
     <tr><td colspan="2"><hr></td></tr>
     <tr>
       <td><a href="docs/skills.md#audit-epic"><code>/audit-epic</code></a></td>
@@ -350,3 +344,4 @@ Shortcut skills shipped with the plugin. Each alias forwards to an existing skil
 | [`/fm`](docs/skills.md#fm) | `/implement --force --self-review --self-implement --merge` (same as `/f --merge`; requires positional `<issue-N>`) |
 | [`/umbrella`](docs/skills.md#umbrella) | `/epic` (legacy name, kept until run logs show no use for 30 days) |
 | [`/audit-umbrella`](docs/skills.md#audit-umbrella) | `/audit-epic` (legacy name, kept until run logs show no use for 30 days) |
+| [`/complete-umbrella`](docs/skills.md#complete-umbrella) | `/implement-epic` (retired skill's name, kept until run logs show no use for 30 days) |
