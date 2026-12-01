@@ -215,7 +215,7 @@ Creating an epic is not idempotent:
 - `EPIC_REF` is printed as soon as the epic exists.
 - After a refusal that follows `EPIC_REF`, keep the scratch state. The record is written both to the epic and to `proposal.json`, so continue with `gitlab-sync` when `proposal.json` exists, or with G6 otherwise.
 - On `epic-create-failed`, GitLab may still have made the epic. Before any retry, ask the operator to check the group for a new epic titled like the source.
-- Never run `gitlab-create` twice in one scratch directory. It refuses with `proposal-exists`, or with `create-attempted` once an attempt was made.
+- Run `gitlab-create` at most once per scratch directory; continue an existing attempt with `gitlab-sync` or G6. A second run refuses with `proposal-exists`, or with `create-attempted` once an attempt was made.
 - When the source issue is still open after a refusal that follows `EPIC_REF`, report it, so the operator closes it with a link to the epic.
 
 **G4 — File leaves.** Mark each missing leaf in flight with `epic mark-in-flight`. Then write the record back to the epic before filing:
