@@ -1,0 +1,1271 @@
+//! The GitHub binding of `/implement-epic`'s [`RunForge`] (#9096).
+//!
+//! Issue titles, bodies, comments, and creation go through the issue-mutation
+//! owner; everything else is a bounded REST or GraphQL exchange on the shared
+//! authenticated client. A child's status is its title prefix: `[IMPLEMENTING]`
+//! while in progress, `[DONE]` once closed as completed.
+
+use super::{
+    GitHubEpicForge, IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService,
+    collect_bounded_response,
+};
+use larch_core::{
+    DONE_PREFIX, GitHubCloseReason, GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX,
+    IssueCreateRequest, IssueMutationField, IssueMutationRequest, ProcessCancellation,
+    epic_forge::{EpicForge, ItemCloser},
+    forge::EpicChildRef,
+    implement_epic::{
+        ci::{Check, CheckState, Conclusion, github_infra},
+        forge::{
+            Branch, ChangeRequest, ChangeState, Closer, Comment, EpicView, Failure, FailureKind,
+            ForgeKind, Issue, MergeResult, Mergeability, RepoSettings, RunForge, RunFuture,
+            UpdateResult,
+        },
+        landing::{Change, parse_patch},
+        ops::ChildStatus,
+        settings::MergeMethod,
+        table::reference_parts,
+    },
+    strip_lifecycle_prefix,
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Authors GitHub counts as having write access.
+const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+/// Pages read from a paginated list.
+const PAGES: usize = 10;
+
+/// The GitHub run forge.
+pub struct GitHubRunForge<'a> {
+    service: &'a OctocrabGitHubService,
+    cancellation: &'a dyn ProcessCancellation,
+}
+
+/// The operator invoked `/implement-epic`; being given the epic is approval
+/// of its plan (section 1), so its writes run in operator mode.
+const AUTHORIZATION: LiveMutationRequest<'static> = LiveMutationRequest {
+    context_file: None,
+    operator_mode: true,
+    run_id: "",
+    trusted_root: None,
+    test_deny: false,
+};
+
+enum Method {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+fn failure(kind: FailureKind, detail: impl Into<String>) -> Failure {
+    Failure::new(kind, detail)
+}
+
+fn status_failure(status: u16, body: &Value, route: &str) -> Failure {
+    let message = body.get("message").and_then(Value::as_str).unwrap_or("");
+    let kind = match status {
+        401 | 403 => FailureKind::Denied,
+        404 => FailureKind::NotFound,
+        409 => FailureKind::Conflict,
+        422 | 405 => FailureKind::Rejected,
+        _ => FailureKind::Other,
+    };
+    failure(kind, format!("{route} returned {status}: {message}"))
+}
+
+/// Split `owner/repo#n` (or `owner/repo`) into a repository and a number.
+fn parts(reference: &str) -> Result<(GitHubRepositoryRef, u64), Failure> {
+    let (project, number) = reference_parts(reference, '#').ok_or_else(|| {
+        failure(
+            FailureKind::Rejected,
+            format!("`{reference}` is no GitHub reference"),
+        )
+    })?;
+    Ok((repository(project)?, number))
+}
+
+fn repository(project: &str) -> Result<GitHubRepositoryRef, Failure> {
+    let (owner, name) = project.split_once('/').ok_or_else(|| {
+        failure(
+            FailureKind::Rejected,
+            format!("`{project}` is no repository"),
+        )
+    })?;
+    GitHubRepositoryRef::new(owner, name)
+        .map_err(|error| failure(FailureKind::Rejected, error.to_string()))
+}
+
+fn route(repository: &GitHubRepositoryRef, rest: &str) -> String {
+    format!("/repos/{}/{}/{rest}", repository.owner(), repository.name())
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn time(value: &Value, key: &str) -> Option<i64> {
+    larch_core::implement_epic::parse_utc(value.get(key)?.as_str()?)
+}
+
+/// A child's status from its title and state.
+#[must_use]
+pub fn title_status(title: &str, open: bool) -> Option<ChildStatus> {
+    if !open {
+        return None;
+    }
+    if title.starts_with(IMPLEMENTING_PREFIX) {
+        Some(ChildStatus::InProgress)
+    } else if title.starts_with(DONE_PREFIX) {
+        None
+    } else {
+        Some(ChildStatus::ToDo)
+    }
+}
+
+/// The title a status wants.
+#[must_use]
+pub fn status_title(title: &str, status: ChildStatus) -> String {
+    let bare = strip_lifecycle_prefix(title);
+    match status {
+        ChildStatus::InProgress => format!("{IMPLEMENTING_PREFIX}{bare}"),
+        ChildStatus::Done => format!("{DONE_PREFIX}{bare}"),
+        ChildStatus::ToDo | ChildStatus::NotPlanned => bare.to_owned(),
+    }
+}
+
+/// Map one REST issue to the run's view.
+#[must_use]
+pub fn issue_view(value: &Value) -> Issue {
+    let repository_url = text(value, "repository_url");
+    let project = repository_url.rsplitn(3, '/').take(2).collect::<Vec<_>>();
+    let reference = match project.as_slice() {
+        [name, owner] => format!(
+            "{owner}/{name}#{}",
+            value.get("number").and_then(Value::as_u64).unwrap_or(0)
+        ),
+        _ => String::new(),
+    };
+    let open = text(value, "state") == "open";
+    let title = text(value, "title");
+    let trusted = TRUSTED_ASSOCIATIONS.contains(&text(value, "author_association").as_str());
+    Issue {
+        reference,
+        status: title_status(&title, open),
+        title,
+        body: text(value, "body"),
+        open,
+        labels: value
+            .get("labels")
+            .and_then(Value::as_array)
+            .map(|labels| labels.iter().map(|label| text(label, "name")).collect())
+            .unwrap_or_default(),
+        url: text(value, "html_url"),
+        author_trusted: trusted,
+        editor_trusted: trusted,
+    }
+}
+
+/// Map a PR's `mergeable_state` and review decision.
+#[must_use]
+pub fn mergeability(state: &str, review_decision: &str) -> Mergeability {
+    match (state, review_decision) {
+        ("clean" | "has_hooks" | "unstable", _) => Mergeability::Clean,
+        ("behind", _) => Mergeability::Behind,
+        ("dirty", _) => Mergeability::Conflict,
+        ("blocked", "REVIEW_REQUIRED") => {
+            Mergeability::ReviewRequired("a review is required".to_owned())
+        }
+        ("blocked", "CHANGES_REQUESTED") => {
+            Mergeability::ReviewRequired("changes were requested".to_owned())
+        }
+        _ => Mergeability::Pending,
+    }
+}
+
+/// Map one Actions job to a check, classifying an infrastructure failure.
+#[must_use]
+pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
+    let conclusion = job
+        .get("conclusion")
+        .and_then(Value::as_str)
+        .and_then(Conclusion::parse);
+    let state = match (text(job, "status").as_str(), conclusion) {
+        ("completed", Some(conclusion)) => CheckState::Done(conclusion),
+        ("waiting", _) => CheckState::WaitingApproval,
+        ("queued" | "pending" | "requested", _) => CheckState::Pending,
+        _ => CheckState::Running,
+    };
+    let steps = job
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let failed = steps
+        .iter()
+        .position(|step| text(step, "conclusion") == "failure");
+    let failed_name = failed.map(|index| text(&steps[index], "name"));
+    let ran_before = failed.is_some_and(|index| {
+        steps[..index].iter().any(|step| {
+            let name = text(step, "name").to_ascii_lowercase();
+            text(step, "conclusion") == "success"
+                && name != "set up job"
+                && !name.contains("checkout")
+        })
+    });
+    let infra = matches!(state, CheckState::Done(conclusion) if !conclusion.passed())
+        .then(|| github_infra(failed_name.as_deref(), ran_before, messages))
+        .flatten()
+        .map(str::to_owned);
+    Check {
+        job: job
+            .get("id")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .to_string(),
+        workflow: workflow.to_owned(),
+        name: text(job, "name"),
+        state,
+        required: false,
+        started: time(job, "started_at"),
+        completed: time(job, "completed_at"),
+        url: text(job, "html_url"),
+        infra,
+    }
+}
+
+/// Map one commit status to a check.
+#[must_use]
+pub fn status_check(status: &Value) -> Check {
+    let state = match text(status, "state").as_str() {
+        "success" => CheckState::Done(Conclusion::Success),
+        "failure" | "error" => CheckState::Done(Conclusion::Failure),
+        _ => CheckState::Pending,
+    };
+    Check {
+        job: format!(
+            "status-{}",
+            status.get("id").and_then(Value::as_u64).unwrap_or(0)
+        ),
+        workflow: "status".to_owned(),
+        name: text(status, "context"),
+        state,
+        required: false,
+        started: time(status, "created_at"),
+        completed: time(status, "updated_at"),
+        url: text(status, "target_url"),
+        infra: None,
+    }
+}
+
+/// Mark checks the base branch requires.
+pub fn mark_required(checks: &mut [Check], required: &BTreeSet<String>) {
+    for check in checks {
+        check.required = required.contains(&check.name) || required.contains(&check.label());
+    }
+}
+
+impl<'a> GitHubRunForge<'a> {
+    #[must_use]
+    pub const fn new(
+        service: &'a OctocrabGitHubService,
+        cancellation: &'a dyn ProcessCancellation,
+    ) -> Self {
+        Self {
+            service,
+            cancellation,
+        }
+    }
+
+    async fn exchange(
+        &self,
+        method: Method,
+        route: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), Failure> {
+        let client = &self.service.client;
+        let limit = self.service.policy.limits().body_bytes();
+        let request = async {
+            let response = match method {
+                Method::Get => client._get(route).await,
+                Method::Post => client._post(route, body).await,
+                Method::Put => client._put(route, body).await,
+                Method::Patch => client._patch(route, body).await,
+                Method::Delete => client._delete(route, body).await,
+            }
+            .map_err(|error| error.to_string())?;
+            let status = response.status().as_u16();
+            let bytes = collect_bounded_response(response, limit)
+                .await
+                .map_err(|()| "response too large".to_owned())?;
+            Ok::<_, String>((status, bytes))
+        };
+        let (status, bytes) = self
+            .service
+            .guard_operation(self.cancellation, request)
+            .await
+            .map_err(|_| failure(FailureKind::Timeout, route))?
+            .map_err(|error| failure(FailureKind::Other, error))?;
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        Ok((status, value))
+    }
+
+    async fn json(
+        &self,
+        method: Method,
+        route: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, Failure> {
+        let (status, value) = self.exchange(method, route, body).await?;
+        if (200..300).contains(&status) {
+            Ok(value)
+        } else {
+            Err(status_failure(status, &value, route))
+        }
+    }
+
+    async fn get(&self, route: &str) -> Result<Value, Failure> {
+        self.json(Method::Get, route, None).await
+    }
+
+    /// Read every page of a list route (`per_page=100`).
+    async fn pages(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
+        let separator = if route.contains('?') { '&' } else { '?' };
+        let mut items = Vec::new();
+        for page in 1..=PAGES {
+            let value = self
+                .get(&format!("{route}{separator}per_page=100&page={page}"))
+                .await?;
+            let list = key.map_or(&value, |key| value.get(key).unwrap_or(&Value::Null));
+            let batch = list.as_array().cloned().unwrap_or_default();
+            let full = batch.len() == 100;
+            items.extend(batch);
+            if !full {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
+    async fn graphql(&self, query: &str, variables: Value) -> Result<Value, Failure> {
+        let body = json!({"query": query, "variables": variables});
+        let value = self.json(Method::Post, "/graphql", Some(&body)).await?;
+        if let Some(errors) = value.get("errors") {
+            return Err(failure(FailureKind::Rejected, errors.to_string()));
+        }
+        Ok(value.get("data").cloned().unwrap_or(Value::Null))
+    }
+
+    fn owner(&self) -> IssueMutationOwner<'a> {
+        IssueMutationOwner::new(self.service)
+    }
+
+    async fn permission_trusted(&self, repository: &GitHubRepositoryRef, login: &str) -> bool {
+        let route = route(repository, &format!("collaborators/{login}/permission"));
+        self.get(&route).await.is_ok_and(|value| {
+            matches!(
+                text(&value, "permission").as_str(),
+                "admin" | "maintain" | "write"
+            )
+        })
+    }
+
+    async fn issue(&self, reference: &str) -> Result<Issue, Failure> {
+        let (repository, number) = parts(reference)?;
+        let value = self
+            .get(&route(&repository, &format!("issues/{number}")))
+            .await?;
+        let mut issue = issue_view(&value);
+        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){editor{login}}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
+        let editor = self.graphql(query, variables).await.ok().and_then(|data| {
+            data.pointer("/repository/issue/editor/login")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+        if let Some(editor) = editor {
+            issue.editor_trusted = self.permission_trusted(&repository, &editor).await;
+        }
+        Ok(issue)
+    }
+
+    async fn write_title(&self, reference: &str, title: &str) -> Result<(), Failure> {
+        let (repository, number) = parts(reference)?;
+        let snapshot = self
+            .owner()
+            .read_snapshot(&repository, number, self.cancellation)
+            .await
+            .map_err(|error| failure(FailureKind::Other, error.to_string()))?;
+        if snapshot.title == title {
+            return Ok(());
+        }
+        let request = IssueMutationRequest {
+            repository,
+            issue: number,
+            expected_updated_at: snapshot.updated_at,
+            expected_state: snapshot.state,
+            fields: BTreeSet::from([IssueMutationField::Title]),
+            title: Some(title.to_owned()),
+            body: None,
+            labels: None,
+            marker: None,
+            lease: None,
+        };
+        self.owner()
+            .apply(self.cancellation, &AUTHORIZATION, &request)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(FailureKind::Rejected, error.to_string()))
+    }
+
+    async fn set_open(
+        &self,
+        reference: &str,
+        open: bool,
+        reason: GitHubCloseReason,
+    ) -> Result<(), Failure> {
+        let (repository, number) = parts(reference)?;
+        let current = self.issue(reference).await?;
+        if current.open == open {
+            return Ok(());
+        }
+        if open {
+            let body = json!({"state": "open"});
+            self.json(
+                Method::Patch,
+                &route(&repository, &format!("issues/{number}")),
+                Some(&body),
+            )
+            .await?;
+            return Ok(());
+        }
+        self.service
+            .close_issue(&repository, number, reason, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(FailureKind::Rejected, error.to_string()))
+    }
+
+    async fn issue_id(&self, reference: &str) -> Result<u64, Failure> {
+        let (repository, number) = parts(reference)?;
+        let value = self
+            .get(&route(&repository, &format!("issues/{number}")))
+            .await?;
+        value
+            .get("id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| failure(FailureKind::Other, "the issue has no id"))
+    }
+
+    async fn change(&self, reference: &str) -> Result<(ChangeRequest, Value), Failure> {
+        let (repository, number) = parts(reference)?;
+        let value = self
+            .get(&route(&repository, &format!("pulls/{number}")))
+            .await?;
+        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewDecision isMergeQueueEnabled}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
+        let extra = self.graphql(query, variables).await.unwrap_or(Value::Null);
+        let review = extra
+            .pointer("/repository/pullRequest/reviewDecision")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let queue = extra
+            .pointer("/repository/pullRequest/isMergeQueueEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let state = match (
+            text(&value, "state").as_str(),
+            value.get("merged").and_then(Value::as_bool),
+        ) {
+            (_, Some(true)) => ChangeState::Merged,
+            ("open", _) => ChangeState::Open,
+            _ => ChangeState::Closed,
+        };
+        let head = value
+            .pointer("/head/sha")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let base = value
+            .pointer("/base/ref")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let compare = self
+            .get(&route(&repository, &format!("compare/{base}...{head}")))
+            .await
+            .ok();
+        Ok((
+            ChangeRequest {
+                reference: reference.to_owned(),
+                state,
+                branch: value
+                    .pointer("/head/ref")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                head,
+                base,
+                draft: value.get("draft").and_then(Value::as_bool).unwrap_or(false),
+                merge_commit: (state == ChangeState::Merged)
+                    .then(|| text(&value, "merge_commit_sha")),
+                url: text(&value, "html_url"),
+                mergeable: mergeability(&text(&value, "mergeable_state"), review),
+                queue,
+                merge_base: compare.and_then(|compare| {
+                    compare
+                        .pointer("/merge_base_commit/sha")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                }),
+            },
+            value,
+        ))
+    }
+
+    async fn required_checks(
+        &self,
+        repository: &GitHubRepositoryRef,
+        branch: &str,
+    ) -> BTreeSet<String> {
+        let mut required = BTreeSet::new();
+        if let Ok(value) = self
+            .get(&route(
+                repository,
+                &format!("branches/{branch}/protection/required_status_checks"),
+            ))
+            .await
+        {
+            for context in value
+                .get("contexts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                required.extend(context.as_str().map(str::to_owned));
+            }
+        }
+        if let Ok(rules) = self
+            .get(&route(repository, &format!("rules/branches/{branch}")))
+            .await
+        {
+            for rule in rules
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|rule| text(rule, "type") == "required_status_checks")
+            {
+                for check in rule
+                    .pointer("/parameters/required_status_checks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    required.insert(text(check, "context"));
+                }
+            }
+        }
+        required
+    }
+
+    async fn repo(&self, project: &str) -> Result<(GitHubRepositoryRef, Value), Failure> {
+        let repository = repository(project)?;
+        let value = self.get(&format!("/repos/{project}")).await?;
+        Ok((repository, value))
+    }
+
+    async fn all_checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
+        let (repository, value) = self.repo(project).await?;
+        let mut checks = Vec::new();
+        for run in self
+            .pages(
+                &route(&repository, &format!("actions/runs?head_sha={sha}")),
+                Some("workflow_runs"),
+            )
+            .await?
+        {
+            let workflow = text(&run, "name");
+            let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
+            if text(&run, "status") == "waiting" {
+                checks.push(job_check(&workflow, &json!({"id": id, "name": "approval", "status": "waiting", "html_url": text(&run, "html_url")}), &[]));
+                continue;
+            }
+            for job in self
+                .pages(
+                    &route(&repository, &format!("actions/runs/{id}/jobs")),
+                    Some("jobs"),
+                )
+                .await?
+            {
+                let failed = text(&job, "conclusion") == "failure";
+                let messages = if failed {
+                    let job_id = job.get("id").and_then(Value::as_u64).unwrap_or(0);
+                    self.get(&route(
+                        &repository,
+                        &format!("check-runs/{job_id}/annotations"),
+                    ))
+                    .await
+                    .ok()
+                    .and_then(|value| value.as_array().cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|annotation| text(annotation, "message"))
+                    .collect()
+                } else {
+                    Vec::new()
+                };
+                checks.push(job_check(&workflow, &job, &messages));
+            }
+        }
+        for status in self
+            .get(&route(&repository, &format!("commits/{sha}/status")))
+            .await?
+            .get("statuses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            checks.push(status_check(status));
+        }
+        let base = text(&value, "default_branch");
+        let required = self.required_checks(&repository, &base).await;
+        mark_required(&mut checks, &required);
+        Ok(checks)
+    }
+
+    async fn durations(
+        &self,
+        project: &str,
+        branch: &str,
+    ) -> Result<BTreeMap<String, u64>, Failure> {
+        let repository = repository(project)?;
+        let runs = self
+            .get(&route(
+                &repository,
+                &format!("actions/runs?branch={branch}&status=success&per_page=20"),
+            ))
+            .await?;
+        let mut seen = BTreeSet::new();
+        let mut durations = BTreeMap::new();
+        for run in runs
+            .get("workflow_runs")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let workflow = text(run, "name");
+            if !seen.insert(workflow.clone()) {
+                continue;
+            }
+            let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
+            for job in self
+                .pages(
+                    &route(&repository, &format!("actions/runs/{id}/jobs")),
+                    Some("jobs"),
+                )
+                .await?
+            {
+                let check = job_check(&workflow, &job, &[]);
+                if let (Some(started), Some(completed)) = (check.started, check.completed) {
+                    durations.insert(
+                        check.label(),
+                        u64::try_from(completed - started).unwrap_or(0),
+                    );
+                }
+            }
+        }
+        Ok(durations)
+    }
+
+    async fn merge_change(
+        &self,
+        reference: &str,
+        head: &str,
+        method: MergeMethod,
+    ) -> Result<MergeResult, Failure> {
+        let (repository, number) = parts(reference)?;
+        let body = json!({"sha": head, "merge_method": method.as_str()});
+        let (status, value) = self
+            .exchange(
+                Method::Put,
+                &route(&repository, &format!("pulls/{number}/merge")),
+                Some(&body),
+            )
+            .await?;
+        let message = text(&value, "message");
+        Ok(merge_result(status, &message, &text(&value, "sha")))
+    }
+
+    async fn update(&self, reference: &str, head: &str) -> Result<UpdateResult, Failure> {
+        let (repository, number) = parts(reference)?;
+        let body = json!({"expected_head_sha": head});
+        let (status, value) = self
+            .exchange(
+                Method::Put,
+                &route(&repository, &format!("pulls/{number}/update-branch")),
+                Some(&body),
+            )
+            .await?;
+        match status {
+            202 => {
+                for _ in 0..12 {
+                    let (change, _) = self.change(reference).await?;
+                    if change.head != head {
+                        return Ok(UpdateResult::Updated(change.head));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                Ok(UpdateResult::Timeout)
+            }
+            422 if text(&value, "message")
+                .to_ascii_lowercase()
+                .contains("conflict") =>
+            {
+                Ok(UpdateResult::Conflict)
+            }
+            404 | 405 => Ok(UpdateResult::Unavailable),
+            _ => Err(status_failure(status, &value, "update-branch")),
+        }
+    }
+}
+
+/// Map a REST merge answer.
+#[must_use]
+pub fn merge_result(status: u16, message: &str, sha: &str) -> MergeResult {
+    let lower = message.to_ascii_lowercase();
+    match status {
+        200 => MergeResult::Merged(sha.to_owned()),
+        409 => MergeResult::HeadMoved,
+        405 if lower.contains("not allowed") => MergeResult::MethodNotAllowed,
+        405 if lower.contains("review")
+            || lower.contains("code owner")
+            || lower.contains("conversation") =>
+        {
+            MergeResult::ReviewRequired(message.to_owned())
+        }
+        _ => MergeResult::Conflict(message.to_owned()),
+    }
+}
+
+impl RunForge for GitHubRunForge<'_> {
+    fn kind(&self) -> ForgeKind {
+        ForgeKind::GitHub
+    }
+
+    fn read_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, EpicView> {
+        Box::pin(async move {
+            let issue = self.issue(epic).await?;
+            Ok(EpicView {
+                reference: epic.to_owned(),
+                title: issue.title,
+                body: issue.body,
+                open: issue.open,
+                url: issue.url,
+            })
+        })
+    }
+
+    fn write_epic_body<'a>(
+        &'a self,
+        epic: &'a str,
+        before: &'a str,
+        after: &'a str,
+    ) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            let (repository, number) = parts(epic)?;
+            let snapshot = self
+                .owner()
+                .read_snapshot(&repository, number, self.cancellation)
+                .await
+                .map_err(|error| failure(FailureKind::Other, error.to_string()))?;
+            if snapshot.body != before {
+                return Err(failure(
+                    FailureKind::Conflict,
+                    "the epic body changed since it was read",
+                ));
+            }
+            let request = IssueMutationRequest {
+                repository,
+                issue: number,
+                expected_updated_at: snapshot.updated_at,
+                expected_state: snapshot.state,
+                fields: BTreeSet::from([IssueMutationField::Body]),
+                title: None,
+                body: Some(after.to_owned()),
+                labels: None,
+                marker: None,
+                lease: None,
+            };
+            self.owner()
+                .apply(self.cancellation, &AUTHORIZATION, &request)
+                .await
+                .map(|_| ())
+                .map_err(|error| failure(FailureKind::Rejected, error.to_string()))
+        })
+    }
+
+    fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>> {
+        Box::pin(async move {
+            let (repository, number) = parts(epic)?;
+            let children = self
+                .pages(
+                    &route(&repository, &format!("issues/{number}/sub_issues")),
+                    None,
+                )
+                .await?;
+            Ok(children.iter().map(issue_view).collect())
+        })
+    }
+
+    fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            let (repository, number) = parts(epic)?;
+            let id = self.issue_id(issue).await?;
+            let body = json!({"sub_issue_id": id});
+            self.json(
+                Method::Post,
+                &route(&repository, &format!("issues/{number}/sub_issues")),
+                Some(&body),
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            let (repository, number) = parts(epic)?;
+            let id = self.issue_id(issue).await?;
+            let body = json!({"sub_issue_id": id});
+            self.json(
+                Method::Delete,
+                &route(&repository, &format!("issues/{number}/sub_issue")),
+                Some(&body),
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn close_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            self.set_open(epic, false, GitHubCloseReason::Completed)
+                .await
+        })
+    }
+
+    fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue> {
+        Box::pin(self.issue(issue))
+    }
+
+    fn set_status<'a>(&'a self, issue: &'a str, status: ChildStatus) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            let current = self.issue(issue).await?;
+            let open = !status.is_closed();
+            if open {
+                self.set_open(issue, true, GitHubCloseReason::Completed)
+                    .await?;
+            }
+            self.write_title(issue, &status_title(&current.title, status))
+                .await?;
+            if !open {
+                let reason = if status == ChildStatus::Done {
+                    GitHubCloseReason::Completed
+                } else {
+                    GitHubCloseReason::NotPlanned
+                };
+                self.set_open(issue, false, reason).await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn closed_by<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Option<Closer>> {
+        Box::pin(async move {
+            let (repository, number) = parts(issue)?;
+            let epic_forge = GitHubEpicForge::new(self.service, AUTHORIZATION);
+            let child = EpicChildRef::GitHub { repository, number };
+            let closer = epic_forge
+                .closed_by(&child, self.cancellation)
+                .await
+                .map_err(|error| failure(FailureKind::Other, error.to_string()))?;
+            Ok(closer.map(|closer| match closer {
+                ItemCloser::ChangeRequest { reference } => Closer::Change(reference),
+                ItemCloser::Commit { .. } | ItemCloser::Other => Closer::Other,
+            }))
+        })
+    }
+
+    fn create_issue<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+        body: &'a str,
+        labels: &'a [String],
+    ) -> RunFuture<'a, String> {
+        Box::pin(async move {
+            let request = IssueCreateRequest {
+                repository: repository(project)?,
+                title: title.to_owned(),
+                body: body.to_owned(),
+                assign_authenticated_user: false,
+                labels: labels.to_vec(),
+            };
+            let created = self
+                .owner()
+                .create(self.cancellation, &AUTHORIZATION, &request)
+                .await
+                .map_err(|error| failure(FailureKind::Rejected, error.message()))?;
+            Ok(format!("{project}#{}", created.number))
+        })
+    }
+
+    fn find_open_issue<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+    ) -> RunFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let issues = self
+                .get(&format!("/repos/{project}/issues?state=open&per_page=100"))
+                .await?;
+            Ok(issues
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|issue| {
+                    issue.get("pull_request").is_none() && text(issue, "title") == title
+                })
+                .find_map(|issue| issue.get("number").and_then(Value::as_u64))
+                .map(|number| format!("{project}#{number}")))
+        })
+    }
+
+    fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
+        Box::pin(async move {
+            let (repository, number) = parts(target)?;
+            let comments = self
+                .pages(
+                    &route(&repository, &format!("issues/{number}/comments")),
+                    None,
+                )
+                .await?;
+            Ok(comments
+                .iter()
+                .map(|comment| Comment {
+                    id: comment
+                        .get("id")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .to_string(),
+                    author: comment
+                        .pointer("/user/login")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    trusted: TRUSTED_ASSOCIATIONS
+                        .contains(&text(comment, "author_association").as_str()),
+                    body: text(comment, "body"),
+                })
+                .collect())
+        })
+    }
+
+    fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
+        Box::pin(async move {
+            let (repository, number) = parts(target)?;
+            let comment = self
+                .owner()
+                .create_comment(self.cancellation, &AUTHORIZATION, &repository, number, body)
+                .await
+                .map_err(|error| failure(FailureKind::Rejected, error.to_string()))?;
+            Ok(comment.id.to_string())
+        })
+    }
+
+    fn edit_comment<'a>(
+        &'a self,
+        target: &'a str,
+        id: &'a str,
+        body: &'a str,
+    ) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            let (repository, number) = parts(target)?;
+            let id = id
+                .parse::<u64>()
+                .map_err(|_| failure(FailureKind::Rejected, "comment id"))?;
+            self.owner()
+                .edit_comment(
+                    self.cancellation,
+                    &AUTHORIZATION,
+                    &repository,
+                    number,
+                    id,
+                    body,
+                )
+                .await
+                .map(|_| ())
+                .map_err(|error| failure(FailureKind::Rejected, error.to_string()))
+        })
+    }
+
+    fn read_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ChangeRequest> {
+        Box::pin(async move { self.change(change).await.map(|(change, _)| change) })
+    }
+
+    fn find_change<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, Option<ChangeRequest>> {
+        Box::pin(async move {
+            let owner = project.split('/').next().unwrap_or("");
+            let pulls = self
+                .get(&format!(
+                    "/repos/{project}/pulls?state=open&head={owner}:{branch}"
+                ))
+                .await?;
+            let number = pulls
+                .as_array()
+                .and_then(|pulls| pulls.first())
+                .and_then(|pull| pull.get("number"))
+                .and_then(Value::as_u64);
+            match number {
+                Some(number) => self
+                    .change(&format!("{project}#{number}"))
+                    .await
+                    .map(|(change, _)| Some(change)),
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn create_change<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+        title: &'a str,
+        body: &'a str,
+        draft: bool,
+        labels: &'a [String],
+    ) -> RunFuture<'a, ChangeRequest> {
+        Box::pin(async move {
+            let (repository, value) = self.repo(project).await?;
+            let request = json!({"title": title, "head": branch, "base": text(&value, "default_branch"), "body": body, "draft": draft});
+            let created = self
+                .json(Method::Post, &route(&repository, "pulls"), Some(&request))
+                .await?;
+            let number = created.get("number").and_then(Value::as_u64).unwrap_or(0);
+            if !labels.is_empty() {
+                let labels = json!({"labels": labels});
+                self.json(
+                    Method::Post,
+                    &route(&repository, &format!("issues/{number}/labels")),
+                    Some(&labels),
+                )
+                .await?;
+            }
+            self.change(&format!("{project}#{number}"))
+                .await
+                .map(|(change, _)| change)
+        })
+    }
+
+    fn diff<'a>(&'a self, project: &'a str, base: &'a str, head: &'a str) -> RunFuture<'a, Change> {
+        Box::pin(async move {
+            let compare = self
+                .get(&format!("/repos/{project}/compare/{base}...{head}"))
+                .await?;
+            Ok(compare
+                .get("files")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|file| {
+                    let mut change = parse_patch(&format!("@@\n{}", text(file, "patch")));
+                    if file.get("patch").is_none() {
+                        change.added.push(format!("binary {}", text(file, "sha")));
+                    }
+                    (text(file, "filename"), change)
+                })
+                .collect())
+        })
+    }
+
+    fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>> {
+        Box::pin(self.all_checks(project, sha))
+    }
+
+    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            self.json(
+                Method::Post,
+                &format!("/repos/{project}/actions/jobs/{job}/rerun"),
+                None,
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn base_durations<'a>(
+        &'a self,
+        project: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, BTreeMap<String, u64>> {
+        Box::pin(self.durations(project, branch))
+    }
+
+    fn settings<'a>(&'a self, project: &'a str) -> RunFuture<'a, RepoSettings> {
+        Box::pin(async move {
+            let (repository, value) = self.repo(project).await?;
+            let default_branch = text(&value, "default_branch");
+            let mut methods = Vec::new();
+            for (key, method) in [
+                ("allow_squash_merge", MergeMethod::Squash),
+                ("allow_merge_commit", MergeMethod::Merge),
+                ("allow_rebase_merge", MergeMethod::Rebase),
+            ] {
+                if value.get(key).and_then(Value::as_bool).unwrap_or(false) {
+                    methods.push(method);
+                }
+            }
+            let requires_checks = !self
+                .required_checks(&repository, &default_branch)
+                .await
+                .is_empty();
+            Ok(RepoSettings {
+                default_branch,
+                methods,
+                requires_checks,
+                merge_without_checks: !requires_checks,
+                clone_url: text(&value, "clone_url"),
+            })
+        })
+    }
+
+    fn update_branch<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        _may_rebase: bool,
+    ) -> RunFuture<'a, UpdateResult> {
+        Box::pin(self.update(change, head))
+    }
+
+    fn mark_ready<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            let (_, value) = self.change(change).await?;
+            let mutation = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{isDraft}}}";
+            self.graphql(mutation, json!({"id": text(&value, "node_id")}))
+                .await
+                .map(|_| ())
+        })
+    }
+
+    fn merge<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        method: MergeMethod,
+    ) -> RunFuture<'a, MergeResult> {
+        Box::pin(self.merge_change(change, head, method))
+    }
+
+    fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, MergeResult> {
+        Box::pin(async move {
+            let (_, value) = self.change(change).await?;
+            let mutation = "mutation($id:ID!,$head:GitObjectID){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{state}}}";
+            match self
+                .graphql(
+                    mutation,
+                    json!({"id": text(&value, "node_id"), "head": head}),
+                )
+                .await
+            {
+                Ok(_) => Ok(MergeResult::Queued),
+                Err(error) => Ok(MergeResult::Conflict(error.detail)),
+            }
+        })
+    }
+
+    fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            let (repository, number) = parts(change)?;
+            let body = json!({"state": "closed"});
+            self.json(
+                Method::Patch,
+                &route(&repository, &format!("pulls/{number}")),
+                Some(&body),
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>> {
+        Box::pin(async move {
+            let (status, value) = self
+                .exchange(
+                    Method::Get,
+                    &format!("/repos/{project}/branches/{name}"),
+                    None,
+                )
+                .await?;
+            if status == 404 {
+                return Ok(None);
+            }
+            if !(200..300).contains(&status) {
+                return Err(status_failure(status, &value, "branch"));
+            }
+            let (_, repo) = self.repo(project).await?;
+            Ok(Some(Branch {
+                protected: value
+                    .get("protected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                default: text(&repo, "default_branch") == name,
+            }))
+        })
+    }
+
+    fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            self.json(
+                Method::Delete,
+                &format!("/repos/{project}/git/refs/heads/{name}"),
+                None,
+            )
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let tags = self
+                .get(&format!("/repos/{project}/tags?per_page=100"))
+                .await?;
+            Ok(tags
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|tag| tag.pointer("/commit/sha").and_then(Value::as_str) == Some(sha))
+                .map(|tag| text(tag, "name"))
+                .collect())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

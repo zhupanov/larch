@@ -427,6 +427,33 @@ impl GitLabClient {
             .await
     }
 
+    /// `PUT projects/:id/issues/:iid/notes/:note_id`: replace one note's body.
+    ///
+    /// # Errors
+    /// Refuses an empty or quick-action-bearing body; returns a typed error.
+    pub async fn update_issue_note(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        note_id: u64,
+        body: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabNote, GitLabError> {
+        let iid = iid_text(iid)?;
+        let note = iid_text(note_id)?;
+        if body.trim().is_empty() {
+            return Err(invalid("a GitLab note must not be empty"));
+        }
+        guard_body(body)?;
+        self.write_json(
+            Method::PUT,
+            &["projects", project.as_str(), "issues", &iid, "notes", &note],
+            Some(json!({ "body": body })),
+            cancellation,
+        )
+        .await
+    }
+
     async fn create_note(
         &self,
         project: &GitLabProjectPath,
@@ -607,6 +634,45 @@ impl GitLabClient {
         self.get_json(
             &["projects", project.as_str(), "merge_requests", &iid],
             &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/merge_requests?state=opened&source_branch=`: the open
+    /// merge requests from one branch.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn open_merge_requests_from(
+        &self,
+        project: &GitLabProjectPath,
+        branch: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabMergeRequest>, GitLabError> {
+        self.get_paged(
+            &["projects", project.as_str(), "merge_requests"],
+            &[("state", "opened"), ("source_branch", branch)],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `PUT projects/:id/merge_requests/:iid` with `state_event=close`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn close_merge_request(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabMergeRequest, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.write_json(
+            Method::PUT,
+            &["projects", project.as_str(), "merge_requests", &iid],
+            Some(json!({ "state_event": "close" })),
             cancellation,
         )
         .await

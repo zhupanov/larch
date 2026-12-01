@@ -10,6 +10,7 @@ mod http;
 mod issue;
 mod issue_forge;
 mod process;
+mod run_forge;
 mod run_log;
 mod snapshot_util;
 mod vendor;
@@ -40,6 +41,7 @@ pub use issue_forge::{
     serve_gitlab,
 };
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
+pub use run_forge::{FakeChange, FakeIssue, FakeRunForge, FakeState};
 pub use run_log::{
     DurabilityState, LocalObjectStore, ObjectMetadata, ObjectStoreError, ObjectStoreErrorKind,
     ParityDifference, ReportSnapshot, ReportingParityOracle, RunLogFixture, RunLogSnapshot,

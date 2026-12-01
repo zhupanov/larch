@@ -1,0 +1,826 @@
+//! Script-only steps: reformat (section 10) and chore (section 11), and the
+//! private clones they and the landing's merge-in fallback use.
+
+use super::{
+    Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
+    binding::{Pace, with_forge},
+    landing::ci_wait,
+    read_file,
+    steps::step_op,
+};
+use crate::child_process::bounded_request_in;
+use larch_adapters::{
+    AddRequest, CheckoutRequest, CloneRequest, CommitMessage, CommitRequest, ExactDiffRequest,
+    GitCli, GitCliPolicy, GitPath, GitPushTarget, GitRef, GitRefspec, GitRemote, GitUrl,
+    MergeRequest, NoopProcessObserver, PushRequest, TokioProcessRunner, runtime::Cancellation,
+};
+use larch_core::{
+    ExternalProcessRunner as _, ExternalProgram, FormatterProgram,
+    implement_epic::{
+        chore::{self, Action, Fact},
+        ci::CiVerdict,
+        forge::{ChangeState, RunForge},
+        ops::{ChildStatus, Op},
+        reformat::{self, Command, Verdict},
+        table::{StepKind, StepState, WaitingKind, project_of, reference_parts},
+        utc_now, waiting,
+    },
+};
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
+
+/// A boxed local-work future.
+pub type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + 'a>>;
+
+/// What formatting a branch did.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Formatted {
+    pub changed: bool,
+    pub files: usize,
+    pub lines: usize,
+}
+
+/// Work in private clones.
+pub trait Workspace {
+    /// Merge `base` into `branch` and push it when the merge is clean.
+    fn merge_in<'a>(
+        &'a self,
+        clone_url: &'a str,
+        branch: &'a str,
+        base: &'a str,
+    ) -> LocalFuture<'a, bool>;
+    /// Branch from `base`, run the formatters, commit the changes, and push.
+    fn format_branch<'a>(
+        &'a self,
+        clone_url: &'a str,
+        base: &'a str,
+        branch: &'a str,
+        commands: &'a [Command],
+    ) -> LocalFuture<'a, Formatted>;
+    /// Run the formatters on `merge_base` and list the paths whose result
+    /// differs from `head`'s tree.
+    fn recheck<'a>(
+        &'a self,
+        clone_url: &'a str,
+        merge_base: &'a str,
+        head: &'a str,
+        commands: &'a [Command],
+    ) -> LocalFuture<'a, Vec<String>>;
+}
+
+/// The real workspace: `git` and the formatters in a temporary clone.
+pub struct GitWorkspace;
+
+const FORMATTER_TIMEOUT: Duration = Duration::from_secs(600);
+
+struct Clone {
+    dir: PathBuf,
+    runner: TokioProcessRunner,
+    cancellation: Cancellation,
+}
+
+impl Drop for Clone {
+    fn drop(&mut self) {
+        if let Some(parent) = self.dir.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+    }
+}
+
+fn git_error(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn reference(text: &str) -> Result<GitRef, String> {
+    GitRef::new(text).map_err(git_error)
+}
+
+impl Clone {
+    async fn new(clone_url: &str) -> Result<Self, String> {
+        let root = std::env::temp_dir().join(format!(
+            "implement-epic-clone-{}-{}",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        std::fs::create_dir_all(&root).map_err(git_error)?;
+        let clone = Self {
+            dir: root.join("repo"),
+            runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            cancellation: Cancellation::new(),
+        };
+        let cli = GitCli::new(&clone.runner, GitCliPolicy::new(&root).map_err(git_error)?);
+        let request = CloneRequest {
+            url: GitUrl::new(clone_url).map_err(git_error)?,
+            directory: Some(GitPath::new("repo").map_err(git_error)?),
+            mirror: false,
+        };
+        cli.clone_repository(request, &clone.cancellation)
+            .await
+            .map_err(git_error)?;
+        Ok(clone)
+    }
+
+    fn cli(&self) -> Result<GitCli<'_, TokioProcessRunner>, String> {
+        Ok(GitCli::new(
+            &self.runner,
+            GitCliPolicy::new(&self.dir).map_err(git_error)?,
+        ))
+    }
+
+    async fn checkout(&self, name: &str, create_from: Option<&str>) -> Result<(), String> {
+        let request = match create_from {
+            Some(start) => CheckoutRequest::Branch {
+                create: true,
+                force: false,
+                no_track: true,
+                name: reference(name)?,
+                start_point: Some(reference(start)?),
+            },
+            None => CheckoutRequest::Detach {
+                target: reference(name)?,
+            },
+        };
+        self.cli()?
+            .checkout(request, &self.cancellation)
+            .await
+            .map_err(git_error)?;
+        Ok(())
+    }
+
+    async fn run_formatters(&self, commands: &[Command]) -> Result<(), String> {
+        for command in commands {
+            let program = command
+                .words
+                .first()
+                .and_then(|word| FormatterProgram::named(word))
+                .ok_or_else(|| format!("`{}` is not an allowed formatter", command.line()))?;
+            let request = bounded_request_in(
+                ExternalProgram::Formatter(program),
+                command.words.iter().skip(1).map(Into::into),
+                &self.dir,
+                FORMATTER_TIMEOUT,
+                Duration::from_secs(2),
+                64 * 1024,
+            )?;
+            let output = self
+                .runner
+                .run(request, &self.cancellation)
+                .await
+                .map_err(|error| error.message().to_owned())?;
+            let code = output.status().code().unwrap_or(-1);
+            if !command.succeeded(code) {
+                return Err(format!("`{}` exited {code}", command.line()));
+            }
+        }
+        Ok(())
+    }
+
+    async fn stage(&self) -> Result<(), String> {
+        let request = AddRequest {
+            all: true,
+            force: false,
+            pathspec_from_file: None,
+            pathspec_file_nul: false,
+            paths: Vec::new(),
+        };
+        self.cli()?
+            .add(request, &self.cancellation)
+            .await
+            .map_err(git_error)?;
+        Ok(())
+    }
+
+    async fn staged_against(&self, head: Option<&str>, numstat: bool) -> Result<String, String> {
+        let request = ExactDiffRequest {
+            cached: true,
+            binary: false,
+            no_ext_diff: true,
+            numstat_z_rename_50: numstat,
+            unified_context: None,
+            name_only: !numstat,
+            name_status: false,
+            quiet: false,
+            exit_code: false,
+            base: head.map(reference).transpose()?,
+            head: None,
+            paths: Vec::new(),
+        };
+        let result = self
+            .cli()?
+            .exact_diff(request, &self.cancellation)
+            .await
+            .map_err(git_error)?;
+        Ok(String::from_utf8_lossy(result.output().stdout()).into_owned())
+    }
+
+    async fn commit_and_push(&self, branch: &str, message: &str) -> Result<(), String> {
+        let commit = CommitRequest {
+            message: Some(CommitMessage::Literal(message.into())),
+            amend: false,
+            no_edit: false,
+            allow_empty: false,
+            only: false,
+            pathspec_from_file: None,
+            pathspec_file_nul: false,
+            paths: Vec::new(),
+        };
+        self.cli()?
+            .commit(commit, &self.cancellation)
+            .await
+            .map_err(git_error)?;
+        self.push(branch).await
+    }
+
+    async fn push(&self, branch: &str) -> Result<(), String> {
+        let push = PushRequest {
+            remote: GitPushTarget::Configured(GitRemote::new("origin").map_err(git_error)?),
+            refspecs: vec![
+                GitRefspec::new(format!("HEAD:refs/heads/{branch}")).map_err(git_error)?,
+            ],
+            force_with_lease: None,
+            set_upstream: false,
+            prune: false,
+        };
+        self.cli()?
+            .push(push, &self.cancellation)
+            .await
+            .map_err(git_error)?;
+        Ok(())
+    }
+}
+
+/// Count files and changed lines in `git diff --numstat -z` output.
+#[must_use]
+pub fn numstat_counts(text: &str) -> (usize, usize) {
+    let mut files = 0;
+    let mut lines = 0;
+    for record in text.split('\0').filter(|record| record.contains('\t')) {
+        let mut parts = record.split('\t');
+        let added = parts
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(0);
+        let removed = parts
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(0);
+        files += 1;
+        lines += added + removed;
+    }
+    (files, lines)
+}
+
+impl Workspace for GitWorkspace {
+    fn merge_in<'a>(
+        &'a self,
+        clone_url: &'a str,
+        branch: &'a str,
+        base: &'a str,
+    ) -> LocalFuture<'a, bool> {
+        Box::pin(async move {
+            let clone = Clone::new(clone_url).await?;
+            clone
+                .checkout(branch, Some(&format!("origin/{branch}")))
+                .await?;
+            let merge = MergeRequest::Commit {
+                theirs: reference(&format!("origin/{base}"))?,
+                no_edit: true,
+                strategy_ours: false,
+            };
+            if clone
+                .cli()?
+                .merge(merge, &clone.cancellation)
+                .await
+                .is_err()
+            {
+                return Ok(false);
+            }
+            clone.push(branch).await?;
+            Ok(true)
+        })
+    }
+
+    fn format_branch<'a>(
+        &'a self,
+        clone_url: &'a str,
+        base: &'a str,
+        branch: &'a str,
+        commands: &'a [Command],
+    ) -> LocalFuture<'a, Formatted> {
+        Box::pin(async move {
+            let clone = Clone::new(clone_url).await?;
+            clone
+                .checkout(branch, Some(&format!("origin/{base}")))
+                .await?;
+            clone.run_formatters(commands).await?;
+            clone.stage().await?;
+            let (files, lines) = numstat_counts(&clone.staged_against(None, true).await?);
+            if files == 0 {
+                return Ok(Formatted::default());
+            }
+            clone.commit_and_push(branch, "Run the formatters").await?;
+            Ok(Formatted {
+                changed: true,
+                files,
+                lines,
+            })
+        })
+    }
+
+    fn recheck<'a>(
+        &'a self,
+        clone_url: &'a str,
+        merge_base: &'a str,
+        head: &'a str,
+        commands: &'a [Command],
+    ) -> LocalFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let clone = Clone::new(clone_url).await?;
+            clone.checkout(merge_base, None).await?;
+            clone.run_formatters(commands).await?;
+            clone.stage().await?;
+            let names = clone.staged_against(Some(head), false).await?;
+            Ok(names
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect())
+        })
+    }
+}
+
+/// The closing keyword line of a change that completes `issue`.
+fn closing_line(issue: &str) -> String {
+    format!("Closes {issue}")
+}
+
+/// Read and trust a step's block: the issue's author and last editor need
+/// write access (open question 4).
+async fn trusted_body(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+) -> Result<Result<(String, larch_core::implement_epic::forge::Issue), String>, String> {
+    let table = run.table()?;
+    let issue = table
+        .get(name)
+        .and_then(|step| step.issue.clone())
+        .ok_or_else(|| format!("step `{name}` has no issue"))?;
+    let item = forge
+        .read_issue(&issue)
+        .await
+        .map_err(|error| error.to_string())?;
+    if !item.author_trusted || !item.editor_trusted {
+        let mut rows = run.waiting()?;
+        let given = run.read("questions").trim().parse().unwrap_or(0);
+        let why =
+            format!("{issue}'s block was written by an account without write access: run it?");
+        let added = waiting::add(
+            &mut rows,
+            WaitingKind::Question,
+            "",
+            &[name.to_owned()],
+            &why,
+            &utc_now(),
+            given,
+        )?;
+        run.save_waiting(&rows)?;
+        if let Some(number) = waiting::question_number(&added.reference) {
+            run.write("questions", &format!("{number}\n"))?;
+        }
+        return Ok(Err(format!("held {} untrusted block", added.reference)));
+    }
+    Ok(Ok((issue, item)))
+}
+
+/// Make a reformat step's PR (section 10, `do`).
+///
+/// # Errors
+/// Fails on a forge or file error.
+pub async fn reformat_make(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    workspace: &dyn Workspace,
+    name: &str,
+) -> Result<Vec<String>, String> {
+    let (issue, item) = match trusted_body(forge, run, name).await? {
+        Ok(found) => found,
+        Err(held) => return Ok(vec![held]),
+    };
+    let commands = match reformat::parse_block(&item.body) {
+        Ok(commands) => commands,
+        Err(why) => return Ok(vec![Verdict::Full(why).line()]),
+    };
+    let project = project_of(&issue)
+        .ok_or("the issue has no project")?
+        .to_owned();
+    let number = reference_parts(&issue, '#').map_or(0, |(_, number)| number);
+    let branch = format!("{number}-reformat");
+    let settings = forge
+        .settings(&project)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut lines = Vec::new();
+    let change = if let Some(change) = forge
+        .find_change(&project, &branch)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        change
+    } else {
+        if forge
+            .branch(&project, &branch)
+            .await
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
+            return Ok(vec![
+                Verdict::Full("the branch exists with no open PR".to_owned()).line(),
+            ]);
+        }
+        let formatted = match workspace
+            .format_branch(
+                &settings.clone_url,
+                &settings.default_branch,
+                &branch,
+                &commands,
+            )
+            .await
+        {
+            Ok(formatted) => formatted,
+            Err(why) => {
+                return Ok(vec![
+                    Verdict::Full(format!("a command failed: {why}")).line(),
+                ]);
+            }
+        };
+        if !formatted.changed {
+            return Ok(vec![Verdict::Full("nothing changed".to_owned()).line()]);
+        }
+        lines.push(format!("counts {} {}", formatted.files, formatted.lines));
+        let title = format!("Reformat: {}", item.title);
+        let body = format!(
+            "Formatter output only, made by script.\n\n{}\n",
+            closing_line(&issue)
+        );
+        forge
+            .create_change(&project, &branch, &title, &body, true, &item.labels)
+            .await
+            .map_err(|error| error.to_string())?
+    };
+    lines.insert(
+        0,
+        format!("mr {} {branch} {}", change.reference, change.head),
+    );
+    let verdict = match ci_wait(forge, pace, &change.reference, &change.head).await {
+        Ok(result) => {
+            lines.push(format!(
+                "pipeline {}",
+                result.lines.first().cloned().unwrap_or_default()
+            ));
+            match result.verdict {
+                CiVerdict::Green | CiVerdict::None => Verdict::Agreed {
+                    pr: change.reference.clone(),
+                    head: change.head.clone(),
+                },
+                verdict => Verdict::Full(format!("{} CI", verdict.as_str())),
+            }
+        }
+        Err(why) => Verdict::Full(format!("moved head: {why}")),
+    };
+    lines.push(verdict.line());
+    Ok(lines)
+}
+
+/// Check a reformat PR (section 10, `check`): re-run the formatters on the
+/// merge base and compare the result with the head's tree.
+///
+/// # Errors
+/// Fails on a forge or file error.
+pub async fn reformat_recheck(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    workspace: &dyn Workspace,
+    name: &str,
+) -> Result<Vec<String>, String> {
+    let (_, item) = match trusted_body(forge, run, name).await? {
+        Ok(found) => found,
+        Err(held) => return Ok(vec![held]),
+    };
+    let table = run.table()?;
+    let step = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
+    let pr = step.mr.first().cloned().ok_or("the step has no PR")?;
+    let commands = match reformat::parse_block(&item.body) {
+        Ok(commands) => commands,
+        Err(why) => return Ok(vec![Verdict::Full(why).line()]),
+    };
+    let change = forge
+        .read_change(&pr)
+        .await
+        .map_err(|error| error.to_string())?;
+    let project = project_of(&pr).ok_or("the PR has no project")?.to_owned();
+    let settings = forge
+        .settings(&project)
+        .await
+        .map_err(|error| error.to_string())?;
+    let merge_base = change
+        .merge_base
+        .clone()
+        .ok_or("the forge reports no merge base")?;
+    let diff = forge
+        .diff(&project, &change.base, &change.head)
+        .await
+        .map_err(|error| error.to_string())?;
+    let lines_changed: usize = diff
+        .values()
+        .map(|file| file.added.len() + file.removed.len())
+        .sum();
+    let mut lines = vec![
+        format!("mr {pr} {} {}", change.branch, change.head),
+        format!("counts {} {lines_changed}", diff.len()),
+    ];
+    let ci = ci_wait(forge, pace, &pr, &change.head).await;
+    let green = match &ci {
+        Ok(result) => {
+            lines.push(format!(
+                "pipeline {}",
+                result.lines.first().cloned().unwrap_or_default()
+            ));
+            matches!(result.verdict, CiVerdict::Green | CiVerdict::None)
+        }
+        Err(why) => {
+            lines.push(format!("pipeline - {why}"));
+            false
+        }
+    };
+    let paths = match workspace
+        .recheck(&settings.clone_url, &merge_base, &change.head, &commands)
+        .await
+    {
+        Ok(paths) => paths,
+        Err(why) => {
+            return Ok([
+                lines,
+                vec![Verdict::Full(format!("a command failed: {why}")).line()],
+            ]
+            .concat());
+        }
+    };
+    lines.extend(paths.iter().map(|path| format!("beyond {path}")));
+    let verdict = if !paths.is_empty() {
+        Verdict::Differs {
+            pr,
+            head: change.head,
+            paths,
+        }
+    } else if green {
+        Verdict::Match {
+            pr,
+            head: change.head,
+        }
+    } else {
+        Verdict::Full("red or manual CI".to_owned())
+    };
+    lines.push(verdict.line());
+    Ok(lines)
+}
+
+/// Record a reformat verdict (section 10): a match with green CI is agreed
+/// with zero rounds and findings; anything else falls back to the full path.
+///
+/// # Errors
+/// Refuses output with no verdict line.
+pub async fn reformat_settle(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    output: &str,
+) -> Result<Vec<String>, String> {
+    let last = output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    let verdict = Verdict::parse(last).ok_or_else(|| format!("`{last}` is no reformat verdict"))?;
+    let green = output
+        .lines()
+        .any(|line| line.starts_with("pipeline green") || line.starts_with("pipeline none"));
+    let mr = output
+        .lines()
+        .find_map(|line| line.strip_prefix("mr "))
+        .map(|rest| rest.split(' ').collect::<Vec<_>>());
+    let mut table = run.table()?;
+    let step = table.get_mut(name)?;
+    if let Some([pr, _, head]) = mr.as_deref() {
+        step.mr = vec![(*pr).to_owned()];
+        step.head = vec![(*head).to_owned()];
+    }
+    match verdict {
+        Verdict::Match { .. } if green => {
+            run.save_table(&table)?;
+            let mut lines = Vec::new();
+            for op in [Op::Start, Op::Review, Op::Agreed] {
+                lines = step_op(forge, run, name, &op).await?.lines;
+            }
+            lines.push(format!("next land {name}"));
+            Ok(lines)
+        }
+        Verdict::Agreed { .. } => {
+            run.save_table(&table)?;
+            Ok(vec![format!("next check {name}")])
+        }
+        other => {
+            let why = match &other {
+                Verdict::Differs { paths, .. } => format!("check differs in {}", paths.join(", ")),
+                Verdict::Full(why) => why.clone(),
+                _ => "no green CI".to_owned(),
+            };
+            step.kind = StepKind::Issue;
+            step.note = reformat::fallback_note(&why);
+            let has_pr = !step.mr.is_empty();
+            run.save_table(&table)?;
+            let mut lines = Vec::new();
+            if has_pr {
+                lines.extend(step_op(forge, run, name, &Op::Start).await?.lines);
+                lines.extend(step_op(forge, run, name, &Op::Review).await?.lines);
+            }
+            lines.push(format!("fallback {name} {why}"));
+            Ok(lines)
+        }
+    }
+}
+
+pub fn reformat_do(args: &StepOnlyArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, pace| {
+        Ok(Outcome::ok(
+            reformat_make(forge, pace, &run, &GitWorkspace, &args.step).await?,
+        ))
+    })
+}
+
+pub fn reformat_check(args: &StepOnlyArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, pace| {
+        Ok(Outcome::ok(
+            reformat_recheck(forge, pace, &run, &GitWorkspace, &args.step).await?,
+        ))
+    })
+}
+
+pub fn reformat_record(args: &ReformatRecordArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let output = read_file(&args.file)?;
+    with_forge(&run.epic(), async |forge, _| {
+        Ok(Outcome::ok(
+            reformat_settle(forge, &run, &args.step, &output).await?,
+        ))
+    })
+}
+
+async fn fact(forge: &dyn RunForge, action: &Action) -> Result<Fact, String> {
+    Ok(match action {
+        Action::ClosePr { pr, .. } => {
+            let change = forge
+                .read_change(pr)
+                .await
+                .map_err(|error| error.to_string())?;
+            Fact::Pr {
+                open: change.state == ChangeState::Open,
+                branch: change.branch,
+                draft: change.draft,
+            }
+        }
+        Action::DeleteBranch { repo, branch } => {
+            let found = forge
+                .branch(repo, branch)
+                .await
+                .map_err(|error| error.to_string())?;
+            let open = forge
+                .find_change(repo, branch)
+                .await
+                .map_err(|error| error.to_string())?;
+            Fact::Branch {
+                exists: found.is_some(),
+                protected: found.as_ref().is_some_and(|found| found.protected),
+                default: found.as_ref().is_some_and(|found| found.default),
+                open_prs: open.into_iter().map(|change| change.reference).collect(),
+            }
+        }
+        Action::CloseIssue { issue, .. } => {
+            let item = forge
+                .read_issue(issue)
+                .await
+                .map_err(|error| error.to_string())?;
+            Fact::Issue { closed: !item.open }
+        }
+    })
+}
+
+/// Run a chore step (section 11): every guard first, then the actions not
+/// already done, each leaving a marker.
+///
+/// # Errors
+/// Fails on a forge or file error.
+pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Outcome, String> {
+    let (issue, item) = match trusted_body(forge, run, name).await? {
+        Ok(found) => found,
+        Err(held) => return Ok(Outcome::with_code(vec![held], 1)),
+    };
+    let actions = chore::parse_block(&item.body)?;
+    let closing = chore::closing_prs(&actions);
+    let markers: Vec<(bool, String)> = forge
+        .comments(&issue)
+        .await
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|comment| (comment.trusted, comment.body))
+        .collect();
+    let done = chore::done_numbers(&markers, &actions);
+    let mut refusals = Vec::new();
+    for (index, action) in actions.iter().enumerate() {
+        if done.contains(&(index + 1)) {
+            continue;
+        }
+        let fact = fact(forge, action).await?;
+        if let Some(why) = chore::guard(action, &fact, &issue, &closing) {
+            refusals.push(format!("refused {} {} ({why})", index + 1, action.line()));
+        }
+    }
+    if !refusals.is_empty() {
+        let mut rows = run.waiting()?;
+        let given = run.read("questions").trim().parse().unwrap_or(0);
+        let added = waiting::add(
+            &mut rows,
+            WaitingKind::Question,
+            "",
+            &[name.to_owned()],
+            &format!("chore refused: {}", refusals.join("; ")),
+            &utc_now(),
+            given,
+        )?;
+        run.save_waiting(&rows)?;
+        if let Some(number) = waiting::question_number(&added.reference) {
+            run.write("questions", &format!("{number}\n"))?;
+        }
+        refusals.push(format!("chore {name} 0 0"));
+        return Ok(Outcome::with_code(refusals, 1));
+    }
+    let mut lines = Vec::new();
+    let mut count = 0;
+    for (index, action) in actions.iter().enumerate() {
+        let number = index + 1;
+        if done.contains(&number) {
+            lines.push(format!("already {number} {}", action.line()));
+            continue;
+        }
+        perform(forge, action).await?;
+        forge
+            .post_comment(&issue, &chore::done_comment(number, action))
+            .await
+            .map_err(|error| error.to_string())?;
+        count += 1;
+        lines.push(format!("done {number} {}", action.line()));
+    }
+    lines.push(format!("chore {name} {count} {}", done.len()));
+    let table = run.table()?;
+    if table
+        .get(name)
+        .is_some_and(|step| step.state == StepState::Todo)
+    {
+        step_op(forge, run, name, &Op::Start).await?;
+    }
+    Ok(Outcome::ok(lines))
+}
+
+async fn perform(forge: &dyn RunForge, action: &Action) -> Result<(), String> {
+    let failed = |error: larch_core::implement_epic::forge::Failure| error.to_string();
+    match action {
+        Action::ClosePr { pr, note, .. } => {
+            if !note.is_empty() {
+                forge.post_comment(pr, note).await.map_err(failed)?;
+            }
+            forge.close_change(pr).await.map_err(failed)
+        }
+        Action::DeleteBranch { repo, branch } => {
+            forge.delete_branch(repo, branch).await.map_err(failed)
+        }
+        Action::CloseIssue { issue, note } => {
+            if !note.is_empty() {
+                forge.post_comment(issue, note).await.map_err(failed)?;
+            }
+            forge
+                .set_status(issue, ChildStatus::Done)
+                .await
+                .map_err(failed)
+        }
+    }
+}
+
+pub fn chore(args: &StepOnlyArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, _| {
+        run_chore(forge, &run, &args.step).await
+    })
+}

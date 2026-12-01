@@ -288,9 +288,57 @@ impl GitCliOperation {
     }
 }
 
+/// A formatter or formatter runner a `/implement-epic` reformat block may
+/// name (section 10). The executable is one of a closed list; its arguments
+/// are plain words checked by the reformat block parser.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FormatterProgram(&'static str);
+
+/// The executables a reformat command may start.
+pub const FORMATTER_EXECUTABLES: [&str; 19] = [
+    "make",
+    "npx",
+    "uvx",
+    "uv",
+    "npm",
+    "pre-commit",
+    "cargo",
+    "prettier",
+    "black",
+    "ruff",
+    "isort",
+    "gofmt",
+    "rustfmt",
+    "shfmt",
+    "clang-format",
+    "dprint",
+    "biome",
+    "yapf",
+    "autopep8",
+];
+
+impl FormatterProgram {
+    /// Select a formatter executable by name.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        FORMATTER_EXECUTABLES
+            .iter()
+            .find(|candidate| **candidate == name)
+            .map(|candidate| Self(candidate))
+    }
+
+    /// Return the fixed executable name.
+    #[must_use]
+    pub const fn executable(self) -> &'static str {
+        self.0
+    }
+}
+
 /// Closed executable allowlist. There is no arbitrary executable variant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExternalProgram {
+    /// A reformat step's allow-listed formatter (#9096).
+    Formatter(FormatterProgram),
     Vendor(VendorProgram),
     Scanner(ScannerProgram),
     Git(GitCliOperation),
@@ -384,6 +432,7 @@ impl ExternalProgram {
             Self::GitLab(_) => OsStr::new("glab"),
             Self::HostUtility(program) => OsStr::new(program.executable()),
             Self::Larch(program) => program.executable(),
+            Self::Formatter(program) => OsStr::new(program.executable()),
         }
     }
 
@@ -400,6 +449,7 @@ impl ExternalProgram {
             Self::GitLab(operation) => operation.operation(),
             Self::HostUtility(program) => program.operation(),
             Self::Larch(program) => program.operation(),
+            Self::Formatter(_) => "implement-epic.reformat-formatter",
         }
     }
 
@@ -414,6 +464,9 @@ impl ExternalProgram {
             Self::GitLab(operation) => operation.reason(),
             Self::HostUtility(program) => program.reason(),
             Self::Larch(program) => program.reason(),
+            Self::Formatter(_) => {
+                "an allow-listed formatter named by a trusted /implement-epic reformat block"
+            }
         }
     }
 
@@ -429,7 +482,11 @@ impl ExternalProgram {
             Self::GitLab(operation) => {
                 arguments.splice(0..0, operation.arguments().into_iter().map(OsString::from));
             }
-            Self::Vendor(_) | Self::Scanner(_) | Self::HostUtility(_) | Self::Larch(_) => {}
+            Self::Vendor(_)
+            | Self::Scanner(_)
+            | Self::HostUtility(_)
+            | Self::Larch(_)
+            | Self::Formatter(_) => {}
         }
     }
 }

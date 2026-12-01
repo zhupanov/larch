@@ -1,0 +1,716 @@
+//! Starting a session's run, checkpoints, child sync, the waiting check, and
+//! finishing the epic (sections 17, 18, 20, and 21).
+
+use super::{
+    CheckpointArgs, FileArgs, Outcome, Run, RunArgs, StartRunArgs, Verb,
+    binding::{normalize_epic, with_forge},
+    read_file,
+    steps::{park, step_op},
+    watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, session_costs, trip_inputs},
+};
+use larch_core::implement_epic::{
+    blocks::{self, DurableState},
+    cost::{measure, render_rows, tripwire},
+    forge::{ChangeState, Closer, ForgeKind, Mergeability, RunForge},
+    ops::Op,
+    scheduler::waiting_line,
+    settings::{Settings, limits},
+    sync::{self, Child},
+    table::{StepState, WaitingKind, project_of},
+    utc_now, waiting,
+};
+use std::collections::BTreeMap;
+
+fn compact(now: &str) -> String {
+    now.replace(['-', ':'], "")
+}
+
+pub fn start_run(args: &StartRunArgs) -> Verb {
+    let epic = normalize_epic(&args.epic)?;
+    with_forge(&epic, async |forge, _| {
+        let view = forge
+            .read_epic(&epic)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !view.open {
+            return Err(format!("{epic} is closed"));
+        }
+        let key = compact(&utc_now());
+        let slug = epic.replace(['/', '#', '&', '!'], "-");
+        let dir = args
+            .scratch
+            .join("implement-epic")
+            .join(format!("{slug}-{key}"));
+        std::fs::create_dir_all(dir.join("steps"))
+            .map_err(|error| format!("{}: {error}", dir.display()))?;
+        let run = Run { dir: dir.clone() };
+        run.write("epic", &format!("{epic}\n"))?;
+        run.write("session", &format!("{} {key}\n", args.session))?;
+        let mut lines = vec![
+            format!("run {}", dir.display()),
+            format!("epic {epic} {}", forge.kind().as_str()),
+        ];
+        match blocks::read_block(&view.body, "state") {
+            Some(content) => {
+                let state = blocks::parse_state(&content)?;
+                save_state(&run, &state)?;
+                lines.push(blocks::steps_line(&state.table));
+                lines.push("state loaded".to_owned());
+            }
+            None => lines.push("state none".to_owned()),
+        }
+        match blocks::read_block(&view.body, "continuation") {
+            Some(text) => {
+                run.write("continuation-epic.md", &text)?;
+                lines.push(format!(
+                    "continuation {}",
+                    dir.join("continuation-epic.md").display()
+                ));
+            }
+            None => lines.push("continuation none".to_owned()),
+        }
+        Ok(Outcome::ok(lines))
+    })
+}
+
+fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
+    run.save_table(&state.table)?;
+    run.save_waiting(&state.waiting)?;
+    run.save_found(&state.found)?;
+    run.save_moved(&state.moved)?;
+    if state.no_skill_steps {
+        run.write("no-skill-steps", "\n")?;
+    }
+    Ok(())
+}
+
+fn durable(run: &Run) -> Result<DurableState, String> {
+    Ok(DurableState {
+        table: run.table()?,
+        waiting: run.waiting()?,
+        found: run.found()?,
+        moved: run.moved()?,
+        no_skill_steps: run.exists("no-skill-steps"),
+    })
+}
+
+/// The new body: the three blocks rewritten, everything else kept.
+async fn compose_body(
+    forge: &dyn RunForge,
+    run: &Run,
+    body: &str,
+    epic_closed: bool,
+) -> Result<(String, Vec<String>, String), String> {
+    let state = durable(run)?;
+    let first =
+        blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
+    let (base, previous, what) = if first {
+        let what = blocks::plan_table(body)
+            .map(|(_, rows)| rows)
+            .unwrap_or_default();
+        (blocks::take_plan_table(body), Vec::new(), what)
+    } else {
+        let previous = blocks::read_block(body, "plan")
+            .map(|text| blocks::parse_plan(&text))
+            .unwrap_or_default();
+        let what = previous
+            .iter()
+            .filter(|row| !row.what.ends_with("(the note: no title yet)"))
+            .map(|row| (row.step.clone(), row.what.clone()))
+            .collect();
+        (body.to_owned(), previous, what)
+    };
+    let mut titles = BTreeMap::new();
+    for step in state
+        .table
+        .steps
+        .iter()
+        .filter(|step| !what.contains_key(&step.name))
+    {
+        if let Some(issue) = &step.issue
+            && let Ok(item) = forge.read_issue(issue).await
+        {
+            titles.insert(issue.clone(), item.title);
+        }
+    }
+    let rows = blocks::plan_rows(&state.table, &what, &titles);
+    let mut changes = blocks::plan_changes(&previous, &rows);
+    if first {
+        changes.insert(0, "first checkpoint".to_owned());
+    }
+    let mut updated = blocks::write_block(&base, "plan", Some(&blocks::render_plan(&rows)))?;
+    updated = blocks::write_block(&updated, "state", Some(&blocks::render_state(&state)))?;
+    let continuation = run.read("continue.md");
+    let continuation_line = if epic_closed {
+        updated = blocks::write_block(&updated, "continuation", None)?;
+        "continuation dropped".to_owned()
+    } else if continuation.is_empty() {
+        "continuation none".to_owned()
+    } else if let Err(why) = blocks::check_continuation(&continuation) {
+        format!("continuation refused {why}")
+    } else {
+        updated = blocks::write_block(&updated, "continuation", Some(&continuation))?;
+        "continuation written".to_owned()
+    };
+    let _ = rows.len();
+    Ok((
+        updated,
+        changes,
+        format!("{continuation_line}\nplan-rows {}", rows.len()),
+    ))
+}
+
+/// Write one session comment set (all its parts), editing in place.
+async fn write_comments(
+    forge: &dyn RunForge,
+    epic: &str,
+    name: &str,
+    key: &str,
+    content: &str,
+) -> Result<(), String> {
+    let existing = forge
+        .comments(epic)
+        .await
+        .map_err(|error| error.to_string())?;
+    for (index, part) in blocks::compose_comments(name, key, content)
+        .iter()
+        .enumerate()
+    {
+        let marker = blocks::comment_marker(name, key, index + 1);
+        let found = existing.iter().find(|comment| {
+            comment.trusted && comment.body.lines().next() == Some(marker.as_str())
+        });
+        match found {
+            Some(comment) => forge.edit_comment(epic, &comment.id, part).await,
+            None => forge.post_comment(epic, part).await.map(|_| ()),
+        }
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn timeline(run: &Run) -> String {
+    let mut text = String::new();
+    let mut add = |label: &str, path: std::path::PathBuf| {
+        if let Ok(log) = std::fs::read_to_string(path)
+            && !log.trim().is_empty()
+        {
+            text.push_str(&format!("### {label}\n{log}"));
+            if !log.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+    };
+    add("run", run.dir.join("log.md"));
+    if let Ok(entries) = std::fs::read_dir(run.dir.join("steps")) {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        for name in names {
+            add(&name, run.dir.join("steps").join(&name).join("log.md"));
+        }
+    }
+    text
+}
+
+/// The costs comment: the session's rows, then the driver lines.
+fn costs(
+    run: &Run,
+    settings: &Settings,
+    transcripts: Option<&std::path::Path>,
+    late: bool,
+) -> (String, Vec<String>, u8) {
+    let (session, key) = run.session();
+    let mut exit = 0;
+    let (rows, driver) = match session_costs(run, transcripts) {
+        Ok(found) => found,
+        Err(why) => {
+            return (
+                String::new(),
+                vec![
+                    format!("tripwire - unpriced {why}"),
+                    "driver - -".to_owned(),
+                ],
+                EXIT_UNPRICED,
+            );
+        }
+    };
+    let mut lines = Vec::new();
+    if !late {
+        let trip = tripwire(
+            &rows,
+            &trip_inputs(run),
+            settings.tripwire_cents,
+            settings.tripwire_steps,
+        );
+        if trip.tripped {
+            exit = EXIT_TRIPWIRE;
+        }
+        lines.extend(trip.lines);
+    }
+    let description = format!("session {session}");
+    let context = measure(&rows, &description, settings.driver_context)
+        .unwrap_or_else(|| "go-on 0 0".to_owned());
+    let mut words = context.split(' ');
+    let verdict = words.next().unwrap_or("go-on");
+    let tokens = words.next().unwrap_or("0");
+    let requests = words.next().unwrap_or("0");
+    let over = verdict == "hand-back";
+    if over {
+        let _ = run.write("draining", "\n");
+    }
+    lines.insert(
+        0,
+        format!("driver {tokens} {}", if over { "over" } else { "ok" }),
+    );
+    let spent: u128 = rows
+        .iter()
+        .filter(|row| row.description == description)
+        .map(|row| row.cost)
+        .sum();
+    let last = rows
+        .iter()
+        .filter(|row| row.description == description)
+        .map(|row| row.last.clone())
+        .max()
+        .unwrap_or_default();
+    let finished = larch_core::implement_epic::table::parse_list(&run.read("finished")).len();
+    let driver_line = format!(
+        "driver {last} {requests} {tokens} {} {finished}",
+        larch_core::implement_epic::settings::dollars(larch_core::implement_epic::cost::cents(
+            spent
+        ))
+    );
+    let mut history: Vec<String> = run
+        .read("driver-lines")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let now = jiff::Timestamp::now().as_second();
+    let last_written = run
+        .read("driver-written")
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(0);
+    if now - last_written >= limits::DRIVER_LINE_SECONDS {
+        history.push(driver_line.clone());
+        let _ = run.write("driver-lines", &(history.join("\n") + "\n"));
+        let _ = run.write("driver-written", &format!("{now}\n"));
+    }
+    if history.last() != Some(&driver_line) {
+        history.push(driver_line);
+    }
+    let mut content = render_rows(&key, session, &rows, driver.as_ref());
+    content.push_str(&history.join("\n"));
+    content.push('\n');
+    (content, lines, exit)
+}
+
+/// Run one checkpoint (section 17).
+///
+/// # Errors
+/// Fails with nothing written when the epic cannot be read or the body
+/// cannot be written.
+pub async fn checkpoint(
+    forge: &dyn RunForge,
+    run: &Run,
+    transcripts: Option<&std::path::Path>,
+    late: bool,
+    epic_closed: bool,
+) -> Result<Outcome, String> {
+    let settings = Run::settings()?;
+    let epic = run.epic();
+    let (_, key) = run.session();
+    let (costs_text, price_lines, mut exit) = costs(run, &settings, transcripts, late);
+    let view = forge
+        .read_epic(&epic)
+        .await
+        .map_err(|error| error.to_string())?;
+    let (body, changes, notes) = compose_body(forge, run, &view.body, epic_closed).await?;
+    if body.chars().count() > limits::BODY_CAP {
+        return Err(format!(
+            "the body would pass {} characters",
+            limits::BODY_CAP
+        ));
+    }
+    if body != view.body {
+        forge
+            .write_epic_body(&epic, &view.body, &body)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    let mut lines = vec![
+        format!("checkpoint {} {epic}", utc_now()),
+        blocks::steps_line(&run.table()?),
+    ];
+    let rows = notes
+        .lines()
+        .last()
+        .and_then(|line| line.strip_prefix("plan-rows "))
+        .unwrap_or("0")
+        .to_owned();
+    lines.push(plan_note(forge, run, &epic, &rows, &changes).await?);
+    lines.extend(
+        price_lines
+            .iter()
+            .filter(|line| line.starts_with("driver "))
+            .cloned(),
+    );
+    lines.push(
+        notes
+            .lines()
+            .next()
+            .unwrap_or("continuation none")
+            .to_owned(),
+    );
+    for (name, content) in [
+        ("timeline", timeline(run)),
+        ("anomalies", run.read("anomalies.md")),
+        ("costs", costs_text),
+    ] {
+        if content.is_empty() {
+            continue;
+        }
+        if let Err(why) = write_comments(forge, &epic, name, &key, &content).await {
+            lines.push(format!("comment {name} refused {why}"));
+        }
+    }
+    lines.extend(sync_children(forge, run).await?);
+    lines.extend(
+        price_lines
+            .into_iter()
+            .filter(|line| !line.starts_with("driver ")),
+    );
+    lines.extend(run.waiting()?.iter().map(waiting_line));
+    if exit == 0 && run.exists("tripped") {
+        exit = EXIT_TRIPWIRE;
+    }
+    Ok(Outcome::with_code(lines, exit))
+}
+
+async fn plan_note(
+    forge: &dyn RunForge,
+    run: &Run,
+    epic: &str,
+    rows: &str,
+    changes: &[String],
+) -> Result<String, String> {
+    let queued = run.read("plan-note.md");
+    if changes.is_empty() && queued.is_empty() {
+        return Ok(format!("plan {rows} unchanged"));
+    }
+    let mut note = queued;
+    if !changes.is_empty() {
+        note.push_str(&format!("- {}: {}\n", utc_now(), changes.join("; ")));
+    }
+    let body = format!("The /implement-epic plan changed:\n\n{note}");
+    match forge.post_comment(epic, &body).await {
+        Ok(_) => {
+            let _ = std::fs::remove_file(run.dir.join("plan-note.md"));
+            Ok(format!("plan {rows} noted"))
+        }
+        Err(why) => {
+            run.write("plan-note.md", &note)?;
+            Ok(format!("plan {rows} unnoted {why}"))
+        }
+    }
+}
+
+pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, _| {
+        checkpoint(
+            forge,
+            &run,
+            args.transcripts.as_deref(),
+            args.late,
+            args.epic_closed,
+        )
+        .await
+    })
+}
+
+/// Sync the epic's child issues (section 18).
+///
+/// # Errors
+/// Fails on a forge error reading the children.
+pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, String> {
+    let epic = run.epic();
+    let table = run.table()?;
+    let children: Vec<Child> = forge
+        .epic_children(&epic)
+        .await
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|issue| Child {
+            issue: issue.reference,
+            open: issue.open,
+            status: issue.status,
+        })
+        .collect();
+    let plan = sync::plan(&table, &children, &run.found()?, &run.moved()?);
+    let mut lines = Vec::new();
+    for (step, issue, status) in &plan.repairs {
+        match forge.set_status(issue, *status).await {
+            Ok(()) => lines.push(format!("repaired {step} {issue} {}", status.as_str())),
+            Err(why) => lines.push(format!("differs {step} {issue} not repaired: {why}")),
+        }
+    }
+    for (step, issue, state) in &plan.closed_early {
+        lines.push(format!("differs {step} {issue} closed, step is {state}"));
+        match forge
+            .closed_by(issue)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            Some(Closer::Change(pr)) => {
+                let text = format!(
+                    "Reopened: {pr} closed this issue through a closing keyword, but step `{step}` of the epic is {state}."
+                );
+                forge
+                    .post_comment(issue, &text)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let wanted = larch_core::implement_epic::ops::shared_status(&table, issue);
+                forge
+                    .set_status(issue, wanted)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                lines.push(format!("repaired {step} {issue} {}", wanted.as_str()));
+            }
+            _ => question(
+                run,
+                step,
+                &format!(
+                    "{issue} was closed by a person or a push while step {step} is {state}: reopen it, close the step, or drop it?"
+                ),
+            )?,
+        }
+    }
+    for issue in &plan.adopt {
+        match forge.add_child(&epic, issue).await {
+            Ok(()) => lines.push(format!("adopted {issue}")),
+            Err(why) => {
+                let step = table
+                    .sharing(issue)
+                    .first()
+                    .map_or_else(|| "-".to_owned(), |step| step.name.clone());
+                lines.push(format!("differs {step} {issue} not adopted: {why}"));
+                question(run, &step, &format!("{issue} could not be adopted: {why}"))?;
+            }
+        }
+    }
+    lines.extend(
+        plan.nostep
+            .iter()
+            .map(|(issue, status)| format!("nostep {issue} {status}")),
+    );
+    lines.push(plan.children.line());
+    Ok(lines)
+}
+
+fn question(run: &Run, step: &str, why: &str) -> Result<(), String> {
+    let mut rows = run.waiting()?;
+    if rows.iter().any(|row| row.why == why) {
+        return Ok(());
+    }
+    let given = run.read("questions").trim().parse().unwrap_or(0);
+    let holds = if step == "-" {
+        Vec::new()
+    } else {
+        vec![step.to_owned()]
+    };
+    let added = waiting::add(
+        &mut rows,
+        WaitingKind::Question,
+        "",
+        &holds,
+        why,
+        &utc_now(),
+        given,
+    )?;
+    run.save_waiting(&rows)?;
+    if let Some(number) = waiting::question_number(&added.reference) {
+        run.write("questions", &format!("{number}\n"))?;
+    }
+    for log in &added.logs {
+        run.log(&log.step, &log.line)?;
+    }
+    Ok(())
+}
+
+pub fn sync_verb(args: &RunArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, _| {
+        Ok(Outcome::ok(sync_children(forge, &run).await?))
+    })
+}
+
+/// Ask the forge which waiting rows are settled (section 21).
+///
+/// # Errors
+/// Fails on a forge error.
+pub async fn check_waiting(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, String> {
+    let mut rows = run.waiting()?;
+    let table = run.table()?;
+    let mut lines = Vec::new();
+    let mut index = 0;
+    while index < rows.len() {
+        let row = rows[index].clone();
+        let settled = match row.kind {
+            WaitingKind::Question => None,
+            WaitingKind::Approval => {
+                let change = forge
+                    .read_change(&row.reference)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let held_agreed = row.holds.iter().any(|step| {
+                    table.get(step).is_some_and(|step| {
+                        step.state == StepState::Agreed && step.mr.contains(&row.reference)
+                    })
+                });
+                match change.state {
+                    ChangeState::Merged => Some("merged"),
+                    ChangeState::Closed => Some("closed"),
+                    ChangeState::Open if held_agreed && change.mergeable == Mergeability::Clean => {
+                        Some("approved")
+                    }
+                    ChangeState::Open => None,
+                }
+            }
+            WaitingKind::Decision => (!forge
+                .read_issue(&row.reference)
+                .await
+                .map_err(|error| error.to_string())?
+                .open)
+                .then_some("closed"),
+            WaitingKind::Person => {
+                let issue = table
+                    .get(&row.reference)
+                    .and_then(|step| step.issue.clone());
+                match issue {
+                    Some(issue)
+                        if !forge
+                            .read_issue(&issue)
+                            .await
+                            .map_err(|error| error.to_string())?
+                            .open =>
+                    {
+                        Some("closed")
+                    }
+                    _ => None,
+                }
+            }
+        };
+        if let Some(why) = settled {
+            let (row, logs) = waiting::settle(&mut rows, &row.reference, why, &utc_now())?;
+            for log in &logs {
+                run.log(&log.step, &log.line)?;
+            }
+            lines.push(format!("settled {} {why}", row.reference));
+            park(run, &row.holds)?;
+            if why == "approved" {
+                lines.extend(row.holds.iter().map(|step| format!("land {step}")));
+            }
+            if row.kind == WaitingKind::Person
+                && table
+                    .get(&row.reference)
+                    .is_some_and(|step| !step.state.is_finished())
+            {
+                run.save_waiting(&rows)?;
+                lines.extend(step_op(forge, run, &row.reference, &Op::Close).await?.lines);
+            }
+        } else {
+            index += 1;
+        }
+    }
+    run.save_waiting(&rows)?;
+    lines.extend(rows.iter().map(waiting_line));
+    Ok(lines)
+}
+
+pub fn waiting_check(args: &RunArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    with_forge(&run.epic(), async |forge, _| {
+        Ok(Outcome::ok(check_waiting(forge, &run).await?))
+    })
+}
+
+/// Finish the epic (section 20, `done`): close it only when every step is
+/// done or dropped, every child is closed, and the waiting list is empty;
+/// then write the summary with its header.
+///
+/// # Errors
+/// Fails on a forge or file error.
+pub async fn finish_epic(
+    forge: &dyn RunForge,
+    run: &Run,
+    summary: &str,
+) -> Result<Outcome, String> {
+    let epic = run.epic();
+    let table = run.table()?;
+    let view = forge
+        .read_epic(&epic)
+        .await
+        .map_err(|error| error.to_string())?;
+    let children = forge
+        .epic_children(&epic)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut lines = Vec::new();
+    let mut open: Vec<String> = table
+        .steps
+        .iter()
+        .filter(|step| !step.state.is_finished())
+        .map(|step| format!("open step {} {}", step.name, step.state))
+        .collect();
+    open.extend(
+        children
+            .iter()
+            .filter(|child| child.open)
+            .map(|child| format!("open child {}", child.reference)),
+    );
+    open.extend(
+        run.waiting()?
+            .iter()
+            .map(|row| format!("open {}", waiting_line(row))),
+    );
+    if !view.open {
+        lines.push("already-closed".to_owned());
+    } else if open.is_empty() {
+        forge
+            .close_epic(&epic)
+            .await
+            .map_err(|error| error.to_string())?;
+        lines.push(format!("closed {epic}"));
+    } else {
+        lines.extend(open);
+        return Ok(Outcome::with_code(lines, 1));
+    }
+    let host = if forge.kind() == ForgeKind::GitHub {
+        "https://github.com".to_owned()
+    } else {
+        view.url.split("/groups/").next().unwrap_or("").to_owned()
+    };
+    let mut repos: Vec<String> = children
+        .iter()
+        .filter_map(|child| project_of(&child.reference))
+        .map(|project| format!("{host}/{project}"))
+        .collect();
+    repos.sort();
+    repos.dedup();
+    let text = blocks::summary(&view.url, &view.title, children.len(), &repos, summary);
+    run.write("summary.md", &text)?;
+    lines.push(format!("summary {}", run.dir.join("summary.md").display()));
+    Ok(Outcome::ok(lines))
+}
+
+pub fn finish(args: &FileArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let summary = read_file(&args.file)?;
+    with_forge(&run.epic(), async |forge, _| {
+        finish_epic(forge, &run, &summary).await
+    })
+}

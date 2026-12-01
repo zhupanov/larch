@@ -158,6 +158,8 @@ pub struct ChangeRequest {
     pub mergeable: Mergeability,
     /// The base branch merges through a merge queue or train.
     pub queue: bool,
+    /// The merge base of the head and its target, when the forge reports it.
+    pub merge_base: Option<String>,
 }
 
 /// What a merge or enqueue did.
@@ -170,6 +172,8 @@ pub enum MergeResult {
     HeadMoved,
     ReviewRequired(String),
     Conflict(String),
+    /// The PR joined the merge queue; the caller waits for its merge.
+    Queued,
     /// The queue removed the PR: its checks failed.
     QueueRed(String),
 }
@@ -230,6 +234,8 @@ pub trait RunForge: Send + Sync {
     fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>>;
     /// Make `issue` a child of `epic`; a refusal names why.
     fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
+    /// Stop `issue` being a child of `epic`.
+    fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
     fn close_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, ()>;
     fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue>;
     /// Move a child to To do, In progress, or closed (reopening it if needed).
@@ -269,8 +275,8 @@ pub trait RunForge: Send + Sync {
         draft: bool,
         labels: &'a [String],
     ) -> RunFuture<'a, ChangeRequest>;
-    /// The change's diff against its target, by path.
-    fn change_files<'a>(&'a self, change: &'a str) -> RunFuture<'a, Change>;
+    /// The diff of `head` against the merge base with `base`, by path.
+    fn diff<'a>(&'a self, project: &'a str, base: &'a str, head: &'a str) -> RunFuture<'a, Change>;
     /// Every check run and commit status on `sha`.
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()>;

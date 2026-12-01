@@ -995,4 +995,132 @@ impl GitLabClient {
             .and_then(Value::as_bool)
             .ok_or_else(|| malformed("GitLab returned no draft flag"))
     }
+
+    /// The notes of one work item (an epic's comments), oldest first.
+    ///
+    /// # Errors
+    /// Returns a typed error or a malformed-response error.
+    pub async fn work_item_notes(
+        &self,
+        id: GitLabWorkItemId,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabWorkItemNote>, GitLabError> {
+        let data = self
+            .graphql(
+                WORK_ITEM_NOTES_QUERY,
+                json!({ "id": id.to_string() }),
+                Idempotency::Read,
+                cancellation,
+            )
+            .await?;
+        let widgets = data
+            .pointer("/workItem/widgets")
+            .and_then(Value::as_array)
+            .ok_or_else(|| not_found("GitLab returned no such work item"))?;
+        Ok(widgets
+            .iter()
+            .filter_map(|widget| {
+                widget
+                    .pointer("/discussions/nodes")
+                    .and_then(Value::as_array)
+            })
+            .flatten()
+            .filter_map(|discussion| discussion.pointer("/notes/nodes").and_then(Value::as_array))
+            .flatten()
+            .filter(|note| note.get("system").and_then(Value::as_bool) != Some(true))
+            .map(work_item_note)
+            .collect())
+    }
+
+    /// `createNote`: add a note to a work item. Returns the note's global id.
+    ///
+    /// # Errors
+    /// Refuses a quick-action-bearing body; returns `Rejected` when the
+    /// payload reports errors.
+    pub async fn create_work_item_note(
+        &self,
+        id: GitLabWorkItemId,
+        body: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<String, GitLabError> {
+        guard_body(body)?;
+        let input = json!({ "noteableId": id.to_string(), "body": body });
+        let data = self
+            .graphql(
+                CREATE_NOTE,
+                json!({ "input": input }),
+                Idempotency::Write,
+                cancellation,
+            )
+            .await?;
+        let payload = mutation_payload(data, "createNote")?;
+        payload
+            .pointer("/note/id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| malformed("GitLab returned no note id"))
+    }
+
+    /// `updateNote`: replace one note's body.
+    ///
+    /// # Errors
+    /// Refuses a quick-action-bearing body or a non-global id; returns
+    /// `Rejected` when the payload reports errors.
+    pub async fn update_work_item_note(
+        &self,
+        note: &str,
+        body: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        guard_body(body)?;
+        if !note.starts_with("gid://gitlab/") {
+            return Err(malformed("a note id is a GitLab global id"));
+        }
+        let input = json!({ "id": note, "body": body });
+        let data = self
+            .graphql(
+                UPDATE_NOTE,
+                json!({ "input": input }),
+                Idempotency::Write,
+                cancellation,
+            )
+            .await?;
+        mutation_payload(data, "updateNote").map(drop)
+    }
 }
+
+/// One work item note: its global id, author, and body.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitLabWorkItemNote {
+    pub id: String,
+    pub author: String,
+    pub author_id: u64,
+    pub body: String,
+}
+
+fn work_item_note(note: &Value) -> GitLabWorkItemNote {
+    let text = |pointer: &str| {
+        note.pointer(pointer)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let author_id = text("/author/id")
+        .strip_prefix("gid://gitlab/User/")
+        .and_then(|id| id.parse().ok())
+        .unwrap_or(0);
+    GitLabWorkItemNote {
+        id: text("/id"),
+        author: text("/author/username"),
+        author_id,
+        body: text("/body"),
+    }
+}
+
+const WORK_ITEM_NOTES_QUERY: &str = "query($id: WorkItemID!) { workItem(id: $id) { widgets { \
+     ... on WorkItemWidgetNotes { discussions(first: 100) { nodes { notes(first: 100) { nodes { \
+     id body system author { id username } } } } } } } } }";
+const CREATE_NOTE: &str = "mutation($input: CreateNoteInput!) { createNote(input: $input) { \
+     note { id } errors } }";
+const UPDATE_NOTE: &str = "mutation($input: UpdateNoteInput!) { updateNote(input: $input) { \
+     note { id } errors } }";

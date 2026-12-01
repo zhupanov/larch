@@ -328,6 +328,9 @@ pub struct GitLabIssue {
     #[serde(default)]
     pub labels: Vec<String>,
     pub web_url: String,
+    /// The author, which GitLab always reports on a REST issue.
+    #[serde(default)]
+    pub author: Option<GitLabUser>,
     #[serde(default)]
     pub assignees: Vec<GitLabUser>,
     /// When the issue was closed, for a closed issue.
@@ -538,6 +541,12 @@ pub struct GitLabJob {
     pub failure_reason: Option<GitLabFailureReason>,
     #[serde(default)]
     pub allow_failure: bool,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub web_url: Option<String>,
 }
 
 /// A bridge (trigger) job and the child pipeline it started.
