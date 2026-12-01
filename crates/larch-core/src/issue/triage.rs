@@ -510,6 +510,62 @@ pub fn triage_probe_command(
     }
 }
 
+/// Report whether an issue is protected from automated dependency rewiring.
+///
+/// An issue is protected when it is closed, carries a clarification label or
+/// a lifecycle title prefix, or its body holds a larch marker outside the one
+/// `/triage` block (or more than one such block). Leaves that are being
+/// designed, implemented, or clarified keep their dependencies.
+#[must_use]
+pub fn is_protected_dependency_target(
+    open: bool,
+    labels: &[String],
+    title: &str,
+    body: &str,
+) -> bool {
+    !open
+        || labels
+            .iter()
+            .any(|label| label.to_ascii_lowercase().contains("clarif"))
+        || protected_lifecycle_title(title)
+        || body_outside_triage_block(body)
+            .is_none_or(|body| body.to_ascii_lowercase().contains("<!-- larch:"))
+}
+
+fn protected_lifecycle_title(title: &str) -> bool {
+    let Some((prefix, remainder)) = title
+        .strip_prefix('[')
+        .and_then(|text| text.split_once("] "))
+    else {
+        return false;
+    };
+    !remainder.is_empty()
+        && matches!(
+            prefix.to_ascii_uppercase().as_str(),
+            "IMPLEMENTING"
+                | "DONE"
+                | "DESIGNING"
+                | "DESIGNED"
+                | "STALLED"
+                | "IN PROGRESS"
+                | "PLANNED"
+        )
+}
+
+fn body_outside_triage_block(body: &str) -> Option<String> {
+    let starts = body.match_indices(TRIAGE_MARKER_START).collect::<Vec<_>>();
+    let ends = body.match_indices(TRIAGE_MARKER_END).collect::<Vec<_>>();
+    match (starts.as_slice(), ends.as_slice()) {
+        ([], []) => Some(body.to_owned()),
+        ([(start, _)], [(end, _)]) if start < end => Some(format!(
+            "{}{}",
+            &body[..*start],
+            &body[end + TRIAGE_MARKER_END.len()..]
+        )),
+        _ => None,
+    }
+}
+
 fn is_probe_model(value: &str) -> bool {
     !value.is_empty()
         && value
@@ -523,9 +579,9 @@ mod tests {
 
     use super::{
         TRIAGE_MARKER_END, TRIAGE_MARKER_START, TRIAGED_TAG, TriageProbeError, TriageSanitizeError,
-        body_has_foreign_larch_marker, find_addresses, replace_triage_block,
-        sanitize_triage_outbound, strip_triage_lifecycle_prefixes, triage_block_span,
-        triage_probe_command, triage_text_is_security_sensitive, triaged_title,
+        body_has_foreign_larch_marker, find_addresses, is_protected_dependency_target,
+        replace_triage_block, sanitize_triage_outbound, strip_triage_lifecycle_prefixes,
+        triage_block_span, triage_probe_command, triage_text_is_security_sensitive, triaged_title,
         url_host_is_private, validate_triage_evidence_path,
     };
 
@@ -724,5 +780,38 @@ mod tests {
             triage_probe_command("codex-model-readonly", &["x;rm".to_owned()]),
             Err(TriageProbeError::ShellSyntax)
         );
+    }
+
+    #[test]
+    fn dependency_targets_in_a_lifecycle_or_clarification_state_are_protected() {
+        let plain =
+            |title: &str, body: &str| is_protected_dependency_target(true, &[], title, body);
+        assert!(!plain("[LEAF OF 10] Work", "Scope."));
+        assert!(!plain("[BUG] Work", "Scope."));
+        assert!(plain("[IMPLEMENTING] [LEAF OF 10] Work", "Scope."));
+        assert!(plain("[planned] Work", "Scope."));
+        assert!(plain("[LEAF OF 10] Work", "<!-- larch:plan -->\nScope."));
+        assert!(!is_protected_dependency_target(
+            true,
+            &[],
+            "[LEAF OF 10] Work",
+            &format!("Scope.\n{TRIAGE_MARKER_START}\nVerdict.\n{TRIAGE_MARKER_END}\n"),
+        ));
+        assert!(plain(
+            "[LEAF OF 10] Work",
+            &format!("{TRIAGE_MARKER_START}\n{TRIAGE_MARKER_START}\n{TRIAGE_MARKER_END}"),
+        ));
+        assert!(is_protected_dependency_target(
+            true,
+            &["Needs-Clarification".to_owned()],
+            "[LEAF OF 10] Work",
+            "Scope.",
+        ));
+        assert!(is_protected_dependency_target(
+            false,
+            &[],
+            "[LEAF OF 10] Work",
+            "Scope."
+        ));
     }
 }

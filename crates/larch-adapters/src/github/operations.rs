@@ -15,7 +15,8 @@ use super::{
 use http::header::LINK;
 use http_body_util::{BodyExt, Limited};
 use larch_core::{
-    GitHubResponseLimits, ProcessCancellation, SafeText, report::PullRequestFileLines,
+    GitHubResponseLimits, ProcessCancellation, SafeText, is_protected_dependency_target,
+    report::PullRequestFileLines,
 };
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -2721,18 +2722,12 @@ fn parse_dependency_target(
 }
 
 fn target_has_protected_lifecycle_state(target: &DependencyTarget) -> bool {
-    if !target.state.eq_ignore_ascii_case("open")
-        || target
-            .labels
-            .iter()
-            .any(|label| label.to_ascii_lowercase().contains("clarif"))
-        || protected_lifecycle_title(&target.title)
-    {
-        return true;
-    }
-    let body = without_triage_block(&target.body);
-    body.as_deref()
-        .is_none_or(|body| body.to_ascii_lowercase().contains("<!-- larch:"))
+    is_protected_dependency_target(
+        target.state.eq_ignore_ascii_case("open"),
+        &target.labels,
+        &target.title,
+        &target.body,
+    )
 }
 
 fn parse_dependency_comments(
@@ -2776,40 +2771,6 @@ fn target_has_security_content(target: &DependencyTarget, comments: &[String]) -
 
 fn contains_security_term(text: &str) -> bool {
     SECURITY_CONTENT.is_match(&text.to_lowercase())
-}
-
-fn protected_lifecycle_title(title: &str) -> bool {
-    let Some((prefix, remainder)) = title
-        .strip_prefix('[')
-        .and_then(|text| text.split_once("] "))
-    else {
-        return false;
-    };
-    !remainder.is_empty()
-        && matches!(
-            prefix.to_ascii_uppercase().as_str(),
-            "IMPLEMENTING"
-                | "DONE"
-                | "DESIGNING"
-                | "DESIGNED"
-                | "STALLED"
-                | "IN PROGRESS"
-                | "PLANNED"
-        )
-}
-
-fn without_triage_block(body: &str) -> Option<String> {
-    const START: &str = "<!-- larch:triage:start -->";
-    const END: &str = "<!-- larch:triage:end -->";
-    let starts = body.match_indices(START).collect::<Vec<_>>();
-    let ends = body.match_indices(END).collect::<Vec<_>>();
-    match (starts.as_slice(), ends.as_slice()) {
-        ([], []) => Some(body.to_owned()),
-        ([(start, _)], [(end, _)]) if start < end => {
-            Some(format!("{}{}", &body[..*start], &body[end + END.len()..]))
-        }
-        _ => None,
-    }
 }
 
 fn normalize_utc_rfc3339_timestamp(value: &str) -> Option<String> {

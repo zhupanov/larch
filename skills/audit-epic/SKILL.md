@@ -173,7 +173,7 @@ For a dependency whose endpoint is a new leaf, set `kind` to `new` and use the e
   >"$AUDIT_TMPDIR/leaf-N-identity.env"
 ```
 
-Use the exact same bytes in `proposal-input.json`. Existing endpoints use `{"kind":"existing","number":N}`. Express every edge as `dependent <- prerequisite`. Include only genuine leaf-to-leaf (or other non-epic) prerequisites in `dependencies`. Do not declare `epic <- leaf` edges: apply's native-graph phase already attaches every direct leaf as a native sub-issue and as an epic blocker, and final verification re-proves that set independently. Identify only demonstrably false existing edges in `remove_dependencies`.
+Use the exact same bytes in `proposal-input.json`. Existing endpoints use `{"kind":"existing","number":N}`. Express every edge as `dependent <- prerequisite`. Include only leaf-to-leaf prerequisites in `dependencies`: each endpoint is a new leaf or a `historical_leaf_numbers` entry, and persist refuses any other edge. Do not declare `epic <- leaf` edges: apply's native-graph phase already makes every direct leaf a child of the epic, and final verification re-proves that set independently. Identify only demonstrably false leaf-to-leaf edges in `remove_dependencies`. Apply refuses to rewire a leaf that is closed, carries a lifecycle title prefix, a clarification label, or a larch marker in its body.
 
 ## Step 4: Persist, apply, and verify the batch
 
