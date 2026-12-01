@@ -456,25 +456,34 @@ fn chunk(line: &str, limit: usize) -> Vec<&str> {
 #[must_use]
 pub fn parse_comment(name: &str, body: &str) -> Option<(String, usize, String)> {
     let mut lines = body.split_inclusive('\n');
-    let first = lines.next()?.trim_end();
-    let inner = first
-        .strip_prefix(&format!("<!-- implement-epic:{name}:"))?
-        .strip_suffix(" -->")?;
-    let (key, part) = match inner.rsplit_once(':') {
-        Some((key, part)) if part.parse::<usize>().is_ok() => (key, part.parse().ok()?),
-        _ => (inner, 1),
-    };
+    let (key, part) = parse_marker(name, lines.next()?)?;
     let opening = lines.next()?.trim_end();
     let fence_length = opening.bytes().take_while(|byte| *byte == b'`').count();
     let fence = "`".repeat(fence_length);
     let mut content = String::new();
     for line in lines {
         if line.trim_end() == fence {
-            return Some((key.to_owned(), part, content));
+            return Some((key, part, content));
         }
         content.push_str(line);
     }
     None
+}
+
+/// Read a session comment's marker line: its session key and part number, if
+/// `line` is one of `name`'s markers ([`comment_marker`] in reverse).
+#[must_use]
+pub fn parse_marker(name: &str, line: &str) -> Option<(String, usize)> {
+    let inner = line
+        .trim_end()
+        .strip_prefix(&format!("<!-- implement-epic:{name}:"))?
+        .strip_suffix(" -->")?;
+    match inner.rsplit_once(':') {
+        Some((key, part)) if part.parse::<usize>().is_ok() => {
+            Some((key.to_owned(), part.parse().ok()?))
+        }
+        _ => Some((inner.to_owned(), 1)),
+    }
 }
 
 /// The required continuation headings, in order.

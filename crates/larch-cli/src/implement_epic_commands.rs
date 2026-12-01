@@ -7,7 +7,7 @@
 //! never interpret issue text, comments, or hand-backs beyond their fixed
 //! grammars. Only the session agent writes the state tables.
 
-mod binding;
+pub mod binding;
 mod checkpoint;
 mod landing;
 mod looping;
@@ -517,20 +517,25 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    const fn ok(lines: Vec<String>) -> Self {
+    pub const fn ok(lines: Vec<String>) -> Self {
         Self { lines, code: 0 }
     }
 
-    const fn with_code(lines: Vec<String>, code: u8) -> Self {
+    pub const fn with_code(lines: Vec<String>, code: u8) -> Self {
         Self { lines, code }
     }
 }
 
-type Verb = Result<Outcome, String>;
+pub type Verb = Result<Outcome, String>;
 
 /// Dispatch one verb.
 pub fn run(command: ImplementEpicCommand) -> ExitCode {
-    let result = dispatch(command);
+    emit(dispatch(command))
+}
+
+/// Print a verb's lines on stdout and exit with its code, or print
+/// `refused <why>` on stderr and exit 1.
+pub fn emit(result: Verb) -> ExitCode {
     let mut stdout = std::io::stdout().lock();
     match result {
         Ok(outcome) => {
@@ -756,6 +761,17 @@ impl Run {
 }
 
 pub use crate::implement_commands::write_atomic;
+
+/// The names of the entries in `dir`, or none when it cannot be read.
+#[must_use]
+pub fn file_names(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect()
+    })
+}
 
 /// Read a file a caller named.
 ///

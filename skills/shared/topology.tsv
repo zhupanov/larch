@@ -12,6 +12,8 @@ implement.partition.epic_handoff	/epic	multi-issue target replacement owner	skil
 epic.leaf_filing	/issue	deduplication + prepared dependency wiring + identity-bound verified sentinel	skills/epic/SKILL.md
 audit_epic.inline_audit	one inline context	exhaustive evidence ledger and residual-gap partition	skills/audit-epic/SKILL.md
 audit_epic.batch_mutation	AuditEpicCommand	immutable snapshot + exact leaf creation + native graph reconciliation + read-back	crates/larch-cli/src/audit_epic_commands.rs
+audit_implement_epic.inline_analysis	one inline context	per-session and cross-session analysis + ranked cited proposals	skills/audit-implement-epic/SKILL.md
+audit_implement_epic.collect	AuditImplementEpicCommand	trusted session comments + joined continuations + report + proposal citation check	crates/larch-cli/src/audit_implement_epic_commands.rs
 design.decompose.harness_panel	decompose panel-dispatch	offline panel regression coverage	crates/larch-cli/src/decompose_commands.rs
 design.decompose.harness_agg	decompose aggregate	offline aggregator merge coverage	crates/larch-cli/src/decompose_commands.rs
 design.decompose.harness_file	decompose prepare	offline prepare annotate close-original coverage	crates/larch-cli/src/decompose_commands.rs

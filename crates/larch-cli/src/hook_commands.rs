@@ -55,6 +55,7 @@ const ACTIVATION_SCAN_LIMIT: usize = 4_096;
 pub const DENY_EDIT_WRITE_TOKENS: &[&str] = &[
     "research",
     "audit-epic",
+    "audit-implement-epic",
     "file-bug",
     "debate",
     "triage",
@@ -1877,7 +1878,14 @@ mod tests {
             modified + ACTIVATION_TTL,
         ));
 
-        for token in ["audit-epic", "file-bug", "debate", "triage", "epic"] {
+        for token in [
+            "audit-epic",
+            "audit-implement-epic",
+            "file-bug",
+            "debate",
+            "triage",
+            "epic",
+        ] {
             let path = activation.join(format!("{token}-1"));
             fs::write(&path, "").expect("token sentinel");
             let now = fs::metadata(&path)

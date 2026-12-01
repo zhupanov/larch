@@ -29,6 +29,7 @@ mod architectural_assessment_commands;
 mod architectural_preparation_commands;
 mod argparse_compat;
 mod audit_epic_commands;
+mod audit_implement_epic_commands;
 mod audit_runs_commands;
 mod bgjob_adapt;
 mod bgjob_commands;
@@ -203,6 +204,7 @@ mod waterfall_commands;
 
 use agent_commands::AgentCommand;
 use audit_epic_commands::AuditEpicCommand;
+use audit_implement_epic_commands::AuditImplementEpicCommand;
 use ci_selection::CiCommand;
 use ci_timing::CiTimingCommand;
 use developer_tooling_commands::{AliasCommand, ResidualBashCommand, VerifyCommand};
@@ -294,6 +296,9 @@ enum Domain {
     /// Drive one epic's plan of steps to done across fresh sessions (`/implement-epic`).
     #[command(subcommand, name = "implement-epic")]
     ImplementEpic(ImplementEpicCommand),
+    /// Audit every `/implement-epic` session of one epic (`/audit-implement-epic`).
+    #[command(subcommand, name = "audit-implement-epic")]
+    AuditImplementEpic(AuditImplementEpicCommand),
     /// Combine related issues while preserving their dependency graph.
     #[command(subcommand, name = "combine-issues")]
     CombineIssues(CombineIssuesCommand),
@@ -3089,6 +3094,7 @@ fn run(
         }),
         Domain::AuditEpic(command) => Ok(audit_epic_commands::run(command)),
         Domain::ImplementEpic(command) => Ok(implement_epic_commands::run(command)),
+        Domain::AuditImplementEpic(command) => Ok(audit_implement_epic_commands::run(command)),
         Domain::DirtyTree(command) => Ok(match command {
             DirtyTreeCommand::Baseline(arguments) => {
                 let raw = dirty_tree_raw_arguments("baseline");

@@ -530,6 +530,54 @@ pub fn tripwire(rows: &[AgentRow], inputs: &TripInputs, limit: u64, minimum: u64
     }
 }
 
+/// The costs block's line for the session agent's context at the checkpoint:
+/// `context <tokens> <ok|over>`, `over` when the session drains.
+#[must_use]
+pub fn context_line(tokens: &str, over: bool) -> String {
+    format!("context {tokens} {}", if over { "over" } else { "ok" })
+}
+
+/// Read a [`context_line`] back: the tokens and whether the session drained.
+#[must_use]
+pub fn parse_context_line(line: &str) -> Option<(u64, bool)> {
+    match line.split(' ').collect::<Vec<_>>().as_slice() {
+        ["context", tokens, verdict] => {
+            let over = match *verdict {
+                "over" => true,
+                "ok" => false,
+                _ => return None,
+            };
+            Some((tokens.parse().ok()?, over))
+        }
+        _ => None,
+    }
+}
+
+/// A [`tripwire`] verdict line read back.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TripLine {
+    Ok,
+    /// Which average passed the limit, and its figure in dollars.
+    Tripped {
+        which: String,
+        figure: String,
+    },
+}
+
+/// Read the verdict line [`tripwire`] writes:
+/// `tripwire <limit> ok`, or `tripwire <limit> tripped <which> <figure>`.
+#[must_use]
+pub fn parse_trip_line(line: &str) -> Option<TripLine> {
+    match line.split(' ').collect::<Vec<_>>().as_slice() {
+        ["tripwire", _, "ok"] => Some(TripLine::Ok),
+        ["tripwire", _, "tripped", which, figure] => Some(TripLine::Tripped {
+            which: (*which).to_owned(),
+            figure: (*figure).to_owned(),
+        }),
+        _ => None,
+    }
+}
+
 /// Measure an agent's last-request context by its description: `go-on` or
 /// `hand-back` at `limit` or over. The newest agent with the description wins.
 #[must_use]
@@ -546,6 +594,9 @@ pub fn measure(rows: &[AgentRow], description: &str, limit: u64) -> Option<Strin
     Some(format!("{verdict} {} {}", row.last_context, row.requests))
 }
 
+/// The header line of the costs block's agent rows.
+pub const ROWS_HEADER: &str = "key\titem\trole\trequests\tover_200k\tpeak\tinput\toutput\tcache_read\twrite_5m\twrite_1h\trewrites\tstarts\tnotices\tfirst\tlast\tcost\tdescription";
+
 /// Render the costs block's agent rows: the loop driver's row keyed
 /// `<key>` and noted `loop driver`, then the session agent's rows keyed
 /// `<key>.<session>`, one line per agent.
@@ -556,7 +607,7 @@ pub fn render_rows(
     rows: &[AgentRow],
     loop_driver: Option<&AgentRow>,
 ) -> String {
-    let mut text = "key\titem\trole\trequests\tover_200k\tpeak\tinput\toutput\tcache_read\twrite_5m\twrite_1h\trewrites\tstarts\tnotices\tfirst\tlast\tcost\tdescription\n".to_owned();
+    let mut text = format!("{ROWS_HEADER}\n");
     let driver = loop_driver.map(|row| AgentRow {
         description: "loop driver".to_owned(),
         ..row.clone()

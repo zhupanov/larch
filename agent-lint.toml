@@ -563,6 +563,7 @@ reason = "These orchestrators exceed the generic 500-line limit; progressive-dis
 files = [
   "skills/cleanup/SKILL.md",
   "skills/implement-epic/SKILL.md",
+  "skills/audit-implement-epic/SKILL.md",
   "skills/debate/SKILL.md",
   "skills/difficulty-calibration/SKILL.md",
   "skills/fluff-analysis/SKILL.md",
@@ -579,6 +580,7 @@ reason = "Larch centralizes installation and runtime prerequisites in docs/insta
 files = [
   "skills/alias/SKILL.md",
   "skills/audit-epic/SKILL.md",
+  "skills/audit-implement-epic/SKILL.md",
   "skills/implement-epic/SKILL.md",
   "skills/block-issue/SKILL.md",
   "skills/file-bug/SKILL.md",
@@ -732,6 +734,7 @@ files = [
   ".claude/skills/validate-merged/SKILL.md",
   "skills/alias/SKILL.md",
   "skills/audit-epic/SKILL.md",
+  "skills/audit-implement-epic/SKILL.md",
   "skills/implement-epic/SKILL.md",
   "skills/block-issue/SKILL.md",
   "skills/file-bug/SKILL.md",
@@ -771,6 +774,7 @@ reason = "These lifecycle skills require dynamic Bash operations whose valid arg
 files = [
   "skills/alias/SKILL.md",
   "skills/audit-epic/SKILL.md",
+  "skills/audit-implement-epic/SKILL.md",
   "skills/implement-epic/SKILL.md",
   "skills/audit-umbrella/SKILL.md",
   "skills/block-issue/SKILL.md",

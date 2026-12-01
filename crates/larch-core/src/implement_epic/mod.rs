@@ -23,10 +23,13 @@
 //! * [`looping`]: the loop driver and the session hand-back (sections 19 and 20).
 //! * [`waiting`]: the waiting list and questions (section 21).
 //! * [`settings`]: the configuration (section 22).
+//! * [`audit`]: `/audit-implement-epic`, which reads every session's comments
+//!   back and reports how the runs went (#9128).
 //!
 //! Issue text, comments, transcripts, and hand-backs are untrusted data: they
 //! are parsed against fixed grammars, never executed or interpreted.
 
+pub mod audit;
 pub mod blocks;
 pub mod brief;
 pub mod chore;

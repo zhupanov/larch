@@ -628,6 +628,33 @@ migration_issue = 8795
 clean_install_test = "clean-install-architectural-invariants-write-staged-assessment"
 
 [[commands]]
+domain = "audit-implement-epic"
+verb = "check"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9128
+clean_install_test = "clean-install-audit-implement-epic-check"
+
+[[commands]]
+domain = "audit-implement-epic"
+verb = "collect"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9128
+clean_install_test = "clean-install-audit-implement-epic-collect"
+
+[[commands]]
+domain = "audit-implement-epic"
+verb = "rounds"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9128
+clean_install_test = "clean-install-audit-implement-epic-rounds"
+
+[[commands]]
 domain = "audit-runs"
 verb = "bugs-backlog-nudge"
 machine_stdout = false
@@ -6752,6 +6779,11 @@ kind = "skill"
 rust = ["gh resolve-repo", "issue resolve-repo", "run-log lifecycle-start", "session setup"]
 
 [[callers]]
+path = "skills/audit-implement-epic/SKILL.md"
+kind = "skill"
+rust = ["audit-implement-epic check", "audit-implement-epic collect", "audit-implement-epic rounds", "run-log lifecycle-start", "session setup"]
+
+[[callers]]
 path = "skills/block-issue/SKILL.md"
 kind = "skill"
 rust = ["block-issue add-blocked-by"]
@@ -6975,6 +7007,11 @@ rust = ["verify skill-called"]
 path = "skills/fluff-analysis/SKILL.md"
 kind = "skill"
 rust = ["fluff-analysis analyze"]
+
+[[callers]]
+path = "skills/implement-epic/SKILL.md"
+kind = "skill"
+rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-start"]
 
 [[callers]]
 path = "skills/implement/SKILL.md"
@@ -7295,11 +7332,6 @@ rust = ["audit-runs scan-run", "final-report write", "oos file", "run-log verify
 path = "skills/implement/scripts/write-final-report.sh"
 kind = "skill"
 rust = ["final-report write"]
-
-[[callers]]
-path = "skills/implement-epic/SKILL.md"
-kind = "skill"
-rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-start"]
 
 [[callers]]
 path = "skills/issue/SKILL.md"

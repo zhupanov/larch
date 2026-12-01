@@ -35,6 +35,7 @@ permissions or hooks only to silence the compatibility warning.
 
 - [`/alias`](#alias)
 - [`/audit-epic`](#audit-epic)
+- [`/audit-implement-epic`](#audit-implement-epic)
 - [`/block-issue`](#block-issue)
 - [`/file-bug`](#file-bug)
 - [`/cleanup`](#cleanup)
@@ -224,6 +225,14 @@ On a GitLab `origin`, `/epic` creates a new group epic with no title prefix, in 
 **Source**: [`skills/implement-epic/SKILL.md`](../skills/implement-epic/SKILL.md)
 
 Drive one epic's plan of steps to done without a person in the loop. The loop driver starts a chain of fresh session agents; each reads the epic's `plan`, `state`, and `continuation` blocks, schedules ready steps as a DAG (up to 12 with an agent at once), starts a step owner per step that runs an implementer, a first review by a different model, and fix and check rounds (at most 2 per finding), and lands agreed PRs under a machine-wide lock. Reformat and chore steps run by script. Every checkpoint writes the state and the session's timeline, anomalies, and costs into the epic, and a cost tripwire winds the session down. A blocked run asks the operator its open questions through the loop driver. The interface (configuration, blocks, commands) is in [`docs/implement-epic.md`](implement-epic.md).
+
+### `/audit-implement-epic`
+
+**Arguments**: `<epic-issue-N>` (optional leading `#`), or `<group&iid>` on GitLab
+
+**Source**: [`skills/audit-implement-epic/SKILL.md`](../skills/audit-implement-epic/SKILL.md)
+
+Audit how `/implement-epic` ran on one epic, open or closed: the process, not the product (`/audit-epic` checks the product). The forge comes from the `origin` remote. `audit-implement-epic collect` reads the epic and every session's `timeline`, `anomalies`, and `costs` comments, joins each comment's continuation parts in order, and keeps only comments by accounts with write access on GitHub, or the run account's notes on GitLab. Other comments are ignored and counted. A missing part, a malformed block, or a line no writer produces is reported with its session, never skipped. The report gives each session's duration, turns and cost by role, the steps it advanced, how it ended (done, drained, blocked, tripwire, or broken, with the evidence for each), and its anomalies. Across sessions it gives recurring anomalies and the session that first showed each, work redone after a drain or a broken session, steps seen in three or more sessions, review rounds and disputed findings, red-CI and landing-conflict owners, tripwire hits, and cost by role and by step kind. `audit-implement-epic rounds` copies a step's round files from its first PR when a finding needs them. The skill then writes ranked proposals for `skills/implement-epic/`, its contract, or its Rust rules. `audit-implement-epic check` refuses a proposal that cites no session comment, cites unknown evidence, or calls a single-session pattern a trend. An epic with no session comments gives a clear "nothing to audit" result. The skill edits no file and changes nothing on the forge.
 
 ### `/issue`
 
