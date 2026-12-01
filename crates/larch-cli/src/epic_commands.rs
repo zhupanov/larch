@@ -45,14 +45,15 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::{
-    ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel, EpicSnapshot,
-    GitHubIssueState, GitHubService, ISSUE_DEDUP_LIMIT, IssueMutationField, IssueMutationRequest,
-    ProposalRecord, RemoteLeaf, ResolvedLeaf, check_leaf_cap, classify_epic_source,
-    completion_sentinel_for_record, emit_kv, expected_completion_sentinel, has_proposal_token,
-    is_epic_title, is_managed_partition_title, is_positive_decimal, mark_leaf_in_flight,
-    parse_drafted_proposal, parse_proposal, prepare_proposal_from_batch, reconcile_in_flight,
-    record_leaf_resolved, render_proposal, render_snapshot, validate_final_epic,
-    verify_graph_state,
+    ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel,
+    DescriptionWriter, EpicSnapshot, GitHubIssueState, GitHubService, ISSUE_DEDUP_LIMIT,
+    IssueMutationField, IssueMutationRequest, ProposalRecord, RemoteLeaf, ResolvedLeaf,
+    check_leaf_cap, check_shared_description_write, classify_epic_source,
+    completion_sentinel_for_record, emit_kv, expected_completion_sentinel,
+    gitlab::GitLabProjectPath, has_proposal_token, is_epic_title, is_managed_partition_title,
+    is_positive_decimal, mark_leaf_in_flight, parse_drafted_proposal, parse_gitlab_proposal,
+    parse_proposal, prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved,
+    render_proposal, render_snapshot, validate_final_epic, verify_graph_state,
 };
 use serde_json::Value;
 use std::{
@@ -67,7 +68,7 @@ use std::{
 /// Exit code every refused epic verb reports.
 const EXIT_REFUSED: u8 = 2;
 /// Mode bits a published record and snapshot carry.
-const RECORD_MODE: u32 = 0o600;
+pub const RECORD_MODE: u32 = 0o600;
 /// Stable refusal emitted when a record-less epic is still blocked.
 const OPEN_BLOCKERS: &str = "open-blockers";
 
@@ -89,7 +90,7 @@ fn refuse(reason: &str) -> ExitCode {
 }
 
 /// Print the owning verb's usage whenever the stable refusal reason is usage.
-fn refuse_with_usage(reason: &str, usage: &str) -> ExitCode {
+pub fn refuse_with_usage(reason: &str, usage: &str) -> ExitCode {
     if reason == "usage" {
         eprintln!("{usage}");
     }
@@ -97,7 +98,7 @@ fn refuse_with_usage(reason: &str, usage: &str) -> ExitCode {
 }
 
 /// Honor the raw-parser help spelling before interpreting the remaining line.
-fn help_requested(arguments: &[OsString], usage: &str) -> Option<ExitCode> {
+pub fn help_requested(arguments: &[OsString], usage: &str) -> Option<ExitCode> {
     if arguments
         .iter()
         .any(|argument| matches!(argument.to_str(), Some("-h" | "--help")))
@@ -114,7 +115,10 @@ fn help_requested(arguments: &[OsString], usage: &str) -> Option<ExitCode> {
 /// Every token must name a permitted flag that has not been seen and must be
 /// followed by its value; anything else is a usage refusal. There are no
 /// positional arguments, no `=` spellings, and no repeats.
-fn parse_values(arguments: &[OsString], permitted: &[&str]) -> Option<BTreeMap<String, String>> {
+pub fn parse_values(
+    arguments: &[OsString],
+    permitted: &[&str],
+) -> Option<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
     let mut index = 0;
     while index < arguments.len() {
@@ -130,7 +134,7 @@ fn parse_values(arguments: &[OsString], permitted: &[&str]) -> Option<BTreeMap<S
 }
 
 /// Report whether every required flag is present.
-fn has_required(values: &BTreeMap<String, String>, required: &[&str]) -> bool {
+pub fn has_required(values: &BTreeMap<String, String>, required: &[&str]) -> bool {
     required.iter().all(|flag| values.contains_key(*flag))
 }
 
@@ -188,7 +192,7 @@ fn anchored(
 /// The parent is resolved as a trusted root, so the published leaf may not be a
 /// symlink and the write cannot follow one out of the directory the caller
 /// named.
-fn publish(path: &str, text: &str, reason: &'static str) -> Result<(), &'static str> {
+pub fn publish(path: &str, text: &str, reason: &'static str) -> Result<(), &'static str> {
     let target = absolute(path, reason)?;
     let parent = target.parent().ok_or(reason)?;
     let root = TemporaryRoot::resolve(Some(parent)).map_err(|_| reason)?;
@@ -197,10 +201,18 @@ fn publish(path: &str, text: &str, reason: &'static str) -> Result<(), &'static 
 }
 
 /// Read one durable record from a caller-named path.
-fn load_record(path: &str) -> Result<ProposalRecord, &'static str> {
+///
+/// A GitHub record names its epic by issue number and its repository by
+/// slug. A GitLab record names its group epic as `group&iid` and the project
+/// its leaves are filed in; it is read only when the GitHub grammar refuses.
+pub fn load_record(path: &str) -> Result<ProposalRecord, &'static str> {
     let text = fs::read_to_string(path).map_err(|_| "invalid-proposal-record")?;
-    let record = parse_proposal(&text).map_err(larch_core::EpicRefusal::reason)?;
-    if validate_repo_slug(&record.repository) {
+    let record = match parse_proposal(&text) {
+        Ok(record) if validate_repo_slug(&record.repository) => return Ok(record),
+        Ok(_) => return Err("invalid-proposal-record"),
+        Err(github) => parse_gitlab_proposal(&text).map_err(|_| github.reason())?,
+    };
+    if GitLabProjectPath::parse(&record.repository).is_ok() {
         Ok(record)
     } else {
         Err("invalid-proposal-record")
@@ -219,7 +231,7 @@ fn load_drafted_record(path: &str) -> Result<ProposalRecord, &'static str> {
 }
 
 /// Publish one record after proving it stays inside the leaf bound.
-fn persist_record(path: &str, record: &ProposalRecord) -> Result<(), &'static str> {
+pub fn persist_record(path: &str, record: &ProposalRecord) -> Result<(), &'static str> {
     check_leaf_cap(record).map_err(larch_core::EpicRefusal::reason)?;
     publish(path, &render_proposal(record), "proposal-write-failed")
 }
@@ -496,14 +508,14 @@ pub fn persist_proposal(arguments: &[OsString]) -> ExitCode {
 }
 
 /// The inferred scratch root for one standard-path proposal composition.
-struct StandardRoot {
+pub struct StandardRoot {
     root: TemporaryRoot,
     declared: PathBuf,
 }
 
 impl StandardRoot {
     /// Infer the root from the source snapshot and reject every escaping path.
-    fn from_snapshot(path: &str) -> Result<Self, &'static str> {
+    pub fn from_snapshot(path: &str) -> Result<Self, &'static str> {
         let snapshot = absolute(path, "invalid-standard-path")?;
         let declared = snapshot
             .parent()
@@ -513,7 +525,7 @@ impl StandardRoot {
         Ok(Self { root, declared })
     }
 
-    fn confine(&self, path: &str, intent: PathIntent) -> Result<ConfinedPath, &'static str> {
+    pub fn confine(&self, path: &str, intent: PathIntent) -> Result<ConfinedPath, &'static str> {
         let target = absolute(path, "invalid-standard-path")?;
         anchored(
             &self.root,
@@ -1103,6 +1115,8 @@ async fn finalize_epic(
         .read_snapshot(reference, issue, cancellation)
         .await
         .map_err(larch_core::IssueMutationError::reason)?;
+    // An epic that `/implement-epic` already checkpointed keeps its blocks.
+    check_shared_description_write(&before.body, body, DescriptionWriter::Epic)?;
     let mut fields = BTreeSet::from([IssueMutationField::Title, IssueMutationField::Body]);
     match mode {
         EpicMutationMode::Standard => {}

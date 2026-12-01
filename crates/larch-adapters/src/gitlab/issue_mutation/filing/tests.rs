@@ -251,4 +251,41 @@ mod gitlab_filing_tests {
             assert!(!issue_url_matches(url, &host, &project, 3), "{url}");
         }
     }
+
+    #[tokio::test]
+    async fn closing_a_source_posts_its_note_once_and_reads_the_issue_back_closed() {
+        let served = serve_gitlab(IssueTracker::with_open_issues(2)).expect("tracker");
+        let client = client(served.stub.base_url()).await;
+        let owner = GitLabIssueMutationOwner::new(&client, GitLabLifecycleConfig::default());
+        let note = "Converted to epic g&4.\n/close";
+        owner
+            .close_with_note(&NeverCancelled, &operator(), &project(), 1, note)
+            .await
+            .expect("closed");
+        owner
+            .close_with_note(&NeverCancelled, &operator(), &project(), 1, note)
+            .await
+            .expect("already closed");
+        let tracker = served.snapshot();
+        assert!(!tracker.issues[&1].open);
+        assert_eq!(
+            tracker.issues[&1].notes,
+            ["Converted to epic g&4.\n\\/close"]
+        );
+        let denied = LiveMutationRequest {
+            operator_mode: false,
+            ..operator()
+        };
+        let error = owner
+            .close_with_note(&NeverCancelled, &denied, &project(), 2, note)
+            .await
+            .expect_err("denied");
+        assert!(error.reason().starts_with("unauthorized-mutation"));
+        let error = owner
+            .close_with_note(&NeverCancelled, &operator(), &project(), 9, note)
+            .await
+            .expect_err("missing");
+        assert_eq!(error.reason(), "read-failed");
+        assert!(served.snapshot().issues[&2].open);
+    }
 }

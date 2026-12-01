@@ -2062,6 +2062,51 @@ clean_install_test = "clean-install-dirty-tree-scope-marker"
 
 [[commands]]
 domain = "epic"
+verb = "gitlab-create"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9112
+migration_issue = 9112
+clean_install_test = "clean-install-epic-gitlab-create"
+
+[[commands]]
+domain = "epic"
+verb = "gitlab-finish"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9112
+migration_issue = 9112
+clean_install_test = "clean-install-epic-gitlab-finish"
+
+[[commands]]
+domain = "epic"
+verb = "gitlab-prepare"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9112
+migration_issue = 9112
+clean_install_test = "clean-install-epic-gitlab-prepare"
+
+[[commands]]
+domain = "epic"
+verb = "gitlab-resume"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9112
+migration_issue = 9112
+clean_install_test = "clean-install-epic-gitlab-resume"
+
+[[commands]]
+domain = "epic"
+verb = "gitlab-sync"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9112
+migration_issue = 9112
+clean_install_test = "clean-install-epic-gitlab-sync"
+
+[[commands]]
+domain = "epic"
 verb = "mark-in-flight"
 machine_stdout = false
 owner = "rust"
@@ -2131,6 +2176,15 @@ owner = "rust"
 planning_issue = 7682
 migration_issue = 8174
 clean_install_test = "clean-install-epic-verify-completion"
+
+[[commands]]
+domain = "epic"
+verb = "wire"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9112
+migration_issue = 9112
+clean_install_test = "clean-install-epic-wire"
 
 [[commands]]
 domain = "eval"
@@ -6593,7 +6647,7 @@ rust = ["difficulty-calibration analyze"]
 [[callers]]
 path = "skills/epic/SKILL.md"
 kind = "skill"
-rust = ["epic mark-in-flight", "epic mutate", "epic persist-proposal", "epic prepare", "epic reconcile-in-flight", "epic record-resolved", "epic verify", "issue add-blocked-by", "issue add-sub-issue", "session setup", "verify skill-called"]
+rust = ["epic gitlab-create", "epic gitlab-finish", "epic gitlab-prepare", "epic gitlab-resume", "epic gitlab-sync", "epic mark-in-flight", "epic mutate", "epic persist-proposal", "epic prepare", "epic reconcile-in-flight", "epic record-resolved", "epic verify", "epic wire", "session setup", "verify skill-called"]
 
 [[callers]]
 path = "skills/file-bug/SKILL.md"

@@ -1499,6 +1499,12 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "epic",
         "verify-completion",
     ),
+    CleanInstallCase::new("clean-install-epic-gitlab-prepare", "epic", "gitlab-prepare"),
+    CleanInstallCase::new("clean-install-epic-gitlab-create", "epic", "gitlab-create"),
+    CleanInstallCase::new("clean-install-epic-gitlab-sync", "epic", "gitlab-sync"),
+    CleanInstallCase::new("clean-install-epic-gitlab-resume", "epic", "gitlab-resume"),
+    CleanInstallCase::new("clean-install-epic-gitlab-finish", "epic", "gitlab-finish"),
+    CleanInstallCase::new("clean-install-epic-wire", "epic", "wire"),
     CleanInstallCase::new(
         "clean-install-untrusted-content-block",
         "untrusted",

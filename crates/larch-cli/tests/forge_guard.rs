@@ -222,6 +222,30 @@ fn issue_and_block_issue_commands_select_gitlab_instead_of_refusing() {
 }
 
 #[test]
+fn the_gitlab_epic_commands_select_gitlab_instead_of_refusing() {
+    let repository = repository_with_origin(GITLAB_ORIGIN);
+    let tools = tools(false);
+    let output_path = repository.root().join("snapshot.json");
+    let output_path = output_path.to_str().expect("utf-8 path");
+    let output = run(
+        &["epic", "gitlab-prepare", "--issue", "1", "--output", output_path],
+        &repository,
+        &tools,
+        Some("gitlab.example.com"),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("unsupported forge"), "{stderr}");
+    assert_eq!(output.status.code(), Some(2), "{stdout}{stderr}");
+    assert!(stdout.contains("REASON=forge-unavailable"), "{stdout}");
+    assert!(
+        stderr.contains("glab auth login --hostname gitlab.example.com"),
+        "{stderr}"
+    );
+    assert!(!gh_was_called(&tools));
+}
+
+#[test]
 fn plan_and_named_block_commands_select_gitlab_instead_of_refusing() {
     let repository = repository_with_origin(GITLAB_ORIGIN);
     let tools = tools(false);

@@ -31,6 +31,8 @@ pub struct TrackedIssue {
     pub open: bool,
     /// Issues that block this one.
     pub blocked_by: Vec<u64>,
+    /// GitLab: the bodies of the notes posted on this issue, oldest first.
+    pub notes: Vec<String>,
 }
 
 impl TrackedIssue {
@@ -89,6 +91,7 @@ impl IssueTracker {
                 assignees,
                 open: true,
                 blocked_by: Vec::new(),
+                notes: Vec::new(),
             },
         );
         number
@@ -453,6 +456,20 @@ fn gitlab_issue_route(
                 issue.open = false;
             }
             response(200, &gitlab_issue(iid, issue))
+        }
+        ("POST", ["notes"]) => {
+            let body = request_json(request)["body"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let issue = tracker.issues.get_mut(&iid).expect("issue");
+            issue.notes.push(body.clone());
+            response(
+                201,
+                &json!({ "id": 100 + issue.notes.len(), "body": body,
+                         "author": { "id": TRACKER_USER_ID, "username": TRACKER_USER },
+                         "system": false, "created_at": "2026-11-30T11:00:00Z" }),
+            )
         }
         ("GET", ["notes"]) => response(
             200,

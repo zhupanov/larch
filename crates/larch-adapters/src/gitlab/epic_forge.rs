@@ -24,12 +24,25 @@ use larch_core::{
 /// The GitLab epic forge over one client.
 pub struct GitLabEpicForge<'a> {
     client: &'a GitLabClient,
+    group: Option<GitLabNamespacePath>,
 }
 
 impl<'a> GitLabEpicForge<'a> {
+    /// A forge whose epics live in each project's immediate parent group.
     #[must_use]
     pub const fn new(client: &'a GitLabClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            group: None,
+        }
+    }
+
+    /// A forge whose epics live in `group` instead, so the capability probe
+    /// and epic creation use it and never ask for the project's own group.
+    #[must_use]
+    pub fn in_group(mut self, group: GitLabNamespacePath) -> Self {
+        self.group = Some(group);
+        self
     }
 
     async fn epic_item(
@@ -57,6 +70,9 @@ impl<'a> GitLabEpicForge<'a> {
         let ForgeProject::GitLab(path) = project else {
             return Err(wrong_forge(project));
         };
+        if let Some(group) = &self.group {
+            return Ok(group.clone());
+        }
         Ok(self.client.project_group(path, cancellation).await?)
     }
 

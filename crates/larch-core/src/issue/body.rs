@@ -352,6 +352,31 @@ pub fn plan_named_block_write(
     })
 }
 
+/// Put `inner` in the sole unfenced named block for `marker`: replace the
+/// block in place, or append it after a blank line when the body has none.
+///
+/// Unlike [`plan_named_block_write`], the marker is not limited to
+/// [`ALLOWED_NAMED_BLOCK_MARKERS`]; the caller owns its marker. Trailing
+/// newlines are stripped from `body` first, as that writer does.
+///
+/// # Errors
+///
+/// Returns the [`NamedBlockDefect`] for a malformed existing block.
+pub fn replace_named_block(
+    body: &str,
+    marker: &str,
+    inner: &str,
+) -> Result<String, NamedBlockDefect> {
+    let current = body.trim_end_matches('\n');
+    let lines = split_lines_keep_ends(current);
+    let block = compose_named_block(marker, inner);
+    Ok(match classify_lines(&lines, marker)? {
+        Some(span) => splice(&lines, span, &block),
+        None if current.is_empty() => block,
+        None => format!("{current}\n\n{block}"),
+    })
+}
+
 fn splice(lines: &[&str], span: NamedBlockSpan, replacement: &str) -> String {
     let mut composed = lines[..span.start].concat();
     composed.push_str(replacement);

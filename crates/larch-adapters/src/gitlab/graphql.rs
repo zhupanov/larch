@@ -34,6 +34,9 @@ const WORK_ITEM_QUERY: &str = concat!(
      workItem(iid: $iid) { ...WorkItemFields } } } ",
     work_item_fields!()
 );
+const WORK_ITEM_EDITOR_QUERY: &str = "query($path: ID!, $iid: String!) { \
+     namespace(fullPath: $path) { workItem(iid: $iid) { author { id } \
+     widgets { ... on WorkItemWidgetDescription { lastEditedBy { id } } } } } }";
 const GROUP_EPICS_QUERY: &str = concat!(
     "query($path: ID!, $after: String) { group(fullPath: $path) { \
      workItems(types: [EPIC], first: 100, after: $after) { \
@@ -517,6 +520,45 @@ impl GitLabClient {
             .cloned()
             .ok_or_else(|| not_found("GitLab returned no such work item"))?;
         convert_work_item(item)
+    }
+
+    /// Return the id of the user who last edited a work item's description,
+    /// or of its author when nobody has edited it since creation.
+    ///
+    /// # Errors
+    /// Returns not-found-or-no-access when GitLab answers with no item, and a
+    /// malformed-response error when it names no usable user.
+    pub async fn work_item_editor(
+        &self,
+        namespace: &GitLabNamespacePath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<u64, GitLabError> {
+        let data = self
+            .graphql(
+                WORK_ITEM_EDITOR_QUERY,
+                json!({ "path": namespace.as_str(), "iid": iid.to_string() }),
+                Idempotency::Read,
+                cancellation,
+            )
+            .await?;
+        let item = data
+            .pointer("/namespace/workItem")
+            .filter(|item| !item.is_null())
+            .ok_or_else(|| not_found("GitLab returned no such work item"))?;
+        let last_editor = item
+            .get("widgets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find_map(|widget| widget.pointer("/lastEditedBy/id"))
+            .filter(|id| !id.is_null());
+        last_editor
+            .or_else(|| item.pointer("/author/id"))
+            .and_then(Value::as_str)
+            .and_then(|gid| gid.strip_prefix("gid://gitlab/User/"))
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| malformed("GitLab returned no usable description editor"))
     }
 
     /// List a group's epics, every page. Epics need Premium or Ultimate.

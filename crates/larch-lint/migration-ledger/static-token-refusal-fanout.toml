@@ -32,7 +32,7 @@ reason = "Existing proposal-leaf parsing collapses legacy malformed-input branch
 
 [[grandfathered]]
 path = "crates/larch-core/src/issue/epic.rs"
-function = "parse_proposal"
+function = "parse_proposal_with"
 constant = "INVALID_PROPOSAL_RECORD"
 reason = "Existing proposal parsing collapses legacy malformed-input branches."
 

@@ -5,10 +5,11 @@
 //! carries the same guard as a backstop for any other GitHub use. A later
 //! migration issue lifts a family by removing it from [`forge_scoped`] once
 //! its commands select their forge with
-//! [`larch_adapters::forge::resolve_origin_forge`]. The `issue` family is
-//! lifted verb by verb: the `/issue` verbs run on GitLab, the rest stay guarded.
+//! [`larch_adapters::forge::resolve_origin_forge`]. The `issue` and `epic`
+//! families are lifted verb by verb: the `/issue` and `/epic` verbs that run on
+//! GitLab leave the guard, the rest stay guarded.
 
-use crate::{Domain, IssueCommand};
+use crate::{Domain, EpicCommand, IssueCommand};
 use larch_adapters::{
     TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
@@ -20,6 +21,9 @@ use std::env;
 pub const fn forge_scoped(domain: &Domain) -> bool {
     if let Domain::Issue(command) = domain {
         return !issue_verb_ported(command);
+    }
+    if let Domain::Epic(command) = domain {
+        return !epic_verb_ported(command);
     }
     matches!(
         domain,
@@ -58,8 +62,23 @@ pub const fn forge_scoped(domain: &Domain) -> bool {
             | Domain::Tracking(_)
             | Domain::TrackingIssue(_)
             | Domain::Triage(_)
-            | Domain::Epic(_)
             | Domain::VoterCalibration(_)
+    )
+}
+
+/// Return whether an `epic` verb is one `/epic` runs on GitLab. Conversion in
+/// place, its proof, and the prepared-partition handoff stay GitHub-only.
+const fn epic_verb_ported(command: &EpicCommand) -> bool {
+    matches!(
+        command,
+        EpicCommand::MarkInFlight(_)
+            | EpicCommand::RecordResolved(_)
+            | EpicCommand::Wire(_)
+            | EpicCommand::GitlabPrepare(_)
+            | EpicCommand::GitlabCreate(_)
+            | EpicCommand::GitlabSync(_)
+            | EpicCommand::GitlabResume(_)
+            | EpicCommand::GitlabFinish(_)
     )
 }
 
@@ -118,6 +137,8 @@ mod tests {
         for arguments in [
             ["issue", "state"].as_slice(),
             &["epic", "verify"],
+            &["epic", "prepare"],
+            &["epic", "mutate"],
             &["push", "branch"],
             &["design", "step0-parse"],
         ] {
@@ -143,6 +164,14 @@ mod tests {
             &["issue", "list-issues"],
             &["issue", "resolve-repo"],
             &["block-issue", "add-blocked-by"],
+            &["epic", "wire"],
+            &["epic", "gitlab-prepare"],
+            &["epic", "gitlab-create"],
+            &["epic", "gitlab-sync"],
+            &["epic", "gitlab-resume"],
+            &["epic", "gitlab-finish"],
+            &["epic", "mark-in-flight"],
+            &["epic", "record-resolved"],
         ] {
             assert!(!scoped(arguments), "{arguments:?}");
         }

@@ -459,6 +459,23 @@ mod gitlab_epic_forge_tests {
             kind(forge.create_epic(&world.project, "t", "", cancel).await),
             EpicForgeErrorKind::PersonalNamespace
         );
+        // A named group never asks for the project's own namespace.
+        let in_group = GitLabEpicForge::new(&client).in_group(group.clone());
+        assert!(
+            in_group
+                .capabilities(&world.project, cancel)
+                .await
+                .expect("named group")
+                .epics
+        );
+        let created = in_group
+            .create_epic(&world.project, "Named", "", cancel)
+            .await
+            .expect("created in the named group");
+        assert!(matches!(
+            created.reference,
+            EpicRef::GitLab { group: ref home, .. } if home == group
+        ));
         stub.finish().expect("stub");
     }
 
