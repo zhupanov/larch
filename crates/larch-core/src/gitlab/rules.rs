@@ -43,15 +43,6 @@ pub fn unfenced_quick_action_line(body: &str) -> Option<usize> {
     // that container, so no further opener is trusted.
     let mut trust_openers = true;
     for (index, line) in markdown_lines(body).enumerate() {
-        // A first line of `---`, `+++`, or `;;;` opens GitLab front matter, which
-        // is not Markdown: a fence inside it opens nothing.
-        if index == 0
-            && ["---", "+++", ";;;"]
-                .iter()
-                .any(|delimiter| line.trim_start().starts_with(delimiter))
-        {
-            trust_openers = false;
-        }
         // Only up to three ASCII spaces may indent a closing fence. A tab, four
         // spaces, or other whitespace makes the line something else.
         let spaces = line.bytes().take_while(|byte| *byte == b' ').count();
@@ -321,9 +312,6 @@ mod tests {
             ("<div>\n```\n\n/merge", 4),
             ("<pre>\n\n```\n</pre>\n/merge\n```", 5),
             (">>>\n```\n>>>\n/merge\n```", 4),
-            ("---\n```\n---\n/merge\n```", 4),
-            ("+++toml\n```\n+++\n/merge\n```", 4),
-            (";;;\n```\n;;;\n/merge\n```", 4),
         ] {
             assert_eq!(
                 unfenced_quick_action_line(container),
