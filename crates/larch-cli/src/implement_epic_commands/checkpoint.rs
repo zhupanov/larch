@@ -5,7 +5,7 @@ use super::{
     CheckpointArgs, FileArgs, Outcome, Run, RunArgs, StartRunArgs, Verb,
     binding::{normalize_epic, with_forge},
     read_file,
-    steps::{park, step_op},
+    steps::{add_question, epic_and_children, park, step_op},
     watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, session_costs, trip_inputs},
 };
 use larch_core::implement_epic::{
@@ -510,33 +510,15 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
 }
 
 fn question(run: &Run, step: &str, why: &str) -> Result<(), String> {
-    let mut rows = run.waiting()?;
-    if rows.iter().any(|row| row.why == why) {
+    if run.waiting()?.iter().any(|row| row.why == why) {
         return Ok(());
     }
-    let given = run.read("questions").trim().parse().unwrap_or(0);
     let holds = if step == "-" {
         Vec::new()
     } else {
         vec![step.to_owned()]
     };
-    let added = waiting::add(
-        &mut rows,
-        WaitingKind::Question,
-        "",
-        &holds,
-        why,
-        &utc_now(),
-        given,
-    )?;
-    run.save_waiting(&rows)?;
-    if let Some(number) = waiting::question_number(&added.reference) {
-        run.write("questions", &format!("{number}\n"))?;
-    }
-    for log in &added.logs {
-        run.log(&log.step, &log.line)?;
-    }
-    Ok(())
+    add_question(run, &holds, why).map(drop)
 }
 
 pub fn sync_verb(args: &RunArgs) -> Verb {
@@ -649,14 +631,7 @@ pub async fn finish_epic(
 ) -> Result<Outcome, String> {
     let epic = run.epic();
     let table = run.table()?;
-    let view = forge
-        .read_epic(&epic)
-        .await
-        .map_err(|error| error.to_string())?;
-    let children = forge
-        .epic_children(&epic)
-        .await
-        .map_err(|error| error.to_string())?;
+    let (view, children) = epic_and_children(forge, &epic).await?;
     let mut lines = Vec::new();
     let mut open: Vec<String> = table
         .steps

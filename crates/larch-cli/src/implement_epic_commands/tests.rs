@@ -85,7 +85,7 @@ impl World {
     pub fn new(kind: ForgeKind, epic: &str) -> Self {
         let forge = Arc::new(FakeRunForge::new(kind));
         set_test_forge(Some(forge.clone() as Arc<dyn RunForge>));
-        let scratch = tempfile::tempdir().expect("scratch");
+        let scratch = tempfile::tempdir().expect("scratch"); // lint-tempfile-dir: ok a disposable run directory per test
         let dir = scratch.path().join("run");
         std::fs::create_dir_all(dir.join("steps")).expect("run dir");
         let run = Run { dir };

@@ -755,18 +755,7 @@ impl Run {
     }
 }
 
-/// Write `text` to `path` through a temporary file and a rename.
-///
-/// # Errors
-/// Names the path that could not be written.
-pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    fs::write(&temporary, text).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))
-}
+pub use crate::implement_commands::write_atomic;
 
 /// Read a file a caller named.
 ///

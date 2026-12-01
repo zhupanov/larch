@@ -36,11 +36,7 @@ fn items(value: &str) -> Vec<String> {
 /// Names a missing, duplicate, or malformed key.
 pub fn parse(text: &str, step: &str) -> Result<SkillHandback, String> {
     let mut fields = std::collections::BTreeMap::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let (key, value) = line
-            .split_once(':')
-            .ok_or_else(|| format!("`{line}` is not `key: value`"))?;
-        let key = key.trim();
+    for (key, value) in super::handback::key_value_lines(text)? {
         if ![
             "step",
             "finished",
@@ -54,10 +50,7 @@ pub fn parse(text: &str, step: &str) -> Result<SkillHandback, String> {
         {
             return Err(format!("unknown key `{key}`"));
         }
-        if fields
-            .insert(key.to_owned(), value.trim().to_owned())
-            .is_some()
-        {
+        if fields.insert(key.to_owned(), value.to_owned()).is_some() {
             return Err(format!("duplicate key `{key}`"));
         }
     }

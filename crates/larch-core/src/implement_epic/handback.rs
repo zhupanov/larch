@@ -90,11 +90,8 @@ type Fields = (BTreeMap<String, String>, Vec<String>, Vec<String>);
 fn key_values(text: &str) -> Result<Fields, String> {
     let mut single = BTreeMap::new();
     let (mut escalate, mut found) = (Vec::new(), Vec::new());
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let (key, value) = line
-            .split_once(':')
-            .ok_or_else(|| format!("`{line}` is not `key: value`"))?;
-        let (key, value) = (key.trim(), strip_comment(value.trim()));
+    for (key, value) in key_value_lines(text)? {
+        let value = strip_comment(value);
         match key {
             "escalate" if value != "none" => escalate.push(value.to_owned()),
             "found" if value != "none" => found.push(value.to_owned()),
@@ -111,6 +108,21 @@ fn key_values(text: &str) -> Result<Fields, String> {
         return Err(format!("missing key `{missing}`"));
     }
     Ok((single, escalate, found))
+}
+
+/// Split every non-blank line of a hand-back into a trimmed key and value.
+///
+/// # Errors
+/// Names a line that is not `key: value`.
+pub(crate) fn key_value_lines(text: &str) -> Result<Vec<(&str, &str)>, String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            line.split_once(':')
+                .map(|(key, value)| (key.trim(), value.trim()))
+                .ok_or_else(|| format!("`{line}` is not `key: value`"))
+        })
+        .collect()
 }
 
 /// Drop a trailing `(first review only)`-style annotation an agent copied.

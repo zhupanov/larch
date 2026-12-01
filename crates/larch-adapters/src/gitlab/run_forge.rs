@@ -1,4 +1,4 @@
-//! The GitLab binding of `/implement-epic`'s [`RunForge`] (#9096).
+//! The GitLab binding of `/implement-epic`'s `RunForge` (#9096).
 //!
 //! The epic is a group work item; its children are issues in the group's
 //! projects. A child's status is its lifecycle (status widget, else labels)
@@ -14,8 +14,8 @@ use super::{
 };
 use crate::github::LiveMutationRequest;
 use larch_core::{
-    IssueMutationField, IssueMutationRequest, ProcessCancellation,
-    epic_forge::{EpicForge, ItemCloser},
+    ProcessCancellation,
+    epic_forge::EpicForge,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
         GitLabAccessLevel, GitLabCiStatus, GitLabDetailedMergeStatus, GitLabError, GitLabErrorKind,
@@ -28,8 +28,7 @@ use larch_core::{
         ci::{Check, CheckState, Conclusion, gitlab_fetch_failed},
         forge::{
             Branch, ChangeRequest, ChangeState, Closer, Comment, EpicView, Failure, FailureKind,
-            ForgeKind, Issue, MergeResult, Mergeability, RepoSettings, RunForge, RunFuture,
-            UpdateResult,
+            ForgeKind, Issue, MergeResult, Mergeability, RepoSettings, UpdateResult,
         },
         landing::{Change, parse_patch},
         ops::ChildStatus,
@@ -37,7 +36,7 @@ use larch_core::{
         settings::MergeMethod,
     },
 };
-use std::{collections::BTreeMap, collections::BTreeSet, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 /// The operator invoked `/implement-epic` (section 1).
 const AUTHORIZATION: LiveMutationRequest<'static> = LiveMutationRequest {
@@ -205,7 +204,7 @@ impl<'a> GitLabRunForge<'a> {
             .is_some_and(|member| member.access_level >= GitLabAccessLevel::DEVELOPER)
     }
 
-    async fn issue(&self, reference: &str) -> Result<Issue, Failure> {
+    async fn read_issue(&self, reference: &str) -> Result<Issue, Failure> {
         let (project, iid) = issue_parts(reference)?;
         let item = self
             .client
@@ -550,469 +549,383 @@ pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
     }
 }
 
-impl RunForge for GitLabRunForge<'_> {
-    fn kind(&self) -> ForgeKind {
-        ForgeKind::GitLab
-    }
-
-    fn read_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, EpicView> {
-        Box::pin(async move {
-            let (group, iid) = epic_parts(epic)?;
-            let item = GitLabEpicForge::new(self.client)
-                .read_epic(
-                    &EpicRef::GitLab {
-                        group: group.clone(),
-                        iid,
-                    },
-                    self.cancellation,
-                )
-                .await
-                .map_err(other)?;
-            Ok(EpicView {
-                reference: epic.to_owned(),
-                title: item.title,
-                body: item.body,
-                open: item.state == larch_core::epic_forge::ItemState::Open,
-                url: format!("{}/groups/{group}/-/epics/{iid}", self.origin()),
-            })
-        })
-    }
-
-    fn write_epic_body<'a>(
-        &'a self,
-        epic: &'a str,
-        before: &'a str,
-        after: &'a str,
-    ) -> RunFuture<'a, ()> {
-        Box::pin(async move {
-            let (group, iid) = epic_parts(epic)?;
-            let snapshot = self
-                .owner()
-                .read_snapshot(&group, iid, self.cancellation)
-                .await
-                .map_err(other)?;
-            if snapshot.body != before {
-                return Err(Failure::new(
-                    FailureKind::Conflict,
-                    "the epic description changed since it was read",
-                ));
-            }
-            let request = IssueMutationRequest {
-                repository: group,
-                issue: iid,
-                expected_updated_at: snapshot.updated_at,
-                expected_state: snapshot.state,
-                fields: BTreeSet::from([IssueMutationField::Body]),
-                title: None,
-                body: Some(after.to_owned()),
-                labels: None,
-                marker: None,
-                lease: None,
-            };
-            self.owner()
-                .apply(self.cancellation, &AUTHORIZATION, &request)
-                .await
-                .map(|_| ())
-                .map_err(other)
-        })
-    }
-
-    fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>> {
-        Box::pin(async move {
-            let (group, iid) = epic_parts(epic)?;
-            let children = GitLabEpicForge::new(self.client)
-                .list_children(&EpicRef::GitLab { group, iid }, self.cancellation)
-                .await
-                .map_err(other)?;
-            let mut issues = Vec::new();
-            for leaf in children.leaves {
-                issues.push(self.issue(&leaf.reference.to_string()).await?);
-            }
-            Ok(issues)
-        })
-    }
-
-    fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
-        Box::pin(async move {
-            let (group, iid) = epic_parts(epic)?;
-            let (project, child) = issue_parts(issue)?;
-            GitLabEpicForge::new(self.client)
-                .add_child(
-                    &EpicRef::GitLab { group, iid },
-                    &EpicChildRef::GitLab {
-                        project,
-                        iid: child,
-                    },
-                    self.cancellation,
-                )
-                .await
-                .map(|_| ())
-                .map_err(other)
-        })
-    }
-
-    fn remove_child<'a>(&'a self, _epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
-        Box::pin(async move {
-            let (project, iid) = issue_parts(issue)?;
-            let id = self
-                .client
-                .issue_work_item_id(&project, iid, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))?;
-            let mut update = GitLabWorkItemUpdate::new(id);
-            update.parent = Some(None);
-            self.client
-                .update_work_item(&update, self.cancellation)
-                .await
-                .map(|_| ())
-                .map_err(|error| failure(&error))
-        })
-    }
-
-    fn close_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, ()> {
-        Box::pin(async move {
-            let (group, iid) = epic_parts(epic)?;
-            GitLabEpicForge::new(self.client)
-                .close_epic(&EpicRef::GitLab { group, iid }, self.cancellation)
-                .await
-                .map(|_| ())
-                .map_err(other)
-        })
-    }
-
-    fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue> {
-        Box::pin(self.issue(issue))
-    }
-
-    fn set_status<'a>(&'a self, issue: &'a str, status: ChildStatus) -> RunFuture<'a, ()> {
-        Box::pin(self.status(issue, status))
-    }
-
-    fn closed_by<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Option<Closer>> {
-        Box::pin(async move {
-            let (project, iid) = issue_parts(issue)?;
-            let closer = GitLabEpicForge::new(self.client)
-                .closed_by(&EpicChildRef::GitLab { project, iid }, self.cancellation)
-                .await
-                .map_err(other)?;
-            Ok(closer.map(|closer| match closer {
-                ItemCloser::ChangeRequest { reference } => Closer::Change(reference),
-                ItemCloser::Commit { .. } | ItemCloser::Other => Closer::Other,
-            }))
-        })
-    }
-
-    fn create_issue<'a>(
-        &'a self,
-        project_path: &'a str,
-        title: &'a str,
-        body: &'a str,
-        labels: &'a [String],
-    ) -> RunFuture<'a, String> {
-        Box::pin(async move {
-            let request = GitLabIssueCreateRequest {
-                project: project(project_path)?,
-                title: title.to_owned(),
-                body: body.to_owned(),
-                labels: labels.to_vec(),
-                assign_authenticated_user: false,
-            };
-            let created = self
-                .owner()
-                .create(self.cancellation, &AUTHORIZATION, &request)
-                .await
-                .map_err(|error| other(error.message()))?;
-            Ok(format!("{project_path}#{}", created.number))
-        })
-    }
-
-    fn find_open_issue<'a>(
-        &'a self,
-        project_path: &'a str,
-        title: &'a str,
-    ) -> RunFuture<'a, Option<String>> {
-        Box::pin(async move {
-            let page = self
-                .client
-                .newest_open_issues(&project(project_path)?, 100, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))?;
-            Ok(page
-                .issues
-                .iter()
-                .find(|issue| issue.title == title)
-                .map(|issue| format!("{project_path}#{}", issue.iid)))
-        })
-    }
-
-    fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
-        Box::pin(self.notes(target))
-    }
-
-    fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
-        Box::pin(async move {
-            if target.contains('&') {
-                let id = self.epic_id(target).await?;
-                return self
-                    .client
-                    .create_work_item_note(id, body, self.cancellation)
-                    .await
-                    .map_err(|error| failure(&error));
-            }
-            let (project, iid) = issue_parts(target)?;
-            let note = if target.contains('!') {
-                self.client
-                    .create_merge_request_note(&project, iid, body, self.cancellation)
-                    .await
-            } else {
-                self.client
-                    .create_issue_note(&project, iid, body, self.cancellation)
-                    .await
-            }
-            .map_err(|error| failure(&error))?;
-            Ok(note.id.to_string())
-        })
-    }
-
-    fn edit_comment<'a>(
-        &'a self,
-        target: &'a str,
-        id: &'a str,
-        body: &'a str,
-    ) -> RunFuture<'a, ()> {
-        Box::pin(async move {
-            if target.contains('&') {
-                return self
-                    .client
-                    .update_work_item_note(id, body, self.cancellation)
-                    .await
-                    .map_err(|error| failure(&error));
-            }
-            if target.contains('!') {
-                return Err(other("merge request notes are never edited"));
-            }
-            let (project, iid) = issue_parts(target)?;
-            let note = id.parse::<u64>().map_err(other)?;
-            self.client
-                .update_issue_note(&project, iid, note, body, self.cancellation)
-                .await
-                .map(|_| ())
-                .map_err(|error| failure(&error))
-        })
-    }
-
-    fn read_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ChangeRequest> {
-        Box::pin(self.change(change))
-    }
-
-    fn find_change<'a>(
-        &'a self,
-        project_path: &'a str,
-        branch: &'a str,
-    ) -> RunFuture<'a, Option<ChangeRequest>> {
-        Box::pin(async move {
-            let requests = self
-                .client
-                .open_merge_requests_from(&project(project_path)?, branch, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))?;
-            Ok(requests
-                .first()
-                .map(|request| change_view(&format!("{project_path}!{}", request.iid), request)))
-        })
-    }
-
-    fn create_change<'a>(
-        &'a self,
-        project_path: &'a str,
-        branch: &'a str,
-        title: &'a str,
-        body: &'a str,
-        draft: bool,
-        labels: &'a [String],
-    ) -> RunFuture<'a, ChangeRequest> {
-        Box::pin(async move {
-            let path = project(project_path)?;
-            let settings = self
-                .client
-                .project(&path, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))?;
-            let request = GitLabMergeRequestCreate {
-                source_branch: branch.to_owned(),
-                target_branch: settings.default_branch.unwrap_or_else(|| "main".to_owned()),
-                title: if draft {
-                    format!("Draft: {title}")
-                } else {
-                    title.to_owned()
+/// The `RunForge` operations, boxed by `impl_run_forge!`.
+impl GitLabRunForge<'_> {
+    async fn read_epic(&self, epic: &str) -> Result<EpicView, Failure> {
+        let (group, iid) = epic_parts(epic)?;
+        let item = GitLabEpicForge::new(self.client)
+            .read_epic(
+                &EpicRef::GitLab {
+                    group: group.clone(),
+                    iid,
                 },
-                description: Some(body.to_owned()),
-                labels: labels.to_vec(),
-                squash: None,
-                remove_source_branch: None,
-            };
-            let created = self
-                .client
-                .create_merge_request(&path, &request, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))?;
-            Ok(change_view(
-                &format!("{project_path}!{}", created.iid),
-                &created,
-            ))
+                self.cancellation,
+            )
+            .await
+            .map_err(other)?;
+        Ok(EpicView {
+            reference: epic.to_owned(),
+            title: item.title,
+            body: item.body,
+            open: item.state == larch_core::epic_forge::ItemState::Open,
+            url: format!("{}/groups/{group}/-/epics/{iid}", self.origin()),
         })
     }
 
-    fn diff<'a>(
-        &'a self,
-        project_path: &'a str,
-        base: &'a str,
-        head: &'a str,
-    ) -> RunFuture<'a, Change> {
-        Box::pin(async move {
-            let compare = self
+    async fn write_epic_body(&self, epic: &str, before: &str, after: &str) -> Result<(), Failure> {
+        let (group, iid) = epic_parts(epic)?;
+        let snapshot = self
+            .owner()
+            .read_snapshot(&group, iid, self.cancellation)
+            .await
+            .map_err(other)?;
+        let request = larch_core::implement_epic::forge::body_write(&snapshot, before, after)?;
+        self.owner()
+            .apply(self.cancellation, &AUTHORIZATION, &request)
+            .await
+            .map(|_| ())
+            .map_err(other)
+    }
+
+    async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {
+        let (group, iid) = epic_parts(epic)?;
+        let children = GitLabEpicForge::new(self.client)
+            .list_children(&EpicRef::GitLab { group, iid }, self.cancellation)
+            .await
+            .map_err(other)?;
+        let mut issues = Vec::new();
+        for leaf in children.leaves {
+            issues.push(self.read_issue(&leaf.reference.to_string()).await?);
+        }
+        Ok(issues)
+    }
+
+    async fn add_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {
+        let (group, iid) = epic_parts(epic)?;
+        let (project, child) = issue_parts(issue)?;
+        GitLabEpicForge::new(self.client)
+            .add_child(
+                &EpicRef::GitLab { group, iid },
+                &EpicChildRef::GitLab {
+                    project,
+                    iid: child,
+                },
+                self.cancellation,
+            )
+            .await
+            .map(|_| ())
+            .map_err(other)
+    }
+
+    async fn remove_child(&self, _epic: &str, issue: &str) -> Result<(), Failure> {
+        let (project, iid) = issue_parts(issue)?;
+        let id = self
+            .client
+            .issue_work_item_id(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let mut update = GitLabWorkItemUpdate::new(id);
+        update.parent = Some(None);
+        self.client
+            .update_work_item(&update, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(&error))
+    }
+
+    async fn close_epic(&self, epic: &str) -> Result<(), Failure> {
+        let (group, iid) = epic_parts(epic)?;
+        GitLabEpicForge::new(self.client)
+            .close_epic(&EpicRef::GitLab { group, iid }, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(other)
+    }
+
+    async fn set_status(&self, issue: &str, status: ChildStatus) -> Result<(), Failure> {
+        self.status(issue, status).await
+    }
+
+    async fn closed_by(&self, issue: &str) -> Result<Option<Closer>, Failure> {
+        let (project, iid) = issue_parts(issue)?;
+        let closer = GitLabEpicForge::new(self.client)
+            .closed_by(&EpicChildRef::GitLab { project, iid }, self.cancellation)
+            .await
+            .map_err(other)?;
+        Ok(closer.map(Closer::from))
+    }
+
+    async fn create_issue(
+        &self,
+        project_path: &str,
+        title: &str,
+        body: &str,
+        labels: &[String],
+    ) -> Result<String, Failure> {
+        let request = GitLabIssueCreateRequest {
+            project: project(project_path)?,
+            title: title.to_owned(),
+            body: body.to_owned(),
+            labels: labels.to_vec(),
+            assign_authenticated_user: false,
+        };
+        let created = self
+            .owner()
+            .create(self.cancellation, &AUTHORIZATION, &request)
+            .await
+            .map_err(|error| other(error.message()))?;
+        Ok(format!("{project_path}#{}", created.number))
+    }
+
+    async fn find_open_issue(
+        &self,
+        project_path: &str,
+        title: &str,
+    ) -> Result<Option<String>, Failure> {
+        let page = self
+            .client
+            .newest_open_issues(&project(project_path)?, 100, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(page
+            .issues
+            .iter()
+            .find(|issue| issue.title == title)
+            .map(|issue| format!("{project_path}#{}", issue.iid)))
+    }
+
+    async fn comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {
+        self.notes(target).await
+    }
+
+    async fn post_comment(&self, target: &str, body: &str) -> Result<String, Failure> {
+        if target.contains('&') {
+            let id = self.epic_id(target).await?;
+            return self
                 .client
-                .compare(&project(project_path)?, base, head, self.cancellation)
+                .create_work_item_note(id, body, self.cancellation)
                 .await
-                .map_err(|error| failure(&error))?;
-            Ok(compare
-                .diffs
-                .iter()
-                .map(|diff| (diff.new_path.clone(), parse_patch(&diff.diff)))
-                .collect())
-        })
-    }
-
-    fn checks<'a>(&'a self, project_path: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>> {
-        Box::pin(async move { self.pipeline_checks(&project(project_path)?, sha).await })
-    }
-
-    fn retry_job<'a>(&'a self, project_path: &'a str, job: &'a str) -> RunFuture<'a, ()> {
-        Box::pin(async move {
-            let job = job.parse::<u64>().map_err(other)?;
+                .map_err(|error| failure(&error));
+        }
+        let (project, iid) = issue_parts(target)?;
+        let note = if target.contains('!') {
             self.client
-                .retry_job(&project(project_path)?, job, self.cancellation)
+                .create_merge_request_note(&project, iid, body, self.cancellation)
                 .await
-                .map(|_| ())
-                .map_err(|error| failure(&error))
-        })
+        } else {
+            self.client
+                .create_issue_note(&project, iid, body, self.cancellation)
+                .await
+        }
+        .map_err(|error| failure(&error))?;
+        Ok(note.id.to_string())
     }
 
-    fn base_durations<'a>(
-        &'a self,
-        project_path: &'a str,
-        branch: &'a str,
-    ) -> RunFuture<'a, BTreeMap<String, u64>> {
-        Box::pin(async move { self.durations(&project(project_path)?, branch).await })
-    }
-
-    fn settings<'a>(&'a self, project_path: &'a str) -> RunFuture<'a, RepoSettings> {
-        Box::pin(async move {
-            let settings = self
+    async fn edit_comment(&self, target: &str, id: &str, body: &str) -> Result<(), Failure> {
+        if target.contains('&') {
+            return self
                 .client
-                .project(&project(project_path)?, self.cancellation)
+                .update_work_item_note(id, body, self.cancellation)
                 .await
-                .map_err(|error| failure(&error))?;
-            Ok(RepoSettings {
-                default_branch: settings
-                    .default_branch
-                    .clone()
-                    .unwrap_or_else(|| "main".to_owned()),
-                methods: project_methods(&settings.merge_method),
-                requires_checks: settings.only_allow_merge_if_pipeline_succeeds,
-                merge_without_checks: !settings.only_allow_merge_if_pipeline_succeeds,
-                clone_url: format!("{}/{project_path}.git", self.origin()),
-            })
+                .map_err(|error| failure(&error));
+        }
+        if target.contains('!') {
+            return Err(other("merge request notes are never edited"));
+        }
+        let (project, iid) = issue_parts(target)?;
+        let note = id.parse::<u64>().map_err(other)?;
+        self.client
+            .update_issue_note(&project, iid, note, body, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(&error))
+    }
+
+    async fn read_change(&self, change: &str) -> Result<ChangeRequest, Failure> {
+        self.change(change).await
+    }
+
+    async fn find_change(
+        &self,
+        project_path: &str,
+        branch: &str,
+    ) -> Result<Option<ChangeRequest>, Failure> {
+        let requests = self
+            .client
+            .open_merge_requests_from(&project(project_path)?, branch, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(requests
+            .first()
+            .map(|request| change_view(&format!("{project_path}!{}", request.iid), request)))
+    }
+
+    async fn create_change(
+        &self,
+        project_path: &str,
+        branch: &str,
+        title: &str,
+        body: &str,
+        draft: bool,
+        labels: &[String],
+    ) -> Result<ChangeRequest, Failure> {
+        let path = project(project_path)?;
+        let settings = self
+            .client
+            .project(&path, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let request = GitLabMergeRequestCreate {
+            source_branch: branch.to_owned(),
+            target_branch: settings.default_branch.unwrap_or_else(|| "main".to_owned()),
+            title: if draft {
+                format!("Draft: {title}")
+            } else {
+                title.to_owned()
+            },
+            description: Some(body.to_owned()),
+            labels: labels.to_vec(),
+            squash: None,
+            remove_source_branch: None,
+        };
+        let created = self
+            .client
+            .create_merge_request(&path, &request, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(change_view(
+            &format!("{project_path}!{}", created.iid),
+            &created,
+        ))
+    }
+
+    async fn diff(&self, project_path: &str, base: &str, head: &str) -> Result<Change, Failure> {
+        let compare = self
+            .client
+            .compare(&project(project_path)?, base, head, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(compare
+            .diffs
+            .iter()
+            .map(|diff| (diff.new_path.clone(), parse_patch(&diff.diff)))
+            .collect())
+    }
+
+    async fn checks(&self, project_path: &str, sha: &str) -> Result<Vec<Check>, Failure> {
+        async move { self.pipeline_checks(&project(project_path)?, sha).await }.await
+    }
+
+    async fn retry_job(&self, project_path: &str, job: &str) -> Result<(), Failure> {
+        let job = job.parse::<u64>().map_err(other)?;
+        self.client
+            .retry_job(&project(project_path)?, job, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(&error))
+    }
+
+    async fn base_durations(
+        &self,
+        project_path: &str,
+        branch: &str,
+    ) -> Result<BTreeMap<String, u64>, Failure> {
+        async move { self.durations(&project(project_path)?, branch).await }.await
+    }
+
+    async fn settings(&self, project_path: &str) -> Result<RepoSettings, Failure> {
+        let settings = self
+            .client
+            .project(&project(project_path)?, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(RepoSettings {
+            default_branch: settings
+                .default_branch
+                .clone()
+                .unwrap_or_else(|| "main".to_owned()),
+            methods: project_methods(&settings.merge_method),
+            requires_checks: settings.only_allow_merge_if_pipeline_succeeds,
+            merge_without_checks: !settings.only_allow_merge_if_pipeline_succeeds,
+            clone_url: format!("{}/{project_path}.git", self.origin()),
         })
     }
 
-    fn update_branch<'a>(
-        &'a self,
-        change: &'a str,
-        head: &'a str,
+    async fn update_branch(
+        &self,
+        change: &str,
+        head: &str,
         may_rebase: bool,
-    ) -> RunFuture<'a, UpdateResult> {
-        Box::pin(self.update(change, head, may_rebase))
+    ) -> Result<UpdateResult, Failure> {
+        self.update(change, head, may_rebase).await
     }
 
-    fn mark_ready<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {
-        Box::pin(async move {
-            let (project, iid) = issue_parts(change)?;
-            self.client
-                .set_merge_request_draft(&project, iid, false, self.cancellation)
-                .await
-                .map(|_| ())
-                .map_err(|error| failure(&error))
-        })
+    async fn mark_ready(&self, change: &str) -> Result<(), Failure> {
+        let (project, iid) = issue_parts(change)?;
+        self.client
+            .set_merge_request_draft(&project, iid, false, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(&error))
     }
 
-    fn merge<'a>(
-        &'a self,
-        change: &'a str,
-        head: &'a str,
+    async fn merge(
+        &self,
+        change: &str,
+        head: &str,
         _method: MergeMethod,
-    ) -> RunFuture<'a, MergeResult> {
-        Box::pin(self.merge_change(change, head, false))
+    ) -> Result<MergeResult, Failure> {
+        self.merge_change(change, head, false).await
     }
 
-    fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, MergeResult> {
-        Box::pin(self.merge_change(change, head, true))
+    async fn enqueue(&self, change: &str, head: &str) -> Result<MergeResult, Failure> {
+        self.merge_change(change, head, true).await
     }
 
-    fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {
-        Box::pin(async move {
-            let (project, iid) = issue_parts(change)?;
-            self.client
-                .close_merge_request(&project, iid, self.cancellation)
-                .await
-                .map(|_| ())
-                .map_err(|error| failure(&error))
-        })
+    async fn close_change(&self, change: &str) -> Result<(), Failure> {
+        let (project, iid) = issue_parts(change)?;
+        self.client
+            .close_merge_request(&project, iid, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(&error))
     }
 
-    fn branch<'a>(&'a self, project_path: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>> {
-        Box::pin(async move {
-            let path = project(project_path)?;
-            match self.client.branch(&path, name, self.cancellation).await {
-                Ok(branch) => {
-                    let settings = self
-                        .client
-                        .project(&path, self.cancellation)
-                        .await
-                        .map_err(|error| failure(&error))?;
-                    Ok(Some(Branch {
-                        protected: branch.protected,
-                        default: settings.default_branch.as_deref() == Some(name),
-                    }))
-                }
-                Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
-                Err(error) => Err(failure(&error)),
+    async fn branch(&self, project_path: &str, name: &str) -> Result<Option<Branch>, Failure> {
+        let path = project(project_path)?;
+        match self.client.branch(&path, name, self.cancellation).await {
+            Ok(branch) => {
+                let settings = self
+                    .client
+                    .project(&path, self.cancellation)
+                    .await
+                    .map_err(|error| failure(&error))?;
+                Ok(Some(Branch {
+                    protected: branch.protected,
+                    default: settings.default_branch.as_deref() == Some(name),
+                }))
             }
-        })
+            Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
+            Err(error) => Err(failure(&error)),
+        }
     }
 
-    fn delete_branch<'a>(&'a self, project_path: &'a str, name: &'a str) -> RunFuture<'a, ()> {
-        Box::pin(async move {
-            self.client
-                .delete_branch(&project(project_path)?, name, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))
-        })
+    async fn delete_branch(&self, project_path: &str, name: &str) -> Result<(), Failure> {
+        self.client
+            .delete_branch(&project(project_path)?, name, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))
     }
 
-    fn commit_tags<'a>(
-        &'a self,
-        project_path: &'a str,
-        sha: &'a str,
-    ) -> RunFuture<'a, Vec<String>> {
-        Box::pin(async move {
-            self.client
-                .commit_tags(&project(project_path)?, sha, self.cancellation)
-                .await
-                .map_err(|error| failure(&error))
-        })
+    async fn commit_tags(&self, project_path: &str, sha: &str) -> Result<Vec<String>, Failure> {
+        self.client
+            .commit_tags(&project(project_path)?, sha, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))
     }
 }
+
+larch_core::impl_run_forge!(GitLabRunForge<'_>, ForgeKind::GitLab);
 
 #[cfg(test)]
 mod tests;

@@ -5,8 +5,7 @@ use super::{
     Outcome, ReformatRecordArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
     landing::ci_wait,
-    read_file,
-    steps::step_op,
+    steps::{add_question, step_op},
 };
 use crate::child_process::bounded_request_in;
 use larch_adapters::{
@@ -22,8 +21,7 @@ use larch_core::{
         forge::{ChangeState, RunForge},
         ops::{ChildStatus, Op},
         reformat::{self, Command, Verdict},
-        table::{StepKind, StepState, WaitingKind, project_of, reference_parts},
-        utc_now, waiting,
+        table::{StepKind, StepState, project_of, reference_parts},
     },
 };
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
@@ -370,24 +368,10 @@ async fn trusted_body(
         .await
         .map_err(|error| error.to_string())?;
     if !item.author_trusted || !item.editor_trusted {
-        let mut rows = run.waiting()?;
-        let given = run.read("questions").trim().parse().unwrap_or(0);
         let why =
             format!("{issue}'s block was written by an account without write access: run it?");
-        let added = waiting::add(
-            &mut rows,
-            WaitingKind::Question,
-            "",
-            &[name.to_owned()],
-            &why,
-            &utc_now(),
-            given,
-        )?;
-        run.save_waiting(&rows)?;
-        if let Some(number) = waiting::question_number(&added.reference) {
-            run.write("questions", &format!("{number}\n"))?;
-        }
-        return Ok(Err(format!("held {} untrusted block", added.reference)));
+        let reference = add_question(run, &[name.to_owned()], &why)?;
+        return Ok(Err(format!("held {reference} untrusted block")));
     }
     Ok(Ok((issue, item)))
 }
@@ -597,11 +581,7 @@ pub async fn reformat_settle(
     name: &str,
     output: &str,
 ) -> Result<Vec<String>, String> {
-    let last = output
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
+    let last = super::landing::last_line(output);
     let verdict = Verdict::parse(last).ok_or_else(|| format!("`{last}` is no reformat verdict"))?;
     let green = output
         .lines()
@@ -670,13 +650,12 @@ pub fn reformat_check(args: &StepOnlyArgs) -> Verb {
 }
 
 pub fn reformat_record(args: &ReformatRecordArgs) -> Verb {
-    let run = Run::open(&args.run)?;
-    let output = read_file(&args.file)?;
-    with_forge(&run.epic(), async |forge, _| {
-        Ok(Outcome::ok(
-            reformat_settle(forge, &run, &args.step, &output).await?,
-        ))
-    })
+    super::landing::record_file(
+        &args.run,
+        &args.step,
+        &args.file,
+        super::landing::Recorded::Reformat,
+    )
 }
 
 async fn fact(forge: &dyn RunForge, action: &Action) -> Result<Fact, String> {
@@ -749,21 +728,11 @@ pub async fn run_chore(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Ou
         }
     }
     if !refusals.is_empty() {
-        let mut rows = run.waiting()?;
-        let given = run.read("questions").trim().parse().unwrap_or(0);
-        let added = waiting::add(
-            &mut rows,
-            WaitingKind::Question,
-            "",
+        add_question(
+            run,
             &[name.to_owned()],
             &format!("chore refused: {}", refusals.join("; ")),
-            &utc_now(),
-            given,
         )?;
-        run.save_waiting(&rows)?;
-        if let Some(number) = waiting::question_number(&added.reference) {
-            run.write("questions", &format!("{number}\n"))?;
-        }
         refusals.push(format!("chore {name} 0 0"));
         return Ok(Outcome::with_code(refusals, 1));
     }

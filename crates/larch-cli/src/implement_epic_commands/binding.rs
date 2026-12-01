@@ -5,11 +5,10 @@
 //! [`RunForge`]; tests inject an in-memory forge and a clock that never sleeps.
 
 use crate::{
-    github_repository_resolution::{RemoteRepoResult, resolve_remote_repo},
     github_service::with_github_service,
     gitlab_service::{current_gitlab_origin, with_gitlab_client},
 };
-use larch_adapters::{GixRepository, github::GitHubRunForge, gitlab::GitLabRunForge};
+use larch_adapters::{github::GitHubRunForge, gitlab::GitLabRunForge};
 use larch_core::{
     forge::{EpicRef, Forge},
     gitlab::GitLabLifecycleConfig,
@@ -133,13 +132,8 @@ pub fn normalize_epic(text: &str) -> Result<String, String> {
             .map_err(|error| error.to_string());
     }
     if text.bytes().all(|byte| byte.is_ascii_digit()) && !text.is_empty() {
-        let origin = env::current_dir()
-            .ok()
-            .and_then(|directory| GixRepository::discover(&directory).ok())
-            .map(|local| resolve_remote_repo("origin", Some(&local)));
-        let Some(RemoteRepoResult::Ok { repo }) = origin else {
-            return Err("cannot resolve the origin repository for a bare epic number".to_owned());
-        };
+        let repo = crate::github_repository_resolution::ambient_repo()
+            .ok_or("cannot resolve the origin repository for a bare epic number")?;
         return Ok(format!("{repo}#{text}"));
     }
     let gitlab = larch_core::gitlab::GitLabReference::parse(text).is_ok() && text.contains('&');

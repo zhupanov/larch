@@ -1,168 +1,175 @@
-use super::*;
+#[cfg(test)]
+mod github_run_forge_tests {
+    use super::super::*;
 
-#[test]
-fn titles_carry_the_status() {
-    assert_eq!(
-        title_status("[IMPLEMENTING] Fix", true),
-        Some(ChildStatus::InProgress)
-    );
-    assert_eq!(title_status("[DONE] Fix", true), None);
-    assert_eq!(title_status("Fix", true), Some(ChildStatus::ToDo));
-    assert_eq!(title_status("Fix", false), None);
-    assert_eq!(
-        status_title("[IMPLEMENTING] Fix", ChildStatus::Done),
-        "[DONE] Fix"
-    );
-    assert_eq!(
-        status_title("[DONE] Fix", ChildStatus::InProgress),
-        "[IMPLEMENTING] Fix"
-    );
-    assert_eq!(status_title("[DONE] Fix", ChildStatus::ToDo), "Fix");
-    assert_eq!(status_title("Fix", ChildStatus::NotPlanned), "Fix");
-}
+    #[test]
+    fn titles_carry_the_status() {
+        assert_eq!(
+            title_status(&format!("{IMPLEMENTING_PREFIX}Fix"), true),
+            Some(ChildStatus::InProgress)
+        );
+        assert_eq!(title_status(&format!("{DONE_PREFIX}Fix"), true), None);
+        assert_eq!(title_status("Fix", true), Some(ChildStatus::ToDo));
+        assert_eq!(title_status("Fix", false), None);
+        assert_eq!(
+            status_title(&format!("{IMPLEMENTING_PREFIX}Fix"), ChildStatus::Done),
+            format!("{DONE_PREFIX}Fix")
+        );
+        assert_eq!(
+            status_title(&format!("{DONE_PREFIX}Fix"), ChildStatus::InProgress),
+            format!("{IMPLEMENTING_PREFIX}Fix")
+        );
+        assert_eq!(
+            status_title(&format!("{DONE_PREFIX}Fix"), ChildStatus::ToDo),
+            "Fix"
+        );
+        assert_eq!(status_title("Fix", ChildStatus::NotPlanned), "Fix");
+    }
 
-#[test]
-fn issues_map_with_their_trust() {
-    let value = json!({
-        "repository_url": "https://api.github.com/repos/o/r",
-        "number": 7,
-        "title": "[IMPLEMENTING] Do it",
-        "body": "B",
-        "state": "open",
-        "author_association": "MEMBER",
-        "labels": [{"name": "bug"}],
-        "html_url": "https://github.com/o/r/issues/7"
-    });
-    let issue = issue_view(&value);
-    assert_eq!(issue.reference, "o/r#7");
-    assert_eq!(issue.status, Some(ChildStatus::InProgress));
-    assert!(issue.author_trusted && issue.open);
-    assert_eq!(issue.labels, ["bug"]);
-    let stranger = issue_view(&json!({"state": "closed", "author_association": "NONE"}));
-    assert!(!stranger.author_trusted && !stranger.open);
-    assert_eq!(stranger.reference, "");
-}
+    #[test]
+    fn issues_map_with_their_trust() {
+        let value = json!({
+            "repository_url": "https://api.github.com/repos/o/r",
+            "number": 7,
+            "title": format!("{IMPLEMENTING_PREFIX}Do it"),
+            "body": "B",
+            "state": "open",
+            "author_association": "MEMBER",
+            "labels": [{"name": "bug"}],
+            "html_url": "https://github.com/o/r/issues/7"
+        });
+        let issue = issue_view(&value);
+        assert_eq!(issue.reference, "o/r#7");
+        assert_eq!(issue.status, Some(ChildStatus::InProgress));
+        assert!(issue.author_trusted && issue.open);
+        assert_eq!(issue.labels, ["bug"]);
+        let stranger = issue_view(&json!({"state": "closed", "author_association": "NONE"}));
+        assert!(!stranger.author_trusted && !stranger.open);
+        assert_eq!(stranger.reference, "");
+    }
 
-#[test]
-fn merge_states_and_answers_map() {
-    assert_eq!(mergeability("clean", ""), Mergeability::Clean);
-    assert_eq!(mergeability("behind", ""), Mergeability::Behind);
-    assert_eq!(mergeability("dirty", ""), Mergeability::Conflict);
-    assert!(matches!(
-        mergeability("blocked", "REVIEW_REQUIRED"),
-        Mergeability::ReviewRequired(_)
-    ));
-    assert!(matches!(
-        mergeability("blocked", "CHANGES_REQUESTED"),
-        Mergeability::ReviewRequired(_)
-    ));
-    assert_eq!(mergeability("blocked", "APPROVED"), Mergeability::Pending);
-    assert_eq!(
-        merge_result(200, "", "abc1234"),
-        MergeResult::Merged("abc1234".to_owned())
-    );
-    assert_eq!(
-        merge_result(409, "Head branch was modified", ""),
-        MergeResult::HeadMoved
-    );
-    assert_eq!(
-        merge_result(405, "Merge commits are not allowed", ""),
-        MergeResult::MethodNotAllowed
-    );
-    assert!(matches!(
-        merge_result(405, "At least 1 approving review is required", ""),
-        MergeResult::ReviewRequired(_)
-    ));
-    assert!(matches!(
-        merge_result(405, "Pull Request is not mergeable", ""),
-        MergeResult::Conflict(_)
-    ));
-}
+    #[test]
+    fn merge_states_and_answers_map() {
+        assert_eq!(mergeability("clean", ""), Mergeability::Clean);
+        assert_eq!(mergeability("behind", ""), Mergeability::Behind);
+        assert_eq!(mergeability("dirty", ""), Mergeability::Conflict);
+        assert!(matches!(
+            mergeability("blocked", "REVIEW_REQUIRED"),
+            Mergeability::ReviewRequired(_)
+        ));
+        assert!(matches!(
+            mergeability("blocked", "CHANGES_REQUESTED"),
+            Mergeability::ReviewRequired(_)
+        ));
+        assert_eq!(mergeability("blocked", "APPROVED"), Mergeability::Pending);
+        assert_eq!(
+            merge_result(200, "", "abc1234"),
+            MergeResult::Merged("abc1234".to_owned())
+        );
+        assert_eq!(
+            merge_result(409, "Head branch was modified", ""),
+            MergeResult::HeadMoved
+        );
+        assert_eq!(
+            merge_result(405, "Merge commits are not allowed", ""),
+            MergeResult::MethodNotAllowed
+        );
+        assert!(matches!(
+            merge_result(405, "At least 1 approving review is required", ""),
+            MergeResult::ReviewRequired(_)
+        ));
+        assert!(matches!(
+            merge_result(405, "Pull Request is not mergeable", ""),
+            MergeResult::Conflict(_)
+        ));
+    }
 
-#[test]
-fn actions_jobs_classify_infrastructure_narrowly() {
-    let job = json!({
-        "id": 9,
-        "name": "test",
-        "status": "completed",
-        "conclusion": "failure",
-        "started_at": "2026-01-01T00:00:00Z",
-        "completed_at": "2026-01-01T00:02:00Z",
-        "html_url": "u",
-        "steps": [
+    #[test]
+    fn actions_jobs_classify_infrastructure_narrowly() {
+        let job = json!({
+            "id": 9,
+            "name": "test",
+            "status": "completed",
+            "conclusion": "failure",
+            "started_at": "2026-01-01T00:00:00Z",
+            "completed_at": "2026-01-01T00:02:00Z",
+            "html_url": "u",
+            "steps": [
+                {"name": "Set up job", "conclusion": "success"},
+                {"name": "Run actions/checkout@v4", "conclusion": "failure"}
+            ]
+        });
+        let check = job_check("ci", &job, &[]);
+        assert_eq!(check.infra.as_deref(), Some("source-fetch"));
+        assert_eq!(check.label(), "ci/test");
+        assert_eq!(
+            check
+                .completed
+                .zip(check.started)
+                .map(|(end, start)| end - start),
+            Some(120)
+        );
+        let code = json!({"id": 1, "name": "t", "status": "completed", "conclusion": "failure", "steps": [
             {"name": "Set up job", "conclusion": "success"},
-            {"name": "Run actions/checkout@v4", "conclusion": "failure"}
-        ]
-    });
-    let check = job_check("ci", &job, &[]);
-    assert_eq!(check.infra.as_deref(), Some("source-fetch"));
-    assert_eq!(check.label(), "ci/test");
-    assert_eq!(
-        check
-            .completed
-            .zip(check.started)
-            .map(|(end, start)| end - start),
-        Some(120)
-    );
-    let code = json!({"id": 1, "name": "t", "status": "completed", "conclusion": "failure", "steps": [
-        {"name": "Set up job", "conclusion": "success"},
-        {"name": "Run tests", "conclusion": "failure"}
-    ]});
-    assert_eq!(job_check("ci", &code, &[]).infra, None);
-    let lost = job_check(
-        "ci",
-        &code,
-        &["The runner has received a shutdown signal.".to_owned()],
-    );
-    assert_eq!(lost.infra.as_deref(), Some("runner-lost"));
-    assert_eq!(
-        job_check("ci", &json!({"status": "waiting"}), &[]).state,
-        CheckState::WaitingApproval
-    );
-    assert_eq!(
-        job_check("ci", &json!({"status": "queued"}), &[]).state,
-        CheckState::Pending
-    );
-    assert_eq!(
-        job_check("ci", &json!({"status": "in_progress"}), &[]).state,
-        CheckState::Running
-    );
-    let status =
-        status_check(&json!({"id": 3, "context": "deploy", "state": "error", "target_url": "t"}));
-    assert_eq!(status.state, CheckState::Done(Conclusion::Failure));
-    assert_eq!(
-        status_check(&json!({"state": "pending"})).state,
-        CheckState::Pending
-    );
-    let mut checks = vec![check, status];
-    mark_required(
-        &mut checks,
-        &BTreeSet::from(["deploy".to_owned(), "ci/test".to_owned()]),
-    );
-    assert!(checks.iter().all(|check| check.required));
-}
+            {"name": "Run tests", "conclusion": "failure"}
+        ]});
+        assert_eq!(job_check("ci", &code, &[]).infra, None);
+        let lost = job_check(
+            "ci",
+            &code,
+            &["The runner has received a shutdown signal.".to_owned()],
+        );
+        assert_eq!(lost.infra.as_deref(), Some("runner-lost"));
+        assert_eq!(
+            job_check("ci", &json!({"status": "waiting"}), &[]).state,
+            CheckState::WaitingApproval
+        );
+        assert_eq!(
+            job_check("ci", &json!({"status": "queued"}), &[]).state,
+            CheckState::Pending
+        );
+        assert_eq!(
+            job_check("ci", &json!({"status": "in_progress"}), &[]).state,
+            CheckState::Running
+        );
+        let status = status_check(
+            &json!({"id": 3, "context": "deploy", "state": "error", "target_url": "t"}),
+        );
+        assert_eq!(status.state, CheckState::Done(Conclusion::Failure));
+        assert_eq!(
+            status_check(&json!({"state": "pending"})).state,
+            CheckState::Pending
+        );
+        let mut checks = vec![check, status];
+        mark_required(
+            &mut checks,
+            &BTreeSet::from(["deploy".to_owned(), "ci/test".to_owned()]),
+        );
+        assert!(checks.iter().all(|check| check.required));
+    }
 
-#[test]
-fn references_split_and_failures_classify() {
-    assert!(parts("o/r#3").is_ok());
-    assert!(parts("nope").is_err());
-    assert!(repository("x").is_err());
-    let denied = status_failure(403, &json!({"message": "no"}), "/x");
-    assert_eq!(denied.kind, FailureKind::Denied);
-    assert_eq!(
-        status_failure(404, &Value::Null, "/x").kind,
-        FailureKind::NotFound
-    );
-    assert_eq!(
-        status_failure(409, &Value::Null, "/x").kind,
-        FailureKind::Conflict
-    );
-    assert_eq!(
-        status_failure(422, &Value::Null, "/x").kind,
-        FailureKind::Rejected
-    );
-    assert_eq!(
-        status_failure(500, &Value::Null, "/x").kind,
-        FailureKind::Other
-    );
+    #[test]
+    fn references_split_and_failures_classify() {
+        assert!(parts("o/r#3").is_ok());
+        assert!(parts("nope").is_err());
+        assert!(repository("x").is_err());
+        let denied = status_failure(403, &json!({"message": "no"}), "/x");
+        assert_eq!(denied.kind, FailureKind::Denied);
+        assert_eq!(
+            status_failure(404, &Value::Null, "/x").kind,
+            FailureKind::NotFound
+        );
+        assert_eq!(
+            status_failure(409, &Value::Null, "/x").kind,
+            FailureKind::Conflict
+        );
+        assert_eq!(
+            status_failure(422, &Value::Null, "/x").kind,
+            FailureKind::Rejected
+        );
+        assert_eq!(
+            status_failure(500, &Value::Null, "/x").kind,
+            FailureKind::Other
+        );
+    }
 }

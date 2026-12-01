@@ -34,14 +34,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
     let text = read_file(&args.file)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        let view = forge
-            .read_epic(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
-        let children = forge
-            .epic_children(&epic)
-            .await
-            .map_err(|error| error.to_string())?;
+        let (view, children) = epic_and_children(forge, &epic).await?;
         let chores: std::collections::BTreeSet<String> = children
             .iter()
             .filter(|child| chore::is_chore(&child.body))
@@ -167,14 +160,65 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     Ok(Outcome::ok(lines))
 }
 
+/// Read the epic and its children.
+///
+/// # Errors
+/// Fails on a forge error.
+pub async fn epic_and_children(
+    forge: &dyn RunForge,
+    epic: &str,
+) -> Result<
+    (
+        larch_core::implement_epic::forge::EpicView,
+        Vec<larch_core::implement_epic::forge::Issue>,
+    ),
+    String,
+> {
+    let view = forge
+        .read_epic(epic)
+        .await
+        .map_err(|error| error.to_string())?;
+    let children = forge
+        .epic_children(epic)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok((view, children))
+}
+
+/// Split one `key=value` argument through the shared KV codec.
+fn pair(text: &str) -> Result<(String, String), String> {
+    larch_core::parse_single_kv_row(text, larch_core::ParseOptions::legacy())
+        .map(|row| (row.key().to_owned(), row.value().to_owned()))
+        .ok_or_else(|| format!("`{text}` is not `key=value`"))
+}
+
+/// Add a question row holding `holds`, logging it and keeping the run's
+/// question counter.
+///
+/// # Errors
+/// Names the file that could not be written.
+pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, String> {
+    let mut rows = run.waiting()?;
+    let added = waiting::add(
+        &mut rows,
+        WaitingKind::Question,
+        "",
+        holds,
+        why,
+        &utc_now(),
+        questions_given(run),
+    )?;
+    run.save_waiting(&rows)?;
+    note_question(run, &added)?;
+    Ok(added.reference)
+}
+
 pub fn set(args: &SetArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let mut table = run.table()?;
     for field in &args.fields {
-        let (column, value) = field
-            .split_once('=')
-            .ok_or_else(|| format!("`{field}` is not `<column>=<value>`"))?;
-        set_field(&mut table, &args.step, column, value, args.force)?;
+        let (column, value) = pair(field)?;
+        set_field(&mut table, &args.step, &column, &value, args.force)?;
     }
     run.save_table(&table)?;
     Ok(Outcome::ok(vec![format!("set {}", args.step)]))
@@ -329,11 +373,9 @@ pub fn brief(args: &BriefArgs) -> Verb {
         .ok_or_else(|| format!("no step `{}`", args.step))?;
     let dir = run.step_dir(&args.step)?;
     let mut values: BTreeMap<String, String> = BTreeMap::new();
-    for pair in &args.values {
-        let (key, value) = pair
-            .split_once('=')
-            .ok_or_else(|| format!("`{pair}` is not `key=value`"))?;
-        values.insert(key.to_owned(), value.to_owned());
+    for text in &args.values {
+        let (key, value) = pair(text)?;
+        values.insert(key, value);
     }
     let context = args.context_file.as_deref().map(read_file).transpose()?;
     if let Some(text) = &context {
@@ -680,19 +722,11 @@ async fn file_found(
             .map_err(|error| error.to_string())?
     };
     if let Err(error) = forge.add_child(&epic, &issue).await {
-        let mut rows = run.waiting()?;
-        let why = format!("{issue} not adopted: {error}");
-        let added = waiting::add(
-            &mut rows,
-            WaitingKind::Question,
-            "",
+        add_question(
+            run,
             std::slice::from_ref(&args.step),
-            &why,
-            &utc_now(),
-            questions_given(run),
+            &format!("{issue} not adopted: {error}"),
         )?;
-        run.save_waiting(&rows)?;
-        note_question(run, &added)?;
         lines.push(format!(
             "differs {} {issue} not adopted: {error}",
             args.step

@@ -189,7 +189,7 @@ async fn acquire(
     line: &str,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let start = pace.now();
     let mut noted = start;
@@ -770,11 +770,7 @@ pub async fn record_landing(
     name: &str,
     output: &str,
 ) -> Result<Vec<String>, String> {
-    let last = output
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
+    let last = last_line(output);
     let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
     let mut table = run.table()?;
     let step = table
@@ -864,14 +860,40 @@ pub async fn record_landing(
     Ok(lines)
 }
 
-pub fn land_record(args: &LandRecordArgs) -> Verb {
-    let run = Run::open(&args.run)?;
-    let output = read_file(&args.file)?;
+/// The output files the driver records.
+#[derive(Clone, Copy)]
+pub enum Recorded {
+    Landing,
+    Reformat,
+}
+
+/// Record one output file of a landing or a reformat step.
+pub fn record_file(run: &Path, step: &str, file: &Path, kind: Recorded) -> Verb {
+    let run = Run::open(run)?;
+    let output = read_file(file)?;
     with_forge(&run.epic(), async |forge, _| {
-        Ok(Outcome::ok(
-            record_landing(forge, &run, &args.step, &output).await?,
-        ))
+        let lines = match kind {
+            Recorded::Landing => record_landing(forge, &run, step, &output).await?,
+            Recorded::Reformat => {
+                super::scripted::reformat_settle(forge, &run, step, &output).await?
+            }
+        };
+        Ok(Outcome::ok(lines))
     })
+}
+
+/// The last non-blank line of an output.
+#[must_use]
+pub fn last_line(output: &str) -> &str {
+    output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+}
+
+pub fn land_record(args: &LandRecordArgs) -> Verb {
+    record_file(&args.run, &args.step, &args.file, Recorded::Landing)
 }
 
 /// Wait for the default branch's CI on a merge commit (section 9.4).
