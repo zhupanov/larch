@@ -270,14 +270,6 @@ pub fn next(run: &Run) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
-/// The model each role runs on (section 3).
-const fn model(role: brief::Role) -> &'static str {
-    match role {
-        brief::Role::Reviewer => "fable",
-        _ => "opus",
-    }
-}
-
 /// The round a landing conflict or red CI left for a fixer, if any.
 fn fix_round(dir: &Path) -> Option<u32> {
     fs::read_to_string(dir.join("fix-round"))
@@ -472,7 +464,7 @@ pub fn brief(args: &BriefArgs) -> Verb {
     Ok(Outcome::ok(vec![
         format!("brief {}", path.display()),
         format!("description {description}"),
-        format!("model {}", model(role)),
+        "model opus".to_owned(),
         format!("prompt {}", brief::prompt_line(&path.display().to_string())),
     ]))
 }

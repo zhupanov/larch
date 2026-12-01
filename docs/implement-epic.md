@@ -12,7 +12,7 @@ The skill's prompts hold only the judgment calls. Every deterministic operation 
 | 2 | session agent (`references/session.md`) | Opus | `session <n>` |
 | 3 | step owner (`references/owner.md`) | Opus | `<step> own[ n]` |
 | 3 | skill-step agent (`references/skill-step.md`) | Opus | `<step> skill[ 2]` |
-| 4 | implementer, reviewer, fixer, checker | Opus; the reviewer Fable | `<step> implement[ n]`, `<step> review`, `<step> fix <n>`, `<step> check <n>` |
+| 4 | implementer, reviewer, fixer, checker | Opus | `<step> implement[ n]`, `<step> review`, `<step> fix <n>`, `<step> check <n>` |
 
 An agent is never resumed. Briefs are filled into files by `brief`, and an Agent call's prompt is one line pointing at the file. Level-4 briefs never ask for an agent; a unit test in `crates/larch-core/src/implement_epic/brief.rs` lints the shipped briefs for that and for the required sentences.
 
