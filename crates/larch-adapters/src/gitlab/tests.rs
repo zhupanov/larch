@@ -895,7 +895,11 @@ mod gitlab_tests {
                     "GET",
                     &path,
                     200,
-                    &merge_request_json("old", "checking", None),
+                    &merge_request_json("old", "checking", None).replacen(
+                        "\"draft\":false",
+                        "\"draft\":false,\"rebase_in_progress\":false",
+                        1,
+                    ),
                 ),
                 Exchange::new(
                     "GET",
@@ -1017,6 +1021,12 @@ mod gitlab_tests {
                 ),
                 Exchange::new(
                     "GET",
+                    &versions,
+                    200,
+                    r#"[{"id":2,"head_commit_sha":"head","created_at":"2026-01-02T00:00:00Z"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
                     P,
                     200,
                     r#"{"id":42,"path_with_namespace":"group/sub/project","default_branch":"main","merge_method":"merge","ci_config_path":"","auto_devops_enabled":false}"#,
@@ -1058,6 +1068,15 @@ mod gitlab_tests {
         );
         assert!(!pipeline.status.is_terminal());
 
+        let train = merge_request_with_pipeline(
+            "head",
+            r#"{"id":7,"sha":"train-commit","ref":"refs/merge-requests/7/train","status":"running","created_at":"2026-01-02T00:02:00Z"}"#,
+        );
+        let state = harness
+            .run(client.head_pipeline(&project(), &train, &NeverCancelled))
+            .expect("merge-train pipeline");
+        assert!(matches!(state.pipeline, GitLabHeadPipeline::Current(_)));
+
         let missing = merge_request_with_pipeline("head", "null");
         let state = harness
             .run(client.head_pipeline(&project(), &missing, &NeverCancelled))
@@ -1084,7 +1103,15 @@ mod gitlab_tests {
         harness
             .run(client.create_issue_note(&project(), 3, &body, &NeverCancelled))
             .expect("a fenced body is posted");
-        for hostile in ["/merge", "text\n /close", "```\nok\n```\n/approve"] {
+        for hostile in [
+            "/merge",
+            "text\n /close",
+            "```\nok\n```\n/approve",
+            "```a`b\n/merge\n```",
+            "\t```\n/merge\n```",
+            "\u{a0}```\n/merge\n```",
+            "ok\r/approve",
+        ] {
             assert_eq!(
                 error_kind(harness.run(client.create_issue_note(
                     &project(),
@@ -1654,6 +1681,24 @@ mod gitlab_tests {
             GitLabErrorKind::NoPermission
         );
         harness.finish();
+    }
+
+    #[test]
+    fn host_selection_prefers_the_setting_then_the_origin_remote() {
+        let origin = Some("git@gitlab.origin.example:group/project.git");
+        let explicit = std::env::var(larch_core::env::LARCH_GITLAB_HOST)
+            .ok()
+            .filter(|value| !value.trim().is_empty());
+        match explicit {
+            None => assert_eq!(
+                select_gitlab_host(origin).expect("origin host").name(),
+                "gitlab.origin.example"
+            ),
+            Some(explicit) => assert_eq!(
+                select_gitlab_host(origin).ok(),
+                GitLabHost::parse(&explicit).ok()
+            ),
+        }
     }
 
     #[test]

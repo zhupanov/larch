@@ -10,7 +10,7 @@ use larch_core::{
         GitLabIssueLinkType, GitLabJob, GitLabLinkedIssue, GitLabMember, GitLabMergeRequest,
         GitLabMergeRequestVersion, GitLabMergeStatusClass, GitLabNote, GitLabPipeline,
         GitLabProject, GitLabProjectPath, GitLabProtectedBranch, GitLabStateEvent,
-        GitLabStateEventInput, GitLabUser, match_head_pipeline,
+        GitLabStateEventInput, GitLabUser, match_head_pipeline, runs_on_merge_commit,
     },
 };
 use reqwest::{Method, StatusCode};
@@ -830,12 +830,11 @@ impl GitLabClient {
         cancellation: &dyn ProcessCancellation,
     ) -> Result<GitLabHeadPipelineState, GitLabError> {
         let head = merge_request.sha.as_deref().unwrap_or_default();
-        let merged_results = merge_request
+        let on_merge_commit = merge_request
             .head_pipeline
             .as_ref()
-            .and_then(|pipeline| pipeline.git_ref.as_deref())
-            .is_some_and(|git_ref| git_ref.starts_with("refs/merge-requests/"));
-        let versions = if merged_results {
+            .is_some_and(|pipeline| runs_on_merge_commit(merge_request.iid, pipeline));
+        let versions = if on_merge_commit {
             self.merge_request_versions(project, merge_request.iid, cancellation)
                 .await?
         } else {

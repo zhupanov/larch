@@ -15,9 +15,11 @@ file that owns it, and the fake-server tests that cover it. The
   `crates/larch-adapters/src/gitlab/graphql.rs` add typed operations on that
   client. REST paths, GraphQL documents, and the client never leave the
   adapter. Callers get `larch_core::gitlab` DTOs and a typed `GitLabError`.
-- `crates/larch-core/src/gitlab/` owns host selection, the transport policy,
+- `crates/larch-core/src/gitlab/` owns host parsing, the transport policy,
   addressing, DTOs, and pure rules (merge status classes, failure classes,
-  draft titles, quick-action safety, and head-pipeline matching).
+  quick-action safety, and head-pipeline matching).
+- `select_gitlab_host` in the adapter reads `LARCH_GITLAB_HOST`, else uses
+  the host of the `origin` remote URL its caller passes.
 
 `service-ownership` keeps the GitLab API roots (`/api/v4`, `/api/graphql`),
 GraphQL documents, and `reqwest` inside `crates/larch-adapters`. It allows one

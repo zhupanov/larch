@@ -29,7 +29,7 @@ pub use reference::{
 };
 pub use rules::{
     GitLabCiConfigSource, GitLabHeadPipeline, GitLabStatusNotFound, GitLabVersion,
-    MINIMUM_GITLAB_VERSION, fence_untrusted, is_draft_title, match_head_pipeline, ready_title,
+    MINIMUM_GITLAB_VERSION, fence_untrusted, match_head_pipeline, runs_on_merge_commit,
     select_status, unfenced_quick_action_line,
 };
 

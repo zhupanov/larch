@@ -1,5 +1,5 @@
-//! Pure GitLab rules: version support, draft titles, quick-action safety,
-//! status selection, and head-pipeline matching.
+//! Pure GitLab rules: version support, quick-action safety, status
+//! selection, and head-pipeline matching.
 
 use super::model::{GitLabMergeRequestVersion, GitLabPipeline, GitLabStatus};
 use std::{error::Error, fmt};
@@ -32,31 +32,6 @@ impl GitLabVersion {
     }
 }
 
-const DRAFT_PREFIXES: [&str; 3] = ["draft:", "[draft]", "(draft)"];
-
-/// Return whether a merge request title marks a draft (`Draft:`, `[Draft]`, `(Draft)`, any case).
-#[must_use]
-pub fn is_draft_title(title: &str) -> bool {
-    draft_prefix_len(title).is_some()
-}
-
-/// Return the title without its draft prefix, as marking the merge request ready would.
-#[must_use]
-pub fn ready_title(title: &str) -> &str {
-    draft_prefix_len(title).map_or(title, |length| title[length..].trim_start())
-}
-
-fn draft_prefix_len(title: &str) -> Option<usize> {
-    let trimmed = title.trim_start();
-    let offset = title.len() - trimmed.len();
-    DRAFT_PREFIXES.iter().find_map(|prefix| {
-        trimmed
-            .get(..prefix.len())
-            .filter(|head| head.eq_ignore_ascii_case(prefix))
-            .map(|_| offset + prefix.len())
-    })
-}
-
 /// Return the 1-based number of the first line that starts a quick action
 /// (`/merge`, `/close`, ...) outside a code fence, if any.
 ///
@@ -64,42 +39,62 @@ fn draft_prefix_len(title: &str) -> Option<usize> {
 #[must_use]
 pub fn unfenced_quick_action_line(body: &str) -> Option<usize> {
     let mut fence: Option<(u8, usize)> = None;
-    for (index, line) in body.lines().enumerate() {
-        let trimmed = line.trim_start();
-        // A fence indented four or more columns is an indented code line, not a fence.
-        let fence_line = (line.len() - trimmed.len() < 4)
-            .then(|| fence_marker(trimmed))
-            .flatten();
-        if let Some((marker, length)) = fence_line {
-            match fence {
-                None => fence = Some((marker, length)),
-                Some((open, open_length))
-                    if open == marker
-                        && length >= open_length
-                        && trimmed[length..].trim().is_empty() =>
-                {
-                    fence = None;
+    for (index, line) in markdown_lines(body).enumerate() {
+        // Only up to three ASCII spaces may indent a fence. A tab, four spaces,
+        // or other whitespace makes the line something else, never a fence.
+        let spaces = line.bytes().take_while(|byte| *byte == b' ').count();
+        let rest = &line[spaces..];
+        let fence_line = (spaces < 4).then(|| fence_marker(rest)).flatten();
+        match (fence, fence_line) {
+            (None, Some((marker, length))) => {
+                // A backtick fence's info string must not contain a backtick.
+                if marker != b'`' || !rest[length..].contains('`') {
+                    fence = Some((marker, length));
+                    continue;
                 }
-                Some(_) => {}
             }
-            continue;
+            (Some((open, open_length)), Some((marker, length)))
+                if open == marker && length >= open_length && rest[length..].trim().is_empty() =>
+            {
+                fence = None;
+                continue;
+            }
+            _ => {}
         }
-        if fence.is_none() && trimmed.starts_with('/') {
+        if fence.is_none() && line.trim_start().starts_with('/') {
             return Some(index + 1);
         }
     }
     None
 }
 
+/// Split on every Markdown line ending: `\r\n`, `\n`, or a bare `\r`.
+fn markdown_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let current = rest?;
+        let Some(end) = current.find(['\r', '\n']) else {
+            rest = None;
+            return Some(current);
+        };
+        let skip = if current[end..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        rest = Some(&current[end + skip..]).filter(|next| !next.is_empty());
+        Some(&current[..end])
+    })
+}
+
 /// Wrap text larch did not write in a code fence longer than any fence inside it,
 /// so none of its lines can run as a quick action.
 #[must_use]
 pub fn fence_untrusted(text: &str) -> String {
+    // Longer than any backtick run anywhere, so no line of the text can close it.
     let longest = text
-        .lines()
-        .filter_map(|line| fence_marker(line.trim_start()))
-        .filter(|(marker, _)| *marker == b'`')
-        .map(|(_, length)| length)
+        .split(|character| character != '`')
+        .map(str::len)
         .max()
         .unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
@@ -188,16 +183,18 @@ pub enum GitLabHeadPipeline {
     Current(GitLabPipeline),
     /// The pipeline belongs to an earlier head. Poll again.
     Stale(GitLabPipeline),
-    /// No pipeline. `ci_expected` says whether one is still to come.
+    /// No pipeline. The adapter's `GitLabHeadPipelineState::ci_expected`
+    /// says whether one is still to come.
     Missing,
 }
 
 /// Match a merge request's `head_pipeline` to its head `sha`.
 ///
 /// A branch or merge request pipeline is the head's when its `sha` equals the
-/// head. A merged-results pipeline (`refs/merge-requests/<iid>/merge`) runs on
-/// GitLab's merge commit, so it is the head's when it was created no earlier
-/// than the merge request version whose `head_commit_sha` is the head.
+/// head. A merged-results (`refs/merge-requests/<iid>/merge`) or merge-train
+/// (`refs/merge-requests/<iid>/train`) pipeline runs on a GitLab merge commit,
+/// so it is the head's when it was created no earlier than the merge request
+/// version whose `head_commit_sha` is the head.
 #[must_use]
 pub fn match_head_pipeline(
     merge_request_iid: u64,
@@ -208,8 +205,7 @@ pub fn match_head_pipeline(
     let Some(pipeline) = head_pipeline else {
         return GitLabHeadPipeline::Missing;
     };
-    let merged_results_ref = format!("refs/merge-requests/{merge_request_iid}/merge");
-    let current = if pipeline.git_ref.as_deref() == Some(merged_results_ref.as_str()) {
+    let current = if runs_on_merge_commit(merge_request_iid, pipeline) {
         let version_time = versions
             .iter()
             .filter(|version| version.head_commit_sha == head_sha)
@@ -225,6 +221,18 @@ pub fn match_head_pipeline(
     } else {
         GitLabHeadPipeline::Stale(pipeline.clone())
     }
+}
+
+/// Return whether the pipeline runs on a GitLab merge commit rather than the
+/// head: a merged-results or merge-train pipeline.
+#[must_use]
+pub fn runs_on_merge_commit(merge_request_iid: u64, pipeline: &GitLabPipeline) -> bool {
+    let prefix = format!("refs/merge-requests/{merge_request_iid}/");
+    pipeline
+        .git_ref
+        .as_deref()
+        .and_then(|git_ref| git_ref.strip_prefix(&prefix))
+        .is_some_and(|kind| matches!(kind, "merge" | "train"))
 }
 
 fn parse_time(text: &str) -> Option<jiff::Timestamp> {
@@ -266,23 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn draft_titles_match_every_prefix_without_regard_to_case() {
-        for title in [
-            "Draft: x",
-            "draft:x",
-            "[DRAFT] x",
-            "(Draft) x",
-            "  Draft: x",
-        ] {
-            assert!(is_draft_title(title), "{title}");
-            assert_eq!(ready_title(title), "x", "{title}");
-        }
-        assert!(!is_draft_title("Drafting the plan"));
-        assert!(!is_draft_title("Fix draft: handling"));
-        assert_eq!(ready_title("Ready"), "Ready");
-    }
-
-    #[test]
     fn quick_action_lines_are_found_outside_fences_only() {
         assert_eq!(unfenced_quick_action_line("text\n/merge\n"), Some(2));
         assert_eq!(unfenced_quick_action_line("  /close"), Some(1));
@@ -294,6 +285,20 @@ mod tests {
         );
         assert_eq!(unfenced_quick_action_line("````\n```\n/merge\n````"), None);
         assert_eq!(unfenced_quick_action_line("    ```\n/merge\n```"), Some(2));
+        for bypass in [
+            "```a`b\n/merge\n```",
+            "\t```\n/merge\n```",
+            "\u{a0}```\n/merge\n```",
+            "\u{3000}```\n/merge\n```",
+            "ok\r/merge",
+        ] {
+            assert_eq!(unfenced_quick_action_line(bypass), Some(2), "{bypass:?}");
+        }
+        assert_eq!(
+            unfenced_quick_action_line("ok\r\n```\r\n/merge\r\n```"),
+            None
+        );
+        assert_eq!(unfenced_quick_action_line(""), None);
     }
 
     #[test]
@@ -304,6 +309,13 @@ mod tests {
         assert!(fenced.ends_with("\n````"));
         assert_eq!(unfenced_quick_action_line(&fenced), None);
         assert_eq!(fence_untrusted("plain"), "```text\nplain\n```");
+        let carriage = fence_untrusted("x\r`````\r/merge");
+        assert!(carriage.starts_with("``````text\n"));
+        assert_eq!(unfenced_quick_action_line(&carriage), None);
+        assert_eq!(
+            unfenced_quick_action_line(&fence_untrusted("inline `a``b` ```\n/close")),
+            None
+        );
         assert_eq!(
             unfenced_quick_action_line(&format!("Summary\n\n{}\n", fence_untrusted("/rebase"))),
             None
@@ -423,5 +435,21 @@ mod tests {
             match_head_pipeline(7, "head", None, &versions),
             GitLabHeadPipeline::Missing
         );
+        let train = pipeline(
+            "train-commit",
+            "refs/merge-requests/7/train",
+            Some("2026-01-02T00:05:00Z"),
+        );
+        assert!(runs_on_merge_commit(7, &train));
+        assert_eq!(
+            match_head_pipeline(7, "head", Some(&train), &versions),
+            GitLabHeadPipeline::Current(train)
+        );
+        let detached = pipeline("head", "refs/merge-requests/7/head", None);
+        assert!(!runs_on_merge_commit(7, &detached));
+        assert!(!runs_on_merge_commit(
+            8,
+            &pipeline("m", "refs/merge-requests/7/merge", None)
+        ));
     }
 }
