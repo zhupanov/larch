@@ -83,9 +83,9 @@ Read the epic and every session comment, and write the report:
   --out "$AUDIT_TMPDIR/audit"
 ```
 
-It prints `epic <ref> <forge> <open|closed>`, `sessions <n>`, `ignored <n>`, `faults <n>`, `summary <path>`, `evidence <path>`, and last `verdict audit` or `verdict nothing-to-audit`. A refusal prints `refused <why>` on stderr and exits 1: terminalize with `run-log lifecycle-failure` and report the reason.
+It prints `epic <ref> <forge> <open|closed>`, `sessions <n>`, `ignored <n>`, `faults <n>`, `summary <path>`, `evidence <path>`, and last `verdict audit`, `verdict nothing-to-audit`, or `verdict nothing-readable`. A refusal prints `refused <why>` on stderr and exits 1: terminalize with `run-log lifecycle-failure` and report the reason.
 
-On `verdict nothing-to-audit`, tell the operator the epic has no `/implement-epic` session comments, so there is nothing to audit. Remove the Write sentinel, terminalize with `run-log lifecycle-early-return`, and stop.
+On `verdict nothing-to-audit`, tell the operator the epic has no `/implement-epic` session comments, so there is nothing to audit. On `verdict nothing-readable`, read `summary.md` and tell the operator that session comments exist but none could be used: give the `ignored` and `faults` counts and each fault. Many ignored comments can mean the run used another account than the one auditing. After either verdict, remove the Write sentinel, terminalize with `run-log lifecycle-early-return`, and stop.
 
 ## Step 2: Read the evidence
 

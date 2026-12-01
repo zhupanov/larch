@@ -233,12 +233,21 @@ pub fn collect(args: &CollectArgs) -> Verb {
         format!("faults {faults}"),
         format!("summary {}", out.join("summary.md").display()),
         format!("evidence {}", out.join("evidence.tsv").display()),
-        if sessions.is_empty() {
-            "verdict nothing-to-audit".to_owned()
-        } else {
-            "verdict audit".to_owned()
-        },
+        verdict(sessions.len(), gathered.ignored.len(), faults).to_owned(),
     ]))
+}
+
+/// `collect`'s verdict: `audit` with a readable session; `nothing-to-audit`
+/// when the epic carries no marked comment at all; `nothing-readable` when
+/// marked comments exist but each was ignored or faulty.
+const fn verdict(sessions: usize, ignored: usize, faults: usize) -> &'static str {
+    if sessions > 0 {
+        "verdict audit"
+    } else if ignored == 0 && faults == 0 {
+        "verdict nothing-to-audit"
+    } else {
+        "verdict nothing-readable"
+    }
 }
 
 /// The evidence id of a round file copied by `rounds`.

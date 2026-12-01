@@ -206,11 +206,21 @@ pub fn render_evidence(items: &[Evidence]) -> String {
     text
 }
 
-/// A session's short label: `S<n>` when its number is known, else its key.
-fn label(session: &Session) -> String {
-    session
-        .number
-        .map_or_else(|| session.key.clone(), |number| format!("S{number}"))
+/// A session's short label among `sessions`: `S<n>` when its number is
+/// known and no other session shares it, `S<n> (<key>)` when one does (each
+/// `/implement-epic` invocation numbers its sessions from 1), else its key.
+fn label(sessions: &[Session], session: &Session) -> String {
+    match session.number {
+        Some(number)
+            if sessions
+                .iter()
+                .any(|other| other.key != session.key && other.number == Some(number)) =>
+        {
+            format!("S{number} ({})", session.key)
+        }
+        Some(number) => format!("S{number}"),
+        None => session.key.clone(),
+    }
 }
 
 fn duration(seconds: i64) -> String {
@@ -243,15 +253,41 @@ fn entries(session: &Session) -> &[Entry] {
     session.timeline.as_deref().unwrap_or_default()
 }
 
-/// Steps with timeline lines in the session, in first-seen order.
+/// Steps with any timeline line in the session, in first-seen order.
 fn steps_of(session: &Session) -> Vec<String> {
+    steps_where(session, |_| true)
+}
+
+/// The phases that move a step forward, as opposed to waits, questions, and
+/// notes.
+const ADVANCING: [&str; 5] = ["start", "handback", "agreed", "merged", "end"];
+
+/// Whether a timeline line moves its step forward: an owner start or an
+/// [`ADVANCING`] phase.
+fn advances(entry: &Entry) -> bool {
+    entry.owner().is_some() || ADVANCING.contains(&entry.phase.as_str())
+}
+
+/// Steps whose session lines include one that moves them forward.
+fn advanced_steps(session: &Session) -> Vec<String> {
+    steps_where(session, advances)
+}
+
+fn steps_where(session: &Session, keep: impl Fn(&Entry) -> bool) -> Vec<String> {
     let mut steps: Vec<String> = Vec::new();
     for entry in entries(session) {
-        if entry.label != "run" && !steps.contains(&entry.label) {
+        if entry.label != "run" && keep(entry) && !steps.contains(&entry.label) {
             steps.push(entry.label.clone());
         }
     }
     steps
+}
+
+/// Whether the session logged that `step` landed or ended.
+fn finished_in(session: &Session, step: &str) -> bool {
+    entries(session)
+        .iter()
+        .any(|entry| entry.label == step && matches!(entry.phase.as_str(), "merged" | "end"))
 }
 
 fn cell(text: &str) -> String {
@@ -308,7 +344,7 @@ fn render_session(text: &mut String, session: &Session, end: Ending, why: &str) 
         None => text.push_str("- Duration: unknown (no timed line)\n"),
     }
     let _ = writeln!(text, "- Ended: {} ({why})", end.as_str());
-    let steps = steps_of(session);
+    let steps = advanced_steps(session);
     let shown: Vec<String> = steps
         .iter()
         .map(|step| {
@@ -465,7 +501,13 @@ impl Audit<'_> {
             self.ignored.len(),
         );
         if self.sessions.is_empty() {
-            text.push_str("Nothing to audit: the epic has no /implement-epic session comments.\n");
+            if self.ignored.is_empty() && fault_count == 0 {
+                text.push_str(
+                    "Nothing to audit: the epic has no /implement-epic session comments.\n",
+                );
+            } else {
+                text.push_str("No readable session: every marked comment was ignored or faulty. See Faults; the run's comments may come from an account the forge does not trust here.\n");
+            }
             self.render_faults(&mut text);
             return text;
         }
@@ -558,30 +600,47 @@ impl Audit<'_> {
         }
     }
 
+    fn label(&self, session: &Session) -> String {
+        label(self.sessions, session)
+    }
+
     fn label_of(&self, key: &str) -> String {
         self.sessions
             .iter()
             .find(|session| session.key == key)
-            .map_or_else(|| key.to_owned(), label)
+            .map_or_else(|| key.to_owned(), |session| self.label(session))
     }
 
     fn render_redone(&self, text: &mut String, endings: &[(Ending, String)]) {
         text.push_str("\n### Work redone after a drain or a broken session\n\n");
         let mut rows = Vec::new();
+        let mut unknown = Vec::new();
         for (index, pair) in self.sessions.windows(2).enumerate() {
             let end = endings[index].0;
             if !matches!(end, Ending::Drained | Ending::Broken) {
                 continue;
             }
+            if pair[0].timeline.is_none() {
+                unknown.push(format!(
+                    "- After {} ({}): cannot tell, its timeline is missing or unreadable (`{}`).",
+                    self.label(&pair[0]),
+                    end.as_str(),
+                    block_id("timeline", &pair[0].key)
+                ));
+                continue;
+            }
             let before = steps_of(&pair[0]);
             for entry in entries(&pair[1]) {
-                if entry.owner().is_some() && before.contains(&entry.label) {
+                if entry.owner().is_some()
+                    && before.contains(&entry.label)
+                    && !finished_in(&pair[0], &entry.label)
+                {
                     rows.push(format!(
                         "| {} | {} ({}) | {} | {} | {} |",
                         entry.label,
-                        label(&pair[0]),
+                        self.label(&pair[0]),
                         end.as_str(),
-                        label(&pair[1]),
+                        self.label(&pair[1]),
                         cell(&format!("{}: {}", entry.phase, entry.text)),
                         cite(&[
                             block_id("timeline", &pair[0].key),
@@ -591,14 +650,23 @@ impl Audit<'_> {
                 }
             }
         }
-        if rows.is_empty() {
+        if rows.is_empty() && unknown.is_empty() {
             text.push_str("None: no step got a new owner right after a drained or broken session it was under way in.\n");
-        } else {
+        } else if !rows.is_empty() {
             text.push_str(
                 "| Step | After | Redone in | Owner line | Evidence |\n|---|---|---|---|---|\n",
             );
             for row in rows {
                 text.push_str(&row);
+                text.push('\n');
+            }
+        }
+        if !unknown.is_empty() {
+            if !text.ends_with("\n\n") {
+                text.push('\n');
+            }
+            for line in unknown {
+                text.push_str(&line);
                 text.push('\n');
             }
         }
@@ -629,7 +697,7 @@ impl Audit<'_> {
         text.push_str("| Step | Sessions | Final state | Evidence |\n|---|---|---|---|\n");
         for (step, sessions) in stalled {
             let state = self.final_state(step);
-            let labels: Vec<String> = sessions.iter().map(|session| label(session)).collect();
+            let labels: Vec<String> = sessions.iter().map(|session| self.label(session)).collect();
             let mut ids: Vec<String> = sessions
                 .iter()
                 .map(|session| block_id("timeline", &session.key))
@@ -725,7 +793,7 @@ impl Audit<'_> {
                         format!(
                             "- {} in {}: {} (`{}`)",
                             entry.label,
-                            label(session),
+                            self.label(session),
                             cell(&entry.text),
                             block_id("timeline", &session.key)
                         )
@@ -809,7 +877,7 @@ impl Audit<'_> {
             } else {
                 "-".to_owned()
             };
-            let _ = writeln!(text, "| {} | {verdict} | {evidence} |", label(session));
+            let _ = writeln!(text, "| {} | {verdict} | {evidence} |", self.label(session));
         }
     }
 
@@ -821,7 +889,11 @@ impl Audit<'_> {
             .flat_map(|table| &table.steps)
             .map(|step| (step.name.clone(), step.kind.as_str().to_owned()))
             .collect();
-        let labels: Vec<String> = self.sessions.iter().map(label).collect();
+        let labels: Vec<String> = self
+            .sessions
+            .iter()
+            .map(|session| self.label(session))
+            .collect();
         let header = format!(
             "| {{}} | {} | Total |\n|---|{}---|\n",
             labels.join(" | "),
@@ -833,13 +905,16 @@ impl Audit<'_> {
             for row in session.costs.iter().flat_map(|costs| &costs.rows) {
                 let role = role_of(&session.key, &row.key, &row.role);
                 by_role.entry(role).or_insert_with(|| vec![0; labels.len()])[index] += row.cents;
-                let kind = kinds.get(&row.item).cloned().unwrap_or_else(|| {
-                    if matches!(role, "loop driver" | "session agent") || row.item == "-" {
-                        "run".to_owned()
-                    } else {
-                        "unknown step".to_owned()
-                    }
-                });
+                // A session agent's item is its session number, which a step
+                // may share: the role decides before the step lookup.
+                let kind = if matches!(role, "loop driver" | "session agent") || row.item == "-" {
+                    "run".to_owned()
+                } else {
+                    kinds
+                        .get(&row.item)
+                        .cloned()
+                        .unwrap_or_else(|| "unknown step".to_owned())
+                };
                 by_kind.entry(kind).or_insert_with(|| vec![0; labels.len()])[index] += row.cents;
             }
         }

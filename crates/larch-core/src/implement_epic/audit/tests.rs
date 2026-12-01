@@ -442,6 +442,125 @@ mod audit_tests {
         );
     }
 
+    fn render(comments: &[Comment], epic: &EpicFacts) -> String {
+        let gathered = gather(comments);
+        let sessions = parse_sessions(&gathered);
+        Audit {
+            epic,
+            sessions: &sessions,
+            unattributed: &[],
+            ignored: &gathered.ignored,
+            driver_context: 200_000,
+        }
+        .render()
+    }
+
+    #[test]
+    fn sessions_that_share_a_number_keep_distinct_labels() {
+        // A second /implement-epic invocation numbers its sessions from 1 again.
+        let mut comments = Vec::new();
+        post(
+            &mut comments,
+            K1,
+            &blocks(K1, 1, &[("s1", &[("own 1", "new")])], &[]),
+        );
+        post(
+            &mut comments,
+            K3,
+            &blocks(K3, 1, &[("s1", &[("own 2", "session")])], &[]),
+        );
+        let report = render(&comments, &facts(true));
+        assert!(
+            report.contains(&format!("| Role | S1 ({K1}) | S1 ({K3}) | Total |")),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_step_named_like_a_session_number_keeps_session_cost_as_run() {
+        let mut comments = Vec::new();
+        post(&mut comments, K1, &blocks(K1, 2, &[], &[]));
+        let mut epic = facts(true);
+        epic.state = Some(StateTable {
+            steps: vec![Step::new("2", StepKind::Reformat, Some("a/app#9"))],
+        });
+        let report = render(&comments, &epic);
+        assert!(report.contains("| run | 3.50 | 3.50 |"), "{report}");
+        assert!(!report.contains("| reformat |"), "{report}");
+    }
+
+    #[test]
+    fn redone_work_skips_landed_steps_and_admits_missing_evidence() {
+        let mut comments = Vec::new();
+        let mut first = blocks(
+            K1,
+            1,
+            &[
+                ("s1", &[("own 1", "new"), ("merged", "a/app#4 abc")]),
+                ("s2", &[("wait", "question q1")]),
+            ],
+            &[],
+        );
+        first.costs.push_str(&context_line("250000", true));
+        first.costs.push('\n');
+        post(&mut comments, K1, &first);
+        post(
+            &mut comments,
+            K2,
+            &blocks(
+                K2,
+                2,
+                &[("s1", &[("own 2", "red")]), ("s2", &[("own 1", "new")])],
+                &[],
+            ),
+        );
+        let report = render(&comments, &facts(true));
+        let redone = report
+            .split("### Work redone after a drain or a broken session")
+            .nth(1)
+            .and_then(|rest| rest.split("### Steps seen").next())
+            .expect("redone section");
+        assert!(!redone.contains("| s1 |"), "{report}");
+        assert!(
+            redone.contains("| s2 | S1 (drained) | S2 | own 1: new |"),
+            "{report}"
+        );
+        assert!(
+            report.contains("- Steps advanced: s1 (merged)\n"),
+            "{report}"
+        );
+
+        // A broken session with no timeline: the section cannot tell.
+        let mut comments = Vec::new();
+        let broken = blocks(K1, 1, &[("s1", &[("own 1", "new")])], &[]);
+        post(&mut comments, K1, &broken);
+        comments.retain(|comment| !comment.id.starts_with("timeline-"));
+        post(
+            &mut comments,
+            K2,
+            &blocks(K2, 2, &[("s1", &[("own 2", "session")])], &[]),
+        );
+        let report = render(&comments, &facts(true));
+        assert!(
+            report.contains(&format!(
+                "- After S1 (broken): cannot tell, its timeline is missing or unreadable (`timeline:{K1}`)."
+            )),
+            "{report}"
+        );
+        assert!(
+            !report.contains("None: no step got a new owner"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn only_ignored_comments_are_not_nothing_to_audit() {
+        let forged = compose_comments("timeline", K1, "### run\n");
+        let report = render(&[comment("x", false, &forged[0])], &facts(true));
+        assert!(report.contains("No readable session"), "{report}");
+        assert!(!report.contains("Nothing to audit"), "{report}");
+    }
+
     #[test]
     fn an_epic_with_no_sessions_has_nothing_to_audit() {
         let gathered = gather(&[comment("x", true, "hello")]);

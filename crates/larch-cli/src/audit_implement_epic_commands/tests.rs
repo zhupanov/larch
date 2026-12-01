@@ -316,6 +316,15 @@ mod audit_implement_epic_tests {
                 "{summary}"
             );
             assert!(!world.out().join("sessions").join(K2).exists());
+
+            // Only untrusted comments: something exists, but nothing is readable.
+            let mut only_forged = World::new(kind);
+            only_forged.comment(false, &forged[0]);
+            let outcome = only_forged.collect();
+            assert_eq!(
+                outcome.lines.last().map(String::as_str),
+                Some("verdict nothing-readable")
+            );
         }
     }
 
