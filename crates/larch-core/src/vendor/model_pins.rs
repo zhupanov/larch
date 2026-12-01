@@ -182,21 +182,19 @@ fn cursor_model_line_re() -> &'static Regex {
 /// Parse `cursor agent models` stdout with a pinned grammar.
 ///
 /// Returns the set of model ids, or `None` when the output is unparseable
-/// (fail closed: empty, header-only, or any non-matching non-blank line).
+/// (fail closed: no line matches the `id - label` grammar).
+///
+/// Lines outside the grammar, such as the `Available models` header or a
+/// trailing `Tip:` usage footer, are informational CLI text and are skipped,
+/// so new vendor wording cannot void an otherwise valid list. Skipping never
+/// reports a pin as present: an id counts only when its own line matches.
 #[must_use]
 pub fn parse_cursor_model_list(stdout: &str) -> Option<std::collections::BTreeSet<String>> {
-    let mut ids = std::collections::BTreeSet::new();
-    for raw_line in stdout.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line == CURSOR_MODEL_LIST_HEADER {
-            continue;
-        }
-        let captures = cursor_model_line_re().captures(line)?;
-        ids.insert(captures[1].to_owned());
-    }
+    let ids: std::collections::BTreeSet<String> = stdout
+        .lines()
+        .filter_map(|line| cursor_model_line_re().captures(line.trim()))
+        .map(|captures| captures[1].to_owned())
+        .collect();
     if ids.is_empty() { None } else { Some(ids) }
 }
 
@@ -372,6 +370,27 @@ mod tests {
     }
 
     #[test]
+    fn parse_cursor_model_list_skips_informational_lines() {
+        let footer = "Tip: use --model <id> (or /model <id> in interactive mode) to switch. \
+                      Parameterized models also accept quoted overrides, e.g. --model '...'";
+        let parsed = parse_cursor_model_list(&format!(
+            "Loading models...\n{CURSOR_MODEL_LIST_HEADER}\n{CURSOR_DEFAULT_MODEL} - default\n\n\
+             {CURSOR_GROK_4_6_HIGH_MODEL} - grok\n\n{footer}\n"
+        ))
+        .expect("informational lines must not void the list");
+        assert_eq!(
+            parsed,
+            [CURSOR_DEFAULT_MODEL, CURSOR_GROK_4_6_HIGH_MODEL]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
+        assert!(
+            parse_cursor_model_list(&format!("{CURSOR_MODEL_LIST_HEADER}\n{footer}\n")).is_none()
+        );
+    }
+
+    #[test]
     fn cursor_implement_and_debate_pins_use_live_grok() {
         let pins = cursor_pinned_model_declarations();
         assert!(
@@ -399,6 +418,9 @@ mod tests {
         for pin in &pins {
             let _ = writeln!(stdout, "{} - label", pin.model_id);
         }
+        // Issue #9095: the Cursor CLI appends a usage footer after the list.
+        stdout
+            .push_str("\nTip: use --model <id> (or /model <id> in interactive mode) to switch.\n");
         let ok = resolve_cursor_model_pins_from_list(
             "ok",
             Some(CursorModelListOutcome {
