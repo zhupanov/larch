@@ -25,7 +25,7 @@ use crate::{
         MalformedLinePolicy, ParseOptions, WhitespacePolicy,
     },
     issue::{
-        DONE_PREFIX, IMPLEMENTING_PREFIX, UMBRELLA_PREFIX,
+        DONE_PREFIX, EPIC_PREFIX, IMPLEMENTING_PREFIX, UMBRELLA_PREFIX,
         input::{InputMode, parse_issue_input},
     },
     text::{is_positive_decimal, is_python_whitespace, split_text_lines},
@@ -39,6 +39,13 @@ use std::{
 
 /// Marker that proves a body carries a durable umbrella proposal record.
 pub const UMBRELLA_PROPOSAL_TOKEN: &str = "larch:umbrella-proposal";
+/// Marker that proves a body carries a durable epic proposal record.
+pub const EPIC_PROPOSAL_TOKEN: &str = "larch:epic-proposal";
+/// Every epic identity title prefix a reader accepts: the legacy `[UMBRELLA] `
+/// and the new `[EPIC] `.
+pub const EPIC_TITLE_PREFIXES: [&str; 2] = [UMBRELLA_PREFIX, EPIC_PREFIX];
+/// Every chief identity title prefix a reader accepts, legacy form first.
+pub const CHIEF_EPIC_TITLE_PREFIXES: [&str; 2] = ["[CHIEF UMBRELLA] ", "[CHIEF EPIC] "];
 /// Snapshot source value for an external umbrella accepted for first adoption.
 pub const ADOPTED_UMBRELLA_SOURCE: &str = "adopted-umbrella";
 /// Marker that proves a body carries an implementation plan block.
@@ -369,6 +376,38 @@ pub fn umbrella_leaf_opening_text(umbrella: &str) -> String {
     format!("This is a leaf of umbrella #{umbrella}. Read the umbrella in full before acting.")
 }
 
+/// Return the exact first body line a direct leaf of `epic` carries in the new form.
+#[must_use]
+pub fn epic_leaf_opening_text(epic: &str) -> String {
+    format!("This is a leaf of epic #{epic}. Read the epic in full before acting.")
+}
+
+/// Return both first body lines a reader accepts for a direct leaf of `epic`,
+/// legacy form first.
+#[must_use]
+pub fn leaf_opening_texts(epic: &str) -> [String; 2] {
+    [
+        umbrella_leaf_opening_text(epic),
+        epic_leaf_opening_text(epic),
+    ]
+}
+
+/// Report whether the first line of `body` is either accepted leaf opening for `epic`.
+#[must_use]
+pub fn first_line_opens_leaf(body: &str, epic: &str) -> bool {
+    body.lines().next().is_some_and(|line| {
+        leaf_opening_texts(epic)
+            .iter()
+            .any(|opening| opening == line)
+    })
+}
+
+/// Report whether `body` carries a durable proposal record marker in either form.
+#[must_use]
+pub fn has_proposal_token(body: &str) -> bool {
+    body.contains(UMBRELLA_PROPOSAL_TOKEN) || body.contains(EPIC_PROPOSAL_TOKEN)
+}
+
 /// Return a stable identity that excludes run-local paths and timestamps.
 #[must_use]
 pub fn leaf_identity(title: &str, body: &str) -> String {
@@ -406,31 +445,44 @@ pub fn is_managed_partition_title(title: &str) -> bool {
         .any(|prefix| title.starts_with(prefix))
 }
 
-/// Report whether `title` carries the umbrella identity prefix.
+/// Report whether `title` carries the `[UMBRELLA]` or `[EPIC]` identity prefix.
 #[must_use]
 pub fn is_umbrella_title(title: &str) -> bool {
-    title.starts_with(UMBRELLA_PREFIX.trim_end())
+    EPIC_TITLE_PREFIXES
+        .iter()
+        .any(|prefix| title.starts_with(prefix.trim_end()))
+}
+
+/// Return `title` without the exact `[UMBRELLA] ` or `[EPIC] ` prefix it starts
+/// with, or `None` when it carries neither.
+#[must_use]
+pub fn strip_epic_title_prefix(title: &str) -> Option<&str> {
+    EPIC_TITLE_PREFIXES
+        .iter()
+        .find_map(|prefix| title.strip_prefix(prefix))
 }
 
 /// Report whether `title` names a controlling umbrella after lifecycle prefixes.
 ///
-/// Strips a leading `[IMPLEMENTING]` or `[DONE]` prefix, then accepts either
-/// `[UMBRELLA]` or `[CHIEF UMBRELLA]`. Audit and complete flows use this to
-/// refuse nested umbrella children without treating a chief parent as nesting.
+/// Strips a leading `[IMPLEMENTING]` or `[DONE]` prefix, then accepts
+/// `[UMBRELLA]`, `[EPIC]`, `[CHIEF UMBRELLA]`, or `[CHIEF EPIC]`. Audit and
+/// complete flows use this to refuse nested umbrella children without treating
+/// a chief parent as nesting.
 #[must_use]
 pub fn is_controlling_umbrella_title(title: &str) -> bool {
     let title = title
         .strip_prefix(IMPLEMENTING_PREFIX)
         .or_else(|| title.strip_prefix(DONE_PREFIX))
         .unwrap_or(title);
-    title.starts_with("[UMBRELLA] ") || title.starts_with("[CHIEF UMBRELLA] ")
+    strip_epic_title_prefix(title).is_some()
+        || CHIEF_EPIC_TITLE_PREFIXES
+            .iter()
+            .any(|prefix| title.starts_with(prefix))
 }
 
-/// Report whether `title` has a non-empty title after the exact umbrella prefix.
+/// Report whether `title` has a non-empty title after an exact epic prefix.
 fn is_adoptable_umbrella_title(title: &str) -> bool {
-    title
-        .strip_prefix(UMBRELLA_PREFIX)
-        .is_some_and(|suffix| !suffix.trim().is_empty())
+    strip_epic_title_prefix(title).is_some_and(|suffix| !suffix.trim().is_empty())
 }
 
 /// Report whether `title` names a leaf owned by one umbrella number.
@@ -460,7 +512,7 @@ pub fn classify_umbrella_source(
     if !state.eq_ignore_ascii_case("open") {
         return Err(CLOSED_INPUT);
     }
-    let compatible_umbrella = is_umbrella_title(title) && body.contains(UMBRELLA_PROPOSAL_TOKEN);
+    let compatible_umbrella = is_umbrella_title(title) && has_proposal_token(body);
     if managed_partition && !is_managed_partition_title(title) && !compatible_umbrella {
         return Err(INCOMPATIBLE_MANAGED_PARTITION);
     }
@@ -469,7 +521,7 @@ pub fn classify_umbrella_source(
     {
         return Err(INCOMPATIBLE_INPUT);
     }
-    if is_umbrella_title(title) && !body.contains(UMBRELLA_PROPOSAL_TOKEN) {
+    if is_umbrella_title(title) && !has_proposal_token(body) {
         if adoption_safe && !managed_partition && is_adoptable_umbrella_title(title) {
             return Ok(UmbrellaSourceKind::AdoptedUmbrella);
         }
@@ -482,10 +534,16 @@ pub fn classify_umbrella_source(
     }
 }
 
+/// Report whether `body` starts with either accepted leaf opening for `umbrella`.
+fn body_opens_leaf(body: &str, umbrella: &str) -> bool {
+    leaf_opening_texts(umbrella)
+        .iter()
+        .any(|opening| body.starts_with(opening.as_str()))
+}
+
 /// Report whether one recorded leaf still carries the fixed umbrella contract.
 fn leaf_keeps_contract(leaf: &ExpectedLeaf, umbrella: &str) -> bool {
-    is_umbrella_leaf_title(&leaf.title, umbrella)
-        && leaf.body.starts_with(&umbrella_leaf_opening_text(umbrella))
+    is_umbrella_leaf_title(&leaf.title, umbrella) && body_opens_leaf(&leaf.body, umbrella)
 }
 
 fn string_field(
@@ -658,7 +716,6 @@ pub fn parse_drafted_proposal(text: &str) -> Result<ProposalRecord, UmbrellaRefu
     }
     let record = parse_proposal(text)?;
     let prefix = format!("[LEAF OF {}] ", record.umbrella);
-    let opening = umbrella_leaf_opening_text(&record.umbrella);
     if record
         .leaves
         .iter()
@@ -669,7 +726,7 @@ pub fn parse_drafted_proposal(text: &str) -> Result<ProposalRecord, UmbrellaRefu
     if record
         .leaves
         .iter()
-        .any(|leaf| !leaf.body.starts_with(&opening))
+        .any(|leaf| !body_opens_leaf(&leaf.body, &record.umbrella))
     {
         return Err(MISSING_LEAF_OPENING);
     }
@@ -1097,7 +1154,7 @@ pub fn reconcile_in_flight(
 /// Returns [`INVALID_FINAL_UMBRELLA`] for a title without the umbrella prefix
 /// or a body without the embedded proposal marker.
 pub fn validate_final_umbrella(title: &str, body: &str) -> Result<(), UmbrellaRefusal> {
-    if title.starts_with(UMBRELLA_PREFIX.trim_end()) && body.contains(UMBRELLA_PROPOSAL_TOKEN) {
+    if is_umbrella_title(title) && has_proposal_token(body) {
         Ok(())
     } else {
         Err(INVALID_FINAL_UMBRELLA)
@@ -1288,10 +1345,11 @@ mod tests {
         PREPARED_DEPENDENCY_CYCLE, PREPARED_PARTITION_TOO_LARGE, ProposalRecord, RemoteLeaf,
         ResolvedLeaf, STALE_PREPARED_PARTITION, UNKNOWN_LEAF_IDENTITY, UmbrellaSnapshot,
         UmbrellaSourceKind, classify_umbrella_source, completion_sentinel_for_record,
-        expected_completion_sentinel, is_controlling_umbrella_title, leaf_identity,
-        mark_leaf_in_flight, parse_drafted_proposal, parse_proposal, prepare_proposal_from_batch,
-        reconcile_in_flight, record_leaf_resolved, render_proposal, render_snapshot,
-        umbrella_leaf_opening_text, validate_final_umbrella, verify_graph_state,
+        epic_leaf_opening_text, expected_completion_sentinel, has_proposal_token,
+        is_controlling_umbrella_title, leaf_identity, mark_leaf_in_flight, parse_drafted_proposal,
+        parse_proposal, prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved,
+        render_proposal, render_snapshot, strip_epic_title_prefix, umbrella_leaf_opening_text,
+        validate_final_umbrella, verify_graph_state,
     };
 
     fn snapshot() -> UmbrellaSnapshot {
@@ -1853,5 +1911,160 @@ mod tests {
             ),
             Ok(UmbrellaSourceKind::Resumable)
         );
+    }
+
+    /// Rewrite every leaf of `record` into the new epic opening, re-deriving
+    /// each identity and the edges that name it.
+    fn in_epic_form(record: &ProposalRecord) -> ProposalRecord {
+        let legacy = umbrella_leaf_opening_text(&record.umbrella);
+        let epic = epic_leaf_opening_text(&record.umbrella);
+        let mut rewritten = record.clone();
+        for leaf in &mut rewritten.leaves {
+            let previous = leaf.identity.clone();
+            leaf.body = leaf.body.replacen(&legacy, &epic, 1);
+            leaf.identity = leaf_identity(&leaf.title, &leaf.body);
+            for edge in &mut rewritten.dependency_edges {
+                for end in [&mut edge.blocker, &mut edge.blocked] {
+                    if *end == previous {
+                        end.clone_from(&leaf.identity);
+                    }
+                }
+            }
+        }
+        rewritten
+    }
+
+    #[test]
+    fn an_epic_title_is_never_a_convertible_source() {
+        for title in ["[EPIC] Work", "[EPIC]", "[EPIC]Work", "[EPIC]  "] {
+            for body in [
+                "body",
+                "<!-- larch:plan -->",
+                "<!-- larch:umbrella-proposal v1 -->",
+                "<!-- larch:epic-proposal v1 -->",
+            ] {
+                for (managed, safe) in [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    assert_ne!(
+                        classify_umbrella_source(title, body, "OPEN", managed, safe),
+                        Ok(UmbrellaSourceKind::Convertible),
+                        "{title:?} {body:?} {managed} {safe}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_and_epic_sources_classify_identically() {
+        let bodies = [
+            "body",
+            "<!-- larch:plan -->",
+            "<!-- larch:umbrella-proposal v1 -->",
+            "<!-- larch:epic-proposal v1 -->",
+        ];
+        for body in bodies {
+            for (managed, safe) in [(false, false), (false, true), (true, false), (true, true)] {
+                for state in ["OPEN", "CLOSED"] {
+                    assert_eq!(
+                        classify_umbrella_source("[EPIC] Work", body, state, managed, safe),
+                        classify_umbrella_source("[UMBRELLA] Work", body, state, managed, safe),
+                        "{body:?} {managed} {safe} {state}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            classify_umbrella_source(
+                "[EPIC] Work",
+                "<!-- larch:umbrella-proposal v1 -->",
+                "OPEN",
+                false,
+                false
+            ),
+            Ok(UmbrellaSourceKind::Resumable)
+        );
+        assert_eq!(
+            classify_umbrella_source("[EPIC] Work", "body", "OPEN", false, true),
+            Ok(UmbrellaSourceKind::AdoptedUmbrella)
+        );
+    }
+
+    #[test]
+    fn epic_titles_and_markers_are_read_like_their_legacy_forms() {
+        for title in [
+            "[EPIC] Ship",
+            "[IMPLEMENTING] [EPIC] Ship",
+            "[DONE] [EPIC] Ship",
+            "[CHIEF EPIC] Program",
+            "[DONE] [CHIEF EPIC] Program",
+        ] {
+            assert!(is_controlling_umbrella_title(title), "{title}");
+        }
+        assert!(!is_controlling_umbrella_title("[EPICS] Ship"));
+        for body in [
+            "context\n<!-- larch:umbrella-proposal v1 -->\n",
+            "context\n<!-- larch:epic-proposal v1 -->\n",
+        ] {
+            assert!(has_proposal_token(body));
+            for title in ["[UMBRELLA] Work", "[EPIC] Work"] {
+                assert_eq!(validate_final_umbrella(title, body), Ok(()), "{title}");
+            }
+        }
+        assert_eq!(
+            validate_final_umbrella("[EPIC] Work", "context\n"),
+            Err(INVALID_FINAL_UMBRELLA)
+        );
+        assert_eq!(strip_epic_title_prefix("[EPIC] Work"), Some("Work"));
+        assert_eq!(strip_epic_title_prefix("[UMBRELLA] Work"), Some("Work"));
+        assert_eq!(strip_epic_title_prefix("[EPIC]Work"), None);
+    }
+
+    #[test]
+    fn epic_leaf_openings_draft_resume_and_verify_like_legacy_ones() {
+        let legacy = record();
+        let epic = in_epic_form(&legacy);
+        assert_ne!(epic, legacy);
+        assert_eq!(
+            parse_drafted_proposal(&render_proposal(&epic)),
+            Ok(epic.clone())
+        );
+
+        let mut foreign = legacy;
+        foreign.leaves[0].body = format!("{}\n\nWork.", epic_leaf_opening_text("13"));
+        foreign.leaves[0].identity =
+            leaf_identity(&foreign.leaves[0].title, &foreign.leaves[0].body);
+        assert_eq!(
+            parse_drafted_proposal(&render_proposal(&foreign)),
+            Err(MISSING_LEAF_OPENING)
+        );
+
+        let identity = epic.leaves[0].identity.clone();
+        let marked = mark_leaf_in_flight(&epic, &identity).expect("marks in flight");
+        let candidate = CandidateIssue {
+            number: Some(34),
+            url: "https://example.test/issues/34".to_owned(),
+            title: marked.leaves[0].title.clone(),
+            body: marked.leaves[0].body.clone(),
+            issue_id: "99".to_owned(),
+        };
+        assert_eq!(
+            reconcile_in_flight(&marked, &identity, &[candidate])
+                .expect("recovers")
+                .number,
+            "34"
+        );
+
+        // A mixed graph: one leaf keeps the legacy opening, one takes the new one.
+        let prepared = prepared_record();
+        let mut mixed = in_epic_form(&prepared);
+        mixed.leaves[0] = prepared.leaves[0].clone();
+        mixed.dependency_edges = vec![DependencyEdge {
+            blocker: mixed.leaves[0].identity.clone(),
+            blocked: mixed.leaves[1].identity.clone(),
+        }];
+        for graph in [&prepared, &in_epic_form(&prepared), &mixed] {
+            assert_eq!(verify_graph_state(graph, &remote_rows(graph)), Ok(()));
+        }
     }
 }

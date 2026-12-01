@@ -43,8 +43,8 @@ use larch_core::{
     read_confined_regular_tail, redact, redact_issue_create_request, redact_issue_mutation_request,
     refresh_wait_lease_for_pid, result_env_path, retry_while_unreachable,
     select_complete_umbrella_leaf, session_pointer_root, single_line,
-    triage_text_is_security_sensitive, umbrella_leaf_opening, umbrella_leaf_prefix,
-    validate_complete_umbrella_leaf, validate_complete_umbrella_parent,
+    triage_text_is_security_sensitive, umbrella_leaf_prefix, validate_complete_umbrella_leaf,
+    validate_complete_umbrella_parent,
 };
 use serde::Serialize;
 use std::{
@@ -3274,7 +3274,7 @@ fn read_expected_audit_leaf(
         || expected_title.trim() != expected_title
         || expected_title.starts_with('-')
         || larch_core::has_managed_prefix(expected_title)
-        || expected_title.starts_with(larch_core::UMBRELLA_PREFIX)
+        || larch_core::strip_epic_title_prefix(expected_title).is_some()
         || expected_title.starts_with("[LEAF OF ")
     {
         return Err(
@@ -3292,7 +3292,7 @@ fn read_expected_audit_leaf(
     if expected_body.is_empty() {
         return Err("expected leaf body must not be empty".to_owned());
     }
-    if expected_body.lines().next() != Some(umbrella_leaf_opening(umbrella).as_str()) {
+    if !larch_core::first_line_opens_leaf(&expected_body, &umbrella.to_string()) {
         return Err("expected leaf body lacks the exact umbrella opening".to_owned());
     }
     if triage_text_is_security_sensitive(&format!("{expected_title}\n{expected_body}")) {

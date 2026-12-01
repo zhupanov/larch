@@ -22,7 +22,10 @@ use std::{
 };
 use tiktoken_rs::cl100k_base_singleton;
 
-use super::run_log_corpus::{RunLogFileIter, is_contained_regular_file, safe_child_directories};
+use super::run_log_corpus::{
+    RunLogFileIter, canonical_run_log_skill, is_contained_regular_file, run_log_skill_names,
+    safe_child_directories,
+};
 use super::session_transcript::{REDACTED_OPERATOR_REPO, strip_plugin_cache_read_suffix};
 
 const CHECKS_DIGEST_FIELDS: [&str; 9] = [
@@ -258,7 +261,7 @@ fn skill_runs(corpus_root: &Path) -> BTreeMap<String, Vec<MeasurementRun>> {
             continue;
         };
         grouped
-            .entry(run.layout().skill().as_str().to_owned())
+            .entry(canonical_run_log_skill(run.layout().skill().as_str()).to_owned())
             .or_default()
             .push(MeasurementRun {
                 path: run.directory().to_owned(),
@@ -466,12 +469,15 @@ pub fn reference_heatmap(repo: &Path, corpus_root: &Path) -> String {
 }
 
 fn skill_prompt(repo: &Path, skill: &str) -> Option<PathBuf> {
-    [
-        repo.join("skills").join(skill).join("SKILL.md"),
-        repo.join(".claude/skills").join(skill).join("SKILL.md"),
-    ]
-    .into_iter()
-    .find(|path| path.is_file())
+    run_log_skill_names(skill)
+        .into_iter()
+        .flat_map(|name| {
+            [
+                repo.join("skills").join(name).join("SKILL.md"),
+                repo.join(".claude/skills").join(name).join("SKILL.md"),
+            ]
+        })
+        .find(|path| path.is_file())
 }
 
 #[derive(Debug)]
@@ -1272,6 +1278,28 @@ mod tests {
             total as f64 / 2.0,
             reference_tokens as f64 / 2.0
         )));
+    }
+
+    #[test]
+    fn umbrella_and_epic_runs_report_as_one_skill() {
+        let temporary = tempdir().unwrap();
+        let repo = temporary.path();
+        let corpus = repo.join("corpus");
+        write(
+            &repo.join("skills/audit-umbrella/SKILL.md"),
+            "audit prompt\n",
+        );
+        let _legacy = run(&corpus, "audit-umbrella", "run-1", 1);
+        let _renamed = run(&corpus, "audit-epic", "run-2", 2);
+        let _historical = run(&corpus, "complete-umbrella", "run-3", 3);
+
+        let heatmap = reference_heatmap(repo, &corpus);
+        assert!(heatmap.contains("\naudit-epic\t2\t0\t2\t"), "{heatmap}");
+        assert!(!heatmap.contains("\naudit-umbrella\t"), "{heatmap}");
+        assert!(heatmap.contains("\ncomplete-umbrella\t1\t"), "{heatmap}");
+
+        let realized = realized_cost(repo, &corpus);
+        assert!(realized.contains("\naudit-epic\t2\t2\t"), "{realized}");
     }
 
     #[test]

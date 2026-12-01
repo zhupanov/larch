@@ -34,11 +34,12 @@ use larch_core::{
     GitHubTransportPolicy, IMPLEMENTING_PREFIX, ISSUE_DEDUP_LIMIT, IssueCreateRequest,
     MAX_AUDIT_SOURCES, RepositoryRead, Revision, audit_issue_fingerprint, audit_leaf_prefix,
     audit_proposal_existing_numbers, audit_snapshot_sha256, diagnose_audit_ledger,
-    diagnose_audit_proposal, emit_kv, has_umbrella_proposal, is_controlling_umbrella_title,
-    mark_audit_graph_in_flight, mark_audit_leaf_in_flight, mark_audit_proposal_complete,
-    parse_audit_ledger, parse_audit_proposal, parse_audit_snapshot, record_audit_leaf_resolved,
-    render_audit_proposal, render_audit_snapshot, replace_audit_issue_fingerprints,
-    reset_audit_leaf_pending, umbrella_leaf_opening, validate_audit_proposal_binding,
+    diagnose_audit_proposal, emit_kv, first_line_opens_leaf, has_umbrella_proposal,
+    is_controlling_umbrella_title, leaf_opening_texts, mark_audit_graph_in_flight,
+    mark_audit_leaf_in_flight, mark_audit_proposal_complete, parse_audit_ledger,
+    parse_audit_proposal, parse_audit_snapshot, record_audit_leaf_resolved, render_audit_proposal,
+    render_audit_snapshot, replace_audit_issue_fingerprints, reset_audit_leaf_pending,
+    strip_epic_title_prefix, validate_audit_proposal_binding,
 };
 use regex::Regex;
 use std::{
@@ -581,8 +582,10 @@ fn audit_title_search_query(umbrella: u64) -> String {
     format!(r#""{}" in:title state:all"#, audit_leaf_prefix(umbrella))
 }
 
-fn audit_body_search_query(umbrella: u64) -> String {
-    format!(r#""{}" in:body state:all"#, umbrella_leaf_opening(umbrella))
+/// Return one body search per accepted leaf opening: legacy first, then epic.
+fn audit_body_search_queries(umbrella: u64) -> [String; 2] {
+    leaf_opening_texts(&umbrella.to_string())
+        .map(|opening| format!(r#""{opening}" in:body state:all"#))
 }
 
 fn require_complete_audit_search(
@@ -628,8 +631,7 @@ fn is_audit_leaf_candidate(issue: &GitHubIssue, umbrella: u64) -> bool {
     if has_exact_leaf_title(&issue.title, umbrella) {
         return true;
     }
-    let opening = umbrella_leaf_opening(umbrella);
-    issue.body.lines().next() == Some(opening.as_str())
+    first_line_opens_leaf(&issue.body, &umbrella.to_string())
 }
 
 fn merge_audit_search_issues(
@@ -767,14 +769,11 @@ async fn collect_snapshot_remote(
         "title",
     )
     .await?;
-    let body_hits = search_audit_issues(
-        service,
-        cancellation,
-        repository,
-        audit_body_search_query(umbrella),
-        "body",
-    )
-    .await?;
+    let mut body_hits = Vec::new();
+    for query in audit_body_search_queries(umbrella) {
+        body_hits
+            .extend(search_audit_issues(service, cancellation, repository, query, "body").await?);
+    }
     let mut issues = merge_audit_search_issues(title_hits, body_hits, umbrella)?;
     match issues.insert(parent.number, parent.clone()) {
         Some(previous) if previous != parent => {
@@ -855,7 +854,7 @@ fn build_snapshot(selection: SnapshotSelection<'_>) -> Result<AuditSnapshot, Str
         explicit_numbers,
         referenced_numbers,
     } = selection;
-    let opening = umbrella_leaf_opening(parent.number);
+    let umbrella = parent.number.to_string();
     let mut roles = BTreeMap::<u64, BTreeSet<String>>::new();
     let _ = roles
         .entry(parent.number)
@@ -894,7 +893,7 @@ fn build_snapshot(selection: SnapshotSelection<'_>) -> Result<AuditSnapshot, Str
             let _ = historical.insert(*number);
             let _ = roles.entry(*number).or_default().insert("title".to_owned());
         }
-        if issue.body.lines().next() == Some(opening.as_str()) {
+        if first_line_opens_leaf(&issue.body, &umbrella) {
             let _ = historical.insert(*number);
             let _ = roles
                 .entry(*number)
@@ -1069,7 +1068,7 @@ fn validate_audit_parent(parent: &GitHubIssue) -> Result<(), String> {
         .strip_prefix(IMPLEMENTING_PREFIX)
         .or_else(|| parent.title.strip_prefix(DONE_PREFIX))
         .unwrap_or(&parent.title);
-    if !title.starts_with("[UMBRELLA] ")
+    if strip_epic_title_prefix(title).is_none()
         || !(has_umbrella_proposal(&parent.body) || is_legacy_managed_umbrella(&parent.body))
     {
         return Err("umbrella target is not a managed umbrella".to_owned());
@@ -2455,8 +2454,8 @@ mod tests {
         AuditProposalViolation, AuditSnapshot, GitHubIssue, GitHubIssueState, GitHubLabel,
         GitHubRepositoryRef, MAX_AUDIT_PROPOSAL_LEAVES, RequirementStatus, audit_issue_fingerprint,
         audit_leaf_identity, audit_snapshot_sha256, audit_source_items, build_audit_proposal,
-        mark_audit_graph_in_flight, mark_audit_leaf_in_flight, mark_audit_proposal_complete,
-        record_audit_leaf_resolved, umbrella_leaf_opening,
+        epic_leaf_opening_text, mark_audit_graph_in_flight, mark_audit_leaf_in_flight,
+        mark_audit_proposal_complete, record_audit_leaf_resolved, umbrella_leaf_opening,
     };
     use larch_test_support::{
         GitFixture, GitFixtureError, GitRepository, HttpResponseBuilder, IssueServiceExchange,
@@ -2807,6 +2806,7 @@ mod tests {
             response(200, refs(&[(11, 111, "open")])),
             response(200, &search),
             response(200, &search),
+            response(200, empty_search()),
             response(200, leaf),
             response(200, control),
         ]
@@ -3177,6 +3177,32 @@ mod tests {
         );
         assert!(validate_audit_parent(&managed).is_ok());
         assert!(is_controlling_umbrella(&managed));
+        for (title, body) in [
+            ("[EPIC] Fixture", "<!-- larch:epic-proposal v1 -->"),
+            (
+                "[DONE] [EPIC] Fixture",
+                "<!-- larch:umbrella-proposal v1 -->",
+            ),
+            (
+                "[IMPLEMENTING] [UMBRELLA] Fixture",
+                "<!-- larch:epic-proposal v1 -->",
+            ),
+            ("[EPIC] Fixture", "## Leaf issues\n\n- #11\n"),
+        ] {
+            assert!(
+                validate_audit_parent(&issue(10, title, body, GitHubIssueState::Open)).is_ok(),
+                "{title}"
+            );
+        }
+        assert!(
+            validate_audit_parent(&issue(
+                10,
+                "[EPIC] Fixture",
+                "context",
+                GitHubIssueState::Open
+            ))
+            .is_err()
+        );
         assert!(is_controlling_umbrella(&issue(
             12,
             "[DONE] [CHIEF UMBRELLA] Program",
@@ -3431,7 +3457,7 @@ mod tests {
 
         assert_eq!(snapshot, audit_snapshot());
         let requests = server.finish().expect("stub completed");
-        assert_eq!(requests.len(), 7);
+        assert_eq!(requests.len(), 8);
         assert!(
             !requests
                 .iter()
@@ -3446,9 +3472,17 @@ mod tests {
             .iter()
             .filter(|request| request.path.starts_with("/search/issues?"))
             .collect();
-        assert_eq!(searches.len(), 2);
+        assert_eq!(searches.len(), 3);
         let title_query = decoded_search_query(&searches[0].path).expect("title search query");
         let body_query = decoded_search_query(&searches[1].path).expect("body search query");
+        let epic_query = decoded_search_query(&searches[2].path).expect("epic body search query");
+        assert!(
+            epic_query.contains(&format!(
+                r#""{}" in:body state:all"#,
+                epic_leaf_opening_text("10")
+            )),
+            "{epic_query}"
+        );
         assert!(
             title_query.contains(r#""[LEAF OF 10] " in:title state:all"#),
             "{title_query}"
@@ -3462,6 +3496,88 @@ mod tests {
             "{body_query}"
         );
         assert_eq!(body_query.matches("is:issue").count(), 1, "{body_query}");
+    }
+
+    #[tokio::test]
+    async fn remote_snapshot_reads_epic_and_mixed_graphs_like_the_legacy_form() {
+        let epic_parent = issue_json(
+            10,
+            110,
+            "[EPIC] Fixture",
+            "<!-- larch:epic-proposal v1 -->\n\n#### Leaf issues\n\n- #11\n\nRead #12 for program context.\n",
+            "open",
+        );
+        let epic_leaf = issue_json_at(
+            11,
+            111,
+            "[LEAF OF 10] Existing leaf",
+            &format!("{}\n\nExisting scope.\n", epic_leaf_opening_text("10")),
+            "open",
+            "2026-08-11T00:00:00Z",
+        );
+        let epic_control = issue_json(
+            12,
+            112,
+            "[CHIEF EPIC] Program context",
+            "## Program requirements\n\n- Preserve the contract.\n",
+            "open",
+        );
+        let legacy = audit_snapshot();
+        let shape = |snapshot: &AuditSnapshot| {
+            snapshot
+                .sources
+                .iter()
+                .map(|source| (source.id.clone(), source.roles.clone()))
+                .collect::<Vec<_>>()
+        };
+        for (parent, leaf, control, epic_opening) in [
+            (
+                epic_parent.clone(),
+                epic_leaf.clone(),
+                epic_control.clone(),
+                true,
+            ),
+            (remote_parent(), epic_leaf.clone(), remote_control(), true),
+            (
+                epic_parent.clone(),
+                remote_leaf(),
+                epic_control.clone(),
+                false,
+            ),
+        ] {
+            let found = search_items(&[&leaf]);
+            let (legacy_body, epic_body) = if epic_opening {
+                (empty_search(), found.clone())
+            } else {
+                (found.clone(), empty_search())
+            };
+            let (service, server) = service(vec![
+                response(200, repository_json("main")),
+                response(200, &parent),
+                response(200, refs(&[(11, 111, "open")])),
+                response(200, &found),
+                response(200, &legacy_body),
+                response(200, &epic_body),
+                response(200, &leaf),
+                response(200, &control),
+            ]);
+            let snapshot = collect_snapshot_remote(
+                &service,
+                &Cancellation::new(),
+                &repository(),
+                10,
+                "main",
+                &"a".repeat(40),
+            )
+            .await
+            .expect("an epic or mixed graph is admitted");
+            server.finish().expect("stub completed");
+            assert_eq!(shape(&snapshot), shape(&legacy));
+            assert_eq!(
+                snapshot.historical_leaf_numbers,
+                legacy.historical_leaf_numbers
+            );
+        }
     }
 
     #[tokio::test]
@@ -3500,6 +3616,7 @@ mod tests {
             response(200, refs(&references)),
             response(200, &search),
             response(200, &search),
+            response(200, empty_search()),
         ];
         for leaf in &leaves {
             exchanges.push(response(200, leaf));
@@ -3520,7 +3637,7 @@ mod tests {
         assert_eq!(snapshot.historical_leaf_numbers.len(), leaf_count);
         assert_eq!(
             server.finish().expect("stub completed").len(),
-            5 + leaf_count
+            6 + leaf_count
         );
     }
 
@@ -3540,6 +3657,7 @@ mod tests {
             response(200, refs(&[(11, 111, "open")])),
             response(200, empty_search()),
             response(200, empty_search()),
+            response(200, empty_search()),
             response(200, &nested),
         ]);
         let cancellation = Cancellation::new();
@@ -3554,7 +3672,7 @@ mod tests {
         .await
         .expect_err("umbrella children must refuse");
         assert_eq!(error, "nested umbrellas are not supported");
-        assert_eq!(server.finish().expect("stub completed").len(), 6);
+        assert_eq!(server.finish().expect("stub completed").len(), 7);
     }
 
     #[tokio::test]
@@ -3599,6 +3717,7 @@ mod tests {
             response(200, refs(&[(11, 111, "open")])),
             response(200, empty_search()),
             response(200, empty_search()),
+            response(200, empty_search()),
             response(200, &leaf),
             response(200, &control),
         ];
@@ -3616,7 +3735,7 @@ mod tests {
         .expect("missing sources read individually");
 
         assert_eq!(snapshot, audit_snapshot());
-        assert_eq!(server.finish().expect("stub completed").len(), 7);
+        assert_eq!(server.finish().expect("stub completed").len(), 8);
     }
 
     #[tokio::test]
@@ -3629,6 +3748,7 @@ mod tests {
             response(200, &parent),
             response(200, refs(&[(11, 111, "open")])),
             response(200, search_items(&[&leaf])),
+            response(200, empty_search()),
             response(200, empty_search()),
             response(200, &leaf),
             response(200, &control),
@@ -3644,7 +3764,7 @@ mod tests {
         .await
         .expect("title-only leaf");
         assert_eq!(snapshot, audit_snapshot());
-        assert_eq!(server.finish().expect("stub completed").len(), 7);
+        assert_eq!(server.finish().expect("stub completed").len(), 8);
     }
 
     #[tokio::test]
@@ -3664,6 +3784,7 @@ mod tests {
             response(200, refs(&[(11, 111, "open")])),
             response(200, empty_search()),
             response(200, search_items(&[&leaf])),
+            response(200, empty_search()),
             response(200, &leaf),
             response(200, &control),
         ]);
@@ -3678,7 +3799,7 @@ mod tests {
         .await
         .expect("backlink-only leaf");
         assert!(snapshot.historical_leaf_numbers.contains(&11));
-        assert_eq!(server.finish().expect("stub completed").len(), 7);
+        assert_eq!(server.finish().expect("stub completed").len(), 8);
     }
 
     #[tokio::test]
@@ -3690,6 +3811,7 @@ mod tests {
             response(200, &parent),
             response(200, refs(&[])),
             response(200, search_items(&[&leaf])),
+            response(200, empty_search()),
             response(200, empty_search()),
         ]);
         let snapshot = collect_snapshot_remote(
@@ -3703,7 +3825,7 @@ mod tests {
         .await
         .expect("title-only orphan");
         assert!(snapshot.historical_leaf_numbers.contains(&11));
-        assert_eq!(server.finish().expect("stub completed").len(), 5);
+        assert_eq!(server.finish().expect("stub completed").len(), 6);
     }
 
     #[tokio::test]
@@ -3722,6 +3844,7 @@ mod tests {
             response(200, refs(&[])),
             response(200, empty_search()),
             response(200, search_items(&[&leaf])),
+            response(200, empty_search()),
         ]);
         let snapshot = collect_snapshot_remote(
             &service,
@@ -3734,7 +3857,7 @@ mod tests {
         .await
         .expect("backlink-only orphan");
         assert!(snapshot.historical_leaf_numbers.contains(&11));
-        assert_eq!(server.finish().expect("stub completed").len(), 5);
+        assert_eq!(server.finish().expect("stub completed").len(), 6);
     }
 
     #[tokio::test]
@@ -3744,6 +3867,7 @@ mod tests {
             response(200, repository_json("main")),
             response(200, &parent),
             response(200, refs(&[])),
+            response(200, empty_search()),
             response(200, empty_search()),
             response(200, empty_search()),
         ]);
@@ -3758,7 +3882,7 @@ mod tests {
         .await
         .expect("no orphan discovery");
         assert!(!snapshot.historical_leaf_numbers.contains(&11));
-        assert_eq!(server.finish().expect("stub completed").len(), 5);
+        assert_eq!(server.finish().expect("stub completed").len(), 6);
     }
 
     #[tokio::test]
@@ -3777,6 +3901,7 @@ mod tests {
             response(200, refs(&[])),
             response(200, search_items(&[&leaf])),
             response(200, empty_search()),
+            response(200, empty_search()),
         ]);
         let snapshot = collect_snapshot_remote(
             &service,
@@ -3789,7 +3914,7 @@ mod tests {
         .await
         .expect("closed historical orphan");
         assert!(snapshot.historical_leaf_numbers.contains(&11));
-        assert_eq!(server.finish().expect("stub completed").len(), 5);
+        assert_eq!(server.finish().expect("stub completed").len(), 6);
     }
 
     #[tokio::test]
@@ -3808,6 +3933,7 @@ mod tests {
             response(200, refs(&[(11, 111, "open")])),
             response(200, search_items(&[&stale])),
             response(200, empty_search()),
+            response(200, empty_search()),
             response(200, &leaf),
         ]);
         let error = collect_snapshot_remote(
@@ -3824,7 +3950,7 @@ mod tests {
             error,
             "search result and canonical read returned unequal copies of #11"
         );
-        assert_eq!(server.finish().expect("stub completed").len(), 6);
+        assert_eq!(server.finish().expect("stub completed").len(), 7);
     }
     #[tokio::test]
     async fn remote_snapshot_merges_identical_title_and_body_search_copies() {
@@ -3843,7 +3969,7 @@ mod tests {
         .await
         .expect("identical search overlap");
         assert_eq!(snapshot, audit_snapshot());
-        assert_eq!(server.finish().expect("stub completed").len(), 7);
+        assert_eq!(server.finish().expect("stub completed").len(), 8);
     }
 
     #[tokio::test]
@@ -3862,6 +3988,7 @@ mod tests {
             response(200, refs(&[(11, 111, "open")])),
             response(200, search_items(&[&title_leaf])),
             response(200, search_items(&[&body_leaf])),
+            response(200, empty_search()),
         ]);
         let error = collect_snapshot_remote(
             &service,
@@ -3877,7 +4004,7 @@ mod tests {
             error,
             "title and body searches returned unequal copies of #11"
         );
-        assert_eq!(server.finish().expect("stub completed").len(), 5);
+        assert_eq!(server.finish().expect("stub completed").len(), 6);
     }
 
     #[tokio::test]
@@ -3901,6 +4028,7 @@ mod tests {
             response(200, refs(&[(11, 111, "open")])),
             response(200, search_items(&[&junk, &pull])),
             response(200, empty_search()),
+            response(200, empty_search()),
             response(200, remote_leaf()),
             response(200, remote_control()),
         ]);
@@ -3915,7 +4043,7 @@ mod tests {
         .await
         .expect("false positives stay out of the snapshot");
         assert_eq!(snapshot, audit_snapshot());
-        assert_eq!(server.finish().expect("stub completed").len(), 7);
+        assert_eq!(server.finish().expect("stub completed").len(), 8);
     }
 
     #[tokio::test]
@@ -3943,7 +4071,7 @@ mod tests {
         .await
         .expect("lifecycle prefix is stripped for leaf titles");
         assert!(snapshot.historical_leaf_numbers.contains(&11));
-        assert_eq!(server.finish().expect("stub completed").len(), 7);
+        assert_eq!(server.finish().expect("stub completed").len(), 8);
     }
 
     #[tokio::test]
@@ -3978,6 +4106,7 @@ mod tests {
             paginated_response(200, &first_page, "/search/issues?page=2"),
             response(200, &second_page),
             response(200, empty_search()),
+            response(200, empty_search()),
         ]);
         let snapshot = collect_snapshot_remote(
             &service,
@@ -3991,12 +4120,12 @@ mod tests {
         .expect("paginated search above 100 stays usable");
         assert!(snapshot.historical_leaf_numbers.contains(&11));
         let requests = server.finish().expect("stub completed");
-        assert_eq!(requests.len(), 6);
+        assert_eq!(requests.len(), 7);
         let search_requests: Vec<_> = requests
             .iter()
             .filter(|request| request.path.starts_with("/search/issues"))
             .collect();
-        assert_eq!(search_requests.len(), 3);
+        assert_eq!(search_requests.len(), 4);
         assert!(
             search_requests
                 .iter()
@@ -4200,7 +4329,7 @@ mod tests {
             .await
             .expect("fresh remote proposal");
         assert_eq!(current, current_snapshot_sources(&snapshot));
-        assert_eq!(server.finish().expect("stub completed").len(), 12);
+        assert_eq!(server.finish().expect("stub completed").len(), 13);
     }
 
     #[tokio::test]
@@ -4511,7 +4640,7 @@ mod tests {
         assert!(proposal.complete);
         assert_eq!(proposal.graph_state, AuditGraphState::Verified);
         assert!(proposal_path.is_file());
-        assert_eq!(server.finish().expect("stub completed").len(), 35);
+        assert_eq!(server.finish().expect("stub completed").len(), 36);
     }
 
     #[allow(clippy::too_many_lines)] // One ordered exchange sequence proves the graph's remote mutation and read-back.
