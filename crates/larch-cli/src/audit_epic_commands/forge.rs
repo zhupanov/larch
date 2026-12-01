@@ -110,8 +110,8 @@ pub(super) trait AuditForgeHost: Sync {
 /// Why a corrective batch cannot be published.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Unpublishable {
-    /// A leaf's text carries a live secret or sensitive path, so the gap is
-    /// security-sensitive and stays private. Holds the one-based leaf index.
+    /// A leaf's text carries a live secret, so the gap is security-sensitive
+    /// and stays private. Holds the one-based leaf index.
     SecuritySensitive(usize),
     /// Any other rule the batch breaks.
     Refused(String),
@@ -897,17 +897,46 @@ impl AuditForgeHost for LiveAuditHost<'_> {
         if issue.iid != *iid {
             return Err(format!("GitLab answered {item} with another issue"));
         }
+        // Corrective leaves quoting this issue are filed in the `origin`
+        // project, so its text must already be visible to everyone who can
+        // read that project.
+        if issue.confidential {
+            return Err(format!("{item} is confidential; audit this epic privately"));
+        }
+        if *project != self.origin.project {
+            let visibility = async |path| {
+                self.client
+                    .project(path, self.cancellation)
+                    .await
+                    .map(|project| project.visibility)
+                    .map_err(|error| error.to_string())
+            };
+            let origin = visibility(&self.origin.project).await?;
+            let child = visibility(project).await?;
+            if !visible_from(origin.as_deref(), child.as_deref()) {
+                return Err(format!(
+                    "{item} is in a project less visible than {}; audit this epic privately",
+                    self.origin.project
+                ));
+            }
+        }
         let mut audited = self.audit_issue(issue);
         audited.reference = item.to_string();
         Ok(audited)
     }
 
     async fn newest_open_issues(&self) -> Result<Vec<AuditIssue>, String> {
-        Ok(self
+        let page = self
             .client
-            .newest_issues(&self.origin.project, DEDUP_CANDIDATES, self.cancellation)
+            .newest_open_issues(&self.origin.project, DEDUP_CANDIDATES, self.cancellation)
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        if page.truncated {
+            eprintln!(
+                "WARN: audit-epic dedup snapshot was capped at the {DEDUP_CANDIDATES} most recent open issues; older open issues were omitted"
+            );
+        }
+        Ok(page
             .issues
             .into_iter()
             .map(|issue| self.audit_issue(issue))
@@ -948,6 +977,19 @@ impl AuditForgeHost for LiveAuditHost<'_> {
         .await
         .map_err(FilingFailure::Unproven)
     }
+}
+
+/// Report whether a project with `child` visibility is at least as visible as
+/// the `origin` project. An unknown `child` counts as private and an unknown
+/// `origin` as public, so a missing answer never admits an issue.
+fn visible_from(origin: Option<&str>, child: Option<&str>) -> bool {
+    let rank = |visibility: Option<&str>, unknown: u8| match visibility {
+        Some("public") => 2,
+        Some("internal") => 1,
+        Some("private") => 0,
+        _ => unknown,
+    };
+    rank(child, 0) >= rank(origin, 2)
 }
 
 /// Run one step on the live GitLab host for `origin`.

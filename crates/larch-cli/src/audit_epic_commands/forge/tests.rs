@@ -10,9 +10,10 @@ mod audit_epic_forge_tests {
     use crate::gitlab_service::with_test_gitlab;
     use larch_adapters::forge::GitLabOrigin;
     use larch_core::{
-        AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AuditIssue, AuditLedger, AuditLedgerEntry,
-        AuditProposalDraft, AuditSnapshot, AuditSource, RequirementStatus, audit_snapshot_sha256,
-        audit_source_items, build_audit_proposal,
+        AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AuditIssue, AuditLeafDraft, AuditLedger,
+        AuditLedgerEntry, AuditProposalDraft, AuditSnapshot, AuditSource, RequirementStatus,
+        audit_epic_label, audit_snapshot_sha256, audit_source_items, build_audit_proposal,
+        epic_leaf_opening_text,
         forge::{EpicChildRef, EpicRef},
         gitlab::{GitLabHost, GitLabNamespacePath, GitLabProjectPath},
         render_audit_ledger, render_audit_proposal, render_audit_snapshot,
@@ -151,30 +152,157 @@ mod audit_epic_forge_tests {
         .expect("write proposal");
     }
 
-    /// On a GitLab `origin`, persist and apply name only the `origin` project
-    /// and hand off a re-baseline before any GitLab contact.
-    #[test]
-    fn gitlab_persist_and_apply_select_the_origin_project_and_rebaseline() {
+    /// A repository whose `origin` is itself, with its branch and HEAD SHA,
+    /// or `None` when the platform cannot build it.
+    fn fixture() -> Option<(GitRepository, String, String)> {
         let repository = match GitRepository::builder(GitFixture::Refs).build() {
             Ok(repository) => repository,
             Err(GitFixtureError::Skip(skip)) => {
                 eprintln!("explicit capability skip: {skip}");
-                return;
+                return None;
             }
             Err(error) => panic!("git fixture failed: {error}"),
         };
-        let repo_root = repository.root().to_path_buf();
-        let root_text = repo_root.to_str().expect("utf-8 root").to_owned();
+        let root = repository.root().to_str().expect("utf-8 root").to_owned();
         assert!(
             repository
-                .git(["remote", "add", "origin", &root_text])
+                .git(["remote", "add", "origin", &root])
                 .expect("add origin")
                 .success()
         );
-        let head = repository
-            .git(["symbolic-ref", "--short", "HEAD"])
-            .expect("branch");
-        let branch = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+        let read = |arguments: [&str; 3]| {
+            let output = repository.git(arguments).expect("git");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let branch = read(["symbolic-ref", "--short", "HEAD"]);
+        let head = read(["rev-parse", "--verify", "HEAD"]);
+        Some((repository, branch, head))
+    }
+
+    /// The same one-leaf snapshot as a GitHub audit of `o/r#10`.
+    fn github_snapshot_at(sha: &str, branch: &str) -> AuditSnapshot {
+        let mut snapshot = gitlab_snapshot_at(sha, branch);
+        snapshot.repository = "o/r".to_owned();
+        snapshot.epic.number = 10;
+        snapshot.epic.id = 10;
+        snapshot.epic.reference.clear();
+        snapshot.sources[0].id = "epic:10".to_owned();
+        snapshot.sources[0].issue = snapshot.epic.clone();
+        snapshot.sources[1].issue.reference.clear();
+        snapshot
+    }
+
+    /// Write `snapshot`, a ledger whose first item is a gap, and a draft whose
+    /// one leaf for that gap carries `extra` in its body.
+    fn write_gap_draft(root: &Path, snapshot: &AuditSnapshot, extra: &str) {
+        fs::write(
+            root.join("snapshot.json"),
+            render_audit_snapshot(snapshot).expect("snapshot"),
+        )
+        .expect("write snapshot");
+        let ledger = AuditLedger {
+            version: AUDIT_LEDGER_VERSION,
+            snapshot_sha256: audit_snapshot_sha256(snapshot),
+            entries: audit_source_items(snapshot)
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| AuditLedgerEntry {
+                    id: format!("R-{index}"),
+                    source_id: item.id,
+                    requirement: "It holds.".to_owned(),
+                    status: if index == 0 {
+                        RequirementStatus::Gap
+                    } else {
+                        RequirementStatus::Satisfied
+                    },
+                    code_evidence: vec!["src/lib.rs".to_owned()],
+                    test_evidence: if index == 0 {
+                        Vec::new()
+                    } else {
+                        vec!["tests/lib.rs".to_owned()]
+                    },
+                    reason: String::new(),
+                })
+                .collect(),
+        };
+        fs::write(
+            root.join("ledger.json"),
+            render_audit_ledger(&ledger).expect("ledger"),
+        )
+        .expect("write ledger");
+        let label = audit_epic_label(&snapshot.epic);
+        let draft = AuditProposalDraft {
+            version: AUDIT_PROPOSAL_VERSION,
+            leaves: vec![AuditLeafDraft {
+                title: format!("[LEAF OF {label}] Rotate the key"),
+                body: format!(
+                    "{}\n\n## Program context\n\nAt {}.\n\n## Problem\n\nIt leaks.{extra}\n\n## Scope\n\n1. Fix it.\n\n## Acceptance\n\nA test.\n",
+                    epic_leaf_opening_text(&label),
+                    snapshot.audited_sha
+                ),
+                gap_ids: vec!["R-0".to_owned()],
+            }],
+            dependencies: Vec::new(),
+            remove_dependencies: Vec::new(),
+        };
+        fs::write(
+            root.join("draft.json"),
+            serde_json::to_string(&draft).expect("draft"),
+        )
+        .expect("write draft");
+    }
+
+    fn persist_in(repo_root: &Path, root: &Path, repository: &str) -> Result<(), String> {
+        persist_proposal(&PersistProposalArguments {
+            repository: repository.to_owned(),
+            repo_root: repo_root.to_path_buf(),
+            root: root.to_path_buf(),
+            snapshot: root.join("snapshot.json"),
+            ledger: root.join("ledger.json"),
+            proposal_input: root.join("draft.json"),
+            proposal: root.join("persisted.json"),
+        })
+    }
+
+    /// A leaf carrying a live secret stops persist on both forges before any
+    /// forge contact, and nothing is persisted. On GitLab a quick-action line
+    /// is refused for a redraft the same way.
+    #[test]
+    fn persist_keeps_a_security_sensitive_gap_private_on_both_forges() {
+        let Some((repository, branch, head)) = fixture() else {
+            return;
+        };
+        let repo_root = repository.root();
+        // Built at run time so no token literal sits in the source.
+        let secret = format!(" The token glpat-{} leaked.", "z".repeat(24));
+        let session = tempfile::tempdir().expect("session");
+        let root = session.path();
+        write_gap_draft(root, &github_snapshot_at(&head, &branch), &secret);
+        assert_eq!(persist_in(repo_root, root, "o/r"), Ok(()));
+        assert!(!root.join("persisted.json").exists());
+        let served = serve_gitlab(IssueTracker::with_open_issues(0)).expect("tracker");
+        with_test_gitlab(origin(), served.stub.base_url(), || {
+            write_gap_draft(root, &gitlab_snapshot_at(&head, &branch), &secret);
+            assert_eq!(persist_in(repo_root, root, "g/p"), Ok(()));
+            assert!(!root.join("persisted.json").exists());
+            write_gap_draft(root, &gitlab_snapshot_at(&head, &branch), "\n/close");
+            assert_eq!(
+                persist_in(repo_root, root, "g/p"),
+                Err("invalid-audit-proposal".to_owned())
+            );
+        });
+        assert!(!root.join("persisted.json").exists());
+        assert!(served.snapshot().issues.is_empty());
+    }
+
+    /// On a GitLab `origin`, persist and apply name only the `origin` project
+    /// and hand off a re-baseline before any GitLab contact.
+    #[test]
+    fn gitlab_persist_and_apply_select_the_origin_project_and_rebaseline() {
+        let Some((repository, branch, _)) = fixture() else {
+            return;
+        };
+        let repo_root = repository.root().to_path_buf();
         let session = tempfile::tempdir().expect("session");
         let root = session.path().to_path_buf();
         write_satisfied_artifacts(&root, &gitlab_snapshot_at(&"0".repeat(40), &branch));
@@ -256,6 +384,37 @@ mod audit_epic_forge_tests {
         });
         let tracker = served.snapshot();
         assert_eq!(tracker.issues[&3].assignees, [TRACKER_USER]);
+    }
+
+    #[test]
+    fn a_confidential_issue_or_a_less_visible_project_is_refused() {
+        let mut tracker = IssueTracker::with_open_issues(2);
+        tracker.issues.get_mut(&2).expect("issue").confidential = true;
+        let served = serve_gitlab(tracker).expect("tracker");
+        with_test_gitlab(origin(), served.stub.base_url(), || {
+            let outcome = on_gitlab(&origin(), async |host| {
+                assert!(host.issue(&issue(1)).await.is_ok());
+                Ok(host.issue(&issue(2)).await)
+            });
+            let refused = outcome.expect("host").expect_err("confidential");
+            assert!(refused.contains("confidential"), "{refused}");
+        });
+        for (origin, child, visible) in [
+            (Some("public"), Some("public"), true),
+            (Some("internal"), Some("public"), true),
+            (Some("private"), Some("internal"), true),
+            (Some("public"), Some("internal"), false),
+            (Some("internal"), Some("private"), false),
+            (None, Some("internal"), false),
+            (Some("private"), None, true),
+            (Some("internal"), None, false),
+        ] {
+            assert_eq!(
+                super::super::visible_from(origin, child),
+                visible,
+                "{origin:?} {child:?}"
+            );
+        }
     }
 
     #[test]

@@ -254,6 +254,32 @@ impl GitLabClient {
         limit: usize,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<GitLabIssuePage, GitLabError> {
+        self.newest_issues_in_state(project, "all", limit, cancellation)
+            .await
+    }
+
+    /// `GET projects/:id/issues?state=opened`: the `limit` most recently
+    /// created open issues, newest first, in one page.
+    ///
+    /// # Errors
+    /// As [`Self::newest_issues`].
+    pub async fn newest_open_issues(
+        &self,
+        project: &GitLabProjectPath,
+        limit: usize,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabIssuePage, GitLabError> {
+        self.newest_issues_in_state(project, "opened", limit, cancellation)
+            .await
+    }
+
+    async fn newest_issues_in_state(
+        &self,
+        project: &GitLabProjectPath,
+        state: &str,
+        limit: usize,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabIssuePage, GitLabError> {
         if limit == 0 || limit > 100 {
             return Err(invalid("a GitLab issue page holds 1 to 100 issues"));
         }
@@ -261,7 +287,7 @@ impl GitLabClient {
         let url = self.rest_url(
             &["projects", project.as_str(), "issues"],
             &[
-                ("state", "all"),
+                ("state", state),
                 ("issue_type", "issue"),
                 ("order_by", "created_at"),
                 ("sort", "desc"),

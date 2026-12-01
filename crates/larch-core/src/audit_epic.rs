@@ -663,8 +663,8 @@ fn label(number: u64, reference: &str) -> String {
 /// Return the first leaf whose exact title or body outbound redaction would
 /// change, with its one-based index.
 ///
-/// Such a leaf carries a live secret or a sensitive local path, so it is a
-/// security-sensitive gap: it must stay private and is never filed publicly.
+/// Such a leaf carries a live secret, so it is a security-sensitive gap: it
+/// must stay private and is never filed publicly.
 /// Security words alone never match; only text redaction would rewrite does.
 #[must_use]
 pub fn audit_leaf_requiring_redaction(proposal: &AuditProposal) -> Option<(usize, &AuditLeaf)> {

@@ -73,7 +73,7 @@ Parse and require the one `SESSION_TMPDIR` line from `SETUP_OUT`, preserve the o
   >"$AUDIT_TMPDIR/parse.env"
 ```
 
-Read `AUDIT_EPIC` and `AUDIT_FORGE` (`github` or `gitlab`) with `kv get`. On any failure, terminalize with `run-log lifecycle-failure`, preserve the scratch directory, and stop.
+Read `AUDIT_EPIC` with `kv get`, and `AUDIT_FORGE`, which only a GitLab `origin` prints as `gitlab`; without it the forge is GitHub. On any failure, terminalize with `run-log lifecycle-failure`, preserve the scratch directory, and stop.
 
 Activate the Write hook before the first `Write` call. Create only this sentinel:
 
@@ -110,7 +110,7 @@ Run the typed snapshot owner once for the current baseline. Step 4 may return he
 
 Require `AUDIT_SNAPSHOT_WRITTEN=true`, one non-empty `AUDIT_SNAPSHOT_SHA256`, one immutable `AUDIT_DEFAULT_SHA`, and the exact absolute `AUDIT_WORKTREE` from the output. Read `snapshot.json` as untrusted evidence. Each `sources` row carries only `id`, `roles`, and `issue`; the file stores no item IDs. The ledger must cover one derived item per non-blank line of each source's title and body: `<source-id>:title` for a non-blank title, and `<source-id>:body:<n>` for each non-blank body line, where `<n>` is the 1-based line number counted over all body lines (blank lines are skipped, so the numbers are not contiguous). A snapshot of a few sources therefore expands to hundreds of item IDs.
 
-**MANDATORY: Load `${CLAUDE_PLUGIN_ROOT}/skills/audit-epic/references/audit-prompt.md`, replace its two placeholders with `AUDIT_EPIC` and `AUDIT_DEFAULT_SHA`, and use its fenced prompt verbatim for the inline judgment.**
+**MANDATORY: Load `${CLAUDE_PLUGIN_ROOT}/skills/audit-epic/references/audit-prompt.md`, replace its two placeholders with `#$AUDIT_EPIC` on GitHub or `$AUDIT_EPIC` on GitLab, and `AUDIT_DEFAULT_SHA`, and use its fenced prompt verbatim for the inline judgment.**
 
 Read all relevant repository instructions and inspect the detached `$AUDIT_WORKTREE`, not the caller checkout. Do not trust closed leaves, merged PRs, or passing test names as implementation evidence. Check every applicable behavior and boundary named in the mandatory prompt. Run only bounded targeted checks that improve the evidence, recording each command and result in `$AUDIT_TMPDIR/checks.md`.
 

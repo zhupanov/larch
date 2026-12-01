@@ -1458,6 +1458,31 @@ mod gitlab_tests {
     }
 
     #[test]
+    fn newest_open_issues_asks_for_open_issues_only() {
+        let target = format!(
+            "{P}/issues?state=opened&issue_type=issue&order_by=created_at&sort=desc&per_page=2"
+        );
+        let harness = Harness::new(
+            vec![Exchange::new(
+                "GET",
+                &target,
+                200,
+                &format!("[{}]", issue_json(5, "opened")),
+            )],
+            &["glpat-one"],
+        );
+        let page = harness
+            .run(
+                harness
+                    .client
+                    .newest_open_issues(&project(), 2, &NeverCancelled),
+            )
+            .expect("open page");
+        assert!(!page.truncated);
+        assert_eq!(page.issues.len(), 1);
+    }
+
+    #[test]
     fn newest_issues_reads_one_newest_first_page_and_reports_older_ones() {
         let first = format!(
             "{P}/issues?state=all&issue_type=issue&order_by=created_at&sort=desc&per_page=2"

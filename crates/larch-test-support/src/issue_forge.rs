@@ -33,6 +33,8 @@ pub struct TrackedIssue {
     pub blocked_by: Vec<u64>,
     /// GitLab: the bodies of the notes posted on this issue, oldest first.
     pub notes: Vec<String>,
+    /// GitLab: whether the issue is confidential.
+    pub confidential: bool,
 }
 
 impl TrackedIssue {
@@ -92,6 +94,7 @@ impl IssueTracker {
                 open: true,
                 blocked_by: Vec::new(),
                 notes: Vec::new(),
+                confidential: false,
             },
         );
         number
@@ -366,6 +369,7 @@ fn gitlab_issue(iid: u64, issue: &TrackedIssue) -> Value {
         "assignees": assignees,
         "closed_at": if issue.open { Value::Null } else { json!("2026-11-30T12:00:00Z") },
         "updated_at": "2026-11-30T12:00:00.000Z",
+        "confidential": issue.confidential,
         "web_url": format!("https://gitlab.example.com/g/p/-/issues/{iid}"),
     })
 }
@@ -401,7 +405,7 @@ fn gitlab_handle(tracker: &mut IssueTracker, request: &StubRequest) -> HttpRespo
             200,
             &json!({
                 "id": GITLAB_PROJECT_ID, "path_with_namespace": "g/p", "merge_method": "merge",
-                "default_branch": "main",
+                "default_branch": "main", "visibility": "public",
                 "namespace": { "id": 3, "full_path": "g", "kind": "group" },
             }),
         ),

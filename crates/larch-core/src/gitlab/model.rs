@@ -292,6 +292,9 @@ pub struct GitLabProject {
     /// The namespace that owns the project: a group, or a user's personal namespace.
     #[serde(default)]
     pub namespace: Option<GitLabProjectNamespace>,
+    /// `public`, `internal`, or `private`.
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 open_enum!(
@@ -330,6 +333,9 @@ pub struct GitLabIssue {
     /// The RFC 3339 time of the issue's last change.
     #[serde(default)]
     pub updated_at: String,
+    /// Whether only project members with at least the Planner role can see it.
+    #[serde(default)]
+    pub confidential: bool,
 }
 
 /// An issue or merge request note (comment).

@@ -205,7 +205,6 @@ fn parse(arguments: &ParseArguments) -> Result<(), String> {
     }
     let issue = parse_epic_argument(&arguments.arguments)?;
     emit_kv("AUDIT_EPIC", &issue.to_string());
-    emit_kv("AUDIT_FORGE", "github");
     Ok(())
 }
 
@@ -604,6 +603,9 @@ fn apply(arguments: &ApplyArguments) -> Result<(), String> {
     let mut proposal = read_proposal(&arguments.proposal, &arguments.root, &root)?;
     validate_audit_proposal_binding(&proposal, &snapshot, &ledger)
         .map_err(|error| error.reason().to_owned())?;
+    if let Some((leaf, _)) = audit_leaf_requiring_redaction(&proposal) {
+        return Err(format!("security-sensitive leaf {leaf} must stay private"));
+    }
     if proposal.repository != arguments.repository || snapshot.repository != arguments.repository {
         return Err("audit artifacts do not match --repository".to_owned());
     }
