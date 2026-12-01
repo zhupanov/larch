@@ -71,6 +71,16 @@ pub mod env {
     pub const GLAB_CONFIG_DIR: &str = "GLAB_CONFIG_DIR";
     /// GitLab host (`host` or `host:port`) that marks the `origin` remote's host as GitLab.
     pub const LARCH_GITLAB_HOST: &str = "LARCH_GITLAB_HOST";
+    /// GitLab work item status that means no larch run owns the item.
+    pub const LARCH_GITLAB_STATUS_OPEN: &str = "LARCH_GITLAB_STATUS_OPEN";
+    /// GitLab work item status that marks an item a larch run is implementing.
+    pub const LARCH_GITLAB_STATUS_IMPLEMENTING: &str = "LARCH_GITLAB_STATUS_IMPLEMENTING";
+    /// GitLab work item status that marks an item a larch run finished.
+    pub const LARCH_GITLAB_STATUS_DONE: &str = "LARCH_GITLAB_STATUS_DONE";
+    /// GitLab label that marks an item without the status widget as being implemented.
+    pub const LARCH_GITLAB_LABEL_IMPLEMENTING: &str = "LARCH_GITLAB_LABEL_IMPLEMENTING";
+    /// GitLab label that marks an item without the status widget as done.
+    pub const LARCH_GITLAB_LABEL_DONE: &str = "LARCH_GITLAB_LABEL_DONE";
     /// Optional Google Application Default Credentials file.
     pub const GOOGLE_APPLICATION_CREDENTIALS: &str = "GOOGLE_APPLICATION_CREDENTIALS";
     /// Current user's home directory.

@@ -702,8 +702,41 @@ fn discover_repo_identity(start: &Path) -> Result<(PathBuf, String), PreflightFa
         )))
     })?;
     let repo_root = PathBuf::from(String::from_utf8_lossy(work_dir.as_bytes()).into_owned());
-    let origin = read_origin_url(&repository)?;
+    let origin = run_log_origin(read_origin_url(&repository)?, &repo_root)?;
     Ok((repo_root, origin))
+}
+
+/// Return the `origin` the run-log identity derives from.
+///
+/// A GitLab `origin` may carry an SSH or HTTPS port, which the leaf parser
+/// refuses. When the port is its only objection and larch selects GitLab for
+/// the `origin`, the identity is read from the credential-free
+/// `https://<host>/<project path>.git` form instead, so the run log is still
+/// named for the project. Every other refusal stands.
+fn run_log_origin(remote: String, repo_root: &Path) -> Result<String, PreflightFailure> {
+    let Err(error) = repository_leaf_from_remote(&remote) else {
+        return Ok(remote);
+    };
+    without_port(&remote)
+        .filter(|portless| repository_leaf_from_remote(portless).is_ok())
+        .and_then(|_| crate::gitlab_service::gitlab_origin(repo_root))
+        .map(|origin| format!("https://{}/{}.git", origin.host.name(), origin.project))
+        .filter(|canonical| repository_leaf_from_remote(canonical).is_ok())
+        .ok_or(PreflightFailure::Configuration(error))
+}
+
+/// Drop a numeric port from an `ssh://` or `https://` remote, or return `None`.
+fn without_port(remote: &str) -> Option<String> {
+    let scheme = ["ssh://", "https://"]
+        .into_iter()
+        .find(|scheme| remote.starts_with(scheme))?;
+    let rest = &remote[scheme.len()..];
+    let (authority, path) = rest.split_once('/')?;
+    let (host, port) = authority.rsplit_once(':')?;
+    if host.contains(':') || port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("{scheme}{host}/{path}"))
 }
 
 fn read_origin_url(repository: &GixRepository) -> Result<String, PreflightFailure> {
@@ -729,7 +762,6 @@ fn read_origin_url(repository: &GixRepository) -> Result<String, PreflightFailur
                 "local remote.origin.url is missing; configure an origin repository remote",
             ))
         })?;
-    let _ = repository_leaf_from_remote(&remote).map_err(PreflightFailure::Configuration)?;
     Ok(remote)
 }
 
@@ -1101,11 +1133,51 @@ fn render_transcript_argument_failure(message: &str) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{ParseOutcome, parse_storage_preflight, parse_validate_run_id};
+    use super::{
+        ParseOutcome, parse_storage_preflight, parse_validate_run_id, run_log_origin, without_port,
+    };
     use std::ffi::OsString;
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn only_a_gitlab_origin_replaces_a_remote_the_leaf_parser_refuses() {
+        let outside = tempfile::tempdir().expect("directory");
+        let accepted = "git@gitlab.example.com:group/project.git";
+        assert_eq!(
+            run_log_origin(accepted.to_owned(), outside.path()).ok(),
+            Some(accepted.to_owned())
+        );
+        assert_eq!(
+            without_port("ssh://git@gitlab.example.com:2222/group/project.git").as_deref(),
+            Some("ssh://git@gitlab.example.com/group/project.git")
+        );
+        assert_eq!(
+            without_port("https://gitlab.example.com:8443/group/project.git").as_deref(),
+            Some("https://gitlab.example.com/group/project.git")
+        );
+        for portless in [
+            "git@gitlab.example.com:group/project.git",
+            "http://gitlab.example.com:80/group/project.git",
+            "ssh://user:pw@gitlab.example.com/group/project.git",
+            "ssh://user:pw@gitlab.example.com:x/group/project.git",
+        ] {
+            assert_eq!(without_port(portless), None, "{portless}");
+        }
+        for refused in [
+            "https://user:secret@gitlab.example.com:8443/group/project.git",
+            "ssh://user:pw@gitlab.example.com:2222/group/project.git",
+            "https://gitlab.example.com:8443/group/project.git?x=1",
+            "http://gitlab.example.com:80/group/project.git",
+            "ssh://git@gitlab.example.com:2222/group/project.git",
+        ] {
+            assert!(
+                run_log_origin(refused.to_owned(), outside.path()).is_err(),
+                "{refused} outside a GitLab repository"
+            );
+        }
     }
 
     #[test]

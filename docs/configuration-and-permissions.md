@@ -346,9 +346,10 @@ prints nothing and larch reports a credential error naming that command.
 
 Larch also uses the `origin` remote to pick the forge. `github.com` means
 GitHub. A host that matches `LARCH_GITLAB_HOST`, or one `glab` is logged in to,
-means GitLab. No command supports GitLab yet: on a GitLab `origin`, every
-command that reads or changes issues, pull requests, or branches stops with an
-`unsupported forge` error before it changes anything. A malformed
+means GitLab. On a GitLab `origin`, `session setup`, the run-log commands,
+`plan-block`, and `named-block` work. Every other command that reads or
+changes issues, pull requests, or branches stops with an `unsupported forge`
+error before it changes anything. A malformed
 `LARCH_GITLAB_HOST` stops them too when `origin` is an ssh or https URL on a
 host other than github.com. These
 commands treat any other `origin` as GitHub, as before, so a self-managed
@@ -356,6 +357,25 @@ GitLab needs `LARCH_GITLAB_HOST` or a `glab` login to be recognized.
 
 See the [GitLab credential and transport security contract](security/supply-chain-credentials-and-services.md#gitlab-credential-and-transport-boundary)
 for the canonical trust boundary.
+
+### GitLab lifecycle statuses and labels
+
+GitLab issues and epics carry no `[IMPLEMENTING]` or `[DONE]` title prefix.
+Larch records that lifecycle in the work item status when the item has the
+status widget, and in a label when it does not. Groups can rename their
+statuses, so set the names larch uses:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LARCH_GITLAB_STATUS_OPEN` | `To do` | Status for an item no larch run owns |
+| `LARCH_GITLAB_STATUS_IMPLEMENTING` | `In progress` | Status while a run implements the item |
+| `LARCH_GITLAB_STATUS_DONE` | `Done` | Status when the run finished the item |
+| `LARCH_GITLAB_LABEL_IMPLEMENTING` | `larch::implementing` | Label while a run implements an item without the status widget |
+| `LARCH_GITLAB_LABEL_DONE` | `larch::done` | Label when the run finished an item without the status widget |
+
+An unset or blank variable keeps its default. Larch refuses a label with a
+comma and two states that share a name. Larch never creates a status or a
+label, so the configured names must already exist in the group.
 
 ### `LARCH_BINARY`
 

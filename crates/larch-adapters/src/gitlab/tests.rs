@@ -611,6 +611,103 @@ mod gitlab_tests {
     }
 
     #[test]
+    fn labels_resolve_by_exact_title_and_work_items_carry_labels_and_update_times() {
+        let labelled = r#"{"id":"gid://gitlab/WorkItem/9","iid":"3","title":"Issue 3","state":"OPEN",
+            "updatedAt":"2026-12-01T10:00:00Z","reference":"group/project#3",
+            "workItemType":{"name":"Issue"},"widgets":[
+            {"type":"DESCRIPTION","description":"Body"},
+            {"type":"LABELS","labels":{"nodes":[{"id":"gid://gitlab/ProjectLabel/1","title":"bug"}]}}]}"#;
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(r#"{{"data":{{"namespace":{{"workItem":{labelled}}}}}}}"#),
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"group":null,"project":{"labels":{"pageInfo":{"hasNextPage":false},
+                    "nodes":[{"id":"gid://gitlab/GroupLabel/7","title":"larch::done-later"},
+                    {"id":"gid://gitlab/GroupLabel/8","title":"larch::done"}]}}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"group":{"labels":{"pageInfo":{"hasNextPage":false},"nodes":[]}},"project":null}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"group":null,"project":null}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    &format!(
+                        r#"{{"data":{{"workItemUpdate":{{"workItem":{labelled},"errors":[]}}}}}}"#
+                    ),
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let project = GitLabNamespacePath::parse("group/project").expect("project");
+        let item = harness
+            .run(client.work_item(&project, 3, &NeverCancelled))
+            .expect("item");
+        assert_eq!(item.updated_at, "2026-12-01T10:00:00Z");
+        let labels = item.labels.expect("labels widget");
+        assert_eq!(labels[0].title, "bug");
+        assert_eq!(labels[0].id.as_str(), "gid://gitlab/ProjectLabel/1");
+
+        let done = harness
+            .run(client.namespace_label(&project, "larch::done", &NeverCancelled))
+            .expect("label search")
+            .expect("exact title");
+        assert_eq!(done.id.as_str(), "gid://gitlab/GroupLabel/8");
+        let group = GitLabNamespacePath::parse("group").expect("group");
+        assert_eq!(
+            harness.run(client.namespace_label(&group, "missing", &NeverCancelled)),
+            Ok(None)
+        );
+        assert_eq!(
+            error_kind(harness.run(client.namespace_label(&group, "x", &NeverCancelled))),
+            GitLabErrorKind::NotFoundOrNoAccess
+        );
+
+        let mut update = GitLabWorkItemUpdate::new(item.id);
+        update.add_labels = vec![done.id];
+        update.remove_labels = vec![labels[0].id.clone()];
+        harness
+            .run(client.update_work_item(&update, &NeverCancelled))
+            .expect("labels update");
+        let requests = harness.finish();
+        let search: serde_json::Value =
+            serde_json::from_str(&requests[1].body).expect("search request");
+        assert_eq!(search["variables"]["search"], "larch::done");
+        assert!(
+            search["query"]
+                .as_str()
+                .is_some_and(|query| query.contains("includeAncestorGroups: true"))
+        );
+        let written: serde_json::Value =
+            serde_json::from_str(&requests[4].body).expect("update request");
+        assert_eq!(
+            written["variables"]["input"]["labelsWidget"],
+            json!({
+                "addLabelIds": ["gid://gitlab/GroupLabel/8"],
+                "removeLabelIds": ["gid://gitlab/ProjectLabel/1"],
+            })
+        );
+    }
+
+    #[test]
     // One scripted conversation keeps the request order readable end to end.
     #[allow(clippy::too_many_lines)]
     fn work_items_detect_widgets_and_page_connections() {

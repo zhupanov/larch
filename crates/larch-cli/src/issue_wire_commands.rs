@@ -19,22 +19,29 @@
 //! caller-named files or wrapped in a labelled `encoding="literal-redacted"`
 //! envelope, never interpreted, and redaction runs before any value crosses to
 //! GitHub or into a contract row (G-Sec-3, G-IO-2).
+//!
+//! The plan-block and named-block verbs also run on a GitLab `origin`. There
+//! `--issue` takes a bare iid in the `origin` project, `group/project#iid`, or
+//! an epic's `group&iid`, `--repo` is refused, and the GitLab issue-mutation
+//! owner reads and writes the work item description.
 
 use crate::{
     argparse_compat::{ParsedCommandLine, parse_with_flags, read_stdin, write_stdout},
     blocker_commands::resolve_repo_for,
     github_repository_resolution::repository_ref,
     github_service::{ServiceFailure, with_github_service},
+    gitlab_service::{current_gitlab_origin, gitlab_item, with_gitlab_owner},
     issue_mutation_support::{authorization_request, flat_error, sanitized_line},
 };
-use larch_adapters::github::IssueMutationOwner;
+use larch_adapters::{forge::GitLabOrigin, github::IssueMutationOwner};
 use larch_core::{
     ARCHIVAL_JQ_FILTER, GitHubRepositoryRef, GitHubService, IssueMutationField, IssueMutationLease,
-    IssueMutationRequest, IssueMutationSnapshot, NamedBlockError, NamedBlockWriteMode, PLAN_MARKER,
-    emit_kv, extract_scope_paths, insert_signal_marker, is_valid_named_block_marker,
-    named_block_marker_allowed, parse_named_block, plan_named_block_write, redact,
-    redact_run_log_payload, redact_untrusted_stream, strip_named_block,
-    title_has_archival_report_prefix, title_lifecycle_reject_marker, title_starts_with_brainstorm,
+    IssueMutationRequest, IssueMutationSnapshot, NamedBlockDefect, NamedBlockError,
+    NamedBlockWriteMode, PLAN_MARKER, emit_kv, extract_scope_paths, gitlab::GitLabNamespacePath,
+    insert_signal_marker, is_valid_named_block_marker, named_block_marker_allowed,
+    parse_named_block, plan_named_block_write, redact, redact_run_log_payload,
+    redact_untrusted_stream, strip_named_block, title_has_archival_report_prefix,
+    title_lifecycle_reject_marker, title_starts_with_brainstorm,
     untrusted_content_block as compose_untrusted_block, xml_escape_attr,
 };
 use std::{
@@ -52,6 +59,12 @@ const RUN_ID_KEYS: [&str; 3] = ["RUN_ID", "LARCH_RUN_ID", "SESSION_ID"];
 const ERROR_CHARS: usize = 500;
 /// Exit code for a refusal that leaves the issue untouched.
 const REFUSED_RC: u8 = 2;
+/// Why `--repo` is refused on a GitLab `origin`.
+const GITLAB_REPO_REFUSAL: &str =
+    "invalid-repo: --repo names a GitHub repository; on GitLab pass a GitLab reference to --issue";
+/// What `--issue` accepts on a GitLab `origin`.
+const GITLAB_ISSUE_REFUSAL: &str =
+    "--issue must be a positive integer, a GitLab `group/project#iid`, or an epic `group&iid`";
 
 const CONTENT_BLOCK_USAGE: &str = "usage: untrusted content-block [-h] [--text TEXT] tag";
 const CONTENT_BLOCK_HELP: &str = concat!(
@@ -445,43 +458,74 @@ pub fn plan_block_read(arguments: &[OsString]) -> ExitCode {
         .to_string_lossy()
         .into_owned();
     let output = PathBuf::from(parsed.value("--output").unwrap_or_default());
+    if let Some(origin) = current_gitlab_origin() {
+        return gitlab_plan_block_read(&origin, &issue, parsed.value("--repo").is_some(), &output);
+    }
     let Some(number) = positive_issue(&issue) else {
         diagnostic("plan-block-read.sh: --issue must be a positive integer");
         return ExitCode::from(1);
     };
     let repo = parsed.value("--repo").map(OsStr::to_string_lossy);
     let Some(repository) = resolved_repository(repo.as_deref()) else {
-        if let Some(refusal) = write_artifact(&output, "") {
-            return refusal;
-        }
-        return emit_failed("could not determine repo", REFUSED_RC);
+        return refuse_plan_read(&output, "could not determine repo", REFUSED_RC);
     };
-    let body = match read_issue_body(&repository, number) {
-        Ok(body) => body,
-        Err(detail) => {
-            if let Some(refusal) = write_artifact(&output, "") {
-                return refusal;
-            }
-            return emit_failed(&detail, REFUSED_RC);
-        }
+    match read_issue_body(&repository, number) {
+        Ok(body) => emit_plan_block(&body, &output),
+        Err(detail) => refuse_plan_read(&output, &detail, REFUSED_RC),
+    }
+}
+
+/// Read one GitLab issue or epic's `larch:plan` block.
+fn gitlab_plan_block_read(
+    origin: &GitLabOrigin,
+    issue: &str,
+    repo_given: bool,
+    output: &Path,
+) -> ExitCode {
+    if repo_given {
+        return refuse_plan_read(output, GITLAB_REPO_REFUSAL, 1);
+    }
+    let Ok((namespace, iid)) = gitlab_item(issue, &origin.project) else {
+        diagnostic(&format!("plan-block-read.sh: {GITLAB_ISSUE_REFUSAL}"));
+        return ExitCode::from(1);
     };
-    match parse_named_block(&body, PLAN_MARKER) {
+    let body = with_gitlab_owner(origin, async |owner, cancellation| {
+        owner
+            .read_snapshot(&namespace, iid, cancellation)
+            .await
+            .map(|snapshot| snapshot.body)
+            .map_err(|error| error.to_string())
+    });
+    match body {
+        Ok(body) => emit_plan_block(&body, output),
+        Err(failure) => refuse_plan_read(output, &failure.into_detail(), REFUSED_RC),
+    }
+}
+
+/// Leave an empty plan artifact and publish the refusal envelope.
+fn refuse_plan_read(output: &Path, detail: &str, code: u8) -> ExitCode {
+    write_artifact(output, "").unwrap_or_else(|| emit_failed(detail, code))
+}
+
+/// Write the plan block of `body` to `output` and report whether it exists.
+fn emit_plan_block(body: &str, output: &Path) -> ExitCode {
+    match parse_named_block(body, PLAN_MARKER) {
         Err(defect) => {
-            if let Some(refusal) = write_artifact(&output, "") {
+            if let Some(refusal) = write_artifact(output, "") {
                 return refusal;
             }
             emit_kv("MALFORMED", defect.reason());
             ExitCode::from(1)
         }
         Ok(None) => {
-            if let Some(refusal) = write_artifact(&output, "") {
+            if let Some(refusal) = write_artifact(output, "") {
                 return refusal;
             }
             emit_kv("BLOCK_PRESENT", "false");
             ExitCode::SUCCESS
         }
         Ok(Some(inner)) => {
-            if let Some(refusal) = write_artifact(&output, &inner) {
+            if let Some(refusal) = write_artifact(output, &inner) {
                 return refusal;
             }
             emit_kv("BLOCK_PRESENT", "true");
@@ -504,9 +548,22 @@ pub fn named_block_write(arguments: &[OsString]) -> ExitCode {
 /// One usable `named-block write` or `plan-block write` command line.
 struct NamedBlockRequest {
     marker: String,
-    issue: u64,
-    repository: GitHubRepositoryRef,
+    target: NamedBlockTarget,
     content: Option<String>,
+}
+
+/// The issue a named-block write edits, on the forge of `origin`.
+enum NamedBlockTarget {
+    GitHub {
+        repository: GitHubRepositoryRef,
+        issue: u64,
+    },
+    /// A GitLab issue (in a project) or epic (in a group).
+    GitLab {
+        origin: GitLabOrigin,
+        namespace: GitLabNamespacePath,
+        iid: u64,
+    },
 }
 
 /// The writer's fixed identity: its usage block, help block, and program name.
@@ -585,12 +642,9 @@ fn named_block_command(arguments: &[OsString], marker_default: Option<&str>) -> 
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let Some(number) = positive_issue(&issue) else {
-        diagnostic(&format!(
-            "{}: --issue must be a positive integer",
-            program.name
-        ));
-        return ExitCode::from(1);
+    let issue = match named_block_issue(program.name, &issue) {
+        Ok(issue) => issue,
+        Err(refusal) => return refusal,
     };
     let content_file = parsed.value("--content-file").map(PathBuf::from);
     let delete = parsed.flag("--delete");
@@ -615,20 +669,54 @@ fn named_block_command(arguments: &[OsString], marker_default: Option<&str>) -> 
         },
     };
     let explicit_repo = parsed.value("--repo").map(OsStr::to_string_lossy);
-    if let Some(repo) = explicit_repo.as_deref()
-        && repository_ref(repo).is_err()
-    {
-        return emit_failed("invalid-repo", 1);
-    }
-    let Some(repository) = resolved_repository(explicit_repo.as_deref()) else {
-        return emit_failed("could not determine repo", REFUSED_RC);
+    let target = match issue {
+        NamedBlockIssue::GitLab(target) if explicit_repo.is_none() => target,
+        NamedBlockIssue::GitLab(_) => return emit_failed(GITLAB_REPO_REFUSAL, 1),
+        NamedBlockIssue::GitHub(issue) => {
+            if let Some(repo) = explicit_repo.as_deref()
+                && repository_ref(repo).is_err()
+            {
+                return emit_failed("invalid-repo", 1);
+            }
+            let Some(repository) = resolved_repository(explicit_repo.as_deref()) else {
+                return emit_failed("could not determine repo", REFUSED_RC);
+            };
+            NamedBlockTarget::GitHub { repository, issue }
+        }
     };
     apply_named_block(&NamedBlockRequest {
         marker,
-        issue: number,
-        repository,
+        target,
         content,
     })
+}
+
+/// A writer's `--issue`, read for the forge of `origin`.
+enum NamedBlockIssue {
+    GitHub(u64),
+    GitLab(NamedBlockTarget),
+}
+
+/// Read `--issue`: a positive number on GitHub, or on a GitLab `origin` an
+/// iid, an issue reference, or an epic reference.
+fn named_block_issue(program: &str, issue: &str) -> Result<NamedBlockIssue, ExitCode> {
+    let Some(origin) = current_gitlab_origin() else {
+        return positive_issue(issue)
+            .map(NamedBlockIssue::GitHub)
+            .ok_or_else(|| {
+                diagnostic(&format!("{program}: --issue must be a positive integer"));
+                ExitCode::from(1)
+            });
+    };
+    let Ok((namespace, iid)) = gitlab_item(issue, &origin.project) else {
+        diagnostic(&format!("{program}: {GITLAB_ISSUE_REFUSAL}"));
+        return Err(ExitCode::from(1));
+    };
+    Ok(NamedBlockIssue::GitLab(NamedBlockTarget::GitLab {
+        origin,
+        namespace,
+        iid,
+    }))
 }
 
 /// Report the `argparse`-shaped refusals a writer's command line can take.
@@ -680,52 +768,67 @@ fn named_block_line_refusal(
 /// closed, because `/implement` preflight would then read `BLOCK_PRESENT=false`
 /// while `/design` reported success.
 fn apply_named_block(request: &NamedBlockRequest) -> ExitCode {
-    let outcome = with_github_service(async |service, cancellation| {
-        let owner = IssueMutationOwner::new(service);
-        let snapshot = owner
-            .read_snapshot(&request.repository, request.issue, cancellation)
-            .await
-            .map_err(|error| error.to_string())?;
-        let write = match plan_named_block_write(
-            &snapshot.body,
-            &request.marker,
-            request.content.as_deref(),
-        ) {
-            Ok(write) => write,
-            Err(NamedBlockError::Malformed(defect)) => return Ok(Err(defect)),
-            Err(error) => return Err(error.to_string()),
-        };
-        if write.mode() == NamedBlockWriteMode::AbsentNoop {
-            return Ok(Ok(NamedBlockOutcome {
-                mode: write.mode(),
-                markers_present: write.markers_present(),
-                body_bytes: write.body().len(),
-            }));
+    // The Python writer carried no live-mutation gate: `/design` publishes
+    // the plan block from an ordinary session that passes no session
+    // context, so an operator-mode request preserves the contract rather
+    // than refusing every existing caller.
+    let authorization = authorization_request("", "", "", true);
+    let outcome = match &request.target {
+        NamedBlockTarget::GitHub { repository, issue } => {
+            with_github_service(async |service, cancellation| {
+                let owner = IssueMutationOwner::new(service);
+                let snapshot = owner
+                    .read_snapshot(repository, *issue, cancellation)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let (outcome, body) = match compose_named_block(&snapshot.body, request)? {
+                    Ok(composed) => composed,
+                    Err(defect) => return Ok(Err(defect)),
+                };
+                let Some(body) = body else {
+                    return Ok(Ok(outcome));
+                };
+                let mutation = named_block_mutation_request(
+                    repository,
+                    *issue,
+                    &snapshot,
+                    &request.marker,
+                    body,
+                );
+                let after = owner
+                    .apply(cancellation, &authorization, &mutation)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .after;
+                prove_named_block(request, &after.body, outcome)
+            })
         }
-        let body = redact_run_log_payload(write.body());
-        let body_bytes = body.len();
-        // The Python writer carried no live-mutation gate: `/design` publishes
-        // the plan block from an ordinary session that passes no session
-        // context, so an operator-mode request preserves the contract rather
-        // than refusing every existing caller.
-        let authorization = authorization_request("", "", "", true);
-        let mutation = owner
-            .apply(
-                cancellation,
-                &authorization,
-                &named_block_mutation(request, &snapshot, body),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        if request.content.is_some() {
-            verify_published_block(&mutation.after.body, &request.marker)?;
-        }
-        Ok(Ok(NamedBlockOutcome {
-            mode: write.mode(),
-            markers_present: write.markers_present(),
-            body_bytes,
-        }))
-    });
+        NamedBlockTarget::GitLab {
+            origin,
+            namespace,
+            iid,
+        } => with_gitlab_owner(origin, async |owner, cancellation| {
+            let snapshot = owner
+                .read_snapshot(namespace, *iid, cancellation)
+                .await
+                .map_err(|error| error.to_string())?;
+            let (outcome, body) = match compose_named_block(&snapshot.body, request)? {
+                Ok(composed) => composed,
+                Err(defect) => return Ok(Err(defect)),
+            };
+            let Some(body) = body else {
+                return Ok(Ok(outcome));
+            };
+            let mutation =
+                named_block_mutation_request(namespace, *iid, &snapshot, &request.marker, body);
+            let after = owner
+                .apply(cancellation, &authorization, &mutation)
+                .await
+                .map_err(|error| error.to_string())?
+                .after;
+            prove_named_block(request, &after.body, outcome)
+        }),
+    };
     match outcome {
         Err(ServiceFailure::Setup(detail) | ServiceFailure::Operation(detail)) => {
             emit_failed(&detail, REFUSED_RC)
@@ -754,41 +857,69 @@ struct NamedBlockOutcome {
     body_bytes: usize,
 }
 
-fn named_block_mutation(
+/// A composed write: its report, and the redacted body to publish, or `None`
+/// for an absent-delete no-op.
+type ComposedNamedBlock = (NamedBlockOutcome, Option<String>);
+
+/// Splice the requested block into a snapshot body and redact the result.
+///
+/// The outer `Err` is a refusal; the inner one is a malformed existing body.
+fn compose_named_block(
+    snapshot_body: &str,
     request: &NamedBlockRequest,
-    snapshot: &IssueMutationSnapshot,
-    body: String,
-) -> IssueMutationRequest {
-    named_block_mutation_request(
-        &request.repository,
-        request.issue,
-        snapshot,
-        &request.marker,
-        body,
-    )
+) -> Result<Result<ComposedNamedBlock, NamedBlockDefect>, String> {
+    let write =
+        match plan_named_block_write(snapshot_body, &request.marker, request.content.as_deref()) {
+            Ok(write) => write,
+            Err(NamedBlockError::Malformed(defect)) => return Ok(Err(defect)),
+            Err(error) => return Err(error.to_string()),
+        };
+    let mut outcome = NamedBlockOutcome {
+        mode: write.mode(),
+        markers_present: write.markers_present(),
+        body_bytes: write.body().len(),
+    };
+    if write.mode() == NamedBlockWriteMode::AbsentNoop {
+        return Ok(Ok((outcome, None)));
+    }
+    let body = redact_run_log_payload(write.body());
+    outcome.body_bytes = body.len();
+    Ok(Ok((outcome, Some(body))))
+}
+
+/// Prove a published block by the owner's own read-back.
+fn prove_named_block(
+    request: &NamedBlockRequest,
+    published: &str,
+    outcome: NamedBlockOutcome,
+) -> Result<Result<NamedBlockOutcome, NamedBlockDefect>, String> {
+    if request.content.is_some() {
+        verify_published_block(published, &request.marker)?;
+    }
+    Ok(Ok(outcome))
 }
 
 /// Build the shared protected named-block mutation and ambient lease.
-pub fn named_block_mutation_request(
-    repository: &GitHubRepositoryRef,
+pub fn named_block_mutation_request<P: Clone>(
+    repository: &P,
     issue: u64,
-    snapshot: &IssueMutationSnapshot,
+    snapshot: &IssueMutationSnapshot<P>,
     marker: &str,
     body: String,
-) -> IssueMutationRequest {
+) -> IssueMutationRequest<P> {
     named_block_mutation_request_for_run(repository, issue, snapshot, marker, body, "")
 }
 
 /// Build the protected named-block mutation, binding an explicit `run_id` as
 /// the lease; an empty `run_id` falls back to the run-id environment keys.
-pub fn named_block_mutation_request_for_run(
-    repository: &GitHubRepositoryRef,
+pub fn named_block_mutation_request_for_run<P: Clone>(
+    repository: &P,
     issue: u64,
-    snapshot: &IssueMutationSnapshot,
+    snapshot: &IssueMutationSnapshot<P>,
     marker: &str,
     body: String,
     run_id: &str,
-) -> IssueMutationRequest {
+) -> IssueMutationRequest<P> {
     IssueMutationRequest {
         repository: repository.clone(),
         issue,

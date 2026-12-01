@@ -18,6 +18,13 @@ semantic materiality still fires under force mode. `/design`
 writes the plan block via `scripts/larch.sh named-block write --marker plan` and posts matching clarify
 responses.
 
+On a GitLab `origin`, `plan-block` and `named-block` read and write the same
+blocks in a GitLab issue or epic description. `--issue` then takes an iid in
+the `origin` project, `group/project#iid`, or an epic's `group&iid`, and
+`--repo` is refused. A GitLab description larch writes may not hold a line
+starting with `/` outside a code fence, because GitLab would run it as a
+quick action.
+
 ## Plan grammar ownership
 
 `larch_core::design::plan_grammar` owns plan heading and trailer syntax plus the

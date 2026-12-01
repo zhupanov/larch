@@ -895,6 +895,10 @@ other than github.com. The GitHub
 client repeats the check before it asks `gh` for a token, so no GitHub request
 is made for a recognized GitLab repository. Any other `origin` keeps the
 unchanged GitHub path, whose repository resolution accepts only github.com.
+The plan-block and named-block families are ported, and session setup and
+run-log identity accept a GitLab `origin`; the
+[GitLab issue mutation and lifecycle contract](workflow-trust-and-mutations.md#gitlab-issue-mutation-and-lifecycle)
+covers their writes.
 
 **Epic writes.** The forge-neutral `EpicForge` interface creates and closes
 epics, attaches children, and adds or removes blocking links. It has no title

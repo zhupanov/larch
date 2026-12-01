@@ -175,6 +175,12 @@ work:
   operations and the issue-mutation owner, and for GitLab, over the GitLab
   adapter. `larch-test-support` holds an in-memory fake and the shared
   scenario suite every implementation passes.
+- `larch-core::issue_mutation` holds the forge-neutral issue mutation rules:
+  its requests and snapshots are generic over the project type. Each forge
+  has one owner in `larch-adapters`: `github::IssueMutationOwner` and
+  `gitlab::GitLabIssueMutationOwner`. The GitLab owner also writes lifecycle
+  state, which GitLab keeps in a work item status or labels named by
+  `larch-core::gitlab::GitLabLifecycleConfig`, never in a title prefix.
 - Attestation domain inputs fix the repository to `zhupanov/larch`, the
   release workflow to `.github/workflows/rust-release-assets.yaml`, GitHub's
   OIDC issuer and signer identities, and the trust roots. Callers provide only

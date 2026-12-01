@@ -6,27 +6,30 @@
 
 mod auth;
 mod host;
+mod lifecycle;
 mod model;
 mod reference;
 mod rules;
 
 pub use auth::{GitLabToken, GitLabTokenError, GitLabTokenErrorKind, acquire_gitlab_token};
 pub use host::{GitLabHost, GitLabHostError, GitLabRemote};
+pub use lifecycle::{GitLabLifecycle, GitLabLifecycleConfig, GitLabLifecycleError};
 pub use model::{
     GitLabAccessLevel, GitLabApprovals, GitLabApprover, GitLabBranch, GitLabBranchAccess,
     GitLabBridge, GitLabCiStatus, GitLabCloser, GitLabCommitId, GitLabCommitRef, GitLabCompare,
     GitLabDetailedMergeStatus, GitLabDiff, GitLabDiffRefs, GitLabDownstreamPipeline,
     GitLabEpicCapabilities, GitLabFailureClass, GitLabFailureReason, GitLabIssue,
-    GitLabIssueLinkType, GitLabJob, GitLabLinkedIssue, GitLabLinkedWorkItem, GitLabMember,
-    GitLabMergeMethod, GitLabMergeRequest, GitLabMergeRequestVersion, GitLabMergeStatusClass,
-    GitLabNamespaceKind, GitLabNote, GitLabPipeline, GitLabProject, GitLabProjectNamespace,
-    GitLabProtectedBranch, GitLabResourceId, GitLabSquashOption, GitLabState, GitLabStateEvent,
-    GitLabStateEventInput, GitLabStatus, GitLabUser, GitLabWorkItem, GitLabWorkItemChild,
-    GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, classify_failure_reason,
+    GitLabIssueLinkType, GitLabJob, GitLabLabel, GitLabLinkedIssue, GitLabLinkedWorkItem,
+    GitLabMember, GitLabMergeMethod, GitLabMergeRequest, GitLabMergeRequestVersion,
+    GitLabMergeStatusClass, GitLabNamespaceKind, GitLabNote, GitLabPipeline, GitLabProject,
+    GitLabProjectNamespace, GitLabProtectedBranch, GitLabResourceId, GitLabSquashOption,
+    GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabStatus, GitLabUser, GitLabWorkItem,
+    GitLabWorkItemChild, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate,
+    classify_failure_reason,
 };
 pub use reference::{
-    GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabReferenceError, GitLabStatusId,
-    GitLabWorkItemId, merge_request_global_id, parse_iid,
+    GitLabLabelId, GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabReferenceError,
+    GitLabStatusId, GitLabWorkItemId, merge_request_global_id, parse_iid,
 };
 pub use rules::{
     GitLabCiConfigSource, GitLabHeadPipeline, GitLabStatusNotFound, GitLabVersion,

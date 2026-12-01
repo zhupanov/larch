@@ -444,6 +444,62 @@ and the local `version-window` Git-history walk — are read-only and perform no
 mutation. The proposal-classification `issue-search` is capped at the 100
 newest matching issues.
 
+### GitLab issue mutation and lifecycle
+
+`crates/larch-adapters/src/gitlab/issue_mutation.rs` is the single Rust owner
+for GitLab issue and epic title, description, label, and lifecycle writes.
+Issues and epics are both work items, addressed by their namespace (a project
+or a group) and `iid`. The owner shares the GitHub owner's contract through
+`larch_core::issue_mutation`:
+
+- the live-mutation gate runs before the first read;
+- one client-wide lock serializes writes;
+- requests keep the same shape restrictions, secret redaction, `updatedAt`
+  and state compare-and-swap, and protected-body rules;
+- success needs a strictly newer, exact read-back, and a failed write is
+  accepted only when the read-back proves the whole postcondition.
+
+GitLab adds these rules:
+
+- **No lifecycle title prefixes.** A title that starts with a managed prefix
+  such as `[IMPLEMENTING]` or `[DONE]`, or with `[DESIGNED]`, is refused.
+  So are the umbrella conversion and adoption transitions: a GitLab epic is a
+  group work item made through the epic interface, never a retitled issue.
+- **Lifecycle lives in the status or labels.** An item with the status widget
+  carries its lifecycle in its status. Any other item carries it in labels.
+  The names come from configuration (`LARCH_GITLAB_STATUS_*` and
+  `LARCH_GITLAB_LABEL_*`), never from fixed constants, and a status is chosen
+  by name from the statuses the top-level group lists. An item whose lifecycle
+  is implementing or done is managed, so its body changes only under its
+  run's lease. An item with both lifecycle labels fails closed.
+- **Lifecycle writes read state back.** A lifecycle change is checked against
+  the caller's snapshot, then read back. The read-back must show the target
+  lifecycle, an unchanged title and description, and exactly the expected
+  labels. Its open or closed state is GitLab's answer, because a status in
+  GitLab's done category closes the item.
+- **Labels are never created.** A label is resolved to its id by exact title,
+  including ancestor-group labels. An unknown label is refused before any
+  write. A label change cannot add or remove a lifecycle label; only the
+  lifecycle change can.
+- **A claim is two writes.** GitHub sets the `[IMPLEMENTING]` title and the
+  implementation lease in one write. On GitLab the lease body is written
+  first, then the lifecycle, because a managed item's body only takes a lease
+  it already carries.
+- **No quick actions.** The owner refuses a description whose final text has
+  a line starting with `/` outside a code fence, before anything is sent, and
+  the adapter repeats the check for descriptions and notes. Text larch did not
+  write must be wrapped with `fence_untrusted` first.
+
+`plan-block` and `named-block` run on a GitLab `origin` through this owner.
+There `--issue` takes an iid in the `origin` project, `group/project#iid`, or
+an epic's `group&iid`, and `--repo` is refused. `session setup` records a
+GitLab repository as its host and project path. Run-log storage still names
+the project by its last path segment. When a port is the only reason the
+leaf parser refuses a GitLab `origin`, the identity is read from its
+credential-free `https://<host>/<project>.git` form. Every other refusal,
+such as a credential-bearing `origin`, stands. Tests use a stateful
+fake GitLab only.
+
 ### Local mutation safety
 
 Wire files use closed key sets, single-line values, explicit size limits,

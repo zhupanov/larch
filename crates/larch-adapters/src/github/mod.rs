@@ -14,6 +14,7 @@ pub use attestation::{
 };
 
 pub use epic_forge::GitHubEpicForge;
+pub(crate) use issue_mutation::authorize as authorize_issue_mutation;
 pub use issue_mutation::{IssueCreateFailure, IssueMutationOwner};
 pub use mutation_auth::{
     LIVE_MUTATION_REFUSAL_PREFIX, LiveMutationDecision, LiveMutationRequest,
