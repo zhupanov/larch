@@ -1,0 +1,88 @@
+# /implement-epic
+
+`/implement-epic <epic> [<continuation file>]` drives one epic's plan of steps to done across a chain of fresh sessions. The epic is an `[EPIC]` GitHub issue (a legacy `[UMBRELLA]` one is also accepted) or a GitLab group epic; its children may sit in several repositories. The full behavior is specified in issue #9096; this page is the skill's interface: its configuration, the blocks it writes, and the commands behind it.
+
+The skill's prompts hold only the judgment calls. Every deterministic operation is a `larch implement-epic <verb>` command behind `scripts/larch.sh`, and every forge operation goes through larch's forge layer (`larch_core::implement_epic::forge::RunForge`, bound to GitHub or GitLab by the epic's reference), never through `gh` or `glab`.
+
+## Agents
+
+| Level | Role | Model | Description |
+|---|---|---|---|
+| 1 | loop driver (`SKILL.md`) | the operator's session | - |
+| 2 | session agent (`references/session.md`) | Opus | `session <n>` |
+| 3 | step owner (`references/owner.md`) | Opus | `<step> own[ n]` |
+| 3 | skill-step agent (`references/skill-step.md`) | Opus | `<step> skill[ 2]` |
+| 4 | implementer, reviewer, fixer, checker | Opus | `<step> implement[ n]`, `<step> review`, `<step> fix <n>`, `<step> check <n>` |
+
+An agent is never resumed. Briefs are filled into files by `brief`, and an Agent call's prompt is one line pointing at the file. Level-4 briefs never ask for an agent; a unit test in `crates/larch-core/src/implement_epic/brief.rs` lints the shipped briefs for that and for the required sentences.
+
+## Configuration
+
+Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default, and a malformed value is refused.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `AGENTS` | 12 | steps with an agent at once |
+| `TRIPWIRE` | 20 | USD per step, for any average |
+| `TRIPWIRE_STEPS` | 3 | minimum count for each average |
+| `DRIVER_CONTEXT` | 200000 | tokens before the session drains |
+| `CONTEXT` | 150000 | tokens before an agent hands back `more` |
+| `AWAIT_SECONDS` / `AWAIT_POLL` | 150 / 5 | one watcher wait / its poll |
+| `WATCH_SECONDS` | 60 | pricing interval inside a wait |
+| `WAKE_SECONDS` | 600 | minimum gap between late-owner wakes |
+| `MERGE_METHOD` | `squash,merge,rebase` | order of methods tried (GitHub; GitLab uses the project's method) |
+| `LAND_LOCKS` | `$TMPDIR/implement-epic-locks.<uid>` | machine-wide landing locks (`/tmp` when `TMPDIR` is unset) |
+| `SKILL_BUGS_REPO` | unset (log only) | where the skill's own bugs are filed |
+
+Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local command timeout 170 s through the Bash `timeout` parameter; CI wait 30 s poll, 7200 s limit, 2 infrastructure retries per job, 60 s no-CI probe; a slow job is more than 2 times and 120 s over the base branch's same-named job; landing 5 tries, lock poll 10 s, lock note every 300 s; post-merge wait 3600 s; continuation at most 60 lines; a comment continues past 65,000 characters.
+
+Foreground waits use larch's `bgjob start` and `bgjob wait --max-wait-s 150` with the step directory as the job's tmpdir, so the job's files count as the owner's progress.
+
+## Blocks in the epic
+
+Only bounded blocks live in the epic body. A checkpoint rewrites only these blocks, keeps every other byte, and proves the write keeps the shared description contract with `/epic`'s proposal block (`check_shared_description_write`, writer `ImplementEpic`).
+
+```text
+<!-- implement-epic:<name>:begin -->
+...
+<!-- implement-epic:<name>:end -->
+```
+
+| Block | Where | Holds |
+|---|---|---|
+| `plan` | body | the Plan table: `Step \| Status \| Issue \| Blocked by \| What`, each row after its blockers, no dropped step |
+| `state` | body | the state, waiting, found, and moved tables as fenced `state.tsv`, `waiting.tsv`, `found.tsv`, `moved.tsv` blocks, plus a `Skill steps: none` line when set |
+| `continuation` | body | the last session's `continue.md`; removed when the epic closes |
+| `timeline` | comment per session | the session's step logs |
+| `anomalies` | comment per session | the session's `anomalies.md` |
+| `costs` | comment per session | the loop driver's row (key `<session key>`), the session's agent rows (key `<session key>.<n>`), driver lines, the session agent's `context <tokens> <ok\|over>` line, and the price lines (`spend`, `finished`, `started`, `skills`, `tripwire`) when the checkpoint priced the tripwire |
+
+Each per-session comment starts with `<!-- implement-epic:<name>:<session key> -->`, holds its text in a fence longer than any backtick run inside it, is edited in place at each checkpoint, and continues in `<!-- implement-epic:<name>:<session key>:2 -->` and so on. Round files on PRs are trusted from any account with write access, so a run can change operator or token (section 4.5). The per-session epic comments are matched by marker among comments by accounts with write access on GitHub; on GitLab, where larch reads no group membership, only the run account's epic notes count. Both rules fail closed. The first checkpoint replaces the plan's own first table whose first column is `Step`.
+
+### Tables
+
+`state.tsv` columns: `step kind issue blocked_by merge_after state mr head review rounds blocking other capped red_after note`, tab-separated with a header and `-` for empty. Kinds are `issue`, `skill`, `person`, `chore`, `reformat`; states `todo`, `doing`, `review`, `agreed`, `merged`, `done`, `dropped`. Every change is validated (every blocker a step, no cycle over `blocked_by` and `merge_after`) and a refused change leaves the table as it was. `waiting.tsv` is `kind ref holds since why` with kinds `approval`, `decision`, `person`, `question` (`q1`, `q2`, ...). `found.tsv` is `issue step bug_of`; `moved.tsv` is `issue to`.
+
+### Round files on a PR
+
+A final findings or answers file is posted on the step's first PR as a comment whose first line is `<!-- implement-epic:<step>:<file> -->`, then one line saying what it is, then the file in a fence. `round-fetch` restores only comments by accounts with write access (GitHub author association `OWNER`, `MEMBER`, or `COLLABORATOR`; GitLab Developer or above), the latest of each name, and never overwrites a file.
+
+### Reformat and chore blocks
+
+A reformat step's issue holds one fenced `reformat` block of plain-word commands whose first word is an allowed formatter or runner (`make` with no variables, `npx`/`uvx`/`uv run`/`npm exec` of a known formatter, `npm run`, `pre-commit run`, `cargo fmt`, or a known formatter). A chore issue carries `<!-- implement-epic:chore -->` and one fenced `chore` block of `close-pr`, `delete-branch`, and `close-issue` lines. Both blocks are trusted only when the issue's author and last editor have write access; otherwise the step becomes a question row.
+
+## Decisions on the open questions
+
+- **Infrastructure failures on GitHub Actions** (question 3): a failed job is infrastructure only when its messages say the runner received a shutdown signal, lost communication with the server, hit a hosted-runner error, or was not acquired; or it failed in `Set up job`; or it failed in a checkout step before any other step of its own ran. A `timed_out` job is a real failure. A head with workflow files but no run is `none` under the same rule as any other: after 60 s with no check run and no status, when the base requires no status check.
+- **Commands from issue text** (question 4): reformat and chore blocks stay behind the write-access guard above.
+- **A companion audit skill** (question 5): built as [`/audit-implement-epic`](skills.md#audit-implement-epic) (#9128). It reads every session's `timeline`, `anomalies`, and `costs` comments under the same trust rule, reports each session and the patterns across sessions, and proposes changes to this skill.
+
+## Commands
+
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`. CI and landing: `ci-wait`, `land`, `land-record`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`.
+
+Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped; 4 the session cannot be priced; 5 an owner is late.
+
+## Auditing a run
+
+[`/audit-implement-epic <epic>`](skills.md#audit-implement-epic) audits every session this skill recorded on an epic and proposes changes to this skill, its briefs, or its Rust rules. Its commands are `larch audit-implement-epic collect`, `rounds`, and `check`; it changes nothing on the forge.
