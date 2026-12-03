@@ -131,18 +131,17 @@ On **`--dry-run`**: do not invoke `scripts/larch.sh push rebase`; continue to St
 ```bash
 PREPARE_DIR="$(mktemp -d)"
 WORKTREE_LARCH="$PWD/target/release/larch"
-prepare_args=(--repo "$REPO" --out-dir "$PREPARE_DIR")
+set -- --repo "$REPO" --out-dir "$PREPARE_DIR"
 if [ -n "${BUMP_OVERRIDE:-}" ]; then
-  prepare_args+=(--bump "$BUMP_OVERRIDE")
+  set -- "$@" --bump "$BUMP_OVERRIDE"
 fi
 if [ "$dry_run" = "true" ]; then
-  prepare_args+=(--no-fetch)
+  set -- "$@" --no-fetch
 fi
-prepare_out=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release prepare \
-  "${prepare_args[@]}")
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release prepare "$@"
 ```
 
-Parse `prepare_out` for `BASELINE_TAG`, `RELEASE_SHA`, `CURRENT_VERSION`, `NEW_VERSION`, `BUMP_TYPE`, `PR_COUNT`, `IGNORED_LARCHLOG_PR_COUNT`, `PR_LIST_FILE`. Then derive:
+Parse the prepare stdout for `BASELINE_TAG`, `RELEASE_SHA`, `CURRENT_VERSION`, `NEW_VERSION`, `BUMP_TYPE`, `PR_COUNT`, `IGNORED_LARCHLOG_PR_COUNT`, `PR_LIST_FILE`. Then derive:
 
 ```bash
 NOTES_DIR="$(dirname "$PR_LIST_FILE")"
@@ -301,43 +300,30 @@ if [ ! -s "$REDACTED_NOTES_FILE" ]; then
   printf '%s\n' "**❌ /release: redacted release notes are empty.**" >&2
   exit 1
 fi
-stage_out=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release stage \
+STAGE_ENV="$NOTES_DIR/stage.env"
+RECONCILE_ENV="$NOTES_DIR/reconcile-notes.env"
+ASSET_RUN_ENV="$NOTES_DIR/asset-run.env"
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release stage \
   --version "$NEW_VERSION" \
   --notes-file "$REDACTED_NOTES_FILE" \
   --repo "$REPO" \
-  --pr "$PR_NUMBER")
-printf '%s\n' "$stage_out"
-SOURCE_COMMIT=""
-RELEASE_COMMIT=""
-while IFS='=' read -r release_key release_value; do
-  case "$release_key" in
-    SOURCE_COMMIT) SOURCE_COMMIT="$release_value" ;;
-    RELEASE_COMMIT) RELEASE_COMMIT="$release_value" ;;
-  esac
-done <<EOF
-$stage_out
-EOF
+  --pr "$PR_NUMBER" > "$STAGE_ENV"
+cat "$STAGE_ENV"
+SOURCE_COMMIT=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$STAGE_ENV" --key SOURCE_COMMIT --match last)
+RELEASE_COMMIT=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$STAGE_ENV" --key RELEASE_COMMIT --match last)
 test -n "$SOURCE_COMMIT"
 test -n "$RELEASE_COMMIT"
-reconcile_out=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release reconcile-notes \
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release reconcile-notes \
   --repo "$REPO" \
   --baseline-tag "$BASELINE_TAG" \
   --source-commit "$SOURCE_COMMIT" \
   --pr-list "$PR_LIST_FILE" \
   --exclude-pr "$PR_NUMBER" \
-  --out-dir "$NOTES_DIR")
-printf '%s\n' "$reconcile_out"
-ADDED_PR_COUNT=0
-ADDED_PR_LIST_FILE=""
-while IFS='=' read -r release_key release_value; do
-  case "$release_key" in
-    ADDED_PR_COUNT) ADDED_PR_COUNT="$release_value" ;;
-    ADDED_PR_LIST_FILE) ADDED_PR_LIST_FILE="$release_value" ;;
-    PR_LIST_FILE) PR_LIST_FILE="$release_value" ;;
-  esac
-done <<EOF
-$reconcile_out
-EOF
+  --out-dir "$NOTES_DIR" > "$RECONCILE_ENV"
+cat "$RECONCILE_ENV"
+ADDED_PR_COUNT=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$RECONCILE_ENV" --key ADDED_PR_COUNT --match last --default 0)
+ADDED_PR_LIST_FILE=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$RECONCILE_ENV" --key ADDED_PR_LIST_FILE --match last)
+PR_LIST_FILE=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$RECONCILE_ENV" --key PR_LIST_FILE --match last --default "$PR_LIST_FILE")
 if [ "${ADDED_PR_COUNT:-0}" -gt 0 ]; then
   # Orchestrator: read ADDED_PR_LIST_FILE, append paraphrased entries to NOTES_FILE,
   # then refresh redaction + recovery copies before re-staging the draft body.
@@ -353,25 +339,20 @@ if [ "${ADDED_PR_COUNT:-0}" -gt 0 ]; then
   fi
   mkdir -p "$RECOVERY_NOTES_DIR"
   cp "$REDACTED_NOTES_FILE" "$RECOVERY_NOTES_FILE"
-  stage_out=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release stage \
+  CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release stage \
     --version "$NEW_VERSION" \
     --notes-file "$REDACTED_NOTES_FILE" \
     --repo "$REPO" \
-    --pr "$PR_NUMBER")
-  printf '%s\n' "$stage_out"
+    --pr "$PR_NUMBER" > "$STAGE_ENV"
+  cat "$STAGE_ENV"
 fi
 TAG="v${NEW_VERSION}"
-asset_run_out=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release asset-run \
+CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" release asset-run \
   --repo "$REPO" \
   --tag "$TAG" \
-  --source-commit "$RELEASE_COMMIT")
-printf '%s\n' "$asset_run_out"
-ASSET_RUN_ID=""
-while IFS='=' read -r release_key release_value; do
-  case "$release_key" in ASSET_RUN_ID) ASSET_RUN_ID="$release_value" ;; esac
-done <<EOF
-$asset_run_out
-EOF
+  --source-commit "$RELEASE_COMMIT" > "$ASSET_RUN_ENV"
+cat "$ASSET_RUN_ENV"
+ASSET_RUN_ID=$(CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" kv get --file "$ASSET_RUN_ENV" --key ASSET_RUN_ID --match last)
 test -n "$ASSET_RUN_ID"
 CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$WORKTREE_LARCH" "$PWD/scripts/larch.sh" bgjob start \
   --step release-assets \

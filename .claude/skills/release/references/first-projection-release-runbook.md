@@ -233,7 +233,10 @@ Detect it before `release finish` and before Step 7:
 
 ```bash
 PIN_OID="$(gh api "repos/$REPO/git/ref/heads/stable" --jq '.object.sha')"
-TAG_OID="$(git ls-remote --tags origin "refs/tags/v${NEW_VERSION:?}" "refs/tags/v${NEW_VERSION}^{}" | tail -1 | cut -f1)"
+TAG_REFS="$(mktemp)"
+git ls-remote --tags origin "refs/tags/v${NEW_VERSION:?}" "refs/tags/v${NEW_VERSION}^{}" > "$TAG_REFS"
+TAG_OID="$(tail -1 "$TAG_REFS" | cut -f1)"
+rm -f "$TAG_REFS"
 echo "PIN_OID=$PIN_OID TAG_OID=${TAG_OID:-missing}"
 ```
 
