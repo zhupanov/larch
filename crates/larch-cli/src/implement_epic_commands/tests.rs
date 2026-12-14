@@ -8,6 +8,7 @@ mod landing_rules;
 mod protocol;
 mod resume;
 mod rows;
+mod tables_v2;
 mod transcripts;
 mod v58_fixtures;
 

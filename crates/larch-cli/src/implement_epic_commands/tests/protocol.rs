@@ -139,13 +139,11 @@ mod protocol_tests {
 
         // Protocol 2's first checkpoint writes `Protocol: 2` first in the block.
         world.run.write("protocol", "2\n").expect("protocol");
-        let table = StateTable {
-            steps: vec![Step::new(
-                "s1",
-                StepKind::Issue,
-                Some(&format!("{}#2", n.app)),
-            )],
-        };
+        let table = StateTable::new(vec![Step::new(
+            "s1",
+            StepKind::Issue,
+            Some(&format!("{}#2", n.app)),
+        )]);
         world.run.save_table(&table).expect("table");
         let written = run_checkpoint(&world).expect("checkpoint");
         assert!(written[0].starts_with("checkpoint "), "{written:?}");
