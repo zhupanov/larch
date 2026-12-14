@@ -10,7 +10,7 @@ mod gating_tests {
     };
     use larch_core::implement_epic::{
         ci::{CiVerdict, Conclusion},
-        forge::{Failure, FailureKind, ForgeKind},
+        forge::{ChangeState, Failure, FailureKind, ForgeKind},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{FakePipeline, FakeStart};
@@ -445,6 +445,30 @@ mod gating_tests {
         );
         let (result, _) = wait(&world, &pr, &HEAD.to_ascii_uppercase(), false);
         assert_eq!(result.expect("green").verdict, CiVerdict::Green);
+
+        // A merged change has no open head to compare: a prefix is still refused.
+        let before = world.pace.now();
+        world
+            .forge
+            .state()
+            .changes
+            .get_mut(&pr)
+            .expect("change")
+            .state = ChangeState::Merged;
+        assert_eq!(
+            wait(&world, &pr, &HEAD[..12], false)
+                .0
+                .expect_err("abbreviated"),
+            format!(
+                "{} is an abbreviated SHA, a prefix of {pr}'s head {HEAD}: give the full SHA of the commit reviewed",
+                &HEAD[..12]
+            )
+        );
+        assert_eq!(
+            wait(&world, &pr, "abc", false).0.expect_err("refused"),
+            "`abc` is no full SHA: give the 40 hexadecimal digits of the commit"
+        );
+        assert_eq!(world.pace.now(), before, "a short head is refused at once");
     }
 
     #[test]

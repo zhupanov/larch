@@ -67,7 +67,9 @@ impl<'a> Waiter<'a> {
         if change.state == ChangeState::Closed {
             return Err(format!("{pr} is closed"));
         }
-        if change.state == ChangeState::Open {
+        // A short head is refused whatever the state: a prefix of a merged
+        // change's head would otherwise wait to the limit.
+        if change.state == ChangeState::Open || ci::full_sha(head).is_err() {
             ci::head_check(head, pr, &change.head)?;
         }
         if self.unanswered {
