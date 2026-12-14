@@ -34,13 +34,11 @@ mod prices_tests {
                 .write("protocol", &format!("{protocol}\n"))
                 .expect("protocol");
         }
-        let table = StateTable {
-            steps: vec![Step::new(
-                "s1",
-                StepKind::Issue,
-                Some(&format!("{}#2", n.app)),
-            )],
-        };
+        let table = StateTable::new(vec![Step::new(
+            "s1",
+            StepKind::Issue,
+            Some(&format!("{}#2", n.app)),
+        )]);
         world.run.save_table(&table).expect("table");
         world
     }
