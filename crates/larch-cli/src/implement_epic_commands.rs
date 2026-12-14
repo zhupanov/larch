@@ -25,7 +25,7 @@ use larch_core::implement_epic::{
     settings::Settings,
     table::{
         FoundRow, MovedRow, StateTable, WaitingRow, parse_found_for, parse_list, parse_moved_for,
-        parse_waiting_for, render_found, render_list, render_moved, render_waiting,
+        parse_waiting_for, render_found_for, render_list, render_moved, render_waiting,
     },
 };
 use std::{
@@ -684,8 +684,9 @@ impl Run {
     /// # Errors
     /// Refuses an invalid table, writing nothing.
     pub fn save_table(&self, table: &StateTable) -> Result<(), String> {
-        table.validate()?;
-        self.write("state.tsv", &table.render())
+        let protocol = self.protocol()?;
+        table.validate_for(protocol)?;
+        self.write("state.tsv", &table.render_for(protocol))
     }
 
     /// # Errors
@@ -709,7 +710,7 @@ impl Run {
     /// # Errors
     /// Names the file that could not be written.
     pub fn save_found(&self, rows: &[FoundRow]) -> Result<(), String> {
-        self.write("found.tsv", &render_found(rows))
+        self.write("found.tsv", &render_found_for(rows, self.protocol()?))
     }
 
     /// # Errors

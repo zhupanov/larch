@@ -5,7 +5,7 @@ use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
     LogArgs, MoveArgs, Outcome, RoundPostArgs, Run, SetArgs, SplitArgs, StepArgs, StepOnlyArgs,
     Verb, WaitingAddArgs, WaitingSettleArgs,
-    binding::{Pace, with_forge},
+    binding::{Pace, is_gitlab, with_forge},
     read_file,
 };
 use larch_core::implement_epic::{
@@ -17,7 +17,7 @@ use larch_core::implement_epic::{
     rounds, scheduler, skill_step,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
-        project_of,
+        project_of, reference_parts, reference_step,
     },
     utc_now, waiting, watch,
 };
@@ -47,7 +47,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
             .iter()
             .map(|issue| format!("chore-child {issue}"))
             .collect();
-        let table = match StateTable::parse_for(&text, protocol) {
+        let mut table = match StateTable::parse_for(&text, protocol) {
             Ok(table) => table,
             Err(fault) => {
                 lines.push(format!("fault {fault}"));
@@ -64,6 +64,10 @@ pub fn draft(args: &DraftArgs) -> Verb {
         );
         if !check.faults.is_empty() {
             return Ok(Outcome::with_code(lines, 1));
+        }
+        // Every drafted step is new: none has decided anything alone yet.
+        for step in &mut table.steps {
+            step.decided_alone.get_or_insert(0);
         }
         run.save_table(&table)?;
         if no_skill_steps {
@@ -735,6 +739,13 @@ async fn file_found(
 ) -> Verb {
     let epic = run.epic();
     let mut table = run.table()?;
+    if run.protocol()? == 2 {
+        // Under protocol 2 a found row names steps of the table.
+        table.get_mut(&args.step)?;
+        if let Some(against) = args.bug_of.as_deref().filter(|against| *against != "none") {
+            table.get_mut(against)?;
+        }
+    }
     let mut lines = Vec::new();
     let existing = forge
         .find_open_issue(&args.project, &args.title)
@@ -771,11 +782,7 @@ async fn file_found(
     }
     let mut found_rows = run.found()?;
     if !found_rows.iter().any(|row| row.issue == issue) {
-        found_rows.push(FoundRow {
-            issue: issue.clone(),
-            step: args.step.clone(),
-            bug_of: args.bug_of.clone(),
-        });
+        found_rows.push(FoundRow::new(&issue, &args.step, args.bug_of.as_deref()));
         run.save_found(&found_rows)?;
     }
     if !table.sharing(&issue).is_empty() {
@@ -834,7 +841,11 @@ pub fn move_out(args: &MoveArgs) -> Verb {
         return Err("only a todo step with no PR can move".to_owned());
     }
     if table.steps.iter().any(|other| {
-        other.blocked_by.contains(&args.step) || other.merge_after.contains(&args.step)
+        other
+            .blocked_by
+            .iter()
+            .chain(&other.merge_after)
+            .any(|item| reference_step(item).0 == args.step)
     }) {
         return Err("another step depends on it".to_owned());
     }
@@ -899,8 +910,13 @@ pub fn anomaly(args: &AnomalyArgs) -> Verb {
 
 pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let kind =
-        WaitingKind::parse(&args.kind).ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
+    let protocol = run.protocol()?;
+    let kind = WaitingKind::parse(&args.kind)
+        .filter(|kind| protocol == 2 || *kind != WaitingKind::Author)
+        .ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
+    if kind == WaitingKind::Author {
+        check_author(&run, &args.reference, &list(&args.holds))?;
+    }
     let mut rows = run.waiting()?;
     let added = waiting::add(
         &mut rows,
@@ -918,6 +934,29 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
         "waiting {} {verb}",
         added.reference
     )]))
+}
+
+/// Check an `author` row (protocol 2): its ref is a PR in the epic's forge's
+/// form, and it holds steps of the table.
+fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), String> {
+    let (separator, form) = if is_gitlab(&run.epic()) {
+        ('!', "`<group>/<project>!<n>`")
+    } else {
+        ('#', "`<owner>/<repo>#<n>`")
+    };
+    if reference_parts(reference, separator).is_none() {
+        return Err(format!(
+            "an author row's ref is a PR reference, {form}: not `{reference}`"
+        ));
+    }
+    let table = run.table()?;
+    if holds.is_empty() {
+        return Err("an author row holds the agreed steps whose PR it is".to_owned());
+    }
+    if let Some(missing) = holds.iter().find(|step| table.get(step).is_none()) {
+        return Err(format!("no step `{missing}`"));
+    }
+    Ok(())
 }
 
 pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {

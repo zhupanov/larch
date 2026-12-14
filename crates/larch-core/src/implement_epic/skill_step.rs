@@ -216,9 +216,7 @@ mod tests {
         skill.note = "skill: release".to_owned();
         let mut later = Step::new("9", StepKind::Issue, Some("o/app#9"));
         later.blocked_by = vec!["rel".to_owned()];
-        StateTable {
-            steps: vec![skill, later],
-        }
+        StateTable::new(vec![skill, later])
     }
 
     const FINISHED: &str = "step: rel\nfinished: yes\nmerged: o/lib#1\nwaiting: o/app#2\nstopped: none\nissues: o/app#30\n";
