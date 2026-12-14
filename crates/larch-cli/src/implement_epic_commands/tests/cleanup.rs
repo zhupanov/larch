@@ -287,8 +287,8 @@ mod cleanup_tests {
             lines(steps::brief(&brief(role)));
             let path = dir.join("clones").join(clone);
             assert!(path.is_dir(), "{clone}");
-            let word = clone.rsplit_once('-').map_or(clone, |(word, _)| word);
-            let filled = fs::read_to_string(dir.join(format!("brief-{word}.md"))).expect("brief");
+            let stem = clone.rsplit_once('-').map_or(clone, |(stem, _)| stem);
+            let filled = fs::read_to_string(dir.join(format!("brief-{stem}.md"))).expect("brief");
             assert_eq!(filled, format!("Clone into {}.\n", path.display()));
         }
     }
