@@ -236,6 +236,9 @@ pub async fn identity_of<F: RunForge + ?Sized>(
     let mut files = Vec::with_capacity(comparison.files.len());
     for file in comparison.files {
         let lines = match &file.patch {
+            // A forge's patch is a JSON string: a U+FFFD in it may stand for
+            // bytes the forge decoded lossily, so the file is opaque.
+            Patch::Text(patch) if lossy(patch) => None,
             Patch::Text(patch) => patch_lines(patch),
             Patch::TooLarge => None,
             Patch::Collapsed => {
@@ -274,6 +277,13 @@ pub async fn identity_of<F: RunForge + ?Sized>(
         });
     }
     Ok(Identity::new(files))
+}
+
+/// Whether a forge patch holds U+FFFD, the replacement character.
+fn lossy(patch: &[u8]) -> bool {
+    patch
+        .windows(3)
+        .any(|window| window == "\u{FFFD}".as_bytes())
 }
 
 async fn base_of<F: RunForge + ?Sized>(

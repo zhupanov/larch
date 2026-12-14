@@ -121,6 +121,30 @@ fn binaries_compare_by_blob_and_a_deleted_one_by_its_blob_at_the_merge_base() {
     assert!(!same_change(&removed, &identity(&forge, "g/p!1", "d2")));
 }
 
+#[test]
+fn a_forge_patch_with_a_replacement_character_compares_by_blob() {
+    let forge = FakeRunForge::new(ForgeKind::GitHub);
+    forge.add_change("o/r#1", "a", "h0");
+    let lossy = |blob: &str| CompareFile {
+        blob: Some(blob.to_owned()),
+        ..file("latin1.txt", "@@ -1 +1 @@\n-a\n+caf\u{FFFD}\n")
+    };
+    compare(&forge, "o/r:main...h0", vec![lossy("blob-1")]);
+    compare(&forge, "o/r:main...h1", vec![lossy("blob-2")]);
+    compare(&forge, "o/r:main...h2", vec![lossy("blob-1")]);
+    let reviewed = identity(&forge, "o/r#1", "h0");
+    assert_eq!(
+        reviewed.files()[0].blob,
+        Some(Blob::Id("blob-1".to_owned()))
+    );
+    assert_eq!(reviewed.files()[0].lines, Vec::<String>::new());
+    assert!(
+        !same_change(&reviewed, &identity(&forge, "o/r#1", "h1")),
+        "equal lossy text with other bytes behind it differs"
+    );
+    assert!(same_change(&reviewed, &identity(&forge, "o/r#1", "h2")));
+}
+
 fn numbered(range: std::ops::Range<u32>) -> String {
     range.fold(String::new(), |mut table, line| {
         table.push_str("| row ");
