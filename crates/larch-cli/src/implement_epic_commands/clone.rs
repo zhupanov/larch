@@ -4,10 +4,11 @@
 //! creating it exclusively, and is never reused or removed here. It is checked
 //! out at the step's last unmerged PR's branch. Every other unmerged PR's
 //! branch is a local branch read from the PR's own project: tracking `origin`
-//! when that is the cloned project, else fetched from a remote named after the
-//! project, untracked. A fork PR's branch is read from the PR's own project,
-//! since the forge interface reports no source project, so a fork's branch
-//! fails the call rather than clone the wrong code.
+//! when that is the cloned project, else fetched untracked from a remote
+//! `project-<n>`, `n` counting the other projects in order of appearance. A
+//! fork PR's branch is read from the PR's own project, since the forge
+//! interface reports no source project, so a fork's branch fails the call
+//! rather than clone the wrong code.
 
 use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge};
 use larch_adapters::{
@@ -101,16 +102,21 @@ pub async fn clone_step(
             git.fetch_tracking(&other.branch).await?;
             continue;
         }
-        if !remotes.contains(&other.project.as_str()) {
-            let url = forge
-                .settings(&other.project)
-                .await
-                .map_err(|error| format!("cannot read {}'s settings: {error}", other.project))?
-                .clone_url;
-            git.add_remote(&other.project, &url).await?;
-            remotes.push(&other.project);
-        }
-        git.fetch_from(&other.project, &other.branch).await?;
+        let number =
+            if let Some(index) = remotes.iter().position(|project| *project == other.project) {
+                index + 1
+            } else {
+                let url = forge
+                    .settings(&other.project)
+                    .await
+                    .map_err(|error| format!("cannot read {}'s settings: {error}", other.project))?
+                    .clone_url;
+                remotes.push(&other.project);
+                git.add_remote(remotes.len(), &other.project, &url).await?;
+                remotes.len()
+            };
+        git.fetch_from(&format!("project-{number}"), &other.branch)
+            .await?;
     }
     let repository = GixRepository::open(&dir).map_err(|error| error.to_string())?;
     let resolve = |revision: &str| {
@@ -224,10 +230,11 @@ impl Git {
         self.track(branch).await
     }
 
-    /// Add the remote `project`, named after the project it reads.
-    async fn add_remote(&self, project: &str, url: &str) -> Result<(), String> {
+    /// Add the remote `project-<number>` reading `project`: git refuses some
+    /// project names, such as `<owner>/x.lock`, as remote names.
+    async fn add_remote(&self, number: usize, project: &str, url: &str) -> Result<(), String> {
         let request = RemoteMutationRequest::Add {
-            name: GitRemote::new(project).map_err(|error| format!("`{project}`: {error}"))?,
+            name: GitRemote::new(format!("project-{number}")).map_err(|error| error.to_string())?,
             url: GitUrl::new(url).map_err(|error| error.to_string())?,
         };
         self.cli()?

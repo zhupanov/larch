@@ -413,6 +413,28 @@ mod clone_tests {
         }
     }
 
+    /// A project git refuses as a remote name, `<owner>/x.lock`, still has its
+    /// branch fetched, from a remote named `project-1`.
+    #[test]
+    fn a_project_git_refuses_as_a_remote_name_is_fetched() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let owner = setup.app.split('/').next().expect("owner");
+            let refused = format!("{owner}/x.lock");
+            let other = setup.add_project(&refused, "fmt");
+            let low = format!("{refused}{}3", setup.change);
+            setup.world.forge.add_change(&low, "fmt", "f0f0f0f");
+            let top = setup.add(4, "stack", "main");
+            let other_fmt = git(&other, &["rev-parse", "refs/heads/fmt"]);
+            let lines = setup
+                .run_clone(Some(&format!("{low},{top}")), None)
+                .expect("clone");
+            let (dir, _) = cloned(&setup, &lines[0], 1);
+            assert_eq!(lines[1], format!("pr\t{low}\tfmt\tmain\t{other_fmt}"));
+            assert_eq!(in_clone(&dir, &["remote"]), "origin\nproject-1");
+        }
+    }
+
     /// Rule 8, the variant shipped: a fork PR's branch is read from the PR's
     /// own project, not from the fork that has it, so the call fails loudly.
     #[test]
