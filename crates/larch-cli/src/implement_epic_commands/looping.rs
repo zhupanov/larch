@@ -100,12 +100,10 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             .read_epic(&epic)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(blocks::read_block(&view.body, "state")
-            .and_then(|content| blocks::parse_state(&content).ok())
-            .map_or_else(
-                || "steps none".to_owned(),
-                |state| blocks::steps_line(&state.table),
-            ))
+        Ok(blocks::read_state(&view.body, protocol)?.map_or_else(
+            || "steps none".to_owned(),
+            |read| blocks::steps_line(&read.state.table),
+        ))
     })?;
     let template = read_file(&template_path)?;
     let lines = prepare(

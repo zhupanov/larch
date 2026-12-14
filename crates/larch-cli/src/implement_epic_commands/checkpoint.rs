@@ -36,6 +36,19 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         if !view.open {
             return Err(format!("{epic} is closed"));
         }
+        let loaded = blocks::read_state(&view.body, args.protocol)?;
+        match (args.protocol, loaded.as_ref().map(|read| read.protocol)) {
+            (1, Some(2)) => {
+                return Err(
+                    "this epic's records are protocol 2; a protocol-1 session cannot write them"
+                        .to_owned(),
+                );
+            }
+            (2, Some(1)) => {
+                return Err("protocol-1 records: migration not available in this larch".to_owned());
+            }
+            _ => {}
+        }
         let key = compact(&utc_now());
         let slug = epic.replace(['/', '#', '&', '!'], "-");
         let dir = args
@@ -52,9 +65,9 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             format!("run {}", dir.display()),
             format!("epic {epic} {}", forge.kind().as_str()),
         ];
-        match blocks::read_block(&view.body, "state") {
-            Some(content) => {
-                let state = blocks::parse_state(&content)?;
+        match loaded {
+            Some(read) => {
+                let state = read.state;
                 save_state(&run, &state)?;
                 lines.push(blocks::steps_line(&state.table));
                 lines.push("state loaded".to_owned());
@@ -104,6 +117,10 @@ async fn compose_body(
     epic_closed: bool,
 ) -> Result<(String, Vec<String>, String), String> {
     let state = durable(run)?;
+    let protocol = run.protocol()?;
+    if protocol == 2 {
+        blocks::check_pairs(body)?;
+    }
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
     let (base, previous, what) = if first {
@@ -138,7 +155,11 @@ async fn compose_body(
         changes.insert(0, "first checkpoint".to_owned());
     }
     let mut updated = blocks::write_block(&base, "plan", Some(&blocks::render_plan(&rows)))?;
-    updated = blocks::write_block(&updated, "state", Some(&blocks::render_state(&state)))?;
+    updated = blocks::write_block(
+        &updated,
+        "state",
+        Some(&blocks::render_state_for(&state, protocol)),
+    )?;
     let continuation = run.read("continue.md");
     let continuation_line = if epic_closed {
         updated = blocks::write_block(&updated, "continuation", None)?;

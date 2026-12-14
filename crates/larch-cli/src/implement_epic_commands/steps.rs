@@ -41,7 +41,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
             .map(|child| child.reference.clone())
             .collect();
         let no_skill_steps = args.no_skill_steps || draft::declares_no_skill_steps(&view.body);
-        let has_state = blocks::read_block(&view.body, "state").is_some();
+        let has_state = blocks::read_state(&view.body, run.protocol()?)?.is_some();
         let mut lines: Vec<String> = chores
             .iter()
             .map(|issue| format!("chore-child {issue}"))
