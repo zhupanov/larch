@@ -144,23 +144,34 @@ mod epic_forge_scenarios {
             )
         }
 
-        async fn comments(&self, _epic: &EpicRef) -> Result<PartComments, Refusal> {
-            Ok(self.parts.lock().expect("lock").clone())
+        fn comments(
+            &self,
+            _epic: &EpicRef,
+        ) -> impl Future<Output = Result<PartComments, Refusal>> + Send {
+            ready(Ok(self.parts.lock().expect("lock").clone()))
         }
 
-        async fn post(&self, _epic: &EpicRef, body: &str) -> Result<String, Refusal> {
+        fn post(
+            &self,
+            _epic: &EpicRef,
+            body: &str,
+        ) -> impl Future<Output = Result<String, Refusal>> + Send {
             let mut parts = self.parts.lock().expect("lock");
             let id = (parts.len() + 1).to_string();
             parts.insert(id.clone(), body.to_owned());
-            Ok(id)
+            drop(parts);
+            ready(Ok(id))
         }
 
-        async fn recent(&self, limit: usize) -> Result<IssueWindow, Refusal> {
+        fn recent(
+            &self,
+            limit: usize,
+        ) -> impl Future<Output = Result<IssueWindow, Refusal>> + Send {
             let issues = self.issues.lock().expect("lock");
-            Ok(IssueWindow {
+            ready(Ok(IssueWindow {
                 issues: issues.values().rev().take(limit).cloned().collect(),
                 truncated: issues.len() > limit,
-            })
+            }))
         }
     }
 
@@ -449,7 +460,7 @@ mod epic_forge_scenarios {
                 parts.len()
             };
             for leaf in &mut proposal.leaves {
-                assert!(leaf.number.is_empty());
+                assert_eq!(leaf.number, "");
                 leaf.state = LeafState::InFlight;
             }
             checkpoint(&host, &epic, &proposal).expect("in flight");
@@ -511,7 +522,7 @@ mod epic_forge_scenarios {
                 host.file("Other work", "Other project");
             }
             let (done, pending) = recover_to_fresh_scratch(&host, &epic);
-            assert!(pending.is_empty());
+            assert_eq!(pending, "");
             assert!(
                 done.leaves
                     .iter()
@@ -591,7 +602,7 @@ mod epic_forge_scenarios {
             Ok(())
         }));
         assert_eq!(
-            created.err().expect("write failed").reason,
+            created.expect_err("write failed").reason,
             "record-sync-failed"
         );
         let record = local.expect("local record");

@@ -207,7 +207,7 @@ mod epic_forge_command_tests {
             });
             let state = served.snapshot();
             assert_eq!(state.issues[&5].body, description);
-            assert!(state.issues[&5].notes.is_empty());
+            assert_eq!(state.issues[&5].notes, Vec::<String>::new());
             assert_eq!(
                 served.stub.finish().expect("only the work item read").len(),
                 1

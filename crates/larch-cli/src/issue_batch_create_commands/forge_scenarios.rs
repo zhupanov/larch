@@ -301,7 +301,7 @@ mod issue_forge_scenarios {
             for i in 1..=100 {
                 assert_eq!(rows[&format!("ISSUE_{i}_NUMBER")], i.to_string());
                 for key in ["ID", "URL", "TITLE"] {
-                    assert!(!rows[&format!("ISSUE_{i}_{key}")].is_empty());
+                    assert_ne!(rows[&format!("ISSUE_{i}_{key}")], "");
                 }
             }
             assert_eq!(served.snapshot().issues[&100].blocked_by, [1, 99]);
