@@ -181,6 +181,99 @@ pub fn parse_state(content: &str) -> Result<DurableState, String> {
     })
 }
 
+/// The state block's first line under protocol 2.
+pub const PROTOCOL_LINE: &str = "Protocol: 2";
+
+/// Render the `state` block's content for a run of `protocol`: protocol 2
+/// puts [`PROTOCOL_LINE`] first; `Protocol: 1` is never written.
+#[must_use]
+pub fn render_state_for(state: &DurableState, protocol: u8) -> String {
+    let text = render_state(state);
+    if protocol == 2 {
+        format!("{PROTOCOL_LINE}\n\n{text}")
+    } else {
+        text
+    }
+}
+
+/// The protocol a `state` block's records were written under: its first line
+/// past any hidden marker line, `Protocol: <n>`, or 1 without one.
+///
+/// # Errors
+/// Refuses a protocol newer than this larch reads.
+pub fn state_protocol(content: &str) -> Result<u8, String> {
+    let first = content
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("<!--"));
+    let Some(number) = first.and_then(|line| line.strip_prefix("Protocol:")) else {
+        return Ok(1);
+    };
+    match number.trim() {
+        "1" => Ok(1),
+        "2" => Ok(2),
+        other => Err(format!(
+            "this epic's records are protocol {other}, newer than this larch reads"
+        )),
+    }
+}
+
+/// Refuse a body whose block marks don't pair (protocol 2): for each body
+/// block, either no marks or one begin mark followed later by one end mark,
+/// outside code fences.
+///
+/// # Errors
+/// Names the first broken block.
+pub fn check_pairs(body: &str) -> Result<(), String> {
+    let lines = crate::text::split_lines_keep_ends(body);
+    let fenced = crate::text::balanced_fence_line_indices(&lines);
+    for name in BODY_BLOCKS {
+        let at = |mark: &str| {
+            (0..lines.len())
+                .filter(|index| !fenced.contains(index) && lines[*index].trim() == mark)
+                .collect::<Vec<_>>()
+        };
+        let paired = match (at(&begin(name)).as_slice(), at(&end(name)).as_slice()) {
+            ([], []) => true,
+            ([start], [stop]) => start < stop,
+            _ => false,
+        };
+        if !paired {
+            return Err(format!(
+                "the epic's {name} block is broken: its begin and end marks don't pair. Mend the description by hand"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A `state` block read from the epic body, with its records' protocol.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StateRead {
+    pub protocol: u8,
+    pub state: DurableState,
+}
+
+/// The one reader of the `state` block from the epic body, for a reader of
+/// `protocol`: `None` when there is no block. Protocol 2 first refuses marks
+/// that don't pair; every reader refuses records of an unknown protocol.
+///
+/// # Errors
+/// Refuses broken marks, an unknown protocol, or a malformed table.
+pub fn read_state(body: &str, protocol: u8) -> Result<Option<StateRead>, String> {
+    if protocol == 2 {
+        check_pairs(body)?;
+    }
+    let Some(content) = read_block(body, "state") else {
+        return Ok(None);
+    };
+    let records = state_protocol(&content)?;
+    Ok(Some(StateRead {
+        protocol: records,
+        state: parse_state(&content)?,
+    }))
+}
+
 /// One row of the human-readable plan table.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlanRow {

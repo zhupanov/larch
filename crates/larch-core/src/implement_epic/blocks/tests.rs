@@ -181,4 +181,53 @@ mod blocks_tests {
             "FYI: Epic done: U\n[EPIC] Fix it\nChild Issues: 4\nAffected Repos:\nhttps://x/o/r\nSummary: Done.\n"
         );
     }
+
+    #[test]
+    fn the_state_protocol_line_is_read_and_an_unknown_one_refused() {
+        let state = DurableState {
+            table: table(),
+            ..DurableState::default()
+        };
+        assert_eq!(render_state_for(&state, 1), render_state(&state));
+        let two = render_state_for(&state, 2);
+        assert!(two.starts_with("Protocol: 2\n"), "{two}");
+        assert_eq!(state_protocol(&two), Ok(2));
+        assert_eq!(parse_state(&two), Ok(state.clone()));
+        assert_eq!(state_protocol(&render_state(&state)), Ok(1));
+        assert_eq!(state_protocol(&format!("<!-- hidden -->\n{two}")), Ok(2));
+        assert_eq!(
+            state_protocol("Protocol: 9\n"),
+            Err("this epic's records are protocol 9, newer than this larch reads".to_owned())
+        );
+        let body = format!(
+            "x\n<!-- implement-epic:state:begin -->\nProtocol: 9\n<!-- implement-epic:state:end -->\n"
+        );
+        assert!(read_state(&body, 1).is_err());
+        assert!(read_state(&body, 2).is_err());
+        assert_eq!(read_state("no blocks\n", 2), Ok(None));
+        let body = write_block("x\n", "state", Some(&two)).expect("write");
+        let read = read_state(&body, 2).expect("read").expect("state");
+        assert_eq!((read.protocol, read.state), (2, state));
+    }
+
+    #[test]
+    fn block_marks_must_pair_under_protocol_two() {
+        let b = "<!-- implement-epic:state:begin -->\n";
+        let e = "<!-- implement-epic:state:end -->\n";
+        let broken = "the epic's state block is broken: its begin and end marks don't pair. Mend the description by hand";
+        for body in [
+            format!("{b}S\n{b}T\n{e}"),
+            format!("{e}S\n{b}T\n"),
+            format!("{b}S\n"),
+            format!("{b}S\n{e}{e}"),
+        ] {
+            assert_eq!(check_pairs(&body), Err(broken.to_owned()), "{body}");
+            assert_eq!(read_state(&body, 2), Err(broken.to_owned()), "{body}");
+        }
+        let fenced = format!("{b}S\n{e}```text\n{b}{e}{e}```\n");
+        assert_eq!(check_pairs(&fenced), Ok(()));
+        assert_eq!(check_pairs("nothing\n"), Ok(()));
+        // Protocol 1 keeps today's reading.
+        assert!(read_state(&format!("{b}S\n{b}T\n{e}"), 1).is_ok());
+    }
 }
