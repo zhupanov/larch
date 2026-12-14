@@ -13,7 +13,8 @@ use super::reformat::fenced_blocks;
 use super::settings::limits;
 use super::table::{
     FoundRow, MovedRow, StateTable, StepState, WaitingRow, one_line, parse_found_for,
-    parse_moved_for, parse_waiting_for, render_found, render_moved, render_waiting,
+    parse_moved_for, parse_waiting_for, reference_step, render_found_for, render_moved,
+    render_waiting,
 };
 use crate::{DescriptionWriter, check_shared_description_write};
 use std::collections::BTreeMap;
@@ -138,18 +139,23 @@ fn fence_for(text: &str) -> String {
     "`".repeat(longest.max(2) + 1)
 }
 
-/// Render the `state` block's content.
+/// Render the `state` block's content under protocol 1.
 #[must_use]
 pub fn render_state(state: &DurableState) -> String {
+    render_tables(state, 1)
+}
+
+/// The `state` block's tables as a writer of `protocol` writes them.
+fn render_tables(state: &DurableState, protocol: u8) -> String {
     let mut text = String::new();
     if state.no_skill_steps {
         text.push_str(NO_SKILL_STEPS_LINE);
         text.push_str("\n\n");
     }
     for (info, table) in [
-        ("state.tsv", state.table.render()),
+        ("state.tsv", state.table.render_for(protocol)),
         ("waiting.tsv", render_waiting(&state.waiting)),
-        ("found.tsv", render_found(&state.found)),
+        ("found.tsv", render_found_for(&state.found, protocol)),
         ("moved.tsv", render_moved(&state.moved)),
     ] {
         let fence = fence_for(&table);
@@ -194,10 +200,11 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
 pub const PROTOCOL_LINE: &str = "Protocol: 2";
 
 /// Render the `state` block's content for a run of `protocol`: protocol 2
-/// puts [`PROTOCOL_LINE`] first; `Protocol: 1` is never written.
+/// puts [`PROTOCOL_LINE`] first and writes its tables' headers; `Protocol: 1`
+/// is never written.
 #[must_use]
 pub fn render_state_for(state: &DurableState, protocol: u8) -> String {
-    let text = render_state(state);
+    let text = render_tables(state, protocol);
     if protocol == 2 {
         format!("{PROTOCOL_LINE}\n\n{text}")
     } else {
@@ -386,8 +393,8 @@ pub fn plan_rows(
             .find(|step| {
                 !placed.contains(&step.name.as_str())
                     && step.blocked_by.iter().all(|blocker| {
-                        placed.contains(&blocker.as_str())
-                            || !live.iter().any(|other| &other.name == blocker)
+                        let blocker = reference_step(blocker).0;
+                        placed.contains(&blocker) || !live.iter().any(|other| other.name == blocker)
                     })
             })
             .or_else(|| {

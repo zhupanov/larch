@@ -10,6 +10,7 @@ mod merge_in;
 mod protocol;
 mod resume;
 mod rows;
+mod tables_v2;
 mod v58_fixtures;
 
 use super::{

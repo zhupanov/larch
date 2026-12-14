@@ -570,7 +570,8 @@ pub async fn check_waiting(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
     while index < rows.len() {
         let row = rows[index].clone();
         let settled = match row.kind {
-            WaitingKind::Question => None,
+            // Nothing settles an author row yet: it holds its steps.
+            WaitingKind::Question | WaitingKind::Author => None,
             WaitingKind::Approval => {
                 let change = forge
                     .read_change(&row.reference)
