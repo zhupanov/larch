@@ -2,13 +2,12 @@
 //!
 //! The clone goes to `<run>/clones/<step>-<n>`, a directory claimed by
 //! creating it exclusively, and is never reused or removed here. It is checked
-//! out at the step's last unmerged PR's branch. Every other unmerged PR's
-//! branch is a local branch read from the PR's own project: tracking `origin`
-//! when that is the cloned project, else fetched untracked from a remote
-//! `project-<n>`, `n` counting the other projects in order of appearance. The
-//! forge reports a PR's source project, but a fork PR's branch is still read
-//! from the PR's own project, so the call fails or takes that project's
-//! branch of the same name.
+//! out at the step's last unmerged PR's branch. Each unmerged PR's branch is
+//! read from its source project, the fork for a fork PR; one with none, as
+//! for a deleted fork, is refused before anything is cloned. Every other
+//! unmerged PR's branch is a local branch: tracking `origin` when its source
+//! is the cloned project, else fetched untracked from a remote `project-<n>`,
+//! `n` counting the other projects in order of appearance.
 
 use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge};
 use larch_adapters::{
@@ -54,7 +53,8 @@ pub fn clone_verb(args: &CloneArgs) -> Verb {
 ///
 /// # Errors
 /// Refuses a malformed `--prs`, a step with no issue, a PR the forge cannot
-/// read or names no branch for, and a clone or fetch git refuses.
+/// read or names no branch for, an unmerged PR it names no source project
+/// for, and a clone or fetch git refuses.
 pub async fn clone_step(
     forge: &dyn RunForge,
     run: &Run,

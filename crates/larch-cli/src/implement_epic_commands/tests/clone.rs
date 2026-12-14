@@ -79,12 +79,10 @@ mod clone_tests {
         std::fs::create_dir_all(&dir).expect("run dir");
         let run = Run { dir };
         run.write("epic", &world.run.read("epic")).expect("epic");
-        run.save_table(&StateTable {
-            steps: vec![
-                Step::new("s1", StepKind::Issue, Some(&issue)),
-                Step::new("s2", StepKind::Issue, None),
-            ],
-        })
+        run.save_table(&StateTable::new(vec![
+            Step::new("s1", StepKind::Issue, Some(&issue)),
+            Step::new("s2", StepKind::Issue, None),
+        ]))
         .expect("table");
         Setup {
             world,
@@ -123,6 +121,17 @@ mod clone_tests {
             commit_on(&source, branch, "elsewhere.txt");
             serve(&self.world, &source, project);
             source
+        }
+
+        /// Set the project PR `pr`'s branch lives in; `None` for a deleted fork.
+        fn set_source(&self, pr: &str, project: Option<&str>) {
+            self.world
+                .forge
+                .state()
+                .changes
+                .get_mut(pr)
+                .expect("change")
+                .source_project = project.map(str::to_owned);
         }
 
         fn merge(&self, pr: &str) {
@@ -435,20 +444,51 @@ mod clone_tests {
         }
     }
 
-    /// Rule 8, the variant shipped: a fork PR's branch is read from the PR's
-    /// own project, not from the fork that has it, so the call fails loudly.
+    /// A fork PR's branch is read from the fork, which is cloned, though the
+    /// PR's own project has a branch of the same name.
     #[test]
-    fn a_fork_pr_fails_loudly() {
+    fn a_fork_prs_branch_is_read_from_the_fork() {
         for kind in KINDS {
             let setup = setup(kind);
             let owner = setup.app.split('/').next().expect("owner");
-            let _fork = setup.add_project(&format!("{owner}/fork"), "only-in-the-fork");
-            let fork = setup.add(12, "only-in-the-fork", "main");
-            let error = setup.run_clone(Some(&fork), None).expect_err("refused");
-            assert!(
-                error.starts_with("git cannot check out only-in-the-fork: \""),
-                "{error}"
+            let fork_project = format!("{owner}/fork");
+            let fork = setup.add_project(&fork_project, "fmt");
+            let pr = setup.add(12, "fmt", "main");
+            setup.set_source(&pr, Some(&fork_project));
+            let fork_fmt = git(&fork, &["rev-parse", "refs/heads/fmt"]);
+            assert_ne!(fork_fmt, setup.head("fmt"), "each project has its own fmt");
+            let lines = setup.run_clone(Some(&pr), None).expect("clone");
+            let (dir, commit) = cloned(&setup, &lines[0], 1);
+            assert_eq!(commit, fork_fmt);
+            assert_eq!(lines[1..], [format!("pr\t{pr}\tfmt\tmain\t{fork_fmt}")]);
+            assert_eq!(
+                in_clone(&dir, &["rev-parse", "--abbrev-ref", "fmt@{upstream}"]),
+                "origin/fmt"
             );
+        }
+    }
+
+    /// Rule 8: an unmerged PR whose fork is deleted names no branch to read,
+    /// so it is refused with exit 1 before any directory is claimed.
+    #[test]
+    fn a_pr_of_a_deleted_fork_is_refused_and_nothing_cloned() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let pr = setup.add(12, "fmt", "main");
+            setup.set_source(&pr, None);
+            let error = setup.run_clone(Some(&pr), None).expect_err("refused");
+            assert_eq!(
+                error,
+                format!("the forge names no source project for {pr}, as for a deleted fork")
+            );
+            let args = CloneArgs {
+                run: setup.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: Some(pr),
+                branch: None,
+            };
+            assert!(clone_verb(&args).is_err(), "exit 1");
+            assert!(!setup.clones().exists(), "nothing cloned");
         }
     }
 
