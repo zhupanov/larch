@@ -89,6 +89,8 @@ pub enum GitHubOperationError {
     GraphqlErrors,
     /// The repository does not expose the issue-dependency API.
     DependencyFeatureUnavailable,
+    /// GitHub rejected the edge and a fresh dependency list proved it absent.
+    DependencyRejected,
     /// The repository does not expose the native sub-issue API.
     SubIssueFeatureUnavailable,
     /// GitHub rejected a sub-issue mutation because its relationship
@@ -132,6 +134,9 @@ impl fmt::Display for GitHubOperationError {
             }
             Self::DependencyFeatureUnavailable => formatter
                 .write_str("GitHub issue-dependency API is unavailable for this repository"),
+            Self::DependencyRejected => formatter.write_str(
+                "GitHub rejected the dependency (HTTP 422). Check the forge's dependency limit before resuming.",
+            ),
             Self::SubIssueFeatureUnavailable => {
                 formatter.write_str("GitHub sub-issue API is unavailable for this repository")
             }
@@ -2100,6 +2105,10 @@ impl OctocrabGitHubService {
                 outcome: DependencyMutation::Applied,
                 updated_at,
             })
+        } else if adding && status == 422 {
+            // The same status can mean a duplicate. Only the complete
+            // read-back above can distinguish an existing edge from refusal.
+            Err(GitHubOperationError::DependencyRejected)
         } else {
             Err(GitHubOperationError::Malformed(
                 "dependency mutation not reflected in read-back",
@@ -5018,6 +5027,44 @@ mod service_tests {
             GitHubOperationError::Malformed("issue closure-reference request exceeds item bound")
         );
         server.join().expect("stub completed");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_dependency_names_the_forge_limit_only_when_the_edge_is_absent() {
+        for present in [false, true] {
+            let after = if present {
+                r#"[{"number":12,"id":222}]"#
+            } else {
+                "[]"
+            };
+            let (service, server) = stub_service(vec![
+                (200, "[]".into()),
+                (422, "{}".into()),
+                (200, after.into()),
+            ]);
+            let result = service
+                .add_blocked_by(
+                    &Cancellation::new(),
+                    &operator_request(),
+                    DependencyEdge {
+                        owner: "o",
+                        repo: "r",
+                        client_issue: 5,
+                        blocker_id: 222,
+                        expected_updated_at: None,
+                        security_check: DependencySecurityCheck::Enforce,
+                    },
+                )
+                .await;
+            if present {
+                result.expect("already present");
+            } else {
+                let error = result.expect_err("rejected");
+                assert_eq!(error, GitHubOperationError::DependencyRejected);
+                assert!(error.to_string().contains("dependency limit"));
+            }
+            server.join().expect("stub completed");
+        }
     }
 
     #[tokio::test]

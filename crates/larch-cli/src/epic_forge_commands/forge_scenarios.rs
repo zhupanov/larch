@@ -12,16 +12,21 @@
 mod epic_forge_scenarios {
     use super::super::{
         Created, GitLabEpicHost, GitLabSource, ProjectIssue, RecordRefs, Refusal, create_epic,
-        finish_epic, pending_batch, prepare_source, resume_epic, sync_record, wire_epic,
+        finish_epic, pending_batch, prepare_source,
+        proposal::{IssueWindow, ProposalHost, resume_record, staged_description},
+        publish_resume, resume_epic, sync_record, wire_epic,
     };
     use larch_core::{
         EpicSnapshot, LeafState, ProcessCancellation, ProposalRecord, ResolvedLeaf,
         epic_forge::{EpicCapabilities, EpicForge, ForgeProject},
+        epic_parts::{
+            DESCRIPTION_TOO_LARGE, GITHUB_DESCRIPTION_LIMIT, GITLAB_DESCRIPTION_LIMIT, PartComments,
+        },
         epic_proposal_block,
         forge::{EpicChildRef, EpicRef},
         gitlab::{GitLabNamespacePath, GitLabProjectPath},
-        mark_leaf_in_flight, parse_gitlab_proposal, prepare_proposal_from_batch,
-        record_leaf_resolved,
+        implement_epic::blocks,
+        mark_leaf_in_flight, prepare_proposal_from_batch, record_leaf_resolved,
     };
     use larch_test_support::{EpicScenarioWorld, FakeEpicForge, NeverCancelled};
     use std::{
@@ -53,9 +58,12 @@ mod epic_forge_scenarios {
         project: GitLabProjectPath,
         issues: Mutex<BTreeMap<u64, ProjectIssue>>,
         trusted: AtomicBool,
+        fail_write: AtomicBool,
         /// Issues whose lifecycle marks them as owned by a larch run.
         managed: Mutex<Vec<u64>>,
         notes: Mutex<Vec<(u64, String)>>,
+        parts: Mutex<PartComments>,
+        github: Option<larch_core::GitHubRepositoryRef>,
     }
 
     impl FakeHost {
@@ -65,8 +73,11 @@ mod epic_forge_scenarios {
                 project: project(),
                 issues: Mutex::new(BTreeMap::new()),
                 trusted: AtomicBool::new(true),
+                fail_write: AtomicBool::new(false),
                 managed: Mutex::new(Vec::new()),
                 notes: Mutex::new(Vec::new()),
+                parts: Mutex::default(),
+                github: None,
             };
             host.file("Split the work", SOURCE_BODY);
             host
@@ -80,6 +91,26 @@ mod epic_forge_scenarios {
         fn file(&self, title: &str, body: &str) -> u64 {
             let mut issues = self.issues.lock().expect("lock");
             let iid = issues.keys().max().copied().unwrap_or_default() + 1;
+            let (child, url) = self.github.as_ref().map_or_else(
+                || {
+                    (
+                        EpicChildRef::GitLab {
+                            project: self.project.clone(),
+                            iid,
+                        },
+                        format!("https://gitlab.example.com/g/p/-/issues/{iid}"),
+                    )
+                },
+                |repository| {
+                    (
+                        EpicChildRef::GitHub {
+                            repository: repository.clone(),
+                            number: iid,
+                        },
+                        format!("https://github.com/o/r/issues/{iid}"),
+                    )
+                },
+            );
             issues.insert(
                 iid,
                 ProjectIssue {
@@ -88,19 +119,48 @@ mod epic_forge_scenarios {
                     title: title.to_owned(),
                     body: body.to_owned(),
                     open: true,
-                    url: format!("https://gitlab.example.com/g/p/-/issues/{iid}"),
+                    url,
                 },
             );
             drop(issues);
-            self.forge.add_issue(&EpicChildRef::GitLab {
-                project: self.project.clone(),
-                iid,
-            });
+            self.forge.add_issue(&child);
             iid
         }
 
         fn epic_body(&self, epic: &EpicRef) -> String {
             self.forge.epic_body(epic).expect("epic")
+        }
+    }
+
+    impl ProposalHost for FakeHost {
+        fn issue(&self, iid: u64) -> impl Future<Output = Result<ProjectIssue, String>> + Send {
+            ready(
+                self.issues
+                    .lock()
+                    .expect("lock")
+                    .get(&iid)
+                    .cloned()
+                    .ok_or_else(|| format!("no issue {iid}")),
+            )
+        }
+
+        async fn comments(&self, _epic: &EpicRef) -> Result<PartComments, Refusal> {
+            Ok(self.parts.lock().expect("lock").clone())
+        }
+
+        async fn post(&self, _epic: &EpicRef, body: &str) -> Result<String, Refusal> {
+            let mut parts = self.parts.lock().expect("lock");
+            let id = (parts.len() + 1).to_string();
+            parts.insert(id.clone(), body.to_owned());
+            Ok(id)
+        }
+
+        async fn recent(&self, limit: usize) -> Result<IssueWindow, Refusal> {
+            let issues = self.issues.lock().expect("lock");
+            Ok(IssueWindow {
+                issues: issues.values().rev().take(limit).cloned().collect(),
+                truncated: issues.len() > limit,
+            })
         }
     }
 
@@ -117,29 +177,15 @@ mod epic_forge_scenarios {
             &NeverCancelled
         }
 
-        fn issue(&self, iid: u64) -> impl Future<Output = Result<ProjectIssue, String>> + Send {
-            ready(
-                self.issues
-                    .lock()
-                    .expect("lock")
-                    .get(&iid)
-                    .cloned()
-                    .ok_or_else(|| format!("no issue {iid}")),
-            )
-        }
-
-        fn newest_issues(&self) -> impl Future<Output = Result<Vec<ProjectIssue>, String>> + Send {
-            let issues = self.issues.lock().expect("lock");
-            ready(Ok(issues.values().rev().cloned().collect()))
-        }
-
         fn replace_description(
             &self,
             epic: &EpicRef,
             before: &str,
             after: &str,
         ) -> impl Future<Output = Result<(), String>> + Send {
-            ready(if self.forge.epic_body(epic).as_deref() == Some(before) {
+            ready(if self.fail_write.load(Ordering::SeqCst) {
+                Err("interrupted".into())
+            } else if self.forge.epic_body(epic).as_deref() == Some(before) {
                 self.forge.set_epic_body(epic, after);
                 Ok(())
             } else {
@@ -224,8 +270,8 @@ mod epic_forge_scenarios {
             &ResolvedLeaf {
                 identity: leaf.identity.clone(),
                 number: iid.to_string(),
-                url: format!("https://gitlab.example.com/g/p/-/issues/{iid}"),
-                issue_id: String::new(),
+                url: host.issues.lock().expect("lock")[&iid].url.clone(),
+                issue_id: (5000 + iid).to_string(),
             },
         )
         .expect("resolved")
@@ -245,6 +291,413 @@ mod epic_forge_scenarios {
         EpicChildRef::GitLab {
             project: host.project.clone(),
             iid: number.parse().expect("iid"),
+        }
+    }
+
+    fn partition(n: usize, edge_count: usize) -> (String, String) {
+        use std::fmt::Write as _;
+        let mut batch = String::new();
+        let mut deps = String::new();
+        let mut edges = 0;
+        for index in 1..=n {
+            writeln!(batch, "### 変更 {index} 🦀\n\n{}\n", "café⛄️ ".repeat(130)).expect("batch");
+            for blocker in 1..index {
+                if edges < edge_count {
+                    writeln!(deps, "{blocker}\t{index}").expect("edge");
+                    edges += 1;
+                }
+            }
+        }
+        (batch, deps)
+    }
+
+    fn checkpoint(host: &FakeHost, epic: &EpicRef, record: &ProposalRecord) -> Result<(), Refusal> {
+        if host.github.is_none() {
+            return block_on(sync_record(host, epic, record));
+        }
+        let before = host.epic_body(epic);
+        let after = block_on(staged_description(host, epic, &before, record))?;
+        host.forge.set_epic_body(epic, &after);
+        Ok(())
+    }
+
+    fn resume(host: &FakeHost, epic: &EpicRef) -> Result<ProposalRecord, Refusal> {
+        if host.github.is_none() {
+            block_on(resume_epic(host, epic))
+        } else {
+            block_on(resume_record(host, epic, "o/r", &host.epic_body(epic)))
+        }
+    }
+
+    fn pending_proposal(
+        github: bool,
+        batch: &str,
+        deps: &str,
+    ) -> (FakeHost, EpicRef, ProposalRecord) {
+        if !github {
+            let host = FakeHost::gitlab();
+            let source = prepared(&host, None).expect("prepared");
+            let mut record = None;
+            let made = block_on(create(&host, &source, batch, deps, |draft, _| {
+                record = Some(draft.clone());
+                Ok(())
+            }))
+            .expect("group epic");
+            return (host, made.epic, record.expect("persisted"));
+        }
+        let world = EpicScenarioWorld::github();
+        let mut host = FakeHost::new(FakeEpicForge::new(world.forge));
+        let epic =
+            block_on(
+                host.forge
+                    .create_epic(&world.project, "Split", SOURCE_BODY, &NeverCancelled),
+            )
+            .expect("source")
+            .reference;
+        let EpicRef::GitHub { repository, number } = &epic else {
+            panic!("GitHub")
+        };
+        host.github = Some(repository.clone());
+        let mut source = host
+            .issues
+            .lock()
+            .expect("lock")
+            .remove(&1)
+            .expect("source");
+        source.iid = *number;
+        host.issues.lock().expect("lock").insert(*number, source);
+        let snapshot = EpicSnapshot {
+            repository: "o/r".into(),
+            number: number.to_string(),
+            title: "Split".into(),
+            body: SOURCE_BODY.into(),
+            state: "OPEN".into(),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            adopted_epic: false,
+        };
+        let (record, _) = prepare_proposal_from_batch(&snapshot, batch, deps).expect("partition");
+        checkpoint(&host, &epic, &record).expect("published");
+        (host, epic, record)
+    }
+
+    fn recover_to_fresh_scratch(host: &FakeHost, epic: &EpicRef) -> (ProposalRecord, String) {
+        let dir = tempfile::tempdir().expect("scratch");
+        let path = |name| dir.path().join(name).to_str().expect("path").to_owned();
+        let values = BTreeMap::from([
+            ("--output".to_owned(), path("proposal.json")),
+            ("--issue-input-output".to_owned(), path("issue-input.txt")),
+        ]);
+        let recovered = resume(host, epic).expect("resume");
+        assert_eq!(
+            publish_resume(&values, Ok((epic.clone(), recovered)), "resume"),
+            std::process::ExitCode::SUCCESS
+        );
+        let record = crate::epic_commands::load_record(&path("proposal.json")).expect("record");
+        let batch = std::fs::read_to_string(path("issue-input.txt")).expect("batch");
+        (record, batch)
+    }
+
+    fn wire_and_prove(host: &FakeHost, epic: &EpicRef, done: &ProposalRecord) {
+        if host.github.is_some() {
+            checkpoint(host, epic, done).expect("resolved");
+            let refs = RecordRefs::read(done).expect("refs");
+            block_on(wire_epic(&host.forge, &refs, done, &NeverCancelled)).expect("graph");
+            assert_eq!(host.forge.epic_blocked_by(epic).len(), done.leaves.len());
+        } else {
+            block_on(finish_epic(host, done)).expect("finished");
+        }
+        let graph = block_on(host.forge.list_children(epic, &NeverCancelled)).expect("children");
+        assert_eq!(graph.leaves.len(), done.leaves.len());
+        assert_eq!(
+            graph
+                .leaves
+                .iter()
+                .map(|leaf| leaf.blockers.len())
+                .sum::<usize>(),
+            done.dependency_edges.len()
+        );
+        let restored = resume(host, epic).expect("read-back");
+        assert_eq!(restored.leaves, done.leaves);
+        assert_eq!(restored.dependency_edges, done.dependency_edges);
+    }
+
+    #[test]
+    fn a_hundred_leaves_and_five_hundred_edges_resume_without_scratch_on_both_forges() {
+        let (batch, deps) = partition(100, 500);
+        for github in [true, false] {
+            let (host, epic, mut proposal) = pending_proposal(github, &batch, &deps);
+            let initial = host.epic_body(&epic);
+            let limit = if github {
+                GITHUB_DESCRIPTION_LIMIT
+            } else {
+                GITLAB_DESCRIPTION_LIMIT
+            };
+            assert!(initial.chars().count() < limit);
+            assert!(!initial.contains("café") && !initial.contains("\"number\""));
+            let count = {
+                let mut parts = host.parts.lock().expect("lock");
+                assert!(parts.len() > 1);
+                for name in blocks::COMMENT_NAMES {
+                    assert!(
+                        parts
+                            .values()
+                            .all(|part| blocks::parse_comment(name, part).is_none())
+                    );
+                }
+                let other = blocks::compose_comments("timeline", "session", "checkpoint");
+                parts.insert("999".into(), other[0].clone());
+                parts.len()
+            };
+            for leaf in &mut proposal.leaves {
+                assert!(leaf.number.is_empty());
+                leaf.state = LeafState::InFlight;
+            }
+            checkpoint(&host, &epic, &proposal).expect("in flight");
+            for leaf in &proposal.leaves[..50] {
+                host.file(&leaf.title, &leaf.body);
+            }
+            for _ in 0..110 {
+                host.file("Unrelated", "Other work");
+            }
+            let (mut recovered, missing) = recover_to_fresh_scratch(&host, &epic);
+            let items = larch_core::parse_issue_input(&missing).items;
+            assert_eq!(items.len(), 50);
+            for (item, original) in items.iter().zip(&proposal.leaves[50..]) {
+                assert_eq!(
+                    format!("[LEAF OF {}] {}", proposal.epic, item.title),
+                    original.title
+                );
+                assert_eq!(item.body, original.body);
+            }
+            for leaf in &mut recovered.leaves[50..] {
+                assert_eq!(leaf.state, LeafState::Pending);
+                leaf.state = LeafState::InFlight;
+            }
+            checkpoint(&host, &epic, &recovered).expect("second batch");
+            let done = file_all(&host, &recovered);
+            wire_and_prove(&host, &epic, &done);
+            assert_eq!(host.issues.lock().expect("lock").len(), 211);
+            assert_eq!(host.parts.lock().expect("lock").len(), count);
+            let final_body = host.epic_body(&epic);
+            let mut extended = final_body.clone();
+            for name in blocks::BODY_BLOCKS {
+                extended =
+                    blocks::write_block(&extended, name, Some(&"| Leaf | Waiting |\n".repeat(100)))
+                        .expect("add implement-epic block");
+            }
+            assert!(extended.chars().count() < limit);
+            host.forge.set_epic_body(&epic, &extended);
+            checkpoint(&host, &epic, &done).expect("shared body");
+            assert_eq!(
+                epic_proposal_block(&host.epic_body(&epic)),
+                epic_proposal_block(&final_body)
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_in_flight_batch_is_found_past_one_page_or_refused_if_the_window_runs_out() {
+        let (batch, deps) = partition(100, 0);
+        for github in [true, false] {
+            let (host, epic, mut record) = pending_proposal(github, &batch, &deps);
+            for leaf in &mut record.leaves {
+                leaf.state = LeafState::InFlight;
+            }
+            checkpoint(&host, &epic, &record).expect("in flight");
+            for leaf in &record.leaves {
+                host.file(&leaf.title, &leaf.body);
+            }
+            for _ in 0..125 {
+                host.file("Other work", "Other project");
+            }
+            let (done, pending) = recover_to_fresh_scratch(&host, &epic);
+            assert!(pending.is_empty());
+            assert!(
+                done.leaves
+                    .iter()
+                    .all(|leaf| leaf.state == LeafState::Resolved && !leaf.issue_id.is_empty())
+            );
+            for _ in 0..400 {
+                host.file("Newer issue", "Other project");
+            }
+            assert_eq!(
+                resume(&host, &epic).map_err(|e| e.reason),
+                Err("incomplete-in-flight-recovery")
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_all_state_issue_list_is_never_proof_that_filing_did_not_start() {
+        for github in [true, false] {
+            let (host, epic, record) = pending_proposal(github, BATCH, DEPS);
+            let before = host.epic_body(&epic);
+            let flight = mark_leaf_in_flight(&record, &record.leaves[0].identity).expect("flight");
+            let issues = std::mem::take(&mut *host.issues.lock().expect("lock"));
+            assert_eq!(
+                checkpoint(&host, &epic, &flight).map_err(|e| e.reason),
+                Err("incomplete-in-flight-recovery")
+            );
+            assert_eq!(host.epic_body(&epic), before);
+            *host.issues.lock().expect("lock") = issues;
+            checkpoint(&host, &epic, &flight).expect("valid anchor");
+            host.issues.lock().expect("lock").clear();
+            assert_eq!(
+                resume(&host, &epic).map_err(|e| e.reason),
+                Err("incomplete-in-flight-recovery")
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_child_result_cannot_poison_an_immutable_checkpoint() {
+        for github in [true, false] {
+            let (host, epic, record) = pending_proposal(github, BATCH, DEPS);
+            let before = host.epic_body(&epic);
+            let correct = file_all(&host, &record);
+            for field in ["id", "url", "number", "swapped"] {
+                let mut bad = correct.clone();
+                let other = &correct.leaves[1];
+                let first = &mut bad.leaves[0];
+                match field {
+                    "id" => first.issue_id.clone_from(&other.issue_id),
+                    "url" => first.url.clone_from(&other.url),
+                    "number" => first.number.clone_from(&other.number),
+                    _ => {
+                        first.issue_id.clone_from(&other.issue_id);
+                        first.url.clone_from(&other.url);
+                        first.number.clone_from(&other.number);
+                    }
+                }
+                assert_eq!(
+                    checkpoint(&host, &epic, &bad).map_err(|e| e.reason),
+                    Err("incomplete-graph-state")
+                );
+                assert_eq!(host.epic_body(&epic), before);
+            }
+            checkpoint(&host, &epic, &correct).expect("correct bindings");
+        }
+    }
+
+    #[test]
+    fn a_first_gitlab_publication_can_retry_from_scratch_without_trusting_orphan_notes() {
+        let host = FakeHost::gitlab();
+        let source = prepared(&host, None).expect("prepared");
+        let mut local = None;
+        host.fail_write.store(true, Ordering::SeqCst);
+        let created = block_on(create(&host, &source, BATCH, DEPS, |record, _| {
+            assert!(host.parts.lock().expect("lock").is_empty());
+            local = Some(record.clone());
+            Ok(())
+        }));
+        assert_eq!(
+            created.err().expect("write failed").reason,
+            "record-sync-failed"
+        );
+        let record = local.expect("local record");
+        let epic = RecordRefs::read(&record).expect("refs").epic;
+        assert!(host.issues.lock().expect("lock")[&1].open);
+        assert_eq!(host.parts.lock().expect("lock").len(), 1);
+        assert_eq!(
+            resume(&host, &epic).map_err(|e| e.reason),
+            Err("incompatible-epic")
+        );
+        host.fail_write.store(false, Ordering::SeqCst);
+        checkpoint(&host, &epic, &record).expect("retry");
+        assert_eq!(resume(&host, &epic), Ok(record));
+        assert_eq!(host.parts.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn missing_and_edited_parts_cannot_be_replaced_or_recovered_as_empty() {
+        for github in [true, false] {
+            let (host, epic, record) = pending_proposal(github, BATCH, DEPS);
+            let before = host.epic_body(&epic);
+            host.parts
+                .lock()
+                .expect("lock")
+                .get_mut("1")
+                .expect("part")
+                .push('!');
+            for reason in ["proposal-part-hash-mismatch", "proposal-part-missing"] {
+                assert_eq!(resume(&host, &epic).map_err(|e| e.reason), Err(reason));
+                assert_eq!(
+                    checkpoint(&host, &epic, &record).map_err(|e| e.reason),
+                    Err(reason)
+                );
+                assert_eq!(host.epic_body(&epic), before);
+                host.parts.lock().expect("lock").remove("1");
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_records_under_both_markers_survive_a_failed_publication_and_complete() {
+        for github in [true, false] {
+            for marker in ["epic-proposal", "umbrella-proposal"] {
+                let (host, epic, record) = pending_proposal(github, BATCH, DEPS);
+                host.parts.lock().expect("lock").clear();
+                let record = file_leaf(&host, &record, 0);
+                let mut old = record.clone();
+                old.leaves[0].issue_id = if github {
+                    "I_node".into()
+                } else {
+                    String::new()
+                };
+                let inline = larch_core::render_proposal(&old);
+                let before = if github {
+                    format!("Context.\n<!-- larch:{marker} v1 -->\n```json\n{inline}\n```\n")
+                } else {
+                    format!(
+                        "Context.\n<!-- larch:{marker}:start -->\n{inline}\n<!-- larch:{marker}:end -->\n"
+                    )
+                };
+                host.forge.set_epic_body(&epic, &before);
+                let published =
+                    block_on(staged_description(&host, &epic, &before, &record)).expect("staged");
+                assert!(published.contains("\"version\":2"));
+                // Simulate the description write failing after the parts landed.
+                assert_eq!(host.epic_body(&epic), before);
+                assert_eq!(host.parts.lock().expect("lock").len(), 1);
+                let (recovered, batch) = recover_to_fresh_scratch(&host, &epic);
+                assert_eq!(recovered, record);
+                assert_eq!(larch_core::parse_issue_input(&batch).items.len(), 2);
+                wire_and_prove(&host, &epic, &file_all(&host, &recovered));
+                assert_eq!(host.parts.lock().expect("lock").len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_101st_leaf_or_too_large_a_description_changes_nothing() {
+        for github in [true, false] {
+            let (host, epic, mut record) = pending_proposal(github, BATCH, DEPS);
+            let before = host.epic_body(&epic);
+            let parts = host.parts.lock().expect("lock").clone();
+            let mut extra = record.clone();
+            extra.leaves.resize(101, record.leaves[0].clone());
+            assert_eq!(
+                checkpoint(&host, &epic, &extra).map_err(|e| e.reason),
+                Err("leaf-cap-exceeded")
+            );
+            assert_eq!(host.epic_body(&epic), before);
+            let limit = if github {
+                GITHUB_DESCRIPTION_LIMIT
+            } else {
+                GITLAB_DESCRIPTION_LIMIT
+            };
+            let large = format!(
+                "{}\n{before}",
+                "é".repeat(limit - before.chars().count() - 1)
+            );
+            host.forge.set_epic_body(&epic, &large);
+            record = file_leaf(&host, &record, 0);
+            assert_eq!(
+                checkpoint(&host, &epic, &record).map_err(|e| e.reason),
+                Err(DESCRIPTION_TOO_LARGE)
+            );
+            assert_eq!(host.epic_body(&epic), large);
+            assert_eq!(*host.parts.lock().expect("lock"), parts);
         }
     }
 
@@ -285,7 +738,8 @@ mod epic_forge_scenarios {
         let block = epic_proposal_block(&host.epic_body(&epic))
             .expect("well formed")
             .expect("record block");
-        assert_eq!(parse_gitlab_proposal(&block), Ok(record.clone()));
+        assert!(!block.contains("Do the first part."));
+        assert_eq!(block_on(resume_epic(&host, &epic)), Ok(record.clone()));
         assert!(!host.issues.lock().expect("lock")[&1].open);
         assert_eq!(host.notes.lock().expect("lock")[0].0, 1);
         assert!(host.notes.lock().expect("lock")[0].1.contains(&reference));
@@ -309,7 +763,8 @@ mod epic_forge_scenarios {
         let block = epic_proposal_block(&host.epic_body(&epic))
             .expect("well formed")
             .expect("record block");
-        assert_eq!(parse_gitlab_proposal(&block), Ok(record));
+        assert!(block.contains("\"version\":2"));
+        assert_eq!(block_on(resume_epic(&host, &epic)), Ok(record));
     }
 
     #[test]
@@ -357,6 +812,20 @@ mod epic_forge_scenarios {
                 .len(),
             3
         );
+    }
+
+    #[test]
+    fn gitlab_sync_refuses_an_open_epic_without_a_proposal_block_before_posting_a_note() {
+        let host = FakeHost::gitlab();
+        let (epic, record, _) = created(&host, "");
+        host.parts.lock().expect("lock").clear();
+        host.forge.set_epic_body(&epic, "A different description.");
+        assert_eq!(
+            checkpoint(&host, &epic, &record).map_err(|e| e.reason),
+            Err("incompatible-epic")
+        );
+        assert!(host.parts.lock().expect("lock").is_empty());
+        assert_eq!(host.epic_body(&epic), "A different description.");
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! [`RunForge`]; tests inject an in-memory forge and a clock that never sleeps.
 
 use crate::{
-    github_service::with_github_service,
+    github_service::with_github_service_policy,
     gitlab_service::{current_gitlab_origin, with_gitlab_client},
 };
 use larch_adapters::{github::GitHubRunForge, gitlab::GitLabRunForge};
@@ -105,10 +105,13 @@ pub fn with_forge<T>(
         })
         .map_err(crate::github_service::ServiceFailure::into_detail)
     } else {
-        with_github_service(async |service, cancellation| {
-            let forge = GitHubRunForge::new(service, cancellation);
-            operation(&forge, &Pace::real()).await
-        })
+        with_github_service_policy(
+            larch_core::GitHubTransportPolicy::epic(),
+            async |service, cancellation| {
+                let forge = GitHubRunForge::new(service, cancellation);
+                operation(&forge, &Pace::real()).await
+            },
+        )
         .map_err(crate::github_service::ServiceFailure::into_detail)
     }
 }

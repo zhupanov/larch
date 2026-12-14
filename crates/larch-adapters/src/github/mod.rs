@@ -204,6 +204,15 @@ impl OctocrabGitHubService {
         Self::with_test_client(client).with_test_continuation_base(base_url)
     }
 
+    /// Keep the command's response bounds when substituting a loopback service.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_test_policy(mut self, policy: GitHubTransportPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
     /// Acquire the sole supported credential from `gh` and construct one hardened client.
     ///
     /// # Errors

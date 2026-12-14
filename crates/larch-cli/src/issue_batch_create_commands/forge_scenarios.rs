@@ -222,6 +222,111 @@ mod issue_forge_scenarios {
     }
 
     #[test]
+    fn a_multibyte_epic_leaf_survives_create_and_read_back_past_64_kib() {
+        let forge = Forge::GitHub;
+        let served = forge.serve(IssueTracker::with_open_issues(1));
+        let mut options = options(forge);
+        options.title_prefix = "[LEAF OF 12]".into();
+        let body = format!(
+            "{}\n\n{}",
+            larch_core::epic_leaf_opening_text("12"),
+            "é".repeat(34_000)
+        );
+        let plan = BatchCreatePlan::parse(
+            "ITEM_1_TITLE=変更\nITEM_1_BODY_FILE=/tmp/leaf\nITEMS_TOTAL=1\n",
+            "ITEM_1_VERDICT=CREATE\n",
+        )
+        .expect("one verdict");
+        let report = forge.run(&served, || {
+            let gateway = LiveBatchGateway::new(&options).expect("gateway");
+            run_batch(
+                &plan,
+                &BTreeMap::from([(1, body.clone())]),
+                &gateway,
+                &mut |_| {},
+            )
+        });
+        assert_eq!((report.created, report.failed), (1, 0));
+        let tracker = served.snapshot();
+        assert_eq!(tracker.issues[&2].body, body);
+        assert_eq!(tracker.issues[&2].title, "[LEAF OF 12] 変更");
+        forge.run(&served, || {
+            let gateway = LiveBatchGateway::new(&options).expect("gateway");
+            gateway
+                .add_blocked_by(1, 2, None)
+                .expect("look up the large blocker");
+            gateway
+                .cleanup(2)
+                .expect("close and read back the large issue");
+        });
+        let tracker = served.snapshot();
+        assert_eq!(tracker.issues[&1].blocked_by, [2]);
+        assert!(!tracker.issues[&2].open);
+        served.stub.finish().expect("stub");
+    }
+
+    #[test]
+    fn a_hundred_dependency_only_verdicts_produce_every_result_and_one_success_sentinel() {
+        let mut parsed = String::new();
+        let mut decisions = String::new();
+        let mut bodies = BTreeMap::new();
+        for i in 1..=100 {
+            writeln!(
+                parsed,
+                "ITEM_{i}_TITLE=Leaf {i}\nITEM_{i}_BODY_FILE=/tmp/leaf{i}"
+            )
+            .expect("item");
+            bodies.insert(i, format!("Body {i}"));
+            if i < 100 {
+                writeln!(decisions, "ITEM_{i}_VERDICT=CREATE").expect("verdict");
+            }
+        }
+        parsed.push_str("ITEMS_TOTAL=100\n");
+        assert!(BatchCreatePlan::parse(&parsed, &decisions).is_err());
+        decisions.push_str("ITEM_100_VERDICT=CREATE\nITEM_100_BLOCKED_BY=ITEM_1,ITEM_99\n");
+        let plan = BatchCreatePlan::parse(&parsed, &decisions).expect("all verdicts");
+        for forge in FORGES {
+            let served = forge.serve(IssueTracker::with_open_issues(0));
+            let options = options(forge);
+            let report = forge.run(&served, || {
+                let gateway = LiveBatchGateway::new(&options).expect("gateway");
+                require_blocking_links(&plan, &gateway).expect("blocking links");
+                run_batch(&plan, &bodies, &gateway, &mut |_| {})
+            });
+            assert_eq!(
+                (report.created, report.deduplicated, report.failed),
+                (100, 0, 0)
+            );
+            let rows = report.rows.into_iter().collect::<BTreeMap<_, _>>();
+            for i in 1..=100 {
+                assert_eq!(rows[&format!("ISSUE_{i}_NUMBER")], i.to_string());
+                for key in ["ID", "URL", "TITLE"] {
+                    assert!(!rows[&format!("ISSUE_{i}_{key}")].is_empty());
+                }
+            }
+            assert_eq!(served.snapshot().issues[&100].blocked_by, [1, 99]);
+            served.stub.finish().expect("stub");
+            let dir = tempfile::tempdir().expect("scratch");
+            let sentinel = dir.path().join("issue.sentinel");
+            assert_eq!(
+                crate::issue_create_commands::write_sentinel(&[
+                    "--path".into(),
+                    sentinel.as_os_str().into(),
+                    "--issues-created".into(),
+                    report.created.to_string().into(),
+                    "--issues-deduplicated".into(),
+                    report.deduplicated.to_string().into(),
+                    "--issues-failed".into(),
+                    report.failed.to_string().into(),
+                ]),
+                ExitCode::SUCCESS
+            );
+            let text = std::fs::read_to_string(sentinel).expect("sentinel");
+            assert!(text.contains("ISSUES_CREATED=100\nISSUES_DEDUPLICATED=0\nISSUES_FAILED=0\n"));
+        }
+    }
+
+    #[test]
     fn a_batch_files_items_wires_edges_and_reports_a_duplicate_on_both_forges() {
         let plan = plan(concat!(
             "ITEM_1_VERDICT=CREATE\n",

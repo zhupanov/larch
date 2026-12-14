@@ -359,8 +359,8 @@ fn the_allocator_reproduces_every_pinned_python_case() {
         vec![101, 102, 103, 104, 105]
     );
     assert_eq!(
-        allocate_candidates(0, "CAND 1 100 dup high\n")
-            .candidates, [] as [u64; 0]
+        allocate_candidates(0, "CAND 1 100 dup high\n").candidates,
+        [] as [u64; 0]
     );
     assert_eq!(allocate_candidates(5, "").candidates, [] as [u64; 0]);
 }
@@ -484,4 +484,22 @@ fn archival_titles_are_recognized_however_they_are_cased_or_indented() {
     ] {
         assert!(!title_is_archival(title), "{title}");
     }
+}
+
+#[test]
+fn one_hundred_items_share_the_candidate_budget_without_losing_the_last_item() {
+    let mut input = String::new();
+    let mut candidates = String::new();
+    for index in 1..=100 {
+        writeln!(input, "### Leaf {index}\n\nChange {index}.").expect("item");
+        let confidence = if index == 100 { "high" } else { "low" };
+        writeln!(candidates, "CAND {index} {index} dep {confidence}").expect("candidate");
+    }
+    let parsed = parse_issue_input(&input);
+    assert_eq!(parsed.mode, InputMode::Generic);
+    assert_eq!(parsed.items.len(), 100);
+    assert_eq!(parsed.items[99].body, "Change 100.");
+    let allocated = allocate_candidates(100, &candidates);
+    assert_eq!(allocated.candidates.len(), 30);
+    assert!(allocated.candidates.contains(&100));
 }

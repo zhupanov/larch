@@ -959,6 +959,18 @@ impl GitHubTransportPolicy {
         }
     }
 
+    /// Epic descriptions may contain 65,536 four-byte Unicode scalars.
+    /// One page may hold 100 proposal parts of up to 60,000 bytes,
+    /// including bodies from a full 2 MiB batch. Keep the normal page,
+    /// item and timeout bounds.
+    #[must_use]
+    pub const fn epic() -> Self {
+        let mut policy = Self::github_com();
+        policy.limits.string_bytes = 4 * crate::epic_parts::GITHUB_DESCRIPTION_LIMIT;
+        policy.limits.body_bytes = 8 * 1024 * 1024;
+        policy
+    }
+
     /// Reviewed exhaustive-history policy for the migration audit.
     ///
     /// The aggregate must account for historical managed leaves, so its issue
@@ -1675,6 +1687,19 @@ mod tests {
         assert!(policy.limits().items() > 0);
         assert!(policy.limits().string_bytes() > 0);
         assert!(policy.limits().nesting_depth() > 0);
+    }
+
+    #[test]
+    fn epic_transport_covers_unicode_descriptions_and_comment_pages_only_when_selected() {
+        let default = GitHubTransportPolicy::github_com();
+        let epic = GitHubTransportPolicy::epic();
+        let unicode = "🎒".repeat(crate::epic_parts::GITHUB_DESCRIPTION_LIMIT);
+        assert!(unicode.len() > default.limits().string_bytes());
+        assert_eq!(unicode.len(), epic.limits().string_bytes());
+        assert!(epic.limits().body_bytes() >= 100 * 60_000);
+        assert_eq!(epic.limits().pages(), default.limits().pages());
+        assert_eq!(epic.limits().items(), default.limits().items());
+        assert_eq!(epic.overall_timeout(), default.overall_timeout());
     }
 
     #[test]

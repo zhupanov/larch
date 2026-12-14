@@ -81,6 +81,32 @@ impl<'service> IssueMutationOwner<'service> {
         issue: u64,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<IssueMutationSnapshot, IssueMutationError> {
+        self.read_target(repository, issue, cancellation, false)
+            .await
+    }
+
+    /// Read a snapshot for an operation restricted to issues.
+    ///
+    /// # Errors
+    /// As for [`Self::read_snapshot`], also rejecting a pull request
+    /// before the caller posts any comments or edits the description.
+    pub async fn read_issue_snapshot(
+        &self,
+        repository: &GitHubRepositoryRef,
+        issue: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<IssueMutationSnapshot, IssueMutationError> {
+        self.read_target(repository, issue, cancellation, true)
+            .await
+    }
+
+    async fn read_target(
+        &self,
+        repository: &GitHubRepositoryRef,
+        issue: u64,
+        cancellation: &dyn ProcessCancellation,
+        issue_only: bool,
+    ) -> Result<IssueMutationSnapshot, IssueMutationError> {
         if issue == 0 {
             return Err(IssueMutationError::new("invalid-identity"));
         }
@@ -89,6 +115,9 @@ impl<'service> IssueMutationOwner<'service> {
             .issue(repository, issue, cancellation)
             .await
             .map_err(|error| mutation_error_for("read-failed", &error))?;
+        if issue_only && response.is_pull_request {
+            return Err(IssueMutationError::new("incompatible-input"));
+        }
         snapshot_from_issue(repository, issue, response)
     }
 

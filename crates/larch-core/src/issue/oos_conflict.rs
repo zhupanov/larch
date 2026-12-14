@@ -29,8 +29,8 @@ use std::sync::LazyLock;
 
 /// Default per-cluster all-pairs edge budget before chain degradation.
 pub const FILE_CONFLICT_DEFAULT_CLUSTER_CAP: usize = 200;
-/// Default total row budget: Python `config.ISSUE_INTRA_BATCH_DEPS_MAX_ROWS`,
-/// which is the same bound `/issue` enforces on `--intra-batch-deps-file`.
+/// Default row budget for inferred file conflicts. Explicit epic dependencies
+/// can use the larger batch input limit.
 pub const FILE_CONFLICT_DEFAULT_GLOBAL_CAP: usize = 500;
 /// A component smaller than this cannot carry an edge.
 const MIN_COMPONENT_NODES: usize = 2;

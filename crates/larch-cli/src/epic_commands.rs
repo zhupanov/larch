@@ -15,13 +15,12 @@
 //! * `persist-proposal` publishes the record before any leaf is filed, either
 //!   from a caller-drafted record or from an exact parent-approved partition
 //!   whose batch and edge list are read only through their declared roots.
-//! * `mark-in-flight`, `record-resolved`, and `reconcile-in-flight` move one
-//!   named leaf between the three states the record recognizes. Recovery binds
-//!   a leaf only to a single remote issue carrying its exact title and body.
-//! * `mutate` is the one live write: it converts the source issue into the
-//!   final `[EPIC]` title and body, refusing anything that would drop the
-//!   prefix or the embedded record a resumed run reads. An adopted record-less
-//!   epic keeps its exact `[UMBRELLA]` or `[EPIC]` title.
+//! * `mark-in-flight` and `record-resolved` advance the filing state.
+//!   `reconcile-in-flight` can restore an entire GitHub proposal and pending
+//!   batch from the protected record and its authenticated comments.
+//! * `mutate` verifies the parts before publishing the record, then writes
+//!   the epic and later checkpoints through the shared mutation owner. An
+//!   adopted epic keeps its exact `[UMBRELLA]` or `[EPIC]` title.
 //! * `verify` proves every recorded leaf is resolved, still on contract, and
 //!   still the exact issue the record bound it to, and only then publishes the
 //!   completion sentinel. `verify-completion` is the parent's half of that
@@ -34,8 +33,9 @@
 //! and re-rendered, never interpreted.
 
 use crate::{
+    epic_forge_commands::{RECOVERY_WINDOW, github_resume, github_sync},
     github_repository_resolution::validate_repo_slug,
-    github_service::{ServiceFailure, with_github_service},
+    github_service::{ServiceFailure, with_github_service_policy},
     issue_mutation_support::authorization_request,
 };
 use larch_adapters::{
@@ -46,14 +46,17 @@ use larch_adapters::{
 };
 use larch_core::{
     ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel,
-    DescriptionWriter, EpicSnapshot, GitHubIssueState, GitHubService, ISSUE_DEDUP_LIMIT,
+    DescriptionWriter, EpicSnapshot, GitHubIssueState, GitHubService, GitHubTransportPolicy,
     IssueMutationField, IssueMutationRequest, ProposalRecord, RemoteLeaf, ResolvedLeaf,
     check_leaf_cap, check_shared_description_write, classify_epic_source,
-    completion_sentinel_for_record, emit_kv, expected_completion_sentinel,
-    gitlab::GitLabProjectPath, has_proposal_token, is_epic_title, is_managed_partition_title,
-    is_positive_decimal, mark_leaf_in_flight, parse_drafted_proposal, parse_gitlab_proposal,
-    parse_proposal, prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved,
-    render_proposal, render_snapshot, validate_final_epic, verify_graph_state,
+    completion_sentinel_for_record, emit_kv,
+    epic_parts::{GITHUB_DESCRIPTION_LIMIT, check_description, description_record},
+    expected_completion_sentinel,
+    gitlab::GitLabProjectPath,
+    has_proposal_token, is_epic_title, is_managed_partition_title, is_positive_decimal,
+    mark_leaf_in_flight, parse_drafted_proposal, parse_gitlab_proposal, parse_proposal,
+    prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved, render_proposal,
+    render_snapshot, validate_final_epic, verify_graph_state,
 };
 use serde_json::Value;
 use std::{
@@ -74,11 +77,11 @@ const OPEN_BLOCKERS: &str = "open-blockers";
 
 const PREPARE_USAGE: &str = "Usage: epic prepare --repo OWNER/REPO --issue N --output PATH [--managed-partition true|false]";
 const PERSIST_PROPOSAL_USAGE: &str = "Usage: epic persist-proposal (--proposal PATH --output PATH | --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH | --snapshot PATH --prepared-root PATH --prepared-input PATH --prepared-deps PATH --completion-sentinel PATH --output-root PATH --output PATH --issue-input-output PATH --deps-output PATH)\n--proposal must name a ProposalRecord JSON object with epic, repository, expected_updated_at, common_context, and non-empty leaves; see larch_core::issue::epic::ProposalRecord.";
-const MARK_IN_FLIGHT_USAGE: &str = "Usage: epic mark-in-flight --proposal PATH --identity SHA256";
+const MARK_IN_FLIGHT_USAGE: &str =
+    "Usage: epic mark-in-flight --proposal PATH (--identity SHA256 | --all-pending true)";
 const RECORD_RESOLVED_USAGE: &str = "Usage: epic record-resolved --proposal PATH --identity SHA256 --number N --url URL [--issue-id ID]";
-const RECONCILE_IN_FLIGHT_USAGE: &str =
-    "Usage: epic reconcile-in-flight --proposal PATH --identity SHA256 --candidates PATH";
-const MUTATE_USAGE: &str = "Usage: epic mutate --repo OWNER/REPO --issue N --title TITLE --body-file PATH [--managed-partition true|false] [--adopted-epic true|false]";
+const RECONCILE_IN_FLIGHT_USAGE: &str = "Usage: epic reconcile-in-flight (--repo OWNER/REPO --issue N --output PATH --issue-input-output PATH [--sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH] | --proposal PATH --identity SHA256 --candidates PATH)";
+const MUTATE_USAGE: &str = "Usage: epic mutate --repo OWNER/REPO --issue N --title TITLE (--proposal PATH [--snapshot PATH] | --body-file PATH) [--managed-partition true|false] [--adopted-epic true|false]";
 const VERIFY_USAGE: &str = "Usage: epic verify --proposal PATH --leaves PATH [--sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH]";
 const VERIFY_COMPLETION_USAGE: &str = "Usage: epic verify-completion --repo OWNER/REPO --issue N --sentinel-file PATH --sentinel-root PATH --prepared-input PATH --prepared-deps PATH";
 
@@ -263,9 +266,13 @@ impl SnapshotSource for LiveSnapshotSource {
         let reference = crate::github_repository_resolution::repository_ref(repository)
             .map_err(|()| "invalid-identity")?;
         let number: u64 = issue.parse().map_err(|_| "invalid-identity")?;
-        let source = match with_github_service(async |service, cancellation| {
-            read_source_snapshot(service, cancellation, &reference, repository, issue, number).await
-        }) {
+        let source = match with_github_service_policy(
+            GitHubTransportPolicy::epic(),
+            async |service, cancellation| {
+                read_source_snapshot(service, cancellation, &reference, repository, issue, number)
+                    .await
+            },
+        ) {
             Ok(source) => source,
             Err(ServiceFailure::Operation(reason)) if reason == "invalid-read-back" => {
                 return Err("invalid-read-back");
@@ -329,7 +336,7 @@ async fn read_source_snapshot(
 /// blocker means the epic is not ready, while direct children make the
 /// graph incompatible. Dependency metadata supplies those facts, so this must
 /// never fetch a blocker issue or its body.
-async fn adoption_graph_is_unambiguous(
+pub async fn adoption_graph_is_unambiguous(
     service: &OctocrabGitHubService,
     cancellation: &Cancellation,
     reference: &larch_core::GitHubRepositoryRef,
@@ -724,21 +731,61 @@ fn parse_snapshot(text: &str, require_managed: bool) -> Result<EpicSnapshot, &'s
     Ok(snapshot)
 }
 
+/// Verify the approved source when a first publication must be retried
+/// after posting comments advanced the issue's freshness timestamp.
+pub fn check_conversion_snapshot(
+    path: &str,
+    record: &ProposalRecord,
+    before: &larch_core::IssueMutationSnapshot,
+    adopted: bool,
+) -> Result<(), &'static str> {
+    let root = StandardRoot::from_snapshot(path)?;
+    let text = read_utf8(&root.confine(path, PathIntent::Read)?).map_err(|_| "invalid-snapshot")?;
+    let source = parse_snapshot(&text, false)?;
+    if (&source.repository, &source.number) != (&record.repository, &record.epic)
+        || source.updated_at != record.expected_updated_at
+        || source.adopted_epic != adopted
+        || source.title != before.title
+        || source.body != before.body
+        || source.body != record.common_context
+    {
+        return Err("stale-snapshot");
+    }
+    Ok(())
+}
+
 /// Record that one named leaf was handed to `/issue`.
 pub fn mark_in_flight(arguments: &[OsString]) -> ExitCode {
     if let Some(exit_code) = help_requested(arguments, MARK_IN_FLIGHT_USAGE) {
         return exit_code;
     }
-    let Some(values) = parse_values(arguments, &["--proposal", "--identity"]) else {
+    let Some(values) = parse_values(arguments, &["--proposal", "--identity", "--all-pending"])
+    else {
         return refuse_with_usage("usage", MARK_IN_FLIGHT_USAGE);
     };
-    if !has_required(&values, &["--proposal", "--identity"]) {
+    if !has_required(&values, &["--proposal"])
+        || !matches!(
+            (
+                values.get("--identity"),
+                values.get("--all-pending").map(String::as_str)
+            ),
+            (Some(_), None) | (None, Some("true"))
+        )
+    {
         return refuse_with_usage("usage", MARK_IN_FLIGHT_USAGE);
     }
-    let outcome = load_record(&values["--proposal"]).and_then(|record| {
-        let updated = mark_leaf_in_flight(&record, &values["--identity"])
-            .map_err(larch_core::EpicRefusal::reason)?;
-        persist_record(&values["--proposal"], &updated)
+    let outcome = load_record(&values["--proposal"]).and_then(|mut record| {
+        if let Some(identity) = values.get("--identity") {
+            record =
+                mark_leaf_in_flight(&record, identity).map_err(larch_core::EpicRefusal::reason)?;
+        } else {
+            for leaf in &mut record.leaves {
+                if leaf.state == larch_core::LeafState::Pending {
+                    leaf.state = larch_core::LeafState::InFlight;
+                }
+            }
+        }
+        persist_record(&values["--proposal"], &record)
     });
     match outcome {
         Ok(()) => {
@@ -803,10 +850,20 @@ fn resolve_into(path: &str, resolved: &ResolvedLeaf) -> Result<(), &'static str>
     persist_record(path, &updated)
 }
 
-/// Bind one in-flight leaf to the single remote issue that carries it.
+/// Rebuild the approved batch on GitHub, or reconcile one local identity
+/// against a captured candidate list for older callers.
 pub fn reconcile_in_flight_command(arguments: &[OsString]) -> ExitCode {
     if let Some(exit_code) = help_requested(arguments, RECONCILE_IN_FLIGHT_USAGE) {
         return exit_code;
+    }
+    let live = ["--repo", "--issue", "--output", "--issue-input-output"];
+    if let Some(values) = parse_values(arguments, &[live, CompletionPaths::FLAGS].concat())
+        && has_required(&values, &live)
+    {
+        if CompletionPaths::read(&values).is_err() {
+            return refuse_with_usage("usage", RECONCILE_IN_FLIGHT_USAGE);
+        }
+        return github_resume(&values, RECONCILE_IN_FLIGHT_USAGE);
     }
     let Some(values) = parse_values(arguments, &["--proposal", "--identity", "--candidates"])
     else {
@@ -830,10 +887,37 @@ pub fn reconcile_in_flight_command(arguments: &[OsString]) -> ExitCode {
     }
 }
 
+/// A prepared resume has the same parent approval as the initial filing.
+/// Compare the full approved partition before exposing a smaller batch.
+pub fn check_resumed_partition(
+    values: &BTreeMap<String, String>,
+    record: &ProposalRecord,
+) -> Result<(), &'static str> {
+    let Some(paths) = CompletionPaths::read(values)? else {
+        return Ok(());
+    };
+    let reason = "invalid-prepared-partition";
+    let root = SentinelRoot::resolve(paths.sentinel_root, reason)?;
+    if root
+        .confine(paths.sentinel_file, PathIntent::Write, reason)?
+        .path()
+        .exists()
+    {
+        return Err("stale-completion-sentinel");
+    }
+    completion_sentinel_for_record(
+        record,
+        &root.read(paths.prepared_input, reason)?,
+        &root.read(paths.prepared_deps, reason)?,
+    )
+    .map(drop)
+    .map_err(larch_core::EpicRefusal::reason)
+}
+
 /// Recover one leaf from the candidate list and persist the binding.
 ///
-/// The caller supplies newest-first rows. Only the shared dedup prefix is
-/// admitted, so an oversized or stale handoff cannot widen recovery.
+/// This compatibility handoff can only prove a positive exact match.
+/// Only the live scan can establish that filing never reached an item.
 fn reconcile(
     proposal: &str,
     identity: &str,
@@ -842,13 +926,11 @@ fn reconcile(
     let text = fs::read_to_string(candidates).map_err(|_| "invalid-proposal-record")?;
     let value: Value = serde_json::from_str(&text).map_err(|_| "invalid-proposal-record")?;
     let rows = value.as_array().ok_or("ambiguous-in-flight-recovery")?;
-    if rows.len() > ISSUE_DEDUP_LIMIT {
-        eprintln!(
-            "WARN: epic in-flight reconciliation was capped at the first {ISSUE_DEDUP_LIMIT} candidate rows; remaining rows were omitted"
-        );
+    if rows.len() > RECOVERY_WINDOW {
+        return Err("incomplete-in-flight-recovery");
     }
-    let mut parsed = Vec::with_capacity(rows.len().min(ISSUE_DEDUP_LIMIT));
-    for row in rows.iter().take(ISSUE_DEDUP_LIMIT) {
+    let mut parsed = Vec::with_capacity(rows.len());
+    for row in rows {
         parsed.push(candidate_issue(row).ok_or("ambiguous-in-flight-recovery")?);
     }
     let record = load_record(proposal)?;
@@ -973,13 +1055,18 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
             "--issue",
             "--title",
             "--body-file",
+            "--proposal",
+            "--snapshot",
             "--managed-partition",
             "--adopted-epic",
         ],
     ) else {
         return refuse_with_usage("usage", MUTATE_USAGE);
     };
-    if !has_required(&values, &["--repo", "--issue", "--title", "--body-file"]) {
+    if !has_required(&values, &["--repo", "--issue", "--title"])
+        || values.contains_key("--proposal") == values.contains_key("--body-file")
+        || values.contains_key("--snapshot") && !values.contains_key("--proposal")
+    {
         return refuse_with_usage("usage", MUTATE_USAGE);
     }
     let Some(managed) = managed_partition(&values) else {
@@ -991,6 +1078,9 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
     let Some(mode) = EpicMutationMode::from_flags(managed, adopted) else {
         return refuse_with_usage("usage", MUTATE_USAGE);
     };
+    if values.contains_key("--proposal") {
+        return github_sync(&values, mode, MUTATE_USAGE);
+    }
     match mutate_with(
         &LiveEpicIssueMutation,
         &values["--repo"],
@@ -1009,7 +1099,7 @@ pub fn mutate(arguments: &[OsString]) -> ExitCode {
 
 /// The source contract the final epic mutation must preserve.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum EpicMutationMode {
+pub enum EpicMutationMode {
     Standard,
     ManagedPartition,
     AdoptedEpic,
@@ -1058,8 +1148,19 @@ fn mutate_with(
     mode: EpicMutationMode,
 ) -> Result<(), &'static str> {
     let body = fs::read_to_string(body_file).map_err(|_| "mutation-failed")?;
+    check_description(&body, GITHUB_DESCRIPTION_LIMIT)?;
     validate_final_epic(title, &body, mode == EpicMutationMode::AdoptedEpic)
         .map_err(larch_core::EpicRefusal::reason)?;
+    // The compatibility writer can only publish a self-contained, valid
+    // v1 record. Marker spelling alone cannot authenticate a part id.
+    let text = description_record(&body)?.ok_or("invalid-proposal-record")?;
+    let record = parse_proposal(&text).map_err(larch_core::EpicRefusal::reason)?;
+    if record.epic != issue
+        || record.repository != repository
+        || larch_core::redact(&body).text() != body
+    {
+        return Err("invalid-proposal-record");
+    }
     sink.finalize(repository, issue, title, &body, mode)
 }
 
@@ -1081,16 +1182,20 @@ impl EpicIssueMutation for LiveEpicIssueMutation {
         let reference = crate::github_repository_resolution::repository_ref(repository)
             .map_err(|()| "invalid-identity")?;
         let number: u64 = issue.parse().map_err(|_| "invalid-identity")?;
-        let outcome = with_github_service(async |service, cancellation| {
-            Ok(finalize_epic(
-                &IssueMutationOwner::new(service),
-                cancellation,
-                &reference,
-                number,
-                (title, body, mode),
-            )
-            .await)
-        });
+        let outcome = with_github_service_policy(
+            GitHubTransportPolicy::epic(),
+            async |service, cancellation| {
+                Ok(finalize_epic(
+                    &IssueMutationOwner::new(service),
+                    cancellation,
+                    &reference,
+                    number,
+                    (title, body, mode),
+                    None,
+                )
+                .await)
+            },
+        );
         match outcome {
             Ok(result) => result,
             Err(ServiceFailure::Setup(_) | ServiceFailure::Operation(_)) => Err("read-failed"),
@@ -1103,18 +1208,31 @@ impl EpicIssueMutation for LiveEpicIssueMutation {
 /// The managed carve-out adds the epic-conversion field, which is what
 /// permits a protected `[DESIGNING]` or `[IMPLEMENTING]` body to be replaced at
 /// all; the mutation owner then enforces the conversion's own shape.
-async fn finalize_epic(
+pub async fn finalize_epic(
     owner: &IssueMutationOwner<'_>,
     cancellation: &Cancellation,
     reference: &larch_core::GitHubRepositoryRef,
     issue: u64,
     contract: (&str, &str, EpicMutationMode),
+    original: Option<&larch_core::IssueMutationSnapshot>,
 ) -> Result<(), &'static str> {
     let (title, body, mode) = contract;
     let before = owner
-        .read_snapshot(reference, issue, cancellation)
+        .read_issue_snapshot(reference, issue, cancellation)
         .await
         .map_err(larch_core::IssueMutationError::reason)?;
+    // Posting a part can advance updated_at. Re-read after posting, but
+    // never rebase the approval onto a changed title, state or description.
+    if original.is_some_and(|old| {
+        old.body != before.body || old.title != before.title || old.state != before.state
+    }) {
+        return Err("stale-snapshot");
+    }
+    if original.is_none() && description_record(&before.body)?.is_some() {
+        // Only the authenticated proposal path can replace a checkpoint.
+        return Err("stale-proposal-record");
+    }
+    check_description(larch_core::redact(body).text(), GITHUB_DESCRIPTION_LIMIT)?;
     // An epic that `/implement-epic` already checkpointed keeps its blocks,
     // judged on the body the owner publishes after its redaction.
     check_shared_description_write(
@@ -1411,7 +1529,10 @@ mod tests {
         value["url"] = json!(format!(
             "https://example.test/repos/owner/repo/issues/{number}"
         ));
-        value["repository_url"] = json!("https://example.test/repos/owner/repo");
+        let repository_url = value["repository_url"]
+            .as_str()
+            .expect("fixture repository");
+        value["repository_url"] = json!(repository_url.replace("/repos/o/r", "/repos/owner/repo"));
         value["html_url"] = json!(format!("https://github.com/owner/repo/issues/{number}"));
         value["labels"] = json!([]);
         value["updated_at"] = json!("2026-08-03T00:00:00Z");
@@ -1819,7 +1940,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_ignores_candidates_beyond_the_shared_dedup_limit() {
+    fn recovery_reaches_candidates_beyond_the_shared_dedup_limit() {
         let directory = TempDir::new().expect("temporary directory");
         let identity = record().leaves[0].identity.clone();
         let marked = mark_leaf_in_flight(&record(), &identity).expect("marks in flight");
@@ -1855,12 +1976,14 @@ mod tests {
         );
 
         assert_eq!(
-            reconcile(&path, &identity, &candidates),
-            Err("ambiguous-in-flight-recovery")
+            reconcile(&path, &identity, &candidates)
+                .expect("recovered")
+                .number,
+            omitted_number.to_string()
         );
         assert_eq!(
             load_record(&path).expect("record reloads").leaves[0].state,
-            LeafState::InFlight
+            LeafState::Resolved
         );
     }
 
@@ -2327,15 +2450,48 @@ mod tests {
         }
     }
 
+    fn inline_proposal(context: &str) -> String {
+        format!(
+            "{context}\n<!-- larch:epic-proposal v1 -->\n{}",
+            render_proposal(&record())
+        )
+    }
+
+    #[test]
+    fn compatibility_writes_reject_unverified_parts_under_every_boundary() {
+        let directory = TempDir::new().expect("temporary directory");
+        let sandbox = root(&directory);
+        let sink = RecordingMutation(RefCell::new(Vec::new()));
+        let invalid = r#"{"version":2,"parts":[{"id":"11"}]}"#;
+        for body in [
+            format!("<!-- larch:epic-proposal v1 -->\n{invalid}"),
+            format!(
+                "<!-- larch:epic-proposal:start -->\n{invalid}\n<!-- larch:epic-proposal:end -->\n"
+            ),
+            "<!-- larch:epic-proposal v1 -->\n".into(),
+        ] {
+            let path = write(&sandbox, "body.md", &body);
+            assert_eq!(
+                mutate_with(
+                    &sink,
+                    "owner/repo",
+                    "12",
+                    "[EPIC] Split",
+                    &path,
+                    EpicMutationMode::Standard
+                ),
+                Err("invalid-proposal-record")
+            );
+        }
+        assert!(sink.0.borrow().is_empty());
+    }
+
     #[test]
     fn finalization_writes_only_a_body_that_keeps_the_epic_contract() {
         let directory = TempDir::new().expect("temporary directory");
         let sandbox = root(&directory);
-        let body = write(
-            &sandbox,
-            "body.md",
-            "Context\n<!-- larch:epic-proposal v1 -->\n",
-        );
+        let final_body = inline_proposal("Context");
+        let body = write(&sandbox, "body.md", &final_body);
         let bare = write(&sandbox, "bare.md", "Context only\n");
         let sink = RecordingMutation(RefCell::new(Vec::new()));
 
@@ -2352,9 +2508,9 @@ mod tests {
         );
         assert_eq!(
             sink.0.borrow().as_slice(),
-            [
-                "owner/repo 12 [EPIC] Split Context\n<!-- larch:epic-proposal v1 -->\n ManagedPartition"
-            ]
+            [format!(
+                "owner/repo 12 [EPIC] Split {final_body} ManagedPartition"
+            )]
         );
         // Adoption keeps the exact external title, so a legacy prefix survives.
         assert_eq!(
@@ -2420,11 +2576,8 @@ mod tests {
     fn finalization_never_writes_the_legacy_form() {
         let directory = TempDir::new().expect("temporary directory");
         let sandbox = root(&directory);
-        let body = write(
-            &sandbox,
-            "body.md",
-            "Context\n<!-- larch:epic-proposal v1 -->\n",
-        );
+        let final_body = inline_proposal("Context");
+        let body = write(&sandbox, "body.md", &final_body);
         let legacy = write(
             &sandbox,
             "legacy.md",
@@ -2735,6 +2888,326 @@ mod tests {
         IssueServiceExchange::any_json(200, value.to_string()).expect("issue response")
     }
 
+    fn proposal_comment(
+        source: &EpicSnapshot,
+        record: &ProposalRecord,
+        title: &str,
+    ) -> (String, Value) {
+        let mut plan =
+            larch_core::epic_parts::Publication::plan(record, &source.body).expect("plan");
+        plan.set_flight_anchor(Some(12));
+        let part = plan.parts()[0].clone();
+        let body = plan
+            .render(&source.body, &["77".into()])
+            .expect("description");
+        let comments = json!([{
+            "id":77, "node_id":"C_77", "body":part,
+            "url":"https://example.test/repos/owner/repo/issues/comments/77",
+            "html_url":"https://github.com/owner/repo/issues/12#issuecomment-77",
+            "user":issue_response(12,120,title,"")["user"],
+            "created_at":source.updated_at, "updated_at":source.updated_at,
+        }]);
+        (body, comments)
+    }
+
+    #[test]
+    fn github_first_publish_retries_keep_every_source_byte_and_reuse_the_verified_part() {
+        let title = "[EPIC] Split";
+        let managed = managed_title("Split");
+        for (original, flag) in [
+            ("Split", ""),
+            (&managed, "--managed-partition"),
+            (title, "--adopted-epic"),
+        ] {
+            let directory = TempDir::new().expect("scratch");
+            let sandbox = root(&directory);
+            let mut source = snapshot(original, "Context.\n\n\n", "OPEN");
+            source.adopted_epic = original == title;
+            let approved = write(&sandbox, "snapshot.json", &render_snapshot(&source));
+            let (mut record, _) =
+                prepare_proposal_from_batch(&source, PREPARED_BATCH, "").expect("partition");
+            for leaf in &mut record.leaves {
+                leaf.state = LeafState::InFlight;
+            }
+            let file = write(&sandbox, "approved.json", &render_proposal(&record));
+            let (body, comments) = proposal_comment(&source, &record, title);
+            assert!(body.starts_with(&source.body));
+            let posted = "2026-08-03T00:00:01Z";
+            let old = || issue_at(original, &source.body, posted);
+            let new = || issue_at(title, &body, "2026-08-03T00:00:02Z");
+            let response = |value: &Value| {
+                IssueServiceExchange::any_json(200, value.to_string()).expect("JSON")
+            };
+            let mut command = vec![
+                "--repo",
+                "owner/repo",
+                "--issue",
+                "12",
+                "--title",
+                title,
+                "--proposal",
+                &file,
+                "--snapshot",
+                &approved,
+            ];
+            if !flag.is_empty() {
+                command.extend([flag, "true"]);
+            }
+            let run = || mutate(&arguments(&command));
+            // A timestamp change with no part, or a title change even
+            // with the snapshot, is not proof of a previous attempt.
+            for responses in [
+                vec![old(), response(&json!([]))],
+                vec![issue_at("Edited", &source.body, posted)],
+            ] {
+                let (github, server) = service(responses);
+                assert_eq!(with_test_github_service(github, run), ExitCode::from(2));
+                assert!(
+                    server
+                        .finish()
+                        .expect("refused")
+                        .iter()
+                        .all(|request| request.method == "GET")
+                );
+            }
+            let mut responses = vec![old(), response(&comments)];
+            if source.adopted_epic {
+                responses.extend([response(&json!([])), response(&json!([]))]);
+            }
+            responses.extend([
+                response(&comments),
+                response(&json!([issue_response(12, 120, original, &source.body)])),
+                response(&comments),
+                old(),
+                old(),
+                new(),
+                new(),
+            ]);
+            let (github, server) = service(responses);
+            assert_eq!(with_test_github_service(github, run), ExitCode::SUCCESS);
+            let requests = server.finish().expect("retried");
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|request| request.method == "PATCH")
+                    .count(),
+                1
+            );
+            assert!(!requests.iter().any(|request| request.method == "POST"));
+        }
+    }
+
+    #[test]
+    fn github_refuses_a_pull_request_before_staging_parts() {
+        let directory = TempDir::new().expect("scratch");
+        let file = write(
+            &root(&directory),
+            "proposal.json",
+            &render_proposal(&record()),
+        );
+        let mut pr = issue_response(12, 120, "Split", "context");
+        pr["updated_at"] = json!(record().expected_updated_at);
+        pr["pull_request"] = json!({
+            "url": "https://example.test/repos/owner/repo/pulls/12",
+            "html_url": "https://github.com/owner/repo/pull/12",
+            "diff_url": "https://github.com/owner/repo/pull/12.diff",
+            "patch_url": "https://github.com/owner/repo/pull/12.patch",
+        });
+        let (github, server) =
+            service([IssueServiceExchange::any_json(200, pr.to_string()).expect("pull request")]);
+        assert_eq!(
+            with_test_github_service(github, || mutate(&arguments(&[
+                "--repo",
+                "owner/repo",
+                "--issue",
+                "12",
+                "--title",
+                "[EPIC] Split",
+                "--proposal",
+                &file
+            ]))),
+            ExitCode::from(2)
+        );
+        assert_eq!(server.finish().expect("only the issue read").len(), 1);
+    }
+
+    #[test]
+    fn github_compatibility_writer_never_replaces_an_existing_checkpoint() {
+        let directory = TempDir::new().expect("scratch");
+        let file = write(&root(&directory), "body.md", &inline_proposal("Updated"));
+        for marker in ["epic-proposal", "umbrella-proposal"] {
+            for header in [
+                format!("<!-- larch:{marker} v1 -->\n{{}}"),
+                format!("<!-- larch:{marker}:start -->\n{{}}\n<!-- larch:{marker}:end -->\n"),
+            ] {
+                let (github, server) =
+                    service([issue_at("[EPIC] Split", &header, "2026-08-03T00:00:00Z")]);
+                assert_eq!(
+                    with_test_github_service(github, || mutate(&arguments(&[
+                        "--repo",
+                        "owner/repo",
+                        "--issue",
+                        "12",
+                        "--title",
+                        "[EPIC] Split",
+                        "--body-file",
+                        &file
+                    ]))),
+                    ExitCode::from(2)
+                );
+                assert!(
+                    server
+                        .finish()
+                        .expect("refused")
+                        .iter()
+                        .all(|request| request.method == "GET")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn github_publishes_verified_parts_before_conversion_and_recovers_without_files() {
+        let directory = TempDir::new().expect("scratch");
+        let sandbox = root(&directory);
+        let source = snapshot("Split", "Context.", "OPEN");
+        let (record, _) =
+            prepare_proposal_from_batch(&source, PREPARED_BATCH, "1\t2\n").expect("partition");
+        let file = write(&sandbox, "approved.json", &render_proposal(&record));
+        assert_eq!(
+            mark_in_flight(&arguments(&["--proposal", &file, "--all-pending", "true"])),
+            ExitCode::SUCCESS
+        );
+        let record = load_record(&file).expect("in flight");
+        assert!(
+            record
+                .leaves
+                .iter()
+                .all(|leaf| leaf.state == LeafState::InFlight)
+        );
+
+        let title = "[EPIC] Split";
+        let (body, comments) = proposal_comment(&source, &record, title);
+        let response =
+            |value: &Value| IssueServiceExchange::any_json(200, value.to_string()).expect("JSON");
+        let posted = "2026-08-03T00:00:01Z";
+        let patched = "2026-08-03T00:00:02Z";
+        let (github, server) = service([
+            issue_at(&source.title, &source.body, &source.updated_at),
+            response(&json!([])),
+            response(&json!([issue_response(12, 120, "Split", "Context.")])),
+            IssueServiceExchange::json(
+                "POST",
+                "/repos/owner/repo/issues/12/comments",
+                201,
+                comments[0].to_string(),
+            )
+            .expect("new comment"),
+            response(&comments),
+            response(&comments),
+            issue_at("Split", "Context.", posted),
+            issue_at("Split", "Context.", posted),
+            issue_at(title, &body, patched),
+            issue_at(title, &body, patched),
+        ]);
+        assert_eq!(
+            with_test_github_service(github, || mutate(&arguments(&[
+                "--repo",
+                "owner/repo",
+                "--issue",
+                "12",
+                "--title",
+                title,
+                "--proposal",
+                &file,
+            ]))),
+            ExitCode::SUCCESS
+        );
+        let writes: Vec<_> = server
+            .finish()
+            .expect("write")
+            .into_iter()
+            .filter(|r| r.method != "GET")
+            .collect();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[1].method, "PATCH");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&writes[1].body.bytes).expect("patch")["body"],
+            body
+        );
+        drop(directory);
+
+        let fresh = TempDir::new().expect("empty scratch");
+        let proposal = text_path(&root(&fresh).join("proposal.json"));
+        let pending = text_path(&root(&fresh).join("pending.txt"));
+        let first = &record.leaves[0];
+        let (github, server) = service([
+            issue_at(title, &body, patched),
+            response(&comments),
+            response(&json!([
+                issue_response(13, 130, &first.title, &first.body),
+                issue_response(12, 120, title, &body)
+            ])),
+        ]);
+        assert_eq!(
+            with_test_github_service(github, || reconcile_in_flight_command(&arguments(&[
+                "--repo",
+                "owner/repo",
+                "--issue",
+                "12",
+                "--output",
+                &proposal,
+                "--issue-input-output",
+                &pending,
+            ]))),
+            ExitCode::SUCCESS
+        );
+        server.join().expect("read only");
+        let restored = load_record(&proposal).expect("record");
+        assert_eq!(restored.leaves[0].number, "13");
+        assert_eq!(restored.leaves[1].state, LeafState::Pending);
+        let batch = fs::read_to_string(&pending).expect("batch");
+        assert!(!batch.contains(&first.body));
+        assert!(batch.contains(&record.leaves[1].body));
+    }
+
+    #[test]
+    fn a_prepared_resume_checks_both_files_without_writing_a_completion_sentinel() {
+        let directory = TempDir::new().expect("scratch");
+        let sandbox = root(&directory);
+        let sentinel = sandbox.join("complete");
+        let flags = BTreeMap::from([
+            ("--sentinel-root".to_owned(), text_path(&sandbox)),
+            ("--sentinel-file".to_owned(), text_path(&sentinel)),
+            (
+                "--prepared-input".to_owned(),
+                write(&sandbox, "input", PREPARED_BATCH),
+            ),
+            (
+                "--prepared-deps".to_owned(),
+                write(&sandbox, "deps", "1\t2\n"),
+            ),
+        ]);
+        let (record, _) = prepare_proposal_from_batch(
+            &snapshot("Split", "Context.", "OPEN"),
+            PREPARED_BATCH,
+            "1\t2\n",
+        )
+        .expect("partition");
+        assert_eq!(super::check_resumed_partition(&flags, &record), Ok(()));
+        assert!(!sentinel.exists());
+        fs::write(&flags["--prepared-deps"], "2\t1\n").expect("change dependency");
+        assert_eq!(
+            super::check_resumed_partition(&flags, &record),
+            Err("stale-prepared-partition")
+        );
+        fs::write(&sentinel, "old").expect("stale marker");
+        assert_eq!(
+            super::check_resumed_partition(&flags, &record),
+            Err("stale-completion-sentinel")
+        );
+    }
+
     /// Run `epic mutate` against the fake GitHub service and return the
     /// one PATCH it sent: the before-read, the owner's fresh read, the edit,
     /// and the read-back of `title` and `body`.
@@ -2919,11 +3392,11 @@ mod tests {
 
         // Finalize: the one live write titles the issue `[EPIC]` and embeds
         // the epic proposal marker.
-        let body = "Shared.\n<!-- larch:epic-proposal v1 -->\n";
+        let body = inline_proposal("Shared.");
         let edit = mutate_live(
             ("Ship the thing", "Shared."),
             "[EPIC] Ship the thing",
-            body,
+            &body,
             &[],
         );
         assert_eq!(edit["title"], "[EPIC] Ship the thing");
@@ -2934,18 +3407,18 @@ mod tests {
 
         // Resume: the finalized `[EPIC]` resumes from its record, not as a
         // fresh conversion or an adoption.
-        let resumed = prepare_snapshot("[EPIC] Ship the thing", body, false);
+        let resumed = prepare_snapshot("[EPIC] Ship the thing", &body, false);
         assert!(!resumed.adopted_epic);
         assert_eq!(resumed.title, "[EPIC] Ship the thing");
     }
 
     #[test]
     fn a_managed_partition_converts_to_an_epic_on_github_fakes() {
-        let body = "Original body\n<!-- larch:epic-proposal v1 -->\n";
+        let body = inline_proposal("Original body");
         let edit = mutate_live(
             (&managed_title("Split"), "Original body\n"),
             "[EPIC] Split",
-            body,
+            &body,
             &["--managed-partition", "true"],
         );
         assert_eq!(edit["title"], "[EPIC] Split");
@@ -2958,11 +3431,11 @@ mod tests {
             let source = prepare_snapshot(title, "External context.", true);
             assert!(source.adopted_epic, "{title}");
             assert!(render_snapshot(&source).contains("\"source\": \"adopted-epic\""));
-            let body = "External context.\n<!-- larch:epic-proposal v1 -->\n";
+            let body = inline_proposal("External context.");
             let edit = mutate_live(
                 (title, "External context."),
                 title,
-                body,
+                &body,
                 &["--adopted-epic", "true"],
             );
             assert_eq!(edit["title"], title);
@@ -2976,7 +3449,7 @@ mod tests {
         let state =
             "<!-- implement-epic:state:begin -->\nstate\n<!-- implement-epic:state:end -->\n";
         let before = format!("External context.\n{state}");
-        let kept = format!("{before}<!-- larch:epic-proposal v1 -->\n");
+        let kept = inline_proposal(&before);
         let edit = mutate_live((title, &before), title, &kept, &["--adopted-epic", "true"]);
         assert_eq!(edit["body"], kept.as_str());
 
@@ -2984,7 +3457,7 @@ mod tests {
         let dropped = write(
             &root(&directory),
             "final-body.md",
-            "External context.\n<!-- larch:epic-proposal v1 -->\n",
+            &inline_proposal("External context."),
         );
         let (github, server) = service([issue_at(title, &before, "2026-08-03T00:00:00Z")]);
         assert_eq!(

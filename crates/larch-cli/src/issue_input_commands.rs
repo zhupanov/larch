@@ -30,7 +30,7 @@ use crate::{
     argparse_compat::{absolute_path, read_stdin},
     blocker_commands::resolve_repo_for,
     github_repository_resolution::repository_ref,
-    github_service::{ServiceFailure, with_github_service},
+    github_service::{ServiceFailure, with_github_service, with_github_service_policy},
     gitlab_service::{current_gitlab_origin, require_origin_project, with_gitlab_client},
 };
 use larch_adapters::{
@@ -39,7 +39,7 @@ use larch_adapters::{
 use larch_core::{
     GitHubComment, GitHubIssue, GitHubIssueBodyMode, GitHubIssueList, GitHubIssueListResult,
     GitHubIssueState, GitHubOperationErrorKind, GitHubRepositoryRef, GitHubService,
-    ISSUE_DEDUP_LIMIT, ParsedItem, allocate_candidates as allocate, emit_kv,
+    GitHubTransportPolicy, ISSUE_DEDUP_LIMIT, ParsedItem, allocate_candidates as allocate, emit_kv,
     gitlab::{GitLabIssue, GitLabNote, GitLabState},
     parse_issue_input, timestamp, title_is_archival, unsigned_integer,
 };
@@ -54,7 +54,7 @@ use std::{
 const PARSE_INPUT_USAGE: &str = "Usage: parse-input --input-file FILE --output-dir DIR";
 const ALLOCATE_USAGE: &str = "Usage: allocate-candidates --total-items N";
 const FETCH_USAGE: &str =
-    "Usage: fetch-issue-details --numbers N1,N2 --output FILE [--repo OWNER/REPO]";
+    "Usage: fetch-issue-details --numbers N1,N2 --output FILE [--repo OWNER/REPO] [--epic-batch]";
 /// Item bodies and the fetched corpus hold untrusted issue text in a session
 /// directory, so they are owner only. The Python predecessors used the ambient
 /// umask.
@@ -350,7 +350,7 @@ fn parse_allocate_arguments(arguments: &[OsString]) -> AllocateArguments {
 /// exit `0`, because `/issue` treats a missing snapshot as a reason to create
 /// without dedup rather than a reason to abort.
 pub fn list_issues(arguments: &[OsString]) -> ExitCode {
-    let (closed_window, repo) = match parse_list_arguments(arguments) {
+    let (closed_window, repo, policy) = match parse_list_arguments(arguments) {
         Ok(parsed) => parsed,
         Err(warning) => return list_failed(&warning),
     };
@@ -361,7 +361,7 @@ pub fn list_issues(arguments: &[OsString]) -> ExitCode {
         let Some(repo) = resolve_repo_for(repo.as_deref()) else {
             return list_failed("failed to resolve repository name via 'gh repo view'");
         };
-        snapshot_rows(&repo, closed_window)
+        snapshot_rows(&repo, closed_window, policy)
     };
     let rows = match rows {
         Ok(rows) => rows,
@@ -374,8 +374,11 @@ pub fn list_issues(arguments: &[OsString]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Scan the two option pairs `list-issues` accepts.
-fn parse_list_arguments(arguments: &[OsString]) -> Result<(u64, Option<String>), String> {
+/// Use the larger response bounds only when reading an epic batch.
+fn parse_list_arguments(
+    arguments: &[OsString],
+) -> Result<(u64, Option<String>, GitHubTransportPolicy), String> {
+    let mut policy = GitHubTransportPolicy::github_com();
     let mut closed_window = DEFAULT_CLOSED_WINDOW_DAYS.to_owned();
     let mut repo: Option<String> = None;
     let mut index = 0;
@@ -385,6 +388,11 @@ fn parse_list_arguments(arguments: &[OsString]) -> Result<(u64, Option<String>),
             .get(index + 1)
             .map(|value| value.to_string_lossy().into_owned());
         match (token.as_str(), value) {
+            ("--epic-batch", _) => {
+                policy = GitHubTransportPolicy::epic();
+                index += 1;
+                continue;
+            }
             ("--closed-window-days", Some(value)) => closed_window = value,
             ("--repo", Some(value)) => repo = Some(value),
             _ => return Err(format!("unknown option: {token}")),
@@ -396,7 +404,7 @@ fn parse_list_arguments(arguments: &[OsString]) -> Result<(u64, Option<String>),
             "--closed-window-days must be a non-negative integer, got: {closed_window}"
         ));
     };
-    Ok((days, repo))
+    Ok((days, repo, policy))
 }
 
 /// Read the snapshot and shape one TSV row per admitted issue.
@@ -405,10 +413,14 @@ fn parse_list_arguments(arguments: &[OsString]) -> Result<(u64, Option<String>),
 /// from the shared newest-first dedup snapshot. Pull requests are filtered by
 /// the typed GitHub boundary because the REST list returns them alongside
 /// issues, where `gh issue list` did not.
-fn snapshot_rows(repo: &str, closed_window: u64) -> Result<Vec<String>, String> {
+fn snapshot_rows(
+    repo: &str,
+    closed_window: u64,
+    policy: GitHubTransportPolicy,
+) -> Result<Vec<String>, String> {
     let cutoff = closed_window_cutoff(closed_window);
     let reference = repository_ref(repo).map_err(|()| "repository slug is invalid".to_owned())?;
-    let listed = list_snapshot(&reference).map_err(|failure| failure.warning(repo))?;
+    let listed = list_snapshot(&reference, policy).map_err(|failure| failure.warning(repo))?;
     if listed.truncated {
         eprintln!(
             "WARN: issue snapshot for repo {repo} was capped at the {ISSUE_DEDUP_LIMIT} most recent issues; older issues were omitted from deduplication and dependency analysis"
@@ -516,8 +528,9 @@ fn gitlab_comment_view(note: &GitLabNote) -> GitHubComment {
 /// credential or varying by run.
 fn list_snapshot(
     reference: &GitHubRepositoryRef,
+    policy: GitHubTransportPolicy,
 ) -> Result<GitHubIssueListResult, SnapshotFailure> {
-    let outcome = with_github_service(async |service, cancellation| {
+    let outcome = with_github_service_policy(policy, async |service, cancellation| {
         let request = GitHubIssueList::for_dedup(
             reference.clone(),
             GitHubIssueState::All,
@@ -678,7 +691,7 @@ pub fn fetch_issue_details(arguments: &[OsString]) -> ExitCode {
             eprintln!("WARN: skipping non-numeric issue id: {raw}");
             continue;
         };
-        match source.read(parsed) {
+        match source.read(parsed, request.policy) {
             None => {
                 statuses.push((number.to_owned(), false));
                 eprintln!("WARN: {} failed for #{number}", source.read_name());
@@ -718,6 +731,7 @@ const CORPUS_HEADER: &str = concat!(
 /// One usable `fetch-issue-details` line.
 #[derive(Debug)]
 struct FetchRequest {
+    policy: GitHubTransportPolicy,
     numbers: String,
     output: PathBuf,
     repo: Option<String>,
@@ -725,8 +739,9 @@ struct FetchRequest {
     max_body_chars: usize,
 }
 
-/// Scan the five option pairs, defaulting the two bounds from the environment.
+/// Parse the fetch options and default both corpus bounds from the environment.
 fn parse_fetch_arguments(arguments: &[OsString]) -> Result<FetchRequest, Refusal> {
+    let mut policy = GitHubTransportPolicy::github_com();
     let mut numbers = String::new();
     let mut output = String::new();
     let mut repo = String::new();
@@ -735,6 +750,11 @@ fn parse_fetch_arguments(arguments: &[OsString]) -> Result<FetchRequest, Refusal
     let mut index = 0;
     while index < arguments.len() {
         let token = text_at(arguments, index);
+        if token == "--epic-batch" {
+            policy = GitHubTransportPolicy::epic();
+            index += 1;
+            continue;
+        }
         let unknown = || Refusal::new([format!("Unknown option: {token}")]);
         let Some(value) = arguments.get(index + 1) else {
             return Err(unknown());
@@ -761,6 +781,7 @@ fn parse_fetch_arguments(arguments: &[OsString]) -> Result<FetchRequest, Refusal
         ]));
     };
     Ok(FetchRequest {
+        policy,
         numbers,
         output: PathBuf::from(output),
         repo: (!repo.is_empty()).then_some(repo),
@@ -777,11 +798,15 @@ enum DetailSource {
 }
 
 impl DetailSource {
-    fn read(&self, number: u64) -> Option<(GitHubIssue, Vec<GitHubComment>)> {
+    fn read(
+        &self,
+        number: u64,
+        policy: GitHubTransportPolicy,
+    ) -> Option<(GitHubIssue, Vec<GitHubComment>)> {
         match self {
             Self::GitHub(repo) => repo
                 .as_deref()
-                .and_then(|repo| read_issue_detail(repo, number)),
+                .and_then(|repo| read_issue_detail(repo, number, policy)),
             Self::GitLab(origin) => origin
                 .as_ref()
                 .and_then(|origin| read_gitlab_issue_detail(origin, number)),
@@ -827,9 +852,13 @@ fn read_gitlab_issue_detail(
 /// A partial read proves nothing about the candidate, so an issue whose comments
 /// could not be read is dropped from the corpus rather than published without
 /// them; the caller reports it as `FETCH_STATUS_<n>=failed`.
-fn read_issue_detail(repo: &str, number: u64) -> Option<(GitHubIssue, Vec<GitHubComment>)> {
+fn read_issue_detail(
+    repo: &str,
+    number: u64,
+    policy: GitHubTransportPolicy,
+) -> Option<(GitHubIssue, Vec<GitHubComment>)> {
     let reference = repository_ref(repo).ok()?;
-    with_github_service(async |service, cancellation| {
+    with_github_service_policy(policy, async |service, cancellation| {
         let issue = service
             .issue(&reference, number, cancellation)
             .await
@@ -1214,6 +1243,7 @@ mod tests {
 
     fn fetch_request(max_comments: usize, max_body_chars: usize) -> FetchRequest {
         FetchRequest {
+            policy: GitHubTransportPolicy::github_com(),
             numbers: "1".to_owned(),
             output: PathBuf::from("/dev/null"),
             repo: None,
@@ -1377,10 +1407,17 @@ mod tests {
 
     #[test]
     fn the_list_scanner_defaults_the_window_and_reports_every_refusal_the_same_way() {
-        assert_eq!(parse_list_arguments(&[]), Ok((90, None)));
+        assert_eq!(
+            parse_list_arguments(&[]),
+            Ok((90, None, GitHubTransportPolicy::github_com()))
+        );
         assert_eq!(
             parse_list_arguments(&arguments(&["--repo", "o/r", "--closed-window-days", "0"])),
-            Ok((0, Some("o/r".to_owned())))
+            Ok((
+                0,
+                Some("o/r".to_owned()),
+                GitHubTransportPolicy::github_com()
+            ))
         );
         assert_eq!(
             parse_list_arguments(&arguments(&["--bogus", "x"])),
@@ -1395,6 +1432,61 @@ mod tests {
             parse_list_arguments(&arguments(&["--closed-window-days", "x"])),
             Err("--closed-window-days must be a non-negative integer, got: x".to_owned())
         );
+    }
+
+    #[test]
+    fn an_epic_batch_reads_a_full_issue_page_and_a_multibyte_candidate() {
+        let (_, _, policy) = parse_list_arguments(&arguments(&["--epic-batch"])).expect("snapshot");
+        let request = parse_fetch_arguments(&arguments(&[
+            "--numbers",
+            "100",
+            "--output",
+            "details",
+            "--epic-batch",
+        ]))
+        .expect("details");
+        assert_eq!(request.policy, GitHubTransportPolicy::epic());
+        assert_eq!(request.policy, policy);
+        let body = "é".repeat(34_000);
+        let candidate = remote_issue(100, "[LEAF OF 1] Last", &body, "open");
+        let mut page = vec![candidate.clone()];
+        let sibling_body = "é".repeat(10_000);
+        for number in (2..100).rev() {
+            page.push(remote_issue(
+                number,
+                "[LEAF OF 1] Sibling",
+                &sibling_body,
+                "open",
+            ));
+        }
+        page.push(remote_issue(
+            1,
+            "[EPIC] Parent",
+            &"界".repeat(32_000),
+            "open",
+        ));
+        let json = serde_json::to_string(&page).expect("page");
+        assert!(json.len() > GitHubTransportPolicy::github_com().limits().body_bytes());
+        let server = IssueServiceStub::start([
+            IssueServiceExchange::any_json(200, json).expect("snapshot"),
+            IssueServiceExchange::any_json(200, candidate.to_string()).expect("issue"),
+            IssueServiceExchange::any_json(200, "[]").expect("comments"),
+        ])
+        .expect("loopback server");
+        let base = server.base_url().to_owned();
+        with_test_github_service(
+            Arc::new(move || OctocrabGitHubService::with_test_base(&base)),
+            || {
+                assert_eq!(
+                    snapshot_rows("o/r", 90, policy).expect("all titles").len(),
+                    100
+                );
+                let (issue, _) =
+                    super::read_issue_detail("o/r", 100, request.policy).expect("details");
+                assert_eq!(issue.body, body);
+            },
+        );
+        server.join().expect("requests");
     }
 
     #[test]
@@ -1416,7 +1508,8 @@ mod tests {
             Arc::new(move || OctocrabGitHubService::with_test_base(&base_url));
 
         let rows = with_test_github_service(service, || {
-            snapshot_rows("o/r", 90).expect("metadata snapshot")
+            snapshot_rows("o/r", 90, GitHubTransportPolicy::github_com())
+                .expect("metadata snapshot")
         });
 
         assert_eq!(
@@ -1445,8 +1538,9 @@ mod tests {
         let service: Arc<dyn Fn() -> OctocrabGitHubService + Send + Sync> =
             Arc::new(move || OctocrabGitHubService::with_test_base(&base_url));
 
-        let rows =
-            with_test_github_service(service, || snapshot_rows("o/r", 90).expect("snapshot"));
+        let rows = with_test_github_service(service, || {
+            snapshot_rows("o/r", 90, GitHubTransportPolicy::github_com()).expect("snapshot")
+        });
 
         assert_eq!(rows.len(), larch_core::ISSUE_DEDUP_LIMIT);
         assert!(rows[0].starts_with("101\tIssue 101\t"));

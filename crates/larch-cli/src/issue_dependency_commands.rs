@@ -28,7 +28,7 @@
 use crate::{
     blocker_commands::resolve_repo_for,
     github_repository_resolution::repository_ref,
-    github_service::{ServiceFailure, with_github_service},
+    github_service::{ServiceFailure, with_github_service, with_github_service_policy},
     gitlab_service::{current_gitlab_origin, require_origin_project, with_gitlab_filing},
     issue_create_commands::FilingTarget,
     issue_mutation_support::{
@@ -46,7 +46,7 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::{
-    GitHubRepositoryRef, GitHubService, emit_kv,
+    GitHubRepositoryRef, GitHubService, GitHubTransportPolicy, emit_kv,
     epic_forge::{EpicForgeError, EpicForgeErrorKind},
     positive_integer,
 };
@@ -507,8 +507,8 @@ pub fn add_blocked_by(arguments: &[OsString]) -> ExitCode {
         eprintln!("{}", BLOCKED_BY_OPTIONS.usage);
         return ExitCode::from(1);
     }
-    let outcome =
-        plan_edge(&parsed, BLOCKED_BY_OPTIONS).and_then(|edge| apply_blocked_by_edge(&edge));
+    let outcome = plan_edge(&parsed, BLOCKED_BY_OPTIONS)
+        .and_then(|edge| apply_blocked_by_edge(&edge, GitHubTransportPolicy::github_com()));
     report_edge(
         &outcome,
         "BLOCKED_BY_ADDED",
@@ -591,10 +591,21 @@ pub fn in_process_edge_with_id(
 /// An in-process caller reads the refusal as its flat diagnostic; the command
 /// path keeps the per-class exit code the `/issue` scanners branch on.
 pub fn apply_blocked_by(edge: &LiveEdge) -> Result<(), String> {
-    apply_blocked_by_edge(edge).map_err(|failure| failure.error)
+    apply_blocked_by_with_policy(edge, GitHubTransportPolicy::github_com())
 }
 
-fn apply_blocked_by_edge(edge: &LiveEdge) -> Result<(), EdgeFailure> {
+/// Apply the edge with the response bounds of the calling issue batch.
+pub fn apply_blocked_by_with_policy(
+    edge: &LiveEdge,
+    policy: GitHubTransportPolicy,
+) -> Result<(), String> {
+    apply_blocked_by_edge(edge, policy).map_err(|failure| failure.error)
+}
+
+fn apply_blocked_by_edge(
+    edge: &LiveEdge,
+    policy: GitHubTransportPolicy,
+) -> Result<(), EdgeFailure> {
     let authorization = authorization_request(
         &edge.context_file,
         &edge.run_id,
@@ -613,7 +624,7 @@ fn apply_blocked_by_edge(edge: &LiveEdge) -> Result<(), EdgeFailure> {
             return apply_gitlab_blocked_by(origin, edge, &authorization);
         }
     };
-    run_edge(async |service, cancellation| {
+    run_edge(policy, async |service, cancellation| {
         let blocker_id = resolve_issue_id(
             service,
             cancellation,
@@ -721,27 +732,30 @@ fn apply_sub_issue(edge: &LiveEdge) -> Result<(), EdgeFailure> {
     let FilingTarget::GitHub(repository) = &edge.target else {
         return Err(EdgeFailure::new("sub-issues are GitHub-only", 2));
     };
-    run_edge(async |service, cancellation| {
-        let sub_issue_id = resolve_issue_id(
-            service,
-            cancellation,
-            repository,
-            edge.object,
-            edge.object_id,
-            "child-id",
-        )
-        .await?;
-        let relation = SubIssueEdge {
-            owner: repository.owner(),
-            repo: repository.name(),
-            parent_issue: edge.subject,
-            sub_issue_id,
-        };
-        with_retries(|| service.add_sub_issue(cancellation, &authorization, relation))
-            .await
-            .map(|_receipt| ())
-            .map_err(|error| edge_failure_from(&error))
-    })
+    run_edge(
+        GitHubTransportPolicy::github_com(),
+        async |service, cancellation| {
+            let sub_issue_id = resolve_issue_id(
+                service,
+                cancellation,
+                repository,
+                edge.object,
+                edge.object_id,
+                "child-id",
+            )
+            .await?;
+            let relation = SubIssueEdge {
+                owner: repository.owner(),
+                repo: repository.name(),
+                parent_issue: edge.subject,
+                sub_issue_id,
+            };
+            with_retries(|| service.add_sub_issue(cancellation, &authorization, relation))
+                .await
+                .map(|_receipt| ())
+                .map_err(|error| edge_failure_from(&error))
+        },
+    )
 }
 
 /// Run one issue-graph write against a freshly built GitHub service.
@@ -749,9 +763,10 @@ fn apply_sub_issue(edge: &LiveEdge) -> Result<(), EdgeFailure> {
 /// A client that cannot be built is the same generic refusal every other
 /// GitHub-backed failure produces, so the caller reports one envelope shape.
 fn run_edge(
+    policy: GitHubTransportPolicy,
     operation: impl AsyncFnOnce(&OctocrabGitHubService, &Cancellation) -> Result<(), EdgeFailure>,
 ) -> Result<(), EdgeFailure> {
-    match with_github_service(async |service, cancellation| {
+    match with_github_service_policy(policy, async |service, cancellation| {
         Ok(operation(service, cancellation).await)
     }) {
         Ok(result) => result,

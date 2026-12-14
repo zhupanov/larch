@@ -31,7 +31,7 @@ use crate::{
     argparse_compat::absolute_path,
     blocker_commands::resolve_repo_for,
     github_repository_resolution::repository_ref,
-    github_service::{ServiceFailure, with_github_service},
+    github_service::{ServiceFailure, with_github_service_policy},
     gitlab_service::{current_gitlab_origin, require_origin_project, with_gitlab_filing},
     issue_mutation_support::{
         EXIT_MUTATION_REFUSED, MUTATION_REFUSAL_STATUS, authorization_request, authorized,
@@ -48,8 +48,8 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::{
-    CreatedIssue, GitHubRepositoryRef, GitHubService, IssueCreateRequest, emit_kv,
-    normalize_title_prefix, redact_issue_text_outbound, timestamp, unsigned_integer,
+    CreatedIssue, GitHubRepositoryRef, GitHubService, GitHubTransportPolicy, IssueCreateRequest,
+    emit_kv, normalize_title_prefix, redact_issue_text_outbound, timestamp, unsigned_integer,
 };
 use std::{
     ffi::OsString,
@@ -405,7 +405,21 @@ fn file_issue(create: &LiveCreate) -> Result<CreatedIssue, CreateFailure> {
         FilingTarget::GitHub(repository) => repository,
         FilingTarget::GitLab(origin) => return file_gitlab_issue(origin, create, &authorization),
     };
-    let outcome = with_github_service(async |service, cancellation| {
+    // A valid epic leaf can occupy more than 64 KiB of UTF-8. The
+    // create echo and its verification need the same bounds as resume.
+    let policy = if create
+        .title
+        .strip_prefix("[LEAF OF ")
+        .and_then(|rest| rest.split_once("] "))
+        .is_some_and(|(epic, _)| {
+            larch_core::is_positive_decimal(epic)
+                && larch_core::first_line_opens_leaf(&create.body, epic)
+        }) {
+        GitHubTransportPolicy::epic()
+    } else {
+        GitHubTransportPolicy::github_com()
+    };
+    let outcome = with_github_service_policy(policy, async |service, cancellation| {
         let request = IssueCreateRequest {
             repository: repository.clone(),
             title: create.title.clone(),
@@ -760,12 +774,23 @@ pub fn cleanup_failed(arguments: &[OsString]) -> ExitCode {
 /// Close one issue the same run just created in `target`, without a second
 /// authorization gate, matching the public `cleanup-failed` recovery contract.
 pub fn close_created_issue(target: &FilingTarget, number: u64) -> Result<(), String> {
+    close_created_issue_with_policy(target, number, GitHubTransportPolicy::github_com())
+}
+
+/// Keep the bounds of the original filing for cleanup and its read-back.
+pub fn close_created_issue_with_policy(
+    target: &FilingTarget,
+    number: u64,
+    policy: GitHubTransportPolicy,
+) -> Result<(), String> {
     let outcome = match target {
-        FilingTarget::GitHub(repository) => with_github_service(async |service, cancellation| {
-            IssueMutationOwner::new(service)
-                .close_not_planned(cancellation, repository, number)
-                .await
-        }),
+        FilingTarget::GitHub(repository) => {
+            with_github_service_policy(policy, async |service, cancellation| {
+                IssueMutationOwner::new(service)
+                    .close_not_planned(cancellation, repository, number)
+                    .await
+            })
+        }
         FilingTarget::GitLab(origin) => with_gitlab_filing(origin, async |owner, cancellation| {
             owner
                 .close_created(cancellation, &origin.project, number)

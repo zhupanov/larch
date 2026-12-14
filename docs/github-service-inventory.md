@@ -65,9 +65,12 @@ issue-mutation owner and the reader drives the typed issue read, so the
 `issue title-archival-jq`, and `issue title-eligibility` to Rust; they reach no
 GitHub service at all, so they left the `comments`, `issues`, and `labels` rows
 without joining another. The `epic-conversion` row records the #8174
-cutover of `epic mutate`, the one live write `/epic` performs: it
-drives the shared issue-mutation owner's field-scoped compare-and-swap. Its
-managed conversion and record-less epic adoption modes each have a
+cutover of `epic mutate`. The command publishes and verifies proposal parts
+before updating the description with the shared issue-mutation owner's
+field-scoped compare-and-swap. `epic reconcile-in-flight` uses typed issue
+and comment reads to recover an interrupted GitHub batch. `epic wire` checks
+the resulting parent blockers by issue number and id. Managed conversion
+and record-less epic adoption each have a
 shape-restricted field that the owner validates. The same leaf moved `epic verify` and
 `epic verify-completion` to Rust; both prove a completed run entirely from
 recorded artifacts and reach no GitHub service, so neither joins a row.
@@ -206,13 +209,13 @@ process. External callers enter through `scripts/larch.sh`.
 operation	adapter_owner	current_owner	planning_issues	implementation_parity	consumer_cutover	python_removal	commands
 actions	crates/larch-adapters/src/github_actions.rs	rust	#7676,#7685,#8362,#8862	complete	complete	complete	ci-timing harness,ci-timing jobs,ci-timing rust-jobs,ci-timing merge-group-source,gh run-logs,gh workflow-path,rebalance-tests run
 attestations	crates/larch-adapters/src/github/attestation.rs	rust	#7674	complete	complete	complete	release validate-assets
-comments	crates/larch-adapters/src/github_rest.rs	rust	#7680	complete	complete	complete	clarify *
+comments	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#9112	complete	complete	complete	clarify *,epic mutate,epic reconcile-in-flight,epic wire
 dependency-consumers	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	deps *
-issue-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7682,#7685,#8946	complete	complete	complete	block-issue *,issue add-blocked-by,issue create-batch,issue migration-audit
-issue-sub-issues	crates/larch-adapters/src/github/operations.rs	rust	#7682	complete	complete	complete	issue add-sub-issue
+issue-dependencies	crates/larch-adapters/src/github/operations.rs	rust	#7682,#7685,#8946,#9112	complete	complete	complete	block-issue *,issue add-blocked-by,issue create-batch,issue migration-audit,epic wire,epic prepare,epic mutate
+issue-sub-issues	crates/larch-adapters/src/github/operations.rs	rust	#7682,#9112	complete	complete	complete	issue add-sub-issue,epic wire,epic prepare,epic mutate
 issue-creation	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7682,#8946	complete	complete	complete	issue cleanup-failed,issue create-batch,issue create-one,issue write-sentinel
 issue-body-blocks	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7680,#7682	complete	complete	complete	named-block write,plan-block read,plan-block write
-issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#7685,#8927	complete	complete	complete	design pause-load,design pause-save,gh agnix-issue,issue context,issue fetch-issue-details,issue info,issue list-issues,issue search-implementing,issue state,epic prepare
+issue-reads	crates/larch-adapters/src/github_rest.rs	rust	#7680,#7682,#7685,#8927,#9112	complete	complete	complete	design pause-load,design pause-save,gh agnix-issue,issue context,issue fetch-issue-details,issue info,issue list-issues,issue search-implementing,issue state,epic prepare,epic reconcile-in-flight,epic mutate,epic wire
 stall-report-reads	crates/larch-adapters/src/github_rest.rs	rust	#7677,#7680,#8928	complete	complete	complete	stall-recovery file-report
 stall-report-mutations	crates/larch-adapters/src/github/issue_mutation.rs	rust	#7677,#7680,#8928	complete	complete	complete	stall-recovery file-report
 design-issue-read	crates/larch-adapters/src/github/operations.rs	rust	#7680	complete	complete	complete	design step0-route
