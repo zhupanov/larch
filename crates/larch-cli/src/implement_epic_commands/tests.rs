@@ -1,6 +1,7 @@
 //! Tests of the `implement-epic` verbs against the in-memory forge, on both
 //! forge bindings.
 
+mod clone;
 mod dry_run;
 mod landing_rules;
 mod resume;

@@ -1,0 +1,422 @@
+//! `clone` (#9169) on both forges, against local bare repositories.
+#[cfg(test)]
+mod clone_tests {
+    use super::super::{World, block_on, names};
+    use crate::implement_epic_commands::{
+        CloneArgs, Run,
+        clone::{clone_step, clone_verb},
+    };
+    use larch_core::implement_epic::{
+        forge::{ChangeState, ForgeKind},
+        table::{StateTable, Step, StepKind},
+    };
+    use larch_test_support::{GitFixture, GitRepository};
+    use std::{
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+
+    /// A test world: a run directory with a space in its path, the project's
+    /// source repository, and its bare remote behind the fake forge.
+    struct Setup {
+        world: World,
+        run: Run,
+        source: GitRepository,
+        app: &'static str,
+        change: char,
+    }
+
+    fn git(repository: &GitRepository, arguments: &[&str]) -> String {
+        let output = repository.git(arguments).expect("run git");
+        assert!(
+            output.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    fn commit_on(repository: &GitRepository, branch: &str, file: &str) {
+        git(repository, &["checkout", "--quiet", "-b", branch]);
+        repository.write(file, b"x\n").expect("write");
+        git(repository, &["add", "--", file]);
+        git(repository, &["commit", "--quiet", "-m", file]);
+    }
+
+    /// Branches `main`, `topic`, `fmt` on `main`, and `stack` on `fmt`; a step
+    /// `s1` on issue `<app>#5` with no PR, and a step `s2` with no issue.
+    fn setup(kind: ForgeKind) -> Setup {
+        let names = names(kind);
+        let world = World::new(kind, names.epic);
+        let source = GitRepository::builder(GitFixture::Refs)
+            .build()
+            .expect("fixture");
+        commit_on(&source, "fmt", "fmt.txt");
+        commit_on(&source, "stack", "stack.txt");
+        git(&source, &["checkout", "--quiet", "main"]);
+        let bare = source.workspace_root().join("app.git");
+        let bare_text = bare.display().to_string();
+        let root = source.root().display().to_string();
+        git(&source, &["clone", "--quiet", "--bare", &root, &bare_text]);
+        world.forge.add_project(names.app);
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(names.app)
+            .expect("project")
+            .clone_url = bare_text;
+        let issue = format!("{}#5", names.app);
+        world.forge.add_issue(&issue, "Do it", "");
+        let dir = world.scratch().join("run dir");
+        std::fs::create_dir_all(&dir).expect("run dir");
+        let run = Run { dir };
+        run.write("epic", &world.run.read("epic")).expect("epic");
+        run.save_table(&StateTable {
+            steps: vec![
+                Step::new("s1", StepKind::Issue, Some(&issue)),
+                Step::new("s2", StepKind::Issue, None),
+            ],
+        })
+        .expect("table");
+        Setup {
+            world,
+            run,
+            source,
+            app: names.app,
+            change: names.change,
+        }
+    }
+
+    impl Setup {
+        fn pr(&self, number: u32) -> String {
+            format!("{}{}{number}", self.app, self.change)
+        }
+
+        /// Add PR `number` from `branch` into `base`.
+        fn add(&self, number: u32, branch: &str, base: &str) -> String {
+            let pr = self.pr(number);
+            self.world.forge.add_change(&pr, branch, "f0f0f0f");
+            self.world
+                .forge
+                .state()
+                .changes
+                .get_mut(&pr)
+                .expect("change")
+                .base = base.to_owned();
+            pr
+        }
+
+        fn merge(&self, pr: &str) {
+            self.world
+                .forge
+                .state()
+                .changes
+                .get_mut(pr)
+                .expect("change")
+                .state = ChangeState::Merged;
+        }
+
+        fn head(&self, branch: &str) -> String {
+            git(
+                &self.source,
+                &["rev-parse", &format!("refs/heads/{branch}")],
+            )
+        }
+
+        fn run_clone(
+            &self,
+            prs: Option<&str>,
+            branch: Option<&str>,
+        ) -> Result<Vec<String>, String> {
+            block_on(clone_step(
+                self.world.dyn_forge(),
+                &self.run,
+                "s1",
+                prs,
+                branch,
+            ))
+        }
+
+        fn clones(&self) -> PathBuf {
+            std::path::absolute(self.run.dir.join("clones")).expect("absolute")
+        }
+    }
+
+    fn in_clone(dir: &Path, arguments: &[&str]) -> String {
+        let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only check of the clone the verb made
+            .arg("-C")
+            .arg(dir)
+            .args(arguments)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {arguments:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// The `cloned` line's directory and commit, checking the line is whole.
+    fn cloned(setup: &Setup, line: &str, number: u32) -> (PathBuf, String) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), 3, "{line}");
+        assert_eq!(fields[0], "cloned");
+        let dir = setup.clones().join(format!("s1-{number}"));
+        assert_eq!(fields[1], dir.display().to_string());
+        assert!(fields[1].contains("run dir"));
+        (dir, fields[2].to_owned())
+    }
+
+    #[test]
+    fn a_stack_checks_out_its_top_and_tracks_the_lower_branch() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let low = setup.add(12, "fmt", "main");
+            let top = setup.add(13, "stack", "fmt");
+            setup
+                .run
+                .save_table(&{
+                    let mut table = setup.run.table().expect("table");
+                    table.get_mut("s1").expect("s1").mr = vec![low.clone(), top.clone()];
+                    table
+                })
+                .expect("table");
+            let lines = setup.run_clone(None, None).expect("clone");
+            let (dir, commit) = cloned(&setup, &lines[0], 1);
+            assert_eq!(commit, setup.head("stack"));
+            assert_eq!(
+                in_clone(&dir, &["symbolic-ref", "--short", "HEAD"]),
+                "stack"
+            );
+            assert_eq!(
+                in_clone(&dir, &["rev-parse", "--abbrev-ref", "fmt@{upstream}"]),
+                "origin/fmt"
+            );
+            assert_eq!(
+                in_clone(&dir, &["rev-parse", "--abbrev-ref", "stack@{upstream}"]),
+                "origin/stack"
+            );
+            assert_eq!(
+                lines[1..],
+                [
+                    format!("pr\t{low}\tfmt\tmain\t{}", setup.head("fmt")),
+                    format!("pr\t{top}\tstack\tfmt\t{}", setup.head("stack")),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn one_pr_is_checked_out() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let pr = setup.add(12, "fmt", "main");
+            let lines = setup.run_clone(Some(&pr), None).expect("clone");
+            let (dir, commit) = cloned(&setup, &lines[0], 1);
+            assert_eq!(commit, setup.head("fmt"));
+            assert_eq!(in_clone(&dir, &["symbolic-ref", "--short", "HEAD"]), "fmt");
+            assert_eq!(
+                lines[1..],
+                [format!("pr\t{pr}\tfmt\tmain\t{}", setup.head("fmt"))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_merged_pr_is_not_fetched() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let low = setup.add(12, "gone", "main");
+            let top = setup.add(13, "stack", "main");
+            setup.merge(&low);
+            let lines = setup
+                .run_clone(Some(&format!("{low},{top}")), None)
+                .expect("clone");
+            let (dir, commit) = cloned(&setup, &lines[0], 1);
+            assert_eq!(commit, setup.head("stack"));
+            assert_eq!(
+                lines[1..],
+                [
+                    format!("pr\t{low}\tgone\tmain\t-"),
+                    format!("pr\t{top}\tstack\tmain\t{}", setup.head("stack")),
+                ]
+            );
+            assert_eq!(
+                in_clone(&dir, &["branch", "--list", "gone"]),
+                "",
+                "a merged PR's branch is never fetched"
+            );
+        }
+    }
+
+    #[test]
+    fn with_every_pr_merged_the_default_branch() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let low = setup.add(12, "fmt", "main");
+            let top = setup.add(13, "stack", "fmt");
+            setup.merge(&low);
+            setup.merge(&top);
+            let lines = setup
+                .run_clone(Some(&format!("{low},{top}")), None)
+                .expect("clone");
+            let (dir, commit) = cloned(&setup, &lines[0], 1);
+            assert_eq!(commit, setup.head("main"));
+            assert_eq!(in_clone(&dir, &["symbolic-ref", "--short", "HEAD"]), "main");
+            assert_eq!(
+                lines[1..],
+                [
+                    format!("pr\t{low}\tfmt\tmain\t-"),
+                    format!("pr\t{top}\tstack\tfmt\t-"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn with_no_pr_the_default_or_named_branch_alone() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let lines = setup.run_clone(None, None).expect("clone");
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            let (_, commit) = cloned(&setup, &lines[0], 1);
+            assert_eq!(commit, setup.head("main"));
+            let lines = setup.run_clone(None, Some("topic")).expect("clone");
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            let (dir, commit) = cloned(&setup, &lines[0], 2);
+            assert_eq!(commit, setup.head("topic"));
+            assert_eq!(
+                in_clone(&dir, &["symbolic-ref", "--short", "HEAD"]),
+                "topic"
+            );
+        }
+    }
+
+    #[test]
+    fn named_prs_replace_the_state_and_bad_items_claim_nothing() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let pr = setup.add(12, "fmt", "main");
+            let lines = setup.run_clone(Some(&pr), None).expect("clone");
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            let other = if kind == ForgeKind::GitHub { '!' } else { '#' };
+            for bad in [format!("{pr},12"), format!("{}{other}12", setup.app)] {
+                let error = setup.run_clone(Some(&bad), None).expect_err("refused");
+                assert!(error.contains("change reference"), "{error}");
+            }
+            assert!(
+                !setup.clones().join("s1-2").exists(),
+                "no directory claimed"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_with_no_issue_is_refused() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let error = block_on(clone_step(
+                setup.world.dyn_forge(),
+                &setup.run,
+                "s2",
+                None,
+                None,
+            ))
+            .expect_err("refused");
+            assert_eq!(error, "step s2 has no issue, so no project to clone");
+        }
+    }
+
+    #[test]
+    fn a_gone_branch_or_an_unnamed_one_is_refused() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let gone = setup.add(12, "gone", "main");
+            let error = setup.run_clone(Some(&gone), None).expect_err("refused");
+            assert!(
+                error.starts_with("git cannot check out gone: \""),
+                "{error}"
+            );
+            assert!(setup.clones().join("s1-1").is_dir(), "a failed clone stays");
+            let unnamed = setup.add(13, "", "main");
+            let error = setup.run_clone(Some(&unnamed), None).expect_err("refused");
+            assert!(error.contains("no source branch"), "{error}");
+            let unread = setup.pr(99);
+            let error = setup.run_clone(Some(&unread), None).expect_err("refused");
+            assert!(
+                error.starts_with(&format!("cannot read {unread}")),
+                "{error}"
+            );
+            let lower_gone = setup.add(14, "gone", "main");
+            let top = setup.add(15, "stack", "gone");
+            let error = setup
+                .run_clone(Some(&format!("{lower_gone},{top}")), None)
+                .expect_err("refused");
+            assert!(error.starts_with("git cannot fetch gone: \""), "{error}");
+            assert!(setup.clones().join("s1-2").is_dir(), "the next number");
+        }
+    }
+
+    /// Rule 8, the variant shipped: a fork PR's branch is read from the PR's
+    /// own project, where it is missing, so the call fails loudly.
+    #[test]
+    fn a_fork_pr_fails_loudly() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let fork = setup.add(12, "only-in-the-fork", "main");
+            let error = setup.run_clone(Some(&fork), None).expect_err("refused");
+            assert!(
+                error.starts_with("git cannot check out only-in-the-fork: \""),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn numbers_are_claimed_in_turn_and_never_shared() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            cloned(&setup, &setup.run_clone(None, None).expect("first")[0], 1);
+            cloned(&setup, &setup.run_clone(None, None).expect("second")[0], 2);
+            std::fs::remove_dir_all(setup.clones().join("s1-1")).expect("delete");
+            cloned(&setup, &setup.run_clone(None, None).expect("third")[0], 1);
+            let spawn = || {
+                let forge = Arc::clone(&setup.world.forge);
+                let run = setup.run.clone();
+                std::thread::spawn(move || {
+                    block_on(clone_step(forge.as_ref(), &run, "s1", None, None))
+                        .expect("clone")
+                        .remove(0)
+                })
+            };
+            let threads = [spawn(), spawn()];
+            let mut dirs: Vec<String> = threads
+                .into_iter()
+                .map(|thread| thread.join().expect("thread"))
+                .map(|line| line.split('\t').nth(1).expect("dir").to_owned())
+                .collect();
+            dirs.sort();
+            dirs.dedup();
+            assert_eq!(dirs.len(), 2, "{dirs:?}");
+        }
+    }
+
+    #[test]
+    fn the_verb_refuses_with_exit_one() {
+        let setup = setup(ForgeKind::GitHub);
+        let args = CloneArgs {
+            run: setup.run.dir,
+            step: "s2".to_owned(),
+            prs: None,
+            branch: None,
+        };
+        assert!(clone_verb(&args).is_err());
+        let args = CloneArgs {
+            step: "s1".to_owned(),
+            ..args
+        };
+        let outcome = clone_verb(&args).expect("clone");
+        assert_eq!(outcome.code, 0);
+        assert_eq!(outcome.lines.len(), 1);
+    }
+}
