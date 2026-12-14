@@ -668,7 +668,7 @@ fn expected_leaf(value: &Value) -> Result<ExpectedLeaf, EpicRefusal> {
 /// Returns [`INVALID_PROPOSAL_RECORD`] for any malformed or self-inconsistent
 /// record and [`INVALID_EPIC_REF`] for a non-positive epic number.
 pub fn parse_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
-    parse_proposal_with(text, is_positive_decimal)
+    parse_inline_proposal(text, is_positive_decimal)
 }
 
 /// Read one durable proposal record of a GitLab group epic.
@@ -681,7 +681,7 @@ pub fn parse_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
 /// As [`parse_proposal`], with [`INVALID_EPIC_REF`] for an `epic` that is not
 /// a GitLab epic reference in its canonical spelling.
 pub fn parse_gitlab_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
-    parse_proposal_with(text, is_canonical_gitlab_epic_ref)
+    parse_inline_proposal(text, is_canonical_gitlab_epic_ref)
 }
 
 /// Report whether `text` is a GitLab group epic reference, `group/sub&iid`,
@@ -694,7 +694,7 @@ pub fn is_canonical_gitlab_epic_ref(text: &str) -> bool {
     )
 }
 
-fn parse_proposal_with(
+fn parse_inline_proposal(
     text: &str,
     epic_is_valid: impl Fn(&str) -> bool,
 ) -> Result<ProposalRecord, EpicRefusal> {
@@ -702,10 +702,10 @@ fn parse_proposal_with(
     if value.get("version").is_some_and(|version| version != 1) {
         return Err(INVALID_PROPOSAL_RECORD);
     }
-    parse_record_value(&value, epic_is_valid)
+    parse_proposal_with(&value, epic_is_valid)
 }
 
-fn parse_record_value(
+fn parse_proposal_with(
     value: &Value,
     epic_is_valid: impl Fn(&str) -> bool,
 ) -> Result<ProposalRecord, EpicRefusal> {

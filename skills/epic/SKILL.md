@@ -36,7 +36,7 @@ Create one flat epic from one open issue number or a verbal task. The forge come
 - `--skip-approve` bypasses only the question. It never bypasses proposal persistence, `/issue` counter parsing, sentinel verification, mutation authorization, or graph read-back.
 - In prepared-partition mode, `--skip-approve` consumes the parent's approval. Preserve the exact validated leaves and edges, then proceed without another question.
 - Default verbal input invokes `/issue` with normal deduplication over its shared snapshot of at most the 100 newest issues. `--no-dedup` invokes `/issue` dependency-only mode: it suppresses duplicate reuse but still requires complete dependency analysis.
-- Resume only from the protected record. A v1 record with inline bodies under either `larch:epic-proposal` or `larch:umbrella-proposal` remains readable. The next checkpoint writes v2. Never redraft missing leaves or substitute empty text.
+- Resume only from the protected record. A v1 record with inline bodies under either `larch:epic-proposal` or `larch:umbrella-proposal` remains readable. The next checkpoint writes v2. Stop and keep the record if verification cannot recover every leaf.
 
 ## Step 1 — Scratch and proposal
 
@@ -159,14 +159,17 @@ In normal deduplication mode, if `/issue` reports a dependency-analysis degradat
 On GitHub, publish the resolved record with the same title and no conversion flags. Require `EPIC_MUTATED=true` before wiring. Keep the checkpoint on every refusal. A retry can use it even when a forge limit prevents attaching another dependency.
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic mutate \
+MUTATION_RC=0
+MUTATION_RESULT=$("${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic mutate \
   --repo "$REPO" --issue "$N" --title "$EPIC_TITLE" \
-  --proposal "$EPIC_TMPDIR/proposal.json"
-```
-
-Wire the graph through the forge-neutral epic interface.
-
-```bash
+  --proposal "$EPIC_TMPDIR/proposal.json") || MUTATION_RC=$?
+printf '%s\n' "$MUTATION_RESULT"
+if [ "$MUTATION_RC" -ne 0 ]; then
+  exit "$MUTATION_RC"
+fi
+if ! printf '%s\n' "$MUTATION_RESULT" | grep -Fxq 'EPIC_MUTATED=true'; then
+  exit 1
+fi
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" epic wire \
   --proposal "$EPIC_TMPDIR/proposal.json"
 ```

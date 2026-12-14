@@ -6,7 +6,7 @@
 use super::{
     EPIC_PROPOSAL_TOKEN, INVALID_PROPOSAL_RECORD, LeafState, MAX_EPIC_LEAVES, ProposalRecord,
     UMBRELLA_PROPOSAL_TOKEN, check_leaf_cap, is_canonical_gitlab_epic_ref, is_sha256_hex,
-    parse_record_value, same_immutable_shape, text_sha256,
+    parse_proposal_with, same_immutable_shape, text_sha256,
 };
 use crate::{
     issue::{
@@ -355,7 +355,7 @@ impl StoredProposal {
         if flight_anchor == Some(0) {
             return Err(INVALID);
         }
-        let record = parse_record_value(&value, |epic| {
+        let record = parse_proposal_with(&value, |epic| {
             is_positive_decimal(epic) || is_canonical_gitlab_epic_ref(epic)
         })
         .map_err(super::EpicRefusal::reason)?;
@@ -553,7 +553,7 @@ mod tests {
         assert_eq!(stored.record.leaves, record.leaves);
         assert_eq!(stored.record.dependency_edges, record.dependency_edges);
         assert!(stored.permits(&record));
-        let mut changed = record.clone();
+        let mut changed = record;
         changed.leaves.swap(0, 1);
         assert!(!stored.permits(&changed));
         let mut broken = comments;
