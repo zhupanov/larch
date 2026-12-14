@@ -47,6 +47,46 @@ mod protocol_tests {
         world.forge.state().issues.get_mut(epic).expect("epic").body = body.to_owned();
     }
 
+    /// `body` with the first two columns of its `state.tsv` swapped.
+    fn reorder(body: &str) -> String {
+        let mut inside = false;
+        let mut out = String::new();
+        for line in body.lines() {
+            if line.trim() == "```state.tsv" {
+                inside = true;
+            } else if line.trim() == "```" {
+                inside = false;
+            } else if inside {
+                let mut cells: Vec<&str> = line.split('\t').collect();
+                cells.swap(0, 1);
+                out.push_str(&cells.join("\t"));
+                out.push('\n');
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Rule 7 holds whatever the protocol-2 columns' order: a protocol-1
+    /// session on `good` with its `state.tsv` columns reordered is refused,
+    /// writing nothing.
+    fn refuses_reordered(world: &World, epic: &str, good: &str) {
+        let reordered = reorder(good);
+        assert_ne!(reordered, good);
+        set_body(world, epic, &reordered);
+        assert_eq!(
+            start(world, epic, "one-reordered", 1),
+            Err(
+                "this epic's records are protocol 2; a protocol-1 session cannot write them"
+                    .to_owned()
+            )
+        );
+        assert!(!world.scratch().join("one-reordered").exists());
+        set_body(world, epic, good);
+    }
+
     fn start(world: &World, epic: &str, name: &str, protocol: u8) -> Result<Vec<String>, String> {
         start_run(&StartRunArgs {
             scratch: world.scratch().join(name),
@@ -120,6 +160,7 @@ mod protocol_tests {
             )
         );
         assert!(!world.scratch().join("one").exists());
+        refuses_reordered(&world, n.epic, &good);
         assert!(
             lines(start_run(&StartRunArgs {
                 scratch: world.scratch().join("two"),

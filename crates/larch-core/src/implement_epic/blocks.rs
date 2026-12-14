@@ -266,8 +266,11 @@ pub struct StateRead {
 /// The one reader of the `state` block from the epic body.
 ///
 /// It reads as a reader of `protocol`, giving `None` when there is no block.
-/// Protocol 2 first refuses marks that don't pair and reads the tables by
-/// column name; every reader refuses records of an unknown protocol.
+/// Protocol 2 first refuses marks that don't pair; every reader refuses
+/// records of an unknown protocol. The tables are read by column name when
+/// either the reader or the records are protocol 2, so a protocol-1 reader
+/// gets protocol-2 records whatever their column order, for its caller to
+/// refuse.
 ///
 /// # Errors
 /// Refuses broken marks, an unknown protocol, or a malformed table.
@@ -281,7 +284,7 @@ pub fn read_state(body: &str, protocol: u8) -> Result<Option<StateRead>, String>
     let records = state_protocol(&content)?;
     Ok(Some(StateRead {
         protocol: records,
-        state: parse_state_for(&content, protocol)?,
+        state: parse_state_for(&content, protocol.max(records))?,
     }))
 }
 
