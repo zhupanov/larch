@@ -1669,7 +1669,8 @@ mod gitlab_tests {
 
     #[test]
     fn the_run_forge_fails_closed_on_editor_lookups_and_flags_a_stale_base() {
-        use larch_core::implement_epic::forge::{Mergeability, RunForge};
+        use larch_core::implement_epic::forge::{Mergeability, ReviewKind, RunForge};
+        let approvals = format!("{P}/merge_requests/7/approvals");
         let issue = r#"{"id":1003,"iid":3,"project_id":42,"title":"Issue 3","description":"b",
             "state":"closed","labels":[],"author":{"id":1,"username":"ann"},
             "web_url":"https://gitlab.example.com/group/sub/project/-/issues/3"}"#;
@@ -1701,6 +1702,33 @@ mod gitlab_tests {
                     200,
                     r#"{"name":"main","commit":{"id":"tip"}}"#,
                 ),
+                // An approval owed is filled from the approvals answer.
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("abc", "not_approved", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    &approvals,
+                    200,
+                    r#"{"approvals_left":1,"approved":false}"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    r#"{"id":42,"path_with_namespace":"group/sub/project","default_branch":"main","merge_method":"rebase_merge"}"#,
+                ),
+                // A failed approvals read other than a 404 fails the read.
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("abc", "not_approved", None),
+                ),
+                Exchange::new("GET", &approvals, 403, r#"{"message":"403 Forbidden"}"#),
             ],
             &["glpat-one"],
         );
@@ -1724,6 +1752,19 @@ mod gitlab_tests {
             change.mergeable,
             Mergeability::Behind,
             "the base moved past the head"
+        );
+        let owed = harness
+            .run(forge.read_change("group/sub/project!7"))
+            .expect("owed");
+        let Mergeability::ReviewRequired(review) = owed.mergeable else {
+            panic!("an approval is owed: {:?}", owed.mergeable);
+        };
+        assert_eq!(review.kind, ReviewKind::Approval);
+        assert_eq!(review.approvals_left, Some(1));
+        assert!(
+            harness
+                .run(forge.read_change("group/sub/project!7"))
+                .is_err()
         );
         harness.finish();
     }

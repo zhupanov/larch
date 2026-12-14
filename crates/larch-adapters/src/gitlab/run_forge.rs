@@ -498,13 +498,8 @@ impl<'a> GitLabRunForge<'a> {
         if let Mergeability::ReviewRequired(review) = &mut view.mergeable
             && review.kind == ReviewKind::Approval
         {
-            review.approvals_left = approvals(
-                self.client
-                    .merge_request_approvals(&project, iid, self.cancellation)
-                    .await
-                    .as_ref(),
-            )
-            .left;
+            // Only a 404 (no approvals endpoint) leaves the status alone to decide.
+            review.approvals_left = self.approvals_state(reference).await?.left;
         }
         view.source_project = self.source_project(&project, &request).await;
         // Only a merge-commit project merges a head that lacks the target's
