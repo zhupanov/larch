@@ -95,6 +95,30 @@ pub struct EpicView {
     pub url: String,
 }
 
+/// A forge account: its stable id and its login (GitLab's username).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Account {
+    pub id: String,
+    pub login: String,
+}
+
+/// A user's access tier on a project, ordered from none to admin.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum AccessTier {
+    None,
+    Read,
+    Write,
+    Maintain,
+    Admin,
+}
+
+/// A PR's size in lines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ChangeSize {
+    pub additions: u64,
+    pub deletions: u64,
+}
+
 /// An issue as read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Issue {
@@ -110,6 +134,8 @@ pub struct Issue {
     pub author_trusted: bool,
     /// The last editor has write access, where the forge says who edited.
     pub editor_trusted: bool,
+    /// The author as the forge names it; `None` for a deleted account.
+    pub author: Option<Account>,
 }
 
 /// A comment as read.
@@ -160,6 +186,10 @@ pub struct ChangeRequest {
     pub queue: bool,
     /// The merge base of the head and its target, when the forge reports it.
     pub merge_base: Option<String>,
+    /// The path of the project the branch lives in (`owner/repo` or
+    /// `group/subgroup/project`); `None` when the forge cannot name it, as
+    /// for a deleted fork.
+    pub source_project: Option<String>,
 }
 
 /// What a merge or enqueue did.
@@ -350,6 +380,23 @@ pub trait RunForge: Send + Sync {
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>>;
     fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()>;
     fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>>;
+    /// The account the run is logged in as, read once per process. A failed
+    /// read is an error, never an empty account.
+    fn current_user(&self) -> RunFuture<'_, Account>;
+    /// `account`'s tier on `project`. A non-member is `None`; a read that
+    /// fails for any other reason is an error.
+    fn access_level<'a>(
+        &'a self,
+        project: &'a str,
+        account: &'a Account,
+    ) -> RunFuture<'a, AccessTier>;
+    /// Every distinct account that edited the issue's body, oldest edit
+    /// first, the author not added. An edit by an account the forge does not
+    /// name, or a page that cannot be read, is an error.
+    fn issue_editors<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Vec<Account>>;
+    /// The change's lines added and deleted; `None` when the forge gives no
+    /// figure or the read fails.
+    fn change_size<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<ChangeSize>>;
 }
 
 /// Implement [`RunForge`] by boxing a forge adapter's inherent async methods
@@ -480,6 +527,22 @@ macro_rules! impl_run_forge {
 
             fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {
                 Box::pin(self.commit_tags(project, sha))
+            }
+
+            fn current_user(&self) -> $crate::implement_epic::forge::RunFuture<'_, $crate::implement_epic::forge::Account> {
+                Box::pin(self.current_user())
+            }
+
+            fn access_level<'a>(&'a self, project: &'a str, account: &'a $crate::implement_epic::forge::Account) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::AccessTier> {
+                Box::pin(self.access_level(project, account))
+            }
+
+            fn issue_editors<'a>(&'a self, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Account>> {
+                Box::pin(self.issue_editors(issue))
+            }
+
+            fn change_size<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::ChangeSize>> {
+                Box::pin(self.change_size(change))
             }
         }
     };

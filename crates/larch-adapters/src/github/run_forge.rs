@@ -17,8 +17,9 @@ use larch_core::{
     implement_epic::{
         ci::{Check, CheckState, Conclusion, github_infra},
         forge::{
-            Branch, ChangeRequest, ChangeState, Closer, Comment, EpicView, Failure, FailureKind,
-            ForgeKind, Issue, MergeResult, Mergeability, RepoSettings, UpdateResult,
+            AccessTier, Account, Branch, ChangeRequest, ChangeSize, ChangeState, Closer, Comment,
+            EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
+            RepoSettings, UpdateResult,
         },
         landing::{Change, parse_patch},
         ops::ChildStatus,
@@ -28,7 +29,10 @@ use larch_core::{
     strip_lifecycle_prefix,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 /// Authors GitHub counts as having write access.
 const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
@@ -39,6 +43,8 @@ const PAGES: usize = 10;
 pub struct GitHubRunForge<'a> {
     service: &'a OctocrabGitHubService,
     cancellation: &'a dyn ProcessCancellation,
+    /// The run's account, read once.
+    account: OnceLock<Account>,
 }
 
 /// The operator invoked `/implement-epic`; being given the epic is approval
@@ -155,6 +161,7 @@ pub fn issue_view(value: &Value) -> Issue {
     let title = text(value, "title");
     let trusted = TRUSTED_ASSOCIATIONS.contains(&text(value, "author_association").as_str());
     Issue {
+        author: value.get("user").and_then(account),
         reference,
         status: title_status(&title, open),
         title,
@@ -170,6 +177,95 @@ pub fn issue_view(value: &Value) -> Issue {
         author_trusted: trusted,
         editor_trusted: trusted,
     }
+}
+
+/// An account from a REST user object (`id`, `login`) or a GraphQL actor
+/// (`databaseId`, `login`). `None` when the forge names no one: a null or
+/// incomplete user, or the `ghost` that stands for a deleted account.
+#[must_use]
+pub fn account(user: &Value) -> Option<Account> {
+    let login = user.get("login").and_then(Value::as_str)?;
+    let id = user
+        .get("id")
+        .or_else(|| user.get("databaseId"))
+        .and_then(Value::as_u64)?;
+    (!login.is_empty() && login != "ghost").then(|| Account {
+        id: id.to_string(),
+        login: login.to_owned(),
+    })
+}
+
+/// The tier of a `collaborators/{login}/permission` answer: the higher of
+/// its `role_name` and the user's permission flags. The top-level
+/// `permission` field is not read: it reports the `maintain` role as `write`.
+#[must_use]
+pub fn permission_tier(answer: &Value) -> AccessTier {
+    let role = match text(answer, "role_name").as_str() {
+        "admin" => AccessTier::Admin,
+        "maintain" => AccessTier::Maintain,
+        "write" => AccessTier::Write,
+        "triage" | "read" => AccessTier::Read,
+        _ => AccessTier::None,
+    };
+    let flag = |name: &str| {
+        answer
+            .pointer(&format!("/user/permissions/{name}"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let flags = if flag("admin") {
+        AccessTier::Admin
+    } else if flag("maintain") {
+        AccessTier::Maintain
+    } else if flag("push") {
+        AccessTier::Write
+    } else if flag("triage") || flag("pull") {
+        AccessTier::Read
+    } else {
+        AccessTier::None
+    };
+    role.max(flags)
+}
+
+/// The distinct editors of an issue's `userContentEdits` nodes, oldest edit
+/// first, each once.
+///
+/// # Errors
+/// An edit whose editor GitHub does not name: the caller could never show
+/// that editor to be trusted.
+pub fn content_editors(nodes: &[Value]) -> Result<Vec<Account>, Failure> {
+    let mut nodes = nodes.iter().collect::<Vec<_>>();
+    nodes.sort_by_key(|node| text(node, "editedAt"));
+    let mut editors: Vec<Account> = Vec::new();
+    for node in nodes {
+        let editor = node.get("editor").and_then(account).ok_or_else(|| {
+            failure(
+                FailureKind::Other,
+                "an edit of the issue names no editor GitHub still knows",
+            )
+        })?;
+        if !editors.contains(&editor) {
+            editors.push(editor);
+        }
+    }
+    Ok(editors)
+}
+
+/// The repository a PR's branch lives in; `None` when its fork was deleted.
+#[must_use]
+pub fn source_project(pull: &Value) -> Option<String> {
+    pull.pointer("/head/repo/full_name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// A PR's size from its REST answer; `None` when either figure is missing.
+#[must_use]
+pub fn change_size_of(pull: &Value) -> Option<ChangeSize> {
+    Some(ChangeSize {
+        additions: pull.get("additions")?.as_u64()?,
+        deletions: pull.get("deletions")?.as_u64()?,
+    })
 }
 
 /// The last editor's login in an issue's GraphQL answer, if it was edited.
@@ -288,6 +384,7 @@ impl<'a> GitHubRunForge<'a> {
         Self {
             service,
             cancellation,
+            account: OnceLock::new(),
         }
     }
 
@@ -544,6 +641,7 @@ impl<'a> GitHubRunForge<'a> {
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                 }),
+                source_project: source_project(&value),
             },
             value,
         ))
@@ -1197,6 +1295,83 @@ impl GitHubRunForge<'_> {
             .filter(|tag| tag.pointer("/commit/sha").and_then(Value::as_str) == Some(sha))
             .map(|tag| text(tag, "name"))
             .collect())
+    }
+
+    async fn current_user(&self) -> Result<Account, Failure> {
+        if let Some(account) = self.account.get() {
+            return Ok(account.clone());
+        }
+        let user = self.get("/user").await?;
+        let read = account(&user)
+            .ok_or_else(|| failure(FailureKind::Other, "GET /user named no account"))?;
+        Ok(self.account.get_or_init(|| read).clone())
+    }
+
+    async fn access_level(&self, project: &str, account: &Account) -> Result<AccessTier, Failure> {
+        let repository = repository(project)?;
+        if account.login.is_empty() || account.login.contains(['/', '?', '#', '%']) {
+            return Err(failure(
+                FailureKind::Rejected,
+                format!("`{}` is no GitHub login", account.login),
+            ));
+        }
+        let answer = self
+            .get(&route(
+                &repository,
+                &format!("collaborators/{}/permission", account.login),
+            ))
+            .await?;
+        Ok(permission_tier(&answer))
+    }
+
+    async fn issue_editors(&self, issue: &str) -> Result<Vec<Account>, Failure> {
+        let (repository, number) = parts(issue)?;
+        let query = "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){issue(number:$n){userContentEdits(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{editedAt editor{login ... on User{databaseId} ... on Bot{databaseId}}}}}}}";
+        let mut nodes = Vec::new();
+        let mut cursor = Value::Null;
+        for _ in 0..PAGES {
+            let variables =
+                json!({"o": repository.owner(), "r": repository.name(), "n": number, "c": cursor});
+            let data = self.graphql(query, variables).await?;
+            let edits = data
+                .pointer("/repository/issue/userContentEdits")
+                .filter(|edits| !edits.is_null())
+                .ok_or_else(|| failure(FailureKind::NotFound, format!("{issue} has no edits")))?;
+            nodes.extend(
+                edits
+                    .get("nodes")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| failure(FailureKind::Other, "an edits page is no list"))?
+                    .iter()
+                    .cloned(),
+            );
+            if !edits
+                .pointer("/pageInfo/hasNextPage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return content_editors(&nodes);
+            }
+            cursor = edits
+                .pointer("/pageInfo/endCursor")
+                .cloned()
+                .filter(Value::is_string)
+                .ok_or_else(|| failure(FailureKind::Other, "an edits page has no cursor"))?;
+        }
+        Err(failure(
+            FailureKind::Other,
+            format!("{issue} has more edits than larch reads"),
+        ))
+    }
+
+    async fn change_size(&self, change: &str) -> Result<Option<ChangeSize>, Failure> {
+        let (repository, number) = parts(change)?;
+        Ok(self
+            .get(&route(&repository, &format!("pulls/{number}")))
+            .await
+            .ok()
+            .as_ref()
+            .and_then(change_size_of))
     }
 }
 
