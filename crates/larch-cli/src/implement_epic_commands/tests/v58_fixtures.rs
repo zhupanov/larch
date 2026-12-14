@@ -590,6 +590,7 @@ mod v58_fixture_tests {
                     head: text(&change["head"]),
                     branch: text(&change["branch"]),
                     base: text(&change["base"]),
+                    base_commit: None,
                     draft: change["draft"].as_bool().expect("draft"),
                     merge_commit: optional(&change["merge_commit"]),
                     mergeable: match mergeable.as_str() {
