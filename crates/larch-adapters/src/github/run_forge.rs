@@ -230,11 +230,17 @@ pub fn permission_tier(answer: &Value) -> AccessTier {
 /// The distinct editors of an issue's `userContentEdits` nodes, oldest edit
 /// first, each once.
 ///
+/// GitHub also keeps the issue's original body as a node, edited at the
+/// issue's `created` time by its author. That node is no edit, so it is skipped.
+///
 /// # Errors
 /// An edit whose editor GitHub does not name: the caller could never show
 /// that editor to be trusted.
-pub fn content_editors(nodes: &[Value]) -> Result<Vec<Account>, Failure> {
-    let mut nodes = nodes.iter().collect::<Vec<_>>();
+pub fn content_editors(created: &str, nodes: &[Value]) -> Result<Vec<Account>, Failure> {
+    let mut nodes = nodes
+        .iter()
+        .filter(|node| text(node, "editedAt") != created)
+        .collect::<Vec<_>>();
     nodes.sort_by_key(|node| text(node, "editedAt"));
     let mut editors: Vec<Account> = Vec::new();
     for node in nodes {
@@ -1324,7 +1330,7 @@ impl GitHubRunForge<'_> {
 
     async fn issue_editors(&self, issue: &str) -> Result<Vec<Account>, Failure> {
         let (repository, number) = parts(issue)?;
-        let query = "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){issue(number:$n){userContentEdits(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{editedAt editor{login ... on User{databaseId} ... on Bot{databaseId}}}}}}}";
+        let query = "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){issue(number:$n){createdAt userContentEdits(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{editedAt editor{login ... on User{databaseId} ... on Bot{databaseId}}}}}}}";
         let mut nodes = Vec::new();
         let mut cursor = Value::Null;
         for _ in 0..PAGES {
@@ -1335,6 +1341,12 @@ impl GitHubRunForge<'_> {
                 .pointer("/repository/issue/userContentEdits")
                 .filter(|edits| !edits.is_null())
                 .ok_or_else(|| failure(FailureKind::NotFound, format!("{issue} has no edits")))?;
+            let created = data
+                .pointer("/repository/issue/createdAt")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    failure(FailureKind::Other, format!("{issue} has no creation time"))
+                })?;
             nodes.extend(
                 edits
                     .get("nodes")
@@ -1348,7 +1360,7 @@ impl GitHubRunForge<'_> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
             {
-                return content_editors(&nodes);
+                return content_editors(created, &nodes);
             }
             cursor = edits
                 .pointer("/pageInfo/endCursor")

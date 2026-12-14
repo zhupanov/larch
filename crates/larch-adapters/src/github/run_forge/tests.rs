@@ -333,12 +333,16 @@ mod github_run_forge_tests {
 
     #[test]
     fn content_edits_map_to_distinct_editors_oldest_first() {
-        assert_eq!(content_editors(&[]).expect("never edited"), []);
-        let editors = content_editors(&[
-            edit("2026-01-03T00:00:00Z", 1, "ann"),
-            edit("2026-01-02T00:00:00Z", 2, "bob"),
-            edit("2026-01-01T00:00:00Z", 1, "ann"),
-        ])
+        assert_eq!(content_editors(CREATED, &[]).expect("never edited"), []);
+        let editors = content_editors(
+            CREATED,
+            &[
+                edit("2026-01-03T00:00:00Z", 1, "ann"),
+                edit("2026-01-02T00:00:00Z", 2, "bob"),
+                edit("2026-01-01T00:00:00Z", 1, "ann"),
+                edit(CREATED, 9, "zoe"),
+            ],
+        )
         .expect("editors");
         assert_eq!(
             editors
@@ -352,7 +356,22 @@ mod github_run_forge_tests {
             json!({"editedAt": "2026-01-01T00:00:00Z", "editor": null}),
             edit("2026-01-01T00:00:00Z", 10137, "ghost"),
         ] {
-            assert!(content_editors(&[edit("2026-01-02T00:00:00Z", 1, "ann"), unnamed]).is_err());
+            assert!(
+                content_editors(CREATED, &[edit("2026-01-02T00:00:00Z", 1, "ann"), unnamed])
+                    .is_err()
+            );
+        }
+        for deleted_author in [
+            json!({"editedAt": CREATED, "editor": null}),
+            edit(CREATED, 10137, "ghost"),
+        ] {
+            let editors = content_editors(
+                CREATED,
+                &[edit("2026-01-02T00:00:00Z", 1, "ann"), deleted_author],
+            )
+            .expect("the original body is no edit");
+            assert_eq!(editors.len(), 1);
+            assert_eq!(editors[0].login, "ann");
         }
     }
 
@@ -442,8 +461,12 @@ mod github_run_forge_tests {
         json!({"editedAt": at, "editor": {"login": login, "databaseId": id}})
     }
 
+    /// When the test issues were created; GitHub keeps each one's original
+    /// body as an edit at this time.
+    const CREATED: &str = "2025-12-31T00:00:00Z";
+
     fn edits_page(nodes: &[Value], next: Option<&str>) -> Value {
-        json!({"data": {"repository": {"issue": {"userContentEdits": {
+        json!({"data": {"repository": {"issue": {"createdAt": CREATED, "userContentEdits": {
             "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
             "nodes": nodes
         }}}}})
@@ -526,9 +549,27 @@ mod github_run_forge_tests {
                 "POST",
                 "/graphql",
                 200,
-                edits_page(&[edit("2026-01-01T00:00:00Z", 1, "ann")], None),
+                edits_page(
+                    &[
+                        edit("2026-01-01T00:00:00Z", 1, "ann"),
+                        edit(CREATED, 9, "zoe"),
+                    ],
+                    None,
+                ),
             ),
             ("POST", "/graphql", 200, edits_page(&[], None)),
+            (
+                "POST",
+                "/graphql",
+                200,
+                edits_page(
+                    &[
+                        edit("2026-01-01T00:00:00Z", 1, "ann"),
+                        json!({"editedAt": CREATED, "editor": null}),
+                    ],
+                    None,
+                ),
+            ),
             (
                 "POST",
                 "/graphql",
@@ -569,6 +610,16 @@ mod github_run_forge_tests {
             ["ann", "bob"]
         );
         assert_eq!(forge.issue_editors("o/r#7").await.expect("unedited"), []);
+        assert_eq!(
+            forge
+                .issue_editors("o/r#7")
+                .await
+                .expect("a deleted author's original body is no edit")
+                .iter()
+                .map(|editor| editor.login.as_str())
+                .collect::<Vec<_>>(),
+            ["ann"]
+        );
         assert!(forge.issue_editors("o/r#7").await.is_err());
         let source =
             |change: Result<ChangeRequest, Failure>| change.expect("change").source_project;
