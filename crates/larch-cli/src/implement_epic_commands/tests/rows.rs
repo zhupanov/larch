@@ -126,6 +126,35 @@ mod rows_tests {
     }
 
     #[test]
+    fn a_crlf_table_merges_and_keeps_its_line_endings() {
+        let base = "```\r\ncode\r\n```\r\n\r\n| k | v | w |\r\n| --- | --- | --- |\r\n| a | 1 | x |\r\n| b | 2 | y |\r\n";
+        let ours = format!(
+            "{}| c | 3 | z |\r\n",
+            base.replace("| a | 1 |", "| a | 10 |")
+        );
+        let theirs = format!(
+            "{}| d | 4 | q |\r\n",
+            base.replace("| 1 | x |", "| 1 | X |")
+        );
+        let dir = merging(&[("t.md", base)], &[("t.md", &ours)], &[("t.md", &theirs)]);
+        let outcome = run(dir.path(), &["t.md"]);
+        assert_eq!(
+            outcome.lines,
+            [
+                "merged t.md: 2 conflict(s), 2 row(s) ours, 2 theirs, 1 merged word by word",
+                "clean"
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("t.md")).unwrap(),
+            format!(
+                "{}| c | 3 | z |\r\n| d | 4 | q |\r\n",
+                base.replace("| a | 1 | x |", "| a | 10 | X |")
+            )
+        );
+    }
+
+    #[test]
     fn a_compact_row_merges_word_by_word_under_a_fusing_config() {
         let base = "|k|v|w|\n|-|-|-|\n|a\\|x|one|two|\n";
         let ours = "|k|v|w|\n|-|-|-|\n|a\\|x|ONE|two|\n";

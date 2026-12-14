@@ -261,6 +261,9 @@ mod rows_tests {
         );
         assert_eq!(first_cell("| key \\| k | v |"), "key \\| k");
         assert!(is_whole_row("|a|b|  "));
+        assert!(is_whole_row("| a | b |\r"));
+        assert!(!is_whole_row("| a | b\r"));
+        assert!(!is_whole_row("| --- | --- |\r"));
         assert!(!is_whole_row("| a | b"));
         assert!(!is_whole_row("| --- | :-: |"));
         assert!(is_separator("|:--|--:|"));

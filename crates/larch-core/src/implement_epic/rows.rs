@@ -211,7 +211,14 @@ enum Segment {
     },
 }
 
+/// `line` without the CR of a CRLF line ending. Lines are split at `\n`, so
+/// a CRLF line keeps its CR, and the merged text keeps each line's ending.
+fn content(line: &str) -> &str {
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
 fn marker(line: &str, character: char) -> bool {
+    let line = content(line);
     let run = line.chars().take_while(|c| *c == character).count();
     run == MARKER_SIZE && (line.len() == MARKER_SIZE || line[MARKER_SIZE..].starts_with(' '))
 }
@@ -519,7 +526,7 @@ pub fn is_separator(line: &str) -> bool {
 /// Is `line` a whole row (rule 8)?
 #[must_use]
 pub fn is_whole_row(line: &str) -> bool {
-    let trimmed = line.trim_end_matches([' ', '\t']);
+    let trimmed = content(line).trim_end_matches([' ', '\t']);
     line.starts_with('|')
         && trimmed.len() >= 2
         && trimmed.ends_with('|')
@@ -565,7 +572,7 @@ fn opener(line: &str) -> Option<(char, usize, usize)> {
 }
 
 fn closes(line: &str, (character, run, columns): (char, usize, usize)) -> bool {
-    let (indent, rest) = indent(line);
+    let (indent, rest) = indent(content(line));
     if indent > columns.max(3) {
         return false;
     }
