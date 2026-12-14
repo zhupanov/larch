@@ -7,7 +7,7 @@ mod audit_tests {
     use super::super::report::{Audit, Ending, EpicFacts, ending, evidence, normalize_anomaly};
     use super::super::*;
     use crate::implement_epic::blocks::compose_comments;
-    use crate::implement_epic::cost::{AgentRow, context_line, render_rows};
+    use crate::implement_epic::cost::{AgentRow, context_line, render_rows, transcript_line};
     use crate::implement_epic::found::anomaly_entry;
     use crate::implement_epic::table::{Review, StateTable, Step, StepKind, StepState};
     use crate::implement_epic::waiting::log_line;
@@ -354,6 +354,19 @@ mod audit_tests {
         assert_eq!(costs.context, Some((150_000, false)));
         assert!(matches!(costs.tripwire, Some(TripLine::Tripped { .. })));
         assert!(parse_costs("key\tnope\n").is_err());
+    }
+
+    #[test]
+    fn costs_read_the_protocol_two_transcript_line() {
+        let session = blocks(K1, 4, &[("s1", &[("own 1", "new")])], &[]);
+        let (costs, bad) = parse_costs(&session.costs).expect("costs");
+        assert_eq!(costs.transcript, None);
+        let text = session.costs + &transcript_line("0b6fd1c2-aa") + "\n";
+        let (costs, bad_two) = parse_costs(&text).expect("costs");
+        assert!(bad.is_empty() && bad_two.is_empty(), "{bad_two:?}");
+        assert_eq!(costs.transcript.as_deref(), Some("0b6fd1c2-aa"));
+        let (_, bad) = parse_costs(&(text + "transcript ../x\n")).expect("costs");
+        assert_eq!(bad, ["transcript ../x"]);
     }
 
     #[test]

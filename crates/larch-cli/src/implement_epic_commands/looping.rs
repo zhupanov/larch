@@ -6,9 +6,12 @@
 use super::{
     LoopAnswerArgs, LoopDirArgs, LoopStartArgs, Outcome, Verb,
     binding::{normalize_epic, with_forge},
-    read_file, write_atomic,
+    read_file,
+    watching::{agent_files, driver_transcript, session_dir_of},
+    write_atomic,
 };
 use larch_core::implement_epic::{
+    bindings::next_session,
     blocks, brief,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
     settings::{parse_protocol, protocol_setting},
@@ -118,6 +121,11 @@ pub fn start(args: &LoopStartArgs) -> Verb {
         env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
     let (protocol, template_path) =
         pin_protocol(&dir, Path::new(&root), |name| env::var(name).ok())?;
+    let transcript = if protocol == 2 {
+        Some(driver_transcript(args.transcript.as_deref())?)
+    } else {
+        None
+    };
     write_atomic(&dir.join("epic"), &format!("{epic}\n"))?;
     let steps = with_forge(&epic, async |forge, _| {
         let view = forge
@@ -131,6 +139,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
         &dir,
         protocol,
         &epic,
+        transcript.as_deref(),
         args.continuation.as_deref(),
         &steps,
         &template,
@@ -143,16 +152,30 @@ pub fn start(args: &LoopStartArgs) -> Verb {
 ///
 /// # Errors
 /// Fails on a file error or a template that does not fill.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each input is one fill of the session brief"
+)]
 pub fn prepare(
     dir: &Path,
     protocol: u8,
     epic: &str,
+    transcript: Option<&Path>,
     given: Option<&Path>,
     steps: &str,
     template: &str,
     scratch: &Path,
 ) -> Result<Vec<String>, String> {
-    let session = sessions(dir) + 1;
+    let session = transcript.map_or_else(
+        || sessions(dir) + 1,
+        |path| {
+            let agents = agent_files(&session_dir_of(path));
+            next_session(
+                sessions(dir),
+                agents.iter().map(|agent| agent.description.as_str()),
+            )
+        },
+    );
     let continuation = match given {
         Some(path) if session == 1 => path.display().to_string(),
         _ => {
@@ -194,6 +217,10 @@ pub fn prepare(
         ("answers", answers.clone()),
         ("handback", handback.display().to_string()),
         ("protocol", protocol.to_string()),
+        (
+            "transcript",
+            transcript.map_or_default(|path| path.display().to_string()),
+        ),
     ]
     .into_iter()
     .filter(|(key, _)| template.contains(&format!("{{{{{key}}}}}")))
@@ -206,6 +233,7 @@ pub fn prepare(
     let _ = writeln!(recorded, "{session}");
     write_atomic(&dir.join("sessions"), &recorded)?;
     let first = (protocol == 2).then(|| format!("protocol\t{protocol}"));
+    let transcript_line = transcript.map(|path| format!("transcript {}", path.display()));
     Ok(first
         .into_iter()
         .chain([
@@ -216,11 +244,12 @@ pub fn prepare(
             steps.to_owned(),
             format!("spend {spend}"),
             format!("description session {session}"),
-            format!(
-                "prompt {}",
-                brief::prompt_line(&brief_path.display().to_string())
-            ),
         ])
+        .chain(transcript_line)
+        .chain([format!(
+            "prompt {}",
+            brief::prompt_line(&brief_path.display().to_string())
+        )])
         .collect())
 }
 

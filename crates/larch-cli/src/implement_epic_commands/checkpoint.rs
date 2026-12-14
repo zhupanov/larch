@@ -4,13 +4,14 @@
 use super::{
     CheckpointArgs, FileArgs, Outcome, Run, RunArgs, StartRunArgs, Verb,
     binding::{normalize_epic, with_forge},
+    bindings::record_agents,
     read_file,
     steps::{add_question, epic_and_children, park, step_op},
-    watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, session_costs, trip_inputs},
+    watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, driver_transcript, session_costs, trip_inputs},
 };
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
-    cost::{context_line, measure, render_rows, tripwire},
+    cost::{context_line, measure, render_rows, transcript_line, tripwire},
     forge::{ChangeState, Closer, ForgeKind, Mergeability, RunForge},
     ops::Op,
     scheduler::waiting_line,
@@ -49,6 +50,11 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             }
             _ => {}
         }
+        let transcript = if args.protocol == 2 {
+            Some(driver_transcript(args.transcript.as_deref())?)
+        } else {
+            None
+        };
         let key = compact(&utc_now());
         let slug = epic.replace(['/', '#', '&', '!'], "-");
         let dir = args
@@ -61,6 +67,9 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
         run.write("protocol", &format!("{}\n", args.protocol))?;
+        if let Some(path) = &transcript {
+            run.write("transcript", &format!("{}\n", path.display()))?;
+        }
         let mut lines = vec![
             format!("run {}", dir.display()),
             format!("epic {epic} {}", forge.kind().as_str()),
@@ -244,8 +253,8 @@ fn costs(
 ) -> (String, Vec<String>, u8) {
     let (session, key) = run.session();
     let mut exit = 0;
-    let (rows, driver) = match session_costs(run, transcripts) {
-        Ok(found) => found,
+    let (rows, driver, dir) = match session_costs(run, transcripts) {
+        Ok(found) => (found.rows, found.driver, found.dir),
         Err(why) => {
             return (
                 String::new(),
@@ -329,11 +338,39 @@ fn costs(
     // `/audit-implement-epic` can tell a drain or a tripped tripwire later.
     costs_text.push_str(&context_line(tokens, over));
     costs_text.push('\n');
+    let binding = if run.protocol() == Ok(2) {
+        protocol_two_costs(run, &key, &rows, &dir, &mut costs_text)
+    } else {
+        None
+    };
     for line in lines.iter().skip(1) {
         costs_text.push_str(line);
         costs_text.push('\n');
     }
+    lines.extend(binding);
     (costs_text, lines, exit)
+}
+
+/// Protocol 2's part of the costs: the transcript's id in the comment, and
+/// the session's agents added to its binding. A binding that can't be
+/// updated is a line of the checkpoint's output, never a failed checkpoint.
+fn protocol_two_costs(
+    run: &Run,
+    key: &str,
+    rows: &[larch_core::implement_epic::cost::AgentRow],
+    dir: &std::path::Path,
+    costs_text: &mut String,
+) -> Option<String> {
+    if let Some(id) = dir.file_name().and_then(|name| name.to_str()) {
+        costs_text.push_str(&transcript_line(id));
+        costs_text.push('\n');
+    }
+    let agents = rows
+        .iter()
+        .map(|row| row.id.strip_prefix("agent-").unwrap_or(&row.id));
+    record_agents(key, &run.epic(), agents)
+        .err()
+        .map(|why| format!("binding refused {why}"))
 }
 
 /// Run one checkpoint (section 17).

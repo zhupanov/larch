@@ -8,6 +8,7 @@
 //! grammars. Only the session agent writes the state tables.
 
 pub mod binding;
+mod bindings;
 mod checkpoint;
 mod clone;
 mod landing;
@@ -179,6 +180,10 @@ pub struct StartRunArgs {
     /// The run's protocol; version 58's brief never passes it.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
     protocol: u8,
+    /// Protocol 2: the loop driver's transcript (`<id>.jsonl`), as
+    /// `loop-start` resolved it; else found by `CLAUDE_CODE_SESSION_ID`.
+    #[arg(long)]
+    transcript: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -517,6 +522,10 @@ pub struct LoopStartArgs {
     /// A continuation file for the first pass.
     #[arg(long)]
     continuation: Option<PathBuf>,
+    /// Protocol 2: the loop driver's transcript (`<id>.jsonl`); else found
+    /// by `CLAUDE_CODE_SESSION_ID`.
+    #[arg(long)]
+    transcript: Option<PathBuf>,
 }
 
 #[derive(Args)]

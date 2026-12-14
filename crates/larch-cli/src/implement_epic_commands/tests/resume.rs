@@ -99,6 +99,7 @@ mod resume_tests {
     #[test]
     fn a_partly_done_complete_umbrella_epic_resumes_without_redoing_closed_leaves() {
         let world = partly_done();
+        world.claude_session("0b6fd1c2");
         let closed_before = titles(&world, [2, 3]);
 
         let started = lines(start_run(&StartRunArgs {
@@ -106,6 +107,7 @@ mod resume_tests {
             epic: EPIC.to_owned(),
             session: 1,
             protocol: 1,
+            transcript: None,
         }));
         assert!(started.contains(&"state none".to_owned()), "{started:?}");
         let run_dir = started[0].strip_prefix("run ").expect("run line");
@@ -119,6 +121,7 @@ mod resume_tests {
             epic: EPIC.to_owned(),
             session: 1,
             protocol: 2,
+            transcript: None,
         }));
         let second_dir = second[0].strip_prefix("run ").expect("run line");
         assert_eq!(

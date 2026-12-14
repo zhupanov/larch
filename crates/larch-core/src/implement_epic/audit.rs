@@ -22,7 +22,9 @@ pub mod proposals;
 pub mod report;
 
 use super::blocks::{COMMENT_NAMES, parse_comment, parse_marker};
-use super::cost::{ROWS_HEADER, TripLine, parse_context_line, parse_trip_line};
+use super::cost::{
+    ROWS_HEADER, TripLine, parse_context_line, parse_transcript_line, parse_trip_line,
+};
 use super::forge::Comment;
 use super::table::one_line;
 use std::collections::BTreeMap;
@@ -335,6 +337,8 @@ pub struct Costs {
     /// The tripwire verdict; absent in blocks written before the line existed
     /// or by a late checkpoint.
     pub tripwire: Option<TripLine>,
+    /// The loop driver's transcript id; written under protocol 2 only.
+    pub transcript: Option<String>,
 }
 
 fn parse_row(line: &str) -> Option<CostRow> {
@@ -396,6 +400,8 @@ pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
             costs.context = Some(context);
         } else if let Some(trip) = parse_trip_line(line) {
             costs.tripwire = Some(trip);
+        } else if let Some(id) = parse_transcript_line(line) {
+            costs.transcript = Some(id.to_owned());
         } else {
             bad.push(line.to_owned());
         }
