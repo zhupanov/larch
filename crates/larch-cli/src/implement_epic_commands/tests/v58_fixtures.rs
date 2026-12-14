@@ -34,7 +34,7 @@ mod v58_fixture_tests {
         ops::ChildStatus,
         table::STATE_COLUMNS,
     };
-    use larch_test_support::{FakeChange, FakeIssue};
+    use larch_test_support::{FakeChange, FakeIssue, run_account};
     use serde_json::{Value, json};
     use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
@@ -568,6 +568,9 @@ mod v58_fixture_tests {
                     comments: comments_from(&issue["comments"]),
                     closer,
                     parent: optional(&issue["parent"]),
+                    author: Some(run_account()),
+                    edits: Vec::new(),
+                    edits_unreadable: false,
                 },
             );
         }
@@ -599,6 +602,8 @@ mod v58_fixture_tests {
                     queue: false,
                     merge_base: optional(&change["merge_base"]),
                     comments: comments_from(&change["comments"]),
+                    source_project: Some(text(&change["project"])),
+                    size: None,
                 },
             );
         }
