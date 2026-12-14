@@ -518,7 +518,7 @@ mod gating_tests {
         step.head = vec![HEAD.to_owned()];
         world
             .run
-            .save_table(&StateTable { steps: vec![step] })
+            .save_table(&StateTable::new(vec![step]))
             .expect("table");
         let lines = block_on(land(
             world.dyn_forge(),
