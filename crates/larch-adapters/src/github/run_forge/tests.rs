@@ -241,7 +241,7 @@ mod github_run_forge_tests {
         );
         assert_eq!(change.merge_base.as_deref(), Some("base123"));
         assert_eq!(
-            change.source_project, "",
+            change.source_project, None,
             "a deleted fork's source is unknown, not the target"
         );
         assert_eq!(
@@ -249,8 +249,9 @@ mod github_run_forge_tests {
                 .read_change("o/r#8")
                 .await
                 .expect("change")
-                .source_project,
-            "o/r"
+                .source_project
+                .as_deref(),
+            Some("o/r")
         );
         let denied = forge
             .merge("o/r#7", "abc1234", MergeMethod::Squash)
@@ -410,5 +411,399 @@ mod github_run_forge_tests {
                 .as_deref(),
             Some(&b"abc"[..])
         );
+    }
+
+    #[test]
+    fn accounts_and_issue_authors_map() {
+        let ann = Account {
+            id: "5".to_owned(),
+            login: "ann".to_owned(),
+        };
+        assert_eq!(
+            account(&json!({"id": 5, "login": "ann"})),
+            Some(ann.clone())
+        );
+        assert_eq!(
+            account(&json!({"databaseId": 5, "login": "ann"})),
+            Some(ann.clone())
+        );
+        assert_eq!(account(&json!({"id": 10137, "login": "ghost"})), None);
+        assert_eq!(account(&json!({"login": "ann"})), None);
+        assert_eq!(account(&Value::Null), None);
+        let issue = issue_view(&json!({"state": "open", "user": {"id": 5, "login": "ann"}}));
+        assert_eq!(issue.author, Some(ann));
+        let deleted =
+            issue_view(&json!({"state": "open", "user": {"id": 10137, "login": "ghost"}}));
+        assert_eq!(deleted.author, None);
+    }
+
+    #[test]
+    fn permission_answers_map_to_tiers() {
+        let answer = |role: &str, permission: &str, flags: &[&str]| {
+            let permissions = ["admin", "maintain", "push", "triage", "pull"]
+                .iter()
+                .map(|flag| ((*flag).to_owned(), json!(flags.contains(flag))))
+                .collect::<serde_json::Map<_, _>>();
+            json!({"permission": permission, "role_name": role, "user": {"permissions": permissions}})
+        };
+        let all = ["admin", "maintain", "push", "triage", "pull"];
+        assert_eq!(
+            permission_tier(&answer("admin", "admin", &all)),
+            AccessTier::Admin
+        );
+        assert_eq!(
+            permission_tier(&answer("maintain", "write", &all[1..])),
+            AccessTier::Maintain
+        );
+        assert_eq!(
+            permission_tier(&answer("write", "write", &all[2..])),
+            AccessTier::Write
+        );
+        assert_eq!(
+            permission_tier(&answer("triage", "read", &all[3..])),
+            AccessTier::Read
+        );
+        assert_eq!(
+            permission_tier(&answer("read", "read", &all[4..])),
+            AccessTier::Read
+        );
+        assert_eq!(
+            permission_tier(&answer(
+                "release-manager",
+                "write",
+                &["maintain", "push", "pull"]
+            )),
+            AccessTier::Maintain,
+            "a custom role takes the tier of its highest flag"
+        );
+        assert_eq!(
+            permission_tier(&json!({"permission": "write", "role_name": "maintain"})),
+            AccessTier::Maintain,
+            "the maintain role is not read from the `permission` field"
+        );
+        assert_eq!(
+            permission_tier(&answer("none", "none", &[])),
+            AccessTier::None
+        );
+    }
+
+    #[test]
+    fn content_edits_map_to_distinct_editors_oldest_first() {
+        assert_eq!(content_editors(CREATED, &[]).expect("never edited"), []);
+        let editors = content_editors(
+            CREATED,
+            &[
+                edit("2026-01-03T00:00:00Z", 1, "ann"),
+                edit("2026-01-02T00:00:00Z", 2, "bob"),
+                edit("2026-01-01T00:00:00Z", 1, "ann"),
+                edit(CREATED, 9, "zoe"),
+            ],
+        )
+        .expect("editors");
+        assert_eq!(
+            editors
+                .iter()
+                .map(|editor| editor.login.as_str())
+                .collect::<Vec<_>>(),
+            ["ann", "bob"]
+        );
+        assert_eq!(editors[1].id, "2");
+        for unnamed in [
+            json!({"editedAt": "2026-01-01T00:00:00Z", "editor": null}),
+            edit("2026-01-01T00:00:00Z", 10137, "ghost"),
+        ] {
+            assert!(
+                content_editors(CREATED, &[edit("2026-01-02T00:00:00Z", 1, "ann"), unnamed])
+                    .is_err()
+            );
+        }
+        for deleted_author in [
+            json!({"editedAt": CREATED, "editor": null}),
+            edit(CREATED, 10137, "ghost"),
+        ] {
+            let editors = content_editors(
+                CREATED,
+                &[edit("2026-01-02T00:00:00Z", 1, "ann"), deleted_author],
+            )
+            .expect("the original body is no edit");
+            assert_eq!(editors.len(), 1);
+            assert_eq!(editors[0].login, "ann");
+        }
+    }
+
+    #[test]
+    fn pull_answers_map_their_source_and_size() {
+        assert_eq!(
+            source_project(&json!({"head": {"repo": {"full_name": "o/r"}}})).as_deref(),
+            Some("o/r")
+        );
+        assert_eq!(
+            source_project(&json!({"head": {"repo": {"full_name": "fork/r"}}})).as_deref(),
+            Some("fork/r")
+        );
+        assert_eq!(source_project(&json!({"head": {"repo": null}})), None);
+        assert_eq!(
+            change_size_of(&json!({"additions": 12, "deletions": 3})),
+            Some(ChangeSize {
+                additions: 12,
+                deletions: 3
+            })
+        );
+        assert_eq!(
+            change_size_of(&json!({"additions": 12, "deletions": null})),
+            None
+        );
+        assert_eq!(change_size_of(&json!({})), None);
+    }
+
+    /// A service answering each request with the first unused scripted answer
+    /// for its method and path (404 when none is left), logging every
+    /// request as `METHOD path body`.
+    fn scripted(
+        answers: Vec<(&'static str, &'static str, u16, Value)>,
+    ) -> (
+        OctocrabGitHubService,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        use http_body_util::{BodyExt, Full};
+        use std::sync::{Arc, Mutex};
+        let answers = Arc::new(Mutex::new(answers));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&log);
+        let client = octocrab::OctocrabBuilder::new_empty()
+            .with_service(tower::service_fn(
+                move |request: http::Request<octocrab::OctoBody>| {
+                    let answers = Arc::clone(&answers);
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        let method = request.method().as_str().to_owned();
+                        let path = request.uri().path().to_owned();
+                        let body = request.into_body().collect().await.map_or_else(
+                            |_| String::new(),
+                            |body| String::from_utf8_lossy(&body.to_bytes()).into_owned(),
+                        );
+                        seen.lock()
+                            .expect("log")
+                            .push(format!("{method} {path} {body}"));
+                        let mut answers = answers.lock().expect("answers");
+                        let (status, body) = answers
+                            .iter()
+                            .position(|(m, p, _, _)| *m == method && *p == path)
+                            .map_or_else(
+                                || (404, json!({})),
+                                |index| {
+                                    let (_, _, status, body) = answers.remove(index);
+                                    (status, body)
+                                },
+                            );
+                        drop(answers);
+                        Ok::<_, std::convert::Infallible>(
+                            http::Response::builder()
+                                .status(status)
+                                .header("content-type", "application/json")
+                                .body(Full::new(bytes::Bytes::from(body.to_string())))
+                                .expect("response"),
+                        )
+                    }
+                },
+            ))
+            .with_auth(octocrab::AuthState::None)
+            .build()
+            .expect("client");
+        (OctocrabGitHubService::with_test_client(client), log)
+    }
+
+    fn edit(at: &str, id: u64, login: &str) -> Value {
+        json!({"editedAt": at, "editor": {"login": login, "databaseId": id}})
+    }
+
+    /// When the test issues were created; GitHub keeps each one's original
+    /// body as an edit at this time.
+    const CREATED: &str = "2025-12-31T00:00:00Z";
+
+    fn edits_page(nodes: &[Value], next: Option<&str>) -> Value {
+        json!({"data": {"repository": {"issue": {"createdAt": CREATED, "userContentEdits": {
+            "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+            "nodes": nodes
+        }}}}})
+    }
+
+    #[test]
+    fn the_account_and_tiers_use_the_documented_routes() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(account_and_tier_reads());
+    }
+
+    async fn account_and_tier_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(vec![
+            ("GET", "/user", 200, json!({"id": 5, "login": "run-bot"})),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
+                200,
+                json!({"permission": "write", "role_name": "maintain"}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
+                502,
+                json!({"message": "Bad Gateway"}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let me = forge.current_user().await.expect("user");
+        assert_eq!(me.login, "run-bot");
+        assert_eq!(forge.current_user().await.expect("kept"), me);
+        let ann = Account {
+            id: "1".to_owned(),
+            login: "ann".to_owned(),
+        };
+        assert_eq!(
+            forge.access_level("o/r", &ann).await.expect("tier"),
+            AccessTier::Maintain
+        );
+        let outage = forge
+            .access_level("o/r", &ann)
+            .await
+            .expect_err("a failed read is no tier");
+        assert_eq!(outage.kind, FailureKind::Other);
+        let log = log.lock().expect("log").clone();
+        assert_eq!(
+            log.iter()
+                .filter(|line| line.starts_with("GET /user "))
+                .count(),
+            1,
+            "the account is read once"
+        );
+    }
+
+    #[test]
+    fn editors_sources_and_sizes_use_the_documented_routes() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(editor_source_and_size_reads());
+    }
+
+    /// The answers `editor_source_and_size_reads` is scripted with.
+    fn editor_source_and_size_answers() -> Vec<(&'static str, &'static str, u16, Value)> {
+        vec![
+            (
+                "POST",
+                "/graphql",
+                200,
+                edits_page(
+                    &[
+                        edit("2026-01-03T00:00:00Z", 1, "ann"),
+                        edit("2026-01-02T00:00:00Z", 2, "bob"),
+                    ],
+                    Some("c1"),
+                ),
+            ),
+            (
+                "POST",
+                "/graphql",
+                200,
+                edits_page(
+                    &[
+                        edit("2026-01-01T00:00:00Z", 1, "ann"),
+                        edit(CREATED, 9, "zoe"),
+                    ],
+                    None,
+                ),
+            ),
+            ("POST", "/graphql", 200, edits_page(&[], None)),
+            (
+                "POST",
+                "/graphql",
+                200,
+                edits_page(
+                    &[
+                        edit("2026-01-01T00:00:00Z", 1, "ann"),
+                        json!({"editedAt": CREATED, "editor": null}),
+                    ],
+                    None,
+                ),
+            ),
+            (
+                "POST",
+                "/graphql",
+                200,
+                edits_page(
+                    &[json!({"editedAt": "2026-01-01T00:00:00Z", "editor": null})],
+                    None,
+                ),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/7",
+                200,
+                json!({"state": "open", "head": {"sha": "a", "ref": "b", "repo": {"full_name": "fork/r"}},
+                    "base": {"ref": "main"}}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/8",
+                200,
+                json!({"state": "open", "head": {"sha": "a", "ref": "b", "repo": null}, "base": {"ref": "main"}}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/pulls/7",
+                200,
+                json!({"additions": 12, "deletions": 3}),
+            ),
+            ("GET", "/repos/o/r/pulls/8", 200, json!({"additions": null})),
+        ]
+    }
+
+    async fn editor_source_and_size_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(editor_source_and_size_answers());
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let editors = forge.issue_editors("o/r#7").await.expect("editors");
+        assert_eq!(
+            editors
+                .iter()
+                .map(|editor| editor.login.as_str())
+                .collect::<Vec<_>>(),
+            ["ann", "bob"]
+        );
+        assert_eq!(forge.issue_editors("o/r#7").await.expect("unedited"), []);
+        assert_eq!(
+            forge
+                .issue_editors("o/r#7")
+                .await
+                .expect("a deleted author's original body is no edit")
+                .iter()
+                .map(|editor| editor.login.as_str())
+                .collect::<Vec<_>>(),
+            ["ann"]
+        );
+        assert!(forge.issue_editors("o/r#7").await.is_err());
+        let source =
+            |change: Result<ChangeRequest, Failure>| change.expect("change").source_project;
+        assert_eq!(
+            source(forge.read_change("o/r#7").await).as_deref(),
+            Some("fork/r")
+        );
+        assert_eq!(source(forge.read_change("o/r#8").await), None);
+        assert_eq!(
+            forge.change_size("o/r#7").await.expect("size"),
+            Some(ChangeSize {
+                additions: 12,
+                deletions: 3
+            })
+        );
+        assert_eq!(forge.change_size("o/r#8").await.expect("no figure"), None);
+        assert_eq!(forge.change_size("o/r#9").await.expect("failed read"), None);
+        let log = log.lock().expect("log").clone();
+        let pages = log
+            .iter()
+            .filter(|line| line.contains("userContentEdits"))
+            .collect::<Vec<_>>();
+        assert!(pages[0].contains(r#""c":null"#), "{}", pages[0]);
+        assert!(pages[1].contains(r#""c":"c1""#), "{}", pages[1]);
     }
 }

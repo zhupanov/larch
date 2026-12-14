@@ -407,7 +407,9 @@ pub async fn stack_change<F: RunForge + ?Sized>(
             };
             let Some(lower) = chain
                 .iter()
-                .find(|(source, branch, _)| source == project && *branch == view.base)
+                .find(|(source, branch, _)| {
+                    source.as_deref() == Some(project) && *branch == view.base
+                })
                 .map(|(_, _, lower)| lower.clone())
             else {
                 continue;

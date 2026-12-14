@@ -84,6 +84,9 @@ const MERGE_REQUEST_SET_DRAFT: &str = "mutation($path: ID!, $iid: String!, $draf
      mergeRequestSetDraft(input: { projectPath: $path, iid: $iid, draft: $draft }) { \
      mergeRequest { draft } errors } }";
 
+const MERGE_REQUEST_DIFF_STATS: &str = "query($path: ID!, $iid: String!) { \
+     project(fullPath: $path) { mergeRequest(iid: $iid) { diffStatsSummary { additions deletions } } } }";
+
 const NOT_FOUND_TEXT: &str = "does not exist or you don't have permission";
 /// GitLab's answer for a field its schema lacks, as GitLab before 18.3 answers
 /// `availableFeatures`.
@@ -994,6 +997,32 @@ impl GitLabClient {
             .pointer("/mergeRequest/draft")
             .and_then(Value::as_bool)
             .ok_or_else(|| malformed("GitLab returned no draft flag"))
+    }
+
+    /// A merge request's lines added and deleted, from `diffStatsSummary`;
+    /// `None` when GitLab gives no figure.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn merge_request_diff_stats(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Option<(u64, u64)>, GitLabError> {
+        let data = self
+            .graphql(
+                MERGE_REQUEST_DIFF_STATS,
+                json!({ "path": project.as_str(), "iid": iid.to_string() }),
+                Idempotency::Read,
+                cancellation,
+            )
+            .await?;
+        let figure = |name: &str| {
+            data.pointer(&format!("/project/mergeRequest/diffStatsSummary/{name}"))
+                .and_then(Value::as_u64)
+        };
+        Ok(figure("additions").zip(figure("deletions")))
     }
 
     /// The notes of one work item (an epic's comments), oldest first.

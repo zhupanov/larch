@@ -280,7 +280,7 @@ fn stack(forge: &FakeRunForge, upper: &str, upper_project: &str) -> Vec<StepPr> 
     {
         let mut state = forge.state();
         let lower = state.changes.get_mut("o/r#1").expect("lower");
-        upper_project.clone_into(&mut lower.source_project);
+        lower.source_project = Some(upper_project.to_owned());
         let item = state.changes.get_mut(upper).expect("upper");
         "a".clone_into(&mut item.base);
         item.state = ChangeState::Merged;

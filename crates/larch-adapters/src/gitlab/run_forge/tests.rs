@@ -195,4 +195,59 @@ mod gitlab_run_forge_tests {
         );
         assert!(file_content(&file("base64", "!!")).is_err());
     }
+
+    #[test]
+    fn access_levels_map_to_tiers() {
+        let tier = |level: u16| access_tier(GitLabAccessLevel(level));
+        assert_eq!(tier(5), AccessTier::None);
+        assert_eq!(tier(10), AccessTier::Read);
+        assert_eq!(tier(15), AccessTier::Read);
+        assert_eq!(tier(20), AccessTier::Read);
+        assert_eq!(tier(30), AccessTier::Write);
+        assert_eq!(tier(40), AccessTier::Maintain);
+        assert_eq!(tier(50), AccessTier::Admin);
+        assert!(AccessTier::None < AccessTier::Read && AccessTier::Maintain < AccessTier::Admin);
+        let user: larch_core::gitlab::GitLabUser =
+            serde_json::from_value(serde_json::json!({"id": 7, "username": "ann", "name": "Ann"}))
+                .expect("user");
+        assert_eq!(
+            account(&user),
+            Account {
+                id: "7".to_owned(),
+                login: "ann".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn description_changes_map_to_distinct_editors_in_note_order() {
+        use serde_json::json;
+        let note = |system: bool, body: &str, author: Value| json!({"id": 1, "body": body, "system": system, "author": author});
+        let user = |id: u64, name: &str| json!({"id": id, "username": name});
+        assert_eq!(description_editors(&[]).expect("never edited"), []);
+        let editors = description_editors(&[
+            note(true, "changed the description", user(1, "ann")),
+            note(false, "changed the description", user(3, "eve")),
+            note(true, "added ~bug label", user(4, "lin")),
+            note(true, "changed the description", user(2, "bob")),
+            note(true, "changed the description", user(1, "ann")),
+        ])
+        .expect("editors");
+        assert_eq!(
+            editors
+                .iter()
+                .map(|editor| editor.login.as_str())
+                .collect::<Vec<_>>(),
+            ["ann", "bob"]
+        );
+        for unnamed in [Value::Null, json!({"id": 9}), user(9, "")] {
+            assert!(
+                description_editors(&[note(true, "changed the description", unnamed)]).is_err()
+            );
+        }
+        assert!(
+            description_editors(&[note(true, "added ~bug label", Value::Null)]).is_ok(),
+            "only a description change must name its author"
+        );
+    }
 }
