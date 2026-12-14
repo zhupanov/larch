@@ -79,12 +79,10 @@ mod clone_tests {
         std::fs::create_dir_all(&dir).expect("run dir");
         let run = Run { dir };
         run.write("epic", &world.run.read("epic")).expect("epic");
-        run.save_table(&StateTable {
-            steps: vec![
-                Step::new("s1", StepKind::Issue, Some(&issue)),
-                Step::new("s2", StepKind::Issue, None),
-            ],
-        })
+        run.save_table(&StateTable::new(vec![
+            Step::new("s1", StepKind::Issue, Some(&issue)),
+            Step::new("s2", StepKind::Issue, None),
+        ]))
         .expect("table");
         Setup {
             world,

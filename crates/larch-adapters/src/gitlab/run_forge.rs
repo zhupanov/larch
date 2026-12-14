@@ -21,15 +21,16 @@ use larch_core::{
         GitLabAccessLevel, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus, GitLabError,
         GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
         GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
-        GitLabProjectPath, GitLabReference, GitLabState, GitLabStateEventInput,
+        GitLabProjectPath, GitLabReference, GitLabSquashOption, GitLabState, GitLabStateEventInput,
         GitLabWorkItemUpdate, classify_failure_reason,
     },
     implement_epic::{
         ci::{Check, CheckState, Conclusion, gitlab_fetch_failed},
         forge::{
-            AccessTier, Account, Branch, ChangeRequest, ChangeSize, ChangeState, Closer, Comment,
-            EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
-            RepoSettings, UpdateResult, cached_account,
+            AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
+            Comment, EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
+            RebaseResult, RebaseWait, RepoSettings, Review, ReviewKind, SourceClone, SquashPolicy,
+            UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -179,7 +180,8 @@ pub fn description_editors(notes: &[Value]) -> Result<Vec<Account>, Failure> {
     Ok(editors)
 }
 
-/// Map a merge request's detailed status.
+/// Map a merge request's detailed status. A blocking status's printed
+/// reason is the one protocol 1 prints.
 #[must_use]
 pub fn mergeability(status: &GitLabDetailedMergeStatus) -> Mergeability {
     use GitLabDetailedMergeStatus as S;
@@ -193,7 +195,119 @@ pub fn mergeability(status: &GitLabDetailedMergeStatus) -> Mergeability {
         | S::ApprovalsSyncing
         | S::CiMustPass
         | S::CiStillRunning => Mergeability::Pending,
-        other => Mergeability::ReviewRequired(format!("{other:?}").to_ascii_lowercase()),
+        other => Mergeability::ReviewRequired(Review::new(
+            review_kind(other),
+            format!("{other:?}").to_ascii_lowercase(),
+        )),
+    }
+}
+
+/// What review a blocking status owes: only `not_approved` is an approval.
+#[must_use]
+pub const fn review_kind(status: &GitLabDetailedMergeStatus) -> ReviewKind {
+    use GitLabDetailedMergeStatus as S;
+    match status {
+        S::NotApproved => ReviewKind::Approval,
+        S::DiscussionsNotResolved => ReviewKind::Thread,
+        S::RequestedChanges => ReviewKind::Changes,
+        _ => ReviewKind::Other,
+    }
+}
+
+/// A project's squash policy; GitLab's default is `default_off`.
+#[must_use]
+pub const fn squash_policy(option: Option<&GitLabSquashOption>) -> SquashPolicy {
+    match option {
+        Some(GitLabSquashOption::Always) => SquashPolicy::Always,
+        Some(GitLabSquashOption::DefaultOn) => SquashPolicy::DefaultOn,
+        Some(GitLabSquashOption::Never) => SquashPolicy::Never,
+        _ => SquashPolicy::DefaultOff,
+    }
+}
+
+/// An approvals answer; a missing endpoint (a paid feature) leaves both
+/// unknown, so the merge status alone decides.
+#[must_use]
+pub fn approvals(answer: Result<&larch_core::gitlab::GitLabApprovals, &GitLabError>) -> Approvals {
+    answer.map_or_else(
+        |_| Approvals::default(),
+        |approvals| Approvals {
+            left: Some(approvals.approvals_left),
+            approved: approvals.approved,
+        },
+    )
+}
+
+/// Follows a rebase asked for at `head` while the merge request's error was
+/// `before_error`.
+#[derive(Clone, Debug)]
+pub struct RebaseWatch {
+    head: String,
+    before_error: Option<String>,
+    /// A poll showed no error, so any error after it is new.
+    cleared: bool,
+    /// A poll showed the rebase in progress.
+    ran: bool,
+}
+
+impl RebaseWatch {
+    #[must_use]
+    pub fn new(head: &str, before_error: Option<&str>) -> Self {
+        Self {
+            head: head.to_owned(),
+            before_error: before_error
+                .filter(|error| !error.is_empty())
+                .map(str::to_owned),
+            cleared: false,
+            ran: false,
+        }
+    }
+
+    fn error(request: &GitLabMergeRequest) -> Option<&str> {
+        request
+            .merge_error
+            .as_deref()
+            .filter(|error| !error.is_empty())
+    }
+
+    /// Read one poll: `None` waits on.
+    pub fn poll(&mut self, request: &GitLabMergeRequest) -> Option<RebaseResult> {
+        if request.rebase_in_progress == Some(true) {
+            self.ran = true;
+            return None;
+        }
+        if let Some(head) = request.sha.as_deref().filter(|head| *head != self.head) {
+            return Some(RebaseResult::Rebased(head.to_owned()));
+        }
+        match Self::error(request) {
+            None => {
+                self.cleared = true;
+                None
+            }
+            Some(error) if self.cleared || Some(error) != self.before_error.as_deref() => {
+                Some(RebaseResult::Failed(error.to_owned()))
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// The result at the limit, from the last read.
+    #[must_use]
+    pub fn at_limit(&self, request: &GitLabMergeRequest) -> RebaseResult {
+        if request.rebase_in_progress == Some(true) {
+            return RebaseResult::Timeout("still being rebased".to_owned());
+        }
+        if let Some(error) = Self::error(request) {
+            return RebaseResult::Failed(error.to_owned());
+        }
+        RebaseResult::Timeout(
+            if self.ran {
+                "ran, and its head is unchanged"
+            } else {
+                "not started"
+            }
+            .to_owned(),
+        )
     }
 }
 
@@ -381,6 +495,12 @@ impl<'a> GitLabRunForge<'a> {
             .await
             .map_err(|error| failure(&error))?;
         let mut view = change_view(reference, &request);
+        if let Mergeability::ReviewRequired(review) = &mut view.mergeable
+            && review.kind == ReviewKind::Approval
+        {
+            // Only a 404 (no approvals endpoint) leaves the status alone to decide.
+            review.approvals_left = self.approvals_state(reference).await?.left;
+        }
         view.source_project = self.source_project(&project, &request).await;
         // Only a merge-commit project merges a head that lacks the target's
         // tip untested; larch reads no merged-results setting, so it treats
@@ -557,11 +677,12 @@ impl<'a> GitLabRunForge<'a> {
         reference: &str,
         head: &str,
         auto: bool,
+        squash: Option<bool>,
     ) -> Result<MergeResult, Failure> {
         let (project, iid) = issue_parts(reference)?;
         let options = GitLabMergeOptions {
             sha: head.to_owned(),
-            squash: None,
+            squash,
             should_remove_source_branch: None,
             auto_merge: auto,
         };
@@ -571,12 +692,13 @@ impl<'a> GitLabRunForge<'a> {
             .await
         {
             Ok(request) if auto && request.state != GitLabState::Merged => Ok(MergeResult::Queued),
-            Ok(request) => Ok(MergeResult::Merged(
-                request
+            Ok(request) => Ok(MergeResult::Merged {
+                commit: request
                     .merge_commit_sha
-                    .or(request.squash_commit_sha)
+                    .or_else(|| request.squash_commit_sha.clone())
                     .unwrap_or_else(|| head.to_owned()),
-            )),
+                squash_commit: request.squash_commit_sha,
+            }),
             Err(error) => Ok(match error.kind() {
                 GitLabErrorKind::HeadMismatch => MergeResult::HeadMoved,
                 GitLabErrorKind::NotMergeable => {
@@ -586,7 +708,7 @@ impl<'a> GitLabRunForge<'a> {
                         .await
                         .map_err(|error| failure(&error))?;
                     match mergeability(&request.detailed_merge_status) {
-                        Mergeability::ReviewRequired(why) => MergeResult::ReviewRequired(why),
+                        Mergeability::ReviewRequired(review) => MergeResult::ReviewRequired(review),
                         _ => MergeResult::Conflict(error.to_string()),
                     }
                 }
@@ -634,6 +756,72 @@ impl<'a> GitLabRunForge<'a> {
             GitLabRebaseOutcome::StillRunning => UpdateResult::Timeout,
         })
     }
+
+    async fn rebase_change(
+        &self,
+        reference: &str,
+        head: &str,
+        wait: RebaseWait,
+    ) -> Result<RebaseResult, Failure> {
+        let (project, iid) = issue_parts(reference)?;
+        let path = &project;
+        let read = move || async move {
+            self.client
+                .merge_request_with(path, iid, false, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))
+        };
+        let before = read().await?;
+        // A push since `head` would be checked and rebased in its place, and
+        // then offered as the rebase's own head.
+        if let Some(sha) = before.sha.as_deref().filter(|sha| *sha != head) {
+            return Err(Failure::new(
+                FailureKind::Conflict,
+                format!("{reference}'s head moved to {sha} before the rebase was asked for"),
+            ));
+        }
+        let tip = self
+            .client
+            .branch(&project, &before.target_branch, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+            .commit
+            .id;
+        let base = self
+            .client
+            .merge_base(&project, &tip, head, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        if base.as_deref() == Some(tip.as_str()) {
+            return Ok(RebaseResult::Current(head.to_owned()));
+        }
+        let mut watch = RebaseWatch::new(head, before.merge_error.as_deref());
+        if let Err(error) = self
+            .client
+            .rebase_merge_request(&project, iid, false, self.cancellation)
+            .await
+        {
+            // A rebase already running, or one that already moved the head,
+            // is waited for; any other refusal is an error.
+            let now = read().await?;
+            let busy = now.rebase_in_progress == Some(true)
+                || now.sha.as_deref().is_some_and(|sha| sha != head);
+            if !busy {
+                return Err(failure(&error));
+            }
+        }
+        let mut last = before;
+        for _ in 0..wait.polls() {
+            if wait.poll_seconds > 0 {
+                tokio::time::sleep(Duration::from_secs(wait.poll_seconds)).await;
+            }
+            last = read().await?;
+            if let Some(result) = watch.poll(&last) {
+                return Ok(result);
+            }
+        }
+        Ok(watch.at_limit(&last))
+    }
 }
 
 /// Map a merge request to the run's view.
@@ -660,6 +848,11 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         mergeable: mergeability(&request.detailed_merge_status),
         queue: false,
         merge_base: request.base_sha().map(str::to_owned),
+        squash: request.squash,
+        squash_on_merge: request.squash_on_merge,
+        checking: request.detailed_merge_status.class()
+            == larch_core::gitlab::GitLabMergeStatusClass::Transient,
+        not_ready: request.detailed_merge_status == GitLabDetailedMergeStatus::DraftStatus,
         source_project: None,
     }
 }
@@ -1091,6 +1284,7 @@ impl GitLabRunForge<'_> {
             requires_checks: settings.only_allow_merge_if_pipeline_succeeds,
             merge_without_checks: !settings.only_allow_merge_if_pipeline_succeeds,
             clone_url: format!("{}/{project_path}.git", self.origin()),
+            squash: squash_policy(settings.squash_option.as_ref()),
         })
     }
 
@@ -1117,12 +1311,87 @@ impl GitLabRunForge<'_> {
         change: &str,
         head: &str,
         _method: MergeMethod,
+        squash: Option<bool>,
     ) -> Result<MergeResult, Failure> {
-        self.merge_change(change, head, false).await
+        self.merge_change(change, head, false, squash).await
+    }
+
+    async fn set_squash(&self, change: &str, on: bool) -> Result<(), Failure> {
+        let (project, iid) = issue_parts(change)?;
+        self.client
+            .set_merge_request_squash(&project, iid, on, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(&error))
+    }
+
+    async fn rebase(
+        &self,
+        change: &str,
+        head: &str,
+        wait: RebaseWait,
+    ) -> Result<RebaseResult, Failure> {
+        self.rebase_change(change, head, wait).await
+    }
+
+    async fn recheck_mergeability(&self, change: &str) -> Result<(), Failure> {
+        let (project, iid) = issue_parts(change)?;
+        // GitLab may ignore the request; the next read says what came of it.
+        let _ = self
+            .client
+            .merge_request_with(&project, iid, true, self.cancellation)
+            .await;
+        Ok(())
+    }
+
+    async fn approvals_state(&self, change: &str) -> Result<Approvals, Failure> {
+        let (project, iid) = issue_parts(change)?;
+        match self
+            .client
+            .merge_request_approvals(&project, iid, self.cancellation)
+            .await
+        {
+            Err(error) if error.kind() != GitLabErrorKind::NotFoundOrNoAccess => {
+                Err(failure(&error))
+            }
+            answer => Ok(approvals(answer.as_ref())),
+        }
+    }
+
+    async fn source_clone(&self, change: &str) -> Result<SourceClone, Failure> {
+        let (project, iid) = issue_parts(change)?;
+        let request = self
+            .client
+            .merge_request(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let source = match request.source_project_id {
+            Some(id) => self.client.project_by_id(id, self.cancellation).await,
+            None => self.client.project(&project, self.cancellation).await,
+        }
+        .map_err(|error| failure(&error))?;
+        let clone_url = source
+            .http_url_to_repo
+            .clone()
+            .unwrap_or_else(|| format!("{}/{}.git", self.origin(), source.path_with_namespace));
+        // The default-branch guard needs the real name, never a guess.
+        let default_branch = source
+            .default_branch
+            .filter(|branch| !branch.is_empty())
+            .ok_or_else(|| {
+                Failure::new(
+                    FailureKind::Other,
+                    format!("{} names no default branch", source.path_with_namespace),
+                )
+            })?;
+        Ok(SourceClone {
+            clone_url,
+            default_branch,
+        })
     }
 
     async fn enqueue(&self, change: &str, head: &str) -> Result<MergeResult, Failure> {
-        self.merge_change(change, head, true).await
+        self.merge_change(change, head, true, None).await
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

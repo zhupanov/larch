@@ -145,9 +145,7 @@ mod tests {
         let mut done = Step::new("4", StepKind::Issue, Some("o/r#4"));
         done.state = StepState::Done;
         let unadopted = Step::new("5", StepKind::Issue, Some("o/r#5"));
-        let table = StateTable {
-            steps: vec![doing, todo, early, done, unadopted],
-        };
+        let table = StateTable::new(vec![doing, todo, early, done, unadopted]);
         let children = vec![
             child("o/r#1", true, Some(ChildStatus::ToDo)),
             child("o/r#2", true, Some(ChildStatus::ToDo)),
@@ -156,11 +154,7 @@ mod tests {
             child("o/r#8", true, Some(ChildStatus::InProgress)),
             child("o/r#9", true, None),
         ];
-        let found = vec![FoundRow {
-            issue: "o/r#7".to_owned(),
-            step: "1".to_owned(),
-            bug_of: None,
-        }];
+        let found = vec![FoundRow::new("o/r#7", "1", None)];
         let moved = vec![MovedRow {
             issue: "o/r#9".to_owned(),
             to: None,

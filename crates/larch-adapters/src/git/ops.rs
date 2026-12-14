@@ -847,6 +847,11 @@ pub enum MergeRequest {
     FastForward {
         target: GitRef,
     },
+    /// A merge commit even where a fast-forward would do, with `message`.
+    NoFastForward {
+        theirs: GitRef,
+        message: OsString,
+    },
     Abort,
 }
 impl MergeRequest {
@@ -870,6 +875,16 @@ impl MergeRequest {
             }
             Self::FastForward { target } => {
                 vec!["--ff-only".into(), target.as_os_str().into()]
+            }
+            Self::NoFastForward { theirs, message } => {
+                reject_value(message)?;
+                vec![
+                    "--no-ff".into(),
+                    "--no-edit".into(),
+                    "-m".into(),
+                    message.clone(),
+                    theirs.as_os_str().into(),
+                ]
             }
             Self::Abort => vec!["--abort".into()],
         })

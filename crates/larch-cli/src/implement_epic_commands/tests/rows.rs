@@ -297,6 +297,7 @@ mod rows_tests {
         fs::write(dir.path().join("epic"), "o/r#1\n").expect("epic");
         let table = StateTable {
             steps: vec![Step::new("7", StepKind::Issue, Some("o/r#7"))],
+            protocol: 1,
         };
         fs::write(dir.path().join("state.tsv"), table.render()).expect("table");
         dir

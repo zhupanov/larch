@@ -130,9 +130,7 @@ mod audit_tests {
         s2.state = StepState::Review;
         s2.rounds = 1;
         s2.red_after = 1;
-        StateTable {
-            steps: vec![s1, s2],
-        }
+        StateTable::new(vec![s1, s2])
     }
 
     /// Three sessions: S1 drained with s1 and s2 under way, S2 broke (its costs
@@ -486,9 +484,11 @@ mod audit_tests {
         let mut comments = Vec::new();
         post(&mut comments, K1, &blocks(K1, 2, &[], &[]));
         let mut epic = facts(true);
-        epic.state = Some(StateTable {
-            steps: vec![Step::new("2", StepKind::Reformat, Some("a/app#9"))],
-        });
+        epic.state = Some(StateTable::new(vec![Step::new(
+            "2",
+            StepKind::Reformat,
+            Some("a/app#9"),
+        )]));
         let report = render(&comments, &epic);
         assert!(report.contains("| run | 3.50 | 3.50 |"), "{report}");
         assert!(!report.contains("| reformat |"), "{report}");

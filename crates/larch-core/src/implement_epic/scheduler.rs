@@ -33,10 +33,10 @@ pub fn held(waiting: &[WaitingRow]) -> BTreeSet<&str> {
     held
 }
 
-fn landed(table: &StateTable, names: &[String]) -> bool {
-    names
-        .iter()
-        .all(|name| table.get(name).is_some_and(|step| step.state.is_landed()))
+/// Whether every `blocked_by` or `merge_after` item is freed
+/// ([`StateTable::freed`]).
+fn freed(table: &StateTable, items: &[String]) -> bool {
+    items.iter().all(|item| table.freed(item))
 }
 
 /// Run the scheduler.
@@ -67,9 +67,9 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
             continue;
         }
         let context = StepContext {
-            ready: landed(table, &step.blocked_by) && !held.contains(name),
+            ready: freed(table, &step.blocked_by) && !held.contains(name),
             held: held.contains(name),
-            landable: landed(table, &step.merge_after),
+            landable: freed(table, &step.merge_after),
         };
         if let Some(line) = action(step, context, inputs.draining, &mut slots) {
             acted |= !line.starts_with("close ");
@@ -195,14 +195,12 @@ mod tests {
     }
 
     fn diamond() -> StateTable {
-        StateTable {
-            steps: vec![
-                step("1", StepKind::Issue, StepState::Todo, "-"),
-                step("2", StepKind::Issue, StepState::Todo, "1"),
-                step("3", StepKind::Issue, StepState::Todo, "1"),
-                step("4", StepKind::Issue, StepState::Todo, "2,3"),
-            ],
-        }
+        StateTable::new(vec![
+            step("1", StepKind::Issue, StepState::Todo, "-"),
+            step("2", StepKind::Issue, StepState::Todo, "1"),
+            step("3", StepKind::Issue, StepState::Todo, "1"),
+            step("4", StepKind::Issue, StepState::Todo, "2,3"),
+        ])
     }
 
     #[test]
@@ -226,15 +224,13 @@ mod tests {
 
     #[test]
     fn the_slot_limit_counts_running_agents() {
-        let table = StateTable {
-            steps: vec![
-                step("a", StepKind::Issue, StepState::Doing, "-"),
-                step("b", StepKind::Issue, StepState::Todo, "-"),
-                step("c", StepKind::Issue, StepState::Review, "-"),
-                step("d", StepKind::Chore, StepState::Todo, "-"),
-                step("e", StepKind::Reformat, StepState::Todo, "-"),
-            ],
-        };
+        let table = StateTable::new(vec![
+            step("a", StepKind::Issue, StepState::Doing, "-"),
+            step("b", StepKind::Issue, StepState::Todo, "-"),
+            step("c", StepKind::Issue, StepState::Review, "-"),
+            step("d", StepKind::Chore, StepState::Todo, "-"),
+            step("e", StepKind::Reformat, StepState::Todo, "-"),
+        ]);
         assert_eq!(
             run(&table, &[], &["a"], 2),
             ["start b issue", "chore d", "reformat e", "go"]
@@ -278,13 +274,11 @@ mod tests {
 
     #[test]
     fn person_steps_and_drain() {
-        let table = StateTable {
-            steps: vec![
-                step("p1", StepKind::Person, StepState::Todo, "-"),
-                step("x", StepKind::Issue, StepState::Todo, "-"),
-                step("y", StepKind::Issue, StepState::Agreed, "-"),
-            ],
-        };
+        let table = StateTable::new(vec![
+            step("p1", StepKind::Person, StepState::Todo, "-"),
+            step("x", StepKind::Issue, StepState::Todo, "-"),
+            step("y", StepKind::Issue, StepState::Agreed, "-"),
+        ]);
         let person = WaitingRow {
             kind: WaitingKind::Person,
             reference: "p1".to_owned(),
@@ -316,9 +310,7 @@ mod tests {
 
     #[test]
     fn a_run_without_skill_steps_fails_on_one() {
-        let table = StateTable {
-            steps: vec![step("s", StepKind::Skill, StepState::Todo, "-")],
-        };
+        let table = StateTable::new(vec![step("s", StepKind::Skill, StepState::Todo, "-")]);
         let result = next(Inputs {
             table: &table,
             waiting: &[],
@@ -329,5 +321,56 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(run(&table, &[], &[], 12), ["start s skill", "go"]);
+    }
+
+    #[test]
+    fn agreed_items_free_on_agreement_and_plain_ones_on_merge() {
+        let mut table = StateTable::new(vec![
+            step("A", StepKind::Issue, StepState::Review, "-"),
+            step("C", StepKind::Issue, StepState::Todo, "A:agreed"),
+        ]);
+        table.protocol = 2;
+        table.validate().expect("valid");
+        assert_eq!(run(&table, &[], &["A"], 12), ["wait"]);
+        table.steps[0].state = StepState::Agreed;
+        assert_eq!(
+            run(&table, &[], &["A"], 12),
+            ["start C issue", "go"],
+            "C starts once A is agreed"
+        );
+
+        // C's landing waits for A's agreement, or for A's merge.
+        table.steps[1].state = StepState::Agreed;
+        table.steps[1].merge_after = vec!["A:agreed".to_owned()];
+        assert_eq!(run(&table, &[], &[], 12), ["land A", "land C", "go"]);
+        table.steps[1].merge_after = vec!["A".to_owned()];
+        assert_eq!(run(&table, &[], &[], 12), ["land A", "go"]);
+        table.steps[0].state = StepState::Merged;
+        assert_eq!(run(&table, &[], &[], 12), ["close A", "land C", "go"]);
+
+        // A dropped blocker frees nothing.
+        table.steps[0].state = StepState::Dropped;
+        table.steps[1].state = StepState::Todo;
+        table.steps[1].merge_after.clear();
+        assert_eq!(run(&table, &[], &[], 12), ["blocked"]);
+        table.steps[1].blocked_by = vec!["A".to_owned()];
+        assert_eq!(run(&table, &[], &[], 12), ["blocked"]);
+    }
+
+    #[test]
+    fn an_author_row_keeps_its_step_from_landing() {
+        let mut table = StateTable::new(vec![step("s4", StepKind::Issue, StepState::Agreed, "-")]);
+        table.protocol = 2;
+        let author = WaitingRow {
+            kind: WaitingKind::Author,
+            reference: "o/r#12".to_owned(),
+            holds: vec!["s4".to_owned()],
+            since: "t".to_owned(),
+            why: String::new(),
+        };
+        assert_eq!(
+            run(&table, &[author], &[], 12),
+            ["waiting author o/r#12 s4 t -", "blocked"]
+        );
     }
 }

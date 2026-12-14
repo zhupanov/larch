@@ -151,34 +151,28 @@ mod tests {
     #[test]
     fn faults_refuse_the_draft() {
         let chores: BTreeSet<String> = ["o/r#5".to_owned()].into();
-        let mut table = StateTable {
-            steps: vec![
-                step("1", StepKind::Issue, "o/r#1"),
-                step("2", StepKind::Chore, "o/r#2"),
-                step("3", StepKind::Issue, "o/r#5"),
-                step("4", StepKind::Skill, "o/r#6"),
-            ],
-        };
+        let mut table = StateTable::new(vec![
+            step("1", StepKind::Issue, "o/r#1"),
+            step("2", StepKind::Chore, "o/r#2"),
+            step("3", StepKind::Issue, "o/r#5"),
+            step("4", StepKind::Skill, "o/r#6"),
+        ]);
         table.steps[0].blocked_by = vec!["9".to_owned()];
         let verdict = check(&table, &chores, true, true);
         assert_eq!(verdict.faults.len(), 5, "{verdict:?}");
-        let clean = StateTable {
-            steps: vec![
-                step("1", StepKind::Issue, "o/r#1"),
-                step("c", StepKind::Chore, "o/r#5"),
-            ],
-        };
+        let clean = StateTable::new(vec![
+            step("1", StepKind::Issue, "o/r#1"),
+            step("c", StepKind::Chore, "o/r#5"),
+        ]);
         assert_eq!(check(&clean, &chores, false, false), DraftCheck::default());
     }
 
     #[test]
     fn cross_repo_steps_warn() {
-        let mut table = StateTable {
-            steps: vec![
-                step("1", StepKind::Issue, "o/r#1"),
-                step("2", StepKind::Issue, "o/s#2"),
-            ],
-        };
+        let mut table = StateTable::new(vec![
+            step("1", StepKind::Issue, "o/r#1"),
+            step("2", StepKind::Issue, "o/s#2"),
+        ]);
         table.steps[0].mr = vec!["o/s#7".to_owned()];
         table.steps[1].note = "also fix o/r#9 in o/r and o/s".to_owned();
         let verdict = check(&table, &BTreeSet::new(), false, false);

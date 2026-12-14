@@ -105,7 +105,7 @@ fn add_logs(
                 line: log_line(now, "escalate", &format!("held for {reference}: {why}")),
             })
             .collect(),
-        WaitingKind::Approval => Vec::new(),
+        WaitingKind::Approval | WaitingKind::Author => Vec::new(),
     }
 }
 
