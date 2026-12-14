@@ -41,7 +41,9 @@ pub use issue_forge::{
     serve_gitlab,
 };
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
-pub use run_forge::{FakeChange, FakeIssue, FakeRunForge, FakeState, run_account};
+pub use run_forge::{
+    BodyEdit, FakeChange, FakeIssue, FakeRunForge, FakeState, LostWrite, run_account,
+};
 pub use run_log::{
     DurabilityState, LocalObjectStore, ObjectMetadata, ObjectStoreError, ObjectStoreErrorKind,
     ParityDifference, ReportSnapshot, ReportingParityOracle, RunLogFixture, RunLogSnapshot,

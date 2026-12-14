@@ -3,7 +3,7 @@
 //! the default, and a malformed value is refused rather than guessed.
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 13] = [
+pub const SETTINGS: [(&str, &str); 14] = [
     ("AGENTS", "12"),
     ("TRIPWIRE", "20"),
     ("TRIPWIRE_STEPS", "3"),
@@ -17,6 +17,7 @@ pub const SETTINGS: [(&str, &str); 13] = [
     ("LAND_LOCKS", "$TMPDIR/implement-epic-locks.<uid>"),
     ("SKILL_BUGS_REPO", "-"),
     ("PROTOCOL", "1"),
+    ("LOOP_PID", "-"),
 ];
 
 /// The environment prefix of every setting.
@@ -57,6 +58,11 @@ pub mod limits {
     pub const LOCAL_COMMAND_SECONDS: u64 = 170;
     /// A driver costs line is written at most this often, plus the last one.
     pub const DRIVER_LINE_SECONDS: i64 = 600;
+    /// An epic's write lock (protocol 2): the longest wait for it, its poll,
+    /// and the reads of a body that changed before the write gives up.
+    pub const EPIC_LOCK_WAIT_SECONDS: u64 = 300;
+    pub const EPIC_LOCK_POLL_SECONDS: u64 = 1;
+    pub const EPIC_WRITE_TRIES: u32 = 5;
 }
 
 /// The resolved settings of one run.
@@ -201,6 +207,27 @@ pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, S
         })
 }
 
+/// The loop's process from `LOOP_PID`: `None` when unset or blank, so larch
+/// finds it itself.
+///
+/// Kept apart from [`Settings`] because only `loop-start` and `loop-end`
+/// read it.
+///
+/// # Errors
+/// Refuses anything but a positive process id.
+pub fn loop_pid_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<Option<u32>, String> {
+    lookup(&format!("{ENV_PREFIX}LOOP_PID"))
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            text.parse::<u32>()
+                .ok()
+                .filter(|pid| *pid > 0)
+                .ok_or_else(|| format!("{ENV_PREFIX}LOOP_PID must be a process id"))
+        })
+        .transpose()
+}
+
 /// Parse `12`, `12.5`, or `$12.50` into cents.
 #[must_use]
 pub fn parse_dollars(text: &str) -> Option<u64> {
@@ -256,7 +283,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 13);
+        assert_eq!(SETTINGS.len(), 14);
     }
 
     #[test]
@@ -308,6 +335,27 @@ mod tests {
         // The other settings never read it, so a malformed value fails no other verb.
         assert_eq!(
             Settings::from_lookup(lookup(&[("PROTOCOL", "3")])),
+            Ok(Settings::default())
+        );
+    }
+
+    #[test]
+    fn loop_pid_setting_takes_a_process_id() {
+        assert_eq!(loop_pid_setting(lookup(&[])), Ok(None));
+        assert_eq!(loop_pid_setting(lookup(&[("LOOP_PID", " ")])), Ok(None));
+        assert_eq!(
+            loop_pid_setting(lookup(&[("LOOP_PID", "42")])),
+            Ok(Some(42))
+        );
+        for value in ["x", "0", "-1", "4.2"] {
+            assert_eq!(
+                loop_pid_setting(lookup(&[("LOOP_PID", value)])),
+                Err(format!("{ENV_PREFIX}LOOP_PID must be a process id")),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            Settings::from_lookup(lookup(&[("LOOP_PID", "x")])),
             Ok(Settings::default())
         );
     }

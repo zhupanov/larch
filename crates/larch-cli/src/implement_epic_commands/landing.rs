@@ -4,6 +4,7 @@
 use super::{
     CiWaitArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
+    locks::{lock_dir, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, Workspace},
     steps::step_op,
@@ -11,18 +12,14 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{ChangeState, ForgeKind, MergeResult, Mergeability, RunForge, UpdateResult},
-    landing::{Outcome as Landing, lock_line, lock_name, lock_pid, merge_methods, same_change},
+    landing::{Outcome as Landing, lock_line, lock_name, merge_methods, same_change},
     ops::{Op, write_heads},
     settings::{MergeMethod, Settings, limits},
     table::{Step, StepState, project_of},
     utc_now, waiting,
 };
 use std::fmt::Write as _;
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 /// The result of waiting for CI on one commit.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -121,70 +118,6 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
         let result = ci_wait(forge, pace, &args.pr, &args.head).await?;
         Ok(Outcome::ok(result.lines))
     })
-}
-
-/// The current user's id: the owner of the run directory this process made.
-fn uid(run: &Run) -> u32 {
-    use std::os::unix::fs::MetadataExt as _;
-    fs::metadata(&run.dir).map_or(0, |metadata| metadata.uid())
-}
-
-/// The machine-wide lock directory.
-fn lock_dir(settings: &Settings, run: &Run) -> PathBuf {
-    if let Some(dir) = &settings.land_locks {
-        return PathBuf::from(dir);
-    }
-    let base = std::env::var("TMPDIR")
-        .ok()
-        .filter(|dir| !dir.is_empty())
-        .unwrap_or_else(|| "/tmp".to_owned());
-    PathBuf::from(base).join(format!("implement-epic-locks.{}", uid(run)))
-}
-
-pub(super) fn alive(pid: u32) -> bool {
-    i32::try_from(pid)
-        .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok())
-}
-
-/// Try once to take `path`: create it, or take it over from a dead holder by
-/// an atomic rename. Returns whether this process now holds it.
-pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
-    // The lock appears whole: its line is written first, then hard-linked in.
-    let temporary = path.with_extension(format!("new-{}", std::process::id()));
-    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
-    match linked {
-        Ok(()) => return Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    }
-    let holder = fs::read_to_string(path).unwrap_or_default();
-    if lock_pid(&holder).is_some_and(alive) {
-        return Ok(false);
-    }
-    // Take over a dead holder's lock: only one process renames it away, and
-    // every process then competes again to create it.
-    let stale = path.with_extension(format!("stale-{}", std::process::id()));
-    if fs::rename(path, &stale).is_ok() {
-        if lock_pid(&fs::read_to_string(&stale).unwrap_or_default()).is_some_and(alive) {
-            let _ = fs::rename(&stale, path);
-            return Ok(false);
-        }
-        let _ = fs::remove_file(&stale);
-    }
-    let temporary = path.with_extension(format!("new-{}", std::process::id()));
-    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
-    Ok(linked.is_ok())
-}
-
-/// Remove a lock only when this landing holds it.
-pub(super) fn unlock(path: &Path, line: &str) {
-    if fs::read_to_string(path).unwrap_or_default() == line {
-        let _ = fs::remove_file(path);
-    }
 }
 
 /// Hold the machine-wide lock of one repository, logging a note every 5
@@ -715,7 +648,7 @@ async fn land_locked(
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("forge");
-    let lock = lock_dir(&settings, run).join(lock_name(host, &project));
+    let lock = lock_dir(&settings, &run.dir).join(lock_name(host, &project));
     acquire(pace, run, &step.name, &lock, line).await?;
     let result = land_held(forge, pace, run, workspace, step, settings).await;
     unlock(&lock, line);

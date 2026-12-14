@@ -11,6 +11,7 @@ pub mod binding;
 mod checkpoint;
 mod clone;
 mod landing;
+mod locks;
 mod looping;
 mod rows;
 mod scripted;

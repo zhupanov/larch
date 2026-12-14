@@ -424,7 +424,7 @@ pub fn claim_script(run: &Run, name: &str) -> Result<Option<ScriptClaim>, String
     let path = run.step_dir(name)?.join(SCRIPT_LOCK);
     let line =
         larch_core::implement_epic::landing::lock_line(std::process::id(), name, &run.epic());
-    if super::landing::try_lock(&path, &line)? {
+    if super::locks::try_lock(&path, &line)? {
         Ok(Some(ScriptClaim { path, line }))
     } else {
         Ok(None)
@@ -442,7 +442,7 @@ pub struct ScriptClaim {
 
 impl Drop for ScriptClaim {
     fn drop(&mut self) {
-        super::landing::unlock(&self.path, &self.line);
+        super::locks::unlock(&self.path, &self.line);
     }
 }
 

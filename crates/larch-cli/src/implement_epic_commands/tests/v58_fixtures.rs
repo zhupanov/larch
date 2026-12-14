@@ -15,7 +15,7 @@
 //! changed after version 58 (`start-run` is parsed from its version-58
 //! arguments), so it compiles on both trees.
 #[cfg(test)]
-mod v58_fixture_tests {
+pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names};
     use crate::audit_implement_epic_commands::{CollectArgs, collect};
     use crate::implement_epic_commands::{
@@ -46,7 +46,12 @@ mod v58_fixture_tests {
         args: StartRunArgs,
     }
 
-    fn start_run_v58(scratch: &Path, epic: &str, session: u32, extra: &[&str]) -> StartRunArgs {
+    pub(in crate::implement_epic_commands::tests) fn start_run_v58(
+        scratch: &Path,
+        epic: &str,
+        session: u32,
+        extra: &[&str],
+    ) -> StartRunArgs {
         let scratch = scratch.display().to_string();
         let session = session.to_string();
         let mut argv = vec![
@@ -74,7 +79,10 @@ mod v58_fixture_tests {
         }
     }
 
-    fn fixture_dir(kind: ForgeKind, epic: &str) -> PathBuf {
+    pub(in crate::implement_epic_commands::tests) fn fixture_dir(
+        kind: ForgeKind,
+        epic: &str,
+    ) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/implement-epic/v58")
             .join(kind_name(kind))
@@ -529,7 +537,7 @@ mod v58_fixture_tests {
     }
 
     /// A fresh world on the frozen fake forge.
-    fn load(kind: ForgeKind, dir: &Path) -> World {
+    pub(in crate::implement_epic_commands::tests) fn load(kind: ForgeKind, dir: &Path) -> World {
         let n = names(kind);
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect(name);
         let epic_body = read("epic.txt");

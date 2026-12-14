@@ -134,7 +134,8 @@ mod protocol_tests {
             "an epic with no state block may start under protocol 2"
         );
 
-        // Protocol 2's first checkpoint writes `Protocol: 2` first in the block.
+        // Protocol 2's first checkpoint writes `Protocol: 2` first in the
+        // block, past the hidden writer line (#9144).
         world.run.write("protocol", "2\n").expect("protocol");
         let table = StateTable::new(vec![Step::new(
             "s1",
@@ -146,7 +147,13 @@ mod protocol_tests {
         assert!(written[0].starts_with("checkpoint "), "{written:?}");
         let good = body(&world, n.epic);
         let state = blocks::read_block(&good, "state").expect("state block");
-        assert!(state.starts_with("Protocol: 2\n"), "{state}");
+        assert!(
+            state.starts_with(&format!(
+                "{}\nProtocol: 2\n",
+                blocks::writer_line("20260101T000000Z", "2026-01-01T00:00:00Z")
+            )),
+            "{state}"
+        );
         assert_eq!(steps_line(&good, 2), Ok("steps 1 0 0 0 0 0 1 0".to_owned()));
 
         // A protocol-1 session is refused on protocol-2 records, writing nothing.
