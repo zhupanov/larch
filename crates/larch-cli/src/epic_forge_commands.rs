@@ -22,13 +22,17 @@
 //! records are untrusted data: they are hashed, compared, and re-rendered,
 //! never interpreted.
 
+mod proposal;
+
+pub use proposal::{RECOVERY_WINDOW, github_resume, github_sync};
+
 use crate::{
     epic_commands::{
         RECORD_MODE, StandardRoot, has_required, help_requested, load_record, parse_values,
         persist_record, publish, refuse_with_usage,
     },
     github_repository_resolution::{RemoteRepoResult, repository_ref, resolve_remote_repo},
-    github_service::{ServiceFailure, with_github_service},
+    github_service::{ServiceFailure, with_github_service_policy},
     gitlab_service::{current_gitlab_origin, with_gitlab_client},
     issue_mutation_support::authorization_request,
     issue_wire_commands::named_block_mutation_request,
@@ -42,22 +46,21 @@ use larch_adapters::{
     runtime::Cancellation,
 };
 use larch_core::{
-    CandidateIssue, DescriptionWriter, EPIC_PROPOSAL_BLOCK_MARKER, EpicSnapshot, ExpectedLeaf,
-    LeafState, ProcessCancellation, ProposalRecord, RemoteLeaf, check_shared_description_write,
-    compose_gitlab_epic_description, emit_kv,
+    DescriptionWriter, EpicSnapshot, ExpectedLeaf, LeafState, ProcessCancellation, ProposalRecord,
+    check_shared_description_write, compose_gitlab_epic_description, emit_kv,
     epic_forge::{
         EpicChildren, EpicForge, EpicForgeError, EpicForgeErrorKind, ForgeProject, ItemState,
     },
-    epic_proposal_block, first_line_opens_leaf,
+    epic_parts::{GITLAB_DESCRIPTION_LIMIT, block_marker, check_description},
     forge::{EpicChildRef, EpicRef},
     gitlab::{
         GitLabAccessLevel, GitLabLifecycle, GitLabLifecycleConfig, GitLabNamespacePath,
         GitLabProjectPath, GitLabReference, GitLabState, parse_iid,
     },
-    has_implement_epic_marker, has_proposal_token, is_epic_leaf_title, parse_gitlab_proposal,
-    prepare_gitlab_proposal, reconcile_in_flight, record_leaf_resolved, redact, render_proposal,
-    verify_graph_state, with_epic_proposal_block,
+    has_implement_epic_marker, has_proposal_token, prepare_gitlab_proposal, redact,
+    render_proposal,
 };
+use proposal::{ProposalHost, preflight, resume_record, staged_description};
 use serde_json::{Value, json};
 use std::{env, ffi::OsString, future::Future, path::Path, process::ExitCode};
 
@@ -74,11 +77,6 @@ const FINISH_USAGE: &str = "Usage: epic gitlab-finish --proposal PATH";
 const PLAN_BLOCK_TOKEN: &str = "<!-- larch:plan";
 /// The snapshot grammar version `gitlab-prepare` writes.
 const SNAPSHOT_VERSION: u64 = 1;
-/// The most characters GitLab stores in one description.
-const GITLAB_DESCRIPTION_LIMIT: usize = 1_048_576;
-/// How many newest project issues in-flight recovery reads, as on GitHub.
-const RECOVERY_CANDIDATES: usize = 100;
-
 /// A refused step: its stable reason and the forge's own detail, if any.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Refusal {
@@ -201,8 +199,9 @@ async fn wire_epic(
     cancellation: &dyn ProcessCancellation,
 ) -> Result<(), Refusal> {
     let mut leaves = Vec::with_capacity(record.leaves.len());
+    let mut seen = std::collections::BTreeSet::new();
     for leaf in &record.leaves {
-        if leaf.state != LeafState::Resolved {
+        if leaf.state != LeafState::Resolved || !seen.insert(&leaf.number) {
             return Err(Refusal::new("incomplete-graph-state"));
         }
         leaves.push((leaf.identity.as_str(), refs.leaf(leaf)?));
@@ -269,10 +268,11 @@ fn prove_graph(
             .iter()
             .find(|leaf| leaf.reference == *reference)
     };
-    let proven = record
-        .leaves
-        .iter()
-        .all(|leaf| found(&leaf.identity).is_some())
+    let proven = children.leaves.len() == leaves.len()
+        && record
+            .leaves
+            .iter()
+            .all(|leaf| found(&leaf.identity).is_some())
         && record.dependency_edges.iter().all(|edge| {
             let blocker = leaves
                 .iter()
@@ -314,7 +314,7 @@ pub fn wire(arguments: &[OsString]) -> ExitCode {
                     }
                     let group = group.clone();
                     on_gitlab(&origin, Some(group), async |host| {
-                        wire_epic(host.forge(), &refs, &record, host.cancellation()).await
+                        finish_epic(host, &record).await
                     })
                 }
                 None => wire_github(&refs, &record),
@@ -347,10 +347,12 @@ fn wire_github(refs: &RecordRefs, record: &ProposalRecord) -> Result<(), Refusal
     if !repo.eq_ignore_ascii_case(&format!("{}/{}", repository.owner(), repository.name())) {
         return Err(Refusal::new("stale-proposal-record"));
     }
-    let outcome = with_github_service(async |service, cancellation| {
-        let forge = GitHubEpicForge::new(service, authorization_request("", "", "", true));
-        Ok(wire_epic(&forge, refs, record, cancellation).await)
-    });
+    let outcome = with_github_service_policy(
+        larch_core::GitHubTransportPolicy::epic(),
+        async |service, cancellation| {
+            Ok(proposal::wire_github_record(service, cancellation, refs, record).await)
+        },
+    );
     match outcome {
         Ok(result) => result,
         Err(ServiceFailure::Setup(detail) | ServiceFailure::Operation(detail)) => {
@@ -374,15 +376,11 @@ struct ProjectIssue {
 ///
 /// The live host reads and writes through the GitLab client and the
 /// issue-mutation owner; the scenario tests use an in-memory one.
-trait GitLabEpicHost: Sync {
+trait GitLabEpicHost: ProposalHost {
     fn forge(&self) -> &dyn EpicForge;
     fn project(&self) -> &GitLabProjectPath;
     fn cancellation(&self) -> &dyn ProcessCancellation;
     /// Read one issue of the project.
-    fn issue(&self, iid: u64) -> impl Future<Output = Result<ProjectIssue, String>> + Send;
-    /// Read the project's newest issues, newest first.
-    fn newest_issues(&self) -> impl Future<Output = Result<Vec<ProjectIssue>, String>> + Send;
-    /// Replace an epic's description, refusing when it is no longer `before`.
     fn replace_description(
         &self,
         epic: &EpicRef,
@@ -570,15 +568,30 @@ async fn create_epic(
         body: redact(&source.body).text().to_owned(),
         ..source.clone()
     };
-    let (draft, _) = prepare_gitlab_proposal(&source.snapshot("group&1"), batch, deps)?;
+    // Size a conservative preview before the irreversible group epic create.
+    let group = source.group.as_ref().map_or_else(
+        || {
+            source
+                .project
+                .as_str()
+                .rsplit_once('/')
+                .map_or("", |(group, _)| group)
+        },
+        GitLabNamespacePath::as_str,
+    );
+    let (draft, _) = prepare_gitlab_proposal(
+        &source.snapshot(&format!("{group}&{}", u64::MAX)),
+        batch,
+        deps,
+    )?;
     if !draft.dependency_edges.is_empty() && !source.blocking_links {
         return Err(Refusal::new("blocking-links-unavailable"));
     }
     let description = compose_gitlab_epic_description(&source.body)?;
-    let preview = with_epic_proposal_block(&description, &render_proposal(&draft))?;
-    if preview.chars().count() > GITLAB_DESCRIPTION_LIMIT || redact(&preview).text() != preview {
-        return Err(Refusal::new("record-not-publishable"));
-    }
+    check_description(&description, GITLAB_DESCRIPTION_LIMIT)?;
+    let preview = preflight(&draft, &description)?;
+    let ids = vec!["gid://gitlab/Note/18446744073709551615".to_owned(); preview.parts().len()];
+    preview.render(&description, &ids)?;
     mark()?;
     let project = ForgeProject::GitLab(source.project.clone());
     let created = host
@@ -598,8 +611,9 @@ async fn create_epic(
     let (record, issue_input) =
         prepare_gitlab_proposal(&source.snapshot(&epic.to_string()), batch, deps)?;
     // Both copies are attempted, so either one is left to continue from.
+    let local = persist(&record, &issue_input);
     let synced = sync_record(host, &epic, &record).await;
-    persist(&record, &issue_input)?;
+    local?;
     synced?;
     let note =
         format!("This issue became the epic {epic}. Its leaves and their progress live there now.");
@@ -626,9 +640,8 @@ async fn sync_record(
             .map(|epic| epic.body)
             .map_err(|error| Refusal::forge("read-failed", &error))
     };
-    let text = render_proposal(record);
-    let before = read().await?;
-    let after = with_epic_proposal_block(&before, &text)?;
+    let before = trusted_epic_description(host, epic).await?;
+    let after = staged_description(host, epic, &before, record).await?;
     if after != before {
         host.replace_description(epic, &before, &after)
             .await
@@ -636,18 +649,19 @@ async fn sync_record(
     }
     let published = read().await?;
     check_shared_description_write(&before, &published, DescriptionWriter::Epic)?;
-    if epic_proposal_block(&published)?.as_deref() == Some(text.as_str()) {
+    if published == after {
         Ok(())
     } else {
         Err(Refusal::new("record-sync-failed"))
     }
 }
 
-/// Read a trusted record back from an epic and recover its in-flight leaves.
-async fn resume_epic(
+/// The editor query accepts any work item. Prove the same open group
+/// epic and description before allowing a read or staging any notes.
+async fn trusted_epic_description(
     host: &impl GitLabEpicHost,
     epic: &EpicRef,
-) -> Result<ProposalRecord, Refusal> {
+) -> Result<String, Refusal> {
     let current = host
         .forge()
         .read_epic(epic, host.cancellation())
@@ -664,51 +678,22 @@ async fn resume_epic(
         .await
         .map_err(|detail| Refusal::with_detail("read-failed", detail))?
         .ok_or(Refusal::new("untrusted-proposal-record"))?;
-    let text = epic_proposal_block(&description)?
-        .filter(|text| !text.trim().is_empty())
-        .ok_or(Refusal::new("incompatible-epic"))?;
-    let mut record = parse_gitlab_proposal(&text)?;
-    let reference = epic.to_string();
-    if record.epic != reference
-        || record.repository != host.project().as_str()
-        || record.leaves.iter().any(|leaf| {
-            !is_epic_leaf_title(&leaf.title, &reference)
-                || !first_line_opens_leaf(&leaf.body, &reference)
-        })
-    {
-        return Err(Refusal::new("incompatible-epic"));
+    if description != current.body || current.reference != *epic {
+        return Err("stale-proposal-record".into());
     }
-    if record
-        .leaves
-        .iter()
-        .any(|leaf| leaf.state == LeafState::InFlight)
-    {
-        let candidates: Vec<CandidateIssue> = host
-            .newest_issues()
-            .await
-            .map_err(|detail| Refusal::with_detail("read-failed", detail))?
-            .into_iter()
-            .take(RECOVERY_CANDIDATES)
-            .map(|issue| CandidateIssue {
-                number: Some(issue.iid),
-                url: issue.url,
-                title: issue.title,
-                body: issue.body,
-                issue_id: issue.id.to_string(),
-            })
-            .collect();
-        let in_flight: Vec<String> = record
-            .leaves
-            .iter()
-            .filter(|leaf| leaf.state == LeafState::InFlight)
-            .map(|leaf| leaf.identity.clone())
-            .collect();
-        for identity in in_flight {
-            let resolved = reconcile_in_flight(&record, &identity, &candidates)?;
-            record = record_leaf_resolved(&record, &resolved)?;
-        }
+    if larch_core::epic_parts::description_record(&description)?.is_none() {
+        return Err("incompatible-epic".into());
     }
-    Ok(record)
+    Ok(description)
+}
+
+/// Read a trusted record back from an epic and recover its in-flight leaves.
+async fn resume_epic(
+    host: &impl GitLabEpicHost,
+    epic: &EpicRef,
+) -> Result<ProposalRecord, Refusal> {
+    let description = trusted_epic_description(host, epic).await?;
+    resume_record(host, epic, host.project().as_str(), &description).await
 }
 
 /// Render the `/issue` batch for every leaf still to be filed.
@@ -730,7 +715,7 @@ fn pending_batch(record: &ProposalRecord) -> String {
     }
 }
 
-/// Prove every leaf's title and body, then wire the graph and sync the record.
+/// Prove every leaf's title and body, sync the record, then wire the graph.
 ///
 /// The leaves are proven before anything is linked, so a record that names an
 /// unrelated issue as a resolved leaf changes nothing.
@@ -740,22 +725,15 @@ async fn finish_epic(host: &impl GitLabEpicHost, record: &ProposalRecord) -> Res
     if project != host.project() {
         return Err(Refusal::new("stale-proposal-record"));
     }
-    let mut rows = Vec::with_capacity(record.leaves.len());
-    for leaf in &record.leaves {
-        let iid = parse_iid(&leaf.number).map_err(|_| Refusal::new("incomplete-graph-state"))?;
-        let issue = host
-            .issue(iid)
-            .await
-            .map_err(|detail| Refusal::with_detail("read-failed", detail))?;
-        rows.push(RemoteLeaf {
-            number: issue.iid.to_string(),
-            title: issue.title,
-            body: issue.body,
-        });
+    if record
+        .leaves
+        .iter()
+        .any(|leaf| leaf.state != LeafState::Resolved)
+    {
+        return Err("incomplete-graph-state".into());
     }
-    verify_graph_state(record, &rows)?;
-    wire_epic(host.forge(), &refs, record, host.cancellation()).await?;
-    sync_record(host, &refs.epic, record).await
+    sync_record(host, &refs.epic, record).await?;
+    wire_epic(host.forge(), &refs, record, host.cancellation()).await
 }
 
 /// The live GitLab host for one `origin`.
@@ -793,26 +771,6 @@ impl GitLabEpicHost for LiveGitLabHost<'_> {
         self.cancellation
     }
 
-    async fn issue(&self, iid: u64) -> Result<ProjectIssue, String> {
-        self.client
-            .issue(self.project, iid, self.cancellation)
-            .await
-            .map(Self::project_issue)
-            .map_err(|error| error.to_string())
-    }
-
-    async fn newest_issues(&self) -> Result<Vec<ProjectIssue>, String> {
-        Ok(self
-            .client
-            .newest_issues(self.project, RECOVERY_CANDIDATES, self.cancellation)
-            .await
-            .map_err(|error| error.to_string())?
-            .issues
-            .into_iter()
-            .map(Self::project_issue)
-            .collect())
-    }
-
     async fn replace_description(
         &self,
         epic: &EpicRef,
@@ -834,7 +792,7 @@ impl GitLabEpicHost for LiveGitLabHost<'_> {
             group,
             *iid,
             &snapshot,
-            EPIC_PROPOSAL_BLOCK_MARKER,
+            block_marker(before).map_err(str::to_owned)?,
             after.to_owned(),
         );
         self.owner
@@ -1127,20 +1085,34 @@ pub fn gitlab_resume(arguments: &[OsString]) -> ExitCode {
         let record = on_gitlab(&origin, Some(group), async |host| {
             resume_epic(host, &epic).await
         })?;
-        publish(
-            &values["--issue-input-output"],
-            &pending_batch(&record),
-            "proposal-write-failed",
-        )?;
-        persist_record(&values["--output"], &record)?;
         Ok::<_, Refusal>((epic, record))
     })();
-    match outcome {
+    publish_resume(&values, outcome, RESUME_USAGE)
+}
+
+fn publish_resume(
+    values: &std::collections::BTreeMap<String, String>,
+    outcome: Result<(EpicRef, ProposalRecord), Refusal>,
+    usage: &str,
+) -> ExitCode {
+    let result = outcome.and_then(|(epic, record)| {
+        let root = StandardRoot::from_snapshot(&values["--output"])?;
+        let output = root.confine(&values["--output"], PathIntent::Write)?;
+        let batch = root.confine(&values["--issue-input-output"], PathIntent::Write)?;
+        if output.path() == batch.path() {
+            return Err(Refusal::new("invalid-standard-path"));
+        }
+        atomic_write_utf8(&batch, &pending_batch(&record), RECORD_MODE)
+            .map_err(|_| Refusal::new("proposal-write-failed"))?;
+        persist_record(&values["--output"], &record)?;
+        Ok((epic, record))
+    });
+    match result {
         Ok((epic, record)) => {
             let pending = record
                 .leaves
                 .iter()
-                .filter(|leaf| leaf.state != LeafState::Resolved)
+                .filter(|leaf| leaf.state == LeafState::Pending)
                 .count();
             emit_kv("EPIC_RESUMED", "true");
             emit_kv("EPIC_REF", &epic.to_string());
@@ -1151,11 +1123,11 @@ pub fn gitlab_resume(arguments: &[OsString]) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Err(refusal) => refusal.exit(RESUME_USAGE),
+        Err(refusal) => refusal.exit(usage),
     }
 }
 
-/// Wire and prove a GitLab epic's whole graph, then sync its record.
+/// Sync a GitLab record and prove the resulting graph.
 pub fn gitlab_finish(arguments: &[OsString]) -> ExitCode {
     if let Some(exit_code) = help_requested(arguments, FINISH_USAGE) {
         return exit_code;

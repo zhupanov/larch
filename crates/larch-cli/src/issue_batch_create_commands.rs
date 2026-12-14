@@ -20,18 +20,20 @@ use std::{
 
 use larch_adapters::{ConfinedPath, PathIntent, TemporaryRoot, read_utf8};
 use larch_core::{
-    BatchCreateItem, BatchCreatePlan, BatchIssueReference, BatchItemVerdict, CreatedIssue, emit_kv,
-    wrap_oos_body,
+    BatchCreateItem, BatchCreatePlan, BatchIssueReference, BatchItemVerdict, CreatedIssue,
+    GitHubTransportPolicy, emit_kv, wrap_oos_body,
 };
 
 use crate::{
     github_repository_resolution::repository_ref,
     gitlab_service::{current_gitlab_origin, require_origin_project},
     issue_create_commands::{
-        CreateIssueOutcome, CreateTextSpec, FilingTarget, close_created_issue, create_issue_text,
+        CreateIssueOutcome, CreateTextSpec, FilingTarget, close_created_issue_with_policy,
+        create_issue_text,
     },
     issue_dependency_commands::{
-        EdgeAuthorization, apply_blocked_by, gitlab_blocking_links, in_process_edge_with_id,
+        EdgeAuthorization, apply_blocked_by_with_policy, gitlab_blocking_links,
+        in_process_edge_with_id,
     },
     issue_mutation_support::{
         authorization_request, authorized, flat_error, format_mutation_refusal_reason,
@@ -320,6 +322,21 @@ impl<'options> LiveBatchGateway<'options> {
         let (target, _) = FilingTarget::resolve(&options.repo)?;
         Ok(Self { options, target })
     }
+
+    fn policy(&self) -> GitHubTransportPolicy {
+        if self
+            .options
+            .title_prefix
+            .trim()
+            .strip_prefix("[LEAF OF ")
+            .and_then(|rest| rest.strip_suffix(']'))
+            .is_some_and(larch_core::is_positive_decimal)
+        {
+            GitHubTransportPolicy::epic()
+        } else {
+            GitHubTransportPolicy::github_com()
+        }
+    }
 }
 
 impl BatchGateway for LiveBatchGateway<'_> {
@@ -367,11 +384,11 @@ impl BatchGateway for LiveBatchGateway<'_> {
             blocker_id,
             self.options.edge_authorization(),
         );
-        apply_blocked_by(&edge)
+        apply_blocked_by_with_policy(&edge, self.policy())
     }
 
     fn cleanup(&self, number: u64) -> Result<(), String> {
-        close_created_issue(&self.target, number)
+        close_created_issue_with_policy(&self.target, number, self.policy())
     }
 }
 

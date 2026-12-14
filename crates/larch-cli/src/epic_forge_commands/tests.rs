@@ -5,7 +5,7 @@
 mod epic_forge_command_tests {
     use super::super::{
         GitLabEpicHost, GitLabSource, gitlab_create, gitlab_finish, gitlab_prepare, gitlab_resume,
-        gitlab_sync, on_gitlab, wire,
+        gitlab_sync, on_gitlab, proposal::ProposalHost, wire,
     };
     use crate::gitlab_service::with_test_gitlab;
     use larch_adapters::forge::GitLabOrigin;
@@ -183,11 +183,44 @@ mod epic_forge_command_tests {
     }
 
     #[test]
+    fn gitlab_sync_checks_the_work_item_type_and_open_state_before_staging_notes() {
+        let directory = tempfile::tempdir().expect("scratch");
+        let path = directory
+            .path()
+            .canonicalize()
+            .expect("scratch")
+            .join("proposal.json");
+        fs::write(&path, gitlab_record()).expect("record");
+        let description = larch_core::compose_gitlab_epic_description("Context.").expect("block");
+        for (epic, open) in [(false, true), (true, false)] {
+            let mut tracker = IssueTracker::with_open_issues(5);
+            let item = tracker.issues.get_mut(&5).expect("item");
+            item.epic = epic;
+            item.open = open;
+            item.body.clone_from(&description);
+            let served = serve_gitlab(tracker).expect("tracker");
+            with_test_gitlab(origin(), served.stub.base_url(), || {
+                assert_eq!(
+                    gitlab_sync(&arguments(&["--proposal", path.to_str().expect("path")])),
+                    ExitCode::from(2)
+                );
+            });
+            let state = served.snapshot();
+            assert_eq!(state.issues[&5].body, description);
+            assert_eq!(state.issues[&5].notes, Vec::<String>::new());
+            assert_eq!(
+                served.stub.finish().expect("only the work item read").len(),
+                1
+            );
+        }
+    }
+
+    #[test]
     fn the_live_host_reads_issues_and_closes_a_source_with_a_note() {
         let served = serve_gitlab(IssueTracker::with_open_issues(2)).expect("tracker");
         with_test_gitlab(origin(), served.stub.base_url(), || {
             let outcome = on_gitlab(&origin(), None, async |host| {
-                let newest = host.newest_issues().await.expect("newest");
+                let newest = host.recent(100).await.expect("newest").issues;
                 assert_eq!(
                     newest.iter().map(|issue| issue.iid).collect::<Vec<_>>(),
                     [2, 1]

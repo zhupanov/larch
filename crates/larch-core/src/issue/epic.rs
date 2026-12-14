@@ -40,6 +40,8 @@ use std::{
     fmt::Write as _,
 };
 
+pub mod parts;
+
 /// Marker that proves a body carries a durable epic proposal record.
 pub const UMBRELLA_PROPOSAL_TOKEN: &str = "larch:umbrella-proposal";
 /// Marker that proves a body carries a durable epic proposal record.
@@ -65,14 +67,14 @@ const PLAN_BLOCK_TOKEN: &str = "<!-- larch:plan";
 const PULL_REQUEST_PREFIX: &str = "[PR]";
 /// The two managed lifecycle titles the prepared-partition carve-out accepts.
 pub const MANAGED_PARTITION_PREFIXES: [&str; 2] = ["[DESIGNING] ", "[IMPLEMENTING] "];
-/// Direct leaves one epic may carry.
-pub const MAX_EPIC_LEAVES: usize = 30;
+/// GitHub allows at most 100 direct sub-issues per parent.
+pub const MAX_EPIC_LEAVES: usize = 100;
 /// Direct leaves a prepared parent partition must carry at minimum.
 pub const MIN_PREPARED_LEAVES: usize = 2;
 /// Bytes a prepared partition batch may occupy.
-pub const MAX_PREPARED_INPUT_BYTES: usize = 262_144;
-/// Bytes a prepared partition edge list may occupy.
-pub const MAX_PREPARED_DEPS_BYTES: usize = 16_384;
+pub const MAX_PREPARED_INPUT_BYTES: usize = 2 * 1024 * 1024;
+/// The /issue TSV bound fits all 4,950 edges of a 100-leaf DAG.
+pub const MAX_PREPARED_DEPS_BYTES: usize = 64 * 1024;
 /// Tab-separated fields one prepared dependency row carries.
 const PREPARED_DEP_FIELD_COUNT: usize = 2;
 /// Hexadecimal characters in a SHA-256 digest.
@@ -666,7 +668,7 @@ fn expected_leaf(value: &Value) -> Result<ExpectedLeaf, EpicRefusal> {
 /// Returns [`INVALID_PROPOSAL_RECORD`] for any malformed or self-inconsistent
 /// record and [`INVALID_EPIC_REF`] for a non-positive epic number.
 pub fn parse_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
-    parse_proposal_with(text, is_positive_decimal)
+    parse_inline_proposal(text, is_positive_decimal)
 }
 
 /// Read one durable proposal record of a GitLab group epic.
@@ -679,7 +681,7 @@ pub fn parse_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
 /// As [`parse_proposal`], with [`INVALID_EPIC_REF`] for an `epic` that is not
 /// a GitLab epic reference in its canonical spelling.
 pub fn parse_gitlab_proposal(text: &str) -> Result<ProposalRecord, EpicRefusal> {
-    parse_proposal_with(text, is_canonical_gitlab_epic_ref)
+    parse_inline_proposal(text, is_canonical_gitlab_epic_ref)
 }
 
 /// Report whether `text` is a GitLab group epic reference, `group/sub&iid`,
@@ -692,11 +694,21 @@ pub fn is_canonical_gitlab_epic_ref(text: &str) -> bool {
     )
 }
 
-fn parse_proposal_with(
+fn parse_inline_proposal(
     text: &str,
     epic_is_valid: impl Fn(&str) -> bool,
 ) -> Result<ProposalRecord, EpicRefusal> {
     let value: Value = serde_json::from_str(text).map_err(|_| INVALID_PROPOSAL_RECORD)?;
+    if value.get("version").is_some_and(|version| version != 1) {
+        return Err(INVALID_PROPOSAL_RECORD);
+    }
+    parse_proposal_with(&value, epic_is_valid)
+}
+
+fn parse_proposal_with(
+    value: &Value,
+    epic_is_valid: impl Fn(&str) -> bool,
+) -> Result<ProposalRecord, EpicRefusal> {
     let row = value.as_object().ok_or(INVALID_PROPOSAL_RECORD)?;
     let epic = match (
         row.contains_key(PROPOSAL_EPIC_KEY),
@@ -1875,12 +1887,59 @@ mod tests {
             );
         }
         assert_eq!(
-            prepare_proposal_from_batch(&snapshot(), &"x".repeat(262_145), ""),
+            prepare_proposal_from_batch(
+                &snapshot(),
+                &"x".repeat(super::MAX_PREPARED_INPUT_BYTES + 1),
+                ""
+            ),
             Err(PREPARED_PARTITION_TOO_LARGE)
         );
         assert_eq!(
-            prepare_proposal_from_batch(&snapshot(), valid, &"1\t2\n".repeat(4_100)),
+            prepare_proposal_from_batch(
+                &snapshot(),
+                valid,
+                &"x".repeat(super::MAX_PREPARED_DEPS_BYTES + 1)
+            ),
             Err(PREPARED_PARTITION_TOO_LARGE)
+        );
+    }
+
+    #[test]
+    fn a_full_partition_fits_every_possible_edge_but_never_a_101st_leaf() {
+        use std::fmt::Write as _;
+        let mut batch = String::new();
+        let mut deps = String::new();
+        for n in 1..=100 {
+            writeln!(batch, "### Leaf {n}\n\n{}", "body ".repeat(3_500)).expect("batch");
+            for blocker in 1..n {
+                writeln!(deps, "{blocker}\t{n}").expect("deps");
+            }
+        }
+        let (mut record, _) =
+            prepare_proposal_from_batch(&snapshot(), &batch, &deps).expect("full partition");
+        assert_eq!(record.leaves.len(), 100);
+        assert_eq!(record.dependency_edges.len(), 4_950);
+        assert_eq!(super::check_leaf_cap(&record), Ok(()));
+        assert_eq!(
+            parse_proposal(&render_proposal(&record)),
+            Ok(record.clone())
+        );
+        batch.push_str("### Extra\n\nOne too many.\n");
+        assert_eq!(
+            prepare_proposal_from_batch(&snapshot(), &batch, &deps),
+            Err(INVALID_PREPARED_PARTITION)
+        );
+        let mut extra = record.leaves[0].clone();
+        extra.title.push_str(" extra");
+        extra.identity = leaf_identity(&extra.title, &extra.body);
+        record.leaves.push(extra);
+        assert_eq!(
+            super::check_leaf_cap(&record),
+            Err(super::LEAF_CAP_EXCEEDED)
+        );
+        assert_eq!(
+            parse_proposal(&render_proposal(&record)),
+            Err(INVALID_PROPOSAL_RECORD)
         );
     }
 

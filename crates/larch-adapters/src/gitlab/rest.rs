@@ -283,8 +283,37 @@ impl GitLabClient {
         if limit == 0 || limit > 100 {
             return Err(invalid("a GitLab issue page holds 1 to 100 issues"));
         }
-        let per_page = limit.to_string();
-        let url = self.rest_url(
+        self.recent_issues_in_state(project, state, limit, cancellation)
+            .await
+    }
+
+    /// Read a bounded newest-first window across pages, including closed
+    /// issues, for recovery of an interrupted epic batch.
+    ///
+    /// # Errors
+    /// Refuses an invalid bound, malformed page or unsafe continuation.
+    pub async fn recent_issues(
+        &self,
+        project: &GitLabProjectPath,
+        limit: usize,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabIssuePage, GitLabError> {
+        if limit == 0 || limit > self.policy.items() {
+            return Err(invalid("invalid GitLab issue window"));
+        }
+        self.recent_issues_in_state(project, "all", limit, cancellation)
+            .await
+    }
+
+    async fn recent_issues_in_state(
+        &self,
+        project: &GitLabProjectPath,
+        state: &str,
+        limit: usize,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabIssuePage, GitLabError> {
+        let per_page = limit.min(100).to_string();
+        let mut url = self.rest_url(
             &["projects", project.as_str(), "issues"],
             &[
                 ("state", state),
@@ -294,19 +323,36 @@ impl GitLabClient {
                 ("per_page", &per_page),
             ],
         );
-        let response = self
-            .checked(&Request::read(url.clone()), cancellation)
-            .await?;
-        let issues: Vec<GitLabIssue> = self.parse(&response.body)?;
-        if issues.len() > limit {
-            return Err(GitLabError::new(
-                GitLabErrorKind::LimitExceeded,
-                None,
-                "GitLab returned more issues than one page holds",
-            ));
+        let mut issues = Vec::new();
+        for _ in 0..self.policy.pages() {
+            let response = self
+                .checked(&Request::read(url.clone()), cancellation)
+                .await?;
+            let page: Vec<GitLabIssue> = self.parse(&response.body)?;
+            if page.len() > limit.min(100) {
+                return Err(super::limit_exceeded(
+                    "GitLab returned more issues than one page holds",
+                ));
+            }
+            issues.extend(page);
+            let next = self.next_page(&response.headers, &url)?;
+            if issues.len() >= limit || limit <= 100 {
+                let truncated = issues.len() > limit || next.is_some();
+                issues.truncate(limit);
+                return Ok(GitLabIssuePage { issues, truncated });
+            }
+            let Some(continuation) = next else {
+                return Ok(GitLabIssuePage {
+                    issues,
+                    truncated: false,
+                });
+            };
+            url = continuation;
         }
-        let truncated = self.next_page(&response.headers, &url)?.is_some();
-        Ok(GitLabIssuePage { issues, truncated })
+        Ok(GitLabIssuePage {
+            issues,
+            truncated: true,
+        })
     }
 
     /// `POST projects/:id/issues`.

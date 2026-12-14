@@ -34,6 +34,7 @@ pub mod gitlab;
 pub mod implement;
 pub mod implement_epic;
 mod issue;
+pub use issue::epic_parts;
 mod issue_mutation;
 mod logging_util;
 mod main_cache;
@@ -424,12 +425,12 @@ pub use issue::{
     triaged_title, validate_triage_evidence_path,
 };
 pub use issue_mutation::{
-    CreatedIssue, IssueCreateRequest, IssueMutationError, IssueMutationField, IssueMutationLease,
-    IssueMutationRequest, IssueMutationSnapshot, PlanReceiptIdentity, UMBRELLA_PROPOSAL_MARKER,
-    VerifiedIssueMutation, has_proposal_marker, mutation_postcondition, mutation_would_change,
-    parse_plan_receipt_identity, redact_issue_create_request, redact_issue_mutation_request,
-    redact_issue_text_outbound, same_mutation_identity, snapshot_is_strictly_newer,
-    validate_issue_mutation_request, verify_authorized_body_change,
+    CreatedIssue, EPIC_PROPOSAL_MARKER, IssueCreateRequest, IssueMutationError, IssueMutationField,
+    IssueMutationLease, IssueMutationRequest, IssueMutationSnapshot, PlanReceiptIdentity,
+    UMBRELLA_PROPOSAL_MARKER, VerifiedIssueMutation, has_proposal_marker, mutation_postcondition,
+    mutation_would_change, parse_plan_receipt_identity, redact_issue_create_request,
+    redact_issue_mutation_request, redact_issue_text_outbound, same_mutation_identity,
+    snapshot_is_strictly_newer, validate_issue_mutation_request, verify_authorized_body_change,
     verify_authorized_body_change_for, verify_created_issue,
 };
 pub use logging_util::{emit_kv, sanitize_diagnostic_line};

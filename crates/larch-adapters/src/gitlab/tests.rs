@@ -1689,6 +1689,49 @@ mod gitlab_tests {
     }
 
     #[test]
+    fn recent_issues_follows_the_project_continuation_for_epic_recovery() {
+        let first = format!(
+            "{P}/issues?state=all&issue_type=issue&order_by=created_at&sort=desc&per_page=100"
+        );
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "GET",
+                    &first,
+                    200,
+                    &format!("[{}]", issue_json(5, "opened")),
+                )
+                .header("X-Next-Page", "2"),
+                Exchange::new(
+                    "GET",
+                    &format!("{first}&page=2"),
+                    200,
+                    &format!("[{}]", issue_json(4, "closed")),
+                )
+                .header("X-Next-Page", ""),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let page = harness
+            .run(client.recent_issues(&project(), 500, &NeverCancelled))
+            .expect("both pages");
+        assert!(!page.truncated);
+        assert_eq!(
+            page.issues
+                .iter()
+                .map(|issue| issue.iid)
+                .collect::<Vec<_>>(),
+            [5, 4]
+        );
+        assert_eq!(
+            error_kind(harness.run(client.recent_issues(&project(), 0, &NeverCancelled))),
+            GitLabErrorKind::InvalidInput
+        );
+        harness.finish();
+    }
+
+    #[test]
     fn merge_request_operations_use_the_documented_rest_paths() {
         let mr = format!("{P}/merge_requests/7");
         let harness = Harness::new(

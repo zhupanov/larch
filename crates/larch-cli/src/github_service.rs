@@ -122,9 +122,9 @@ pub fn with_github_service<T>(
 /// Run one operation against a hardened GitHub client using a reviewed
 /// transport policy.
 ///
-/// The migration audit is the only current caller that needs its separately
-/// bounded exhaustive-history policy. Credential acquisition and client
-/// construction remain centralized here and in the adapter.
+/// The migration audit and epic workflows have separately reviewed bounds.
+/// Credential acquisition and client construction stay in this service and
+/// the adapter.
 pub fn with_github_service_policy<T>(
     policy: GitHubTransportPolicy,
     operation: impl AsyncFnOnce(&OctocrabGitHubService, &Cancellation) -> Result<T, String>,
@@ -135,7 +135,7 @@ pub fn with_github_service_policy<T>(
             ServiceFailure::Setup(format!("cannot initialize larch runtime: {error}"))
         })?;
         return runtime.block_on(async {
-            let service = factory();
+            let service = factory().with_test_policy(policy);
             let cancellation = Cancellation::new();
             operation(&service, &cancellation)
                 .await

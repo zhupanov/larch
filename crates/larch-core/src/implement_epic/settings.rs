@@ -26,7 +26,7 @@ pub mod limits {
     /// A comment longer than this continues in a `:2` comment.
     pub const COMMENT_SPLIT: usize = 65_000;
     /// GitHub's cap on an issue body and on each comment.
-    pub const BODY_CAP: usize = 65_536;
+    pub const BODY_CAP: usize = crate::epic_parts::GITHUB_DESCRIPTION_LIMIT;
     /// A continuation has at most this many lines.
     pub const CONTINUATION_LINES: usize = 60;
     /// Fix rounds per finding before it escalates.

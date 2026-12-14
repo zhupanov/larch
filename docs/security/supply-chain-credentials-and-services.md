@@ -33,6 +33,11 @@ The locked Rustls version includes the fix for
 [RUSTSEC-2026-0285](https://rustsec.org/advisories/RUSTSEC-2026-0285), which
 rejects TLS 1.3 handshake messages received at the wrong encryption level.
 
+The workspace requires `serde_json` 1.0.157 or later. This covers the fixes
+for [raw JSON validation](https://rustsec.org/advisories/RUSTSEC-2026-0649.html),
+[nesting limits](https://rustsec.org/advisories/RUSTSEC-2026-0650.html) and
+[map key errors](https://rustsec.org/advisories/RUSTSEC-2026-0659.html).
+
 ### CI tool bootstrap and caches
 
 `.github/main-cache-inventory.json` is the cache-class inventory. Its canonical
@@ -892,6 +897,15 @@ and read-back proofs are unchanged. On GitLab an epic's title and body are
 secret-redacted before they are sent, the description keeps the quick-action
 guard, and each change is proven by a read-back or fails as ambiguous. An epic
 closes only when every child is closed.
+
+The GitHub `/epic` and `/implement-epic` transport allows 256 KiB per string
+for a 65,536-character Unicode description and 8 MiB per response for pages
+of proposal parts. The `/issue` snapshot and detail readers use these bounds
+with `--epic-batch`. Creation applies them to a leaf with a matching epic
+title prefix and opening. Dependency writes and cleanup use the same bounds
+for that batch. Page, item and deadline limits stay unchanged. The
+[epic storage contract](workflow-trust-and-mutations.md#epic) defines part
+authentication and the separate recovery window.
 
 ## Typed Service Boundaries
 

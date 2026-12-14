@@ -467,7 +467,8 @@ impl From<GitHubOperationError> for EpicForgeError {
             GitHubOperationError::DependencyFeatureUnavailable
             | GitHubOperationError::SubIssueFeatureUnavailable => EpicForgeErrorKind::Unavailable,
             GitHubOperationError::SubIssuePreconditionFailed => EpicForgeErrorKind::Conflict,
-            GitHubOperationError::StaleDependencyTarget
+            GitHubOperationError::DependencyRejected
+            | GitHubOperationError::StaleDependencyTarget
             | GitHubOperationError::ProtectedDependencyTarget
             | GitHubOperationError::SecuritySensitiveDependencyTarget => {
                 EpicForgeErrorKind::Rejected

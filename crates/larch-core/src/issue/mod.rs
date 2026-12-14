@@ -60,6 +60,7 @@ pub use deps_audit::{
     deps_revalidate_edge, deps_sanitize_outbound_body, deps_snapshot_numbers,
     deps_validate_snapshot_membership, deps_warning, json_positive_integer, parse_prose_blocks,
 };
+pub use epic::parts as epic_parts;
 pub use epic::{
     ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, AMBIGUOUS_IN_FLIGHT_RECOVERY, BAD_STATE,
     CLOSED_INPUT, COMPLETION_SENTINEL_VERSION, CandidateIssue, CompletionSentinel, DependencyEdge,
