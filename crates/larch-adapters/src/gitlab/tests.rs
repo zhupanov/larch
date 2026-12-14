@@ -1500,6 +1500,13 @@ mod gitlab_tests {
                     200,
                     &merge_request_json("old", "need_rebase", None),
                 ),
+                // A head that moved before the ask is an error; nothing is sent.
+                Exchange::new(
+                    "GET",
+                    &with,
+                    200,
+                    &merge_request_json("pushed", "need_rebase", None),
+                ),
                 // Kept commits: squash off, then a merge sent with squash=false.
                 Exchange::new(
                     "PUT",
@@ -1570,6 +1577,13 @@ mod gitlab_tests {
             harness
                 .run(RunForge::rebase(&forge, mr, "old", wait))
                 .is_err()
+        );
+        let moved = harness
+            .run(RunForge::rebase(&forge, mr, "old", wait))
+            .expect_err("moved");
+        assert_eq!(
+            moved.kind,
+            larch_core::implement_epic::forge::FailureKind::Conflict
         );
         harness
             .run(RunForge::set_squash(&forge, mr, false))

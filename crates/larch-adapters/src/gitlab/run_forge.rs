@@ -777,6 +777,14 @@ impl<'a> GitLabRunForge<'a> {
                 .map_err(|error| failure(&error))
         };
         let before = read().await?;
+        // A push since `head` would be checked and rebased in its place, and
+        // then offered as the rebase's own head.
+        if let Some(sha) = before.sha.as_deref().filter(|sha| *sha != head) {
+            return Err(Failure::new(
+                FailureKind::Conflict,
+                format!("{reference}'s head moved to {sha} before the rebase was asked for"),
+            ));
+        }
         let tip = self
             .client
             .branch(&project, &before.target_branch, self.cancellation)
