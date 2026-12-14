@@ -2,6 +2,8 @@
 
 `/implement-epic <epic> [<continuation file>]` drives one epic's plan of steps to done across a chain of fresh sessions. The epic is an `[EPIC]` GitHub issue (a legacy `[UMBRELLA]` one is also accepted) or a GitLab group epic; its children may sit in several repositories. The full behavior is specified in issue #9096; this page is the skill's interface: its configuration, the blocks it writes, and the commands behind it.
 
+`<epic>` is a full reference (`owner/repo#N`, `group&IID`, or a GitHub or GitLab URL) or a bare `N`, `#N`, or `&IID`. A bare argument resolves through the checkout's `[larch-epics]` table in `tools-config.toml` when it is set, and otherwise in the checkout's own GitHub repository; `&IID` needs `epic_group_url`. See [Where epics live](configuration-and-permissions.md#where-epics-live).
+
 The skill's prompts hold only the judgment calls. Every deterministic operation is a `larch implement-epic <verb>` command behind `scripts/larch.sh`, and every forge operation goes through larch's forge layer (`larch_core::implement_epic::forge::RunForge`, bound to GitHub or GitLab by the epic's reference), never through `gh` or `glab`.
 
 ## Agents
@@ -15,6 +17,18 @@ The skill's prompts hold only the judgment calls. Every deterministic operation 
 | 4 | implementer, reviewer, fixer, checker | Opus | `<step> implement[ n]`, `<step> review`, `<step> fix <n>`, `<step> check <n>` |
 
 An agent is never resumed. Briefs are filled into files by `brief`, and an Agent call's prompt is one line pointing at the file. Level-4 briefs never ask for an agent; a unit test in `crates/larch-core/src/implement_epic/brief.rs` lints the shipped briefs for that and for the required sentences.
+
+## Forge reads
+
+Besides issues, epics, comments, PRs, CI, and merges, `RunForge` reads five facts for protocol 2. No protocol-1 command uses them.
+
+- `current_user`: the run's account (`GET /user`), read once per process. A failed read is an error.
+- `access_level`: an account's tier on a project, ordered `None < Read < Write < Maintain < Admin`. A read that fails for any reason other than "not a member" is an error, never `None`.
+  - GitHub: `collaborators/{login}/permission`, from `role_name` and the user's permission flags, whichever is higher: `admin` is `Admin`, `maintain` is `Maintain`, `push` or `write` is `Write`, `triage`, `pull`, or `read` is `Read`. The top-level `permission` field is not read, because it reports `maintain` as `write`.
+  - GitLab: `members/all/:user_id`, inherited membership included: Owner (50) is `Admin`, Maintainer (40) `Maintain`, Developer (30) `Write`, 10 to 29 `Read`, below 10 `None`; a 404 is `None`.
+- `issue_editors`: every distinct account that edited an issue's body, oldest edit first, every page read. GitHub reads `userContentEdits`; GitLab reads the issue's system notes that say `changed the description`. An edit whose editor the forge does not name, or a GitLab notes page that is no JSON array, is an error. An issue also carries its `author`.
+- `source_project` on a PR: the path of the project its branch lives in (`head.repo.full_name` on GitHub, `source_project_id` read as a path on GitLab); `None` for a deleted fork.
+- `change_size`: lines added and deleted (the PR's `additions` and `deletions` on GitHub, GraphQL `diffStatsSummary` on GitLab); `None`, shown as `-`, when the forge gives no figure.
 
 ## Configuration
 
@@ -71,6 +85,10 @@ A final findings or answers file is posted on the step's first PR as a comment w
 
 A reformat step's issue holds one fenced `reformat` block of plain-word commands whose first word is an allowed formatter or runner (`make` with no variables, `npx`/`uvx`/`uv run`/`npm exec` of a known formatter, `npm run`, `pre-commit run`, `cargo fmt`, or a known formatter). A chore issue carries `<!-- implement-epic:chore -->` and one fenced `chore` block of `close-pr`, `delete-branch`, and `close-issue` lines. Both blocks are trusted only when the issue's author and last editor have write access; otherwise the step becomes a question row.
 
+### Clones
+
+`clone --run <run> --step <step> [--prs <PR>[,<PR>...]] [--branch <name>]` gives one agent a fresh clone of a step in `<run>/clones/<step>-<n>`, `n` the first number whose directory does not exist. The directory is claimed by creating it exclusively, so concurrent calls never share one, and `clone` never reuses or removes a clone. The step's PRs are its `mr` column, or `--prs` (change references of the run's forge). The clone is of the last unmerged PR's project, else the last PR's, else the issue's; a step with no issue is refused. It is checked out at the last unmerged PR's branch, or with none at the project's default branch or `--branch`. Every other unmerged PR's branch is a local branch read from the PR's own project: tracking `origin` when that is the cloned project, else fetched untracked from a remote `project-<n>`, `n` counting the other projects in order of appearance, since git refuses some project names, such as `<owner>/x.lock`, as remote names. One branch name in two projects is refused, since a clone holds one. A merged PR is never fetched, and a PR closed without merging counts as unmerged. A fork PR's branch is read from the PR's own project, since the forge interface reports no source project, so it fails the call. The output is tab-separated: `cloned <dir> <commit>`, then `pr <PR> <branch> <target> <head>` per PR in order, the head the clone's own and `-` for a merged PR.
+
 ## Decisions on the open questions
 
 - **Infrastructure failures on GitHub Actions** (question 3): a failed job is infrastructure only when its messages say the runner received a shutdown signal, lost communication with the server, hit a hosted-runner error, or was not acquired; or it failed in `Set up job`; or it failed in a checkout step before any other step of its own ran. A `timed_out` job is a real failure. A head with workflow files but no run is `none` under the same rule as any other: after 60 s with no check run and no status, when the base requires no status check.
@@ -79,7 +97,7 @@ A reformat step's issue holds one fenced `reformat` block of plain-word commands
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`. CI and landing: `ci-wait`, `land`, `land-record`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 

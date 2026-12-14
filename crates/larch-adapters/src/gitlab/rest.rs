@@ -188,6 +188,19 @@ impl GitLabClient {
             .await
     }
 
+    /// `GET projects/:id` by numeric id, as a merge request names its source.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn project_by_id(
+        &self,
+        id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabProject, GitLabError> {
+        self.get_json(&["projects", &id.to_string()], &[], cancellation)
+            .await
+    }
+
     /// Return the group that owns a project, from `GET projects/:id`.
     ///
     /// # Errors
@@ -449,6 +462,27 @@ impl GitLabClient {
         iid: u64,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<GitLabNote>, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.get_paged(
+            &["projects", project.as_str(), "issues", &iid, "notes"],
+            &[("sort", "asc")],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/issues/:iid/notes`, every page, each row unparsed so
+    /// a caller can refuse a row it cannot read. A page that is no JSON array
+    /// is an error.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn issue_note_rows(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<Value>, GitLabError> {
         let iid = iid_text(iid)?;
         self.get_paged(
             &["projects", project.as_str(), "issues", &iid, "notes"],

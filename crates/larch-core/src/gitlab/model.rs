@@ -449,6 +449,9 @@ pub struct GitLabMergeRequest {
     pub id: u64,
     pub iid: u64,
     pub project_id: u64,
+    /// The project the source branch lives in; another one for a fork.
+    #[serde(default)]
+    pub source_project_id: Option<u64>,
     pub title: String,
     #[serde(default)]
     pub description: Option<String>,

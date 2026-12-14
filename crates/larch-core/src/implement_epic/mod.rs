@@ -14,6 +14,7 @@
 //! * [`ci`]: CI on one commit (section 9.1).
 //! * [`landing`]: same-change, merge methods, locks, and landing lines (section 9).
 //! * [`reformat`] and [`chore`]: script-only steps (sections 10 and 11).
+//! * [`clone`]: a fresh clone of a step per agent (#9169).
 //! * [`rows`]: Markdown table rows merged in a conflict (#9194).
 //! * [`skill_step`]: skill-step hand-backs (section 12).
 //! * [`watch`]: foreground waits and deadlines (section 13).
@@ -35,6 +36,7 @@ pub mod blocks;
 pub mod brief;
 pub mod chore;
 pub mod ci;
+pub mod clone;
 pub mod cost;
 pub mod draft;
 pub mod forge;

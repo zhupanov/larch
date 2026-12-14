@@ -9,6 +9,7 @@
 
 pub mod binding;
 mod checkpoint;
+mod clone;
 mod landing;
 mod looping;
 mod rows;
@@ -74,6 +75,8 @@ pub enum ImplementEpicCommand {
     /// Restore round files from the step's first PR (section 4.5).
     #[command(name = "round-fetch")]
     RoundFetch(StepOnlyArgs),
+    /// Make a fresh clone of a step for one agent (#9169).
+    Clone(CloneArgs),
     /// Wait for CI on one commit (section 9.1).
     #[command(name = "ci-wait")]
     CiWait(CiWaitArgs),
@@ -330,6 +333,20 @@ pub struct RoundPostArgs {
 }
 
 #[derive(Args)]
+pub struct CloneArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The step's PRs in order, comma-separated, in place of the state's.
+    #[arg(long)]
+    prs: Option<String>,
+    /// The branch to check out when no PR is unmerged.
+    #[arg(long)]
+    branch: Option<String>,
+}
+
+#[derive(Args)]
 pub struct CiWaitArgs {
     #[arg(long)]
     run: PathBuf,
@@ -575,6 +592,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Round(args) => steps::round(&args.dir),
         C::RoundPost(args) => steps::round_post(&args),
         C::RoundFetch(args) => steps::round_fetch(&args),
+        C::Clone(args) => clone::clone_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),

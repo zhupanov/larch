@@ -6390,6 +6390,15 @@ clean_install_test = "clean-install-implement-epic-round-fetch"
 
 [[commands]]
 domain = "implement-epic"
+verb = "clone"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9169
+migration_issue = 9169
+clean_install_test = "clean-install-implement-epic-clone"
+
+[[commands]]
+domain = "implement-epic"
 verb = "ci-wait"
 machine_stdout = false
 owner = "rust"
