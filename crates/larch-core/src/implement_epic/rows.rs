@@ -609,7 +609,10 @@ pub fn in_table_body(above: &[String]) -> bool {
 
 fn row_counts(text: &str) -> BTreeMap<&str, usize> {
     let mut counts = BTreeMap::new();
-    for line in text.split_terminator('\n').filter(|line| line.starts_with('|')) {
+    for line in text
+        .split_terminator('\n')
+        .filter(|line| line.starts_with('|'))
+    {
         *counts.entry(line).or_default() += 1;
     }
     counts

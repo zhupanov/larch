@@ -35,8 +35,7 @@ impl RowsGit for Fake {
             .words
             .iter()
             .find(|(a, b, _)| *a == old && *b == new)
-            .map(|(_, _, diff)| diff.clone())
-            .unwrap_or_default())
+            .map_or_default(|(_, _, diff)| diff.clone()))
     }
 }
 
