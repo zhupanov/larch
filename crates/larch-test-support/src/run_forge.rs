@@ -345,6 +345,7 @@ impl FakeRunForge {
             squash: change.squash,
             squash_on_merge: change.squash_on_merge,
             checking: change.checking,
+            not_ready: false,
             source_project: change.source_project.clone(),
         }
     }

@@ -168,6 +168,7 @@ mod tests {
             squash: None,
             squash_on_merge: None,
             checking: false,
+            not_ready: false,
             source_project: None,
         }
     }

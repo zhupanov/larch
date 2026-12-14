@@ -729,6 +729,7 @@ impl<'a> GitHubRunForge<'a> {
                 squash: None,
                 squash_on_merge: None,
                 checking: false,
+                not_ready: false,
                 source_project: source_project(&value),
             },
             value,

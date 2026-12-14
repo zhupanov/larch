@@ -293,7 +293,8 @@ pub fn wants_approvals(change: &ChangeRequest, kept: Option<&Approvals>) -> bool
 /// `not_approved` while the approvals say 0 left, read it again every
 /// [`SETTLE_POLL_SECONDS`] up to [`SETTLE_LIMIT_SECONDS`], asking for a
 /// recheck each poll while 0 are left. A change just marked ready may still
-/// report it is a draft, so it is polled within the same wait. GitHub keeps
+/// report it is a draft, in its flag or its merge status, so it is polled
+/// within the same wait. GitHub keeps
 /// protocol 1's rule: it recomputes on its own.
 #[must_use]
 pub fn settle(
@@ -304,7 +305,7 @@ pub fn settle(
     marked_ready: bool,
     waited: u64,
 ) -> Settle {
-    let still_draft = marked_ready && change.draft;
+    let still_draft = marked_ready && (change.draft || change.not_ready);
     let owed = match &change.mergeable {
         Mergeability::ReviewRequired(review) if review.kind == ReviewKind::Approval => Some(review),
         _ => None,
@@ -488,6 +489,7 @@ mod tests {
             squash,
             squash_on_merge,
             checking: false,
+            not_ready: false,
             source_project: None,
         }
     }
@@ -648,6 +650,17 @@ mod tests {
         );
         assert_eq!(
             settle("p", gl, &draft, None, true, 300),
+            Settle::NotReady("p is still not ready after it was marked ready: not merged".into())
+        );
+        // Marked ready, but GitLab's status still says draft: polled too.
+        let mut stale_status = change(None, None);
+        stale_status.not_ready = true;
+        assert_eq!(
+            settle("p", gl, &stale_status, None, true, 10),
+            Settle::Again { recheck: false }
+        );
+        assert_eq!(
+            settle("p", gl, &stale_status, None, true, 300),
             Settle::NotReady("p is still not ready after it was marked ready: not merged".into())
         );
         // GitHub recomputes on its own.

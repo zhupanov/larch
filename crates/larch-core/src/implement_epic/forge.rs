@@ -209,6 +209,7 @@ pub enum Mergeability {
 
 /// A PR or MR as read.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // mirrors the forge's change flags
 pub struct ChangeRequest {
     pub reference: String,
     pub state: ChangeState,
@@ -234,6 +235,9 @@ pub struct ChangeRequest {
     /// The forge is still working out the merge status (GitLab `checking`,
     /// `unchecked`, `preparing`, `approvals_syncing`).
     pub checking: bool,
+    /// The forge's merge status still says it is a draft (GitLab
+    /// `draft_status`), which can lag a mark-ready.
+    pub not_ready: bool,
     /// The path of the project the branch lives in (`owner/repo` or
     /// `group/subgroup/project`); `None` when the forge cannot name it, as
     /// for a deleted fork.

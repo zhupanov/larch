@@ -240,6 +240,17 @@ mod gitlab_run_forge_tests {
         assert_eq!(view.state, ChangeState::Merged);
         assert_eq!(view.merge_commit.as_deref(), Some("def5678"));
         assert_eq!(view.merge_base.as_deref(), Some("base123"));
+        assert!(!view.not_ready);
+        // Just marked ready: the flag is off, the status not yet recomputed.
+        let stale: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
+            "id": 1, "iid": 4, "project_id": 2, "title": "t", "state": "opened", "draft": false,
+            "source_branch": "b", "target_branch": "main", "sha": "abc1234",
+            "detailed_merge_status": "draft_status", "web_url": "https://gl/g/p/-/merge_requests/4"
+        }))
+        .expect("merge request");
+        let view = change_view("g/p!4", &stale);
+        assert!(!view.draft, "the flag is already off");
+        assert!(view.not_ready, "the status still says draft");
         assert!(issue_parts("g/p#3").is_ok());
         assert!(issue_parts("g/p!3").is_ok());
         assert!(issue_parts("g&3").is_err());

@@ -849,6 +849,7 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         squash_on_merge: request.squash_on_merge,
         checking: request.detailed_merge_status.class()
             == larch_core::gitlab::GitLabMergeStatusClass::Transient,
+        not_ready: request.detailed_merge_status == GitLabDetailedMergeStatus::DraftStatus,
         source_project: None,
     }
 }
