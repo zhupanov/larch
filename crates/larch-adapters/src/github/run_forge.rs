@@ -21,6 +21,7 @@ use larch_core::{
             EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
             RepoSettings, UpdateResult, cached_account,
         },
+        identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
         ops::ChildStatus,
         settings::MergeMethod,
@@ -38,6 +39,11 @@ use std::{
 const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 /// Pages read from a paginated list.
 const PAGES: usize = 10;
+/// The most changed files GitHub lists in a comparison.
+const COMPARE_FILES: usize = 300;
+
+/// Trees read in one identity, by tree-ish.
+type Trees = BTreeMap<String, Value>;
 
 /// The GitHub run forge.
 pub struct GitHubRunForge<'a> {
@@ -628,6 +634,10 @@ impl<'a> GitHubRunForge<'a> {
                     .to_owned(),
                 head,
                 base,
+                base_commit: value
+                    .pointer("/base/sha")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 draft: value.get("draft").and_then(Value::as_bool).unwrap_or(false),
                 merge_commit: (state == ChangeState::Merged)
                     .then(|| text(&value, "merge_commit_sha")),
@@ -877,6 +887,65 @@ pub fn merge_result(status: u16, message: &str, sha: &str) -> MergeResult {
             MergeResult::ReviewRequired(message.to_owned())
         }
         _ => MergeResult::Conflict(message.to_owned()),
+    }
+}
+
+impl GitHubRunForge<'_> {
+    /// A tree as read, from the cache when read before in this identity.
+    /// A truncated answer is an error.
+    async fn tree(
+        &self,
+        project: &str,
+        tree_ish: &str,
+        trees: &mut Trees,
+    ) -> Result<Value, Failure> {
+        if let Some(tree) = trees.get(tree_ish) {
+            return Ok(tree.clone());
+        }
+        let tree = self
+            .get(&format!("/repos/{project}/git/trees/{tree_ish}"))
+            .await?;
+        if tree.get("truncated").and_then(Value::as_bool) == Some(true) {
+            return Err(failure(
+                FailureKind::Other,
+                format!("GitHub truncated the tree {tree_ish}"),
+            ));
+        }
+        trees.insert(tree_ish.to_owned(), tree.clone());
+        Ok(tree)
+    }
+
+    /// The `(mode, blob)` of `path` at `tree_ish`, walked from the root tree.
+    async fn entry(
+        &self,
+        project: &str,
+        tree_ish: &str,
+        path: &str,
+        trees: &mut Trees,
+    ) -> Result<Option<(String, String)>, Failure> {
+        let mut tree = self.tree(project, tree_ish, trees).await?;
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let last = parts.peek().is_none();
+            let found = tree
+                .get("tree")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|entry| {
+                    entry.get("path").and_then(Value::as_str) == Some(part)
+                        && (last || entry.get("type").and_then(Value::as_str) == Some("tree"))
+                })
+                .cloned();
+            let Some(found) = found else {
+                return Ok(None);
+            };
+            if last {
+                return Ok(Some((text(&found, "mode"), text(&found, "sha"))));
+            }
+            tree = self.tree(project, &text(&found, "sha"), trees).await?;
+        }
+        Ok(None)
     }
 }
 
@@ -1152,6 +1221,156 @@ impl GitHubRunForge<'_> {
                 (text(file, "filename"), change)
             })
             .collect())
+    }
+
+    async fn compare(&self, project: &str, from: &str, head: &str) -> Result<Comparison, Failure> {
+        let compare = self
+            .get(&format!("/repos/{project}/compare/{from}...{head}"))
+            .await?;
+        let listed = compare
+            .get("files")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| failure(FailureKind::Other, "the GitHub comparison sent no files"))?;
+        if listed.len() >= COMPARE_FILES {
+            return Err(failure(
+                FailureKind::Other,
+                format!(
+                    "the GitHub comparison lists {} files and may be cut short",
+                    listed.len()
+                ),
+            ));
+        }
+        let merge_base = compare
+            .pointer("/merge_base_commit/sha")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                failure(
+                    FailureKind::Other,
+                    "the GitHub comparison has no merge base",
+                )
+            })?
+            .to_owned();
+        let mut trees = Trees::new();
+        let mut files = Vec::with_capacity(listed.len());
+        for file in &listed {
+            let status = text(file, "status");
+            let new_path = text(file, "filename");
+            let old_path = file
+                .get("previous_filename")
+                .and_then(Value::as_str)
+                .map_or_else(|| new_path.clone(), str::to_owned);
+            let new = status == "added";
+            let deleted = status == "removed";
+            let old = if new {
+                None
+            } else {
+                self.entry(project, &merge_base, &old_path, &mut trees)
+                    .await?
+            };
+            let current = if deleted {
+                None
+            } else {
+                self.entry(project, head, &new_path, &mut trees).await?
+            };
+            let mode = |entry: &Option<(String, String)>| {
+                entry
+                    .as_ref()
+                    .map_or_else(|| "0".to_owned(), |(mode, _)| mode.clone())
+            };
+            let blob = if deleted {
+                old.as_ref().map(|(_, sha)| sha.clone())
+            } else {
+                file.get("sha")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| current.as_ref().map(|(_, sha)| sha.clone()))
+            };
+            files.push(CompareFile {
+                old_mode: mode(&old),
+                new_mode: mode(&current),
+                new,
+                deleted,
+                renamed: status == "renamed",
+                patch: file
+                    .get("patch")
+                    .and_then(Value::as_str)
+                    .map_or(Patch::Collapsed, |patch| {
+                        Patch::Text(patch.as_bytes().to_vec())
+                    }),
+                blob: blob.filter(|blob| !blob.is_empty()),
+                old_path,
+                new_path,
+            });
+        }
+        Ok(Comparison {
+            merge_base: Some(merge_base),
+            files,
+        })
+    }
+
+    async fn merge_base(
+        &self,
+        project: &str,
+        left: &str,
+        right: &str,
+    ) -> Result<Option<String>, Failure> {
+        match self
+            .get(&format!("/repos/{project}/compare/{left}...{right}"))
+            .await
+        {
+            Ok(compare) => Ok(compare
+                .pointer("/merge_base_commit/sha")
+                .and_then(Value::as_str)
+                .map(str::to_owned)),
+            Err(error) if error.kind == FailureKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn blob_id(
+        &self,
+        project: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Option<String>, Failure> {
+        Ok(self
+            .entry(project, git_ref, path, &mut Trees::new())
+            .await?
+            .map(|(_, sha)| sha)
+            .filter(|sha| !sha.is_empty()))
+    }
+
+    async fn raw_file(
+        &self,
+        project: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        let Some((_, sha)) = self
+            .entry(project, git_ref, path, &mut Trees::new())
+            .await?
+        else {
+            return Ok(None);
+        };
+        let blob = self
+            .get(&format!("/repos/{project}/git/blobs/{sha}"))
+            .await?;
+        let content = text(&blob, "content");
+        if text(&blob, "encoding") != "base64" {
+            return Ok(Some(content.into_bytes()));
+        }
+        base64_content(&content)
+            .map(Some)
+            .ok_or_else(|| failure(FailureKind::Other, "a GitHub blob is not base64"))
+    }
+
+    async fn rebuild_patch(
+        &self,
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Failure> {
+        crate::git::rebuild_patch(old, new, self.cancellation).await
     }
 
     async fn checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {

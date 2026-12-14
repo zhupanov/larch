@@ -8,6 +8,7 @@
 //! for a GitLab merge request, `group&iid` for a GitLab epic.
 
 pub use super::ci::Check;
+pub use super::identity::{Comparison, Identity};
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
 pub use super::settings::MergeMethod;
@@ -176,8 +177,11 @@ pub struct ChangeRequest {
     pub reference: String,
     pub state: ChangeState,
     pub head: String,
+    /// The source branch, in `source_project`.
     pub branch: String,
     pub base: String,
+    /// The base commit the forge recorded for the change's diff.
+    pub base_commit: Option<String>,
     pub draft: bool,
     pub merge_commit: Option<String>,
     pub url: String,
@@ -364,6 +368,53 @@ pub trait RunForge: Send + Sync {
     ) -> RunFuture<'a, ChangeRequest>;
     /// The diff of `head` against the merge base with `base`, by path.
     fn diff<'a>(&'a self, project: &'a str, base: &'a str, head: &'a str) -> RunFuture<'a, Change>;
+    /// `head` compared against its merge base with `from`, file by file,
+    /// with modes. A comparison the forge may have cut short is an error.
+    fn compare<'a>(
+        &'a self,
+        project: &'a str,
+        from: &'a str,
+        head: &'a str,
+    ) -> RunFuture<'a, Comparison>;
+    /// The merge base of two commits, if they have one.
+    fn merge_base<'a>(
+        &'a self,
+        project: &'a str,
+        left: &'a str,
+        right: &'a str,
+    ) -> RunFuture<'a, Option<String>>;
+    /// The blob id of `path` at `git_ref`, if the forge gives one.
+    fn blob_id<'a>(
+        &'a self,
+        project: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> RunFuture<'a, Option<String>>;
+    /// The raw content of `path` at `git_ref`, if the file is there.
+    fn raw_file<'a>(
+        &'a self,
+        project: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> RunFuture<'a, Option<Vec<u8>>>;
+    /// Rebuild a patch from raw contents (`None` for an absent side) with an
+    /// isolated `git diff --no-index`; the output from its first `@@` on.
+    fn rebuild_patch<'a>(
+        &'a self,
+        old: Option<&'a [u8]>,
+        new: Option<&'a [u8]>,
+    ) -> RunFuture<'a, Vec<u8>>;
+    /// The identity of `head` in `change`'s project against its merge base
+    /// with `from`: the given commit, else a merged change's recorded base
+    /// commit, else the change's target branch.
+    fn change_identity<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        from: Option<&'a str>,
+    ) -> RunFuture<'a, Identity> {
+        Box::pin(super::identity::change_identity(self, change, head, from))
+    }
     /// Every check run and commit status on `sha`.
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()>;
@@ -494,6 +545,26 @@ macro_rules! impl_run_forge {
 
             fn diff<'a>(&'a self, project: &'a str, base: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Change> {
                 Box::pin(self.diff(project, base, head))
+            }
+
+            fn compare<'a>(&'a self, project: &'a str, from: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Comparison> {
+                Box::pin(self.compare(project, from, head))
+            }
+
+            fn merge_base<'a>(&'a self, project: &'a str, left: &'a str, right: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.merge_base(project, left, right))
+            }
+
+            fn blob_id<'a>(&'a self, project: &'a str, path: &'a str, git_ref: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.blob_id(project, path, git_ref))
+            }
+
+            fn raw_file<'a>(&'a self, project: &'a str, path: &'a str, git_ref: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<Vec<u8>>> {
+                Box::pin(self.raw_file(project, path, git_ref))
+            }
+
+            fn rebuild_patch<'a>(&'a self, old: Option<&'a [u8]>, new: Option<&'a [u8]>) -> $crate::implement_epic::forge::RunFuture<'a, Vec<u8>> {
+                Box::pin(self.rebuild_patch(old, new))
             }
 
             fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Check>> {
