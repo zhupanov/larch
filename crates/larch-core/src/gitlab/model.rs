@@ -280,6 +280,9 @@ pub struct GitLabProject {
     pub merge_method: GitLabMergeMethod,
     #[serde(default)]
     pub squash_option: Option<GitLabSquashOption>,
+    /// The project's HTTPS clone URL.
+    #[serde(default)]
+    pub http_url_to_repo: Option<String>,
     #[serde(default)]
     pub only_allow_merge_if_pipeline_succeeds: bool,
     #[serde(default)]
@@ -472,6 +475,18 @@ pub struct GitLabMergeRequest {
     #[serde(default)]
     pub merge_error: Option<String>,
     pub web_url: String,
+    /// The merge request's own squash flag.
+    #[serde(default)]
+    pub squash: Option<bool>,
+    /// Whether GitLab will squash it on merge; newer versions only.
+    #[serde(default)]
+    pub squash_on_merge: Option<bool>,
+    /// Given only when asked with `include_rebase_in_progress=true`.
+    #[serde(default)]
+    pub rebase_in_progress: Option<bool>,
+    /// The project the source branch lives in (a fork's, for a fork MR).
+    #[serde(default)]
+    pub source_project_id: Option<u64>,
 }
 
 impl GitLabMergeRequest {
@@ -503,6 +518,9 @@ pub struct GitLabApprover {
 pub struct GitLabApprovals {
     #[serde(default)]
     pub approvals_left: u32,
+    /// Whether the approval rules are met; absent on some versions.
+    #[serde(default)]
+    pub approved: Option<bool>,
     #[serde(default)]
     pub approved_by: Vec<GitLabApprover>,
 }

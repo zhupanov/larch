@@ -4,15 +4,16 @@
 //! GitHub references look like `o/r#1` for issues and PRs and the epic is an
 //! `[EPIC]` issue; a child's status lives in its title prefix. GitLab issues
 //! look like `g/p#1`, merge requests `g/p!1`, epics `g&1`; a child's status
-//! lives in its status widget. Scripts queue answers (CI snapshots, update and
-//! merge results), and every mutation is logged in `calls`.
+//! lives in its status widget. Scripts queue answers (CI snapshots, update,
+//! rebase, and merge results, merge statuses, approvals), and every mutation
+//! is logged in `calls`.
 
 use larch_core::implement_epic::{
     ci::Check,
     forge::{
-        Branch, ChangeRequest, ChangeState, Closer, Comment, EpicView, Failure, FailureKind,
-        ForgeKind, Issue, MergeResult, Mergeability, RepoSettings, RunForge, RunFuture,
-        UpdateResult,
+        Approvals, Branch, ChangeRequest, ChangeState, Closer, Comment, EpicView, Failure,
+        FailureKind, ForgeKind, Issue, MergeResult, Mergeability, RebaseResult, RebaseWait,
+        RepoSettings, RunForge, RunFuture, SourceClone, SquashPolicy, UpdateResult,
     },
     landing::Change,
     ops::ChildStatus,
@@ -52,6 +53,11 @@ pub struct FakeChange {
     pub queue: bool,
     pub merge_base: Option<String>,
     pub comments: Vec<Comment>,
+    /// GitLab's `squash` and `squash_on_merge`; `None` on GitHub.
+    pub squash: Option<bool>,
+    pub squash_on_merge: Option<bool>,
+    /// GitLab is still working out the merge status.
+    pub checking: bool,
 }
 
 /// The fake's whole state.
@@ -69,6 +75,15 @@ pub struct FakeState {
     pub updates: BTreeMap<String, VecDeque<UpdateResult>>,
     /// Scripted merge results per change; empty means merged.
     pub merges: BTreeMap<String, VecDeque<MergeResult>>,
+    /// Scripted GitLab rebase results per change; empty means `Rebased`.
+    pub rebases: BTreeMap<String, VecDeque<RebaseResult>>,
+    /// Scripted merge statuses per change, with whether GitLab is still
+    /// checking: each read pops one, the last repeats.
+    pub statuses: BTreeMap<String, VecDeque<(Mergeability, bool)>>,
+    /// Scripted approvals per change: each read pops one, the last repeats.
+    pub approvals: BTreeMap<String, VecDeque<Approvals>>,
+    /// Source projects per change; absent means the target project.
+    pub sources: BTreeMap<String, SourceClone>,
     /// The diff each head makes against its target, by head SHA.
     pub diffs: BTreeMap<String, Change>,
     /// Operation names that fail as denied.
@@ -139,6 +154,7 @@ impl FakeRunForge {
             .rsplit_once(['#', '!'])
             .map_or(reference, |(project, _)| project)
             .to_owned();
+        let squash = (self.kind == ForgeKind::GitLab).then_some(false);
         self.state().changes.insert(
             reference.to_owned(),
             FakeChange {
@@ -153,6 +169,9 @@ impl FakeRunForge {
                 queue: false,
                 merge_base: Some("ba5e000".to_owned()),
                 comments: Vec::new(),
+                squash,
+                squash_on_merge: squash,
+                checking: false,
             },
         );
     }
@@ -171,6 +190,7 @@ impl FakeRunForge {
                 requires_checks: true,
                 merge_without_checks: false,
                 clone_url: format!("https://forge.test/{project}.git"),
+                squash: SquashPolicy::DefaultOff,
             },
         );
     }
@@ -260,7 +280,27 @@ impl FakeRunForge {
             mergeable: change.mergeable.clone(),
             queue: change.queue,
             merge_base: change.merge_base.clone(),
+            squash: change.squash,
+            squash_on_merge: change.squash_on_merge,
+            checking: change.checking,
         }
+    }
+
+    fn next_scripted<T: Clone>(queue: Option<&mut VecDeque<T>>) -> Option<T> {
+        let queue = queue?;
+        if queue.len() > 1 {
+            queue.pop_front()
+        } else {
+            queue.front().cloned()
+        }
+    }
+
+    fn policy(state: &FakeState, change: &str) -> SquashPolicy {
+        state
+            .changes
+            .get(change)
+            .and_then(|item| state.settings.get(&item.project))
+            .map_or(SquashPolicy::DefaultOff, |settings| settings.squash)
     }
 
     fn do_merge(
@@ -268,9 +308,23 @@ impl FakeRunForge {
         change: &str,
         head: &str,
         method: MergeMethod,
+        squash: Option<bool>,
     ) -> Result<MergeResult, Failure> {
         self.check("merge")?;
+        if self.kind == ForgeKind::GitHub
+            && matches!(
+                (method, squash),
+                (MergeMethod::Squash, Some(false))
+                    | (MergeMethod::Merge | MergeMethod::Rebase, Some(true))
+            )
+        {
+            return Err(Failure::new(
+                FailureKind::Rejected,
+                "the squash flag contradicts the method",
+            ));
+        }
         let mut state = self.state();
+        let policy = Self::policy(&state, change);
         let scripted = state.merges.get_mut(change).and_then(VecDeque::pop_front);
         let allowed = state
             .changes
@@ -290,6 +344,16 @@ impl FakeRunForge {
         if item.head != head {
             return Ok(MergeResult::HeadMoved);
         }
+        // GitLab applies `squash` only when it is true; the MR's own flag
+        // and the project's policy decide otherwise.
+        let squashed = match self.kind {
+            ForgeKind::GitHub => false,
+            ForgeKind::GitLab => {
+                policy == SquashPolicy::Always
+                    || squash == Some(true)
+                    || item.squash_on_merge.or(item.squash).unwrap_or(false)
+            }
+        };
         let commit = format!("{:07x}", 0x0a00_0000 + state.calls.len());
         let item = state
             .changes
@@ -297,11 +361,15 @@ impl FakeRunForge {
             .ok_or_else(|| not_found(change))?;
         item.state = ChangeState::Merged;
         item.merge_commit = Some(commit.clone());
+        let flag = squash.map_or_else(String::new, |on| format!(" squash={on}"));
         state
             .calls
-            .push(format!("merge {change} {head} {}", method.as_str()));
+            .push(format!("merge {change} {head} {}{flag}", method.as_str()));
         drop(state);
-        Ok(MergeResult::Merged(commit))
+        Ok(MergeResult::Merged {
+            squash_commit: squashed.then(|| commit.clone()),
+            commit,
+        })
     }
 }
 
@@ -543,7 +611,12 @@ impl RunForge for FakeRunForge {
     }
 
     fn read_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ChangeRequest> {
-        let state = self.state();
+        let mut state = self.state();
+        let status = Self::next_scripted(state.statuses.get_mut(change));
+        if let (Some((status, checking)), Some(item)) = (status, state.changes.get_mut(change)) {
+            item.mergeable = status;
+            item.checking = checking;
+        }
         boxed(
             state
                 .changes
@@ -715,13 +788,96 @@ impl RunForge for FakeRunForge {
         change: &'a str,
         head: &'a str,
         method: MergeMethod,
+        squash: Option<bool>,
     ) -> RunFuture<'a, MergeResult> {
-        boxed(self.do_merge(change, head, method))
+        boxed(self.do_merge(change, head, method, squash))
+    }
+
+    fn set_squash<'a>(&'a self, change: &'a str, on: bool) -> RunFuture<'a, ()> {
+        if self.kind == ForgeKind::GitHub {
+            return boxed(Ok(()));
+        }
+        boxed(self.check("set_squash").and_then(|()| {
+            let mut state = self.state();
+            let always = Self::policy(&state, change) == SquashPolicy::Always;
+            let item = state
+                .changes
+                .get_mut(change)
+                .ok_or_else(|| not_found(change))?;
+            item.squash = Some(on);
+            item.squash_on_merge = Some(on || always);
+            state.calls.push(format!("squash {change} {on}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn rebase<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        _wait: RebaseWait,
+    ) -> RunFuture<'a, RebaseResult> {
+        if self.kind == ForgeKind::GitHub {
+            return boxed(Ok(RebaseResult::Unavailable));
+        }
+        boxed(self.check("rebase").and_then(|()| {
+            let mut state = self.state();
+            let scripted = state.rebases.get_mut(change).and_then(VecDeque::pop_front);
+            let result = scripted.unwrap_or_else(|| {
+                RebaseResult::Rebased(format!("{}r", &head[..head.len().min(6)]))
+            });
+            if !matches!(result, RebaseResult::Current(_)) {
+                state.calls.push(format!("rebase {change} {head}"));
+            }
+            let item = state
+                .changes
+                .get_mut(change)
+                .ok_or_else(|| not_found(change))?;
+            if let RebaseResult::Rebased(new_head) = &result {
+                item.head.clone_from(new_head);
+                item.mergeable = Mergeability::Clean;
+            }
+            drop(state);
+            Ok(result)
+        }))
+    }
+
+    fn recheck_mergeability<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {
+        if self.kind == ForgeKind::GitLab {
+            self.log(format!("recheck {change}"));
+        }
+        boxed(Ok(()))
+    }
+
+    fn approvals_state<'a>(&'a self, change: &'a str) -> RunFuture<'a, Approvals> {
+        let mut state = self.state();
+        boxed(Ok(
+            Self::next_scripted(state.approvals.get_mut(change)).unwrap_or_default()
+        ))
+    }
+
+    fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone> {
+        let state = self.state();
+        if let Some(source) = state.sources.get(change) {
+            return boxed(Ok(source.clone()));
+        }
+        boxed(
+            state
+                .changes
+                .get(change)
+                .and_then(|item| state.settings.get(&item.project))
+                .map(|settings| SourceClone {
+                    clone_url: settings.clone_url.clone(),
+                    default_branch: settings.default_branch.clone(),
+                })
+                .ok_or_else(|| not_found(change)),
+        )
     }
 
     fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, MergeResult> {
         self.log(format!("enqueue {change}"));
-        boxed(self.do_merge(change, head, MergeMethod::Merge))
+        boxed(self.do_merge(change, head, MergeMethod::Merge, None))
     }
 
     fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()> {

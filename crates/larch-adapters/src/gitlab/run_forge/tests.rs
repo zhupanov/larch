@@ -79,10 +79,70 @@ mod gitlab_run_forge_tests {
         assert_eq!(mergeability(&S::NeedRebase), Mergeability::Behind);
         assert_eq!(mergeability(&S::Conflict), Mergeability::Conflict);
         assert_eq!(mergeability(&S::CiStillRunning), Mergeability::Pending);
-        assert!(matches!(
-            mergeability(&S::NotApproved),
-            Mergeability::ReviewRequired(_)
-        ));
+        // Each kind keeps the reason protocol 1 printed.
+        for (status, kind, why) in [
+            (S::NotApproved, ReviewKind::Approval, "notapproved"),
+            (
+                S::DiscussionsNotResolved,
+                ReviewKind::Thread,
+                "discussionsnotresolved",
+            ),
+            (S::RequestedChanges, ReviewKind::Changes, "requestedchanges"),
+            (
+                S::StatusChecksMustPass,
+                ReviewKind::Other,
+                "statuschecksmustpass",
+            ),
+            (
+                S::JiraAssociationMissing,
+                ReviewKind::Other,
+                "jiraassociationmissing",
+            ),
+            (
+                S::SecurityPolicyViolations,
+                ReviewKind::Other,
+                "securitypolicyviolations",
+            ),
+            (
+                S::from_wire("external_status_checks"),
+                ReviewKind::Other,
+                "other(\"external_status_checks\")",
+            ),
+            (
+                S::from_wire("blocked_status"),
+                ReviewKind::Other,
+                "other(\"blocked_status\")",
+            ),
+        ] {
+            assert_eq!(
+                mergeability(&status),
+                Mergeability::ReviewRequired(Review::new(kind, why))
+            );
+        }
+        assert_eq!(
+            squash_policy(Some(&GitLabSquashOption::Always)),
+            SquashPolicy::Always
+        );
+        assert_eq!(
+            squash_policy(Some(&GitLabSquashOption::DefaultOn)),
+            SquashPolicy::DefaultOn
+        );
+        assert_eq!(
+            squash_policy(Some(&GitLabSquashOption::Never)),
+            SquashPolicy::Never
+        );
+        assert_eq!(squash_policy(None), SquashPolicy::DefaultOff);
+        let paid: larch_core::gitlab::GitLabApprovals =
+            serde_json::from_str(r#"{"approvals_left":0,"approved":true}"#).expect("approvals");
+        assert_eq!(
+            approvals(Ok(&paid)),
+            Approvals {
+                left: Some(0),
+                approved: Some(true)
+            }
+        );
+        let missing = GitLabError::new(GitLabErrorKind::NotFoundOrNoAccess, Some(404), "x");
+        assert_eq!(approvals(Err(&missing)), Approvals::default());
         assert_eq!(
             project_methods(&GitLabMergeMethod::FastForward),
             [MergeMethod::Rebase]
@@ -102,6 +162,69 @@ mod gitlab_run_forge_tests {
         assert_eq!(lifecycle_status(GitLabLifecycle::Done), None);
     }
 
+    fn request(sha: &str, error: Option<&str>, running: Option<bool>) -> GitLabMergeRequest {
+        serde_json::from_value(serde_json::json!({
+            "id": 1, "iid": 4, "project_id": 2, "title": "t", "state": "opened",
+            "source_branch": "b", "target_branch": "main", "sha": sha,
+            "detailed_merge_status": "need_rebase", "merge_error": error,
+            "rebase_in_progress": running, "web_url": "u"
+        }))
+        .expect("merge request")
+    }
+
+    #[test]
+    fn a_rebase_ends_on_a_new_head_or_a_new_error() {
+        let failed = |error: &str| Some(RebaseResult::Failed(error.to_owned()));
+        // A moved head is a rebase; a run in progress waits first.
+        let mut watch = RebaseWatch::new("old", None);
+        assert_eq!(watch.poll(&request("new", None, Some(true))), None);
+        assert_eq!(
+            watch.poll(&request("new", None, Some(false))),
+            Some(RebaseResult::Rebased("new".to_owned()))
+        );
+        // A new error fails; the error the MR already had does not.
+        let mut watch = RebaseWatch::new("old", Some("before"));
+        assert_eq!(watch.poll(&request("old", Some("before"), None)), None);
+        assert_eq!(
+            watch.poll(&request("old", Some("after"), None)),
+            failed("after")
+        );
+        // The old error coming back after a poll without one is new.
+        let mut watch = RebaseWatch::new("old", Some("before"));
+        assert_eq!(watch.poll(&request("old", None, Some(false))), None);
+        assert_eq!(
+            watch.poll(&request("old", Some("before"), None)),
+            failed("before")
+        );
+        // At the limit: the old error still there fails; still running or
+        // no change at all is a timeout.
+        let mut watch = RebaseWatch::new("old", Some("before"));
+        let last = request("old", Some("before"), None);
+        assert_eq!(watch.poll(&last), None);
+        assert_eq!(
+            watch.at_limit(&last),
+            RebaseResult::Failed("before".to_owned())
+        );
+        let mut watch = RebaseWatch::new("old", None);
+        let running = request("old", None, Some(true));
+        assert_eq!(watch.poll(&running), None);
+        assert_eq!(
+            watch.at_limit(&running),
+            RebaseResult::Timeout("still being rebased".to_owned())
+        );
+        let idle = request("old", None, Some(false));
+        assert_eq!(
+            watch.at_limit(&idle),
+            RebaseResult::Timeout("ran, and its head is unchanged".to_owned())
+        );
+        assert_eq!(
+            RebaseWatch::new("old", None).at_limit(&idle),
+            RebaseResult::Timeout("not started".to_owned())
+        );
+        assert_eq!(RebaseWait::PROTOCOL_2.polls(), 30);
+        assert_eq!(RebaseWait::PROTOCOL_1.polls(), 24);
+    }
+
     #[test]
     fn merge_requests_map_and_references_split() {
         let request: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
@@ -112,6 +235,8 @@ mod gitlab_run_forge_tests {
         }))
         .expect("merge request");
         let view = change_view("g/p!4", &request);
+        assert_eq!((view.squash, view.squash_on_merge), (None, None));
+        assert!(!view.checking);
         assert_eq!(view.state, ChangeState::Merged);
         assert_eq!(view.merge_commit.as_deref(), Some("def5678"));
         assert_eq!(view.merge_base.as_deref(), Some("base123"));

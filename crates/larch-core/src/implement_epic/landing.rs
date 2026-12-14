@@ -2,6 +2,10 @@
 //! the forge; this module decides same-change, the merge method, the lock
 //! line, and the landing's last line.
 
+use super::forge::{
+    Approvals, ChangeRequest, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind,
+    SquashPolicy,
+};
 use super::settings::MergeMethod;
 use std::collections::BTreeMap;
 
@@ -110,6 +114,225 @@ pub fn merge_methods(
     } else {
         Ok(methods)
     }
+}
+
+/// The merge methods to try when a step keeps its commits.
+///
+/// GitLab keeps the project's own method (merge commit, semi-linear, or fast-forward), since
+/// squash is a separate flag there; GitHub keeps only a merge commit, since a
+/// rebase merge rewrites the commits and a squash merge makes one.
+///
+/// # Errors
+/// `blocked <why>` when no method fits.
+pub fn kept_commit_methods(
+    forge: ForgeKind,
+    order: &[MergeMethod],
+    allowed: &[MergeMethod],
+) -> Result<Vec<MergeMethod>, String> {
+    match forge {
+        ForgeKind::GitHub => merge_methods(order, allowed, true),
+        ForgeKind::GitLab if allowed.is_empty() => {
+            Err("blocked no allowed merge method".to_owned())
+        }
+        ForgeKind::GitLab => Ok(allowed.to_vec()),
+    }
+}
+
+/// The `squash` a merge that keeps its commits sends: `false` on GitLab,
+/// which applies the parameter only when it is true, so the MR's own flag
+/// must be off too; nothing on GitHub, where the method decides.
+#[must_use]
+pub const fn kept_commit_squash(forge: ForgeKind) -> Option<bool> {
+    match forge {
+        ForgeKind::GitHub => None,
+        ForgeKind::GitLab => Some(false),
+    }
+}
+
+/// Refuse a project that squashes every merge; the landing says it once
+/// per project.
+///
+/// # Errors
+/// The refusal line when the policy is `Always`.
+pub fn kept_commit_project(pr: &str, policy: SquashPolicy) -> Result<(), String> {
+    if policy == SquashPolicy::Always {
+        return Err(format!(
+            "{pr}: its project squashes every merge (squash_option always), so its commits can't be kept: not merged"
+        ));
+    }
+    Ok(())
+}
+
+/// What a change that keeps its commits needs before its merge.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KeptSquash {
+    /// Nothing would squash it: merge.
+    Merge,
+    /// Its own squash is on: turn it off once and read it again.
+    TurnOff,
+    /// GitLab would still squash it: not merged.
+    Refuse(String),
+}
+
+/// Decide, at the reviewed head, whether a change that keeps its commits may
+/// merge.
+///
+/// Its own `squash` is turned off once, and one GitLab would still
+/// squash (`squash_on_merge`, or `squash` where the version gives no
+/// `squash_on_merge`) is refused.
+#[must_use]
+pub fn kept_commit_squash_step(pr: &str, change: &ChangeRequest, turned_off: bool) -> KeptSquash {
+    if change.squash == Some(true) && !turned_off {
+        return KeptSquash::TurnOff;
+    }
+    if change.squash_on_merge.or(change.squash).unwrap_or(false) {
+        return KeptSquash::Refuse(format!(
+            "{pr} would still be squashed after its squash was turned off, so its commits can't be kept: not merged"
+        ));
+    }
+    KeptSquash::Merge
+}
+
+/// A merge that kept no commits after all: the caller prints its `merged`
+/// line first, then fails with this.
+///
+/// # Errors
+/// The failure line when the forge returned a squash commit.
+pub fn kept_commit_merged(pr: &str, squash_commit: Option<&str>) -> Result<(), String> {
+    match squash_commit {
+        Some(_) => Err(format!(
+            "{pr}: GitLab merged it squashed, so its commits' SHAs aren't on its target branch"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// How a stale head brings its base in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BringUp {
+    /// GitHub's `update-branch` with the expected head; merge the target in
+    /// where it is unavailable.
+    UpdateBranch,
+    /// GitLab's rebase; merge the target in when it fails.
+    Rebase,
+    /// Merge the target in.
+    MergeIn,
+}
+
+/// The way to bring a stale head up. On GitLab a step that keeps its commits,
+/// or a stale base the forge would merge anyway, merges the target in and is
+/// never rebased.
+#[must_use]
+pub const fn bring_up(forge: ForgeKind, keeps_commits: bool, stale_base: bool) -> BringUp {
+    match forge {
+        ForgeKind::GitHub => BringUp::UpdateBranch,
+        ForgeKind::GitLab if keeps_commits || stale_base => BringUp::MergeIn,
+        ForgeKind::GitLab => BringUp::Rebase,
+    }
+}
+
+/// What a rebase's result asks next.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AfterRebase {
+    /// Adopt this head.
+    Adopt(String),
+    /// The rebase failed or is unavailable: merge the target in. A failed
+    /// GitLab rebase is no conflict: it stops where `git merge` may be clean.
+    MergeIn,
+    /// The wait ran out: ask again later.
+    Timeout(String),
+}
+
+#[must_use]
+pub fn after_rebase(result: &RebaseResult) -> AfterRebase {
+    match result {
+        RebaseResult::Current(head) | RebaseResult::Rebased(head) => {
+            AfterRebase::Adopt(head.clone())
+        }
+        RebaseResult::Failed(_) | RebaseResult::Unavailable => AfterRebase::MergeIn,
+        RebaseResult::Timeout(why) => AfterRebase::Timeout(why.clone()),
+    }
+}
+
+/// The settling wait's poll and limit, in seconds.
+pub const SETTLE_POLL_SECONDS: u64 = 10;
+pub const SETTLE_LIMIT_SECONDS: u64 = 300;
+
+/// What one read of a change asks of the settling wait.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Settle {
+    /// The status is settled: act on it.
+    Settled,
+    /// Read again after the poll; ask for a recheck first when `recheck`.
+    Again { recheck: bool },
+    /// Still `not_approved` past the wait: an approval is owed.
+    Approval(Review),
+    /// Still not ready past the wait after it was marked ready: not merged.
+    NotReady(String),
+}
+
+/// The approvals say none is left and do not say the rules are unmet.
+#[must_use]
+pub fn none_left(approvals: Option<&Approvals>) -> bool {
+    approvals
+        .is_some_and(|approvals| approvals.left == Some(0) && approvals.approved != Some(false))
+}
+
+/// Whether the settling wait reads the approvals now: while the change owes
+/// an approval and the approvals kept so far do not say 0 left, since one
+/// owed may be given within the wait.
+#[must_use]
+pub fn wants_approvals(change: &ChangeRequest, kept: Option<&Approvals>) -> bool {
+    matches!(&change.mergeable, Mergeability::ReviewRequired(review) if review.kind == ReviewKind::Approval)
+        && !none_left(kept)
+}
+
+/// Settle a change's merge status.
+///
+/// GitLab: while it is still checking, or
+/// `not_approved` while the approvals say 0 left, read it again every
+/// [`SETTLE_POLL_SECONDS`] up to [`SETTLE_LIMIT_SECONDS`], asking for a
+/// recheck each poll while 0 are left. A change just marked ready may still
+/// report it is a draft, so it is polled within the same wait. GitHub keeps
+/// protocol 1's rule: it recomputes on its own.
+#[must_use]
+pub fn settle(
+    pr: &str,
+    forge: ForgeKind,
+    change: &ChangeRequest,
+    approvals: Option<&Approvals>,
+    marked_ready: bool,
+    waited: u64,
+) -> Settle {
+    let still_draft = marked_ready && change.draft;
+    let owed = match &change.mergeable {
+        Mergeability::ReviewRequired(review) if review.kind == ReviewKind::Approval => Some(review),
+        _ => None,
+    };
+    let zero_left = none_left(approvals);
+    let stale = forge == ForgeKind::GitLab && owed.is_some() && zero_left;
+    let checking = forge == ForgeKind::GitLab && change.checking;
+    if !(still_draft || stale || checking) {
+        return Settle::Settled;
+    }
+    if waited < SETTLE_LIMIT_SECONDS {
+        return Settle::Again {
+            recheck: stale || (checking && zero_left),
+        };
+    }
+    if still_draft {
+        return Settle::NotReady(format!(
+            "{pr} is still not ready after it was marked ready: not merged"
+        ));
+    }
+    owed.map_or(Settle::Settled, |review| Settle::Approval(review.clone()))
+}
+
+/// GitHub's rule after green: a PR still pending at the end of the wait is
+/// blocked by branch protection, which only a person can clear.
+#[must_use]
+pub fn branch_protection_blocks() -> Review {
+    Review::new(ReviewKind::Other, "branch protection blocks the merge")
 }
 
 /// The landing's last line.
@@ -246,6 +469,195 @@ mod tests {
                 .starts_with("blocked")
         );
         assert!(merge_methods(&[Squash], &[Rebase], false).is_err());
+    }
+
+    fn change(squash: Option<bool>, squash_on_merge: Option<bool>) -> ChangeRequest {
+        ChangeRequest {
+            reference: "g/p!1".into(),
+            state: super::super::forge::ChangeState::Open,
+            head: "h".into(),
+            branch: "b".into(),
+            base: "main".into(),
+            draft: false,
+            merge_commit: None,
+            url: "u".into(),
+            mergeable: Mergeability::Clean,
+            queue: false,
+            merge_base: None,
+            squash,
+            squash_on_merge,
+            checking: false,
+        }
+    }
+
+    #[test]
+    fn kept_commits_per_forge() {
+        use MergeMethod::{Merge, Rebase, Squash};
+        // GitLab keeps the project's own method, fast-forward included.
+        assert_eq!(
+            kept_commit_methods(ForgeKind::GitLab, &[Rebase], &[Rebase]),
+            Ok(vec![Rebase])
+        );
+        assert_eq!(kept_commit_squash(ForgeKind::GitLab), Some(false));
+        // GitHub keeps today's rule: only a merge commit.
+        assert_eq!(
+            kept_commit_methods(
+                ForgeKind::GitHub,
+                &[Squash, Merge],
+                &[Squash, Merge, Rebase]
+            ),
+            Ok(vec![Merge])
+        );
+        assert!(
+            kept_commit_methods(ForgeKind::GitHub, &[Squash], &[Squash, Rebase])
+                .unwrap_err()
+                .starts_with("blocked")
+        );
+        assert_eq!(kept_commit_squash(ForgeKind::GitHub), None);
+        assert_eq!(
+            kept_commit_project("g/p!1", SquashPolicy::Always).unwrap_err(),
+            "g/p!1: its project squashes every merge (squash_option always), so its commits can't be kept: not merged"
+        );
+        assert!(kept_commit_project("g/p!1", SquashPolicy::DefaultOn).is_ok());
+        let on = change(Some(true), Some(true));
+        assert_eq!(
+            kept_commit_squash_step("g/p!1", &on, false),
+            KeptSquash::TurnOff
+        );
+        assert_eq!(
+            kept_commit_squash_step("g/p!1", &on, true),
+            KeptSquash::Refuse("g/p!1 would still be squashed after its squash was turned off, so its commits can't be kept: not merged".into())
+        );
+        // Without `squash_on_merge`, the MR's own flag decides.
+        assert!(matches!(
+            kept_commit_squash_step("g/p!1", &change(Some(true), None), true),
+            KeptSquash::Refuse(_)
+        ));
+        assert_eq!(
+            kept_commit_squash_step("g/p!1", &change(Some(false), Some(false)), true),
+            KeptSquash::Merge
+        );
+        assert_eq!(
+            kept_commit_squash_step("o/r#1", &change(None, None), false),
+            KeptSquash::Merge
+        );
+        assert_eq!(
+            kept_commit_merged("g/p!1", Some("5ab")).unwrap_err(),
+            "g/p!1: GitLab merged it squashed, so its commits' SHAs aren't on its target branch"
+        );
+        assert!(kept_commit_merged("g/p!1", None).is_ok());
+    }
+
+    #[test]
+    fn bring_up_never_rebases_kept_commits_or_a_stale_base() {
+        assert_eq!(bring_up(ForgeKind::GitLab, false, false), BringUp::Rebase);
+        assert_eq!(bring_up(ForgeKind::GitLab, true, false), BringUp::MergeIn);
+        assert_eq!(bring_up(ForgeKind::GitLab, false, true), BringUp::MergeIn);
+        assert_eq!(
+            bring_up(ForgeKind::GitHub, true, true),
+            BringUp::UpdateBranch
+        );
+        assert_eq!(
+            after_rebase(&RebaseResult::Current("h".into())),
+            AfterRebase::Adopt("h".into())
+        );
+        assert_eq!(
+            after_rebase(&RebaseResult::Rebased("n".into())),
+            AfterRebase::Adopt("n".into())
+        );
+        assert_eq!(
+            after_rebase(&RebaseResult::Failed("e".into())),
+            AfterRebase::MergeIn
+        );
+        assert_eq!(
+            after_rebase(&RebaseResult::Unavailable),
+            AfterRebase::MergeIn
+        );
+        assert_eq!(
+            after_rebase(&RebaseResult::Timeout("not started".into())),
+            AfterRebase::Timeout("not started".into())
+        );
+    }
+
+    #[test]
+    fn settling_polls_a_stale_status_and_a_new_ready() {
+        let approval = Review::new(ReviewKind::Approval, "notapproved");
+        let mut owed = change(None, None);
+        owed.mergeable = Mergeability::ReviewRequired(approval.clone());
+        let zero = Approvals {
+            left: Some(0),
+            approved: None,
+        };
+        let one = Approvals {
+            left: Some(1),
+            approved: Some(false),
+        };
+        let gl = ForgeKind::GitLab;
+        // A stale `not_approved`: poll, asking for a recheck each time.
+        assert!(wants_approvals(&owed, None));
+        assert!(!wants_approvals(&owed, Some(&zero)));
+        assert_eq!(
+            settle("p", gl, &owed, Some(&zero), false, 0),
+            Settle::Again { recheck: true }
+        );
+        assert_eq!(
+            settle("p", gl, &owed, Some(&zero), false, 290),
+            Settle::Again { recheck: true }
+        );
+        assert_eq!(
+            settle("p", gl, &owed, Some(&zero), false, 300),
+            Settle::Approval(approval)
+        );
+        // An approval really owed, or no approvals endpoint: the status decides.
+        assert_eq!(
+            settle("p", gl, &owed, Some(&one), false, 0),
+            Settle::Settled
+        );
+        assert_eq!(
+            settle("p", gl, &owed, Some(&Approvals::default()), false, 0),
+            Settle::Settled
+        );
+        let unmet = Approvals {
+            left: Some(0),
+            approved: Some(false),
+        };
+        assert_eq!(
+            settle("p", gl, &owed, Some(&unmet), false, 0),
+            Settle::Settled
+        );
+        // Still checking: poll without a recheck while approvals are owed.
+        let mut checking = change(None, None);
+        checking.mergeable = Mergeability::Pending;
+        checking.checking = true;
+        assert_eq!(
+            settle("p", gl, &checking, None, false, 0),
+            Settle::Again { recheck: false }
+        );
+        assert_eq!(
+            settle("p", gl, &checking, None, false, 300),
+            Settle::Settled
+        );
+        // Just marked ready: polled within the wait, then refused.
+        let mut draft = change(None, None);
+        draft.draft = true;
+        assert_eq!(
+            settle("p", gl, &draft, None, true, 10),
+            Settle::Again { recheck: false }
+        );
+        assert_eq!(
+            settle("p", gl, &draft, None, true, 300),
+            Settle::NotReady("p is still not ready after it was marked ready: not merged".into())
+        );
+        // GitHub recomputes on its own.
+        assert_eq!(
+            settle("p", ForgeKind::GitHub, &owed, Some(&zero), false, 0),
+            Settle::Settled
+        );
+        assert_eq!(branch_protection_blocks().kind, ReviewKind::Other);
+        assert_eq!(
+            branch_protection_blocks().why,
+            "branch protection blocks the merge"
+        );
     }
 
     #[test]
