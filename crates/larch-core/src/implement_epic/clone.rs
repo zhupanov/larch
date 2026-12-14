@@ -158,6 +158,7 @@ mod tests {
             head: "abc1234".to_owned(),
             branch: branch.to_owned(),
             base: base.to_owned(),
+            base_commit: None,
             draft: false,
             merge_commit: None,
             url: String::new(),

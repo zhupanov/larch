@@ -20,7 +20,14 @@ use std::{
 use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessError,
     ProcessErrorKind, ProcessOutput, ProcessRequest, ProcessRequestError, SafeText,
+    implement_epic::{
+        forge::{Failure, FailureKind},
+        identity::{REBUILD_ENVIRONMENT, rebuilt_patch},
+    },
 };
+
+use crate::{NoopProcessObserver, SecureTempDir, TemporaryRoot, TokioProcessRunner};
+use std::sync::Arc;
 
 pub use ops::{
     AddRequest, ApplyRequest, BranchMutationRequest, CheckoutRequest, CleanRequest, CloneRequest,
@@ -174,7 +181,9 @@ pub struct GitCliPolicy {
     timeout: Duration,
     shutdown_grace: Duration,
     output_limit: NonZeroUsize,
-    isolated_config: bool,
+    /// An empty directory for `HOME` and `XDG_CONFIG_HOME`, with system and
+    /// global configuration off, when no Git configuration may apply.
+    isolated_config: Option<PathBuf>,
 }
 
 impl GitCliPolicy {
@@ -197,15 +206,16 @@ impl GitCliPolicy {
             timeout: DEFAULT_TIMEOUT,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
             output_limit: NonZeroUsize::new(DEFAULT_OUTPUT_LIMIT).expect("non-zero constant"),
-            isolated_config: false,
+            isolated_config: None,
         })
     }
 
-    /// Run Git with no system or user configuration; the repository's own
-    /// configuration still applies (#9194).
+    /// Run with no user or system Git configuration: `HOME` and
+    /// `XDG_CONFIG_HOME` at the empty directory `home`, plus
+    /// `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`.
     #[must_use]
-    pub const fn with_isolated_config(mut self) -> Self {
-        self.isolated_config = true;
+    pub fn with_isolated_config(mut self, home: impl Into<PathBuf>) -> Self {
+        self.isolated_config = Some(home.into());
         self
     }
 
@@ -320,7 +330,7 @@ where
         O: GitOperation,
     {
         let arguments = operation.arguments()?;
-        let request = ProcessRequest::new(
+        let mut request = ProcessRequest::new(
             ExternalProgram::Git(operation.operation()),
             arguments,
             self.policy.working_directory.clone(),
@@ -335,16 +345,14 @@ where
         // the Python `GIT_EDITOR=true` posture; no larch git op wants an editor.
         .with_environment(ChildEnvironment::GitEditor, OsString::from("true"))
         .with_stdin(operation.stdin());
-        let request = if self.policy.isolated_config {
-            request
-                .with_environment(ChildEnvironment::GitConfigNoSystem, OsString::from("1"))
-                .with_environment(
-                    ChildEnvironment::GitConfigGlobal,
-                    OsString::from("/dev/null"),
-                )
-        } else {
-            request
-        };
+        if let Some(home) = &self.policy.isolated_config {
+            request = request
+                .with_environment(ChildEnvironment::Home, home.clone())
+                .with_environment(ChildEnvironment::XdgConfigHome, home.clone());
+            for (key, value) in REBUILD_ENVIRONMENT {
+                request = request.with_environment(key, value);
+            }
+        }
         let label = request.program().operation();
         let output = self.runner.run(request, cancellation).await?;
         let result = GitCliResult {
@@ -357,6 +365,69 @@ where
             Err(GitCliError::Failed(result))
         }
     }
+}
+
+/// Rebuild a collapsed file's patch from raw contents (#9147).
+///
+/// `git diff` runs with `/implement-epic`'s fixed `--no-index` arguments over
+/// two private temporary files (empty for an absent side), with no Git
+/// configuration. Returns the output from its first `@@` on; empty when Git
+/// shows no hunk.
+///
+/// # Errors
+/// A temporary-file or process failure, truncated output, or a Git exit
+/// above 1.
+pub async fn rebuild_patch(
+    old: Option<&[u8]>,
+    new: Option<&[u8]>,
+    cancellation: &dyn ProcessCancellation,
+) -> Result<Vec<u8>, Failure> {
+    let failed = |error: &dyn fmt::Display| Failure::new(FailureKind::Other, error.to_string());
+    let root =
+        TemporaryRoot::resolve(Some(&std::env::temp_dir())).map_err(|error| failed(&error))?;
+    let directory =
+        SecureTempDir::create(&root, "larch-rebuild-").map_err(|error| failed(&error))?;
+    let home = directory.path().join("home");
+    std::fs::create_dir(&home).map_err(|error| failed(&error))?;
+    for (name, content) in [("old", old), ("new", new)] {
+        std::fs::write(directory.path().join(name), content.unwrap_or_default())
+            .map_err(|error| failed(&error))?;
+    }
+    let policy = GitCliPolicy::new(directory.path())
+        .map_err(|error| failed(&error))?
+        .with_isolated_config(home);
+    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let request = ExactDiffRequest {
+        no_index: true,
+        cached: false,
+        binary: false,
+        no_ext_diff: false,
+        numstat_z_rename_50: false,
+        unified_context: None,
+        name_only: false,
+        name_status: false,
+        quiet: false,
+        exit_code: false,
+        base: None,
+        head: None,
+        paths: vec![
+            GitPath::new("old").map_err(|error| failed(&error))?,
+            GitPath::new("new").map_err(|error| failed(&error))?,
+        ],
+    };
+    let result = match GitCli::new(&runner, policy)
+        .exact_diff(request, cancellation)
+        .await
+    {
+        Ok(result) => result,
+        // `--no-index` exits 1 when the files differ.
+        Err(GitCliError::Failed(result)) if result.output().status().code() == Some(1) => result,
+        Err(error) => return Err(failed(&error)),
+    };
+    if result.truncated() {
+        return Err(failed(&"git diff --no-index output was cut short"));
+    }
+    Ok(rebuilt_patch(result.output().stdout()).to_vec())
 }
 
 #[must_use]
@@ -412,6 +483,7 @@ mod tests {
                 cached: true,
                 binary: false,
                 no_ext_diff: false,
+                no_index: false,
                 numstat_z_rename_50: false,
                 unified_context: None,
                 name_only: true,
@@ -437,6 +509,7 @@ mod tests {
                 cached: true,
                 binary: true,
                 no_ext_diff: true,
+                no_index: false,
                 numstat_z_rename_50: false,
                 unified_context: None,
                 name_only: false,
@@ -793,6 +866,7 @@ mod tests {
                 cached: false,
                 binary: false,
                 no_ext_diff: false,
+                no_index: false,
                 numstat_z_rename_50: false,
                 unified_context: None,
                 name_only: true,
@@ -943,6 +1017,7 @@ mod tests {
                 cached: false,
                 binary: false,
                 no_ext_diff: false,
+                no_index: false,
                 numstat_z_rename_50: false,
                 unified_context: None,
                 name_only: false,
@@ -1429,14 +1504,19 @@ mod tests {
             Ok(ProcessOutputBuilder::success().build()),
         ]);
         let workspace = TestWorkspace::new().expect("workspace");
+        let home = workspace.root().join("home");
+        std::fs::create_dir(&home).expect("empty home");
         let runtime = LarchRuntime::current_thread().expect("runtime");
         runtime
             .block_on(GitCli::new(&runner, policy(workspace.root())).version(&NeverCancelled))
             .unwrap();
         runtime
             .block_on(
-                GitCli::new(&runner, policy(workspace.root()).with_isolated_config())
-                    .version(&NeverCancelled),
+                GitCli::new(
+                    &runner,
+                    policy(workspace.root()).with_isolated_config(home.clone()),
+                )
+                .version(&NeverCancelled),
             )
             .unwrap();
         let config = |request: &larch_core::ProcessRequest| {
@@ -1446,7 +1526,10 @@ mod tests {
                 .filter(|(key, _)| {
                     matches!(
                         key,
-                        ChildEnvironment::GitConfigNoSystem | ChildEnvironment::GitConfigGlobal
+                        ChildEnvironment::Home
+                            | ChildEnvironment::XdgConfigHome
+                            | ChildEnvironment::GitConfigNoSystem
+                            | ChildEnvironment::GitConfigGlobal
                     )
                 })
                 .cloned()
@@ -1457,6 +1540,8 @@ mod tests {
         assert_eq!(
             config(&requests[1]),
             [
+                (ChildEnvironment::Home, home.clone().into_os_string()),
+                (ChildEnvironment::XdgConfigHome, home.into_os_string()),
                 (ChildEnvironment::GitConfigNoSystem, OsString::from("1")),
                 (
                     ChildEnvironment::GitConfigGlobal,
@@ -2315,6 +2400,78 @@ mod tests {
         assert_eq!(
             oracle.entries_truncated, adapter.entries_truncated,
             "{name}: snapshot bounds"
+        );
+    }
+}
+
+#[cfg(test)]
+mod rebuild_tests {
+    use super::rebuild_patch;
+    use larch_core::implement_epic::identity::patch_lines;
+    use larch_test_support::NeverCancelled;
+
+    fn rebuild(old: Option<&[u8]>, new: Option<&[u8]>) -> Vec<u8> {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(rebuild_patch(old, new, &NeverCancelled))
+            .expect("rebuild")
+    }
+
+    fn numbered(lines: std::ops::Range<u32>) -> String {
+        lines.fold(String::new(), |mut text, line| {
+            text.push_str("line ");
+            text.push_str(&line.to_string());
+            text.push('\n');
+            text
+        })
+    }
+
+    #[test]
+    fn a_rebase_that_changed_a_distant_part_rebuilds_the_same_lines() {
+        let base = numbered(0..200);
+        let head = base.replace("line 150\n", "line 150 changed\n");
+        let moved_base = base.replace("line 3\n", "line 3 upstream\n");
+        let moved_head = head.replace("line 3\n", "line 3 upstream\n");
+        let first = patch_lines(&rebuild(Some(base.as_bytes()), Some(head.as_bytes())));
+        let second = patch_lines(&rebuild(
+            Some(moved_base.as_bytes()),
+            Some(moved_head.as_bytes()),
+        ));
+        assert_eq!(
+            first.as_deref(),
+            Some(&["-line 150".to_owned(), "+line 150 changed".to_owned()][..])
+        );
+        assert_eq!(first, second);
+        let other = head.replace("line 150 changed\n", "line 150 other\n");
+        assert_ne!(
+            first,
+            patch_lines(&rebuild(Some(base.as_bytes()), Some(other.as_bytes())))
+        );
+    }
+
+    #[test]
+    fn absent_sides_binary_and_non_utf8_content_rebuild_as_git_shows_them() {
+        assert_eq!(
+            patch_lines(&rebuild(None, Some(b"a\n"))).as_deref(),
+            Some(&["+a".to_owned()][..])
+        );
+        assert_eq!(
+            patch_lines(&rebuild(Some(b"a\n"), None)).as_deref(),
+            Some(&["-a".to_owned()][..])
+        );
+        assert_eq!(
+            patch_lines(&rebuild(Some(b"same\n"), Some(b"same\n"))),
+            None
+        );
+        assert_eq!(
+            patch_lines(&rebuild(Some(b"\0bin"), Some(b"\0other"))),
+            None,
+            "binary content shows no lines"
+        );
+        assert_eq!(
+            patch_lines(&rebuild(Some(b"caf\xe9\n"), Some(b"caf\xe8\n"))),
+            None,
+            "non-UTF-8 content is opaque"
         );
     }
 }

@@ -204,8 +204,9 @@ mod rows_tests {
     #[test]
     fn the_runner_ignores_system_and_user_config() {
         let dir = tempfile::tempdir().expect("dir");
-        let policy = policy(dir.path()).expect("policy");
-        assert_eq!(policy, policy.clone().with_isolated_config());
+        let home = tempfile::tempdir().expect("home");
+        let policy = policy(dir.path(), home.path()).expect("policy");
+        assert_eq!(policy, policy.clone().with_isolated_config(home.path()));
     }
 
     fn left(base: &str, ours: &str, theirs: &str, want: &str) {

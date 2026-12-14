@@ -51,6 +51,8 @@ struct Git {
     runtime: LarchRuntime,
     runner: TokioProcessRunner,
     cancellation: Cancellation,
+    /// The empty `HOME` every call runs with.
+    home: tempfile::TempDir,
 }
 
 impl Git {
@@ -59,20 +61,25 @@ impl Git {
             runtime: LarchRuntime::new().map_err(|error| error.to_string())?,
             runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
             cancellation: Cancellation::new(),
+            home: tempfile::Builder::new()
+                .prefix("implement-epic-rows-home-")
+                .tempdir()
+                .map_err(|error| error.to_string())?,
         })
     }
 
     fn cli(&self, dir: &Path) -> Result<GitCli<'_, TokioProcessRunner>, String> {
-        Ok(GitCli::new(&self.runner, policy(dir)?))
+        Ok(GitCli::new(&self.runner, policy(dir, self.home.path())?))
     }
 }
 
-/// The runner's policy in `dir`: no system or user configuration.
-pub(super) fn policy(dir: &Path) -> Result<GitCliPolicy, String> {
+/// The runner's policy in `dir`: no system or user configuration, with the
+/// empty directory `home` as `HOME`.
+pub(super) fn policy(dir: &Path, home: &Path) -> Result<GitCliPolicy, String> {
     Ok(GitCliPolicy::new(dir)
         .map_err(|error| error.to_string())?
         .with_output_limit(NonZeroUsize::new(OUTPUT_LIMIT).unwrap_or(NonZeroUsize::MIN))
-        .with_isolated_config())
+        .with_isolated_config(home))
 }
 
 /// Exit code, stdout, and stderr of a call whose nonzero exit is an answer.

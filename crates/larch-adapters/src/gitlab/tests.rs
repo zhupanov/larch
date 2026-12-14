@@ -1992,8 +1992,8 @@ mod gitlab_tests {
             harness
                 .run(client.compare(&project(), "base", "head", &NeverCancelled))
                 .expect("compare")
-                .diffs[0]
-                .renamed_file
+                .diffs
+                .is_some_and(|diffs| diffs[0].renamed_file)
         );
         assert_eq!(
             harness

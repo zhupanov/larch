@@ -18,11 +18,11 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
-        GitLabAccessLevel, GitLabCiStatus, GitLabDetailedMergeStatus, GitLabError, GitLabErrorKind,
-        GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle, GitLabLifecycleConfig,
-        GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath, GitLabProjectPath,
-        GitLabReference, GitLabState, GitLabStateEventInput, GitLabWorkItemUpdate,
-        classify_failure_reason,
+        GitLabAccessLevel, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus, GitLabError,
+        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
+        GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
+        GitLabProjectPath, GitLabReference, GitLabState, GitLabStateEventInput,
+        GitLabWorkItemUpdate, classify_failure_reason,
     },
     implement_epic::{
         ci::{Check, CheckState, Conclusion, gitlab_fetch_failed},
@@ -31,6 +31,7 @@ use larch_core::{
             EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
             RepoSettings, UpdateResult, cached_account,
         },
+        identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
         ops::ChildStatus,
         parse_utc,
@@ -649,6 +650,7 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         head: request.sha.clone().unwrap_or_default(),
         branch: request.source_branch.clone(),
         base: request.target_branch.clone(),
+        base_commit: request.base_sha().map(str::to_owned),
         draft: request.draft,
         merge_commit: request
             .merge_commit_sha
@@ -660,6 +662,59 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         merge_base: request.base_sha().map(str::to_owned),
         source_project: None,
     }
+}
+
+/// A compare answer as a comparison. A timed-out compare's diffs are
+/// partial and an answer with no `diffs` is incomplete: both are errors.
+///
+/// # Errors
+/// A partial or incomplete compare.
+pub fn comparison(compare: GitLabCompare) -> Result<Comparison, Failure> {
+    if compare.compare_timeout {
+        return Err(Failure::new(
+            FailureKind::Other,
+            "the GitLab compare timed out and its diffs are partial",
+        ));
+    }
+    let diffs = compare
+        .diffs
+        .ok_or_else(|| Failure::new(FailureKind::Other, "the GitLab compare sent no diffs"))?;
+    let mode = |mode: Option<String>| mode.unwrap_or_else(|| "0".to_owned());
+    Ok(Comparison {
+        merge_base: None,
+        files: diffs
+            .into_iter()
+            .map(|diff| CompareFile {
+                patch: if diff.too_large {
+                    Patch::TooLarge
+                } else if diff.collapsed {
+                    Patch::Collapsed
+                } else {
+                    Patch::Text(diff.diff.into_bytes())
+                },
+                old_path: diff.old_path,
+                new_path: diff.new_path,
+                old_mode: mode(diff.a_mode),
+                new_mode: mode(diff.b_mode),
+                new: diff.new_file,
+                deleted: diff.deleted_file,
+                renamed: diff.renamed_file,
+                blob: None,
+            })
+            .collect(),
+    })
+}
+
+/// The bytes of a repository file read: base64 or plain text.
+///
+/// # Errors
+/// Content that does not decode.
+pub fn file_content(file: &larch_core::gitlab::GitLabRepositoryFile) -> Result<Vec<u8>, Failure> {
+    if file.encoding.as_deref() != Some("base64") {
+        return Ok(file.content.clone().into_bytes());
+    }
+    base64_content(&file.content)
+        .ok_or_else(|| Failure::new(FailureKind::Other, "a GitLab file's content is not base64"))
 }
 
 /// The merge methods a project's merge method allows.
@@ -932,8 +987,72 @@ impl GitLabRunForge<'_> {
         Ok(compare
             .diffs
             .iter()
+            .flatten()
             .map(|diff| (diff.new_path.clone(), parse_patch(&diff.diff)))
             .collect())
+    }
+
+    async fn compare(
+        &self,
+        project_path: &str,
+        from: &str,
+        head: &str,
+    ) -> Result<Comparison, Failure> {
+        let compare = self
+            .client
+            .compare(&project(project_path)?, from, head, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        comparison(compare)
+    }
+
+    async fn rebuild_patch(
+        &self,
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Failure> {
+        crate::git::rebuild_patch(before, after, self.cancellation).await
+    }
+
+    async fn merge_base(
+        &self,
+        project_path: &str,
+        left: &str,
+        right: &str,
+    ) -> Result<Option<String>, Failure> {
+        self.client
+            .merge_base(&project(project_path)?, left, right, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))
+    }
+
+    async fn blob_id(
+        &self,
+        project_path: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Option<String>, Failure> {
+        Ok(self
+            .client
+            .repository_file(&project(project_path)?, path, git_ref, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+            .and_then(|file| file.blob_id))
+    }
+
+    async fn raw_file(
+        &self,
+        project_path: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        self.client
+            .repository_file(&project(project_path)?, path, git_ref, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+            .as_ref()
+            .map(file_content)
+            .transpose()
     }
 
     async fn checks(&self, project_path: &str, sha: &str) -> Result<Vec<Check>, Failure> {

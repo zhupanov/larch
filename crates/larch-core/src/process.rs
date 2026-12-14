@@ -517,9 +517,9 @@ pub enum ChildEnvironment {
     GpgTty,
     GitTerminalPrompt,
     GitEditor,
-    /// Set by a config-isolated Git call so system configuration is skipped.
+    /// Keeps the system Git configuration out of an isolated diff.
     GitConfigNoSystem,
-    /// Set by a config-isolated Git call so user configuration is skipped.
+    /// Points the global Git configuration away from the user's.
     GitConfigGlobal,
     AnthropicApiKey,
     /// AWS named-profile selector forwarded to nested larch storage children.
