@@ -448,6 +448,41 @@ mod gating_tests {
     }
 
     #[test]
+    fn a_fork_pipelines_infrastructure_failure_is_retried_in_the_fork() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        let fork = format!("fork/{project}");
+        world.forge.set_head_pipeline(
+            &pr,
+            "90",
+            FakePipeline {
+                change: pr.clone(),
+                project: fork.clone(),
+                sha: Some(HEAD.to_owned()),
+                git_ref: "feature".to_owned(),
+                ..FakePipeline::default()
+            },
+        );
+        let mut infra = check("build", Conclusion::Failure);
+        infra.infra = Some("runner_system_failure".to_owned());
+        world.forge.script_checks(
+            &fork,
+            HEAD,
+            vec![vec![infra], vec![check("build", Conclusion::Success)]],
+        );
+        let (result, _) = wait(&world, &pr, HEAD, false);
+        assert_eq!(result.expect("green").verdict, CiVerdict::Green);
+        let retries: Vec<String> = world
+            .forge
+            .state()
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("retry "))
+            .cloned()
+            .collect();
+        assert_eq!(retries, [format!("retry {fork} build-1")]);
+    }
+
+    #[test]
     fn protocol_one_waits_as_version_58_did() {
         let (world, pr, project) = world(ForgeKind::GitLab);
         world

@@ -515,6 +515,7 @@ impl FakeRunForge {
             checks,
             url: None,
             seconds,
+            project: None,
         })
     }
 
@@ -564,6 +565,7 @@ impl FakeRunForge {
             checks,
             url: Some(Self::pipeline_url(&pipeline.project, &id)),
             seconds: pipeline.seconds,
+            project: Some(pipeline.project),
         })
     }
 

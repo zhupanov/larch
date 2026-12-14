@@ -1487,6 +1487,7 @@ impl GitHubRunForge<'_> {
             checks,
             url: None,
             seconds,
+            project: None,
         })
     }
 

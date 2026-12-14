@@ -748,6 +748,7 @@ impl<'a> GitLabRunForge<'a> {
             checks,
             url: Some(self.pipeline_url(&runs_in, &pipeline)),
             seconds: pipeline.duration,
+            project: Some(runs_in.to_string()),
         })
     }
 

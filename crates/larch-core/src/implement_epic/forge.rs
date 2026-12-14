@@ -392,6 +392,9 @@ pub enum Gate {
         /// The pipeline's own duration in whole seconds; `None` when the
         /// forge gives none.
         seconds: Option<u64>,
+        /// The project the checks run in, where a retry of one is sent; `None`
+        /// for the change's own project.
+        project: Option<String>,
     },
     /// A gating pipeline is there, but it is another commit's, or whose it is
     /// cannot yet be told.

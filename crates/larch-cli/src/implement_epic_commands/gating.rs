@@ -80,9 +80,12 @@ impl<'a> Waiter<'a> {
                 checks,
                 url,
                 seconds,
+                project,
             } => {
                 let url = url.unwrap_or_else(|| change.url.clone());
-                self.decide(&change, settings, &checks, &url, seconds).await
+                let runs_in = project.unwrap_or_else(|| self.project.clone());
+                self.decide(&change, settings, &checks, &url, seconds, &runs_in)
+                    .await
             }
             Gate::NotYet => Ok(None),
             Gate::Absent => self.absent(settings).await,
@@ -96,6 +99,7 @@ impl<'a> Waiter<'a> {
         checks: &[Check],
         url: &str,
         seconds: Option<u64>,
+        runs_in: &str,
     ) -> Result<Option<CiResult>, String> {
         let elapsed = self.elapsed();
         match ci::decide(checks, &self.retries, elapsed, settings.requires_checks) {
@@ -128,7 +132,7 @@ impl<'a> Waiter<'a> {
             Decision::Retry(jobs) => {
                 for job in jobs {
                     self.forge
-                        .retry_job(&self.project, &job.job)
+                        .retry_job(runs_in, &job.job)
                         .await
                         .map_err(|error| error.to_string())?;
                     *self.retries.entry(job.label()).or_default() += 1;

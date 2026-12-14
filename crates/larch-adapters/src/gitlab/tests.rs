@@ -3082,6 +3082,7 @@ mod gitlab_tests {
             checks,
             url,
             seconds,
+            project,
         } = harness
             .run(forge.gating_ci(change, HEAD))
             .expect("merged results")
@@ -3089,6 +3090,7 @@ mod gitlab_tests {
             panic!("a merge commit whose second parent is the head is the head's");
         };
         assert_eq!(checks.len(), 1);
+        assert_eq!(project.as_deref(), Some("group/sub/project"));
         assert_eq!(
             url.as_deref(),
             Some("https://gitlab.example.com/group/sub/project/-/pipelines/50")

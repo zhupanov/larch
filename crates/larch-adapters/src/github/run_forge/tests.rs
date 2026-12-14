@@ -926,11 +926,13 @@ mod github_run_forge_tests {
             checks,
             url,
             seconds,
+            project,
         } = forge.gating_ci("o/r#5", "h1").await.expect("a status")
         else {
             panic!("a status on the head gates it");
         };
         assert_eq!((checks.len(), url, seconds), (1, None, Some(40)));
+        assert_eq!(project, None);
         let before = log.lock().expect("log").len();
         assert_eq!(
             forge.start_ci("o/r#5").await.expect("typed refusal"),
