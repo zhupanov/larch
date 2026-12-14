@@ -63,12 +63,16 @@ impl Git {
     }
 
     fn cli(&self, dir: &Path) -> Result<GitCli<'_, TokioProcessRunner>, String> {
-        let policy = GitCliPolicy::new(dir)
-            .map_err(|error| error.to_string())?
-            .with_output_limit(NonZeroUsize::new(OUTPUT_LIMIT).unwrap_or(NonZeroUsize::MIN))
-            .with_isolated_config();
-        Ok(GitCli::new(&self.runner, policy))
+        Ok(GitCli::new(&self.runner, policy(dir)?))
     }
+}
+
+/// The runner's policy in `dir`: no system or user configuration.
+pub(super) fn policy(dir: &Path) -> Result<GitCliPolicy, String> {
+    Ok(GitCliPolicy::new(dir)
+        .map_err(|error| error.to_string())?
+        .with_output_limit(NonZeroUsize::new(OUTPUT_LIMIT).unwrap_or(NonZeroUsize::MIN))
+        .with_isolated_config())
 }
 
 /// Exit code, stdout, and stderr of a call whose nonzero exit is an answer.

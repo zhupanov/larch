@@ -2,7 +2,10 @@
 
 #[cfg(test)]
 mod rows_tests {
-    use super::super::super::{Outcome, RowsArgs, rows::rows};
+    use super::super::super::{
+        Outcome, RowsArgs,
+        rows::{policy, rows},
+    };
     use std::{fs, path::Path, process::Command};
 
     fn git(dir: &Path, args: &[&str]) -> String {
@@ -196,6 +199,13 @@ mod rows_tests {
             fs::read_to_string(dir.path().join("t.md")).unwrap(),
             base.replace("| a | 1 | 2 | 3 |", "| a | X | Z | Y |")
         );
+    }
+
+    #[test]
+    fn the_runner_ignores_system_and_user_config() {
+        let dir = tempfile::tempdir().expect("dir");
+        let policy = policy(dir.path()).expect("policy");
+        assert_eq!(policy, policy.clone().with_isolated_config());
     }
 
     fn left(base: &str, ours: &str, theirs: &str, want: &str) {
