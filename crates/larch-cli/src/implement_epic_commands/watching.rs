@@ -223,6 +223,24 @@ pub fn find_transcripts(
     find_newest(description)
 }
 
+/// The descriptions of every agent under a session directory, read from
+/// their `.meta.json` files alone.
+#[must_use]
+pub fn agent_descriptions(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir.join("subagents")).map_or_default(|entries| {
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".meta.json"))
+            })
+            .map(|path| description_of(&path).0)
+            .collect()
+    })
+}
+
 /// Read every agent's files under a session directory, plus the main
 /// transcript as the loop driver (`id` `loop`).
 #[must_use]

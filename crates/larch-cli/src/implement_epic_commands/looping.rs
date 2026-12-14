@@ -7,7 +7,7 @@ use super::{
     LoopAnswerArgs, LoopDirArgs, LoopStartArgs, Outcome, Verb,
     binding::{normalize_epic, with_forge},
     read_file,
-    watching::{agent_files, driver_transcript, session_dir_of},
+    watching::{agent_descriptions, driver_transcript, session_dir_of},
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -169,11 +169,8 @@ pub fn prepare(
     let session = transcript.map_or_else(
         || sessions(dir) + 1,
         |path| {
-            let agents = agent_files(&session_dir_of(path));
-            next_session(
-                sessions(dir),
-                agents.iter().map(|agent| agent.description.as_str()),
-            )
+            let descriptions = agent_descriptions(&session_dir_of(path));
+            next_session(sessions(dir), descriptions.iter().map(String::as_str))
         },
     );
     let continuation = match given {
