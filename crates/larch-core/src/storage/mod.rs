@@ -6,6 +6,7 @@
 //! and `larch-cli`.
 
 mod config;
+mod epics;
 
 pub use config::{
     ENV_LARCH_LOGS_URI, ENV_LARCH_R2_ACCOUNT_ID, ENV_LARCH_R2_ENDPOINT, ENV_LARCH_STORAGE_BASE_URI,
@@ -16,4 +17,8 @@ pub use config::{
     local_namespace_id, parse_storage_base_uri, parse_tool_repository_uri,
     repository_leaf_from_remote, require_enabled_storage, resolve_run_log_storage,
     validate_client_repo,
+};
+pub use epics::{
+    EPIC_GROUP_URL_FIELD, EPIC_REPO_FIELD, EPICS_TABLE, EpicGroup, EpicHomes, parse_epic_group_url,
+    read_epic_homes,
 };

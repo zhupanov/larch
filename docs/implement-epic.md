@@ -2,6 +2,8 @@
 
 `/implement-epic <epic> [<continuation file>]` drives one epic's plan of steps to done across a chain of fresh sessions. The epic is an `[EPIC]` GitHub issue (a legacy `[UMBRELLA]` one is also accepted) or a GitLab group epic; its children may sit in several repositories. The full behavior is specified in issue #9096; this page is the skill's interface: its configuration, the blocks it writes, and the commands behind it.
 
+`<epic>` is a full reference (`owner/repo#N`, `group&IID`, or a GitHub or GitLab URL) or a bare `N`, `#N`, or `&IID`. A bare argument resolves through the checkout's `[larch-epics]` table in `tools-config.toml` when it is set, and otherwise in the checkout's own GitHub repository; `&IID` needs `epic_group_url`. See [Where epics live](configuration-and-permissions.md#where-epics-live).
+
 The skill's prompts hold only the judgment calls. Every deterministic operation is a `larch implement-epic <verb>` command behind `scripts/larch.sh`, and every forge operation goes through larch's forge layer (`larch_core::implement_epic::forge::RunForge`, bound to GitHub or GitLab by the epic's reference), never through `gh` or `glab`.
 
 ## Agents
@@ -15,6 +17,18 @@ The skill's prompts hold only the judgment calls. Every deterministic operation 
 | 4 | implementer, reviewer, fixer, checker | Opus | `<step> implement[ n]`, `<step> review`, `<step> fix <n>`, `<step> check <n>` |
 
 An agent is never resumed. Briefs are filled into files by `brief`, and an Agent call's prompt is one line pointing at the file. Level-4 briefs never ask for an agent; a unit test in `crates/larch-core/src/implement_epic/brief.rs` lints the shipped briefs for that and for the required sentences.
+
+## Forge reads
+
+Besides issues, epics, comments, PRs, CI, and merges, `RunForge` reads five facts for protocol 2. No protocol-1 command uses them.
+
+- `current_user`: the run's account (`GET /user`), read once per process. A failed read is an error.
+- `access_level`: an account's tier on a project, ordered `None < Read < Write < Maintain < Admin`. A read that fails for any reason other than "not a member" is an error, never `None`.
+  - GitHub: `collaborators/{login}/permission`, from `role_name` and the user's permission flags, whichever is higher: `admin` is `Admin`, `maintain` is `Maintain`, `push` or `write` is `Write`, `triage`, `pull`, or `read` is `Read`. The top-level `permission` field is not read, because it reports `maintain` as `write`.
+  - GitLab: `members/all/:user_id`, inherited membership included: Owner (50) is `Admin`, Maintainer (40) `Maintain`, Developer (30) `Write`, 10 to 29 `Read`, below 10 `None`; a 404 is `None`.
+- `issue_editors`: every distinct account that edited an issue's body, oldest edit first, every page read. GitHub reads `userContentEdits`; GitLab reads the issue's system notes that say `changed the description`. An edit whose editor the forge does not name, or a GitLab notes page that is no JSON array, is an error. An issue also carries its `author`.
+- `source_project` on a PR: the path of the project its branch lives in (`head.repo.full_name` on GitHub, `source_project_id` read as a path on GitLab); `None` for a deleted fork.
+- `change_size`: lines added and deleted (the PR's `additions` and `deletions` on GitHub, GraphQL `diffStatsSummary` on GitLab); `None`, shown as `-`, when the forge gives no figure.
 
 ## Configuration
 

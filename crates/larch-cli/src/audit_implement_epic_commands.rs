@@ -45,7 +45,8 @@ pub enum AuditImplementEpicCommand {
 
 #[derive(Args)]
 pub struct CollectArgs {
-    /// The epic: `owner/repo#N`, `N` or `#N` in the origin repository, `group&IID`, or a URL.
+    /// The epic: `owner/repo#N`, `group&IID`, a URL, or a bare `N`, `#N` or
+    /// `&IID` resolved by `[larch-epics]` in `tools-config.toml`.
     #[arg(long)]
     pub epic: String,
     /// A new or empty directory for the report and its evidence.

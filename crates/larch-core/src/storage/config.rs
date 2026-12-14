@@ -717,7 +717,7 @@ fn repository_label(repo_root: &Path) -> String {
         .unwrap_or_else(|| repo_root.display().to_string())
 }
 
-fn load_repository_config(
+pub(super) fn load_repository_config(
     repo_root: &Path,
 ) -> Result<Option<toml::Table>, StorageConfigurationError> {
     let config_path = repo_root.join(STORAGE_CONFIG_RELPATH);
