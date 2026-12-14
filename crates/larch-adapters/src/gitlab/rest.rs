@@ -727,6 +727,52 @@ impl GitLabClient {
         .await
     }
 
+    /// `GET projects/:id/merge_requests/:iid` with `include_rebase_in_progress`
+    /// and, when `recheck`, `with_merge_status_recheck`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn merge_request_with(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        recheck: bool,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabMergeRequest, GitLabError> {
+        let iid = iid_text(iid)?;
+        let mut query = vec![("include_rebase_in_progress", "true")];
+        if recheck {
+            query.push(("with_merge_status_recheck", "true"));
+        }
+        self.get_json(
+            &["projects", project.as_str(), "merge_requests", &iid],
+            &query,
+            cancellation,
+        )
+        .await
+    }
+
+    /// `PUT projects/:id/merge_requests/:iid` with `squash`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn set_merge_request_squash(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        squash: bool,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabMergeRequest, GitLabError> {
+        let iid = iid_text(iid)?;
+        self.write_json(
+            Method::PUT,
+            &["projects", project.as_str(), "merge_requests", &iid],
+            Some(json!({ "squash": squash })),
+            cancellation,
+        )
+        .await
+    }
+
     /// `GET projects/:id/merge_requests?state=opened&source_branch=`: the open
     /// merge requests from one branch.
     ///

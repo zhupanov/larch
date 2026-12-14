@@ -4,8 +4,10 @@
 mod clone;
 mod dry_run;
 mod epic_homes;
+mod forge_rules;
 mod gating;
 mod landing_rules;
+mod merge_in;
 mod protocol;
 mod resume;
 mod rows;
@@ -15,7 +17,7 @@ mod v58_fixtures;
 use super::{
     Outcome, Run,
     binding::{Pace, set_test_forge},
-    scripted::{Formatted, LocalFuture, Workspace},
+    scripted::{Formatted, LocalFuture, MergedTarget, Workspace},
 };
 use larch_core::implement_epic::{
     ci::{Check, CheckState, Conclusion},
@@ -31,9 +33,25 @@ pub struct FakeWorkspace {
     pub merge_clean: bool,
     pub formatted: Formatted,
     pub differs: Vec<String>,
+    pub merged_target: Option<MergedTarget>,
 }
 
 impl Workspace for FakeWorkspace {
+    fn merge_target<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+    ) -> LocalFuture<'a, MergedTarget> {
+        Box::pin(std::future::ready(
+            self.merged_target
+                .clone()
+                .ok_or_else(|| "no merge-in scripted".to_owned()),
+        ))
+    }
+
     fn merge_in<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> LocalFuture<'a, bool> {
         Box::pin(std::future::ready(Ok(self.merge_clean)))
     }
