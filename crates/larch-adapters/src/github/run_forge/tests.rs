@@ -339,6 +339,10 @@ mod github_run_forge_tests {
             }
         );
         assert!(source_clone(&json!({"head": {"repo": null}})).is_err());
+        assert!(
+            source_clone(&json!({"head": {"repo": {"clone_url": "u"}}})).is_err(),
+            "no default branch is no guess"
+        );
         assert_eq!(
             forge
                 .rebase("o/r#7", "abc1234", RebaseWait::PROTOCOL_2)

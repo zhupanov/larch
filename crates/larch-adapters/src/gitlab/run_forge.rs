@@ -1379,9 +1379,19 @@ impl GitLabRunForge<'_> {
             .http_url_to_repo
             .clone()
             .unwrap_or_else(|| format!("{}/{}.git", self.origin(), source.path_with_namespace));
+        // The default-branch guard needs the real name, never a guess.
+        let default_branch = source
+            .default_branch
+            .filter(|branch| !branch.is_empty())
+            .ok_or_else(|| {
+                Failure::new(
+                    FailureKind::Other,
+                    format!("{} names no default branch", source.path_with_namespace),
+                )
+            })?;
         Ok(SourceClone {
             clone_url,
-            default_branch: source.default_branch.unwrap_or_else(|| "main".to_owned()),
+            default_branch,
         })
     }
 

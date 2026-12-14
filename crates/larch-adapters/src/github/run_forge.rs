@@ -358,15 +358,23 @@ pub fn check_squash(method: MergeMethod, squash: Option<bool>) -> Result<(), Fai
 /// The source project of a PR's REST answer: `head.repo`.
 ///
 /// # Errors
-/// Not found when the head repository is gone.
+/// Not found when the head repository is gone; an error when it names no
+/// default branch, which the default-branch guard needs.
 pub fn source_clone(pull: &Value) -> Result<SourceClone, Failure> {
     let repo = pull
         .pointer("/head/repo")
         .filter(|repo| repo.is_object())
         .ok_or_else(|| failure(FailureKind::NotFound, "the PR's head repository is gone"))?;
+    let default_branch = text(repo, "default_branch");
+    if default_branch.is_empty() {
+        return Err(failure(
+            FailureKind::Other,
+            "the PR's head repository names no default branch",
+        ));
+    }
     Ok(SourceClone {
         clone_url: text(repo, "clone_url"),
-        default_branch: text(repo, "default_branch"),
+        default_branch,
     })
 }
 

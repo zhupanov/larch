@@ -1548,6 +1548,19 @@ mod gitlab_tests {
                     r#"{"id":99,"path_with_namespace":"fork/project","default_branch":"trunk",
                     "merge_method":"merge","http_url_to_repo":"https://gitlab.example.com/fork/project.git"}"#,
                 ),
+                // A source project that names no default branch is refused.
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("old", "mergeable", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    r#"{"id":42,"path_with_namespace":"group/sub/project","merge_method":"merge"}"#,
+                ),
             ],
             &["glpat-one"],
         );
@@ -1631,6 +1644,10 @@ mod gitlab_tests {
                 clone_url: "https://gitlab.example.com/fork/project.git".to_owned(),
                 default_branch: "trunk".to_owned()
             }
+        );
+        assert!(
+            harness.run(RunForge::source_clone(&forge, mr)).is_err(),
+            "no default branch is no guess"
         );
         let recorded = harness.finish();
         let bodies: Vec<&str> = recorded
