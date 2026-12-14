@@ -283,6 +283,7 @@ mod github_run_forge_tests {
                         "merge_base_commit": {"sha": "cut-base"},
                         "files": [{"filename": "x", "status": "modified", "sha": "s", "patch": "@@\n+a\n"}]
                     })),
+                    "/repos/o/r/compare/main...bare" => (200, json!({"merge_base_commit": {"sha": "mb"}})),
                     "/repos/o/r/compare/ra...rb" => (200, json!({"merge_base_commit": {"sha": "ra"}})),
                     "/repos/o/r/git/trees/mb" => (200, json!({"truncated": false, "tree": [
                         {"path": "dir", "type": "tree", "sha": "t1"},
@@ -355,6 +356,10 @@ mod github_run_forge_tests {
         assert!(
             forge.compare("o/r", "main", "cut").await.is_err(),
             "a truncated tree is an error"
+        );
+        assert!(
+            forge.compare("o/r", "main", "bare").await.is_err(),
+            "a comparison with no files is incomplete"
         );
         assert_eq!(
             forge

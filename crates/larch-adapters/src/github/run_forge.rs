@@ -1134,7 +1134,7 @@ impl GitHubRunForge<'_> {
             .get("files")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_default();
+            .ok_or_else(|| failure(FailureKind::Other, "the GitHub comparison sent no files"))?;
         if listed.len() >= COMPARE_FILES {
             return Err(failure(
                 FailureKind::Other,
