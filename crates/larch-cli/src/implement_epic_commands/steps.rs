@@ -937,19 +937,32 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
 }
 
 /// Check an `author` row (protocol 2): its ref is a PR in the epic's forge's
-/// form, and it holds steps of the table.
+/// form and no issue the run knows (on GitHub an issue has a PR's form), and
+/// it holds steps of the table.
 fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), String> {
-    let (separator, form) = if is_gitlab(&run.epic()) {
+    let epic = run.epic();
+    let (separator, form) = if is_gitlab(&epic) {
         ('!', "`<group>/<project>!<n>`")
     } else {
         ('#', "`<owner>/<repo>#<n>`")
     };
-    if reference_parts(reference, separator).is_none() {
+    let Some(parts) = reference_parts(reference, separator) else {
         return Err(format!(
             "an author row's ref is a PR reference, {form}: not `{reference}`"
         ));
-    }
+    };
     let table = run.table()?;
+    let found = run.found()?;
+    let moved = run.moved()?;
+    let mut issues = std::iter::once(epic.as_str())
+        .chain(table.steps.iter().filter_map(|step| step.issue.as_deref()))
+        .chain(found.iter().map(|row| row.issue.as_str()))
+        .chain(moved.iter().map(|row| row.issue.as_str()));
+    if issues.any(|issue| reference_parts(issue, separator) == Some(parts)) {
+        return Err(format!(
+            "an author row's ref is a PR reference, {form}: `{reference}` is an issue of the run"
+        ));
+    }
     if holds.is_empty() {
         return Err("an author row holds the agreed steps whose PR it is".to_owned());
     }

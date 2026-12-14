@@ -172,13 +172,17 @@ mod tables_v2_tests {
         } else {
             format!("{}#12", n.app)
         };
-        let refused = author(world, &other_form, "s4").map(|outcome| outcome.lines);
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|why| why.starts_with("an author row's ref is a PR reference")),
-            "{refused:?}"
-        );
+        // Another forge's form, and `s4`'s own issue (on GitHub an issue has
+        // a PR's form), are refused.
+        for reference in [other_form, format!("{}#5", n.app)] {
+            let refused = author(world, &reference, "s4").map(|outcome| outcome.lines);
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|why| why.starts_with("an author row's ref is a PR reference")),
+                "{reference}: {refused:?}"
+            );
+        }
         assert!(
             author(world, &pr, "-").is_err(),
             "an author row holds steps"
