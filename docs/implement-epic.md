@@ -52,6 +52,15 @@ Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local comma
 
 Foreground waits use larch's `bgjob start` and `bgjob wait --max-wait-s 150` with the step directory as the job's tmpdir, so the job's files count as the owner's progress.
 
+## Clones
+
+As soon as a step merges, every clone and every build artifact made while implementing, reviewing, fixing, or checking it is deleted. The step's records stay: `log.md`, hand-backs, briefs, round files (`findings-*.md`, `answers-*.md`), and `bgjob` status files.
+
+- `brief` makes each worker a new empty directory, `steps/<step>/clones/<role>-<n>` under the run directory, and fills its path into the brief as `{{clone}}`. Workers clone there and nowhere else.
+- `clean --run <run> --step <step>` deletes each entry of `steps/<step>/clones/` in this session's run directory and in every earlier session's run directory of the same epic beside it (the run's scratch roots). It prints `removed <path> <bytes>` for each entry and `freed <step> <bytes>` last. It follows no symlink: a symlink entry is removed as a link, and a `steps`, step, or `clones` directory that is a symlink or no directory is reported as `kept <path> not a directory of the run` and left alone. It refuses a step that is not `merged` or `done` unless every PR of the step reads merged on the forge, which covers an owner that lands its own step before its hand-back is recorded.
+- A clone that a running process works in (its working directory is inside the clone, read from `/proc` or `lsof`) is kept and reported as `busy <path> process`; when the processes cannot be read, every clone is `busy <path> unknown`. Each `checkpoint` retries the cleanup for every `merged` or `done` step and prints its lines when it found something.
+- The driver runs `clean` right after a `record` or `land-record` that leaves a step `merged` or `done` (a `merged` or `already-done` hand-back, a `merged` landing). An owner that lands its own step runs it after the landing merges.
+
 ## Blocks in the epic
 
 Only bounded blocks live in the epic body. A checkpoint rewrites only these blocks, keeps every other byte, and proves the write keeps the shared description contract with `/epic`'s proposal block (`check_shared_description_write`, writer `ImplementEpic`).
@@ -93,7 +102,7 @@ A reformat step's issue holds one fenced `reformat` block of plain-word commands
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`. CI and landing: `ci-wait`, `land`, `land-record`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped; 4 the session cannot be priced; 5 an owner is late.
 

@@ -1,6 +1,7 @@
 //! Tests of the `implement-epic` verbs against the in-memory forge, on both
 //! forge bindings.
 
+mod cleanup;
 mod dry_run;
 mod epic_homes;
 mod landing_rules;

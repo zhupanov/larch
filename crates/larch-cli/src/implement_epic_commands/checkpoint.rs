@@ -383,6 +383,18 @@ pub async fn checkpoint(
         }
     }
     lines.extend(sync_children(forge, run).await?);
+    for step in run
+        .table()?
+        .steps
+        .iter()
+        .filter(|step| step.state.is_landed())
+    {
+        // A clone a process still worked in at the step's `clean` is retried here.
+        let cleaned = super::cleaning::clean_step(run, &step.name).await?;
+        if cleaned.len() > 1 {
+            lines.extend(cleaned);
+        }
+    }
     lines.extend(
         price_lines
             .into_iter()

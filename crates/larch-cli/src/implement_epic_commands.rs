@@ -9,6 +9,7 @@
 
 pub mod binding;
 mod checkpoint;
+mod cleaning;
 mod landing;
 mod looping;
 mod scripted;
@@ -79,6 +80,8 @@ pub enum ImplementEpicCommand {
     /// Record a landing's outcome (section 9.3).
     #[command(name = "land-record")]
     LandRecord(LandRecordArgs),
+    /// Delete a merged step's clones and their build output.
+    Clean(StepOnlyArgs),
     /// Wait for the default branch's CI on a merge commit (section 9.4).
     #[command(name = "post-merge")]
     PostMerge(PostMergeArgs),
@@ -572,6 +575,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),
+        C::Clean(args) => cleaning::clean(&args),
         C::PostMerge(args) => landing::post_merge_verb(&args),
         C::ReformatDo(args) => scripted::reformat_do(&args),
         C::ReformatCheck(args) => scripted::reformat_check(&args),
