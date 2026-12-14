@@ -5,6 +5,7 @@ mod dry_run;
 mod landing_rules;
 mod protocol;
 mod resume;
+mod v58_fixtures;
 
 use super::{
     Outcome, Run,
