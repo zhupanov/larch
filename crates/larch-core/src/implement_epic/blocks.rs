@@ -12,8 +12,8 @@
 use super::reformat::fenced_blocks;
 use super::settings::limits;
 use super::table::{
-    FoundRow, MovedRow, StateTable, StepState, WaitingRow, one_line, parse_found, parse_moved,
-    parse_waiting, render_found, render_moved, render_waiting,
+    FoundRow, MovedRow, StateTable, StepState, WaitingRow, one_line, parse_found_for,
+    parse_moved_for, parse_waiting_for, render_found, render_moved, render_waiting,
 };
 use crate::{DescriptionWriter, check_shared_description_write};
 use std::collections::BTreeMap;
@@ -164,6 +164,15 @@ pub fn render_state(state: &DurableState) -> String {
 /// # Errors
 /// Refuses a malformed table.
 pub fn parse_state(content: &str) -> Result<DurableState, String> {
+    parse_state_for(content, 1)
+}
+
+/// Parse the `state` block's content as a reader of `protocol` reads it:
+/// protocol 2 reads its tables by column name.
+///
+/// # Errors
+/// Refuses a malformed table.
+pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, String> {
     let one = |info: &str| {
         fenced_blocks(content, info)
             .into_iter()
@@ -171,10 +180,10 @@ pub fn parse_state(content: &str) -> Result<DurableState, String> {
             .unwrap_or_default()
     };
     Ok(DurableState {
-        table: StateTable::parse(&one("state.tsv"))?,
-        waiting: parse_waiting(&one("waiting.tsv"))?,
-        found: parse_found(&one("found.tsv"))?,
-        moved: parse_moved(&one("moved.tsv"))?,
+        table: StateTable::parse_for(&one("state.tsv"), protocol)?,
+        waiting: parse_waiting_for(&one("waiting.tsv"), protocol)?,
+        found: parse_found_for(&one("found.tsv"), protocol)?,
+        moved: parse_moved_for(&one("moved.tsv"), protocol)?,
         no_skill_steps: content
             .lines()
             .any(|line| line.trim() == NO_SKILL_STEPS_LINE),
@@ -254,9 +263,11 @@ pub struct StateRead {
     pub state: DurableState,
 }
 
-/// The one reader of the `state` block from the epic body, for a reader of
-/// `protocol`: `None` when there is no block. Protocol 2 first refuses marks
-/// that don't pair; every reader refuses records of an unknown protocol.
+/// The one reader of the `state` block from the epic body.
+///
+/// It reads as a reader of `protocol`, giving `None` when there is no block.
+/// Protocol 2 first refuses marks that don't pair and reads the tables by
+/// column name; every reader refuses records of an unknown protocol.
 ///
 /// # Errors
 /// Refuses broken marks, an unknown protocol, or a malformed table.
@@ -270,7 +281,7 @@ pub fn read_state(body: &str, protocol: u8) -> Result<Option<StateRead>, String>
     let records = state_protocol(&content)?;
     Ok(Some(StateRead {
         protocol: records,
-        state: parse_state(&content)?,
+        state: parse_state_for(&content, protocol)?,
     }))
 }
 

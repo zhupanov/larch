@@ -119,7 +119,8 @@ async fn compose_body(
     let state = durable(run)?;
     let protocol = run.protocol()?;
     if protocol == 2 {
-        blocks::check_pairs(body)?;
+        // The one state-block reader: marks that pair, records it can read.
+        blocks::read_state(body, protocol)?;
     }
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();

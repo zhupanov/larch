@@ -11,8 +11,8 @@ use super::{
 use larch_core::implement_epic::{
     blocks, brief,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
-    settings::protocol_setting,
-    table::{WaitingKind, parse_waiting},
+    settings::{parse_protocol, protocol_setting},
+    table::{WaitingKind, parse_waiting_for},
 };
 use std::fmt::Write as _;
 use std::{
@@ -79,6 +79,18 @@ pub fn pin_protocol(dir: &Path, lookup: impl Fn(&str) -> Option<String>) -> Resu
     Ok(protocol)
 }
 
+/// `loop-start`'s `steps` line for the epic `body`: `steps none` only when
+/// there is no state block.
+///
+/// # Errors
+/// Fails with the state reader's message on a block it can't read.
+pub fn steps_line(body: &str, protocol: u8) -> Result<String, String> {
+    Ok(blocks::read_state(body, protocol)?.map_or_else(
+        || "steps none".to_owned(),
+        |read| blocks::steps_line(&read.state.table),
+    ))
+}
+
 /// Start the next session: its number, continuation, answers, and prompt.
 ///
 /// # Errors
@@ -100,10 +112,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             .read_epic(&epic)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(blocks::read_state(&view.body, protocol)?.map_or_else(
-            || "steps none".to_owned(),
-            |read| blocks::steps_line(&read.state.table),
-        ))
+        steps_line(&view.body, protocol)
     })?;
     let template = read_file(&template_path)?;
     let lines = prepare(
@@ -218,7 +227,9 @@ pub fn conclude(dir: &Path) -> Result<Vec<String>, String> {
     };
     let previous_broken = dir.join("broken").exists();
     let waiting = parsed.as_ref().ok().map_or_default(|handback| {
-        parse_waiting(&read(Path::new(&handback.run), "waiting.tsv")).unwrap_or_default()
+        let run = Path::new(&handback.run);
+        let protocol = parse_protocol(&read(run, "protocol")).unwrap_or(1);
+        parse_waiting_for(&read(run, "waiting.tsv"), protocol).unwrap_or_default()
     });
     let summary = parsed
         .as_ref()

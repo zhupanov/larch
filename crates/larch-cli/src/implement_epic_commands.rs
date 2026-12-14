@@ -23,8 +23,8 @@ use larch_core::implement_epic::{
     ops::RunLists,
     settings::Settings,
     table::{
-        FoundRow, MovedRow, StateTable, WaitingRow, parse_found, parse_list, parse_moved,
-        parse_waiting, render_found, render_list, render_moved, render_waiting,
+        FoundRow, MovedRow, StateTable, WaitingRow, parse_found_for, parse_list, parse_moved_for,
+        parse_waiting_for, render_found, render_list, render_moved, render_waiting,
     },
 };
 use std::{
@@ -660,7 +660,7 @@ impl Run {
     /// # Errors
     /// Refuses a malformed table.
     pub fn table(&self) -> Result<StateTable, String> {
-        StateTable::parse(&self.read("state.tsv"))
+        StateTable::parse_for(&self.read("state.tsv"), self.protocol()?)
     }
 
     /// # Errors
@@ -673,7 +673,7 @@ impl Run {
     /// # Errors
     /// Refuses a malformed list.
     pub fn waiting(&self) -> Result<Vec<WaitingRow>, String> {
-        parse_waiting(&self.read("waiting.tsv"))
+        parse_waiting_for(&self.read("waiting.tsv"), self.protocol()?)
     }
 
     /// # Errors
@@ -685,7 +685,7 @@ impl Run {
     /// # Errors
     /// Refuses a malformed list.
     pub fn found(&self) -> Result<Vec<FoundRow>, String> {
-        parse_found(&self.read("found.tsv"))
+        parse_found_for(&self.read("found.tsv"), self.protocol()?)
     }
 
     /// # Errors
@@ -697,7 +697,7 @@ impl Run {
     /// # Errors
     /// Refuses a malformed list.
     pub fn moved(&self) -> Result<Vec<MovedRow>, String> {
-        parse_moved(&self.read("moved.tsv"))
+        parse_moved_for(&self.read("moved.tsv"), self.protocol()?)
     }
 
     /// # Errors

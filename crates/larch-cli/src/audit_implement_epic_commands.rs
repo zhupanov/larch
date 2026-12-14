@@ -261,7 +261,7 @@ pub fn rounds_verb(args: &RoundsArgs) -> Verb {
         return Err(format!("`{}` is not a step name", args.step));
     }
     let epic = recorded_epic(&args.dir)?;
-    let state = blocks::parse_state(&read(&args.dir.join("state.md"))?)?;
+    let state = blocks::parse_state_for(&read(&args.dir.join("state.md"))?, 2)?;
     let pr = state
         .table
         .get(&args.step)

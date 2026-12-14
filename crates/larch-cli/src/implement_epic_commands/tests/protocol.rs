@@ -1,0 +1,201 @@
+//! The run's protocol meeting the epic's records (#9140, rules 6, 7, 9, 10):
+//! a protocol-2 checkpoint writes `Protocol: 2`, a session of the other
+//! protocol is refused, an unknown protocol and unpaired marks are refused by
+//! every reader, and `/audit-implement-epic` reports an unreadable state block
+//! as a fault. On both forges.
+#[cfg(test)]
+mod protocol_tests {
+    use super::super::{World, block_on, lines, names};
+    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use crate::implement_epic_commands::{
+        StartRunArgs,
+        checkpoint::{checkpoint, start_run},
+        looping::steps_line,
+    };
+    use larch_core::implement_epic::{
+        blocks::{self, DurableState},
+        forge::ForgeKind,
+        table::{StateTable, Step, StepKind},
+    };
+
+    const BROKEN: &str = "the epic's state block is broken: its begin and end marks don't pair. Mend the description by hand";
+    const STATE_FAULT: &str = "| - | state | the state block is unreadable: ";
+    const NEWER: &str = "this epic's records are protocol 9, newer than this larch reads";
+
+    fn world(kind: ForgeKind) -> World {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        world.forge.add_project(n.app);
+        world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+        let child = format!("{}#2", n.app);
+        world.forge.add_issue(&child, "Base", "A leaf.\n");
+        world
+            .forge
+            .state()
+            .issues
+            .get_mut(&child)
+            .expect("child")
+            .parent = Some(n.epic.to_owned());
+        world
+    }
+
+    fn body(world: &World, epic: &str) -> String {
+        world.forge.state().issues[epic].body.clone()
+    }
+
+    fn set_body(world: &World, epic: &str, body: &str) {
+        world.forge.state().issues.get_mut(epic).expect("epic").body = body.to_owned();
+    }
+
+    fn start(world: &World, epic: &str, name: &str, protocol: u8) -> Result<Vec<String>, String> {
+        start_run(&StartRunArgs {
+            scratch: world.scratch().join(name),
+            epic: epic.to_owned(),
+            session: 2,
+            protocol,
+        })
+        .map(|outcome| outcome.lines)
+    }
+
+    fn run_checkpoint(world: &World) -> Result<Vec<String>, String> {
+        let transcripts = world.scratch().join("transcripts");
+        std::fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
+        block_on(checkpoint(
+            world.dyn_forge(),
+            &world.run,
+            Some(&transcripts),
+            false,
+            false,
+        ))
+        .map(|outcome| outcome.lines)
+    }
+
+    fn audit(world: &World, epic: &str, name: &str) -> (Vec<String>, String) {
+        let out = world.scratch().join(name);
+        let collected = lines(collect(&CollectArgs {
+            epic: epic.to_owned(),
+            out: out.clone(),
+        }));
+        let summary = std::fs::read_to_string(out.join("summary.md")).expect("summary");
+        (collected, summary)
+    }
+
+    fn records_meet(kind: ForgeKind) {
+        let n = names(kind);
+        let world = world(kind);
+        assert!(
+            lines(start_run(&StartRunArgs {
+                scratch: world.scratch().join("first"),
+                epic: n.epic.to_owned(),
+                session: 1,
+                protocol: 2,
+            }))
+            .contains(&"state none".to_owned()),
+            "an epic with no state block may start under protocol 2"
+        );
+
+        // Protocol 2's first checkpoint writes `Protocol: 2` first in the block.
+        world.run.write("protocol", "2\n").expect("protocol");
+        let table = StateTable {
+            steps: vec![Step::new(
+                "s1",
+                StepKind::Issue,
+                Some(&format!("{}#2", n.app)),
+            )],
+        };
+        world.run.save_table(&table).expect("table");
+        let written = run_checkpoint(&world).expect("checkpoint");
+        assert!(written[0].starts_with("checkpoint "), "{written:?}");
+        let good = body(&world, n.epic);
+        let state = blocks::read_block(&good, "state").expect("state block");
+        assert!(state.starts_with("Protocol: 2\n"), "{state}");
+        assert_eq!(steps_line(&good, 2), Ok("steps 1 0 0 0 0 0 1 0".to_owned()));
+
+        // A protocol-1 session is refused on protocol-2 records, writing nothing.
+        assert_eq!(
+            start(&world, n.epic, "one", 1),
+            Err(
+                "this epic's records are protocol 2; a protocol-1 session cannot write them"
+                    .to_owned()
+            )
+        );
+        assert!(!world.scratch().join("one").exists());
+        assert!(
+            lines(start_run(&StartRunArgs {
+                scratch: world.scratch().join("two"),
+                epic: n.epic.to_owned(),
+                session: 2,
+                protocol: 2,
+            }))
+            .contains(&"state loaded".to_owned())
+        );
+        // The audit reads protocol-2 records: no state fault (the bare run
+        // logged no timeline, a fault of its own).
+        let (_, summary) = audit(&world, n.epic, "audit-2");
+        assert!(!summary.contains(STATE_FAULT), "{summary}");
+
+        // Marks that don't pair: refused by the reader and the checkpoint,
+        // the body unchanged.
+        let broken = format!("{good}\n<!-- implement-epic:state:begin -->\n");
+        set_body(&world, n.epic, &broken);
+        assert_eq!(run_checkpoint(&world), Err(BROKEN.to_owned()));
+        assert_eq!(body(&world, n.epic), broken);
+        assert_eq!(start(&world, n.epic, "broken", 2), Err(BROKEN.to_owned()));
+        // `loop-start` fails with the reader's message, not `steps none`.
+        assert_eq!(steps_line(&broken, 2), Err(BROKEN.to_owned()));
+        let (_, summary) = audit(&world, n.epic, "audit-broken");
+        assert!(summary.contains(STATE_FAULT), "{summary}");
+        assert!(summary.contains(BROKEN), "{summary}");
+
+        // Records of an unknown protocol: refused by every reader.
+        let newer = good.replace("Protocol: 2", "Protocol: 9");
+        set_body(&world, n.epic, &newer);
+        for protocol in [1, 2] {
+            assert_eq!(
+                start(&world, n.epic, &format!("newer-{protocol}"), protocol),
+                Err(NEWER.to_owned())
+            );
+            assert_eq!(steps_line(&newer, protocol), Err(NEWER.to_owned()));
+        }
+        let (_, summary) = audit(&world, n.epic, "audit-newer");
+        assert!(summary.contains(STATE_FAULT), "{summary}");
+        assert!(summary.contains(NEWER), "{summary}");
+
+        // A protocol-2 session on protocol-1 records waits for the migration.
+        let old = blocks::write_block(
+            &good,
+            "state",
+            Some(&blocks::render_state(&DurableState {
+                table,
+                ..DurableState::default()
+            })),
+        )
+        .expect("protocol-1 state");
+        set_body(&world, n.epic, &old);
+        assert_eq!(
+            start(&world, n.epic, "migrate", 2),
+            Err("protocol-1 records: migration not available in this larch".to_owned())
+        );
+        assert!(!world.scratch().join("migrate").exists());
+        assert_eq!(body(&world, n.epic), old);
+        assert!(
+            lines(start_run(&StartRunArgs {
+                scratch: world.scratch().join("v58"),
+                epic: n.epic.to_owned(),
+                session: 2,
+                protocol: 1,
+            }))
+            .contains(&"state loaded".to_owned())
+        );
+    }
+
+    #[test]
+    fn protocols_and_records_meet_on_github() {
+        records_meet(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn protocols_and_records_meet_on_gitlab() {
+        records_meet(ForgeKind::GitLab);
+    }
+}

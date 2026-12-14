@@ -199,11 +199,9 @@ mod blocks_tests {
             state_protocol("Protocol: 9\n"),
             Err("this epic's records are protocol 9, newer than this larch reads".to_owned())
         );
-        let body = format!(
-            "x\n<!-- implement-epic:state:begin -->\nProtocol: 9\n<!-- implement-epic:state:end -->\n"
-        );
-        assert!(read_state(&body, 1).is_err());
-        assert!(read_state(&body, 2).is_err());
+        let body = "x\n<!-- implement-epic:state:begin -->\nProtocol: 9\n<!-- implement-epic:state:end -->\n";
+        assert!(read_state(body, 1).is_err());
+        assert!(read_state(body, 2).is_err());
         assert_eq!(read_state("no blocks\n", 2), Ok(None));
         let body = write_block("x\n", "state", Some(&two)).expect("write");
         let read = read_state(&body, 2).expect("read").expect("state");

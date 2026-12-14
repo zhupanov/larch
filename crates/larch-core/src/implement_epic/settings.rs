@@ -194,12 +194,11 @@ pub fn parse_protocol(text: &str) -> Option<u8> {
 /// # Errors
 /// Refuses a value other than `1` or `2`.
 pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, String> {
-    match lookup(&format!("{ENV_PREFIX}PROTOCOL")).filter(|text| !text.trim().is_empty()) {
-        None => Ok(1),
-        Some(text) => {
+    lookup(&format!("{ENV_PREFIX}PROTOCOL"))
+        .filter(|text| !text.trim().is_empty())
+        .map_or(Ok(1), |text| {
             parse_protocol(&text).ok_or_else(|| format!("{ENV_PREFIX}PROTOCOL must be 1 or 2"))
-        }
-    }
+        })
 }
 
 /// Parse `12`, `12.5`, or `$12.50` into cents.

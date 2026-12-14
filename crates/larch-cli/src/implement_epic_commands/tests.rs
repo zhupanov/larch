@@ -3,6 +3,7 @@
 
 mod dry_run;
 mod landing_rules;
+mod protocol;
 mod resume;
 
 use super::{
