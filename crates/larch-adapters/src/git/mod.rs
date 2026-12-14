@@ -712,6 +712,20 @@ mod tests {
             &["merge", "--ff-only", "origin/main"],
         );
         check(
+            &MergeRequest::NoFastForward {
+                theirs: GitRef::new("FETCH_HEAD").unwrap(),
+                message: "Merge branch 'main' into topic".into(),
+            },
+            &[
+                "merge",
+                "--no-ff",
+                "--no-edit",
+                "-m",
+                "Merge branch 'main' into topic",
+                "FETCH_HEAD",
+            ],
+        );
+        check(
             &PullRequest {
                 remote: GitRemote::new("origin").unwrap(),
                 refspec: Some(GitRefspec::new("main").unwrap()),
