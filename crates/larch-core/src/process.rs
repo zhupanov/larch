@@ -244,6 +244,8 @@ pub enum GitCliOperation {
     TagMutation,
     SubmoduleUpdate,
     Version,
+    /// `git merge-file` for `implement-epic rows` (#9194).
+    MergeFile,
 }
 
 impl GitCliOperation {
@@ -278,6 +280,7 @@ impl GitCliOperation {
             Self::TagMutation => "tag",
             Self::SubmoduleUpdate => "submodule",
             Self::Version => "--version",
+            Self::MergeFile => "merge-file",
         }
     }
 

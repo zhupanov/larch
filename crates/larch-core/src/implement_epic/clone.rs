@@ -32,7 +32,7 @@ pub fn parse_prs(text: &str, kind: ForgeKind) -> Result<Vec<String>, String> {
 /// A branch a clone fetches as a local branch of the same name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Fetch {
-    /// The project the branch is read from: its PR's own project.
+    /// The project the branch is read from: its PR's source project.
     pub project: String,
     /// The branch.
     pub branch: String,
@@ -53,15 +53,16 @@ pub struct Plan {
 /// Plan a step's clone.
 ///
 /// `changes` are the step's PRs as read, in order; `branch` is `--branch`,
-/// used only when no PR is unmerged. The project is
-/// the last unmerged PR's, else the last PR's, else the issue's. A PR closed
-/// without merging counts as unmerged: its branch is fetched from its own
-/// project.
+/// used only when no PR is unmerged. An unmerged PR's branch is read from its
+/// source project, the fork for a fork PR. The project is the last unmerged
+/// PR's source project, else the last PR's, else the issue's. A PR closed
+/// without merging counts as unmerged.
 ///
 /// # Errors
-/// Refuses a PR whose source branch the forge does not name, a reference
-/// with no project, and one branch name in two projects, which a clone
-/// cannot hold as two local branches.
+/// Refuses a PR whose source branch the forge does not name, an unmerged PR
+/// whose source project it does not name (a deleted fork), a reference with
+/// no project, and one branch name in two projects, which a clone cannot hold
+/// as two local branches.
 pub fn plan(issue: &str, changes: &[ChangeRequest], branch: Option<&str>) -> Result<Plan, String> {
     if let Some(change) = changes
         .iter()
@@ -72,21 +73,35 @@ pub fn plan(issue: &str, changes: &[ChangeRequest], branch: Option<&str>) -> Res
             change.reference
         ));
     }
-    let open: Vec<&ChangeRequest> = changes
+    let open: Vec<(&ChangeRequest, &str)> = changes
         .iter()
         .filter(|change| change.state != ChangeState::Merged)
-        .collect();
-    let anchor = open
-        .last()
-        .copied()
-        .or_else(|| changes.last())
-        .map_or(issue, |change| change.reference.as_str());
-    let project = project_of(anchor)
-        .ok_or_else(|| format!("`{anchor}` names no project"))?
-        .to_owned();
+        .map(|change| {
+            change
+                .source_project
+                .as_deref()
+                .map(|project| (change, project))
+                .ok_or_else(|| {
+                    format!(
+                        "the forge names no source project for {}, as for a deleted fork",
+                        change.reference
+                    )
+                })
+        })
+        .collect::<Result<_, _>>()?;
+    let project = if let Some((_, project)) = open.last() {
+        (*project).to_owned()
+    } else {
+        let anchor = changes
+            .last()
+            .map_or(issue, |change| change.reference.as_str());
+        project_of(anchor)
+            .ok_or_else(|| format!("`{anchor}` names no project"))?
+            .to_owned()
+    };
     let checkout = open
         .last()
-        .map(|change| change.branch.clone())
+        .map(|(change, _)| change.branch.clone())
         .or_else(|| branch.map(str::to_owned));
     let mut held: Vec<Fetch> = checkout
         .iter()
@@ -96,11 +111,9 @@ pub fn plan(issue: &str, changes: &[ChangeRequest], branch: Option<&str>) -> Res
         })
         .collect();
     let mut fetch: Vec<Fetch> = Vec::new();
-    for change in &open[..open.len().saturating_sub(1)] {
+    for (change, source) in &open[..open.len().saturating_sub(1)] {
         let wanted = Fetch {
-            project: project_of(&change.reference)
-                .ok_or_else(|| format!("`{}` names no project", change.reference))?
-                .to_owned(),
+            project: (*source).to_owned(),
             branch: change.branch.clone(),
         };
         if let Some(other) = held.iter().find(|held| held.branch == wanted.branch) {
@@ -169,7 +182,14 @@ mod tests {
             squash_on_merge: None,
             checking: false,
             not_ready: false,
-            source_project: None,
+            source_project: project_of(reference).map(str::to_owned),
+        }
+    }
+
+    fn from(source: Option<&str>, change: ChangeRequest) -> ChangeRequest {
+        ChangeRequest {
+            source_project: source.map(str::to_owned),
+            ..change
         }
     }
 
@@ -264,6 +284,47 @@ mod tests {
         assert_eq!(
             plan("a/app#5", &changes, None),
             Err("the forge names no source branch for a/app#12".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_fork_prs_branch_is_read_from_the_fork() {
+        let changes = [
+            from(
+                Some("fork/lib"),
+                change("a/lib#3", ChangeState::Open, "fmt", "main"),
+            ),
+            from(
+                Some("fork/app"),
+                change("a/app#4", ChangeState::Open, "main", "main"),
+            ),
+        ];
+        let plan = plan("a/app#5", &changes, None).expect("plan");
+        assert_eq!(plan.project, "fork/app");
+        assert_eq!(plan.checkout.as_deref(), Some("main"));
+        assert_eq!(
+            plan.fetch,
+            vec![Fetch {
+                project: "fork/lib".to_owned(),
+                branch: "fmt".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn an_unmerged_pr_with_no_source_project_is_refused() {
+        let gone = from(None, change("a/app#12", ChangeState::Closed, "x", "main"));
+        assert_eq!(
+            plan("a/app#5", std::slice::from_ref(&gone), None),
+            Err("the forge names no source project for a/app#12, as for a deleted fork".to_owned())
+        );
+        let merged = ChangeRequest {
+            state: ChangeState::Merged,
+            ..gone
+        };
+        assert_eq!(
+            plan("a/app#5", &[merged], None).expect("plan").project,
+            "a/app"
         );
     }
 

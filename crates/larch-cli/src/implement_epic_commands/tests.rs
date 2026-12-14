@@ -9,6 +9,7 @@ mod landing_rules;
 mod merge_in;
 mod protocol;
 mod resume;
+mod rows;
 mod v58_fixtures;
 
 use super::{

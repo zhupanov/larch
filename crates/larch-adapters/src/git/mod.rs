@@ -33,9 +33,10 @@ pub use ops::{
     AddRequest, ApplyRequest, BranchMutationRequest, CheckoutRequest, CleanRequest, CloneRequest,
     CommitMessage, CommitRequest, ConfigMutationRequest, ExactDiffRequest, FetchMode, FetchRequest,
     ForceWithLease, GitLsRemoteTarget, GitPushTarget, InitRequest, InterpretTrailersRequest,
-    LsRemoteRequest, MergeRequest, PullRequest, PushRequest, RebaseRequest, RemoteMutationRequest,
-    ResetMode, ResetRequest, RestoreRequest, RmRequest, SparseCheckoutRequest, StashRequest,
-    SubmoduleRequest, TagMutationRequest, VersionRequest, WorktreeRequest,
+    LsRemoteRequest, MergeFileRequest, MergeRequest, PullRequest, PushRequest, RebaseRequest,
+    RemoteMutationRequest, ResetMode, ResetRequest, RestoreRequest, RmRequest,
+    SparseCheckoutRequest, StashRequest, SubmoduleRequest, TagMutationRequest, VersionRequest,
+    WordDiffRequest, WorktreeRequest,
 };
 pub use repository::{GixRepository, SubmoduleCheckout, unified_blob_diff};
 pub use validate::{
@@ -316,6 +317,8 @@ where
         ls_remote(LsRemoteRequest),
         tag_mutation(TagMutationRequest),
         submodule(SubmoduleRequest),
+        merge_file(MergeFileRequest),
+        word_diff(WordDiffRequest),
     );
 
     async fn run<O>(
@@ -1454,6 +1457,111 @@ mod tests {
                 prune: false,
             },
             &["push", "origin", ":refs/heads/topic"],
+        );
+    }
+
+    #[test]
+    fn rows_merge_file_and_word_diff_pin_their_argv() {
+        let merge = |diff3| MergeFileRequest {
+            diff3,
+            ours: GitPath::new("ours").unwrap(),
+            base: GitPath::new("base").unwrap(),
+            theirs: GitPath::new("theirs").unwrap(),
+        };
+        assert_argv(
+            &merge(false),
+            &["merge-file", "-p", "ours", "base", "theirs"],
+        );
+        assert_argv(
+            &merge(true),
+            &[
+                "merge-file",
+                "-p",
+                "--diff3",
+                "--marker-size=32",
+                "-L",
+                "ours",
+                "-L",
+                "base",
+                "-L",
+                "theirs",
+                "ours",
+                "base",
+                "theirs",
+            ],
+        );
+        assert_argv(
+            &WordDiffRequest {
+                old: GitPath::new("old").unwrap(),
+                new: GitPath::new("new").unwrap(),
+            },
+            &[
+                "diff",
+                "--no-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--text",
+                "--inter-hunk-context=0",
+                "--diff-algorithm=myers",
+                "-U0",
+                "--",
+                "old",
+                "new",
+            ],
+        );
+    }
+
+    #[test]
+    fn only_the_isolated_policy_drops_system_and_user_config() {
+        let runner = FakeProcessRunner::new([
+            Ok(ProcessOutputBuilder::success().build()),
+            Ok(ProcessOutputBuilder::success().build()),
+        ]);
+        let workspace = TestWorkspace::new().expect("workspace");
+        let home = workspace.root().join("home");
+        std::fs::create_dir(&home).expect("empty home");
+        let runtime = LarchRuntime::current_thread().expect("runtime");
+        runtime
+            .block_on(GitCli::new(&runner, policy(workspace.root())).version(&NeverCancelled))
+            .unwrap();
+        runtime
+            .block_on(
+                GitCli::new(
+                    &runner,
+                    policy(workspace.root()).with_isolated_config(home.clone()),
+                )
+                .version(&NeverCancelled),
+            )
+            .unwrap();
+        let config = |request: &larch_core::ProcessRequest| {
+            request
+                .environment()
+                .iter()
+                .filter(|(key, _)| {
+                    matches!(
+                        key,
+                        ChildEnvironment::Home
+                            | ChildEnvironment::XdgConfigHome
+                            | ChildEnvironment::GitConfigNoSystem
+                            | ChildEnvironment::GitConfigGlobal
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let requests = runner.requests();
+        assert_eq!(config(&requests[0]), []);
+        assert_eq!(
+            config(&requests[1]),
+            [
+                (ChildEnvironment::Home, home.clone().into_os_string()),
+                (ChildEnvironment::XdgConfigHome, home.into_os_string()),
+                (ChildEnvironment::GitConfigNoSystem, OsString::from("1")),
+                (
+                    ChildEnvironment::GitConfigGlobal,
+                    OsString::from("/dev/null")
+                ),
+            ]
         );
     }
 
