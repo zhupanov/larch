@@ -75,7 +75,7 @@ mod merge_in_tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Process::new("git")
+        let output = Process::new("git") // lint-subprocess-via-runner: ok test-only helper builds throwaway git repositories; the shared runner is product-only
             .args([
                 "-c",
                 "user.name=Larch test",
