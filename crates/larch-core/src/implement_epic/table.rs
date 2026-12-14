@@ -36,6 +36,41 @@ pub const FOUND_COLUMNS: [&str; 3] = ["issue", "step", "bug_of"];
 /// The moved list's columns.
 pub const MOVED_COLUMNS: [&str; 2] = ["issue", "to"];
 
+/// One declared column of a table read by name (protocol 2): its name, its
+/// older names, and the value a table that lacks it reads as.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Column {
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub default: Option<&'static str>,
+}
+
+/// Declare `names` as columns with no alias and no default.
+const fn declare<const N: usize>(names: [&'static str; N]) -> [Column; N] {
+    let mut columns = [Column {
+        name: "",
+        aliases: &[],
+        default: None,
+    }; N];
+    let mut index = 0;
+    while index < N {
+        columns[index].name = names[index];
+        index += 1;
+    }
+    columns
+}
+
+/// The state table's declaration under protocol 2. A later change adds
+/// columns, aliases and defaults here, not to the reader; protocol 1 keeps
+/// [`STATE_COLUMNS`] as its fixed header.
+pub const STATE_TABLE: [Column; 15] = declare(STATE_COLUMNS);
+/// The waiting list's declaration under protocol 2.
+pub const WAITING_TABLE: [Column; 5] = declare(WAITING_COLUMNS);
+/// The found list's declaration under protocol 2.
+pub const FOUND_TABLE: [Column; 3] = declare(FOUND_COLUMNS);
+/// The moved list's declaration under protocol 2.
+pub const MOVED_TABLE: [Column; 2] = declare(MOVED_COLUMNS);
+
 macro_rules! word_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -324,7 +359,16 @@ impl StateTable {
     /// # Errors
     /// Refuses a wrong header, a malformed row, or an invalid table.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let rows = parse_rows(text, &STATE_COLUMNS)?;
+        Self::parse_for(text, 1)
+    }
+
+    /// Parse `state.tsv` as a reader of `protocol` reads it: protocol 2 by
+    /// column name, protocol 1 by today's fixed header.
+    ///
+    /// # Errors
+    /// Refuses a wrong header, a malformed row, or an invalid table.
+    pub fn parse_for(text: &str, protocol: u8) -> Result<Self, String> {
+        let rows = rows_for(text, &STATE_COLUMNS, &STATE_TABLE, protocol)?;
         let steps = rows
             .iter()
             .map(|cells| {
@@ -513,7 +557,15 @@ pub struct MovedRow {
 /// # Errors
 /// Refuses a wrong header or a malformed row.
 pub fn parse_waiting(text: &str) -> Result<Vec<WaitingRow>, String> {
-    parse_rows(text, &WAITING_COLUMNS)?
+    parse_waiting_for(text, 1)
+}
+
+/// Parse `waiting.tsv` as a reader of `protocol` reads it.
+///
+/// # Errors
+/// Refuses a wrong header or a malformed row.
+pub fn parse_waiting_for(text: &str, protocol: u8) -> Result<Vec<WaitingRow>, String> {
+    rows_for(text, &WAITING_COLUMNS, &WAITING_TABLE, protocol)?
         .into_iter()
         .map(|cells| {
             let kind = WaitingKind::parse(&cells[0])
@@ -551,7 +603,15 @@ pub fn render_waiting(rows: &[WaitingRow]) -> String {
 /// # Errors
 /// Refuses a wrong header or a malformed row.
 pub fn parse_found(text: &str) -> Result<Vec<FoundRow>, String> {
-    Ok(parse_rows(text, &FOUND_COLUMNS)?
+    parse_found_for(text, 1)
+}
+
+/// Parse `found.tsv` as a reader of `protocol` reads it.
+///
+/// # Errors
+/// Refuses a wrong header or a malformed row.
+pub fn parse_found_for(text: &str, protocol: u8) -> Result<Vec<FoundRow>, String> {
+    Ok(rows_for(text, &FOUND_COLUMNS, &FOUND_TABLE, protocol)?
         .into_iter()
         .map(|cells| FoundRow {
             issue: cells[0].clone(),
@@ -581,7 +641,15 @@ pub fn render_found(rows: &[FoundRow]) -> String {
 /// # Errors
 /// Refuses a wrong header or a malformed row.
 pub fn parse_moved(text: &str) -> Result<Vec<MovedRow>, String> {
-    Ok(parse_rows(text, &MOVED_COLUMNS)?
+    parse_moved_for(text, 1)
+}
+
+/// Parse `moved.tsv` as a reader of `protocol` reads it.
+///
+/// # Errors
+/// Refuses a wrong header or a malformed row.
+pub fn parse_moved_for(text: &str, protocol: u8) -> Result<Vec<MovedRow>, String> {
+    Ok(rows_for(text, &MOVED_COLUMNS, &MOVED_TABLE, protocol)?
         .into_iter()
         .map(|cells| MovedRow {
             issue: cells[0].clone(),
@@ -652,6 +720,76 @@ fn parse_rows(text: &str, columns: &[&str]) -> Result<Vec<Vec<String>>, String> 
                     columns.len()
                 ))
             }
+        })
+        .collect()
+}
+
+/// The rows of a table as a reader of `protocol` reads it, cells in
+/// declared order: protocol 2 by column name, protocol 1 by `fixed`.
+fn rows_for(
+    text: &str,
+    fixed: &[&str],
+    declared: &[Column],
+    protocol: u8,
+) -> Result<Vec<Vec<String>>, String> {
+    if protocol == 2 {
+        parse_rows_by_name(text, declared)
+    } else {
+        parse_rows(text, fixed)
+    }
+}
+
+/// Read a table by column name: the header's names (aliases included) map to
+/// `declared` in any order; a declared column the header lacks reads as its
+/// default. The cells come back in declared order.
+///
+/// # Errors
+/// Refuses a column named twice, an unknown column, a missing column with no
+/// default, or a row with another number of cells than the header.
+pub fn parse_rows_by_name(text: &str, declared: &[Column]) -> Result<Vec<Vec<String>>, String> {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let Some(header) = lines.next() else {
+        return Ok(Vec::new());
+    };
+    let names: Vec<&str> = header.split('\t').collect();
+    let mut position: Vec<Option<usize>> = vec![None; declared.len()];
+    for (at, name) in names.iter().enumerate() {
+        let index = declared
+            .iter()
+            .position(|column| column.name == *name || column.aliases.contains(name))
+            .ok_or_else(|| format!("the header names an unknown column `{name}`"))?;
+        if position[index].replace(at).is_some() {
+            return Err(format!(
+                "the header names column `{}` twice",
+                declared[index].name
+            ));
+        }
+    }
+    for (column, at) in declared.iter().zip(&position) {
+        if at.is_none() && column.default.is_none() {
+            return Err(format!("the header lacks column `{}`", column.name));
+        }
+    }
+    lines
+        .map(|line| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            if cells.len() != names.len() {
+                return Err(format!(
+                    "a row has {} fields, not {}: `{line}`",
+                    cells.len(),
+                    names.len()
+                ));
+            }
+            Ok(declared
+                .iter()
+                .zip(&position)
+                .map(|(column, at)| {
+                    at.map_or_else(
+                        || column.default.unwrap_or_default().to_owned(),
+                        |at| cells[at].to_owned(),
+                    )
+                })
+                .collect())
         })
         .collect()
 }
@@ -805,5 +943,104 @@ mod tests {
         let mut step = Step::new("s", StepKind::Skill, None);
         step.note = "skill: release v2".to_owned();
         assert_eq!(step.skill_note(), Some("release v2"));
+    }
+
+    #[test]
+    fn protocol_two_reads_tables_by_column_name() {
+        let mut table = table(&[("1", "-"), ("2", "1")]);
+        table.get_mut("2").expect("step").note = "commits kept".to_owned();
+        let text = table.render();
+        // A writer under protocol 2 writes the declared names in declared order.
+        let declared: Vec<&str> = STATE_TABLE.iter().map(|column| column.name).collect();
+        assert_eq!(declared, STATE_COLUMNS);
+        assert_eq!(StateTable::parse_for(&text, 2), Ok(table.clone()));
+
+        // Columns in another order read to the same steps.
+        let swap = |line: &str| {
+            let mut cells: Vec<&str> = line.split('\t').collect();
+            cells.reverse();
+            cells.join("\t")
+        };
+        let reversed: String = text.lines().map(|line| swap(line) + "\n").collect();
+        assert_eq!(StateTable::parse_for(&reversed, 2), Ok(table.clone()));
+        assert!(
+            StateTable::parse_for(&reversed, 1).is_err(),
+            "protocol 1 keeps the fixed header"
+        );
+
+        let header = STATE_COLUMNS.join("\t");
+        let row = text.lines().nth(1).expect("row");
+        for (bad, why) in [
+            (
+                format!("{header}\tstep\n{row}\t1\n"),
+                "the header names column `step` twice",
+            ),
+            (
+                format!("{header}\tbogus\n{row}\tx\n"),
+                "the header names an unknown column `bogus`",
+            ),
+            (
+                format!("{header}\n{}\n", row.rsplit_once('\t').expect("cells").0),
+                "a row has 14 fields, not 15",
+            ),
+            (
+                format!("{}\n", header.rsplit_once('\t').expect("names").0),
+                "the header lacks column `note`",
+            ),
+        ] {
+            let error = StateTable::parse_for(&bad, 2).expect_err(&bad);
+            assert!(error.starts_with(why), "{error}");
+        }
+
+        let waiting = "why\tkind\tref\tholds\tsince\nwait\tquestion\tq1\t-\t-\n";
+        assert_eq!(
+            parse_waiting_for(waiting, 2).expect("waiting")[0].reference,
+            "q1"
+        );
+        assert_eq!(
+            parse_found_for("step\tissue\tbug_of\ns1\to/r#2\t-\n", 2).expect("found")[0].issue,
+            "o/r#2"
+        );
+        assert_eq!(
+            parse_moved_for("to\tissue\n-\to/r#3\n", 2).expect("moved")[0].issue,
+            "o/r#3"
+        );
+    }
+
+    #[test]
+    fn a_declared_alias_is_read_and_a_default_filled() {
+        const DECLARED: [Column; 3] = [
+            Column {
+                name: "issue",
+                aliases: &[],
+                default: None,
+            },
+            Column {
+                name: "owner",
+                aliases: &["author"],
+                default: None,
+            },
+            Column {
+                name: "decided_alone",
+                aliases: &[],
+                default: Some("-"),
+            },
+        ];
+        assert_eq!(
+            parse_rows_by_name("author\tissue\nme\to/r#1\n", &DECLARED),
+            Ok(vec![vec![
+                "o/r#1".to_owned(),
+                "me".to_owned(),
+                "-".to_owned()
+            ]])
+        );
+        assert_eq!(
+            parse_rows_by_name("owner\tauthor\tissue\n", &DECLARED),
+            Err("the header names column `owner` twice".to_owned())
+        );
+        assert_eq!(
+            parse_rows_by_name("decided_alone\tissue\n", &DECLARED),
+            Err("the header lacks column `owner`".to_owned())
+        );
     }
 }
