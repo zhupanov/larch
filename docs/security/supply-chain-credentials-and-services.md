@@ -33,6 +33,11 @@ The locked Rustls version includes the fix for
 [RUSTSEC-2026-0285](https://rustsec.org/advisories/RUSTSEC-2026-0285), which
 rejects TLS 1.3 handshake messages received at the wrong encryption level.
 
+The workspace requires `serde_json` 1.0.157 or later. This covers the fixes
+for [raw JSON validation](https://rustsec.org/advisories/RUSTSEC-2026-0649.html),
+[nesting limits](https://rustsec.org/advisories/RUSTSEC-2026-0650.html) and
+[map key errors](https://rustsec.org/advisories/RUSTSEC-2026-0659.html).
+
 ### CI tool bootstrap and caches
 
 `.github/main-cache-inventory.json` is the cache-class inventory. Its canonical
