@@ -13,8 +13,10 @@
 //! * [`rounds`]: round numbering and round files on the PR (section 4.5).
 //! * [`ci`]: CI on one commit (section 9.1).
 //! * [`landing`]: same-change, merge methods, locks, and landing lines (section 9).
+//! * [`identity`]: a change's identity and the stacked-head rule (#9147).
 //! * [`reformat`] and [`chore`]: script-only steps (sections 10 and 11).
 //! * [`clone`]: a fresh clone of a step per agent (#9169).
+//! * [`rows`]: Markdown table rows merged in a conflict (#9194).
 //! * [`skill_step`]: skill-step hand-backs (section 12).
 //! * [`watch`]: foreground waits and deadlines (section 13).
 //! * [`found`]: what a run files (section 14).
@@ -41,11 +43,13 @@ pub mod draft;
 pub mod forge;
 pub mod found;
 pub mod handback;
+pub mod identity;
 pub mod landing;
 pub mod looping;
 pub mod ops;
 pub mod reformat;
 pub mod rounds;
+pub mod rows;
 pub mod scheduler;
 pub mod settings;
 pub mod skill_step;

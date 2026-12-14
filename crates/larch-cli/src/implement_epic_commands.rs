@@ -12,9 +12,12 @@ mod checkpoint;
 mod clone;
 mod landing;
 mod looping;
+mod rows;
 mod scripted;
 mod steps;
 mod watching;
+
+pub use rows::RowsArgs;
 
 #[cfg(test)]
 mod tests;
@@ -137,6 +140,9 @@ pub enum ImplementEpicCommand {
     /// Record the operator's answer to one question (section 19).
     #[command(name = "loop-answer")]
     LoopAnswer(LoopAnswerArgs),
+    /// Merge conflicts that are only Markdown table rows, in a clone where a
+    /// merge is under way (#9194).
+    Rows(RowsArgs),
 }
 
 #[derive(Args)]
@@ -615,6 +621,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopStart(args) => looping::start(&args),
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
+        C::Rows(args) => rows::rows(&args),
     }
 }
 
