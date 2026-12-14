@@ -164,6 +164,7 @@ mod tests {
             mergeable: Mergeability::Clean,
             queue: false,
             merge_base: None,
+            source_project: None,
         }
     }
 
