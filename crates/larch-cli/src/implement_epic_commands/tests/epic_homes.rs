@@ -56,6 +56,7 @@ mod epic_homes_tests {
             scratch: world.scratch().join(epic.replace(['#', '&'], "-")),
             epic: epic.to_owned(),
             session: 1,
+            protocol: 1,
         }))
     }
 
@@ -146,6 +147,7 @@ mod epic_homes_tests {
                     scratch: world.scratch().join("refused"),
                     epic: epic.to_owned(),
                     session: 1,
+                    protocol: 1,
                 })
                 .expect_err(config);
                 assert!(

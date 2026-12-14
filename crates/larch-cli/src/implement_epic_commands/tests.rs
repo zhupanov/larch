@@ -5,7 +5,9 @@ mod clone;
 mod dry_run;
 mod epic_homes;
 mod landing_rules;
+mod protocol;
 mod resume;
+mod v58_fixtures;
 
 use super::{
     Outcome, Run,
@@ -147,5 +149,164 @@ pub const fn names(kind: ForgeKind) -> Names {
             epic: "g&1",
             change: '!',
         },
+    }
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::super::{
+        Run,
+        looping::{pin_protocol, prepare, session_template},
+    };
+    use std::{collections::BTreeMap, fs, path::Path};
+
+    const TEMPLATE: &str = "Session {{session}} of {{epic}}.\n";
+    const V2_TEMPLATE: &str = "Session {{session}} of {{epic}}, protocol {{protocol}}.\n";
+
+    fn lookup(protocol: Option<&str>) -> impl Fn(&str) -> Option<String> {
+        let map: BTreeMap<String, String> = protocol
+            .map(|value| ("LARCH_IMPLEMENT_EPIC_PROTOCOL".to_owned(), value.to_owned()))
+            .into_iter()
+            .collect();
+        move |name| map.get(name).cloned()
+    }
+
+    /// A plugin root with protocol 1's session brief, and protocol 2's when `v2`.
+    fn plugin_root(v2: bool) -> tempfile::TempDir {
+        let root = tempfile::tempdir().expect("tmp");
+        let references = root.path().join("skills/implement-epic/references");
+        fs::create_dir_all(references.join("v2")).expect("references");
+        fs::write(references.join("session.md"), TEMPLATE).expect("brief");
+        if v2 {
+            fs::write(references.join("v2/session.md"), V2_TEMPLATE).expect("v2 brief");
+        }
+        root
+    }
+
+    fn start(dir: &Path, setting: Option<&str>) -> Result<Vec<String>, String> {
+        let root = plugin_root(true);
+        let (protocol, path) = pin_protocol(dir, root.path(), lookup(setting))?;
+        let template = fs::read_to_string(path).expect("template");
+        prepare(dir, protocol, "o/r#1", None, "steps none", &template, dir)
+    }
+
+    #[test]
+    fn a_new_loop_without_the_setting_is_protocol_one_with_todays_eight_lines() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let lines = start(temp.path(), None).expect("start");
+        assert_eq!(
+            fs::read_to_string(temp.path().join("protocol")).expect("pin"),
+            "1\n"
+        );
+        assert_eq!(lines.len(), 8, "{lines:?}");
+        assert!(lines[0].starts_with("loop "), "{lines:?}");
+        assert_eq!(lines[1], "session 1");
+        assert_eq!(
+            fs::read_to_string(temp.path().join("session-1-brief.md")).expect("brief"),
+            "Session 1 of o/r#1.\n"
+        );
+    }
+
+    #[test]
+    fn a_new_loop_under_protocol_two_prints_the_protocol_line_first() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let lines = start(temp.path(), Some("2")).expect("start");
+        assert_eq!(
+            fs::read_to_string(temp.path().join("protocol")).expect("pin"),
+            "2\n"
+        );
+        assert_eq!(lines.len(), 9, "{lines:?}");
+        assert_eq!(lines[0], "protocol\t2");
+        assert!(lines[1].starts_with("loop "), "{lines:?}");
+        assert_eq!(
+            fs::read_to_string(temp.path().join("session-1-brief.md")).expect("brief"),
+            "Session 1 of o/r#1, protocol 2.\n"
+        );
+    }
+
+    #[test]
+    fn the_pin_outlives_a_changed_setting_and_a_version_58_loop_stays_protocol_one() {
+        let temp = tempfile::tempdir().expect("tmp");
+        start(temp.path(), None).expect("first");
+        let second = start(temp.path(), Some("2")).expect("second");
+        assert_eq!(second.len(), 8, "{second:?}");
+        assert_eq!(second[1], "session 2");
+
+        let old = tempfile::tempdir().expect("tmp");
+        fs::write(old.path().join("sessions"), "1\n").expect("sessions");
+        let root = plugin_root(true);
+        assert_eq!(
+            pin_protocol(old.path(), root.path(), lookup(Some("2"))).map(|pinned| pinned.0),
+            Ok(1)
+        );
+        assert!(!old.path().join("protocol").exists());
+    }
+
+    #[test]
+    fn a_malformed_setting_or_pin_is_refused() {
+        let root = plugin_root(true);
+        for value in ["3", "two"] {
+            let temp = tempfile::tempdir().expect("tmp");
+            assert_eq!(
+                pin_protocol(temp.path(), root.path(), lookup(Some(value))),
+                Err("LARCH_IMPLEMENT_EPIC_PROTOCOL must be 1 or 2".to_owned())
+            );
+            assert!(!temp.path().join("protocol").exists());
+        }
+        let temp = tempfile::tempdir().expect("tmp");
+        fs::write(temp.path().join("protocol"), "3\n").expect("pin");
+        assert!(pin_protocol(temp.path(), root.path(), lookup(None)).is_err());
+    }
+
+    #[test]
+    fn a_refused_protocol_two_start_leaves_no_pin() {
+        let root = plugin_root(false);
+        let temp = tempfile::tempdir().expect("tmp");
+        assert_eq!(
+            pin_protocol(temp.path(), root.path(), lookup(Some("2"))),
+            Err("protocol 2 has no session brief in this larch".to_owned())
+        );
+        assert!(!temp.path().join("protocol").exists());
+        assert_eq!(
+            pin_protocol(temp.path(), root.path(), lookup(None)).map(|pinned| pinned.0),
+            Ok(1)
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join("protocol")).expect("pin"),
+            "1\n"
+        );
+    }
+
+    #[test]
+    fn protocol_two_needs_its_own_session_brief() {
+        let root = tempfile::tempdir().expect("tmp");
+        let references = root.path().join("skills/implement-epic/references");
+        assert_eq!(
+            session_template(root.path(), 1),
+            Ok(references.join("session.md"))
+        );
+        assert_eq!(
+            session_template(root.path(), 2),
+            Err("protocol 2 has no session brief in this larch".to_owned())
+        );
+        fs::create_dir_all(references.join("v2")).expect("v2");
+        fs::write(references.join("v2/session.md"), V2_TEMPLATE).expect("brief");
+        assert_eq!(
+            session_template(root.path(), 2),
+            Ok(references.join("v2/session.md"))
+        );
+    }
+
+    #[test]
+    fn a_run_without_a_protocol_file_is_protocol_one() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let run = Run {
+            dir: temp.path().to_path_buf(),
+        };
+        assert_eq!(run.protocol(), Ok(1));
+        run.write("protocol", "2\n").expect("write");
+        assert_eq!(run.protocol(), Ok(2));
+        run.write("protocol", "9\n").expect("write");
+        assert!(run.protocol().is_err());
     }
 }

@@ -41,12 +41,13 @@ pub fn draft(args: &DraftArgs) -> Verb {
             .map(|child| child.reference.clone())
             .collect();
         let no_skill_steps = args.no_skill_steps || draft::declares_no_skill_steps(&view.body);
-        let has_state = blocks::read_block(&view.body, "state").is_some();
+        let protocol = run.protocol()?;
+        let has_state = blocks::read_state(&view.body, protocol)?.is_some();
         let mut lines: Vec<String> = chores
             .iter()
             .map(|issue| format!("chore-child {issue}"))
             .collect();
-        let table = match StateTable::parse(&text) {
+        let table = match StateTable::parse_for(&text, protocol) {
             Ok(table) => table,
             Err(fault) => {
                 lines.push(format!("fault {fault}"));

@@ -1,0 +1,203 @@
+{
+  "changes": {
+    "a/app#103": {
+      "base": "main",
+      "branch": "6-reformat",
+      "comments": [],
+      "draft": true,
+      "head": "c0ffee1",
+      "merge_base": "ba5e000",
+      "merge_commit": null,
+      "mergeable": "Clean",
+      "project": "a/app",
+      "state": "Open"
+    },
+    "a/app#12": {
+      "base": "main",
+      "branch": "s2-branch",
+      "comments": [],
+      "draft": false,
+      "head": "b2b2b2b",
+      "merge_base": "ba5e000",
+      "merge_commit": null,
+      "mergeable": "Clean",
+      "project": "a/app",
+      "state": "Open"
+    },
+    "a/app#14": {
+      "base": "main",
+      "branch": "s4-branch",
+      "comments": [],
+      "draft": false,
+      "head": "d4d4d4d",
+      "merge_base": "ba5e000",
+      "merge_commit": "f6f6f6f",
+      "mergeable": "Clean",
+      "project": "a/app",
+      "state": "Merged"
+    },
+    "a/lib#11": {
+      "base": "main",
+      "branch": "s1-branch",
+      "comments": [],
+      "draft": false,
+      "head": "a1a1a1a",
+      "merge_base": "ba5e000",
+      "merge_commit": "a000001",
+      "mergeable": "Clean",
+      "project": "a/lib",
+      "state": "Merged"
+    },
+    "a/lib#13": {
+      "base": "main",
+      "branch": "s3-branch",
+      "comments": [],
+      "draft": false,
+      "head": "c3c3c3c",
+      "merge_base": "ba5e000",
+      "merge_commit": null,
+      "mergeable": "Clean",
+      "project": "a/lib",
+      "state": "Open"
+    },
+    "a/lib#15": {
+      "base": "main",
+      "branch": "s4-branch",
+      "comments": [],
+      "draft": false,
+      "head": "e5e5e5e",
+      "merge_base": "ba5e000",
+      "merge_commit": null,
+      "mergeable": "Clean",
+      "project": "a/lib",
+      "state": "Open"
+    }
+  },
+  "issues": {
+    "a/app#1": {
+      "author_trusted": true,
+      "body": null,
+      "closer": null,
+      "comments": [
+        {
+          "author": "run-bot",
+          "body": "The /implement-epic plan changed:\n\n- 2026-12-14T20:16:24Z: first checkpoint; added b102; added p101; added s1; added s2; added s3; added s4; added r1; added p1\n",
+          "id": "104",
+          "trusted": true
+        },
+        {
+          "author": "run-bot",
+          "body": "<!-- implement-epic:timeline:20260101T000000Z -->\n```text\n### s1\n- 2026-12-14T20:16:24Z wait: CI on a/lib#11 a1a1a1a\n- 2026-12-14T20:16:24Z merged: a/lib#11 a000001\n### s2\n- 2026-12-14T20:16:24Z escalate: held for p101: Decide finding 2\n```\n",
+          "id": "105",
+          "trusted": true
+        },
+        {
+          "author": "run-bot",
+          "body": "<!-- implement-epic:costs:20260101T000000Z -->\n```text\nkey\titem\trole\trequests\tover_200k\tpeak\tinput\toutput\tcache_read\twrite_5m\twrite_1h\trewrites\tstarts\tnotices\tfirst\tlast\tcost\tdescription\ndriver  0 0 0.00 4\ncontext 0 ok\nspend 0.00\nfinished 3 0.00\nstarted 4 0.00\nskills 0 0.00\ntripwire 20.00 ok\n```\n",
+          "id": "106",
+          "trusted": true
+        }
+      ],
+      "labels": [],
+      "open": true,
+      "parent": null,
+      "status": "ToDo",
+      "title": "[EPIC] Ship it"
+    },
+    "a/app#101": {
+      "author_trusted": true,
+      "body": "Both readings of finding 2.",
+      "closer": null,
+      "comments": [],
+      "labels": [],
+      "open": true,
+      "parent": "a/app#1",
+      "status": "ToDo",
+      "title": "Decide finding 2"
+    },
+    "a/app#3": {
+      "author_trusted": true,
+      "body": "Left",
+      "closer": null,
+      "comments": [],
+      "labels": [],
+      "open": true,
+      "parent": "a/app#1",
+      "status": "InProgress",
+      "title": "[IMPLEMENTING] Leaf a/app#3"
+    },
+    "a/app#5": {
+      "author_trusted": true,
+      "body": "Join",
+      "closer": null,
+      "comments": [],
+      "labels": [],
+      "open": true,
+      "parent": "a/app#1",
+      "status": "InProgress",
+      "title": "[IMPLEMENTING] Leaf a/app#5"
+    },
+    "a/app#6": {
+      "author_trusted": true,
+      "body": "Format app\n```reformat\nmake fmt\n```\n",
+      "closer": null,
+      "comments": [],
+      "labels": [],
+      "open": true,
+      "parent": "a/app#1",
+      "status": "InProgress",
+      "title": "[IMPLEMENTING] Leaf a/app#6"
+    },
+    "a/app#9": {
+      "author_trusted": true,
+      "body": "Sign the release",
+      "closer": null,
+      "comments": [],
+      "labels": [],
+      "open": true,
+      "parent": "a/app#1",
+      "status": "ToDo",
+      "title": "Leaf a/app#9"
+    },
+    "a/lib#102": {
+      "author_trusted": true,
+      "body": "Both readings of finding 2.",
+      "closer": null,
+      "comments": [],
+      "labels": [
+        "bug"
+      ],
+      "open": true,
+      "parent": "a/app#1",
+      "status": "ToDo",
+      "title": "Base leaks"
+    },
+    "a/lib#2": {
+      "author_trusted": true,
+      "body": "Base",
+      "closer": null,
+      "comments": [],
+      "labels": [],
+      "open": false,
+      "parent": "a/app#1",
+      "status": "Done",
+      "title": "[DONE] Leaf a/lib#2"
+    },
+    "a/lib#4": {
+      "author_trusted": true,
+      "body": "Right",
+      "closer": null,
+      "comments": [],
+      "labels": [],
+      "open": true,
+      "parent": "a/app#1",
+      "status": "InProgress",
+      "title": "[IMPLEMENTING] Leaf a/lib#4"
+    }
+  },
+  "next_number": 106,
+  "projects": [
+    "a/app",
+    "a/lib"
+  ]
+}
