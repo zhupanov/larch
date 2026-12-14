@@ -5,12 +5,13 @@
 //! through the GitLab issue-mutation owner; GitLab carries no title prefixes.
 //! Merge requests merge by the project's own merge method, a stale head is
 //! brought up through the rebase API only where history may be rewritten, and
-//! CI is the merge request's head pipeline.
+//! CI is the head's newest pipeline (protocol 1) or the merge request's head
+//! pipeline, merged-results ones included (protocol 2's gating CI).
 
 use super::{
     GitLabClient, GitLabEpicForge, GitLabIssueCreateRequest, GitLabIssueMutationOwner,
-    GitLabIssueUpdate, GitLabMergeOptions, GitLabMergeRequestCreate, GitLabPoll,
-    GitLabRebaseOutcome,
+    GitLabIssueUpdate, GitLabMergeOptions, GitLabMergeRequestCreate, GitLabPipelineStart,
+    GitLabPoll, GitLabRebaseOutcome,
 };
 use crate::github::LiveMutationRequest;
 use larch_core::{
@@ -21,15 +22,18 @@ use larch_core::{
         GitLabAccessLevel, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus, GitLabError,
         GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
         GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
-        GitLabProjectPath, GitLabReference, GitLabState, GitLabStateEventInput,
+        GitLabPipeline, GitLabProjectPath, GitLabReference, GitLabState, GitLabStateEventInput,
         GitLabWorkItemUpdate, classify_failure_reason,
     },
     implement_epic::{
-        ci::{Check, CheckState, Conclusion, gitlab_fetch_failed},
+        ci::{
+            Check, CheckState, Conclusion, HeadPipeline, gitlab_fetch_failed, head_pipeline,
+            merge_commit_of,
+        },
         forge::{
             AccessTier, Account, Branch, ChangeRequest, ChangeSize, ChangeState, Closer, Comment,
-            EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
-            RepoSettings, UpdateResult, cached_account,
+            EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult, Mergeability,
+            Pipeline, RepoSettings, StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -503,9 +507,18 @@ impl<'a> GitLabRunForge<'a> {
         let Some(pipeline) = pipelines.iter().max_by_key(|pipeline| pipeline.id) else {
             return Ok(Vec::new());
         };
+        self.job_checks(project, pipeline.id).await
+    }
+
+    /// A pipeline's jobs as checks, failures infrastructure-classified.
+    async fn job_checks(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline: u64,
+    ) -> Result<Vec<Check>, Failure> {
         let jobs = self
             .client
-            .pipeline_jobs(project, pipeline.id, false, self.cancellation)
+            .pipeline_jobs(project, pipeline, false, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
         let mut checks = Vec::new();
@@ -526,6 +539,96 @@ impl<'a> GitLabRunForge<'a> {
             ));
         }
         Ok(checks)
+    }
+
+    /// The project a pipeline runs in: its own, when GitLab names another.
+    async fn pipeline_project(
+        &self,
+        home: &GitLabProjectPath,
+        request: &GitLabMergeRequest,
+        pipeline: &GitLabPipeline,
+    ) -> Result<GitLabProjectPath, Failure> {
+        match pipeline.project_id {
+            Some(id) if id != request.project_id => {
+                let found = self
+                    .client
+                    .project_by_id(id, self.cancellation)
+                    .await
+                    .map_err(|error| failure(&error))?;
+                project(&found.path_with_namespace)
+            }
+            _ => Ok(home.clone()),
+        }
+    }
+
+    fn pipeline_url(&self, project: &GitLabProjectPath, pipeline: &GitLabPipeline) -> String {
+        pipeline.web_url.clone().unwrap_or_else(|| {
+            format!(
+                "{}/{}/-/pipelines/{}",
+                self.origin(),
+                project.as_str(),
+                pipeline.id
+            )
+        })
+    }
+
+    /// The merge request's head pipeline judged against `head` (protocol 2).
+    async fn gate(&self, change: &str, head: &str) -> Result<Gate, Failure> {
+        let (home, iid) = issue_parts(change)?;
+        let request = self
+            .client
+            .merge_request(&home, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let Some(mut pipeline) = request.head_pipeline.clone() else {
+            return Ok(Gate::Absent);
+        };
+        if !request
+            .sha
+            .as_deref()
+            .is_some_and(|sha| sha.eq_ignore_ascii_case(head))
+        {
+            return Ok(Gate::NotYet);
+        }
+        let runs_in = self.pipeline_project(&home, &request, &pipeline).await?;
+        if pipeline.sha.is_empty() {
+            // The read only tells whose the pipeline is: the next poll asks again.
+            match self
+                .client
+                .pipeline(&runs_in, pipeline.id, self.cancellation)
+                .await
+            {
+                Ok(read) if !read.sha.is_empty() => pipeline = read,
+                _ => return Ok(Gate::NotYet),
+            }
+        }
+        let git_ref = pipeline.git_ref.as_deref().unwrap_or("");
+        let ours = match head_pipeline(&iid.to_string(), head, &pipeline.sha, git_ref) {
+            HeadPipeline::Head => true,
+            HeadPipeline::MergedResults => {
+                match self
+                    .client
+                    .commit(&runs_in, &pipeline.sha, self.cancellation)
+                    .await
+                {
+                    Ok(commit) => commit
+                        .parent_ids
+                        .is_some_and(|parents| merge_commit_of(&parents, head)),
+                    Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => false,
+                    Err(error) => return Err(failure(&error)),
+                }
+            }
+            HeadPipeline::Other => false,
+        };
+        if !ours {
+            return Ok(Gate::NotYet);
+        }
+        let checks = self.job_checks(&runs_in, pipeline.id).await?;
+        Ok(Gate::Ours {
+            checks,
+            url: Some(self.pipeline_url(&runs_in, &pipeline)),
+            seconds: pipeline.duration,
+        })
     }
 
     async fn durations(
@@ -1057,6 +1160,52 @@ impl GitLabRunForge<'_> {
 
     async fn checks(&self, project_path: &str, sha: &str) -> Result<Vec<Check>, Failure> {
         async move { self.pipeline_checks(&project(project_path)?, sha).await }.await
+    }
+
+    async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
+        self.gate(change, head).await
+    }
+
+    async fn ci_configured(&self, project_path: &str, sha: &str) -> Result<bool, Failure> {
+        self.client
+            .ci_configured_at(&project(project_path)?, sha, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))
+    }
+
+    async fn ci_pipelines(&self, change: &str) -> Result<Vec<Pipeline>, Failure> {
+        let (home, iid) = issue_parts(change)?;
+        let pipelines = self
+            .client
+            .merge_request_pipelines(&home, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(pipelines
+            .iter()
+            .map(|pipeline| Pipeline {
+                id: pipeline.id.to_string(),
+                sha: pipeline.sha.clone(),
+                git_ref: pipeline.git_ref.clone().unwrap_or_default(),
+                created: pipeline.created_at.as_deref().and_then(parse_utc),
+                url: self.pipeline_url(&home, pipeline),
+            })
+            .collect())
+    }
+
+    async fn start_ci(&self, change: &str) -> Result<StartResult, Failure> {
+        let (home, iid) = issue_parts(change)?;
+        match self
+            .client
+            .create_merge_request_pipeline(&home, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+        {
+            GitLabPipelineStart::Created(pipeline) => Ok(StartResult::Started {
+                id: pipeline.id.to_string(),
+                url: self.pipeline_url(&home, &pipeline),
+            }),
+            GitLabPipelineStart::Refused(message) => Ok(StartResult::Refused(message)),
+        }
     }
 
     async fn retry_job(&self, project_path: &str, job: &str) -> Result<(), Failure> {

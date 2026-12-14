@@ -16,8 +16,8 @@ pub use host::{GitLabHost, GitLabHostError, GitLabRemote};
 pub use lifecycle::{GitLabLifecycle, GitLabLifecycleConfig, GitLabLifecycleError};
 pub use model::{
     GitLabAccessLevel, GitLabApprovals, GitLabApprover, GitLabBranch, GitLabBranchAccess,
-    GitLabBridge, GitLabCiStatus, GitLabCloser, GitLabCommitId, GitLabCommitRef, GitLabCompare,
-    GitLabDetailedMergeStatus, GitLabDiff, GitLabDiffRefs, GitLabDownstreamPipeline,
+    GitLabBridge, GitLabCiStatus, GitLabCloser, GitLabCommit, GitLabCommitId, GitLabCommitRef,
+    GitLabCompare, GitLabDetailedMergeStatus, GitLabDiff, GitLabDiffRefs, GitLabDownstreamPipeline,
     GitLabEpicCapabilities, GitLabFailureClass, GitLabFailureReason, GitLabIssue,
     GitLabIssueLinkType, GitLabJob, GitLabLabel, GitLabLinkedIssue, GitLabLinkedWorkItem,
     GitLabMember, GitLabMergeMethod, GitLabMergeRequest, GitLabMergeRequestVersion,

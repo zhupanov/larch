@@ -5,8 +5,8 @@ use super::{GitLabClient, Request, guard_body};
 use larch_core::{
     ProcessCancellation,
     gitlab::{
-        GitLabApprovals, GitLabBranch, GitLabBridge, GitLabCiConfigSource, GitLabCommitId,
-        GitLabCommitRef, GitLabCompare, GitLabDiff, GitLabError, GitLabErrorKind,
+        GitLabApprovals, GitLabBranch, GitLabBridge, GitLabCiConfigSource, GitLabCommit,
+        GitLabCommitId, GitLabCommitRef, GitLabCompare, GitLabDiff, GitLabError, GitLabErrorKind,
         GitLabHeadPipeline, GitLabIssue, GitLabIssueLinkType, GitLabJob, GitLabLinkedIssue,
         GitLabMember, GitLabMergeRequest, GitLabMergeRequestVersion, GitLabMergeStatusClass,
         GitLabNamespaceKind, GitLabNamespacePath, GitLabNote, GitLabPipeline, GitLabProject,
@@ -33,6 +33,14 @@ pub struct GitLabIssueCreate {
 pub struct GitLabIssuePage {
     pub issues: Vec<GitLabIssue>,
     pub truncated: bool,
+}
+
+/// What `POST projects/:id/merge_requests/:iid/pipelines` answered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GitLabPipelineStart {
+    Created(GitLabPipeline),
+    /// A 4xx other than 429 with GitLab's own message: asking again is useless.
+    Refused(String),
 }
 
 /// An issue edit. `add_labels` and `remove_labels` never clobber other labels.
@@ -1236,6 +1244,117 @@ impl GitLabClient {
             cancellation,
         )
         .await
+    }
+
+    /// `GET projects/:id/pipelines/:pid`.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn pipeline(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabPipeline, GitLabError> {
+        let pipeline = pipeline_id.to_string();
+        self.get_json(
+            &["projects", project.as_str(), "pipelines", &pipeline],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/repository/commits/:sha`.
+    ///
+    /// # Errors
+    /// Returns a typed error, not-found included.
+    pub async fn commit(
+        &self,
+        project: &GitLabProjectPath,
+        sha: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabCommit, GitLabError> {
+        self.get_json(
+            &["projects", project.as_str(), "repository", "commits", sha],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/merge_requests/:iid/pipelines`, every page.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn merge_request_pipelines(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabPipeline>, GitLabError> {
+        let iid = iid.to_string();
+        self.get_paged(
+            &[
+                "projects",
+                project.as_str(),
+                "merge_requests",
+                &iid,
+                "pipelines",
+            ],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `POST projects/:id/merge_requests/:iid/pipelines`: run the merge
+    /// request's pipeline. Sent once; never retried here.
+    ///
+    /// # Errors
+    /// Any failure but a refusal with GitLab's own message: the pipeline may
+    /// or may not have been created.
+    pub async fn create_merge_request_pipeline(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabPipelineStart, GitLabError> {
+        let iid = iid.to_string();
+        let response = self
+            .write(
+                Method::POST,
+                &[
+                    "projects",
+                    project.as_str(),
+                    "merge_requests",
+                    &iid,
+                    "pipelines",
+                ],
+                None,
+                cancellation,
+            )
+            .await?;
+        if response.status.is_success() {
+            return self.parse(&response.body).map(GitLabPipelineStart::Created);
+        }
+        let own_message = serde_json::from_slice::<Value>(&response.body).is_ok_and(|value| {
+            ["message", "error"].iter().any(|key| {
+                value
+                    .get(key)
+                    .is_some_and(|field| !field.is_null() && field.as_str() != Some(""))
+            })
+        });
+        if response.status.is_client_error()
+            && response.status != StatusCode::TOO_MANY_REQUESTS
+            && own_message
+        {
+            Ok(GitLabPipelineStart::Refused(
+                self.response_detail(&response.body),
+            ))
+        } else {
+            Err(self.status_error(&response))
+        }
     }
 
     /// `GET projects/:id/pipelines/:pid/jobs`, every page.

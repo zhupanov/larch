@@ -1,0 +1,332 @@
+//! The protocol-2 CI wait (#9146): the CI that gates the PR's head, CI
+//! started once where a configured head has none, patient reads, and full
+//! SHAs. Protocol 1 keeps [`super::landing::ci_wait`].
+
+use super::{
+    binding::Pace,
+    landing::{CiResult, fetch_related, patient},
+};
+use larch_core::implement_epic::{
+    ci::{self, Check, CiVerdict, Decision},
+    forge::{ChangeRequest, ChangeState, ForgeKind, Gate, RepoSettings, RunForge, StartResult},
+    settings::limits,
+    table::project_of,
+};
+use std::collections::BTreeMap;
+
+/// One protocol-2 wait's state.
+struct Waiter<'a> {
+    forge: &'a dyn RunForge,
+    pace: &'a Pace,
+    pr: &'a str,
+    head: &'a str,
+    project: String,
+    /// The change's number, for the merged-results ref.
+    iid: String,
+    start: bool,
+    began: i64,
+    notes: &'a mut Vec<String>,
+    retries: BTreeMap<String, u32>,
+    rerun: Vec<Check>,
+    configured: Option<bool>,
+    /// The pipeline this wait started: id and URL.
+    started: Option<(String, String)>,
+    first_try: Option<i64>,
+    failed_starts: u32,
+    last_error: Option<String>,
+    /// A start failed: the next poll looks for the pipeline it may have made.
+    unanswered: bool,
+}
+
+impl<'a> Waiter<'a> {
+    fn elapsed(&self) -> u64 {
+        u64::try_from(self.pace.now() - self.began).unwrap_or(0)
+    }
+
+    fn limit_at(&self) -> i64 {
+        self.began + i64::try_from(limits::CI_LIMIT_SECONDS).unwrap_or(i64::MAX)
+    }
+
+    fn say(&mut self, line: String) {
+        eprintln!("{line}");
+        self.notes.push(line);
+    }
+
+    async fn read<T>(
+        &mut self,
+        what: &str,
+        read: impl FnMut() -> larch_core::implement_epic::forge::RunFuture<'a, T>,
+    ) -> Result<T, String> {
+        patient(self.pace, self.limit_at(), what, self.notes, read).await
+    }
+
+    /// One poll: `Some` ends the wait.
+    async fn poll(&mut self, settings: &RepoSettings) -> Result<Option<CiResult>, String> {
+        let (forge, pr, head) = (self.forge, self.pr, self.head);
+        let change = self.read(pr, move || forge.read_change(pr)).await?;
+        if change.state == ChangeState::Closed {
+            return Err(format!("{pr} is closed"));
+        }
+        if change.state == ChangeState::Open {
+            ci::head_check(head, pr, &change.head)?;
+        }
+        if self.unanswered {
+            self.adopt_or_start().await?;
+        }
+        let what = format!("{pr}'s gating CI");
+        let gate = self.read(&what, move || forge.gating_ci(pr, head)).await?;
+        match gate {
+            Gate::Ours {
+                checks,
+                url,
+                seconds,
+            } => {
+                let url = url.unwrap_or_else(|| change.url.clone());
+                self.decide(&change, settings, &checks, &url, seconds).await
+            }
+            Gate::NotYet => Ok(None),
+            Gate::Absent => self.absent(settings).await,
+        }
+    }
+
+    async fn decide(
+        &mut self,
+        change: &ChangeRequest,
+        settings: &RepoSettings,
+        checks: &[Check],
+        url: &str,
+        seconds: Option<u64>,
+    ) -> Result<Option<CiResult>, String> {
+        let elapsed = self.elapsed();
+        match ci::decide(checks, &self.retries, elapsed, settings.requires_checks) {
+            Decision::Final(verdict) => {
+                let base = if verdict == CiVerdict::Green {
+                    self.forge
+                        .base_durations(&self.project, &change.base)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    BTreeMap::new()
+                };
+                let diff = self
+                    .forge
+                    .diff(&self.project, &change.base, self.head)
+                    .await
+                    .unwrap_or_default();
+                let fetch_changed = diff.keys().any(|path| fetch_related(path));
+                let lines = ci::render_timed(
+                    verdict,
+                    checks,
+                    &self.rerun,
+                    &base,
+                    url,
+                    fetch_changed,
+                    seconds,
+                );
+                Ok(Some(self.result(verdict, lines)))
+            }
+            Decision::Retry(jobs) => {
+                for job in jobs {
+                    self.forge
+                        .retry_job(&self.project, &job.job)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    *self.retries.entry(job.label()).or_default() += 1;
+                    self.rerun.push(job);
+                }
+                Ok(None)
+            }
+            Decision::Wait => Ok(None),
+        }
+    }
+
+    fn result(&self, verdict: CiVerdict, mut lines: Vec<String>) -> CiResult {
+        if let Some((id, url)) = &self.started {
+            lines.push(format!("started {id} {url}"));
+        }
+        CiResult { verdict, lines }
+    }
+
+    /// No gating pipeline on the change.
+    async fn absent(&mut self, settings: &RepoSettings) -> Result<Option<CiResult>, String> {
+        let elapsed = self.elapsed();
+        let due = self.start && self.first_try.is_none() && elapsed >= limits::CI_START_SECONDS;
+        if self.forge.kind() == ForgeKind::GitHub {
+            if due {
+                self.try_start().await?;
+            }
+            let decision = ci::decide(&[], &self.retries, elapsed, settings.requires_checks);
+            return Ok(match decision {
+                Decision::Final(verdict) => Some(self.result(verdict, vec![none_line()])),
+                _ => None,
+            });
+        }
+        if elapsed < limits::CI_NONE_PROBE_SECONDS {
+            return Ok(None);
+        }
+        let configured = if let Some(configured) = self.configured {
+            configured
+        } else {
+            let (forge, project, head) = (self.forge, self.project.clone(), self.head);
+            let what = format!("{project}'s CI configuration at {head}");
+            let configured = self
+                .read(&what, move || {
+                    let project = project.clone();
+                    Box::pin(async move { forge.ci_configured(&project, head).await })
+                })
+                .await?;
+            self.configured = Some(configured);
+            configured
+        };
+        if !configured {
+            return Ok(Some(self.result(CiVerdict::None, vec![none_line()])));
+        }
+        if due {
+            self.try_start().await?;
+        }
+        Ok(None)
+    }
+
+    /// Start the change's CI. A refusal with the forge's own message fails
+    /// the wait; any other failure is tried again from the next poll.
+    async fn try_start(&mut self) -> Result<(), String> {
+        let now = self.pace.now();
+        self.first_try.get_or_insert(now);
+        let pr = self.pr;
+        match self.forge.start_ci(pr).await {
+            Ok(StartResult::Started { id, url }) => {
+                self.unanswered = false;
+                self.started = Some((id, url));
+                Ok(())
+            }
+            Ok(StartResult::Refused(message)) => {
+                Err(format!("the forge refused to start CI on {pr}: {message}"))
+            }
+            Ok(StartResult::Unsupported) => {
+                let kind = self.forge.kind().as_str();
+                self.say(format!(
+                    "{kind} has no call that starts {pr}'s CI: waiting as without --start"
+                ));
+                Ok(())
+            }
+            Err(error) => {
+                self.failed_starts += 1;
+                let tries = limits::CI_READ_TRIES;
+                if self.failed_starts >= tries {
+                    return Err(format!("starting CI on {pr} failed {tries} times: {error}"));
+                }
+                self.say(format!(
+                    "POST {pr} pipeline failed ({} of {tries}), looked for at the next poll: {error}",
+                    self.failed_starts
+                ));
+                self.last_error = Some(error.to_string());
+                self.unanswered = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// After a failed start: take a pipeline it may have made, else try again.
+    async fn adopt_or_start(&mut self) -> Result<(), String> {
+        let (forge, pr) = (self.forge, self.pr);
+        let what = format!("{pr}'s pipelines");
+        let pipelines = self.read(&what, move || forge.ci_pipelines(pr)).await?;
+        let first_try = self.first_try.unwrap_or_else(|| self.pace.now());
+        if let Some(found) = ci::adopted(&pipelines, &self.iid, self.head, first_try) {
+            self.unanswered = false;
+            self.started = Some((found.id.clone(), found.url.clone()));
+            let line = format!("{pr}: pipeline {} came of the failed start", found.id);
+            self.say(line);
+            return Ok(());
+        }
+        self.try_start().await
+    }
+
+    fn timed_out(&self) -> String {
+        if let Some((id, url)) = &self.started {
+            return format!(
+                "CI on {} did not finish within {} s; this wait started pipeline {id} {url}: look at it",
+                self.head,
+                limits::CI_LIMIT_SECONDS
+            );
+        }
+        if self.unanswered
+            && let Some(error) = &self.last_error
+        {
+            return format!("starting CI on {} failed: {error}", self.pr);
+        }
+        format!(
+            "CI on {} did not finish within {} s",
+            self.head,
+            limits::CI_LIMIT_SECONDS
+        )
+    }
+}
+
+fn none_line() -> String {
+    "none - - -".to_owned()
+}
+
+/// Wait for the CI that gates `head` of `pr` (protocol 2): a 30 s poll and a
+/// 2 h limit, reads asked again, and with `start` the PR's CI started once
+/// where its configured head has none. Each failure asked again is said on
+/// stderr and kept in `notes`.
+///
+/// # Errors
+/// Fails when `head` is no full SHA or no longer the PR's head, the PR is
+/// closed, a read fails 5 times, the forge refuses a start, or the limit
+/// passes.
+pub async fn gated_wait(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    pr: &str,
+    head: &str,
+    start: bool,
+    notes: &mut Vec<String>,
+) -> Result<CiResult, String> {
+    let project = project_of(pr)
+        .ok_or_else(|| format!("`{pr}` is no PR"))?
+        .to_owned();
+    if head.is_empty() || head.len() > 40 || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        ci::full_sha(head)?;
+    }
+    let iid = pr
+        .rsplit_once(['#', '!'])
+        .map_or("", |(_, iid)| iid)
+        .to_owned();
+    let mut waiter = Waiter {
+        forge,
+        pace,
+        pr,
+        head,
+        project,
+        iid,
+        start,
+        began: pace.now(),
+        notes,
+        retries: BTreeMap::new(),
+        rerun: Vec::new(),
+        configured: None,
+        started: None,
+        first_try: None,
+        failed_starts: 0,
+        last_error: None,
+        unanswered: false,
+    };
+    let project = waiter.project.clone();
+    let settings = waiter
+        .read(&project.clone(), move || {
+            let project = project.clone();
+            Box::pin(async move { forge.settings(&project).await })
+        })
+        .await?;
+    loop {
+        if let Some(result) = waiter.poll(&settings).await? {
+            return Ok(result);
+        }
+        if waiter.elapsed() >= limits::CI_LIMIT_SECONDS {
+            return Err(waiter.timed_out());
+        }
+        pace.sleep(limits::CI_POLL_SECONDS).await;
+    }
+}

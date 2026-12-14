@@ -4,6 +4,7 @@
 mod clone;
 mod dry_run;
 mod epic_homes;
+mod gating;
 mod landing_rules;
 mod protocol;
 mod resume;
