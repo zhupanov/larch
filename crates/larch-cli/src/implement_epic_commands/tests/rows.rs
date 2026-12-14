@@ -155,12 +155,11 @@ mod rows_tests {
     }
 
     #[test]
-    fn a_compact_row_merges_word_by_word_under_a_fusing_config() {
+    fn a_compact_row_merges_word_by_word() {
         let base = "|k|v|w|\n|-|-|-|\n|a\\|x|one|two|\n";
         let ours = "|k|v|w|\n|-|-|-|\n|a\\|x|ONE|two|\n";
         let theirs = "|k|v|w|\n|-|-|-|\n|a\\|x|one|TWO|\n";
         let dir = merging(&[("t.md", base)], &[("t.md", ours)], &[("t.md", theirs)]);
-        git(dir.path(), &["config", "diff.interHunkContext", "10"]);
         let outcome = run(dir.path(), &["t.md"]);
         assert_eq!(
             outcome.lines,
@@ -172,6 +171,30 @@ mod rows_tests {
         assert_eq!(
             fs::read_to_string(dir.path().join("t.md")).unwrap(),
             "|k|v|w|\n|-|-|-|\n|a\\|x|ONE|TWO|\n"
+        );
+    }
+
+    /// Ours' two edits straddle theirs' one, so a word diff that fused hunks
+    /// across the unchanged cell between them would make the sides overlap and
+    /// this test fail. The adapter's argv and environment tests pin the word
+    /// diff's `--inter-hunk-context=0` and the isolated config.
+    #[test]
+    fn edits_that_straddle_the_other_sides_edit_merge_word_by_word() {
+        let base = "| k | v | w | x |\n| --- | --- | --- | --- |\n| a | 1 | 2 | 3 |\n";
+        let ours = base.replace("| a | 1 | 2 | 3 |", "| a | X | 2 | Y |");
+        let theirs = base.replace("| a | 1 | 2 | 3 |", "| a | 1 | Z | 3 |");
+        let dir = merging(&[("t.md", base)], &[("t.md", &ours)], &[("t.md", &theirs)]);
+        let outcome = run(dir.path(), &["t.md"]);
+        assert_eq!(
+            outcome.lines,
+            [
+                "merged t.md: 1 conflict(s), 1 row(s) ours, 1 theirs, 1 merged word by word",
+                "clean"
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("t.md")).unwrap(),
+            base.replace("| a | 1 | 2 | 3 |", "| a | X | Z | Y |")
         );
     }
 
