@@ -5,13 +5,13 @@ use super::{GitLabClient, Request, guard_body};
 use larch_core::{
     ProcessCancellation,
     gitlab::{
-        GitLabApprovals, GitLabBranch, GitLabBridge, GitLabCiConfigSource, GitLabCommitRef,
-        GitLabCompare, GitLabDiff, GitLabError, GitLabErrorKind, GitLabHeadPipeline, GitLabIssue,
-        GitLabIssueLinkType, GitLabJob, GitLabLinkedIssue, GitLabMember, GitLabMergeRequest,
-        GitLabMergeRequestVersion, GitLabMergeStatusClass, GitLabNamespaceKind,
-        GitLabNamespacePath, GitLabNote, GitLabPipeline, GitLabProject, GitLabProjectPath,
-        GitLabProtectedBranch, GitLabStateEvent, GitLabStateEventInput, GitLabUser,
-        match_head_pipeline, runs_on_merge_commit,
+        GitLabApprovals, GitLabBranch, GitLabBridge, GitLabCiConfigSource, GitLabCommitId,
+        GitLabCommitRef, GitLabCompare, GitLabDiff, GitLabError, GitLabErrorKind,
+        GitLabHeadPipeline, GitLabIssue, GitLabIssueLinkType, GitLabJob, GitLabLinkedIssue,
+        GitLabMember, GitLabMergeRequest, GitLabMergeRequestVersion, GitLabMergeStatusClass,
+        GitLabNamespaceKind, GitLabNamespacePath, GitLabNote, GitLabPipeline, GitLabProject,
+        GitLabProjectPath, GitLabProtectedBranch, GitLabRepositoryFile, GitLabStateEvent,
+        GitLabStateEventInput, GitLabUser, match_head_pipeline, runs_on_merge_commit,
     },
 };
 use reqwest::{Method, StatusCode};
@@ -978,6 +978,71 @@ impl GitLabClient {
             cancellation,
         )
         .await
+    }
+
+    /// `GET projects/:id/repository/merge_base?refs[]=&refs[]=`: `None` when
+    /// the two commits share no history.
+    ///
+    /// # Errors
+    /// Returns a typed error other than not-found.
+    pub async fn merge_base(
+        &self,
+        project: &GitLabProjectPath,
+        left: &str,
+        right: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Option<String>, GitLabError> {
+        let read: Result<GitLabCommitId, GitLabError> = self
+            .get_json(
+                &["projects", project.as_str(), "repository", "merge_base"],
+                &[("refs[]", left), ("refs[]", right)],
+                cancellation,
+            )
+            .await;
+        match read {
+            Ok(commit) => Ok(Some(commit.id)),
+            Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `GET projects/:id/repository/files/:path?ref=`: `None` when the file
+    /// is not there.
+    ///
+    /// # Errors
+    /// Returns a typed error other than not-found.
+    pub async fn repository_file(
+        &self,
+        project: &GitLabProjectPath,
+        path: &str,
+        git_ref: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Option<GitLabRepositoryFile>, GitLabError> {
+        let read = self
+            .get_json(
+                &["projects", project.as_str(), "repository", "files", path],
+                &[("ref", git_ref)],
+                cancellation,
+            )
+            .await;
+        match read {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == GitLabErrorKind::NotFoundOrNoAccess => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `GET projects/:id` by numeric id.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn project_by_id(
+        &self,
+        id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabProject, GitLabError> {
+        self.get_json(&["projects", &id.to_string()], &[], cancellation)
+            .await
     }
 
     /// `GET .../merge_requests/:iid/versions`.

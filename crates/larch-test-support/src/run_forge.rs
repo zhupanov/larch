@@ -5,7 +5,9 @@
 //! `[EPIC]` issue; a child's status lives in its title prefix. GitLab issues
 //! look like `g/p#1`, merge requests `g/p!1`, epics `g&1`; a child's status
 //! lives in its status widget. Scripts queue answers (CI snapshots, update and
-//! merge results), and every mutation is logged in `calls`.
+//! merge results), and every mutation is logged in `calls`. Comparisons, merge
+//! bases, blob ids, and raw contents are scripted; a collapsed file's patch is
+//! rebuilt by the installed Git with larch's isolated arguments.
 
 use larch_core::implement_epic::{
     ci::Check,
@@ -14,6 +16,7 @@ use larch_core::implement_epic::{
         ForgeKind, Issue, MergeResult, Mergeability, RepoSettings, RunForge, RunFuture,
         UpdateResult,
     },
+    identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
     ops::ChildStatus,
     settings::MergeMethod,
@@ -42,10 +45,13 @@ pub struct FakeIssue {
 #[derive(Clone, Debug)]
 pub struct FakeChange {
     pub project: String,
+    /// The project the source branch lives in; a fork's for a fork's PR.
+    pub source_project: String,
     pub state: ChangeState,
     pub head: String,
     pub branch: String,
     pub base: String,
+    pub base_commit: Option<String>,
     pub draft: bool,
     pub merge_commit: Option<String>,
     pub mergeable: Mergeability,
@@ -71,6 +77,14 @@ pub struct FakeState {
     pub merges: BTreeMap<String, VecDeque<MergeResult>>,
     /// The diff each head makes against its target, by head SHA.
     pub diffs: BTreeMap<String, Change>,
+    /// Comparisons by `project:from...head`; a missing one is not found.
+    pub comparisons: BTreeMap<String, Comparison>,
+    /// Merge bases by `project:left:right`, either order.
+    pub merge_bases: BTreeMap<String, String>,
+    /// Blob ids by `project:ref:path`; a missing one is no id.
+    pub blobs: BTreeMap<String, String>,
+    /// Raw contents by `project:ref:path`; a missing one is no file.
+    pub contents: BTreeMap<String, Vec<u8>>,
     /// Operation names that fail as denied.
     pub denied: BTreeSet<String>,
     /// Every mutation, in order.
@@ -142,11 +156,13 @@ impl FakeRunForge {
         self.state().changes.insert(
             reference.to_owned(),
             FakeChange {
+                source_project: project.clone(),
                 project,
                 state: ChangeState::Open,
                 head: head.to_owned(),
                 branch: branch.to_owned(),
                 base: "main".to_owned(),
+                base_commit: None,
                 draft: false,
                 merge_commit: None,
                 mergeable: Mergeability::Clean,
@@ -253,7 +269,9 @@ impl FakeRunForge {
             state: change.state,
             head: change.head.clone(),
             branch: change.branch.clone(),
+            source_project: change.source_project.clone(),
             base: change.base.clone(),
+            base_commit: change.base_commit.clone(),
             draft: change.draft,
             merge_commit: change.merge_commit.clone(),
             url: format!("https://forge.test/{reference}"),
@@ -303,6 +321,45 @@ impl FakeRunForge {
         drop(state);
         Ok(MergeResult::Merged(commit))
     }
+}
+
+/// Rebuild a patch with the installed Git, isolated as the bindings isolate it.
+fn rebuild_with_git(old: Option<&[u8]>, new: Option<&[u8]>) -> Result<Vec<u8>, Failure> {
+    let failed = |error: std::io::Error| Failure::new(FailureKind::Other, error.to_string());
+    let directory = tempfile::tempdir().map_err(failed)?; // lint-tempfile-dir: ok test-only fake forge rebuild scratch
+    let home = directory.path().join("home");
+    std::fs::create_dir(&home).map_err(failed)?;
+    let side = |name: &str, content: Option<&[u8]>| -> Result<std::path::PathBuf, Failure> {
+        let Some(content) = content else {
+            return Ok("/dev/null".into());
+        };
+        let path = directory.path().join(name);
+        std::fs::write(&path, content).map_err(failed)?;
+        Ok(path)
+    };
+    let old = side("old", old)?;
+    let new = side("new", new)?;
+    let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only installed-Git oracle for the fake forge's rebuild
+        .arg("diff")
+        .args(REBUILD_ARGUMENTS)
+        .arg("--")
+        .arg(old)
+        .arg(new)
+        .current_dir(directory.path())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .envs(REBUILD_ENVIRONMENT.map(|(key, value)| (key.name(), value)))
+        .output()
+        .map_err(failed)?;
+    if output.status.code().is_none_or(|code| code > 1) {
+        return Err(Failure::new(
+            FailureKind::Other,
+            "git diff --no-index failed",
+        ));
+    }
+    Ok(rebuilt_patch(&output.stdout).to_vec())
 }
 
 fn boxed<'a, T: Send + 'a>(result: Result<T, Failure>) -> RunFuture<'a, T> {
@@ -611,6 +668,64 @@ impl RunForge for FakeRunForge {
     ) -> RunFuture<'a, Change> {
         let diff = self.state().diffs.get(head).cloned().unwrap_or_default();
         boxed(Ok(diff))
+    }
+
+    fn compare<'a>(
+        &'a self,
+        project: &'a str,
+        from: &'a str,
+        head: &'a str,
+    ) -> RunFuture<'a, Comparison> {
+        let key = format!("{project}:{from}...{head}");
+        boxed(
+            self.state()
+                .comparisons
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| not_found(&key)),
+        )
+    }
+
+    fn merge_base<'a>(
+        &'a self,
+        project: &'a str,
+        left: &'a str,
+        right: &'a str,
+    ) -> RunFuture<'a, Option<String>> {
+        let state = self.state();
+        boxed(Ok(state
+            .merge_bases
+            .get(&format!("{project}:{left}:{right}"))
+            .or_else(|| state.merge_bases.get(&format!("{project}:{right}:{left}")))
+            .cloned()))
+    }
+
+    fn blob_id<'a>(
+        &'a self,
+        project: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> RunFuture<'a, Option<String>> {
+        let key = format!("{project}:{git_ref}:{path}");
+        boxed(Ok(self.state().blobs.get(&key).cloned()))
+    }
+
+    fn raw_file<'a>(
+        &'a self,
+        project: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> RunFuture<'a, Option<Vec<u8>>> {
+        let key = format!("{project}:{git_ref}:{path}");
+        boxed(Ok(self.state().contents.get(&key).cloned()))
+    }
+
+    fn rebuild_patch<'a>(
+        &'a self,
+        old: Option<&'a [u8]>,
+        new: Option<&'a [u8]>,
+    ) -> RunFuture<'a, Vec<u8>> {
+        boxed(rebuild_with_git(old, new))
     }
 
     fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {

@@ -256,4 +256,137 @@ mod github_run_forge_tests {
             Some("eve")
         );
     }
+
+    /// A service that answers the comparison, tree, and blob reads of
+    /// `compare`, `merge_base`, `blob_id`, and `raw_file`.
+    fn trees() -> OctocrabGitHubService {
+        use http_body_util::Full;
+        let client = octocrab::OctocrabBuilder::new_empty()
+            .with_service(tower::service_fn(move |request: http::Request<octocrab::OctoBody>| {
+                let path = request.uri().path().to_owned();
+                let many: Vec<Value> = (0..300)
+                    .map(|index| json!({"filename": format!("f{index}"), "status": "added", "sha": "s"}))
+                    .collect();
+                let (status, body) = match path.as_str() {
+                    "/repos/o/r/compare/main...h1" => (200, json!({
+                        "merge_base_commit": {"sha": "mb"},
+                        "files": [
+                            {"filename": "dir/run.sh", "status": "modified", "sha": "new-blob",
+                             "patch": "@@ -1 +1 @@\n-a\n+b\n"},
+                            {"filename": "gone.bin", "status": "removed", "sha": "x"}
+                        ]
+                    })),
+                    "/repos/o/r/compare/main...many" => (200, json!({
+                        "merge_base_commit": {"sha": "mb"}, "files": many
+                    })),
+                    "/repos/o/r/compare/main...cut" => (200, json!({
+                        "merge_base_commit": {"sha": "cut-base"},
+                        "files": [{"filename": "x", "status": "modified", "sha": "s", "patch": "@@\n+a\n"}]
+                    })),
+                    "/repos/o/r/compare/ra...rb" => (200, json!({"merge_base_commit": {"sha": "ra"}})),
+                    "/repos/o/r/git/trees/mb" => (200, json!({"truncated": false, "tree": [
+                        {"path": "dir", "type": "tree", "sha": "t1"},
+                        {"path": "gone.bin", "type": "blob", "mode": "100644", "sha": "old-blob"}
+                    ]})),
+                    "/repos/o/r/git/trees/h1" => (200, json!({"truncated": false, "tree": [
+                        {"path": "dir", "type": "tree", "sha": "t2"}
+                    ]})),
+                    "/repos/o/r/git/trees/t1" => (200, json!({"tree": [
+                        {"path": "run.sh", "type": "blob", "mode": "100755", "sha": "base-blob"}
+                    ]})),
+                    "/repos/o/r/git/trees/t2" => (200, json!({"tree": [
+                        {"path": "run.sh", "type": "blob", "mode": "100644", "sha": "new-blob"}
+                    ]})),
+                    "/repos/o/r/git/trees/cut-base" => (200, json!({"truncated": true, "tree": []})),
+                    "/repos/o/r/git/blobs/new-blob" => (200, json!({"encoding": "base64", "content": "YWJj\n"})),
+                    _ => (404, json!({})),
+                };
+                std::future::ready(Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(Full::new(bytes::Bytes::from(body.to_string())))
+                        .expect("response"),
+                ))
+            }))
+            .with_auth(octocrab::AuthState::None)
+            .build()
+            .expect("client");
+        OctocrabGitHubService::with_test_client(client)
+    }
+
+    #[test]
+    fn comparisons_read_modes_and_blobs_from_trees_and_refuse_partial_answers() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(tree_checks());
+    }
+
+    async fn tree_checks() {
+        use larch_core::implement_epic::identity::Patch;
+        let cancellation = crate::runtime::Cancellation::new();
+        let service = trees();
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let comparison = forge.compare("o/r", "main", "h1").await.expect("compare");
+        assert_eq!(comparison.merge_base.as_deref(), Some("mb"));
+        let script = &comparison.files[0];
+        assert_eq!(
+            (script.old_mode.as_str(), script.new_mode.as_str()),
+            ("100755", "100644"),
+            "modes come from the trees at the merge base and the head"
+        );
+        assert_eq!(script.blob.as_deref(), Some("new-blob"));
+        let gone = &comparison.files[1];
+        assert!(gone.deleted);
+        assert_eq!(gone.patch, Patch::Collapsed, "no patch is rebuilt");
+        assert_eq!(
+            (gone.old_mode.as_str(), gone.new_mode.as_str()),
+            ("100644", "0")
+        );
+        assert_eq!(
+            gone.blob.as_deref(),
+            Some("old-blob"),
+            "a deleted file's blob is the merge base's"
+        );
+        assert!(
+            forge.compare("o/r", "main", "many").await.is_err(),
+            "300 files may be cut short"
+        );
+        assert!(
+            forge.compare("o/r", "main", "cut").await.is_err(),
+            "a truncated tree is an error"
+        );
+        assert_eq!(
+            forge
+                .merge_base("o/r", "ra", "rb")
+                .await
+                .expect("base")
+                .as_deref(),
+            Some("ra")
+        );
+        assert_eq!(
+            forge.merge_base("o/r", "ra", "zz").await.expect("none"),
+            None
+        );
+        assert_eq!(
+            forge
+                .blob_id("o/r", "dir/run.sh", "mb")
+                .await
+                .expect("blob")
+                .as_deref(),
+            Some("base-blob")
+        );
+        assert_eq!(
+            forge.blob_id("o/r", "dir/none", "mb").await.expect("none"),
+            None
+        );
+        assert_eq!(
+            forge
+                .raw_file("o/r", "dir/run.sh", "h1")
+                .await
+                .expect("raw")
+                .as_deref(),
+            Some(&b"abc"[..])
+        );
+    }
 }

@@ -71,6 +71,17 @@ A final findings or answers file is posted on the step's first PR as a comment w
 
 A reformat step's issue holds one fenced `reformat` block of plain-word commands whose first word is an allowed formatter or runner (`make` with no variables, `npx`/`uvx`/`uv run`/`npm exec` of a known formatter, `npm run`, `pre-commit run`, `cargo fmt`, or a known formatter). A chore issue carries `<!-- implement-epic:chore -->` and one fenced `chore` block of `close-pr`, `delete-branch`, and `close-issue` lines. Both blocks are trusted only when the issue's author and last editor have write access; otherwise the step becomes a question row.
 
+## Same change
+
+A head that a forge update or a merge-in left after review lands without a new review only when it makes the reviewed change. Protocol 1 compares, per path, the added and removed lines as unordered sets. Protocol 2 compares a change's identity (#9147), built by `RunForge::change_identity` against the head's merge base with the target branch, a given commit, or a merged PR's recorded base commit.
+
+- **What counts.** Each file's old and new paths (byte-exact), old and new modes, its new, deleted, and renamed flags, and its `+` and `-` lines in patch order. Hunk headers, context lines, and `\ No newline at end of file` do not count, so a rebase that only moved hunks is the same change, and two swapped lines are another.
+- **Opaque files.** A file has no lines to compare when its patch is binary, empty (a mode change or rename alone, an empty file), marked too large, collapsed and not rebuildable, or not UTF-8. It compares by its blob: the new path's at the head, or for a deleted file the old path's at the merge base. A blob the forge gives no id for is never the same as anything.
+- **Collapsed files.** A patch the forge left out is rebuilt from raw content with `git diff --no-index --no-color --no-ext-diff --no-textconv -U3 --diff-algorithm=myers` and no user or system Git configuration.
+- **GitLab.** `repository/compare` gives the files, with `a_mode` and `b_mode`; `compare_timeout: true` or no `diffs` array is an error. `too_large` files are opaque and `collapsed` ones are rebuilt. Blob ids and raw contents come from `repository/files`, and the merge base from `repository/merge_base`.
+- **GitHub.** `compare/{from}...{head}` gives the files and the merge base. Modes come from the trees at the merge base and the head, walked from the root; a truncated tree is an error. A comparison listing 300 files may be cut short and is an error. A file with no `patch` is rebuilt from raw content.
+- **Stacked PRs.** `stack_change` also accepts a lower PR's head that took in a merged upper PR of the same step and was then rebased, when that head makes the change of the upper PR's reviewed head. An upper PR joins the chain when it targets the source project and branch of a PR already in it, and its reviewed head contains that PR's reviewed head. PRs are read fresh on every call, in their own projects.
+
 ## Decisions on the open questions
 
 - **Infrastructure failures on GitHub Actions** (question 3): a failed job is infrastructure only when its messages say the runner received a shutdown signal, lost communication with the server, hit a hosted-runner error, or was not acquired; or it failed in `Set up job`; or it failed in a checkout step before any other step of its own ran. A `timed_out` job is a real failure. A head with workflow files but no run is `none` under the same rule as any other: after 60 s with no check run and no status, when the base requires no status check.
