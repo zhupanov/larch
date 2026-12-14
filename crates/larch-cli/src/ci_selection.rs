@@ -781,6 +781,9 @@ fn global_input_trigger(path: &str) -> Option<&'static str> {
         | "crates/larch-cli/src/html.rs"
         | "crates/larch-cli/src/main.rs"
         | "crates/larch-core/src/redaction.rs" => Some("global-input:rust-selector"),
+        "skills/implement-epic/prices.tsv" | "skills/implement-epic/reviewers.tsv" => {
+            Some("global-input:rust-compiled-skill-data")
+        }
         _ if path == ".cargo" || path.starts_with(".cargo/") => {
             Some("global-input:cargo-configuration")
         }
@@ -1666,6 +1669,28 @@ mod tests {
             vec!["lint plus trusted-main repository policy and plugin validation"]
         );
         assert!(valid_serialized_selection(&selection));
+    }
+
+    #[test]
+    fn rust_compiled_skill_data_diffs_choose_the_full_lane() {
+        for path in [
+            "skills/implement-epic/prices.tsv",
+            "skills/implement-epic/reviewers.tsv",
+        ] {
+            let repository = fixture_repository();
+            let base = git_output(repository.path(), &["rev-parse", "HEAD"]);
+            commit_file(repository.path(), path, "changed\n", "head");
+            let head = git_output(repository.path(), &["rev-parse", "HEAD"]);
+
+            let selection = select("pull_request", &base, &head, repository.path());
+
+            assert_eq!(selection.mode, "full", "{selection:#?}");
+            assert_eq!(
+                selection.full_run_trigger.as_deref(),
+                Some("global-input:rust-compiled-skill-data"),
+                "{selection:#?}"
+            );
+        }
     }
 
     #[test]
