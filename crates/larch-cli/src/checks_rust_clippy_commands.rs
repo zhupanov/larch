@@ -720,17 +720,7 @@ fn git_name_only(runtime: &GitCommandRuntime, base: Option<&str>, cached: bool) 
     let result = runtime.runtime.block_on(runtime.git_cli().exact_diff(
         ExactDiffRequest {
             cached,
-            binary: false,
-            no_ext_diff: false,
-            numstat_z_rename_50: false,
-            unified_context: None,
-            name_only: true,
-            name_status: false,
-            quiet: false,
-            exit_code: false,
-            base,
-            head,
-            paths: Vec::new(),
+            ..crate::git_command_runtime::exact_name_only_request(base, head)
         },
         &runtime.cancellation,
     ));

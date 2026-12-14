@@ -13,6 +13,11 @@ branch cleanup. `GitRefspec::deletion` constructs only the validated
 empty-source deletion form; these typed options admit no arbitrary arguments
 and add no Git request family.
 
+Issue #9147 adds the `no_index` option to `ExactDiffRequest` for
+`/implement-epic`'s rebuild of a collapsed file's patch. It emits only the fixed
+`--no-index` rebuild arguments, runs under a policy with no user or system Git
+configuration, and adds no Git request family.
+
 The rule `git-ownership` compares this block with live production Rust,
 skill, agent, hook, script, Makefile, and workflow surfaces. It also rejects
 direct installed-Git construction through aliases, qualified constructors, or
@@ -37,6 +42,7 @@ crates/larch-cli/src/admission_commands.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/audit_epic_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_runs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/epic_forge_commands.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/implement_epic_commands/clone.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/scripted.rs	git-cli	#7671	typed-cli
 crates/larch-cli/src/analyze_bugs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/analyze_bugs_sweep.rs	gix-read	#7671	typed-read

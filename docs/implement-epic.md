@@ -2,6 +2,8 @@
 
 `/implement-epic <epic> [<continuation file>]` drives one epic's plan of steps to done across a chain of fresh sessions. The epic is an `[EPIC]` GitHub issue (a legacy `[UMBRELLA]` one is also accepted) or a GitLab group epic; its children may sit in several repositories. The full behavior is specified in issue #9096; this page is the skill's interface: its configuration, the blocks it writes, and the commands behind it.
 
+`<epic>` is a full reference (`owner/repo#N`, `group&IID`, or a GitHub or GitLab URL) or a bare `N`, `#N`, or `&IID`. A bare argument resolves through the checkout's `[larch-epics]` table in `tools-config.toml` when it is set, and otherwise in the checkout's own GitHub repository; `&IID` needs `epic_group_url`. See [Where epics live](configuration-and-permissions.md#where-epics-live).
+
 The skill's prompts hold only the judgment calls. Every deterministic operation is a `larch implement-epic <verb>` command behind `scripts/larch.sh`, and every forge operation goes through larch's forge layer (`larch_core::implement_epic::forge::RunForge`, bound to GitHub or GitLab by the epic's reference), never through `gh` or `glab`.
 
 ## Agents
@@ -15,6 +17,18 @@ The skill's prompts hold only the judgment calls. Every deterministic operation 
 | 4 | implementer, reviewer, fixer, checker | Opus | `<step> implement[ n]`, `<step> review`, `<step> fix <n>`, `<step> check <n>` |
 
 An agent is never resumed. Briefs are filled into files by `brief`, and an Agent call's prompt is one line pointing at the file. Level-4 briefs never ask for an agent; a unit test in `crates/larch-core/src/implement_epic/brief.rs` lints the shipped briefs for that and for the required sentences.
+
+## Forge reads
+
+Besides issues, epics, comments, PRs, CI, and merges, `RunForge` reads five facts for protocol 2. No protocol-1 command uses them.
+
+- `current_user`: the run's account (`GET /user`), read once per process. A failed read is an error.
+- `access_level`: an account's tier on a project, ordered `None < Read < Write < Maintain < Admin`. A read that fails for any reason other than "not a member" is an error, never `None`.
+  - GitHub: `collaborators/{login}/permission`, from `role_name` and the user's permission flags, whichever is higher: `admin` is `Admin`, `maintain` is `Maintain`, `push` or `write` is `Write`, `triage`, `pull`, or `read` is `Read`. The top-level `permission` field is not read, because it reports `maintain` as `write`.
+  - GitLab: `members/all/:user_id`, inherited membership included: Owner (50) is `Admin`, Maintainer (40) `Maintain`, Developer (30) `Write`, 10 to 29 `Read`, below 10 `None`; a 404 is `None`.
+- `issue_editors`: every distinct account that edited an issue's body, oldest edit first, every page read. GitHub reads `userContentEdits`; GitLab reads the issue's system notes that say `changed the description`. An edit whose editor the forge does not name, or a GitLab notes page that is no JSON array, is an error. An issue also carries its `author`.
+- `source_project` on a PR: the path of the project its branch lives in (`head.repo.full_name` on GitHub, `source_project_id` read as a path on GitLab); `None` for a deleted fork.
+- `change_size`: lines added and deleted (the PR's `additions` and `deletions` on GitHub, GraphQL `diffStatsSummary` on GitLab); `None`, shown as `-`, when the forge gives no figure.
 
 ## Configuration
 
@@ -33,10 +47,20 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | `MERGE_METHOD` | `squash,merge,rebase` | order of methods tried (GitHub; GitLab uses the project's method) |
 | `LAND_LOCKS` | `$TMPDIR/implement-epic-locks.<uid>` | machine-wide landing locks (`/tmp` when `TMPDIR` is unset) |
 | `SKILL_BUGS_REPO` | unset (log only) | where the skill's own bugs are filed |
+| `PROTOCOL` | 1 | the protocol a new loop takes: `1` or `2`; read only when a loop is created |
 
 Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local command timeout 170 s through the Bash `timeout` parameter; CI wait 30 s poll, 7200 s limit, 2 infrastructure retries per job, 60 s no-CI probe; a slow job is more than 2 times and 120 s over the base branch's same-named job; landing 5 tries, lock poll 10 s, lock note every 300 s; post-merge wait 3600 s; continuation at most 60 lines; a comment continues past 65,000 characters.
 
 Foreground waits use larch's `bgjob start` and `bgjob wait --max-wait-s 150` with the step directory as the job's tmpdir, so the job's files count as the owner's progress.
+
+## Protocols
+
+A run has a protocol number. Protocol 1 is version 58's behavior; protocol 2 is the fuller behavior epic #9138 builds. Until that epic makes protocol 2 the default, `LARCH_IMPLEMENT_EPIC_PROTOCOL=2` is the only way to choose it.
+
+- **The loop's pin.** `loop-start` decides the loop's protocol before it writes anything else into the loop directory. A `protocol` file (`1` or `2`, one line) pins it, and any other content is refused. A loop directory with a `sessions` file and no `protocol` file was made by version 58: it is protocol 1, and no `protocol` file is written into it. A new loop takes the setting and, once that protocol's session brief is found, writes it to `protocol` before taking a session number, so a `loop-start` refused for want of that brief leaves no pin. The pin never changes afterwards, whatever the setting or the installed larch says.
+- **What `loop-start` prints.** Under protocol 1, the same eight lines as version 58. Under protocol 2, one more line first: `protocol`, a tab, and `2`.
+- **The session brief.** Protocol 1 fills `references/session.md`. Protocol 2 fills `references/v2/session.md`, with one more value, `{{protocol}}`; when the installed skill has no such file, `loop-start` refuses with `protocol 2 has no session brief in this larch` before taking a session number.
+- **The run's protocol.** `start-run --protocol <1|2>` (default `1`) writes `<run>/protocol`. A run directory without that file is protocol 1. Version 58's brief never passes the flag, so a version-58 session is protocol 1 whatever larch is installed.
 
 ## Blocks in the epic
 
@@ -59,9 +83,15 @@ Only bounded blocks live in the epic body. A checkpoint rewrites only these bloc
 
 Each per-session comment starts with `<!-- implement-epic:<name>:<session key> -->`, holds its text in a fence longer than any backtick run inside it, is edited in place at each checkpoint, and continues in `<!-- implement-epic:<name>:<session key>:2 -->` and so on. Round files on PRs are trusted from any account with write access, so a run can change operator or token (section 4.5). The per-session epic comments are matched by marker among comments by accounts with write access on GitHub; on GitLab, where larch reads no group membership, only the run account's epic notes count. Both rules fail closed. The first checkpoint replaces the plan's own first table whose first column is `Step`.
 
+Under protocol 2 the state block's first line is `Protocol: 2`. A state block without that line is protocol 1, and `Protocol: 1` is never written. Every reader refuses a block naming another number with `this epic's records are protocol <n>, newer than this larch reads`. A protocol-1 session on protocol-2 records is refused, and so is a protocol-2 session on protocol-1 records until a later change migrates them. An epic with no state block may start under either protocol.
+
+Under protocol 2 each body block's marks must pair: no marks, or one begin mark followed later by one end mark, outside code fences. Any other arrangement is refused with `the epic's <name> block is broken: its begin and end marks don't pair. Mend the description by hand`, and a checkpoint writes nothing. Every command that reads the state block (`start-run`, `loop-start`'s `steps` line, `draft`, the checkpoint, and `audit-implement-epic collect`) goes through one reader. `loop-start` prints `steps none` only when there is no state block; a block it can't read fails `loop-start` with the reader's message, and the audit reports it as a fault.
+
 ### Tables
 
 `state.tsv` columns: `step kind issue blocked_by merge_after state mr head review rounds blocking other capped red_after note`, tab-separated with a header and `-` for empty. Kinds are `issue`, `skill`, `person`, `chore`, `reformat`; states `todo`, `doing`, `review`, `agreed`, `merged`, `done`, `dropped`. Every change is validated (every blocker a step, no cycle over `blocked_by` and `merge_after`) and a refused change leaves the table as it was. `waiting.tsv` is `kind ref holds since why` with kinds `approval`, `decision`, `person`, `question` (`q1`, `q2`, ...). `found.tsv` is `issue step bug_of`; `moved.tsv` is `issue to`.
+
+Under protocol 1 every table has this fixed header in this order. Under protocol 2 each table is declared once as a list of columns, each with a name, optional older names, and an optional default, and is read by column name: the header's columns may come in any order, a column named twice, an unknown column, or a row with another number of cells than the header is refused, and a declared column the header lacks reads as its default (refused when it has none). A protocol-2 writer writes the declared names in declared order. Today's declarations are the columns above, with no alias and no default.
 
 ### Round files on a PR
 
@@ -71,6 +101,20 @@ A final findings or answers file is posted on the step's first PR as a comment w
 
 A reformat step's issue holds one fenced `reformat` block of plain-word commands whose first word is an allowed formatter or runner (`make` with no variables, `npx`/`uvx`/`uv run`/`npm exec` of a known formatter, `npm run`, `pre-commit run`, `cargo fmt`, or a known formatter). A chore issue carries `<!-- implement-epic:chore -->` and one fenced `chore` block of `close-pr`, `delete-branch`, and `close-issue` lines. Both blocks are trusted only when the issue's author and last editor have write access; otherwise the step becomes a question row.
 
+### Clones
+
+`clone --run <run> --step <step> [--prs <PR>[,<PR>...]] [--branch <name>]` gives one agent a fresh clone of a step in `<run>/clones/<step>-<n>`, `n` the first number whose directory does not exist. The directory is claimed by creating it exclusively, so concurrent calls never share one, and `clone` never reuses or removes a clone. The step's PRs are its `mr` column, or `--prs` (change references of the run's forge). The clone is of the last unmerged PR's project, else the last PR's, else the issue's; a step with no issue is refused. It is checked out at the last unmerged PR's branch, or with none at the project's default branch or `--branch`. Every other unmerged PR's branch is a local branch read from the PR's own project: tracking `origin` when that is the cloned project, else fetched untracked from a remote `project-<n>`, `n` counting the other projects in order of appearance, since git refuses some project names, such as `<owner>/x.lock`, as remote names. One branch name in two projects is refused, since a clone holds one. A merged PR is never fetched, and a PR closed without merging counts as unmerged. The forge reports a PR's source project when it can name it (not, for example, for a deleted fork), but `clone` does not use it: a fork PR's branch is read from the PR's own project, so the call fails, or takes that project's branch of the same name when it has one. The output is tab-separated: `cloned <dir> <commit>`, then `pr <PR> <branch> <target> <head>` per PR in order, the head the clone's own and `-` for a merged PR.
+
+## Same change
+
+A head that a forge update or a merge-in left after review lands without a new review only when it makes the reviewed change. Protocol 1 compares, per path, the added and removed lines as unordered sets. Protocol 2 compares a change's identity (#9147), built by `RunForge::change_identity` against the head's merge base with the target branch, a given commit, or a merged PR's recorded base commit.
+
+- **What counts.** Each file's old and new paths (byte-exact), old and new modes, its new, deleted, and renamed flags, and its `+` and `-` lines in patch order. Hunk headers, context lines, and `\ No newline at end of file` do not count, so a rebase that only moved hunks is the same change, and two swapped lines are another.
+- **Opaque files.** A file has no lines to compare when its patch is binary, empty (a mode change or rename alone, an empty file), marked too large, collapsed and not rebuildable, or not UTF-8, or, from a forge, holds U+FFFD (the forge may have decoded bytes lossily). It compares by its blob: the new path's at the head, or for a deleted file the old path's at the merge base. A blob the forge gives no id for is never the same as anything.
+- **Collapsed files.** A patch the forge left out is rebuilt from raw content with `git diff --no-index --no-color --no-ext-diff --no-textconv -U3 --diff-algorithm=myers` and no user or system Git configuration.
+- **GitLab.** `repository/compare` gives the files, with `a_mode` and `b_mode`; `compare_timeout: true` or no `diffs` array is an error. `too_large` files are opaque and `collapsed` ones are rebuilt. Blob ids and raw contents come from `repository/files`, and the merge base from `repository/merge_base`.
+- **GitHub.** `compare/{from}...{head}` gives the files and the merge base; no `files` array is an error. Modes come from the trees at the merge base and the head, walked from the root; a truncated tree is an error. A comparison listing 300 files may be cut short and is an error. A file with no `patch` is rebuilt from raw content.
+- **Stacked PRs.** `stack_change` also accepts a lower PR's head that took in a merged upper PR of the same step and was then rebased, when that head makes the change of the upper PR's reviewed head. An upper PR joins the chain when it targets the source project and branch of a PR already in it, and its reviewed head contains that PR's reviewed head. PRs are read fresh on every call, in their own projects.
 ## Forge calls for protocol 2's landing
 
 These calls and rules exist for protocol 2's landing (#9138), which wires them in. Under protocol 1 nothing here changes what a command takes, prints, or decides: every existing merge sends `squash: None`, a failed GitLab rebase is still a conflict, and nothing is rechecked.
@@ -90,7 +134,7 @@ These calls and rules exist for protocol 2's landing (#9138), which wires them i
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`. CI and landing: `ci-wait`, `land`, `land-record`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped; 4 the session cannot be priced; 5 an owner is late.
 

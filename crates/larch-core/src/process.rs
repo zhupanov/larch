@@ -514,6 +514,10 @@ pub enum ChildEnvironment {
     GpgTty,
     GitTerminalPrompt,
     GitEditor,
+    /// Keeps the system Git configuration out of an isolated diff.
+    GitConfigNoSystem,
+    /// Points the global Git configuration away from the user's.
+    GitConfigGlobal,
     AnthropicApiKey,
     /// AWS named-profile selector forwarded to nested larch storage children.
     AwsProfile,
@@ -706,6 +710,8 @@ impl ChildEnvironment {
             Self::GpgTty => "GPG_TTY",
             Self::GitTerminalPrompt => "GIT_TERMINAL_PROMPT",
             Self::GitEditor => "GIT_EDITOR",
+            Self::GitConfigNoSystem => "GIT_CONFIG_NOSYSTEM",
+            Self::GitConfigGlobal => "GIT_CONFIG_GLOBAL",
             Self::AnthropicApiKey => env::ANTHROPIC_API_KEY,
             Self::AwsProfile => env::AWS_PROFILE,
             Self::AwsConfigFile => env::AWS_CONFIG_FILE,

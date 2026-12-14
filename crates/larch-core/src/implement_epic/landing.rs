@@ -478,6 +478,7 @@ mod tests {
             head: "h".into(),
             branch: "b".into(),
             base: "main".into(),
+            base_commit: None,
             draft: false,
             merge_commit: None,
             url: "u".into(),
@@ -487,6 +488,7 @@ mod tests {
             squash,
             squash_on_merge,
             checking: false,
+            source_project: None,
         }
     }
 

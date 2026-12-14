@@ -2,7 +2,7 @@
 # larch-run-lifecycle: shared-v1 skill=implement-epic
 name: implement-epic
 description: "Use when driving one epic's plan of steps (an [EPIC] GitHub issue or a GitLab group epic, children possibly cross-repo) to merged, reviewed PRs across fresh sessions, with a cost tripwire."
-argument-hint: "<owner/repo#N | N | group&IID | epic URL> [<continuation file>]"
+argument-hint: "<owner/repo#N | N | #N | &IID | group&IID | epic URL> [<continuation file>]"
 allowed-tools: Bash, Agent, AskUserQuestion, SendMessage
 ---
 

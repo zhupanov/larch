@@ -18,26 +18,29 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
-        GitLabAccessLevel, GitLabCiStatus, GitLabDetailedMergeStatus, GitLabError, GitLabErrorKind,
-        GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle, GitLabLifecycleConfig,
-        GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath, GitLabProjectPath,
-        GitLabReference, GitLabSquashOption, GitLabState, GitLabStateEventInput,
+        GitLabAccessLevel, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus, GitLabError,
+        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
+        GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
+        GitLabProjectPath, GitLabReference, GitLabSquashOption, GitLabState, GitLabStateEventInput,
         GitLabWorkItemUpdate, classify_failure_reason,
     },
     implement_epic::{
         ci::{Check, CheckState, Conclusion, gitlab_fetch_failed},
         forge::{
-            Approvals, Branch, ChangeRequest, ChangeState, Closer, Comment, EpicView, Failure,
-            FailureKind, ForgeKind, Issue, MergeResult, Mergeability, RebaseResult, RebaseWait,
-            RepoSettings, Review, ReviewKind, SourceClone, SquashPolicy, UpdateResult,
+            AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
+            Comment, EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
+            RebaseResult, RebaseWait, RepoSettings, Review, ReviewKind, SourceClone, SquashPolicy,
+            UpdateResult, cached_account,
         },
+        identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
         ops::ChildStatus,
         parse_utc,
         settings::MergeMethod,
     },
 };
-use std::{collections::BTreeMap, time::Duration};
+use serde_json::Value;
+use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
 
 /// The operator invoked `/implement-epic` (section 1).
 const AUTHORIZATION: LiveMutationRequest<'static> = LiveMutationRequest {
@@ -53,6 +56,8 @@ pub struct GitLabRunForge<'a> {
     client: &'a GitLabClient,
     lifecycle: GitLabLifecycleConfig,
     cancellation: &'a dyn ProcessCancellation,
+    /// The run's account, read once.
+    account: OnceLock<Account>,
 }
 
 fn failure(error: &GitLabError) -> Failure {
@@ -111,6 +116,68 @@ pub const fn lifecycle_status(lifecycle: GitLabLifecycle) -> Option<ChildStatus>
         GitLabLifecycle::Implementing => Some(ChildStatus::InProgress),
         GitLabLifecycle::Done => None,
     }
+}
+
+/// An account from a GitLab user.
+#[must_use]
+pub fn account(user: &larch_core::gitlab::GitLabUser) -> Account {
+    Account {
+        id: user.id.to_string(),
+        login: user.username.clone(),
+    }
+}
+
+/// The tier of a member's access level: Owner is `Admin`, Maintainer
+/// `Maintain`, Developer `Write`, Guest to below Developer `Read`, and
+/// Minimal access `None`.
+#[must_use]
+pub const fn access_tier(level: GitLabAccessLevel) -> AccessTier {
+    match level.0 {
+        50.. => AccessTier::Admin,
+        40..50 => AccessTier::Maintain,
+        30..40 => AccessTier::Write,
+        10..30 => AccessTier::Read,
+        _ => AccessTier::None,
+    }
+}
+
+/// The distinct authors of the system notes that changed an issue's
+/// description, in note order (oldest first), each once.
+///
+/// # Errors
+/// A description change whose author GitLab does not name: the caller could
+/// never show that editor to be trusted.
+pub fn description_editors(notes: &[Value]) -> Result<Vec<Account>, Failure> {
+    let mut editors: Vec<Account> = Vec::new();
+    for note in notes {
+        let system = note.get("system").and_then(Value::as_bool) == Some(true);
+        let body = note.get("body").and_then(Value::as_str).unwrap_or("");
+        if !system || !body.contains("changed the description") {
+            continue;
+        }
+        let author = note.get("author");
+        let id = author
+            .and_then(|author| author.get("id"))
+            .and_then(Value::as_u64);
+        let login = author
+            .and_then(|author| author.get("username"))
+            .and_then(Value::as_str)
+            .filter(|login| !login.is_empty());
+        let (Some(id), Some(login)) = (id, login) else {
+            return Err(Failure::new(
+                FailureKind::Other,
+                "a description change names no author",
+            ));
+        };
+        let editor = Account {
+            id: id.to_string(),
+            login: login.to_owned(),
+        };
+        if !editors.contains(&editor) {
+            editors.push(editor);
+        }
+    }
+    Ok(editors)
 }
 
 /// Map a merge request's detailed status. A blocking status's printed
@@ -298,6 +365,7 @@ impl<'a> GitLabRunForge<'a> {
             client,
             lifecycle,
             cancellation,
+            account: OnceLock::new(),
         }
     }
 
@@ -357,6 +425,7 @@ impl<'a> GitLabRunForge<'a> {
             url: item.web_url,
             author_trusted,
             editor_trusted,
+            author: item.author.as_ref().map(account),
         })
     }
 
@@ -437,6 +506,7 @@ impl<'a> GitLabRunForge<'a> {
             )
             .left;
         }
+        view.source_project = self.source_project(&project, &request).await;
         // Only a merge-commit project merges a head that lacks the target's
         // tip untested; larch reads no merged-results setting, so it treats
         // every merge-commit project as having none.
@@ -461,6 +531,24 @@ impl<'a> GitLabRunForge<'a> {
                 larch_core::implement_epic::forge::with_stale_base(view.mergeable, stale);
         }
         Ok(view)
+    }
+
+    /// The path of the project a merge request's branch lives in; `None`
+    /// when GitLab names none or that project cannot be read.
+    async fn source_project(
+        &self,
+        project: &GitLabProjectPath,
+        request: &GitLabMergeRequest,
+    ) -> Option<String> {
+        let source = request.source_project_id?;
+        if source == request.project_id {
+            return Some(project.as_str().to_owned());
+        }
+        self.client
+            .project_by_id(source, self.cancellation)
+            .await
+            .ok()
+            .map(|found| found.path_with_namespace)
     }
 
     async fn epic_id(&self, epic: &str) -> Result<larch_core::gitlab::GitLabWorkItemId, Failure> {
@@ -701,7 +789,7 @@ impl<'a> GitLabRunForge<'a> {
             .merge_base(&project, &tip, head, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        if base == tip {
+        if base.as_deref() == Some(tip.as_str()) {
             return Ok(RebaseResult::Current(head.to_owned()));
         }
         let mut watch = RebaseWatch::new(head, before.merge_error.as_deref());
@@ -747,6 +835,7 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         head: request.sha.clone().unwrap_or_default(),
         branch: request.source_branch.clone(),
         base: request.target_branch.clone(),
+        base_commit: request.base_sha().map(str::to_owned),
         draft: request.draft,
         merge_commit: request
             .merge_commit_sha
@@ -760,7 +849,61 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         squash_on_merge: request.squash_on_merge,
         checking: request.detailed_merge_status.class()
             == larch_core::gitlab::GitLabMergeStatusClass::Transient,
+        source_project: None,
     }
+}
+
+/// A compare answer as a comparison. A timed-out compare's diffs are
+/// partial and an answer with no `diffs` is incomplete: both are errors.
+///
+/// # Errors
+/// A partial or incomplete compare.
+pub fn comparison(compare: GitLabCompare) -> Result<Comparison, Failure> {
+    if compare.compare_timeout {
+        return Err(Failure::new(
+            FailureKind::Other,
+            "the GitLab compare timed out and its diffs are partial",
+        ));
+    }
+    let diffs = compare
+        .diffs
+        .ok_or_else(|| Failure::new(FailureKind::Other, "the GitLab compare sent no diffs"))?;
+    let mode = |mode: Option<String>| mode.unwrap_or_else(|| "0".to_owned());
+    Ok(Comparison {
+        merge_base: None,
+        files: diffs
+            .into_iter()
+            .map(|diff| CompareFile {
+                patch: if diff.too_large {
+                    Patch::TooLarge
+                } else if diff.collapsed {
+                    Patch::Collapsed
+                } else {
+                    Patch::Text(diff.diff.into_bytes())
+                },
+                old_path: diff.old_path,
+                new_path: diff.new_path,
+                old_mode: mode(diff.a_mode),
+                new_mode: mode(diff.b_mode),
+                new: diff.new_file,
+                deleted: diff.deleted_file,
+                renamed: diff.renamed_file,
+                blob: None,
+            })
+            .collect(),
+    })
+}
+
+/// The bytes of a repository file read: base64 or plain text.
+///
+/// # Errors
+/// Content that does not decode.
+pub fn file_content(file: &larch_core::gitlab::GitLabRepositoryFile) -> Result<Vec<u8>, Failure> {
+    if file.encoding.as_deref() != Some("base64") {
+        return Ok(file.content.clone().into_bytes());
+    }
+    base64_content(&file.content)
+        .ok_or_else(|| Failure::new(FailureKind::Other, "a GitLab file's content is not base64"))
 }
 
 /// The merge methods a project's merge method allows.
@@ -978,9 +1121,12 @@ impl GitLabRunForge<'_> {
             .open_merge_requests_from(&project(project_path)?, branch, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        Ok(requests
-            .first()
-            .map(|request| change_view(&format!("{project_path}!{}", request.iid), request)))
+        let Some(request) = requests.first() else {
+            return Ok(None);
+        };
+        let mut view = change_view(&format!("{project_path}!{}", request.iid), request);
+        view.source_project = self.source_project(&project(project_path)?, request).await;
+        Ok(Some(view))
     }
 
     async fn create_change(
@@ -1016,10 +1162,9 @@ impl GitLabRunForge<'_> {
             .create_merge_request(&path, &request, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        Ok(change_view(
-            &format!("{project_path}!{}", created.iid),
-            &created,
-        ))
+        let mut view = change_view(&format!("{project_path}!{}", created.iid), &created);
+        view.source_project = self.source_project(&path, &created).await;
+        Ok(view)
     }
 
     async fn diff(&self, project_path: &str, base: &str, head: &str) -> Result<Change, Failure> {
@@ -1031,8 +1176,72 @@ impl GitLabRunForge<'_> {
         Ok(compare
             .diffs
             .iter()
+            .flatten()
             .map(|diff| (diff.new_path.clone(), parse_patch(&diff.diff)))
             .collect())
+    }
+
+    async fn compare(
+        &self,
+        project_path: &str,
+        from: &str,
+        head: &str,
+    ) -> Result<Comparison, Failure> {
+        let compare = self
+            .client
+            .compare(&project(project_path)?, from, head, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        comparison(compare)
+    }
+
+    async fn rebuild_patch(
+        &self,
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Failure> {
+        crate::git::rebuild_patch(before, after, self.cancellation).await
+    }
+
+    async fn merge_base(
+        &self,
+        project_path: &str,
+        left: &str,
+        right: &str,
+    ) -> Result<Option<String>, Failure> {
+        self.client
+            .merge_base(&project(project_path)?, left, right, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))
+    }
+
+    async fn blob_id(
+        &self,
+        project_path: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Option<String>, Failure> {
+        Ok(self
+            .client
+            .repository_file(&project(project_path)?, path, git_ref, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+            .and_then(|file| file.blob_id))
+    }
+
+    async fn raw_file(
+        &self,
+        project_path: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        self.client
+            .repository_file(&project(project_path)?, path, git_ref, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+            .as_ref()
+            .map(file_content)
+            .transpose()
     }
 
     async fn checks(&self, project_path: &str, sha: &str) -> Result<Vec<Check>, Failure> {
@@ -1211,6 +1420,62 @@ impl GitLabRunForge<'_> {
             .commit_tags(&project(project_path)?, sha, self.cancellation)
             .await
             .map_err(|error| failure(&error))
+    }
+
+    async fn current_user(&self) -> Result<Account, Failure> {
+        cached_account(&self.account, async {
+            let user = self
+                .client
+                .current_user(self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?;
+            if user.username.is_empty() {
+                return Err(other("GET /user named no account"));
+            }
+            Ok(account(&user))
+        })
+        .await
+    }
+
+    async fn access_level(
+        &self,
+        project_path: &str,
+        account: &Account,
+    ) -> Result<AccessTier, Failure> {
+        let user = account
+            .id
+            .parse::<u64>()
+            .map_err(|_| other(format!("`{}` is no GitLab user id", account.id)))?;
+        let member = self
+            .client
+            .member(&project(project_path)?, user, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(member.map_or(AccessTier::None, |member| access_tier(member.access_level)))
+    }
+
+    async fn issue_editors(&self, issue: &str) -> Result<Vec<Account>, Failure> {
+        let (project, iid) = issue_parts(issue)?;
+        let notes = self
+            .client
+            .issue_note_rows(&project, iid, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        description_editors(&notes)
+    }
+
+    async fn change_size(&self, change: &str) -> Result<Option<ChangeSize>, Failure> {
+        let (project, iid) = issue_parts(change)?;
+        Ok(self
+            .client
+            .merge_request_diff_stats(&project, iid, self.cancellation)
+            .await
+            .ok()
+            .flatten()
+            .map(|(additions, deletions)| ChangeSize {
+                additions,
+                deletions,
+            }))
     }
 }
 

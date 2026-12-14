@@ -261,4 +261,118 @@ mod gitlab_run_forge_tests {
             FailureKind::NotFound
         );
     }
+
+    #[test]
+    fn compares_map_modes_collapsed_and_opaque_files_and_refuse_partial_answers() {
+        use larch_core::{
+            gitlab::{GitLabCompare, GitLabRepositoryFile},
+            implement_epic::identity::Patch,
+        };
+        let compare: GitLabCompare = serde_json::from_value(serde_json::json!({
+            "compare_timeout": false,
+            "diffs": [
+                {"old_path": "run.sh", "new_path": "run.sh", "a_mode": "100755", "b_mode": "100644", "diff": ""},
+                {"old_path": "t.md", "new_path": "t.md", "a_mode": "100644", "b_mode": "100644", "diff": "", "collapsed": true},
+                {"old_path": "big", "new_path": "big", "diff": "", "too_large": true, "collapsed": true},
+                {"old_path": "a\tb", "new_path": "a\\b", "renamed_file": true, "new_file": false, "diff": "@@ -1 +1 @@\n-a\n+b\n"}
+            ]
+        }))
+        .expect("compare");
+        let files = comparison(compare).expect("comparison").files;
+        assert_eq!(
+            (files[0].old_mode.as_str(), files[0].new_mode.as_str()),
+            ("100755", "100644")
+        );
+        assert_eq!(files[0].patch, Patch::Text(Vec::new()));
+        assert_eq!(files[1].patch, Patch::Collapsed);
+        assert_eq!(files[2].patch, Patch::TooLarge);
+        assert_eq!(files[2].old_mode, "0", "a missing mode reads as absent");
+        assert_eq!(
+            (files[3].old_path.as_str(), files[3].new_path.as_str()),
+            ("a\tb", "a\\b")
+        );
+        assert!(files[3].renamed);
+        let timed_out: GitLabCompare =
+            serde_json::from_value(serde_json::json!({"compare_timeout": true, "diffs": []}))
+                .expect("compare");
+        assert!(
+            comparison(timed_out).is_err(),
+            "a timed-out compare is partial"
+        );
+        let no_diffs: GitLabCompare =
+            serde_json::from_value(serde_json::json!({"commits": []})).expect("compare");
+        assert!(
+            comparison(no_diffs).is_err(),
+            "no diffs array is incomplete"
+        );
+        let file = |encoding: &str, content: &str| GitLabRepositoryFile {
+            blob_id: Some("b1".to_owned()),
+            encoding: Some(encoding.to_owned()),
+            content: content.to_owned(),
+        };
+        assert_eq!(
+            file_content(&file("base64", "YWJj\nZA==")).expect("decoded"),
+            b"abcd"
+        );
+        assert_eq!(
+            file_content(&file("text", "plain")).expect("text"),
+            b"plain"
+        );
+        assert!(file_content(&file("base64", "!!")).is_err());
+    }
+
+    #[test]
+    fn access_levels_map_to_tiers() {
+        let tier = |level: u16| access_tier(GitLabAccessLevel(level));
+        assert_eq!(tier(5), AccessTier::None);
+        assert_eq!(tier(10), AccessTier::Read);
+        assert_eq!(tier(15), AccessTier::Read);
+        assert_eq!(tier(20), AccessTier::Read);
+        assert_eq!(tier(30), AccessTier::Write);
+        assert_eq!(tier(40), AccessTier::Maintain);
+        assert_eq!(tier(50), AccessTier::Admin);
+        assert!(AccessTier::None < AccessTier::Read && AccessTier::Maintain < AccessTier::Admin);
+        let user: larch_core::gitlab::GitLabUser =
+            serde_json::from_value(serde_json::json!({"id": 7, "username": "ann", "name": "Ann"}))
+                .expect("user");
+        assert_eq!(
+            account(&user),
+            Account {
+                id: "7".to_owned(),
+                login: "ann".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn description_changes_map_to_distinct_editors_in_note_order() {
+        use serde_json::json;
+        let note = |system: bool, body: &str, author: Value| json!({"id": 1, "body": body, "system": system, "author": author});
+        let user = |id: u64, name: &str| json!({"id": id, "username": name});
+        assert_eq!(description_editors(&[]).expect("never edited"), []);
+        let editors = description_editors(&[
+            note(true, "changed the description", user(1, "ann")),
+            note(false, "changed the description", user(3, "eve")),
+            note(true, "added ~bug label", user(4, "lin")),
+            note(true, "changed the description", user(2, "bob")),
+            note(true, "changed the description", user(1, "ann")),
+        ])
+        .expect("editors");
+        assert_eq!(
+            editors
+                .iter()
+                .map(|editor| editor.login.as_str())
+                .collect::<Vec<_>>(),
+            ["ann", "bob"]
+        );
+        for unnamed in [Value::Null, json!({"id": 9}), user(9, "")] {
+            assert!(
+                description_editors(&[note(true, "changed the description", unnamed)]).is_err()
+            );
+        }
+        assert!(
+            description_editors(&[note(true, "added ~bug label", Value::Null)]).is_ok(),
+            "only a description change must name its author"
+        );
+    }
 }

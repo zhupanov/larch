@@ -1700,6 +1700,185 @@ mod gitlab_tests {
     #[test]
     // One scripted conversation keeps the request order readable end to end.
     #[allow(clippy::too_many_lines)]
+    fn the_run_forge_reads_accounts_tiers_editors_sources_and_sizes() {
+        use larch_core::implement_epic::forge::{AccessTier, Account, ChangeSize, RunForge};
+        let notes = format!("{P}/issues/3/notes");
+        let first = format!("{notes}?sort=asc&per_page=100");
+        let second = format!("{notes}?sort=asc&per_page=100&page=2");
+        let third = format!("{notes}?sort=asc&per_page=100&page=3");
+        let note = |id: u64, system: bool, body: &str, user: u64, name: &str| {
+            format!(
+                r#"{{"id":{id},"body":"{body}","system":{system},"author":{{"id":{user},"username":"{name}"}}}}"#
+            )
+        };
+        let merged = |iid: u64, source: u64| {
+            format!(
+                r#"{{"id":90{iid},"iid":{iid},"project_id":42,"source_project_id":{source},"target_project_id":42,
+                "title":"Change","state":"merged","draft":false,"source_branch":"feature","target_branch":"main",
+                "sha":"abc","detailed_merge_status":"not_open","merge_commit_sha":"m1",
+                "web_url":"https://gitlab.example.com/group/sub/project/-/merge_requests/{iid}"}}"#
+            )
+        };
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", "/api/v4/user", 200, r#"{"id":1,"username":"ann"}"#),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/members/all/2"),
+                    200,
+                    r#"{"id":2,"username":"bob","access_level":40}"#,
+                ),
+                Exchange::new("GET", &format!("{P}/members/all/2"), 404, "{}"),
+                Exchange::new("GET", &format!("{P}/members/all/2"), 502, "{}"),
+                Exchange::new(
+                    "GET",
+                    &first,
+                    200,
+                    &format!(
+                        "[{},{}]",
+                        note(1, true, "changed the description", 1, "ann"),
+                        note(2, false, "changed the description", 3, "eve")
+                    ),
+                )
+                .header("X-Next-Page", "2"),
+                Exchange::new(
+                    "GET",
+                    &second,
+                    200,
+                    &format!(
+                        "[{},{}]",
+                        note(3, true, "added ~bug label", 4, "lin"),
+                        note(4, true, "changed the description", 2, "bob")
+                    ),
+                )
+                .header("X-Next-Page", "3"),
+                Exchange::new(
+                    "GET",
+                    &third,
+                    200,
+                    &format!("[{}]", note(5, true, "changed the description", 1, "ann")),
+                ),
+                Exchange::new("GET", &first, 200, "[]").header("X-Next-Page", "2"),
+                Exchange::new("GET", &second, 200, r#"{"message":"not a page"}"#),
+                Exchange::new("GET", &format!("{P}/merge_requests/7"), 200, &merged(7, 42)),
+                Exchange::new("GET", &format!("{P}/merge_requests/8"), 200, &merged(8, 99)),
+                Exchange::new(
+                    "GET",
+                    "/api/v4/projects/99",
+                    200,
+                    r#"{"id":99,"path_with_namespace":"fork/project","merge_method":"merge"}"#,
+                ),
+                Exchange::new("GET", &format!("{P}/merge_requests/9"), 200, &merged(9, 98)),
+                Exchange::new("GET", "/api/v4/projects/98", 404, "{}"),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"project":{"mergeRequest":{"diffStatsSummary":{"additions":12,"deletions":3}}}}}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"project":{"mergeRequest":{"diffStatsSummary":null}}}}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let me = harness.run(forge.current_user()).expect("user");
+        assert_eq!(
+            me,
+            Account {
+                id: "1".to_owned(),
+                login: "ann".to_owned()
+            }
+        );
+        assert_eq!(harness.run(forge.current_user()).expect("kept"), me);
+        let bob = Account {
+            id: "2".to_owned(),
+            login: "bob".to_owned(),
+        };
+        assert_eq!(
+            harness
+                .run(forge.access_level("group/sub/project", &bob))
+                .expect("member"),
+            AccessTier::Maintain
+        );
+        assert_eq!(
+            harness
+                .run(forge.access_level("group/sub/project", &bob))
+                .expect("not a member"),
+            AccessTier::None
+        );
+        assert!(
+            harness
+                .run(forge.access_level("group/sub/project", &bob))
+                .is_err(),
+            "a 502 is no tier"
+        );
+        let editors = harness
+            .run(forge.issue_editors("group/sub/project#3"))
+            .expect("three pages");
+        assert_eq!(
+            editors
+                .iter()
+                .map(|editor| editor.login.as_str())
+                .collect::<Vec<_>>(),
+            ["ann", "bob"]
+        );
+        assert!(
+            harness
+                .run(forge.issue_editors("group/sub/project#3"))
+                .is_err(),
+            "a page that is no array is an error"
+        );
+        let source = |reference: &str| {
+            harness
+                .run(forge.read_change(reference))
+                .expect("change")
+                .source_project
+        };
+        assert_eq!(
+            source("group/sub/project!7").as_deref(),
+            Some("group/sub/project")
+        );
+        assert_eq!(
+            source("group/sub/project!8").as_deref(),
+            Some("fork/project")
+        );
+        assert_eq!(source("group/sub/project!9"), None);
+        assert_eq!(
+            harness
+                .run(forge.change_size("group/sub/project!7"))
+                .expect("size"),
+            Some(ChangeSize {
+                additions: 12,
+                deletions: 3
+            })
+        );
+        assert_eq!(
+            harness
+                .run(forge.change_size("group/sub/project!7"))
+                .expect("no figure"),
+            None
+        );
+        let recorded = harness.finish();
+        assert!(
+            recorded
+                .iter()
+                .filter(|request| request.target == GQL)
+                .all(|request| request.body.contains("diffStatsSummary"))
+        );
+    }
+
+    #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
     fn issue_operations_use_the_documented_rest_paths() {
         let issue_path = format!("{P}/issues/3");
         let harness = Harness::new(
@@ -2020,8 +2199,8 @@ mod gitlab_tests {
             harness
                 .run(client.compare(&project(), "base", "head", &NeverCancelled))
                 .expect("compare")
-                .diffs[0]
-                .renamed_file
+                .diffs
+                .is_some_and(|diffs| diffs[0].renamed_file)
         );
         assert_eq!(
             harness

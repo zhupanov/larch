@@ -105,8 +105,27 @@ mod resume_tests {
             scratch: world.scratch().join("session-1"),
             epic: EPIC.to_owned(),
             session: 1,
+            protocol: 1,
         }));
         assert!(started.contains(&"state none".to_owned()), "{started:?}");
+        let run_dir = started[0].strip_prefix("run ").expect("run line");
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(run_dir).join("protocol"))
+                .expect("protocol"),
+            "1\n"
+        );
+        let second = lines(start_run(&StartRunArgs {
+            scratch: world.scratch().join("session-1b"),
+            epic: EPIC.to_owned(),
+            session: 1,
+            protocol: 2,
+        }));
+        let second_dir = second[0].strip_prefix("run ").expect("run line");
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(second_dir).join("protocol"))
+                .expect("protocol"),
+            "2\n"
+        );
 
         let file = world.run.dir.join("draft.tsv");
         std::fs::write(&file, draft()).expect("draft");

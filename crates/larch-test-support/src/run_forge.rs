@@ -6,15 +6,20 @@
 //! look like `g/p#1`, merge requests `g/p!1`, epics `g&1`; a child's status
 //! lives in its status widget. Scripts queue answers (CI snapshots, update,
 //! rebase, and merge results, merge statuses, approvals), and every mutation
-//! is logged in `calls`.
+//! is logged in `calls`. Reads named in `failing` fail as a forge outage (a
+//! 502) would. Comparisons, merge bases, blob ids, and raw contents are
+//! scripted; a collapsed file's patch is rebuilt by the installed Git with
+//! larch's isolated arguments.
 
 use larch_core::implement_epic::{
     ci::Check,
     forge::{
-        Approvals, Branch, ChangeRequest, ChangeState, Closer, Comment, EpicView, Failure,
-        FailureKind, ForgeKind, Issue, MergeResult, Mergeability, RebaseResult, RebaseWait,
-        RepoSettings, RunForge, RunFuture, SourceClone, SquashPolicy, UpdateResult,
+        AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
+        Comment, EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
+        RebaseResult, RebaseWait, RepoSettings, RunForge, RunFuture, SourceClone, SquashPolicy,
+        UpdateResult,
     },
+    identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
     ops::ChildStatus,
     settings::MergeMethod,
@@ -37,6 +42,14 @@ pub struct FakeIssue {
     pub closer: Option<Closer>,
     /// The epic this issue is a child of.
     pub parent: Option<String>,
+    /// The author; `None` for a deleted account.
+    pub author: Option<Account>,
+    /// Every edit of the body, oldest first; `None` is an edit by an account
+    /// the forge does not name.
+    pub edits: Vec<Option<Account>>,
+    /// A page of the edit history cannot be read (on GitLab, a notes page
+    /// that is no JSON array).
+    pub edits_unreadable: bool,
 }
 
 /// One fake PR or MR.
@@ -47,6 +60,7 @@ pub struct FakeChange {
     pub head: String,
     pub branch: String,
     pub base: String,
+    pub base_commit: Option<String>,
     pub draft: bool,
     pub merge_commit: Option<String>,
     pub mergeable: Mergeability,
@@ -58,6 +72,10 @@ pub struct FakeChange {
     pub squash_on_merge: Option<bool>,
     /// GitLab is still working out the merge status.
     pub checking: bool,
+    /// The project the branch lives in; `None` for a deleted fork.
+    pub source_project: Option<String>,
+    /// Lines added and deleted; `None` when the forge gives no figure.
+    pub size: Option<ChangeSize>,
 }
 
 /// The fake's whole state.
@@ -86,8 +104,23 @@ pub struct FakeState {
     pub sources: BTreeMap<String, SourceClone>,
     /// The diff each head makes against its target, by head SHA.
     pub diffs: BTreeMap<String, Change>,
+    /// Comparisons by `project:from...head`; a missing one is not found.
+    pub comparisons: BTreeMap<String, Comparison>,
+    /// Merge bases by `project:left:right`, either order.
+    pub merge_bases: BTreeMap<String, String>,
+    /// Blob ids by `project:ref:path`; a missing one is no id.
+    pub blobs: BTreeMap<String, String>,
+    /// Raw contents by `project:ref:path`; a missing one is no file.
+    pub contents: BTreeMap<String, Vec<u8>>,
     /// Operation names that fail as denied.
     pub denied: BTreeSet<String>,
+    /// Read names (`current_user`, `access_level`, `issue_editors`) that fail
+    /// as a forge outage.
+    pub failing: BTreeSet<String>,
+    /// The account the run is logged in as.
+    pub account: Option<Account>,
+    /// Access tiers by project, then login; an account not listed is `None`.
+    pub tiers: BTreeMap<String, BTreeMap<String, AccessTier>>,
     /// Every mutation, in order.
     pub calls: Vec<String>,
     pub next_number: u64,
@@ -104,6 +137,15 @@ fn not_found(what: &str) -> Failure {
     Failure::new(FailureKind::NotFound, what)
 }
 
+/// The fake's run account, which also writes its comments.
+#[must_use]
+pub fn run_account() -> Account {
+    Account {
+        id: "1".to_owned(),
+        login: "run-bot".to_owned(),
+    }
+}
+
 impl FakeRunForge {
     #[must_use]
     pub fn new(kind: ForgeKind) -> Self {
@@ -111,6 +153,7 @@ impl FakeRunForge {
             kind,
             state: Mutex::new(FakeState {
                 next_number: 100,
+                account: Some(run_account()),
                 ..FakeState::default()
             }),
         }
@@ -143,6 +186,7 @@ impl FakeRunForge {
                 open: true,
                 status: Some(ChildStatus::ToDo),
                 author_trusted: true,
+                author: Some(run_account()),
                 ..FakeIssue::default()
             },
         );
@@ -158,11 +202,13 @@ impl FakeRunForge {
         self.state().changes.insert(
             reference.to_owned(),
             FakeChange {
+                source_project: Some(project.clone()),
                 project,
                 state: ChangeState::Open,
                 head: head.to_owned(),
                 branch: branch.to_owned(),
                 base: "main".to_owned(),
+                base_commit: None,
                 draft: false,
                 merge_commit: None,
                 mergeable: Mergeability::Clean,
@@ -172,6 +218,7 @@ impl FakeRunForge {
                 squash,
                 squash_on_merge: squash,
                 checking: false,
+                size: None,
             },
         );
     }
@@ -203,8 +250,21 @@ impl FakeRunForge {
     }
 
     fn check(&self, operation: &str) -> Result<(), Failure> {
-        if self.state().denied.contains(operation) {
+        let (denied, failing) = {
+            let state = self.state();
+            (
+                state.denied.contains(operation),
+                state.failing.contains(operation),
+            )
+        };
+        if denied {
             return Err(Failure::new(FailureKind::Denied, operation));
+        }
+        if failing {
+            return Err(Failure::new(
+                FailureKind::Other,
+                format!("{operation} returned 502"),
+            ));
         }
         Ok(())
     }
@@ -264,6 +324,7 @@ impl FakeRunForge {
             url: format!("https://forge.test/{reference}"),
             author_trusted: issue.author_trusted,
             editor_trusted: issue.author_trusted,
+            author: issue.author.clone(),
         }
     }
 
@@ -274,6 +335,7 @@ impl FakeRunForge {
             head: change.head.clone(),
             branch: change.branch.clone(),
             base: change.base.clone(),
+            base_commit: change.base_commit.clone(),
             draft: change.draft,
             merge_commit: change.merge_commit.clone(),
             url: format!("https://forge.test/{reference}"),
@@ -283,6 +345,7 @@ impl FakeRunForge {
             squash: change.squash,
             squash_on_merge: change.squash_on_merge,
             checking: change.checking,
+            source_project: change.source_project.clone(),
         }
     }
 
@@ -371,6 +434,45 @@ impl FakeRunForge {
             commit,
         })
     }
+}
+
+/// Rebuild a patch with the installed Git, isolated as the bindings isolate it.
+fn rebuild_with_git(old: Option<&[u8]>, new: Option<&[u8]>) -> Result<Vec<u8>, Failure> {
+    let failed = |error: std::io::Error| Failure::new(FailureKind::Other, error.to_string());
+    let directory = tempfile::tempdir().map_err(failed)?; // lint-tempfile-dir: ok test-only fake forge rebuild scratch
+    let home = directory.path().join("home");
+    std::fs::create_dir(&home).map_err(failed)?;
+    let side = |name: &str, content: Option<&[u8]>| -> Result<std::path::PathBuf, Failure> {
+        let Some(content) = content else {
+            return Ok("/dev/null".into());
+        };
+        let path = directory.path().join(name);
+        std::fs::write(&path, content).map_err(failed)?;
+        Ok(path)
+    };
+    let old = side("old", old)?;
+    let new = side("new", new)?;
+    let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only installed-Git oracle for the fake forge's rebuild
+        .arg("diff")
+        .args(REBUILD_ARGUMENTS)
+        .arg("--")
+        .arg(old)
+        .arg(new)
+        .current_dir(directory.path())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &home)
+        .envs(REBUILD_ENVIRONMENT.map(|(key, value)| (key.name(), value)))
+        .output()
+        .map_err(failed)?;
+    if output.status.code().is_none_or(|code| code > 1) {
+        return Err(Failure::new(
+            FailureKind::Other,
+            "git diff --no-index failed",
+        ));
+    }
+    Ok(rebuilt_patch(&output.stdout).to_vec())
 }
 
 fn boxed<'a, T: Send + 'a>(result: Result<T, Failure>) -> RunFuture<'a, T> {
@@ -686,6 +788,64 @@ impl RunForge for FakeRunForge {
         boxed(Ok(diff))
     }
 
+    fn compare<'a>(
+        &'a self,
+        project: &'a str,
+        from: &'a str,
+        head: &'a str,
+    ) -> RunFuture<'a, Comparison> {
+        let key = format!("{project}:{from}...{head}");
+        boxed(
+            self.state()
+                .comparisons
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| not_found(&key)),
+        )
+    }
+
+    fn merge_base<'a>(
+        &'a self,
+        project: &'a str,
+        left: &'a str,
+        right: &'a str,
+    ) -> RunFuture<'a, Option<String>> {
+        let state = self.state();
+        boxed(Ok(state
+            .merge_bases
+            .get(&format!("{project}:{left}:{right}"))
+            .or_else(|| state.merge_bases.get(&format!("{project}:{right}:{left}")))
+            .cloned()))
+    }
+
+    fn blob_id<'a>(
+        &'a self,
+        project: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> RunFuture<'a, Option<String>> {
+        let key = format!("{project}:{git_ref}:{path}");
+        boxed(Ok(self.state().blobs.get(&key).cloned()))
+    }
+
+    fn raw_file<'a>(
+        &'a self,
+        project: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> RunFuture<'a, Option<Vec<u8>>> {
+        let key = format!("{project}:{git_ref}:{path}");
+        boxed(Ok(self.state().contents.get(&key).cloned()))
+    }
+
+    fn rebuild_patch<'a>(
+        &'a self,
+        old: Option<&'a [u8]>,
+        new: Option<&'a [u8]>,
+    ) -> RunFuture<'a, Vec<u8>> {
+        boxed(rebuild_with_git(old, new))
+    }
+
     fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
         boxed(self.check("remove_child").and_then(|()| {
             let mut state = self.state();
@@ -918,5 +1078,192 @@ impl RunForge for FakeRunForge {
             .get(&format!("{project}@{sha}"))
             .cloned()
             .unwrap_or_default()))
+    }
+
+    fn current_user(&self) -> RunFuture<'_, Account> {
+        boxed(self.check("current_user").and_then(|()| {
+            self.state()
+                .account
+                .clone()
+                .ok_or_else(|| Failure::new(FailureKind::Other, "GET /user named no account"))
+        }))
+    }
+
+    fn access_level<'a>(
+        &'a self,
+        project: &'a str,
+        account: &'a Account,
+    ) -> RunFuture<'a, AccessTier> {
+        boxed(self.check("access_level").map(|()| {
+            self.state()
+                .tiers
+                .get(project)
+                .and_then(|tiers| tiers.get(&account.login))
+                .copied()
+                .unwrap_or(AccessTier::None)
+        }))
+    }
+
+    fn issue_editors<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Vec<Account>> {
+        boxed(self.check("issue_editors").and_then(|()| {
+            let state = self.state();
+            let item = state.issues.get(issue).ok_or_else(|| not_found(issue))?;
+            if item.edits_unreadable {
+                return Err(Failure::new(
+                    FailureKind::Other,
+                    "a page of the edit history is no list",
+                ));
+            }
+            let mut editors: Vec<Account> = Vec::new();
+            for edit in &item.edits {
+                let editor = edit
+                    .clone()
+                    .ok_or_else(|| Failure::new(FailureKind::Other, "an edit names no editor"))?;
+                if !editors.contains(&editor) {
+                    editors.push(editor);
+                }
+            }
+            drop(state);
+            Ok(editors)
+        }))
+    }
+
+    fn change_size<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<ChangeSize>> {
+        let state = self.state();
+        boxed(Ok(state.changes.get(change).and_then(|item| item.size)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(future)
+    }
+
+    fn named(login: &str) -> Account {
+        Account {
+            id: format!("id-{login}"),
+            login: login.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_new_reads_answer_on_both_forges() {
+        for (kind, change) in [(ForgeKind::GitHub, "o/r#5"), (ForgeKind::GitLab, "o/r!5")] {
+            let fake = FakeRunForge::new(kind);
+            assert_eq!(block_on(fake.current_user()).expect("user"), run_account());
+            fake.state()
+                .tiers
+                .entry("o/r".to_owned())
+                .or_default()
+                .insert("ann".to_owned(), AccessTier::Maintain);
+            assert_eq!(
+                block_on(fake.access_level("o/r", &named("ann"))).expect("tier"),
+                AccessTier::Maintain
+            );
+            assert_eq!(
+                block_on(fake.access_level("o/r", &named("eve"))).expect("no member"),
+                AccessTier::None
+            );
+            fake.add_issue("o/r#1", "T", "");
+            assert_eq!(
+                block_on(fake.read_issue("o/r#1")).expect("issue").author,
+                Some(run_account())
+            );
+            assert_eq!(block_on(fake.issue_editors("o/r#1")).expect("unedited"), []);
+            fake.state().issues.get_mut("o/r#1").expect("issue").edits =
+                vec![Some(named("ann")), Some(named("bob")), Some(named("ann"))];
+            assert_eq!(
+                block_on(fake.issue_editors("o/r#1")).expect("editors"),
+                [named("ann"), named("bob")]
+            );
+            fake.state()
+                .issues
+                .get_mut("o/r#1")
+                .expect("issue")
+                .edits
+                .push(None);
+            assert!(
+                block_on(fake.issue_editors("o/r#1")).is_err(),
+                "an unnamed editor"
+            );
+            fake.state()
+                .issues
+                .get_mut("o/r#1")
+                .expect("issue")
+                .edits
+                .pop();
+            fake.state()
+                .issues
+                .get_mut("o/r#1")
+                .expect("issue")
+                .edits_unreadable = true;
+            assert!(
+                block_on(fake.issue_editors("o/r#1")).is_err(),
+                "an unreadable page"
+            );
+            fake.add_change(change, "b", "abc");
+            assert_eq!(
+                block_on(fake.read_change(change))
+                    .expect("change")
+                    .source_project
+                    .as_deref(),
+                Some("o/r")
+            );
+            assert_eq!(block_on(fake.change_size(change)).expect("no figure"), None);
+            let size = ChangeSize {
+                additions: 4,
+                deletions: 2,
+            };
+            fake.state().changes.get_mut(change).expect("change").size = Some(size);
+            fake.state()
+                .changes
+                .get_mut(change)
+                .expect("change")
+                .source_project = Some("fork/r".to_owned());
+            assert_eq!(
+                block_on(fake.change_size(change)).expect("size"),
+                Some(size)
+            );
+            assert_eq!(
+                block_on(fake.read_change(change))
+                    .expect("change")
+                    .source_project
+                    .as_deref(),
+                Some("fork/r")
+            );
+            fake.state()
+                .changes
+                .get_mut(change)
+                .expect("change")
+                .source_project = None;
+            assert_eq!(
+                block_on(fake.read_change(change))
+                    .expect("change")
+                    .source_project,
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_read_is_an_error_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let fake = FakeRunForge::new(kind);
+            fake.add_issue("o/r#1", "T", "");
+            for read in ["current_user", "access_level", "issue_editors"] {
+                fake.state().failing.insert(read.to_owned());
+            }
+            assert!(block_on(fake.current_user()).is_err());
+            let outage =
+                block_on(fake.access_level("o/r", &named("ann"))).expect_err("a 502 is no tier");
+            assert_eq!(outage.kind, FailureKind::Other);
+            assert!(block_on(fake.issue_editors("o/r#1")).is_err());
+        }
     }
 }

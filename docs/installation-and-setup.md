@@ -320,7 +320,8 @@ tool name. Larch derives the client repository from local
 worktree directory names do not affect that identity.
 
 The repository-owned file may contain tables for other tools. Larch owns and
-strictly validates only `[larch]`; it ignores unrelated tool tables. There is
+strictly validates `[larch]` and `[larch-epics]`; it ignores unrelated tool
+tables. There is
 no global version and no `client_repo` field. A non-empty
 `LARCH_STORAGE_BASE_URI` may enable storage without the file, `[larch]`, or
 `storage_base_uri`. A present file is always validated first, so an override
@@ -339,6 +340,25 @@ When storage is enabled, skill startup lists at most one object under the exact
 the bucket root or attempt a write. See
 [Configuration and Permissions](configuration-and-permissions.md#run-log-object-storage)
 and the [language-neutral storage contract](run-log-archive.md).
+
+### Optionally configure where epics live
+
+A bare epic number given to `/implement-epic` or `/audit-implement-epic`
+names an issue of the checkout's own GitHub repository. To point it at a
+planning repository or a GitLab group instead, add a table to the same file:
+
+```toml
+[larch-epics]
+epic_repo = "acme/planning"
+epic_group_url = "https://gitlab.example.com/acme/tools"
+```
+
+Both keys are optional. `#<n>` resolves through `epic_repo`, `&<n>` through
+`epic_group_url`, and a plain `<n>` through whichever key is set; with both
+set, a plain `<n>` is refused as ambiguous. Change the table between loops,
+not during one. See
+[Configuration and Permissions](configuration-and-permissions.md#where-epics-live)
+for the validation rules and the full resolution table.
 
 ### Validate
 Run `/status` in a `claude` session. Expect a report like this:

@@ -8,10 +8,11 @@
 //! for a GitLab merge request, `group&iid` for a GitLab epic.
 
 pub use super::ci::Check;
+pub use super::identity::{Comparison, Identity};
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
 pub use super::settings::MergeMethod;
-use std::{collections::BTreeMap, fmt, future::Future, pin::Pin};
+use std::{collections::BTreeMap, fmt, future::Future, pin::Pin, sync::OnceLock};
 
 /// Which forge's semantics apply.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,6 +96,30 @@ pub struct EpicView {
     pub url: String,
 }
 
+/// A forge account: its stable id and its login (GitLab's username).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Account {
+    pub id: String,
+    pub login: String,
+}
+
+/// A user's access tier on a project, ordered from none to admin.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum AccessTier {
+    None,
+    Read,
+    Write,
+    Maintain,
+    Admin,
+}
+
+/// A PR's size in lines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ChangeSize {
+    pub additions: u64,
+    pub deletions: u64,
+}
+
 /// An issue as read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Issue {
@@ -110,6 +135,8 @@ pub struct Issue {
     pub author_trusted: bool,
     /// The last editor has write access, where the forge says who edited.
     pub editor_trusted: bool,
+    /// The author as the forge names it; `None` for a deleted account.
+    pub author: Option<Account>,
 }
 
 /// A comment as read.
@@ -186,8 +213,11 @@ pub struct ChangeRequest {
     pub reference: String,
     pub state: ChangeState,
     pub head: String,
+    /// The source branch, in `source_project`.
     pub branch: String,
     pub base: String,
+    /// The base commit the forge recorded for the change's diff.
+    pub base_commit: Option<String>,
     pub draft: bool,
     pub merge_commit: Option<String>,
     pub url: String,
@@ -204,6 +234,10 @@ pub struct ChangeRequest {
     /// The forge is still working out the merge status (GitLab `checking`,
     /// `unchecked`, `preparing`, `approvals_syncing`).
     pub checking: bool,
+    /// The path of the project the branch lives in (`owner/repo` or
+    /// `group/subgroup/project`); `None` when the forge cannot name it, as
+    /// for a deleted fork.
+    pub source_project: Option<String>,
 }
 
 /// What a merge or enqueue did.
@@ -353,6 +387,21 @@ pub fn with_stale_base(mergeable: Mergeability, stale: bool) -> Mergeability {
     }
 }
 
+/// The account in `cache`, read through `read` and kept on the first call.
+///
+/// # Errors
+/// The failure of `read`; nothing is cached then.
+pub async fn cached_account(
+    cache: &OnceLock<Account>,
+    read: impl Future<Output = Result<Account, Failure>>,
+) -> Result<Account, Failure> {
+    if let Some(account) = cache.get() {
+        return Ok(account.clone());
+    }
+    let read = read.await?;
+    Ok(cache.get_or_init(|| read).clone())
+}
+
 /// The body-only write of an epic whose description still equals `before`.
 ///
 /// # Errors
@@ -442,6 +491,53 @@ pub trait RunForge: Send + Sync {
     ) -> RunFuture<'a, ChangeRequest>;
     /// The diff of `head` against the merge base with `base`, by path.
     fn diff<'a>(&'a self, project: &'a str, base: &'a str, head: &'a str) -> RunFuture<'a, Change>;
+    /// `head` compared against its merge base with `from`, file by file,
+    /// with modes. A comparison the forge may have cut short is an error.
+    fn compare<'a>(
+        &'a self,
+        project: &'a str,
+        from: &'a str,
+        head: &'a str,
+    ) -> RunFuture<'a, Comparison>;
+    /// The merge base of two commits, if they have one.
+    fn merge_base<'a>(
+        &'a self,
+        project: &'a str,
+        left: &'a str,
+        right: &'a str,
+    ) -> RunFuture<'a, Option<String>>;
+    /// The blob id of `path` at `git_ref`, if the forge gives one.
+    fn blob_id<'a>(
+        &'a self,
+        project: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> RunFuture<'a, Option<String>>;
+    /// The raw content of `path` at `git_ref`, if the file is there.
+    fn raw_file<'a>(
+        &'a self,
+        project: &'a str,
+        path: &'a str,
+        git_ref: &'a str,
+    ) -> RunFuture<'a, Option<Vec<u8>>>;
+    /// Rebuild a patch from raw contents (`None` for an absent side) with an
+    /// isolated `git diff --no-index`; the output from its first `@@` on.
+    fn rebuild_patch<'a>(
+        &'a self,
+        old: Option<&'a [u8]>,
+        new: Option<&'a [u8]>,
+    ) -> RunFuture<'a, Vec<u8>>;
+    /// The identity of `head` in `change`'s project against its merge base
+    /// with `from`: the given commit, else a merged change's recorded base
+    /// commit, else the change's target branch.
+    fn change_identity<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        from: Option<&'a str>,
+    ) -> RunFuture<'a, Identity> {
+        Box::pin(super::identity::change_identity(self, change, head, from))
+    }
     /// Every check run and commit status on `sha`.
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()>;
@@ -495,6 +591,23 @@ pub trait RunForge: Send + Sync {
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>>;
     fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()>;
     fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>>;
+    /// The account the run is logged in as, read once per process. A failed
+    /// read is an error, never an empty account.
+    fn current_user(&self) -> RunFuture<'_, Account>;
+    /// `account`'s tier on `project`. A non-member is `None`; a read that
+    /// fails for any other reason is an error.
+    fn access_level<'a>(
+        &'a self,
+        project: &'a str,
+        account: &'a Account,
+    ) -> RunFuture<'a, AccessTier>;
+    /// Every distinct account that edited the issue's body, oldest edit
+    /// first, the author not added. An edit by an account the forge does not
+    /// name, or a page that cannot be read, is an error.
+    fn issue_editors<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Vec<Account>>;
+    /// The change's lines added and deleted; `None` when the forge gives no
+    /// figure or the read fails.
+    fn change_size<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<ChangeSize>>;
 }
 
 /// Implement [`RunForge`] by boxing a forge adapter's inherent async methods
@@ -579,6 +692,26 @@ macro_rules! impl_run_forge {
                 Box::pin(self.diff(project, base, head))
             }
 
+            fn compare<'a>(&'a self, project: &'a str, from: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Comparison> {
+                Box::pin(self.compare(project, from, head))
+            }
+
+            fn merge_base<'a>(&'a self, project: &'a str, left: &'a str, right: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.merge_base(project, left, right))
+            }
+
+            fn blob_id<'a>(&'a self, project: &'a str, path: &'a str, git_ref: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.blob_id(project, path, git_ref))
+            }
+
+            fn raw_file<'a>(&'a self, project: &'a str, path: &'a str, git_ref: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<Vec<u8>>> {
+                Box::pin(self.raw_file(project, path, git_ref))
+            }
+
+            fn rebuild_patch<'a>(&'a self, old: Option<&'a [u8]>, new: Option<&'a [u8]>) -> $crate::implement_epic::forge::RunFuture<'a, Vec<u8>> {
+                Box::pin(self.rebuild_patch(old, new))
+            }
+
             fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Check>> {
                 Box::pin(self.checks(project, sha))
             }
@@ -645,6 +778,22 @@ macro_rules! impl_run_forge {
 
             fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {
                 Box::pin(self.commit_tags(project, sha))
+            }
+
+            fn current_user(&self) -> $crate::implement_epic::forge::RunFuture<'_, $crate::implement_epic::forge::Account> {
+                Box::pin(self.current_user())
+            }
+
+            fn access_level<'a>(&'a self, project: &'a str, account: &'a $crate::implement_epic::forge::Account) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::AccessTier> {
+                Box::pin(self.access_level(project, account))
+            }
+
+            fn issue_editors<'a>(&'a self, issue: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Account>> {
+                Box::pin(self.issue_editors(issue))
+            }
+
+            fn change_size<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::ChangeSize>> {
+                Box::pin(self.change_size(change))
             }
         }
     };

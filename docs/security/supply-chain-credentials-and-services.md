@@ -1054,6 +1054,11 @@ repository overrides, inherits only its reviewed environment allowlist, sets
 `GIT_TERMINAL_PROMPT=0`, bounds captured output, and terminates and reaps the Git
 process group on timeout or cancellation.
 
+`/implement-epic` rebuilds a collapsed file's patch from two temporary files
+with a fixed `git diff --no-index` command. That child runs with no user or
+system Git configuration: `HOME` and `XDG_CONFIG_HOME` point at an empty
+directory, `GIT_CONFIG_NOSYSTEM=1`, and `GIT_CONFIG_GLOBAL=/dev/null`.
+
 All product Git mutations and network porcelain use the closed typed `GitCli`
 adapter. Each method fixes its subcommand and validates refs, paths, remotes,
 refspecs, config keys, and option combinations. Treat Git-launched hooks,

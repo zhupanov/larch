@@ -45,7 +45,8 @@ pub enum AuditImplementEpicCommand {
 
 #[derive(Args)]
 pub struct CollectArgs {
-    /// The epic: `owner/repo#N`, `N` or `#N` in the origin repository, `group&IID`, or a URL.
+    /// The epic: `owner/repo#N`, `group&IID`, a URL, or a bare `N`, `#N` or
+    /// `&IID` resolved by `[larch-epics]` in `tools-config.toml`.
     #[arg(long)]
     pub epic: String,
     /// A new or empty directory for the report and its evidence.
@@ -111,10 +112,11 @@ fn recorded_epic(dir: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{} names no epic", dir.join("epic").display()))
 }
 
-/// The epic body's final state table; an unreadable one is a fault.
-fn final_state(text: Option<&str>, faults: &mut Vec<Fault>) -> Option<StateTable> {
-    match blocks::parse_state(text?) {
-        Ok(state) => Some(state.table),
+/// The epic body's final state table, read by the shared reader under
+/// protocol 2's rules (it reads both protocols' records); an unreadable one is a fault.
+fn final_state(body: &str, faults: &mut Vec<Fault>) -> Option<StateTable> {
+    match blocks::read_state(body, 2) {
+        Ok(state) => state.map(|read| read.state.table),
         Err(why) => {
             faults.push(Fault {
                 session: "-".to_owned(),
@@ -185,7 +187,7 @@ pub fn collect(args: &CollectArgs) -> Verb {
         forge: kind.as_str().to_owned(),
         open: view.open,
         url: view.url,
-        state: final_state(state_text.as_deref(), &mut unattributed),
+        state: final_state(&view.body, &mut unattributed),
         has_plan: plan_text.is_some(),
     };
     let gathered = gather(&comments);
@@ -260,7 +262,7 @@ pub fn rounds_verb(args: &RoundsArgs) -> Verb {
         return Err(format!("`{}` is not a step name", args.step));
     }
     let epic = recorded_epic(&args.dir)?;
-    let state = blocks::parse_state(&read(&args.dir.join("state.md"))?)?;
+    let state = blocks::parse_state_for(&read(&args.dir.join("state.md"))?, 2)?;
     let pr = state
         .table
         .get(&args.step)

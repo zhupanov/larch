@@ -22,10 +22,10 @@ pub use model::{
     GitLabIssueLinkType, GitLabJob, GitLabLabel, GitLabLinkedIssue, GitLabLinkedWorkItem,
     GitLabMember, GitLabMergeMethod, GitLabMergeRequest, GitLabMergeRequestVersion,
     GitLabMergeStatusClass, GitLabNamespaceKind, GitLabNote, GitLabPipeline, GitLabProject,
-    GitLabProjectNamespace, GitLabProtectedBranch, GitLabResourceId, GitLabSquashOption,
-    GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabStatus, GitLabUser, GitLabWorkItem,
-    GitLabWorkItemChild, GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate,
-    classify_failure_reason,
+    GitLabProjectNamespace, GitLabProtectedBranch, GitLabRepositoryFile, GitLabResourceId,
+    GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabStatus,
+    GitLabUser, GitLabWorkItem, GitLabWorkItemChild, GitLabWorkItemState, GitLabWorkItemType,
+    GitLabWorkItemUpdate, classify_failure_reason,
 };
 pub use reference::{
     GitLabLabelId, GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabReferenceError,

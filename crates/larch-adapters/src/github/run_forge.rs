@@ -17,10 +17,12 @@ use larch_core::{
     implement_epic::{
         ci::{Check, CheckState, Conclusion, github_infra},
         forge::{
-            Approvals, Branch, ChangeRequest, ChangeState, Closer, Comment, EpicView, Failure,
-            FailureKind, ForgeKind, Issue, MergeResult, Mergeability, RebaseResult, RebaseWait,
-            RepoSettings, Review, ReviewKind, SourceClone, SquashPolicy, UpdateResult,
+            AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
+            Comment, EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
+            RebaseResult, RebaseWait, RepoSettings, Review, ReviewKind, SourceClone, SquashPolicy,
+            UpdateResult, cached_account,
         },
+        identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
         ops::ChildStatus,
         settings::MergeMethod,
@@ -32,17 +34,25 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::{Ready, ready},
+    sync::OnceLock,
 };
 
 /// Authors GitHub counts as having write access.
 const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 /// Pages read from a paginated list.
 const PAGES: usize = 10;
+/// The most changed files GitHub lists in a comparison.
+const COMPARE_FILES: usize = 300;
+
+/// Trees read in one identity, by tree-ish.
+type Trees = BTreeMap<String, Value>;
 
 /// The GitHub run forge.
 pub struct GitHubRunForge<'a> {
     service: &'a OctocrabGitHubService,
     cancellation: &'a dyn ProcessCancellation,
+    /// The run's account, read once.
+    account: OnceLock<Account>,
 }
 
 /// The operator invoked `/implement-epic`; being given the epic is approval
@@ -159,6 +169,7 @@ pub fn issue_view(value: &Value) -> Issue {
     let title = text(value, "title");
     let trusted = TRUSTED_ASSOCIATIONS.contains(&text(value, "author_association").as_str());
     Issue {
+        author: value.get("user").and_then(account),
         reference,
         status: title_status(&title, open),
         title,
@@ -174,6 +185,101 @@ pub fn issue_view(value: &Value) -> Issue {
         author_trusted: trusted,
         editor_trusted: trusted,
     }
+}
+
+/// An account from a REST user object (`id`, `login`) or a GraphQL actor
+/// (`databaseId`, `login`). `None` when the forge names no one: a null or
+/// incomplete user, or the `ghost` that stands for a deleted account.
+#[must_use]
+pub fn account(user: &Value) -> Option<Account> {
+    let login = user.get("login").and_then(Value::as_str)?;
+    let id = user
+        .get("id")
+        .or_else(|| user.get("databaseId"))
+        .and_then(Value::as_u64)?;
+    (!login.is_empty() && login != "ghost").then(|| Account {
+        id: id.to_string(),
+        login: login.to_owned(),
+    })
+}
+
+/// The tier of a `collaborators/{login}/permission` answer: the higher of
+/// its `role_name` and the user's permission flags. The top-level
+/// `permission` field is not read: it reports the `maintain` role as `write`.
+#[must_use]
+pub fn permission_tier(answer: &Value) -> AccessTier {
+    let role = match text(answer, "role_name").as_str() {
+        "admin" => AccessTier::Admin,
+        "maintain" => AccessTier::Maintain,
+        "write" => AccessTier::Write,
+        "triage" | "read" => AccessTier::Read,
+        _ => AccessTier::None,
+    };
+    let flag = |name: &str| {
+        answer
+            .pointer(&format!("/user/permissions/{name}"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let flags = if flag("admin") {
+        AccessTier::Admin
+    } else if flag("maintain") {
+        AccessTier::Maintain
+    } else if flag("push") {
+        AccessTier::Write
+    } else if flag("triage") || flag("pull") {
+        AccessTier::Read
+    } else {
+        AccessTier::None
+    };
+    role.max(flags)
+}
+
+/// The distinct editors of an issue's `userContentEdits` nodes, oldest edit
+/// first, each once.
+///
+/// GitHub also keeps the issue's original body as a node, edited at the
+/// issue's `created` time by its author. That node is no edit, so it is skipped.
+///
+/// # Errors
+/// An edit whose editor GitHub does not name: the caller could never show
+/// that editor to be trusted.
+pub fn content_editors(created: &str, nodes: &[Value]) -> Result<Vec<Account>, Failure> {
+    let mut nodes = nodes
+        .iter()
+        .filter(|node| text(node, "editedAt") != created)
+        .collect::<Vec<_>>();
+    nodes.sort_by_key(|node| text(node, "editedAt"));
+    let mut editors: Vec<Account> = Vec::new();
+    for node in nodes {
+        let editor = node.get("editor").and_then(account).ok_or_else(|| {
+            failure(
+                FailureKind::Other,
+                "an edit of the issue names no editor GitHub still knows",
+            )
+        })?;
+        if !editors.contains(&editor) {
+            editors.push(editor);
+        }
+    }
+    Ok(editors)
+}
+
+/// The repository a PR's branch lives in; `None` when its fork was deleted.
+#[must_use]
+pub fn source_project(pull: &Value) -> Option<String> {
+    pull.pointer("/head/repo/full_name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// A PR's size from its REST answer; `None` when either figure is missing.
+#[must_use]
+pub fn change_size_of(pull: &Value) -> Option<ChangeSize> {
+    Some(ChangeSize {
+        additions: pull.get("additions")?.as_u64()?,
+        deletions: pull.get("deletions")?.as_u64()?,
+    })
 }
 
 /// The last editor's login in an issue's GraphQL answer, if it was edited.
@@ -355,6 +461,7 @@ impl<'a> GitHubRunForge<'a> {
         Self {
             service,
             cancellation,
+            account: OnceLock::new(),
         }
     }
 
@@ -592,6 +699,10 @@ impl<'a> GitHubRunForge<'a> {
                     .to_owned(),
                 head,
                 base,
+                base_commit: value
+                    .pointer("/base/sha")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 draft: value.get("draft").and_then(Value::as_bool).unwrap_or(false),
                 merge_commit: (state == ChangeState::Merged)
                     .then(|| text(&value, "merge_commit_sha")),
@@ -618,6 +729,7 @@ impl<'a> GitHubRunForge<'a> {
                 squash: None,
                 squash_on_merge: None,
                 checking: false,
+                source_project: source_project(&value),
             },
             value,
         ))
@@ -858,6 +970,65 @@ pub fn merge_result(status: u16, message: &str, sha: &str) -> MergeResult {
         (405, _) if lower.contains("not allowed") => MergeResult::MethodNotAllowed,
         (405, Some(kind)) => MergeResult::ReviewRequired(Review::new(kind, message)),
         _ => MergeResult::Conflict(message.to_owned()),
+    }
+}
+
+impl GitHubRunForge<'_> {
+    /// A tree as read, from the cache when read before in this identity.
+    /// A truncated answer is an error.
+    async fn tree(
+        &self,
+        project: &str,
+        tree_ish: &str,
+        trees: &mut Trees,
+    ) -> Result<Value, Failure> {
+        if let Some(tree) = trees.get(tree_ish) {
+            return Ok(tree.clone());
+        }
+        let tree = self
+            .get(&format!("/repos/{project}/git/trees/{tree_ish}"))
+            .await?;
+        if tree.get("truncated").and_then(Value::as_bool) == Some(true) {
+            return Err(failure(
+                FailureKind::Other,
+                format!("GitHub truncated the tree {tree_ish}"),
+            ));
+        }
+        trees.insert(tree_ish.to_owned(), tree.clone());
+        Ok(tree)
+    }
+
+    /// The `(mode, blob)` of `path` at `tree_ish`, walked from the root tree.
+    async fn entry(
+        &self,
+        project: &str,
+        tree_ish: &str,
+        path: &str,
+        trees: &mut Trees,
+    ) -> Result<Option<(String, String)>, Failure> {
+        let mut tree = self.tree(project, tree_ish, trees).await?;
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let last = parts.peek().is_none();
+            let found = tree
+                .get("tree")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|entry| {
+                    entry.get("path").and_then(Value::as_str) == Some(part)
+                        && (last || entry.get("type").and_then(Value::as_str) == Some("tree"))
+                })
+                .cloned();
+            let Some(found) = found else {
+                return Ok(None);
+            };
+            if last {
+                return Ok(Some((text(&found, "mode"), text(&found, "sha"))));
+            }
+            tree = self.tree(project, &text(&found, "sha"), trees).await?;
+        }
+        Ok(None)
     }
 }
 
@@ -1135,6 +1306,156 @@ impl GitHubRunForge<'_> {
             .collect())
     }
 
+    async fn compare(&self, project: &str, from: &str, head: &str) -> Result<Comparison, Failure> {
+        let compare = self
+            .get(&format!("/repos/{project}/compare/{from}...{head}"))
+            .await?;
+        let listed = compare
+            .get("files")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| failure(FailureKind::Other, "the GitHub comparison sent no files"))?;
+        if listed.len() >= COMPARE_FILES {
+            return Err(failure(
+                FailureKind::Other,
+                format!(
+                    "the GitHub comparison lists {} files and may be cut short",
+                    listed.len()
+                ),
+            ));
+        }
+        let merge_base = compare
+            .pointer("/merge_base_commit/sha")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                failure(
+                    FailureKind::Other,
+                    "the GitHub comparison has no merge base",
+                )
+            })?
+            .to_owned();
+        let mut trees = Trees::new();
+        let mut files = Vec::with_capacity(listed.len());
+        for file in &listed {
+            let status = text(file, "status");
+            let new_path = text(file, "filename");
+            let old_path = file
+                .get("previous_filename")
+                .and_then(Value::as_str)
+                .map_or_else(|| new_path.clone(), str::to_owned);
+            let new = status == "added";
+            let deleted = status == "removed";
+            let old = if new {
+                None
+            } else {
+                self.entry(project, &merge_base, &old_path, &mut trees)
+                    .await?
+            };
+            let current = if deleted {
+                None
+            } else {
+                self.entry(project, head, &new_path, &mut trees).await?
+            };
+            let mode = |entry: &Option<(String, String)>| {
+                entry
+                    .as_ref()
+                    .map_or_else(|| "0".to_owned(), |(mode, _)| mode.clone())
+            };
+            let blob = if deleted {
+                old.as_ref().map(|(_, sha)| sha.clone())
+            } else {
+                file.get("sha")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| current.as_ref().map(|(_, sha)| sha.clone()))
+            };
+            files.push(CompareFile {
+                old_mode: mode(&old),
+                new_mode: mode(&current),
+                new,
+                deleted,
+                renamed: status == "renamed",
+                patch: file
+                    .get("patch")
+                    .and_then(Value::as_str)
+                    .map_or(Patch::Collapsed, |patch| {
+                        Patch::Text(patch.as_bytes().to_vec())
+                    }),
+                blob: blob.filter(|blob| !blob.is_empty()),
+                old_path,
+                new_path,
+            });
+        }
+        Ok(Comparison {
+            merge_base: Some(merge_base),
+            files,
+        })
+    }
+
+    async fn merge_base(
+        &self,
+        project: &str,
+        left: &str,
+        right: &str,
+    ) -> Result<Option<String>, Failure> {
+        match self
+            .get(&format!("/repos/{project}/compare/{left}...{right}"))
+            .await
+        {
+            Ok(compare) => Ok(compare
+                .pointer("/merge_base_commit/sha")
+                .and_then(Value::as_str)
+                .map(str::to_owned)),
+            Err(error) if error.kind == FailureKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn blob_id(
+        &self,
+        project: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Option<String>, Failure> {
+        Ok(self
+            .entry(project, git_ref, path, &mut Trees::new())
+            .await?
+            .map(|(_, sha)| sha)
+            .filter(|sha| !sha.is_empty()))
+    }
+
+    async fn raw_file(
+        &self,
+        project: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        let Some((_, sha)) = self
+            .entry(project, git_ref, path, &mut Trees::new())
+            .await?
+        else {
+            return Ok(None);
+        };
+        let blob = self
+            .get(&format!("/repos/{project}/git/blobs/{sha}"))
+            .await?;
+        let content = text(&blob, "content");
+        if text(&blob, "encoding") != "base64" {
+            return Ok(Some(content.into_bytes()));
+        }
+        base64_content(&content)
+            .map(Some)
+            .ok_or_else(|| failure(FailureKind::Other, "a GitHub blob is not base64"))
+    }
+
+    async fn rebuild_patch(
+        &self,
+        old: Option<&[u8]>,
+        new: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Failure> {
+        crate::git::rebuild_patch(old, new, self.cancellation).await
+    }
+
     async fn checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
         self.all_checks(project, sha).await
     }
@@ -1325,6 +1646,87 @@ impl GitHubRunForge<'_> {
             .filter(|tag| tag.pointer("/commit/sha").and_then(Value::as_str) == Some(sha))
             .map(|tag| text(tag, "name"))
             .collect())
+    }
+
+    async fn current_user(&self) -> Result<Account, Failure> {
+        cached_account(&self.account, async {
+            let user = self.get("/user").await?;
+            account(&user).ok_or_else(|| failure(FailureKind::Other, "GET /user named no account"))
+        })
+        .await
+    }
+
+    async fn access_level(&self, project: &str, account: &Account) -> Result<AccessTier, Failure> {
+        let repository = repository(project)?;
+        if account.login.is_empty() || account.login.contains(['/', '?', '#', '%']) {
+            return Err(failure(
+                FailureKind::Rejected,
+                format!("`{}` is no GitHub login", account.login),
+            ));
+        }
+        let answer = self
+            .get(&route(
+                &repository,
+                &format!("collaborators/{}/permission", account.login),
+            ))
+            .await?;
+        Ok(permission_tier(&answer))
+    }
+
+    async fn issue_editors(&self, issue: &str) -> Result<Vec<Account>, Failure> {
+        let (repository, number) = parts(issue)?;
+        let query = "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){issue(number:$n){createdAt userContentEdits(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{editedAt editor{login ... on User{databaseId} ... on Bot{databaseId}}}}}}}";
+        let mut nodes = Vec::new();
+        let mut cursor = Value::Null;
+        for _ in 0..PAGES {
+            let variables =
+                json!({"o": repository.owner(), "r": repository.name(), "n": number, "c": cursor});
+            let data = self.graphql(query, variables).await?;
+            let edits = data
+                .pointer("/repository/issue/userContentEdits")
+                .filter(|edits| !edits.is_null())
+                .ok_or_else(|| failure(FailureKind::NotFound, format!("{issue} has no edits")))?;
+            let created = data
+                .pointer("/repository/issue/createdAt")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    failure(FailureKind::Other, format!("{issue} has no creation time"))
+                })?;
+            nodes.extend(
+                edits
+                    .get("nodes")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| failure(FailureKind::Other, "an edits page is no list"))?
+                    .iter()
+                    .cloned(),
+            );
+            if !edits
+                .pointer("/pageInfo/hasNextPage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return content_editors(created, &nodes);
+            }
+            cursor = edits
+                .pointer("/pageInfo/endCursor")
+                .cloned()
+                .filter(Value::is_string)
+                .ok_or_else(|| failure(FailureKind::Other, "an edits page has no cursor"))?;
+        }
+        Err(failure(
+            FailureKind::Other,
+            format!("{issue} has more edits than larch reads"),
+        ))
+    }
+
+    async fn change_size(&self, change: &str) -> Result<Option<ChangeSize>, Failure> {
+        let (repository, number) = parts(change)?;
+        Ok(self
+            .get(&route(&repository, &format!("pulls/{number}")))
+            .await
+            .ok()
+            .as_ref()
+            .and_then(change_size_of))
     }
 }
 
