@@ -166,15 +166,18 @@ pub fn prepare(
     template: &str,
     scratch: &Path,
 ) -> Result<Vec<String>, String> {
+    // This loop's last session, from its own ledger: under protocol 2 the
+    // new number can jump past numbers other loops took in the transcript.
+    let last = sessions(dir);
     let session = transcript.map_or_else(
-        || sessions(dir) + 1,
+        || last + 1,
         |path| {
             let descriptions = agent_descriptions(&session_dir_of(path));
-            next_session(sessions(dir), descriptions.iter().map(String::as_str))
+            next_session(last, descriptions.iter().map(String::as_str))
         },
     );
     let continuation = match given {
-        Some(path) if session == 1 => path.display().to_string(),
+        Some(path) if last == 0 => path.display().to_string(),
         _ => {
             let next = read(dir, "next-continuation").trim().to_owned();
             if next.is_empty() {
@@ -191,7 +194,7 @@ pub fn prepare(
     } else {
         "none".to_owned()
     };
-    let previous = read(dir, &format!("session-{}.md", session.saturating_sub(1)));
+    let previous = read(dir, &format!("session-{last}.md"));
     let spend = ["spend ", "finished ", "started "]
         .iter()
         .map(|prefix| {

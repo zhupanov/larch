@@ -277,6 +277,64 @@ mod transcript_tests {
         assert_eq!(printed[1], "session 2", "{printed:?}");
     }
 
+    #[test]
+    fn a_jumped_session_number_keeps_the_given_continuation_and_the_last_spend() {
+        let world = world(ForgeKind::GitHub);
+        let transcript = world.claude_session(ID);
+        let session_dir = transcript.with_extension("");
+        for (id, number) in [("a", 1), ("b", 2), ("c", 3)] {
+            agent(&session_dir, id, &format!("session {number}"));
+        }
+        let template = "Session {{session}}.\n";
+        let given = world.scratch().join("continuation.md");
+
+        // An empty ledger is this loop's first pass, whatever the number.
+        let first = world.scratch().join("first");
+        fs::create_dir_all(&first).expect("first");
+        fs::write(first.join("next-continuation"), "epic\n").expect("next");
+        let printed = prepare(
+            &first,
+            2,
+            "o/r#1",
+            Some(&transcript),
+            Some(&given),
+            "steps none",
+            template,
+            &first,
+        )
+        .expect("prepare");
+        assert_eq!(printed[2], "session 4", "{printed:?}");
+        assert_eq!(
+            printed[3],
+            format!("continuation {}", given.display()),
+            "{printed:?}"
+        );
+
+        // The spend comes from this loop's last session, not the number below.
+        let later = world.scratch().join("later");
+        fs::create_dir_all(&later).expect("later");
+        fs::write(later.join("sessions"), "1\n").expect("ledger");
+        fs::write(
+            later.join("session-1.md"),
+            "spend 12.50\nfinished 2\nstarted 3\n",
+        )
+        .expect("hand-back");
+        let printed = prepare(
+            &later,
+            2,
+            "o/r#1",
+            Some(&transcript),
+            Some(&given),
+            "steps none",
+            template,
+            &later,
+        )
+        .expect("prepare");
+        assert_eq!(printed[2], "session 4", "{printed:?}");
+        assert_eq!(printed[3], "continuation epic", "{printed:?}");
+        assert_eq!(printed[6], "spend 12.50 2 3", "{printed:?}");
+    }
+
     fn priced_refusal(world: &World, transcript: &Path) -> String {
         world
             .run
