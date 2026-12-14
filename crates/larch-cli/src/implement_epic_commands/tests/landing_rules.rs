@@ -45,7 +45,7 @@ mod landing_rules_tests {
         step.head = vec!["abcdef1".to_owned()];
         world
             .run
-            .save_table(&StateTable { steps: vec![step] })
+            .save_table(&StateTable::new(vec![step]))
             .expect("table");
         (world, pr)
     }

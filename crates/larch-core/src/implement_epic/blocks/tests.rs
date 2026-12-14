@@ -15,9 +15,12 @@ mod blocks_tests {
         c.note = "split from 1".to_owned();
         let mut d = Step::new("4", StepKind::Issue, None);
         d.state = StepState::Dropped;
-        StateTable {
-            steps: vec![a, b, c, d],
+        let mut table = StateTable::new(vec![a, b, c, d]);
+        // As protocol 1 reads them: it has no `decided_alone`.
+        for step in &mut table.steps {
+            step.decided_alone = None;
         }
+        table
     }
 
     #[test]
@@ -184,15 +187,16 @@ mod blocks_tests {
 
     #[test]
     fn the_state_protocol_line_is_read_and_an_unknown_one_refused() {
-        let state = DurableState {
+        let mut state = DurableState {
             table: table(),
             ..DurableState::default()
         };
+        state.table.protocol = 2;
         assert_eq!(render_state_for(&state, 1), render_state(&state));
         let two = render_state_for(&state, 2);
         assert!(two.starts_with("Protocol: 2\n"), "{two}");
         assert_eq!(state_protocol(&two), Ok(2));
-        assert_eq!(parse_state(&two), Ok(state.clone()));
+        assert_eq!(parse_state_for(&two, 2), Ok(state.clone()));
         assert_eq!(state_protocol(&render_state(&state)), Ok(1));
         assert_eq!(state_protocol(&format!("<!-- hidden -->\n{two}")), Ok(2));
         assert_eq!(

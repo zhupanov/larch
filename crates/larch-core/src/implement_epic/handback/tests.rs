@@ -47,7 +47,7 @@ mod handback_tests {
         step.state = StepState::Doing;
         step.rounds = 3;
         step.red_after = 1;
-        StateTable { steps: vec![step] }
+        StateTable::new(vec![step])
     }
 
     fn lists() -> RunLists {

@@ -673,11 +673,7 @@ pub async fn land(
     let unmet: Vec<&str> = step
         .merge_after
         .iter()
-        .filter(|other| {
-            table
-                .get(other)
-                .is_none_or(|other| !other.state.is_landed())
-        })
+        .filter(|item| !table.freed(item))
         .map(String::as_str)
         .collect();
     if !unmet.is_empty() {
