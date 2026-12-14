@@ -5,10 +5,10 @@
 //! out at the step's last unmerged PR's branch. Every other unmerged PR's
 //! branch is a local branch read from the PR's own project: tracking `origin`
 //! when that is the cloned project, else fetched untracked from a remote
-//! `project-<n>`, `n` counting the other projects in order of appearance. A
-//! fork PR's branch is read from the PR's own project, since the forge
-//! interface reports no source project, so a fork's branch fails the call
-//! rather than clone the wrong code.
+//! `project-<n>`, `n` counting the other projects in order of appearance. The
+//! forge reports a PR's source project, but a fork PR's branch is still read
+//! from the PR's own project, so the call fails or takes that project's
+//! branch of the same name.
 
 use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge};
 use larch_adapters::{
