@@ -10,9 +10,12 @@ use crate::{
 };
 use larch_adapters::{github::GitHubRunForge, gitlab::GitLabRunForge};
 use larch_core::{
+    EPIC_GROUP_URL_FIELD, EPICS_TABLE, EpicGroup, EpicHomes, GitHubRepositoryRef,
+    STORAGE_CONFIG_RELPATH,
     forge::{EpicRef, Forge},
-    gitlab::GitLabLifecycleConfig,
+    gitlab::{GitLabHost, GitLabLifecycleConfig},
     implement_epic::forge::RunForge,
+    read_epic_homes,
 };
 use std::{
     env,
@@ -116,23 +119,94 @@ pub fn with_forge<T>(
     }
 }
 
-/// The issue number of a bare epic argument, `<n>` or `#<n>`.
+/// The issue number of a bare epic argument, `<n>` or `#<n>`, in the loose
+/// form accepted before `[larch-epics]` existed (a leading zero allowed).
 fn bare_epic_number(text: &str) -> Option<&str> {
     let number = text.strip_prefix('#').unwrap_or(text);
     (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(number)
 }
 
-/// Normalize an epic argument: `owner/repo#n`, `<n>` or `#<n>` in the current
-/// GitHub repository, `group&iid`, or a URL of either.
+/// A bare epic argument: `<n>`, `#<n>` or `&<n>`, `<n>` positive with no
+/// sign and no leading zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Bare<'a> {
+    Plain(&'a str),
+    Hash(&'a str),
+    Amp(&'a str),
+}
+
+impl<'a> Bare<'a> {
+    fn parse(text: &'a str) -> Option<Self> {
+        let (number, form): (&str, fn(&'a str) -> Self) = match text.as_bytes().first() {
+            Some(b'#') => (&text[1..], Self::Hash),
+            Some(b'&') => (&text[1..], Self::Amp),
+            _ => (text, Self::Plain),
+        };
+        let strict = number
+            .as_bytes()
+            .first()
+            .is_some_and(|first| *first != b'0')
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+            && number.parse::<u64>().is_ok();
+        strict.then(|| form(number))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CHECKOUT: std::cell::RefCell<Option<(std::path::PathBuf, Option<String>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Normalize this thread's epic arguments as if run from a checkout at
+/// `root` whose GitHub origin repository is `origin`.
+#[cfg(test)]
+pub fn set_test_checkout(checkout: Option<(std::path::PathBuf, Option<String>)>) {
+    TEST_CHECKOUT.with(|slot| *slot.borrow_mut() = checkout);
+}
+
+/// Normalize an epic argument: `owner/repo#n`, `group&iid`, a URL of either,
+/// or a bare `<n>`, `#<n>` or `&<n>`, which resolves by the checkout's
+/// `[larch-epics]` table and otherwise in the current GitHub repository.
+///
+/// The table is read and validated first, before any forge call, whatever
+/// the argument.
 ///
 /// # Errors
-/// Refuses anything else.
+/// Refuses an invalid table, and any argument the rules refuse.
 pub fn normalize_epic(text: &str) -> Result<String, String> {
+    let gitlab_host = || current_gitlab_origin().map(|origin| origin.host);
+    #[cfg(test)]
+    if let Some((root, origin)) = TEST_CHECKOUT.with(|slot| slot.borrow().clone()) {
+        let homes = read_epic_homes(&root).map_err(|error| error.to_string())?;
+        return resolve_epic(text, &homes, || origin, gitlab_host);
+    }
+    let homes = crate::implement_commit_route_commands::repo_root_toplevel()
+        .map(|root| read_epic_homes(&root))
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    resolve_epic(
+        text,
+        &homes,
+        crate::github_repository_resolution::ambient_repo,
+        gitlab_host,
+    )
+}
+
+/// Resolve an epic argument against validated `[larch-epics]` keys, the
+/// checkout's GitHub origin repository and its GitLab origin host.
+fn resolve_epic(
+    text: &str,
+    homes: &EpicHomes,
+    origin_repo: impl FnOnce() -> Option<String>,
+    gitlab_host: impl Fn() -> Option<GitLabHost>,
+) -> Result<String, String> {
     let text = text.trim();
     if text.starts_with("https://") || text.starts_with("http://") {
         let forge = if text.contains("/-/") {
-            let origin = current_gitlab_origin().ok_or("a GitLab URL needs a GitLab origin")?;
-            Forge::GitLab(origin.host)
+            let host = gitlab_host().ok_or("a GitLab URL needs a GitLab origin")?;
+            Forge::GitLab(host)
         } else {
             Forge::GitHub
         };
@@ -140,10 +214,52 @@ pub fn normalize_epic(text: &str) -> Result<String, String> {
             .map(|epic| epic.to_string())
             .map_err(|error| error.to_string());
     }
+    let in_origin = |number: &str| {
+        origin_repo()
+            .map(|repo| format!("{repo}#{number}"))
+            .ok_or_else(|| "cannot resolve the origin repository for a bare epic number".to_owned())
+    };
+    let in_repo = |repo: &GitHubRepositoryRef, number: &str| {
+        format!("{}/{}#{number}", repo.owner(), repo.name())
+    };
+    let in_group = |group: &EpicGroup, number: &str| -> Result<String, String> {
+        let origin = gitlab_host().ok_or("a GitLab epic needs a GitLab origin")?;
+        if origin != group.host {
+            return Err(format!(
+                "`{text}` resolves to a GitLab group on {}, but the checkout's GitLab origin is on {origin}",
+                group.host
+            ));
+        }
+        Ok(format!("{}&{number}", group.group))
+    };
+    if let Some(bare) = Bare::parse(text) {
+        return match (bare, &homes.repo, &homes.group) {
+            (Bare::Hash(number), Some(repo), _) | (Bare::Plain(number), Some(repo), None) => {
+                Ok(in_repo(repo, number))
+            }
+            (Bare::Hash(number), None, _) | (Bare::Plain(number), None, None) => in_origin(number),
+            (Bare::Amp(number), _, Some(group)) | (Bare::Plain(number), None, Some(group)) => {
+                in_group(group, number)
+            }
+            (Bare::Amp(number), _, None) => Err(format!(
+                "`&{number}` needs {EPIC_GROUP_URL_FIELD} under [{EPICS_TABLE}] in {STORAGE_CONFIG_RELPATH}"
+            )),
+            (Bare::Plain(number), Some(repo), Some(group)) => Err(format!(
+                "`{number}` is ambiguous with both keys of [{EPICS_TABLE}] set: write `#{number}` \
+                 for {}/{} or `&{number}` for {}",
+                repo.owner(),
+                repo.name(),
+                group.group
+            )),
+        };
+    }
     if let Some(number) = bare_epic_number(text) {
-        let repo = crate::github_repository_resolution::ambient_repo()
-            .ok_or("cannot resolve the origin repository for a bare epic number")?;
-        return Ok(format!("{repo}#{number}"));
+        if homes.repo.is_some() || homes.group.is_some() {
+            return Err(format!(
+                "`{text}` is not an epic reference: a bare epic number is positive with no leading zero"
+            ));
+        }
+        return in_origin(number);
     }
     let gitlab = larch_core::gitlab::GitLabReference::parse(text).is_ok() && text.contains('&');
     let github = larch_core::implement_epic::table::is_issue_ref(text);
@@ -156,7 +272,33 @@ pub fn normalize_epic(text: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::bare_epic_number;
+    use super::{Bare, bare_epic_number, resolve_epic};
+    use larch_core::{EpicHomes, GitHubRepositoryRef, gitlab::GitLabHost};
+
+    const EXAMPLE: &str = "gitlab.example.com";
+
+    fn homes(repo: bool, group: bool) -> EpicHomes {
+        EpicHomes {
+            repo: repo.then(|| GitHubRepositoryRef::new("acme", "planning").expect("repo")),
+            group: group.then(|| {
+                larch_core::parse_epic_group_url("https://gitlab.example.com/groups/acme/tools/")
+                    .expect("group")
+            }),
+        }
+    }
+
+    fn resolve_on(text: &str, homes: &EpicHomes, gitlab: Option<&str>) -> Result<String, String> {
+        resolve_epic(
+            text,
+            homes,
+            || Some("acme/widgets".to_owned()),
+            || gitlab.map(|host| GitLabHost::parse(host).expect("host")),
+        )
+    }
+
+    fn resolve(text: &str, homes: &EpicHomes) -> Result<String, String> {
+        resolve_on(text, homes, Some(EXAMPLE))
+    }
 
     #[test]
     fn a_bare_epic_number_may_lead_with_one_hash() {
@@ -167,5 +309,107 @@ mod tests {
         assert_eq!(bare_epic_number("##42"), None);
         assert_eq!(bare_epic_number("#4x"), None);
         assert_eq!(bare_epic_number("o/r#42"), None);
+    }
+
+    #[test]
+    fn bare_forms_are_positive_with_no_sign_and_no_leading_zero() {
+        assert_eq!(Bare::parse("42"), Some(Bare::Plain("42")));
+        assert_eq!(Bare::parse("#42"), Some(Bare::Hash("42")));
+        assert_eq!(Bare::parse("&7"), Some(Bare::Amp("7")));
+        for text in [
+            "0", "042", "#0", "&07", "+4", "-4", "&", "#", "", "o/r#4", "g&4", "4&",
+        ] {
+            assert_eq!(Bare::parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn with_no_table_every_argument_resolves_as_before() {
+        let none = EpicHomes::default();
+        assert_eq!(resolve("42", &none).as_deref(), Ok("acme/widgets#42"));
+        assert_eq!(resolve("#42", &none).as_deref(), Ok("acme/widgets#42"));
+        assert_eq!(resolve("042", &none).as_deref(), Ok("acme/widgets#042"));
+        assert_eq!(resolve(" 42 ", &none).as_deref(), Ok("acme/widgets#42"));
+        assert!(resolve("nope", &none).is_err());
+    }
+
+    #[test]
+    fn epic_repo_takes_bare_numbers_to_github() {
+        let repo = homes(true, false);
+        assert_eq!(resolve("42", &repo).as_deref(), Ok("acme/planning#42"));
+        assert_eq!(resolve("#42", &repo).as_deref(), Ok("acme/planning#42"));
+        let error = resolve("&7", &repo).expect_err("no group");
+        assert!(
+            error.contains("`&7` needs epic_group_url under [larch-epics] in tools-config.toml"),
+            "{error}"
+        );
+        assert!(
+            resolve("042", &repo)
+                .expect_err("loose")
+                .contains("no leading zero")
+        );
+    }
+
+    #[test]
+    fn epic_group_url_takes_bare_numbers_to_gitlab() {
+        let group = homes(false, true);
+        assert_eq!(resolve("7", &group).as_deref(), Ok("acme/tools&7"));
+        assert_eq!(resolve("&7", &group).as_deref(), Ok("acme/tools&7"));
+        assert_eq!(resolve("#7", &group).as_deref(), Ok("acme/widgets#7"));
+    }
+
+    #[test]
+    fn both_keys_refuse_a_plain_number_and_keep_the_marked_forms() {
+        let both = homes(true, true);
+        let error = resolve("7", &both).expect_err("ambiguous");
+        assert_eq!(
+            error,
+            "`7` is ambiguous with both keys of [larch-epics] set: write `#7` for acme/planning or `&7` for acme/tools"
+        );
+        assert_eq!(resolve("#7", &both).as_deref(), Ok("acme/planning#7"));
+        assert_eq!(resolve("&7", &both).as_deref(), Ok("acme/tools&7"));
+    }
+
+    #[test]
+    fn a_group_on_another_host_or_with_no_gitlab_origin_is_refused() {
+        let group = homes(false, true);
+        let error = resolve_on("7", &group, Some("gitlab.other.com")).expect_err("host");
+        assert!(
+            error.contains(EXAMPLE) && error.contains("gitlab.other.com"),
+            "{error}"
+        );
+        let error = resolve_on("&7", &group, None).expect_err("no origin");
+        assert_eq!(error, "a GitLab epic needs a GitLab origin");
+    }
+
+    #[test]
+    fn full_references_ignore_the_table() {
+        for table in [
+            EpicHomes::default(),
+            homes(true, false),
+            homes(false, true),
+            homes(true, true),
+        ] {
+            assert_eq!(
+                resolve("acme/widgets#5", &table).as_deref(),
+                Ok("acme/widgets#5")
+            );
+            assert_eq!(
+                resolve("acme/tools&3", &table).as_deref(),
+                Ok("acme/tools&3")
+            );
+            assert_eq!(
+                resolve("https://github.com/acme/widgets/issues/5", &table).as_deref(),
+                Ok("acme/widgets#5")
+            );
+            assert_eq!(
+                resolve(
+                    "https://gitlab.example.com/groups/acme/tools/-/epics/3",
+                    &table
+                )
+                .as_deref(),
+                Ok("acme/tools&3")
+            );
+        }
     }
 }
