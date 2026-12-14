@@ -632,6 +632,10 @@ pub use storage::{
     repository_leaf_from_remote, require_enabled_storage, resolve_run_log_storage,
     validate_client_repo,
 };
+pub use storage::{
+    EPIC_GROUP_URL_FIELD, EPIC_REPO_FIELD, EPICS_TABLE, EpicGroup, EpicHomes, parse_epic_group_url,
+    read_epic_homes,
+};
 pub use telemetry::{Breadcrumb, JournalRecord, RecordError, RecordErrorKind};
 pub use test_shards::{
     TestShardMap, TestShardTiming, pack_test_shards, pack_test_shards_with_fixed_startup,

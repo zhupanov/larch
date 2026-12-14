@@ -291,6 +291,67 @@ verify the object migration, commit the new config, prewarm a cold v2 cache,
 then resume. Roll back by restoring the prior plugin release and old remote
 prefixes; old basename-keyed local cache and state remain untouched.
 
+### Where epics live
+
+By default a bare epic number given to `/implement-epic` or
+`/audit-implement-epic` names an issue of the checkout's own GitHub
+repository. A repository whose epics live elsewhere names that place in a
+`[larch-epics]` table of the same root `tools-config.toml`:
+
+```toml
+[larch-epics]
+epic_repo = "acme/planning"
+epic_group_url = "https://gitlab.example.com/acme/tools"
+```
+
+Both keys are optional. The table is separate from `[larch]` because every
+released larch refuses unknown `[larch]` keys, while it ignores tables it
+does not own. The file follows the same rules as for run-log storage: a
+regular, non-symlinked, readable, valid TOML file. A missing file or table
+leaves both keys unset.
+
+Validation is strict and runs before any forge call, whatever epic argument
+is given. `[larch-epics]` must be a table holding only these two keys, each a
+non-empty string:
+
+- `epic_repo` is a GitHub `owner/repo`.
+- `epic_group_url` is `https://<host>/<group path>` or
+  `https://<host>/groups/<group path>`, with one optional trailing `/`. It
+  takes no user name or password, no query, no fragment, and no `/-/`
+  segment. Subgroups are allowed. A port is accepted where larch's GitLab
+  host parser accepts one.
+
+Anything else refuses the command with exit 1 and names the key.
+
+The bare forms are `<n>`, `#<n>`, and `&<n>`, where `<n>` is a positive
+number with no sign and no leading zero. `#` always means GitHub and `&`
+always means GitLab:
+
+| Argument | `epic_repo` | `epic_group_url` | Resolves to |
+|---|---|---|---|
+| `#<n>` | set | any | `<epic_repo>#<n>` |
+| `#<n>` | unset | any | `<origin repo>#<n>` |
+| `&<n>` | any | set | `<group path>&<n>` |
+| `&<n>` | any | unset | refused: needs `epic_group_url` |
+| `<n>` | set | unset | `<epic_repo>#<n>` |
+| `<n>` | unset | set | `<group path>&<n>` |
+| `<n>` | set | set | refused as ambiguous: write `#<n>` or `&<n>` |
+| `<n>` | unset | unset | `<origin repo>#<n>` |
+
+A full reference (`owner/repo#<n>`, `group&<iid>`, or a GitHub or GitLab
+URL) ignores the table. With either key set, a loose bare number such as
+`042` is refused; with neither key set it resolves as before.
+
+larch talks to the GitLab host of the checkout's `origin`. A bare argument
+that resolves through `epic_group_url` is refused when the URL's host differs
+from that host, and when the checkout has no GitLab origin.
+
+`start-run` prints the resolved reference in its `epic <ref> <forge>` line,
+and `loop-start` names the loop directory after it. Add or change the table
+between loops, not during one: a running loop's directory is named by the
+reference its first start resolved, so a bare argument that resolves
+elsewhere mid-loop starts a second loop.
+
 ### Google Application Default Credentials
 
 Google-backed Rust adapters use standard ADC. Operators may set
