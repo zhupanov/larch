@@ -529,13 +529,13 @@ impl<'a> GitHubRunForge<'a> {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned(),
+                // A deleted fork has no `head.repo`: the source is unknown
+                // (empty), so no stacked chain matches it.
                 source_project: value
                     .pointer("/head/repo/full_name")
                     .and_then(Value::as_str)
-                    .map_or_else(
-                        || format!("{}/{}", repository.owner(), repository.name()),
-                        str::to_owned,
-                    ),
+                    .unwrap_or("")
+                    .to_owned(),
                 head,
                 base,
                 base_commit: value

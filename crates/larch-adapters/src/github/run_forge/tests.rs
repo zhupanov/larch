@@ -188,7 +188,12 @@ mod github_run_forge_tests {
                         "labels": [], "html_url": "u"
                     }).to_string()),
                     ("GET", "/repos/o/r/pulls/7") => (200, json!({
-                        "state": "open", "merged": false, "head": {"sha": "abc1234", "ref": "b"},
+                        "state": "open", "merged": false, "head": {"sha": "abc1234", "ref": "b", "repo": null},
+                        "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
+                    }).to_string()),
+                    ("GET", "/repos/o/r/pulls/8") => (200, json!({
+                        "state": "open", "merged": false,
+                        "head": {"sha": "abc1234", "ref": "b", "repo": {"full_name": "o/r"}},
                         "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
                     }).to_string()),
                     ("GET", "/repos/o/r/compare/main...abc1234") => (200, json!({
@@ -235,6 +240,18 @@ mod github_run_forge_tests {
             "the base is ahead of the head"
         );
         assert_eq!(change.merge_base.as_deref(), Some("base123"));
+        assert_eq!(
+            change.source_project, "",
+            "a deleted fork's source is unknown, not the target"
+        );
+        assert_eq!(
+            forge
+                .read_change("o/r#8")
+                .await
+                .expect("change")
+                .source_project,
+            "o/r"
+        );
         let denied = forge
             .merge("o/r#7", "abc1234", MergeMethod::Squash)
             .await
