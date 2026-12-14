@@ -530,9 +530,9 @@ mod github_run_forge_tests {
             .block_on(editor_source_and_size_reads());
     }
 
-    async fn editor_source_and_size_reads() {
-        let cancellation = crate::runtime::Cancellation::new();
-        let (service, log) = scripted(vec![
+    /// The answers `editor_source_and_size_reads` is scripted with.
+    fn editor_source_and_size_answers() -> Vec<(&'static str, &'static str, u16, Value)> {
+        vec![
             (
                 "POST",
                 "/graphql",
@@ -599,7 +599,12 @@ mod github_run_forge_tests {
                 json!({"additions": 12, "deletions": 3}),
             ),
             ("GET", "/repos/o/r/pulls/8", 200, json!({"additions": null})),
-        ]);
+        ]
+    }
+
+    async fn editor_source_and_size_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(editor_source_and_size_answers());
         let forge = GitHubRunForge::new(&service, &cancellation);
         let editors = forge.issue_editors("o/r#7").await.expect("editors");
         assert_eq!(
