@@ -414,11 +414,13 @@ mod clone_tests {
     }
 
     /// Rule 8, the variant shipped: a fork PR's branch is read from the PR's
-    /// own project, where it is missing, so the call fails loudly.
+    /// own project, not from the fork that has it, so the call fails loudly.
     #[test]
     fn a_fork_pr_fails_loudly() {
         for kind in KINDS {
             let setup = setup(kind);
+            let owner = setup.app.split('/').next().expect("owner");
+            let _fork = setup.add_project(&format!("{owner}/fork"), "only-in-the-fork");
             let fork = setup.add(12, "only-in-the-fork", "main");
             let error = setup.run_clone(Some(&fork), None).expect_err("refused");
             assert!(
