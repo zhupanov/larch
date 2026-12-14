@@ -17,9 +17,10 @@ use larch_core::{
     implement_epic::{
         ci::{Check, CheckState, Conclusion, github_infra},
         forge::{
-            AccessTier, Account, Branch, ChangeRequest, ChangeSize, ChangeState, Closer, Comment,
-            EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
-            RepoSettings, UpdateResult, cached_account,
+            AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
+            Comment, EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
+            RebaseResult, RebaseWait, RepoSettings, Review, ReviewKind, SourceClone, SquashPolicy,
+            UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -32,6 +33,7 @@ use larch_core::{
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::{Ready, ready},
     sync::OnceLock,
 };
 
@@ -288,21 +290,92 @@ pub fn editor_login(data: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Map a PR's `mergeable_state` and review decision.
+/// Map a PR's `mergeable_state`, review decision, and whether a review
+/// thread is unresolved. An open thread is never an approval owed. A blocked
+/// PR with no review decision stays pending, as in protocol 1.
 #[must_use]
-pub fn mergeability(state: &str, review_decision: &str) -> Mergeability {
+pub fn mergeability(state: &str, review_decision: &str, open_thread: bool) -> Mergeability {
     match (state, review_decision) {
         ("clean" | "has_hooks" | "unstable", _) => Mergeability::Clean,
         ("behind", _) => Mergeability::Behind,
         ("dirty", _) => Mergeability::Conflict,
-        ("blocked", "REVIEW_REQUIRED") => {
-            Mergeability::ReviewRequired("a review is required".to_owned())
-        }
+        ("blocked", "REVIEW_REQUIRED") => Mergeability::ReviewRequired(Review::new(
+            if open_thread {
+                ReviewKind::Thread
+            } else {
+                ReviewKind::Approval
+            },
+            "a review is required",
+        )),
         ("blocked", "CHANGES_REQUESTED") => {
-            Mergeability::ReviewRequired("changes were requested".to_owned())
+            Mergeability::ReviewRequired(Review::new(ReviewKind::Changes, "changes were requested"))
         }
         _ => Mergeability::Pending,
     }
+}
+
+/// Whether a PR's GraphQL answer has an unresolved review thread.
+#[must_use]
+pub fn open_thread(data: &Value) -> bool {
+    data.pointer("/repository/pullRequest/reviewThreads/nodes")
+        .and_then(Value::as_array)
+        .is_some_and(|threads| {
+            threads
+                .iter()
+                .any(|thread| thread.get("isResolved").and_then(Value::as_bool) == Some(false))
+        })
+}
+
+/// A repository's squash policy: GitHub squashes only when the merge's
+/// method is squash.
+#[must_use]
+pub const fn squash_policy(squash: bool, merge: bool, rebase: bool) -> SquashPolicy {
+    match (squash, merge || rebase) {
+        (false, _) => SquashPolicy::Never,
+        (true, false) => SquashPolicy::Always,
+        (true, true) => SquashPolicy::DefaultOff,
+    }
+}
+
+/// Refuse a squash flag the method contradicts; a PR has no flag of its own.
+///
+/// # Errors
+/// A rejection for `Some(false)` with squash or `Some(true)` with another method.
+pub fn check_squash(method: MergeMethod, squash: Option<bool>) -> Result<(), Failure> {
+    match (method, squash) {
+        (MergeMethod::Squash, Some(false)) => Err(failure(
+            FailureKind::Rejected,
+            "a squash merge cannot keep its commits",
+        )),
+        (MergeMethod::Merge | MergeMethod::Rebase, Some(true)) => Err(failure(
+            FailureKind::Rejected,
+            format!("a {} merge cannot squash", method.as_str()),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The source project of a PR's REST answer: `head.repo`.
+///
+/// # Errors
+/// Not found when the head repository is gone; an error when it names no
+/// default branch, which the default-branch guard needs.
+pub fn source_clone(pull: &Value) -> Result<SourceClone, Failure> {
+    let repo = pull
+        .pointer("/head/repo")
+        .filter(|repo| repo.is_object())
+        .ok_or_else(|| failure(FailureKind::NotFound, "the PR's head repository is gone"))?;
+    let default_branch = text(repo, "default_branch");
+    if default_branch.is_empty() {
+        return Err(failure(
+            FailureKind::Other,
+            "the PR's head repository names no default branch",
+        ));
+    }
+    Ok(SourceClone {
+        clone_url: text(repo, "clone_url"),
+        default_branch,
+    })
 }
 
 /// Map one Actions job to a check, classifying an infrastructure failure.
@@ -590,7 +663,7 @@ impl<'a> GitHubRunForge<'a> {
         let value = self
             .get(&route(&repository, &format!("pulls/{number}")))
             .await?;
-        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewDecision isMergeQueueEnabled}}}";
+        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewDecision isMergeQueueEnabled reviewThreads(first:100){nodes{isResolved}}}}}";
         let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
         let extra = self.graphql(query, variables).await.unwrap_or(Value::Null);
         let review = extra
@@ -643,7 +716,11 @@ impl<'a> GitHubRunForge<'a> {
                     .then(|| text(&value, "merge_commit_sha")),
                 url: text(&value, "html_url"),
                 mergeable: larch_core::implement_epic::forge::with_stale_base(
-                    mergeability(&text(&value, "mergeable_state"), review),
+                    mergeability(
+                        &text(&value, "mergeable_state"),
+                        review,
+                        open_thread(&extra),
+                    ),
                     compare
                         .as_ref()
                         .and_then(|compare| compare.get("behind_by"))
@@ -657,6 +734,10 @@ impl<'a> GitHubRunForge<'a> {
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                 }),
+                squash: None,
+                squash_on_merge: None,
+                checking: false,
+                not_ready: false,
                 source_project: source_project(&value),
             },
             value,
@@ -822,7 +903,9 @@ impl<'a> GitHubRunForge<'a> {
         reference: &str,
         head: &str,
         method: MergeMethod,
+        squash: Option<bool>,
     ) -> Result<MergeResult, Failure> {
+        check_squash(method, squash)?;
         let (repository, number) = parts(reference)?;
         let body = json!({"sha": head, "merge_method": method.as_str()});
         let (status, value) = self
@@ -872,20 +955,29 @@ impl<'a> GitHubRunForge<'a> {
     }
 }
 
-/// Map a REST merge answer.
+/// Map a REST merge answer. A 405 for a review names what is owed: an open
+/// conversation is a thread, requested changes are changes, and a review or
+/// code owner is an approval.
 #[must_use]
 pub fn merge_result(status: u16, message: &str, sha: &str) -> MergeResult {
     let lower = message.to_ascii_lowercase();
-    match status {
-        200 => MergeResult::Merged(sha.to_owned()),
-        409 => MergeResult::HeadMoved,
-        405 if lower.contains("not allowed") => MergeResult::MethodNotAllowed,
-        405 if lower.contains("review")
-            || lower.contains("code owner")
-            || lower.contains("conversation") =>
-        {
-            MergeResult::ReviewRequired(message.to_owned())
-        }
+    let kind = if lower.contains("conversation") {
+        Some(ReviewKind::Thread)
+    } else if lower.contains("changes requested") {
+        Some(ReviewKind::Changes)
+    } else if lower.contains("review") || lower.contains("code owner") {
+        Some(ReviewKind::Approval)
+    } else {
+        None
+    };
+    match (status, kind) {
+        (200, _) => MergeResult::Merged {
+            commit: sha.to_owned(),
+            squash_commit: None,
+        },
+        (409, _) => MergeResult::HeadMoved,
+        (405, _) if lower.contains("not allowed") => MergeResult::MethodNotAllowed,
+        (405, Some(kind)) => MergeResult::ReviewRequired(Review::new(kind, message)),
         _ => MergeResult::Conflict(message.to_owned()),
     }
 }
@@ -1412,12 +1504,18 @@ impl GitHubRunForge<'_> {
             .required_checks(&repository, &default_branch)
             .await
             .is_empty();
+        let squash = squash_policy(
+            methods.contains(&MergeMethod::Squash),
+            methods.contains(&MergeMethod::Merge),
+            methods.contains(&MergeMethod::Rebase),
+        );
         Ok(RepoSettings {
             default_branch,
             methods,
             requires_checks,
             merge_without_checks: !requires_checks,
             clone_url: text(&value, "clone_url"),
+            squash,
         })
     }
 
@@ -1443,8 +1541,45 @@ impl GitHubRunForge<'_> {
         change: &str,
         head: &str,
         method: MergeMethod,
+        squash: Option<bool>,
     ) -> Result<MergeResult, Failure> {
-        self.merge_change(change, head, method).await
+        self.merge_change(change, head, method, squash).await
+    }
+
+    /// A GitHub PR has no squash flag of its own: the merge's method decides.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn set_squash(&self, _change: &str, _on: bool) -> Ready<Result<(), Failure>> {
+        ready(Ok(()))
+    }
+
+    /// GitHub keeps `update-branch` with `expected_head_sha` instead.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn rebase(
+        &self,
+        _change: &str,
+        _head: &str,
+        _wait: RebaseWait,
+    ) -> Ready<Result<RebaseResult, Failure>> {
+        ready(Ok(RebaseResult::Unavailable))
+    }
+
+    /// GitHub recomputes on its own; the next read is the recheck.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn recheck_mergeability(&self, _change: &str) -> Ready<Result<(), Failure>> {
+        ready(Ok(()))
+    }
+
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn approvals_state(&self, _change: &str) -> Ready<Result<Approvals, Failure>> {
+        ready(Ok(Approvals::default()))
+    }
+
+    async fn source_clone(&self, change: &str) -> Result<SourceClone, Failure> {
+        let (repository, number) = parts(change)?;
+        let value = self
+            .get(&route(&repository, &format!("pulls/{number}")))
+            .await?;
+        source_clone(&value)
     }
 
     async fn enqueue(&self, change: &str, head: &str) -> Result<MergeResult, Failure> {

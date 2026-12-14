@@ -50,22 +50,57 @@ mod github_run_forge_tests {
 
     #[test]
     fn merge_states_and_answers_map() {
-        assert_eq!(mergeability("clean", ""), Mergeability::Clean);
-        assert_eq!(mergeability("behind", ""), Mergeability::Behind);
-        assert_eq!(mergeability("dirty", ""), Mergeability::Conflict);
-        assert!(matches!(
-            mergeability("blocked", "REVIEW_REQUIRED"),
-            Mergeability::ReviewRequired(_)
-        ));
-        assert!(matches!(
-            mergeability("blocked", "CHANGES_REQUESTED"),
-            Mergeability::ReviewRequired(_)
-        ));
-        assert_eq!(mergeability("blocked", "APPROVED"), Mergeability::Pending);
+        assert_eq!(mergeability("clean", "", false), Mergeability::Clean);
+        assert_eq!(mergeability("behind", "", false), Mergeability::Behind);
+        assert_eq!(mergeability("dirty", "", false), Mergeability::Conflict);
+        assert_eq!(
+            mergeability("blocked", "REVIEW_REQUIRED", false),
+            Mergeability::ReviewRequired(Review::new(ReviewKind::Approval, "a review is required"))
+        );
+        assert_eq!(
+            mergeability("blocked", "REVIEW_REQUIRED", true),
+            Mergeability::ReviewRequired(Review::new(ReviewKind::Thread, "a review is required"))
+        );
+        assert_eq!(
+            mergeability("blocked", "CHANGES_REQUESTED", true),
+            Mergeability::ReviewRequired(Review::new(
+                ReviewKind::Changes,
+                "changes were requested"
+            ))
+        );
+        assert_eq!(
+            mergeability("blocked", "APPROVED", false),
+            Mergeability::Pending
+        );
+        let threads = |resolved: &[bool]| {
+            json!({"repository": {"pullRequest": {"reviewThreads": {"nodes": resolved
+                .iter()
+                .map(|resolved| json!({"isResolved": resolved}))
+                .collect::<Vec<_>>()}}}})
+        };
+        assert!(open_thread(&threads(&[true, false])));
+        assert!(!open_thread(&threads(&[true])));
+        assert!(!open_thread(&Value::Null));
+        assert_eq!(squash_policy(false, true, true), SquashPolicy::Never);
+        assert_eq!(squash_policy(true, false, false), SquashPolicy::Always);
+        assert_eq!(squash_policy(true, true, false), SquashPolicy::DefaultOff);
         assert_eq!(
             merge_result(200, "", "abc1234"),
-            MergeResult::Merged("abc1234".to_owned())
+            MergeResult::Merged {
+                commit: "abc1234".to_owned(),
+                squash_commit: None
+            }
         );
+        for (message, kind) in [
+            ("A conversation must be resolved", ReviewKind::Thread),
+            ("Changes requested by a reviewer", ReviewKind::Changes),
+            ("Waiting on code owner review", ReviewKind::Approval),
+        ] {
+            assert_eq!(
+                merge_result(405, message, ""),
+                MergeResult::ReviewRequired(Review::new(kind, message))
+            );
+        }
         assert_eq!(
             merge_result(409, "Head branch was modified", ""),
             MergeResult::HeadMoved
@@ -193,7 +228,8 @@ mod github_run_forge_tests {
                     }).to_string()),
                     ("GET", "/repos/o/r/pulls/8") => (200, json!({
                         "state": "open", "merged": false,
-                        "head": {"sha": "abc1234", "ref": "b", "repo": {"full_name": "o/r"}},
+                        "head": {"sha": "abc1234", "ref": "b", "repo": {"full_name": "o/r",
+                            "clone_url": "https://github.com/o/r.git", "default_branch": "trunk"}},
                         "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
                     }).to_string()),
                     ("GET", "/repos/o/r/compare/main...abc1234") => (200, json!({
@@ -254,10 +290,11 @@ mod github_run_forge_tests {
             Some("o/r")
         );
         let denied = forge
-            .merge("o/r#7", "abc1234", MergeMethod::Squash)
+            .merge("o/r#7", "abc1234", MergeMethod::Squash, None)
             .await
             .expect_err("denied");
         assert_eq!(denied.kind, FailureKind::Denied);
+        routed_squash_and_source(&forge).await;
         let never_edited = routed(r#"{"data":{"repository":{"issue":{"editor":null}}}}"#);
         let forge = GitHubRunForge::new(&never_edited, &cancellation);
         assert!(
@@ -275,6 +312,51 @@ mod github_run_forge_tests {
         );
     }
 
+    /// A flag the method contradicts is refused before any call; the other
+    /// protocol-2 calls need no call on GitHub.
+    async fn routed_squash_and_source(forge: &GitHubRunForge<'_>) {
+        for (method, squash) in [
+            (MergeMethod::Squash, Some(false)),
+            (MergeMethod::Merge, Some(true)),
+            (MergeMethod::Rebase, Some(true)),
+        ] {
+            let refused = forge
+                .merge("o/r#7", "abc1234", method, squash)
+                .await
+                .expect_err("refused");
+            assert_eq!(refused.kind, FailureKind::Rejected);
+        }
+        let flagged = forge
+            .merge("o/r#7", "abc1234", MergeMethod::Squash, Some(true))
+            .await
+            .expect_err("sent");
+        assert_eq!(flagged.kind, FailureKind::Denied, "the method decides");
+        assert_eq!(
+            forge.source_clone("o/r#8").await.expect("source"),
+            SourceClone {
+                clone_url: "https://github.com/o/r.git".to_owned(),
+                default_branch: "trunk".to_owned()
+            }
+        );
+        assert!(source_clone(&json!({"head": {"repo": null}})).is_err());
+        assert!(
+            source_clone(&json!({"head": {"repo": {"clone_url": "u"}}})).is_err(),
+            "no default branch is no guess"
+        );
+        assert_eq!(
+            forge
+                .rebase("o/r#7", "abc1234", RebaseWait::PROTOCOL_2)
+                .await
+                .expect("rebase"),
+            RebaseResult::Unavailable
+        );
+        forge.set_squash("o/r#7", false).await.expect("no flag");
+        forge.recheck_mergeability("o/r#7").await.expect("no call");
+        assert_eq!(
+            forge.approvals_state("o/r#7").await.expect("none"),
+            Approvals::default()
+        );
+    }
     /// A service that answers the comparison, tree, and blob reads of
     /// `compare`, `merge_base`, `blob_id`, and `raw_file`.
     fn trees() -> OctocrabGitHubService {
