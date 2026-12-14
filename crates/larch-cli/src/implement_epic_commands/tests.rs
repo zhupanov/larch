@@ -4,6 +4,7 @@
 mod dry_run;
 mod landing_rules;
 mod resume;
+mod rows;
 
 use super::{
     Outcome, Run,

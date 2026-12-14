@@ -26,9 +26,10 @@ pub use ops::{
     AddRequest, ApplyRequest, BranchMutationRequest, CheckoutRequest, CleanRequest, CloneRequest,
     CommitMessage, CommitRequest, ConfigMutationRequest, ExactDiffRequest, FetchMode, FetchRequest,
     ForceWithLease, GitLsRemoteTarget, GitPushTarget, InitRequest, InterpretTrailersRequest,
-    LsRemoteRequest, MergeRequest, PullRequest, PushRequest, RebaseRequest, RemoteMutationRequest,
-    ResetMode, ResetRequest, RestoreRequest, RmRequest, SparseCheckoutRequest, StashRequest,
-    SubmoduleRequest, TagMutationRequest, VersionRequest, WorktreeRequest,
+    LsRemoteRequest, MergeFileRequest, MergeRequest, PullRequest, PushRequest, RebaseRequest,
+    RemoteMutationRequest, ResetMode, ResetRequest, RestoreRequest, RmRequest,
+    SparseCheckoutRequest, StashRequest, SubmoduleRequest, TagMutationRequest, VersionRequest,
+    WordDiffRequest, WorktreeRequest,
 };
 pub use repository::{GixRepository, SubmoduleCheckout, unified_blob_diff};
 pub use validate::{
@@ -173,6 +174,7 @@ pub struct GitCliPolicy {
     timeout: Duration,
     shutdown_grace: Duration,
     output_limit: NonZeroUsize,
+    isolated_config: bool,
 }
 
 impl GitCliPolicy {
@@ -195,7 +197,16 @@ impl GitCliPolicy {
             timeout: DEFAULT_TIMEOUT,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
             output_limit: NonZeroUsize::new(DEFAULT_OUTPUT_LIMIT).expect("non-zero constant"),
+            isolated_config: false,
         })
+    }
+
+    /// Run Git with no system or user configuration; the repository's own
+    /// configuration still applies (#9194).
+    #[must_use]
+    pub const fn with_isolated_config(mut self) -> Self {
+        self.isolated_config = true;
+        self
     }
 
     #[must_use]
@@ -296,6 +307,8 @@ where
         ls_remote(LsRemoteRequest),
         tag_mutation(TagMutationRequest),
         submodule(SubmoduleRequest),
+        merge_file(MergeFileRequest),
+        word_diff(WordDiffRequest),
     );
 
     async fn run<O>(
@@ -322,6 +335,16 @@ where
         // the Python `GIT_EDITOR=true` posture; no larch git op wants an editor.
         .with_environment(ChildEnvironment::GitEditor, OsString::from("true"))
         .with_stdin(operation.stdin());
+        let request = if self.policy.isolated_config {
+            request
+                .with_environment(ChildEnvironment::GitConfigNoSystem, OsString::from("1"))
+                .with_environment(
+                    ChildEnvironment::GitConfigGlobal,
+                    OsString::from("/dev/null"),
+                )
+        } else {
+            request
+        };
         let label = request.program().operation();
         let output = self.runner.run(request, cancellation).await?;
         let result = GitCliResult {

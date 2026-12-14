@@ -14,6 +14,7 @@
 //! * [`ci`]: CI on one commit (section 9.1).
 //! * [`landing`]: same-change, merge methods, locks, and landing lines (section 9).
 //! * [`reformat`] and [`chore`]: script-only steps (sections 10 and 11).
+//! * [`rows`]: Markdown table rows merged in a conflict (#9194).
 //! * [`skill_step`]: skill-step hand-backs (section 12).
 //! * [`watch`]: foreground waits and deadlines (section 13).
 //! * [`found`]: what a run files (section 14).
@@ -44,6 +45,7 @@ pub mod looping;
 pub mod ops;
 pub mod reformat;
 pub mod rounds;
+pub mod rows;
 pub mod scheduler;
 pub mod settings;
 pub mod skill_step;
