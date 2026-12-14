@@ -280,6 +280,9 @@ pub struct GitLabProject {
     pub merge_method: GitLabMergeMethod,
     #[serde(default)]
     pub squash_option: Option<GitLabSquashOption>,
+    /// The project's HTTPS clone URL.
+    #[serde(default)]
+    pub http_url_to_repo: Option<String>,
     #[serde(default)]
     pub only_allow_merge_if_pipeline_succeeds: bool,
     #[serde(default)]
@@ -475,6 +478,15 @@ pub struct GitLabMergeRequest {
     #[serde(default)]
     pub merge_error: Option<String>,
     pub web_url: String,
+    /// The merge request's own squash flag.
+    #[serde(default)]
+    pub squash: Option<bool>,
+    /// Whether GitLab will squash it on merge; newer versions only.
+    #[serde(default)]
+    pub squash_on_merge: Option<bool>,
+    /// Given only when asked with `include_rebase_in_progress=true`.
+    #[serde(default)]
+    pub rebase_in_progress: Option<bool>,
 }
 
 impl GitLabMergeRequest {
@@ -506,12 +518,16 @@ pub struct GitLabApprover {
 pub struct GitLabApprovals {
     #[serde(default)]
     pub approvals_left: u32,
+    /// Whether the approval rules are met; absent on some versions.
+    #[serde(default)]
+    pub approved: Option<bool>,
     #[serde(default)]
     pub approved_by: Vec<GitLabApprover>,
 }
 
 /// One file diff from `.../diffs` or `repository/compare`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // mirrors GitLab's diff flags
 pub struct GitLabDiff {
     pub old_path: String,
     pub new_path: String,
@@ -523,13 +539,38 @@ pub struct GitLabDiff {
     pub deleted_file: bool,
     #[serde(default)]
     pub diff: String,
+    #[serde(default)]
+    pub a_mode: Option<String>,
+    #[serde(default)]
+    pub b_mode: Option<String>,
+    /// GitLab shows no patch for a file this large.
+    #[serde(default)]
+    pub too_large: bool,
+    /// GitLab collapsed the file's long diff and sent no patch.
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 /// `GET projects/:id/repository/compare`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct GitLabCompare {
+    /// Absent when GitLab sent no diffs at all.
     #[serde(default)]
-    pub diffs: Vec<GitLabDiff>,
+    pub diffs: Option<Vec<GitLabDiff>>,
+    /// The comparison timed out and its diffs are partial.
+    #[serde(default)]
+    pub compare_timeout: bool,
+}
+
+/// `GET projects/:id/repository/files/:path?ref=`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct GitLabRepositoryFile {
+    #[serde(default)]
+    pub blob_id: Option<String>,
+    #[serde(default)]
+    pub encoding: Option<String>,
+    #[serde(default)]
+    pub content: String,
 }
 
 /// A CI job.

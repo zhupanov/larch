@@ -1571,6 +1571,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "round-fetch",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-clone",
+        "implement-epic",
+        "clone",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-ci-wait",
         "implement-epic",
         "ci-wait",
@@ -3366,10 +3371,7 @@ fn hook_shims_emit_static_denies_when_no_verified_binary_is_available() {
             "block-submodule-edit.sh",
             "larch hook unavailable, blocking as precaution",
         ),
-        (
-            "deny-edit-write.sh",
-            "Edit/Write/NotebookEdit outside /tmp",
-        ),
+        ("deny-edit-write.sh", "Edit/Write/NotebookEdit outside /tmp"),
         (
             "hook-deny-run-in-background.sh",
             "run_in_background denied: larch hook unavailable",
@@ -3416,10 +3418,7 @@ fn hook_shims_emit_static_denies_when_no_verified_binary_is_available() {
         // Any other bootstrap failure keeps the fixed static deny.
         fs::write(&manifest, b"not a manifest\n").expect("corrupt clean-install manifest");
         let reason = shim_deny_reason(&fixture, &destination, script);
-        assert!(
-            reason.contains(unavailable_fragment),
-            "{script}: {reason}"
-        );
+        assert!(reason.contains(unavailable_fragment), "{script}: {reason}");
         assert!(!fixture.root.join("bin").exists(), "{script}");
     }
 }
@@ -3453,8 +3452,7 @@ fn shim_deny_reason_at(
     let payload: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("static deny JSON");
     assert_eq!(
-        payload["hookSpecificOutput"]["permissionDecision"],
-        "deny",
+        payload["hookSpecificOutput"]["permissionDecision"], "deny",
         "{script}"
     );
     payload["hookSpecificOutput"]["permissionDecisionReason"]
@@ -3482,8 +3480,7 @@ fn advisory_hook_shims_fail_open_when_no_verified_binary_is_available() {
             .expect("advisory hook shim metadata")
             .permissions();
         permissions.set_mode(0o755);
-        fs::set_permissions(&destination, permissions)
-            .expect("make advisory hook shim executable");
+        fs::set_permissions(&destination, permissions).expect("make advisory hook shim executable");
 
         let output = Command::new("/bin/bash")
             .arg(&destination)
@@ -3539,7 +3536,9 @@ fn sessionstart_health_shim_keeps_only_fixed_stripped_path_fallbacks() {
     fs::create_dir(&path).expect("create health PATH");
     let git = path.join("git");
     fs::write(&git, b"").expect("write git marker");
-    let mut permissions = fs::metadata(&git).expect("git marker metadata").permissions();
+    let mut permissions = fs::metadata(&git)
+        .expect("git marker metadata")
+        .permissions();
     permissions.set_mode(0o755);
     fs::set_permissions(&git, permissions).expect("make git marker executable");
     let jq_missing = Command::new("/bin/bash")
@@ -3618,8 +3617,15 @@ fn no_install_mode_does_not_intercept_bootstrap_metadata_actions() {
         .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
         .output()
         .expect("run latest stable lookup");
-    assert!(latest.status.success(), "{}", String::from_utf8_lossy(&latest.stderr));
-    assert_eq!(String::from_utf8_lossy(&latest.stdout), "LARCH_STABLE_VERSION=9.8.7\n");
+    assert!(
+        latest.status.success(),
+        "{}",
+        String::from_utf8_lossy(&latest.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&latest.stdout),
+        "LARCH_STABLE_VERSION=9.8.7\n"
+    );
 }
 
 /// Pin the public Rust-owned bootstrap envelope on both paths. The verified
@@ -3915,12 +3921,7 @@ fn bootstrap_invoke_tracking_path_preserves_post_admission_read_failure_detail()
 }
 
 #[cfg(unix)]
-fn assert_tracking_child_failure_detail(
-    marker: &str,
-    run_id: &str,
-    summary: &str,
-    error: &str,
-) {
+fn assert_tracking_child_failure_detail(marker: &str, run_id: &str, summary: &str, error: &str) {
     let tracking = tracking_bootstrap_fixture();
     fs::write(tracking.session.join(marker), "").expect("mark fixture child failure");
 
@@ -3938,10 +3939,7 @@ fn assert_tracking_child_failure_detail(
     );
     let diagnostic = fs::read_to_string(tracking.session.join("tracking-init-failed.stderr.log"))
         .expect("read tracking failure diagnostic");
-    assert!(
-        diagnostic.contains(summary),
-        "diagnostic: {diagnostic}"
-    );
+    assert!(diagnostic.contains(summary), "diagnostic: {diagnostic}");
     assert!(diagnostic.contains(error), "diagnostic: {diagnostic}");
 }
 

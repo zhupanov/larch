@@ -5,7 +5,7 @@ mod landing_rules_tests {
     use crate::implement_epic_commands::landing::{ci_wait, land, record_landing};
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
-        forge::{ForgeKind, MergeResult, Mergeability, UpdateResult},
+        forge::{ForgeKind, MergeResult, Mergeability, Review, ReviewKind, UpdateResult},
         landing::{Change, FileChange},
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -45,7 +45,7 @@ mod landing_rules_tests {
         step.head = vec!["abcdef1".to_owned()];
         world
             .run
-            .save_table(&StateTable { steps: vec![step] })
+            .save_table(&StateTable::new(vec![step]))
             .expect("table");
         (world, pr)
     }
@@ -59,6 +59,40 @@ mod landing_rules_tests {
             "s1",
         ))
         .expect("land")
+    }
+
+    #[test]
+    fn every_review_kind_prints_todays_reason() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            for (review, why) in [
+                (ReviewKind::Approval, "notapproved"),
+                (ReviewKind::Thread, "discussionsnotresolved"),
+                (ReviewKind::Changes, "changes were requested"),
+                (ReviewKind::Other, "statuschecksmustpass"),
+            ] {
+                let (world, pr) = agreed(kind, "kinds");
+                world
+                    .forge
+                    .state()
+                    .changes
+                    .get_mut(&pr)
+                    .expect("pr")
+                    .mergeable = Mergeability::ReviewRequired(Review::new(review, why));
+                assert_eq!(
+                    landed(&world).last().map(String::as_str),
+                    Some(format!("review-required {pr} {why}").as_str())
+                );
+                let (world, pr) = agreed(kind, "kinds-merge");
+                world.forge.state().merges.insert(
+                    pr.clone(),
+                    [MergeResult::ReviewRequired(Review::new(review, why))].into(),
+                );
+                assert_eq!(
+                    landed(&world).last().map(String::as_str),
+                    Some(format!("review-required {pr} {why}").as_str())
+                );
+            }
+        }
     }
 
     #[test]
@@ -288,7 +322,8 @@ mod landing_rules_tests {
                 .changes
                 .get_mut(&pr)
                 .expect("pr")
-                .mergeable = Mergeability::ReviewRequired("code owner".to_owned());
+                .mergeable =
+                Mergeability::ReviewRequired(Review::new(ReviewKind::Other, "code owner"));
             assert_eq!(
                 landed(&world).last().map(String::as_str),
                 Some(format!("review-required {pr} code owner").as_str())

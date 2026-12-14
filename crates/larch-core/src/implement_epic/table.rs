@@ -5,6 +5,11 @@
 //! field. A change is validated before it is kept: [`StateTable::validate`]
 //! refuses a blocker that is no step and any cycle, so a caller that edits a
 //! copy and validates it never leaves a broken table behind.
+//!
+//! Protocol 1 keeps version 58's fixed headers. Protocol 2 reads each table by
+//! column name: `state.tsv` gains `decided_alone`, `found.tsv` becomes
+//! `issue found_in against filed adopt`, `waiting.tsv` takes `author` rows,
+//! and `blocked_by` and `merge_after` take `<step>:agreed` items.
 
 use super::is_token;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,12 +34,89 @@ pub const STATE_COLUMNS: [&str; 15] = [
     "note",
 ];
 
+/// The state table's columns under protocol 2, in order.
+pub const STATE_COLUMNS_V2: [&str; 16] = [
+    "step",
+    "kind",
+    "issue",
+    "blocked_by",
+    "merge_after",
+    "state",
+    "mr",
+    "head",
+    "review",
+    "rounds",
+    "blocking",
+    "other",
+    "capped",
+    "red_after",
+    "note",
+    "decided_alone",
+];
+
 /// The waiting list's columns.
 pub const WAITING_COLUMNS: [&str; 5] = ["kind", "ref", "holds", "since", "why"];
-/// The found list's columns.
+/// The found list's columns under protocol 1.
 pub const FOUND_COLUMNS: [&str; 3] = ["issue", "step", "bug_of"];
+/// The found list's columns under protocol 2, in order.
+pub const FOUND_COLUMNS_V2: [&str; 5] = ["issue", "found_in", "against", "filed", "adopt"];
+/// A found row's `adopt` when the forge refused the child for its child limit.
+pub const ADOPT_CHILD_LIMIT: &str = "no: child limit";
+/// The suffix of a `blocked_by` or `merge_after` item that waits for a step's
+/// agreement rather than its merge (protocol 2).
+pub const AGREED_SUFFIX: &str = ":agreed";
 /// The moved list's columns.
 pub const MOVED_COLUMNS: [&str; 2] = ["issue", "to"];
+
+/// One declared column of a table read by name (protocol 2): its name, its
+/// older names, and the value a table that lacks it reads as.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Column {
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub default: Option<&'static str>,
+}
+
+/// Declare `names` as columns with no alias and no default.
+const fn declare<const N: usize>(names: [&'static str; N]) -> [Column; N] {
+    let mut columns = [Column {
+        name: "",
+        aliases: &[],
+        default: None,
+    }; N];
+    let mut index = 0;
+    while index < N {
+        columns[index].name = names[index];
+        index += 1;
+    }
+    columns
+}
+
+/// The state table's declaration under protocol 2.
+///
+/// A later change adds columns, aliases and defaults here, not to the
+/// reader; protocol 1 keeps [`STATE_COLUMNS`] as its fixed header. A
+/// version-58 table lacks `decided_alone` and reads it as `-`, unknown.
+pub const STATE_TABLE: [Column; 16] = {
+    let mut columns = declare(STATE_COLUMNS_V2);
+    columns[15].default = Some("-");
+    columns
+};
+/// The waiting list's declaration under protocol 2.
+pub const WAITING_TABLE: [Column; 5] = declare(WAITING_COLUMNS);
+/// The found list's declaration under protocol 2: version 58's `step` reads
+/// as `found_in` and its `bug_of` as `against`; a missing `filed` or `adopt`
+/// reads as `-`.
+pub const FOUND_TABLE: [Column; 5] = {
+    let mut columns = declare(FOUND_COLUMNS_V2);
+    columns[1].aliases = &["step"];
+    columns[2].aliases = &["bug_of"];
+    columns[3].default = Some("-");
+    columns[4].default = Some("-");
+    columns
+};
+/// The moved list's declaration under protocol 2.
+pub const MOVED_TABLE: [Column; 2] = declare(MOVED_COLUMNS);
 
 macro_rules! word_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -96,6 +178,12 @@ impl StepState {
         matches!(self, Self::Merged | Self::Done)
     }
 
+    /// Agreed, merged or done: what frees a `<step>:agreed` item.
+    #[must_use]
+    pub const fn has_agreed(self) -> bool {
+        matches!(self, Self::Agreed | Self::Merged | Self::Done)
+    }
+
     /// Done or dropped: the step needs nothing more.
     #[must_use]
     pub const fn is_finished(self) -> bool {
@@ -116,6 +204,7 @@ word_enum!(
     /// A waiting row's kind.
     WaitingKind {
         Approval => "approval",
+        Author => "author",
         Decision => "decision",
         Person => "person",
         Question => "question",
@@ -140,6 +229,9 @@ pub struct Step {
     pub capped: u32,
     pub red_after: u32,
     pub note: String,
+    /// Findings the owner settled alone after the review cap (protocol 2);
+    /// `None` is `-`, unknown: a step version 58 worked.
+    pub decided_alone: Option<u32>,
 }
 
 impl Step {
@@ -162,6 +254,7 @@ impl Step {
             capped: 0,
             red_after: 0,
             note: String::new(),
+            decided_alone: Some(0),
         }
     }
 
@@ -178,8 +271,9 @@ impl Step {
         note.contains("never rebased") || note.contains("commits kept")
     }
 
-    fn cells(&self) -> [String; 15] {
-        [
+    /// The row's cells as a writer of `protocol` writes them.
+    fn cells(&self, protocol: u8) -> Vec<String> {
+        let mut cells = vec![
             self.name.clone(),
             self.kind.as_str().to_owned(),
             cell(self.issue.as_deref().unwrap_or("")),
@@ -195,10 +289,23 @@ impl Step {
             self.capped.to_string(),
             self.red_after.to_string(),
             cell(&self.note),
-        ]
+        ];
+        if protocol == 2 {
+            cells.push(
+                self.decided_alone
+                    .map_or_else(|| "-".to_owned(), |n| n.to_string()),
+            );
+        }
+        cells
     }
 
+    /// A row from its cells: protocol 1's 15, or protocol 2's 16 with
+    /// `decided_alone` last.
     fn from_cells(cells: &[&str]) -> Result<Self, String> {
+        let (cells, decided_alone) = match cells {
+            [fixed @ .., last] if cells.len() == 16 => (fixed, decided(last)?),
+            _ => (cells, None),
+        };
         let [
             name,
             kind,
@@ -236,8 +343,26 @@ impl Step {
             capped: count(capped, "capped")?,
             red_after: count(red_after, "red_after")?,
             note: optional(note).unwrap_or_default(),
+            decided_alone,
         })
     }
+}
+
+/// A `decided_alone` cell: a count, or `-` for unknown.
+fn decided(text: &str) -> Result<Option<u32>, String> {
+    if text == "-" {
+        Ok(None)
+    } else {
+        count(text, "decided_alone").map(Some)
+    }
+}
+
+/// The step a `blocked_by` or `merge_after` item names, and whether it waits
+/// for that step's agreement (`<step>:agreed`) rather than its merge.
+#[must_use]
+pub fn reference_step(item: &str) -> (&str, bool) {
+    item.strip_suffix(AGREED_SUFFIX)
+        .map_or((item, false), |step| (step, true))
 }
 
 fn cell(text: &str) -> String {
@@ -312,19 +437,44 @@ fn check_text(column: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The state table: every step in table order.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// The state table: every step in table order, and the protocol it is read,
+/// validated and written under.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StateTable {
     pub steps: Vec<Step>,
+    /// 1 or 2.
+    pub protocol: u8,
+}
+
+impl Default for StateTable {
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
 }
 
 impl StateTable {
+    /// A protocol-1 table of `steps`.
+    #[must_use]
+    pub const fn new(steps: Vec<Step>) -> Self {
+        Self { steps, protocol: 1 }
+    }
+
     /// Parse `state.tsv`.
     ///
     /// # Errors
     /// Refuses a wrong header, a malformed row, or an invalid table.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let rows = parse_rows(text, &STATE_COLUMNS)?;
+        Self::parse_for(text, 1)
+    }
+
+    /// Parse `state.tsv` as a reader of `protocol` reads it: protocol 2 by
+    /// column name, protocol 1 by today's fixed header.
+    ///
+    /// # Errors
+    /// Refuses a wrong header, a malformed row, or an invalid table.
+    pub fn parse_for(text: &str, protocol: u8) -> Result<Self, String> {
+        let protocol = if protocol == 2 { 2 } else { 1 };
+        let rows = rows_for(text, &STATE_COLUMNS, &STATE_TABLE, protocol)?;
         let steps = rows
             .iter()
             .map(|cells| {
@@ -332,18 +482,41 @@ impl StateTable {
                 Step::from_cells(&cells)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let table = Self { steps };
+        let table = Self { steps, protocol };
         table.validate()?;
         Ok(table)
     }
 
-    /// Render `state.tsv`.
+    /// Render `state.tsv` under the table's own protocol.
     #[must_use]
     pub fn render(&self) -> String {
-        render_rows(
-            &STATE_COLUMNS,
-            self.steps.iter().map(|step| step.cells().to_vec()),
-        )
+        self.render_for(self.protocol)
+    }
+
+    /// Render `state.tsv` as a writer of `protocol` writes it.
+    #[must_use]
+    pub fn render_for(&self, protocol: u8) -> String {
+        let columns: &[&str] = if protocol == 2 {
+            &STATE_COLUMNS_V2
+        } else {
+            &STATE_COLUMNS
+        };
+        render_rows(columns, self.steps.iter().map(|step| step.cells(protocol)))
+    }
+
+    /// Whether one `blocked_by` or `merge_after` item is freed: a plain step
+    /// once it is merged or done, a `<step>:agreed` once it is agreed, merged
+    /// or done. A dropped or missing step frees nothing.
+    #[must_use]
+    pub fn freed(&self, item: &str) -> bool {
+        let (name, agreed) = reference_step(item);
+        self.get(name).is_some_and(|step| {
+            if agreed {
+                step.state.has_agreed()
+            } else {
+                step.state.is_landed()
+            }
+        })
     }
 
     #[must_use]
@@ -369,11 +542,20 @@ impl StateTable {
             .collect()
     }
 
-    /// Check names, references, blockers, and cycles.
+    /// Check names, references, blockers, and cycles under the table's
+    /// protocol.
     ///
     /// # Errors
     /// Names the first fault.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_for(self.protocol)
+    }
+
+    /// Check names, references, blockers, and cycles as `protocol` does.
+    ///
+    /// # Errors
+    /// Names the first fault.
+    pub fn validate_for(&self, protocol: u8) -> Result<(), String> {
         let mut names = BTreeSet::new();
         for step in &self.steps {
             if !is_token(&step.name) {
@@ -385,6 +567,11 @@ impl StateTable {
             validate_row(step)?;
         }
         for step in &self.steps {
+            if protocol == 2 {
+                check_items(step, "is blocked by", &step.blocked_by, &names)?;
+                check_items(step, "merges after", &step.merge_after, &names)?;
+                continue;
+            }
             for blocker in step.blocked_by.iter().chain(&step.merge_after) {
                 if blocker == &step.name {
                     return Err(format!("step `{}` blocks itself", step.name));
@@ -396,6 +583,14 @@ impl StateTable {
                     ));
                 }
             }
+        }
+        if protocol == 2 {
+            return self.find_event_cycle().map_or(Ok(()), |cycle| {
+                Err(format!(
+                    "its steps wait for each other in a circle: {}",
+                    cycle.join(" -> ")
+                ))
+            });
         }
         self.find_cycle().map_or(Ok(()), |cycle| {
             Err(format!("cycle: {}", cycle.join(" -> ")))
@@ -417,15 +612,97 @@ impl StateTable {
                 (step.name.as_str(), targets)
             })
             .collect();
-        let mut done = BTreeSet::new();
-        for step in &self.steps {
-            let mut path = Vec::new();
-            if let Some(cycle) = visit(step.name.as_str(), &edges, &mut path, &mut done) {
-                return Some(cycle);
-            }
-        }
-        None
+        let order: Vec<&str> = self.steps.iter().map(|step| step.name.as_str()).collect();
+        first_cycle(&order, &edges)
     }
+
+    /// Return one cycle over the steps' events (protocol 2), if any. Each step
+    /// has two: its agreement, written `<step>:agreed`, and its merge, written
+    /// `<step>`, so an item's own text names the event it waits for. A step's
+    /// agreement waits for its `blocked_by` items; its merge waits for its own
+    /// agreement and its `merge_after` items.
+    fn find_event_cycle(&self) -> Option<Vec<String>> {
+        let agreements: Vec<String> = self
+            .steps
+            .iter()
+            .map(|step| format!("{}{AGREED_SUFFIX}", step.name))
+            .collect();
+        let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut order = Vec::new();
+        for (step, agreement) in self.steps.iter().zip(&agreements) {
+            edges.insert(
+                agreement.as_str(),
+                step.blocked_by.iter().map(String::as_str).collect(),
+            );
+            let merge = std::iter::once(agreement.as_str())
+                .chain(step.merge_after.iter().map(String::as_str))
+                .collect();
+            edges.insert(step.name.as_str(), merge);
+            order.extend([agreement.as_str(), step.name.as_str()]);
+        }
+        first_cycle(&order, &edges)
+    }
+}
+
+/// Check one step's `blocked_by` or `merge_after` items under protocol 2:
+/// each a step of the table or `<step>:agreed`, never the step itself, and no
+/// step named both plain and with `:agreed`.
+fn check_items(
+    step: &Step,
+    relation: &str,
+    items: &[String],
+    names: &BTreeSet<&str>,
+) -> Result<(), String> {
+    let mut plain = BTreeSet::new();
+    let mut agreed = BTreeSet::new();
+    for item in items {
+        let (name, waits_for_agreement) = match item.split_once(':') {
+            Some((name, "agreed")) => (name, true),
+            Some(_) => {
+                return Err(format!(
+                    "step `{}` {relation} `{item}`, which is neither a step nor `<step>:agreed`",
+                    step.name
+                ));
+            }
+            None => (item.as_str(), false),
+        };
+        if name == step.name {
+            return Err(format!("step `{}` blocks itself", step.name));
+        }
+        if !names.contains(name) {
+            return Err(format!(
+                "step `{}` names `{name}`, which is no step",
+                step.name
+            ));
+        }
+        if waits_for_agreement {
+            agreed.insert(name);
+        } else {
+            plain.insert(name);
+        }
+    }
+    if let Some(both) = plain.intersection(&agreed).next() {
+        return Err(format!(
+            "step `{}` {relation} both `{both}` and `{both}{AGREED_SUFFIX}`; the plain one already implies the other",
+            step.name
+        ));
+    }
+    Ok(())
+}
+
+/// The first cycle reached from the nodes in `order`, if any.
+fn first_cycle<'a>(
+    order: &[&'a str],
+    edges: &BTreeMap<&'a str, Vec<&'a str>>,
+) -> Option<Vec<String>> {
+    let mut done = BTreeSet::new();
+    for node in order {
+        let mut path = Vec::new();
+        if let Some(cycle) = visit(node, edges, &mut path, &mut done) {
+            return Some(cycle);
+        }
+    }
+    None
 }
 
 fn visit<'a>(
@@ -497,8 +774,76 @@ pub struct WaitingRow {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FoundRow {
     pub issue: String,
-    pub step: String,
-    pub bug_of: Option<String>,
+    /// The step it was found in (protocol 1's `step`); `-` for none.
+    pub found_in: String,
+    /// The merged step it is a bug of (protocol 1's `bug_of`): a step,
+    /// `none` for a bug of no merged step, or `None` for `-`, unknown.
+    pub against: Option<String>,
+    /// The UTC date it was filed, `YYYY-MM-DD`; `None` for `-`, unknown.
+    pub filed: Option<String>,
+    /// `adopt` is [`ADOPT_CHILD_LIMIT`]: the forge refused to make the issue a
+    /// child for its child limit, so the run stops retrying it.
+    pub child_limit: bool,
+}
+
+impl FoundRow {
+    /// A row of `issue` found in `found_in`, against `against`, with `filed`
+    /// and `adopt` unknown.
+    #[must_use]
+    pub fn new(issue: &str, found_in: &str, against: Option<&str>) -> Self {
+        Self {
+            issue: issue.to_owned(),
+            found_in: found_in.to_owned(),
+            against: against.map(str::to_owned),
+            filed: None,
+            child_limit: false,
+        }
+    }
+
+    /// Check the row's form as protocol 2 reads it.
+    ///
+    /// # Errors
+    /// Names the first cell of the wrong form.
+    fn check_form(&self) -> Result<(), String> {
+        let issue = &self.issue;
+        if self.found_in != "-" && !is_token(&self.found_in) {
+            return Err(format!(
+                "found row {issue}: found_in `{}` is neither `-` nor a step name",
+                self.found_in
+            ));
+        }
+        if let Some(against) = &self.against
+            && against != "none"
+            && !is_token(against)
+        {
+            return Err(format!(
+                "found row {issue}: against `{against}` is neither `-`, `none` nor a step name"
+            ));
+        }
+        if let Some(filed) = &self.filed
+            && !is_date(filed)
+        {
+            return Err(format!(
+                "found row {issue}: filed `{filed}` is neither `-` nor a YYYY-MM-DD date"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether `text` is a `YYYY-MM-DD` date.
+fn is_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes.iter().enumerate().all(|(at, byte)| {
+            if at == 4 || at == 7 {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+        && matches!(text[5..7].parse::<u8>(), Ok(1..=12))
+        && matches!(text[8..10].parse::<u8>(), Ok(1..=31))
 }
 
 /// One moved row: an issue moved out of the run.
@@ -513,10 +858,19 @@ pub struct MovedRow {
 /// # Errors
 /// Refuses a wrong header or a malformed row.
 pub fn parse_waiting(text: &str) -> Result<Vec<WaitingRow>, String> {
-    parse_rows(text, &WAITING_COLUMNS)?
+    parse_waiting_for(text, 1)
+}
+
+/// Parse `waiting.tsv` as a reader of `protocol` reads it.
+///
+/// # Errors
+/// Refuses a wrong header or a malformed row.
+pub fn parse_waiting_for(text: &str, protocol: u8) -> Result<Vec<WaitingRow>, String> {
+    rows_for(text, &WAITING_COLUMNS, &WAITING_TABLE, protocol)?
         .into_iter()
         .map(|cells| {
             let kind = WaitingKind::parse(&cells[0])
+                .filter(|kind| protocol == 2 || *kind != WaitingKind::Author)
                 .ok_or_else(|| format!("unknown waiting kind `{}`", cells[0]))?;
             Ok(WaitingRow {
                 kind,
@@ -551,26 +905,81 @@ pub fn render_waiting(rows: &[WaitingRow]) -> String {
 /// # Errors
 /// Refuses a wrong header or a malformed row.
 pub fn parse_found(text: &str) -> Result<Vec<FoundRow>, String> {
-    Ok(parse_rows(text, &FOUND_COLUMNS)?
-        .into_iter()
-        .map(|cells| FoundRow {
-            issue: cells[0].clone(),
-            step: cells[1].clone(),
-            bug_of: optional(&cells[2]),
-        })
-        .collect())
+    parse_found_for(text, 1)
 }
 
-/// Render `found.tsv`.
+/// Parse `found.tsv` as a reader of `protocol` reads it. Protocol 2 also
+/// checks each row's form ([`FoundRow::check_form`]) and its `adopt`.
+///
+/// # Errors
+/// Refuses a wrong header or a malformed row.
+pub fn parse_found_for(text: &str, protocol: u8) -> Result<Vec<FoundRow>, String> {
+    let rows = rows_for(text, &FOUND_COLUMNS, &FOUND_TABLE, protocol)?;
+    if protocol != 2 {
+        return Ok(rows
+            .into_iter()
+            .map(|cells| FoundRow::new(&cells[0], &cells[1], optional(&cells[2]).as_deref()))
+            .collect());
+    }
+    rows.into_iter()
+        .map(|cells| {
+            let child_limit = match cells[4].as_str() {
+                "-" => false,
+                ADOPT_CHILD_LIMIT => true,
+                other => {
+                    return Err(format!(
+                        "found row {}: adopt `{other}` is neither `-` nor `{ADOPT_CHILD_LIMIT}`",
+                        cells[0]
+                    ));
+                }
+            };
+            let row = FoundRow {
+                issue: cells[0].clone(),
+                found_in: cells[1].clone(),
+                against: optional(&cells[2]),
+                filed: optional(&cells[3]),
+                child_limit,
+            };
+            row.check_form()?;
+            Ok(row)
+        })
+        .collect()
+}
+
+/// Render `found.tsv` under protocol 1.
 #[must_use]
 pub fn render_found(rows: &[FoundRow]) -> String {
+    render_found_for(rows, 1)
+}
+
+/// Render `found.tsv` as a writer of `protocol` writes it.
+#[must_use]
+pub fn render_found_for(rows: &[FoundRow], protocol: u8) -> String {
+    if protocol != 2 {
+        return render_rows(
+            &FOUND_COLUMNS,
+            rows.iter().map(|row| {
+                vec![
+                    row.issue.clone(),
+                    row.found_in.clone(),
+                    cell(row.against.as_deref().unwrap_or("")),
+                ]
+            }),
+        );
+    }
     render_rows(
-        &FOUND_COLUMNS,
+        &FOUND_COLUMNS_V2,
         rows.iter().map(|row| {
             vec![
                 row.issue.clone(),
-                row.step.clone(),
-                cell(row.bug_of.as_deref().unwrap_or("")),
+                cell(&row.found_in),
+                cell(row.against.as_deref().unwrap_or("")),
+                cell(row.filed.as_deref().unwrap_or("")),
+                if row.child_limit {
+                    ADOPT_CHILD_LIMIT.to_owned()
+                } else {
+                    "-".to_owned()
+                },
             ]
         }),
     )
@@ -581,7 +990,15 @@ pub fn render_found(rows: &[FoundRow]) -> String {
 /// # Errors
 /// Refuses a wrong header or a malformed row.
 pub fn parse_moved(text: &str) -> Result<Vec<MovedRow>, String> {
-    Ok(parse_rows(text, &MOVED_COLUMNS)?
+    parse_moved_for(text, 1)
+}
+
+/// Parse `moved.tsv` as a reader of `protocol` reads it.
+///
+/// # Errors
+/// Refuses a wrong header or a malformed row.
+pub fn parse_moved_for(text: &str, protocol: u8) -> Result<Vec<MovedRow>, String> {
+    Ok(rows_for(text, &MOVED_COLUMNS, &MOVED_TABLE, protocol)?
         .into_iter()
         .map(|cells| MovedRow {
             issue: cells[0].clone(),
@@ -656,6 +1073,76 @@ fn parse_rows(text: &str, columns: &[&str]) -> Result<Vec<Vec<String>>, String> 
         .collect()
 }
 
+/// The rows of a table as a reader of `protocol` reads it, cells in
+/// declared order: protocol 2 by column name, protocol 1 by `fixed`.
+fn rows_for(
+    text: &str,
+    fixed: &[&str],
+    declared: &[Column],
+    protocol: u8,
+) -> Result<Vec<Vec<String>>, String> {
+    if protocol == 2 {
+        parse_rows_by_name(text, declared)
+    } else {
+        parse_rows(text, fixed)
+    }
+}
+
+/// Read a table by column name: the header's names (aliases included) map to
+/// `declared` in any order; a declared column the header lacks reads as its
+/// default. The cells come back in declared order.
+///
+/// # Errors
+/// Refuses a column named twice, an unknown column, a missing column with no
+/// default, or a row with another number of cells than the header.
+pub fn parse_rows_by_name(text: &str, declared: &[Column]) -> Result<Vec<Vec<String>>, String> {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let Some(header) = lines.next() else {
+        return Ok(Vec::new());
+    };
+    let names: Vec<&str> = header.split('\t').collect();
+    let mut position: Vec<Option<usize>> = vec![None; declared.len()];
+    for (at, name) in names.iter().enumerate() {
+        let index = declared
+            .iter()
+            .position(|column| column.name == *name || column.aliases.contains(name))
+            .ok_or_else(|| format!("the header names an unknown column `{name}`"))?;
+        if position[index].replace(at).is_some() {
+            return Err(format!(
+                "the header names column `{}` twice",
+                declared[index].name
+            ));
+        }
+    }
+    for (column, at) in declared.iter().zip(&position) {
+        if at.is_none() && column.default.is_none() {
+            return Err(format!("the header lacks column `{}`", column.name));
+        }
+    }
+    lines
+        .map(|line| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            if cells.len() != names.len() {
+                return Err(format!(
+                    "a row has {} fields, not {}: `{line}`",
+                    cells.len(),
+                    names.len()
+                ));
+            }
+            Ok(declared
+                .iter()
+                .zip(&position)
+                .map(|(column, at)| {
+                    at.map_or_else(
+                        || column.default.unwrap_or_default().to_owned(),
+                        |at| cells[at].to_owned(),
+                    )
+                })
+                .collect())
+        })
+        .collect()
+}
+
 fn render_rows(columns: &[&str], rows: impl Iterator<Item = Vec<String>>) -> String {
     let mut text = columns.join("\t");
     text.push('\n');
@@ -671,16 +1158,15 @@ mod tests {
     use super::*;
 
     fn table(rows: &[(&str, &str)]) -> StateTable {
-        StateTable {
-            steps: rows
-                .iter()
+        StateTable::new(
+            rows.iter()
                 .map(|(name, blockers)| {
                     let mut step = Step::new(name, StepKind::Issue, Some("o/r#1"));
                     step.blocked_by = list(blockers);
                     step
                 })
                 .collect(),
-        }
+        )
     }
 
     #[test]
@@ -695,7 +1181,18 @@ mod tests {
         step.rounds = 2;
         let text = table.render();
         assert!(text.starts_with("step\tkind\tissue\t"));
-        assert_eq!(StateTable::parse(&text), Ok(table.clone()));
+        assert!(
+            text.lines()
+                .next()
+                .is_some_and(|line| line.ends_with("\tnote"))
+        );
+        // Protocol 1 has no `decided_alone`: its rows read it as unknown.
+        let read = StateTable::parse(&text).expect("read");
+        assert!(read.steps.iter().all(|step| step.decided_alone.is_none()));
+        for step in &mut table.steps {
+            step.decided_alone = None;
+        }
+        assert_eq!(read, table);
         assert!(table.get("2").expect("step").keeps_commits());
         assert_eq!(table.sharing("o/r#1").len(), 2);
         assert_eq!(StateTable::parse(""), Ok(StateTable::default()));
@@ -775,11 +1272,7 @@ mod tests {
         let parsed = parse_waiting(&render_waiting(&waiting)).expect("waiting");
         assert_eq!(parsed[0].why, "which way");
         assert!(parse_waiting("kind\tref\tholds\tsince\twhy\nbogus\tq\t-\t-\t-\n").is_err());
-        let found = vec![FoundRow {
-            issue: "o/r#9".to_owned(),
-            step: "2".to_owned(),
-            bug_of: Some("1".to_owned()),
-        }];
+        let found = vec![FoundRow::new("o/r#9", "2", Some("1"))];
         assert_eq!(parse_found(&render_found(&found)), Ok(found));
         let moved = vec![MovedRow {
             issue: "o/r#8".to_owned(),
@@ -805,5 +1298,302 @@ mod tests {
         let mut step = Step::new("s", StepKind::Skill, None);
         step.note = "skill: release v2".to_owned();
         assert_eq!(step.skill_note(), Some("release v2"));
+    }
+
+    #[test]
+    fn protocol_two_reads_tables_by_column_name() {
+        let mut table = table(&[("1", "-"), ("2", "1")]);
+        table.protocol = 2;
+        table.get_mut("2").expect("step").note = "commits kept".to_owned();
+        let text = table.render();
+        // A writer under protocol 2 writes the declared names in declared order.
+        let declared: Vec<&str> = STATE_TABLE.iter().map(|column| column.name).collect();
+        assert_eq!(declared, STATE_COLUMNS_V2);
+        assert_eq!(
+            text.lines().next(),
+            Some(STATE_COLUMNS_V2.join("\t").as_str())
+        );
+        assert_eq!(StateTable::parse_for(&text, 2), Ok(table.clone()));
+
+        // Columns in another order read to the same steps.
+        let swap = |line: &str| {
+            let mut cells: Vec<&str> = line.split('\t').collect();
+            cells.reverse();
+            cells.join("\t")
+        };
+        let reversed: String = text.lines().map(|line| swap(line) + "\n").collect();
+        assert_eq!(StateTable::parse_for(&reversed, 2), Ok(table.clone()));
+        assert!(
+            StateTable::parse_for(&reversed, 1).is_err(),
+            "protocol 1 keeps the fixed header"
+        );
+
+        let header = STATE_COLUMNS_V2.join("\t");
+        let row = text.lines().nth(1).expect("row");
+        let without_note: Vec<&str> = STATE_COLUMNS_V2
+            .into_iter()
+            .filter(|name| *name != "note")
+            .collect();
+        for (bad, why) in [
+            (
+                format!("{header}\tstep\n{row}\t1\n"),
+                "the header names column `step` twice",
+            ),
+            (
+                format!("{header}\tbogus\n{row}\tx\n"),
+                "the header names an unknown column `bogus`",
+            ),
+            (
+                format!("{header}\n{}\n", row.rsplit_once('\t').expect("cells").0),
+                "a row has 15 fields, not 16",
+            ),
+            (
+                format!("{}\n", without_note.join("\t")),
+                "the header lacks column `note`",
+            ),
+        ] {
+            let error = StateTable::parse_for(&bad, 2).expect_err(&bad);
+            assert!(error.starts_with(why), "{error}");
+        }
+
+        let waiting = "why\tkind\tref\tholds\tsince\nwait\tquestion\tq1\t-\t-\n";
+        assert_eq!(
+            parse_waiting_for(waiting, 2).expect("waiting")[0].reference,
+            "q1"
+        );
+        assert_eq!(
+            parse_found_for("step\tissue\tbug_of\ns1\to/r#2\t-\n", 2).expect("found")[0].issue,
+            "o/r#2"
+        );
+        assert_eq!(
+            parse_moved_for("to\tissue\n-\to/r#3\n", 2).expect("moved")[0].issue,
+            "o/r#3"
+        );
+    }
+
+    #[test]
+    fn a_declared_alias_is_read_and_a_default_filled() {
+        const DECLARED: [Column; 3] = [
+            Column {
+                name: "issue",
+                aliases: &[],
+                default: None,
+            },
+            Column {
+                name: "owner",
+                aliases: &["author"],
+                default: None,
+            },
+            Column {
+                name: "decided_alone",
+                aliases: &[],
+                default: Some("-"),
+            },
+        ];
+        assert_eq!(
+            parse_rows_by_name("author\tissue\nme\to/r#1\n", &DECLARED),
+            Ok(vec![vec![
+                "o/r#1".to_owned(),
+                "me".to_owned(),
+                "-".to_owned()
+            ]])
+        );
+        assert_eq!(
+            parse_rows_by_name("owner\tauthor\tissue\n", &DECLARED),
+            Err("the header names column `owner` twice".to_owned())
+        );
+        assert_eq!(
+            parse_rows_by_name("decided_alone\tissue\n", &DECLARED),
+            Err("the header lacks column `owner`".to_owned())
+        );
+    }
+
+    /// A protocol-2 table of `(step, blocked_by, merge_after)` rows.
+    fn table_two(rows: &[(&str, &str, &str)]) -> StateTable {
+        let mut table = table(
+            &rows
+                .iter()
+                .map(|(name, _, _)| (*name, "-"))
+                .collect::<Vec<_>>(),
+        );
+        table.protocol = 2;
+        for (step, (_, blocked, after)) in table.steps.iter_mut().zip(rows) {
+            step.blocked_by = list(blocked);
+            step.merge_after = list(after);
+        }
+        table
+    }
+
+    #[test]
+    fn protocol_two_checks_agreed_references_over_two_events_per_step() {
+        let circle = "its steps wait for each other in a circle: ";
+        table_two(&[("A", "-", "B:agreed"), ("B", "-", "A")])
+            .validate()
+            .expect("A lands after B is agreed; B lands after A merges");
+        table_two(&[
+            ("A", "B:agreed", "-"),
+            ("B", "-", "-"),
+            ("C", "A:agreed", "B"),
+        ])
+        .validate()
+        .expect("a chain of agreements");
+        let both_blocked = table_two(&[("A", "B", "-"), ("B", "A", "-")]).validate();
+        assert_eq!(
+            both_blocked,
+            Err(format!(
+                "{circle}A:agreed -> B -> B:agreed -> A -> A:agreed"
+            ))
+        );
+        let both_agreed = table_two(&[("A", "B:agreed", "-"), ("B", "A:agreed", "-")]).validate();
+        assert_eq!(
+            both_agreed,
+            Err(format!("{circle}A:agreed -> B:agreed -> A:agreed"))
+        );
+        assert_eq!(
+            table_two(&[("A", "B:merged", "-"), ("B", "-", "-")]).validate(),
+            Err(
+                "step `A` is blocked by `B:merged`, which is neither a step nor `<step>:agreed`"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            table_two(&[("A", "-", "B:x:agreed"), ("B", "-", "-")]).validate(),
+            Err(
+                "step `A` merges after `B:x:agreed`, which is neither a step nor `<step>:agreed`"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            table_two(&[("A", "A:agreed", "-")]).validate(),
+            Err("step `A` blocks itself".to_owned())
+        );
+        assert_eq!(
+            table_two(&[("A", "x:agreed", "-")]).validate(),
+            Err("step `A` names `x`, which is no step".to_owned())
+        );
+        assert_eq!(
+            table_two(&[("A", "B,B:agreed", "-"), ("B", "-", "-")]).validate(),
+            Err("step `A` is blocked by both `B` and `B:agreed`; the plain one already implies the other".to_owned())
+        );
+        table_two(&[("A", "B", "B:agreed"), ("B", "-", "-")])
+            .validate()
+            .expect("one step in each column is no repeat");
+
+        // Protocol 1 reads `:agreed` as today: no such step.
+        let mut one = table_two(&[("A", "-", "B:agreed"), ("B", "-", "-")]);
+        one.protocol = 1;
+        assert_eq!(
+            one.validate(),
+            Err("step `A` names `B:agreed`, which is no step".to_owned())
+        );
+        let text = table_two(&[("A", "-", "B:agreed"), ("B", "-", "-")]).render();
+        assert_eq!(
+            StateTable::parse_for(&text, 2).map(|table| table.steps[0].merge_after.clone()),
+            Ok(vec!["B:agreed".to_owned()])
+        );
+    }
+
+    #[test]
+    fn an_item_is_freed_by_the_event_it_names() {
+        let mut table = table_two(&[("A", "-", "-"), ("C", "A:agreed", "A")]);
+        for (state, agreed, merged) in [
+            (StepState::Review, false, false),
+            (StepState::Agreed, true, false),
+            (StepState::Merged, true, true),
+            (StepState::Done, true, true),
+            (StepState::Dropped, false, false),
+        ] {
+            table.steps[0].state = state;
+            assert_eq!(
+                (table.freed("A:agreed"), table.freed("A")),
+                (agreed, merged),
+                "{state}"
+            );
+        }
+        assert!(!table.freed("x") && !table.freed("x:agreed"));
+    }
+
+    #[test]
+    fn protocol_two_state_rows_carry_decided_alone() {
+        let mut table = table(&[("1", "-")]);
+        table.protocol = 2;
+        assert_eq!(table.steps[0].decided_alone, Some(0), "a new step");
+        table.steps[0].decided_alone = Some(3);
+        let text = table.render();
+        assert!(
+            text.lines()
+                .all(|line| line.ends_with("\tdecided_alone") || line.ends_with("\t3"))
+        );
+        assert_eq!(StateTable::parse_for(&text, 2), Ok(table.clone()));
+
+        // A version-58 table reads `decided_alone` as `-` and writes it back so.
+        let old = format!(
+            "{}\n1\tissue\to/r#1\t-\t-\ttodo\t-\t-\t-\t0\t0\t0\t0\t0\t-\n",
+            STATE_COLUMNS.join("\t")
+        );
+        let read = StateTable::parse_for(&old, 2).expect("version 58");
+        assert_eq!(read.steps[0].decided_alone, None);
+        assert!(read.render().ends_with("\t-\t-\n"));
+        let bad = text.replace("\t3\n", "\tx\n");
+        assert_eq!(
+            StateTable::parse_for(&bad, 2),
+            Err("decided_alone `x` is not a count".to_owned())
+        );
+    }
+
+    #[test]
+    fn protocol_two_found_rows() {
+        let old = "issue\tstep\tbug_of\no/r#101\ts2\t-\no/r#102\ts2\ts1\n";
+        let rows = parse_found_for(old, 2).expect("version 58");
+        assert_eq!(rows[0], FoundRow::new("o/r#101", "s2", None));
+        assert_eq!(rows[1], FoundRow::new("o/r#102", "s2", Some("s1")));
+        assert_eq!(
+            render_found_for(&rows, 2),
+            "issue\tfound_in\tagainst\tfiled\tadopt\no/r#101\ts2\t-\t-\t-\no/r#102\ts2\ts1\t-\t-\n"
+        );
+        assert_eq!(render_found_for(&rows, 1), old);
+
+        let header = FOUND_COLUMNS_V2.join("\t");
+        let kept =
+            format!("{header}\no/r#3\t-\tnone\t2026-12-14\tno: child limit\no/r#4\ts1\t-\t-\t-\n");
+        let rows = parse_found_for(&kept, 2).expect("kept");
+        assert!(rows[0].child_limit && rows[0].against.as_deref() == Some("none"));
+        assert_eq!(render_found_for(&rows, 2), kept);
+
+        for (row, why) in [
+            (
+                "o/r#3\ts1\t-\t-\tno",
+                "adopt `no` is neither `-` nor `no: child limit`",
+            ),
+            ("o/r#3\ts1\t-\t-\tno: other", "adopt `no: other` is neither"),
+            ("o/r#3\ts 1\t-\t-\t-", "found_in `s 1` is neither"),
+            ("o/r#3\ts1\tno one\t-\t-", "against `no one` is neither"),
+            (
+                "o/r#3\ts1\t-\t2026-13-01\t-",
+                "filed `2026-13-01` is neither",
+            ),
+            (
+                "o/r#3\ts1\t-\t14-12-2026\t-",
+                "filed `14-12-2026` is neither",
+            ),
+        ] {
+            let error = parse_found_for(&format!("{header}\n{row}\n"), 2).expect_err(row);
+            assert!(
+                error.starts_with("found row o/r#3: ") && error.contains(why),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn author_rows_are_protocol_two_only() {
+        let text = "kind\tref\tholds\tsince\twhy\nauthor\ta/app#12\ts4\tt\tits author merges\n";
+        let rows = parse_waiting_for(text, 2).expect("protocol 2");
+        assert_eq!(rows[0].kind, WaitingKind::Author);
+        assert_eq!(render_waiting(&rows), text);
+        assert_eq!(
+            parse_waiting_for(text, 1),
+            Err("unknown waiting kind `author`".to_owned())
+        );
     }
 }

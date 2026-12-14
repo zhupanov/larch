@@ -50,22 +50,57 @@ mod github_run_forge_tests {
 
     #[test]
     fn merge_states_and_answers_map() {
-        assert_eq!(mergeability("clean", ""), Mergeability::Clean);
-        assert_eq!(mergeability("behind", ""), Mergeability::Behind);
-        assert_eq!(mergeability("dirty", ""), Mergeability::Conflict);
-        assert!(matches!(
-            mergeability("blocked", "REVIEW_REQUIRED"),
-            Mergeability::ReviewRequired(_)
-        ));
-        assert!(matches!(
-            mergeability("blocked", "CHANGES_REQUESTED"),
-            Mergeability::ReviewRequired(_)
-        ));
-        assert_eq!(mergeability("blocked", "APPROVED"), Mergeability::Pending);
+        assert_eq!(mergeability("clean", "", false), Mergeability::Clean);
+        assert_eq!(mergeability("behind", "", false), Mergeability::Behind);
+        assert_eq!(mergeability("dirty", "", false), Mergeability::Conflict);
+        assert_eq!(
+            mergeability("blocked", "REVIEW_REQUIRED", false),
+            Mergeability::ReviewRequired(Review::new(ReviewKind::Approval, "a review is required"))
+        );
+        assert_eq!(
+            mergeability("blocked", "REVIEW_REQUIRED", true),
+            Mergeability::ReviewRequired(Review::new(ReviewKind::Thread, "a review is required"))
+        );
+        assert_eq!(
+            mergeability("blocked", "CHANGES_REQUESTED", true),
+            Mergeability::ReviewRequired(Review::new(
+                ReviewKind::Changes,
+                "changes were requested"
+            ))
+        );
+        assert_eq!(
+            mergeability("blocked", "APPROVED", false),
+            Mergeability::Pending
+        );
+        let threads = |resolved: &[bool]| {
+            json!({"repository": {"pullRequest": {"reviewThreads": {"nodes": resolved
+                .iter()
+                .map(|resolved| json!({"isResolved": resolved}))
+                .collect::<Vec<_>>()}}}})
+        };
+        assert!(open_thread(&threads(&[true, false])));
+        assert!(!open_thread(&threads(&[true])));
+        assert!(!open_thread(&Value::Null));
+        assert_eq!(squash_policy(false, true, true), SquashPolicy::Never);
+        assert_eq!(squash_policy(true, false, false), SquashPolicy::Always);
+        assert_eq!(squash_policy(true, true, false), SquashPolicy::DefaultOff);
         assert_eq!(
             merge_result(200, "", "abc1234"),
-            MergeResult::Merged("abc1234".to_owned())
+            MergeResult::Merged {
+                commit: "abc1234".to_owned(),
+                squash_commit: None
+            }
         );
+        for (message, kind) in [
+            ("A conversation must be resolved", ReviewKind::Thread),
+            ("Changes requested by a reviewer", ReviewKind::Changes),
+            ("Waiting on code owner review", ReviewKind::Approval),
+        ] {
+            assert_eq!(
+                merge_result(405, message, ""),
+                MergeResult::ReviewRequired(Review::new(kind, message))
+            );
+        }
         assert_eq!(
             merge_result(409, "Head branch was modified", ""),
             MergeResult::HeadMoved
@@ -188,7 +223,13 @@ mod github_run_forge_tests {
                         "labels": [], "html_url": "u"
                     }).to_string()),
                     ("GET", "/repos/o/r/pulls/7") => (200, json!({
-                        "state": "open", "merged": false, "head": {"sha": "abc1234", "ref": "b"},
+                        "state": "open", "merged": false, "head": {"sha": "abc1234", "ref": "b", "repo": null},
+                        "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
+                    }).to_string()),
+                    ("GET", "/repos/o/r/pulls/8") => (200, json!({
+                        "state": "open", "merged": false,
+                        "head": {"sha": "abc1234", "ref": "b", "repo": {"full_name": "o/r",
+                            "clone_url": "https://github.com/o/r.git", "default_branch": "trunk"}},
                         "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
                     }).to_string()),
                     ("GET", "/repos/o/r/compare/main...abc1234") => (200, json!({
@@ -235,11 +276,25 @@ mod github_run_forge_tests {
             "the base is ahead of the head"
         );
         assert_eq!(change.merge_base.as_deref(), Some("base123"));
+        assert_eq!(
+            change.source_project, None,
+            "a deleted fork's source is unknown, not the target"
+        );
+        assert_eq!(
+            forge
+                .read_change("o/r#8")
+                .await
+                .expect("change")
+                .source_project
+                .as_deref(),
+            Some("o/r")
+        );
         let denied = forge
-            .merge("o/r#7", "abc1234", MergeMethod::Squash)
+            .merge("o/r#7", "abc1234", MergeMethod::Squash, None)
             .await
             .expect_err("denied");
         assert_eq!(denied.kind, FailureKind::Denied);
+        routed_squash_and_source(&forge).await;
         let never_edited = routed(r#"{"data":{"repository":{"issue":{"editor":null}}}}"#);
         let forge = GitHubRunForge::new(&never_edited, &cancellation);
         assert!(
@@ -254,6 +309,189 @@ mod github_run_forge_tests {
             editor_login(&json!({"repository": {"issue": {"editor": {"login": "eve"}}}}))
                 .as_deref(),
             Some("eve")
+        );
+    }
+
+    /// A flag the method contradicts is refused before any call; the other
+    /// protocol-2 calls need no call on GitHub.
+    async fn routed_squash_and_source(forge: &GitHubRunForge<'_>) {
+        for (method, squash) in [
+            (MergeMethod::Squash, Some(false)),
+            (MergeMethod::Merge, Some(true)),
+            (MergeMethod::Rebase, Some(true)),
+        ] {
+            let refused = forge
+                .merge("o/r#7", "abc1234", method, squash)
+                .await
+                .expect_err("refused");
+            assert_eq!(refused.kind, FailureKind::Rejected);
+        }
+        let flagged = forge
+            .merge("o/r#7", "abc1234", MergeMethod::Squash, Some(true))
+            .await
+            .expect_err("sent");
+        assert_eq!(flagged.kind, FailureKind::Denied, "the method decides");
+        assert_eq!(
+            forge.source_clone("o/r#8").await.expect("source"),
+            SourceClone {
+                clone_url: "https://github.com/o/r.git".to_owned(),
+                default_branch: "trunk".to_owned()
+            }
+        );
+        assert!(source_clone(&json!({"head": {"repo": null}})).is_err());
+        assert!(
+            source_clone(&json!({"head": {"repo": {"clone_url": "u"}}})).is_err(),
+            "no default branch is no guess"
+        );
+        assert_eq!(
+            forge
+                .rebase("o/r#7", "abc1234", RebaseWait::PROTOCOL_2)
+                .await
+                .expect("rebase"),
+            RebaseResult::Unavailable
+        );
+        forge.set_squash("o/r#7", false).await.expect("no flag");
+        forge.recheck_mergeability("o/r#7").await.expect("no call");
+        assert_eq!(
+            forge.approvals_state("o/r#7").await.expect("none"),
+            Approvals::default()
+        );
+    }
+    /// A service that answers the comparison, tree, and blob reads of
+    /// `compare`, `merge_base`, `blob_id`, and `raw_file`.
+    fn trees() -> OctocrabGitHubService {
+        use http_body_util::Full;
+        let client = octocrab::OctocrabBuilder::new_empty()
+            .with_service(tower::service_fn(move |request: http::Request<octocrab::OctoBody>| {
+                let path = request.uri().path().to_owned();
+                let many: Vec<Value> = (0..300)
+                    .map(|index| json!({"filename": format!("f{index}"), "status": "added", "sha": "s"}))
+                    .collect();
+                let (status, body) = match path.as_str() {
+                    "/repos/o/r/compare/main...h1" => (200, json!({
+                        "merge_base_commit": {"sha": "mb"},
+                        "files": [
+                            {"filename": "dir/run.sh", "status": "modified", "sha": "new-blob",
+                             "patch": "@@ -1 +1 @@\n-a\n+b\n"},
+                            {"filename": "gone.bin", "status": "removed", "sha": "x"}
+                        ]
+                    })),
+                    "/repos/o/r/compare/main...many" => (200, json!({
+                        "merge_base_commit": {"sha": "mb"}, "files": many
+                    })),
+                    "/repos/o/r/compare/main...cut" => (200, json!({
+                        "merge_base_commit": {"sha": "cut-base"},
+                        "files": [{"filename": "x", "status": "modified", "sha": "s", "patch": "@@\n+a\n"}]
+                    })),
+                    "/repos/o/r/compare/main...bare" => (200, json!({"merge_base_commit": {"sha": "mb"}})),
+                    "/repos/o/r/compare/ra...rb" => (200, json!({"merge_base_commit": {"sha": "ra"}})),
+                    "/repos/o/r/git/trees/mb" => (200, json!({"truncated": false, "tree": [
+                        {"path": "dir", "type": "tree", "sha": "t1"},
+                        {"path": "gone.bin", "type": "blob", "mode": "100644", "sha": "old-blob"}
+                    ]})),
+                    "/repos/o/r/git/trees/h1" => (200, json!({"truncated": false, "tree": [
+                        {"path": "dir", "type": "tree", "sha": "t2"}
+                    ]})),
+                    "/repos/o/r/git/trees/t1" => (200, json!({"tree": [
+                        {"path": "run.sh", "type": "blob", "mode": "100755", "sha": "base-blob"}
+                    ]})),
+                    "/repos/o/r/git/trees/t2" => (200, json!({"tree": [
+                        {"path": "run.sh", "type": "blob", "mode": "100644", "sha": "new-blob"}
+                    ]})),
+                    "/repos/o/r/git/trees/cut-base" => (200, json!({"truncated": true, "tree": []})),
+                    "/repos/o/r/git/blobs/new-blob" => (200, json!({"encoding": "base64", "content": "YWJj\n"})),
+                    _ => (404, json!({})),
+                };
+                std::future::ready(Ok::<_, std::convert::Infallible>(
+                    http::Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(Full::new(bytes::Bytes::from(body.to_string())))
+                        .expect("response"),
+                ))
+            }))
+            .with_auth(octocrab::AuthState::None)
+            .build()
+            .expect("client");
+        OctocrabGitHubService::with_test_client(client)
+    }
+
+    #[test]
+    fn comparisons_read_modes_and_blobs_from_trees_and_refuse_partial_answers() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(tree_checks());
+    }
+
+    async fn tree_checks() {
+        use larch_core::implement_epic::identity::Patch;
+        let cancellation = crate::runtime::Cancellation::new();
+        let service = trees();
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let comparison = forge.compare("o/r", "main", "h1").await.expect("compare");
+        assert_eq!(comparison.merge_base.as_deref(), Some("mb"));
+        let script = &comparison.files[0];
+        assert_eq!(
+            (script.old_mode.as_str(), script.new_mode.as_str()),
+            ("100755", "100644"),
+            "modes come from the trees at the merge base and the head"
+        );
+        assert_eq!(script.blob.as_deref(), Some("new-blob"));
+        let gone = &comparison.files[1];
+        assert!(gone.deleted);
+        assert_eq!(gone.patch, Patch::Collapsed, "no patch is rebuilt");
+        assert_eq!(
+            (gone.old_mode.as_str(), gone.new_mode.as_str()),
+            ("100644", "0")
+        );
+        assert_eq!(
+            gone.blob.as_deref(),
+            Some("old-blob"),
+            "a deleted file's blob is the merge base's"
+        );
+        assert!(
+            forge.compare("o/r", "main", "many").await.is_err(),
+            "300 files may be cut short"
+        );
+        assert!(
+            forge.compare("o/r", "main", "cut").await.is_err(),
+            "a truncated tree is an error"
+        );
+        assert!(
+            forge.compare("o/r", "main", "bare").await.is_err(),
+            "a comparison with no files is incomplete"
+        );
+        assert_eq!(
+            forge
+                .merge_base("o/r", "ra", "rb")
+                .await
+                .expect("base")
+                .as_deref(),
+            Some("ra")
+        );
+        assert_eq!(
+            forge.merge_base("o/r", "ra", "zz").await.expect("none"),
+            None
+        );
+        assert_eq!(
+            forge
+                .blob_id("o/r", "dir/run.sh", "mb")
+                .await
+                .expect("blob")
+                .as_deref(),
+            Some("base-blob")
+        );
+        assert_eq!(
+            forge.blob_id("o/r", "dir/none", "mb").await.expect("none"),
+            None
+        );
+        assert_eq!(
+            forge
+                .raw_file("o/r", "dir/run.sh", "h1")
+                .await
+                .expect("raw")
+                .as_deref(),
+            Some(&b"abc"[..])
         );
     }
 

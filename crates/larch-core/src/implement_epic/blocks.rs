@@ -12,8 +12,9 @@
 use super::reformat::fenced_blocks;
 use super::settings::limits;
 use super::table::{
-    FoundRow, MovedRow, StateTable, StepState, WaitingRow, one_line, parse_found, parse_moved,
-    parse_waiting, render_found, render_moved, render_waiting,
+    FoundRow, MovedRow, StateTable, StepState, WaitingRow, one_line, parse_found_for,
+    parse_moved_for, parse_waiting_for, reference_step, render_found_for, render_moved,
+    render_waiting,
 };
 use crate::{DescriptionWriter, check_shared_description_write};
 use std::collections::BTreeMap;
@@ -138,18 +139,23 @@ fn fence_for(text: &str) -> String {
     "`".repeat(longest.max(2) + 1)
 }
 
-/// Render the `state` block's content.
+/// Render the `state` block's content under protocol 1.
 #[must_use]
 pub fn render_state(state: &DurableState) -> String {
+    render_tables(state, 1)
+}
+
+/// The `state` block's tables as a writer of `protocol` writes them.
+fn render_tables(state: &DurableState, protocol: u8) -> String {
     let mut text = String::new();
     if state.no_skill_steps {
         text.push_str(NO_SKILL_STEPS_LINE);
         text.push_str("\n\n");
     }
     for (info, table) in [
-        ("state.tsv", state.table.render()),
+        ("state.tsv", state.table.render_for(protocol)),
         ("waiting.tsv", render_waiting(&state.waiting)),
-        ("found.tsv", render_found(&state.found)),
+        ("found.tsv", render_found_for(&state.found, protocol)),
         ("moved.tsv", render_moved(&state.moved)),
     ] {
         let fence = fence_for(&table);
@@ -164,6 +170,15 @@ pub fn render_state(state: &DurableState) -> String {
 /// # Errors
 /// Refuses a malformed table.
 pub fn parse_state(content: &str) -> Result<DurableState, String> {
+    parse_state_for(content, 1)
+}
+
+/// Parse the `state` block's content as a reader of `protocol` reads it:
+/// protocol 2 reads its tables by column name.
+///
+/// # Errors
+/// Refuses a malformed table.
+pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, String> {
     let one = |info: &str| {
         fenced_blocks(content, info)
             .into_iter()
@@ -171,14 +186,113 @@ pub fn parse_state(content: &str) -> Result<DurableState, String> {
             .unwrap_or_default()
     };
     Ok(DurableState {
-        table: StateTable::parse(&one("state.tsv"))?,
-        waiting: parse_waiting(&one("waiting.tsv"))?,
-        found: parse_found(&one("found.tsv"))?,
-        moved: parse_moved(&one("moved.tsv"))?,
+        table: StateTable::parse_for(&one("state.tsv"), protocol)?,
+        waiting: parse_waiting_for(&one("waiting.tsv"), protocol)?,
+        found: parse_found_for(&one("found.tsv"), protocol)?,
+        moved: parse_moved_for(&one("moved.tsv"), protocol)?,
         no_skill_steps: content
             .lines()
             .any(|line| line.trim() == NO_SKILL_STEPS_LINE),
     })
+}
+
+/// The state block's first line under protocol 2.
+pub const PROTOCOL_LINE: &str = "Protocol: 2";
+
+/// Render the `state` block's content for a run of `protocol`: protocol 2
+/// puts [`PROTOCOL_LINE`] first and writes its tables' headers; `Protocol: 1`
+/// is never written.
+#[must_use]
+pub fn render_state_for(state: &DurableState, protocol: u8) -> String {
+    let text = render_tables(state, protocol);
+    if protocol == 2 {
+        format!("{PROTOCOL_LINE}\n\n{text}")
+    } else {
+        text
+    }
+}
+
+/// The protocol a `state` block's records were written under: its first line
+/// past any hidden marker line, `Protocol: <n>`, or 1 without one.
+///
+/// # Errors
+/// Refuses a protocol newer than this larch reads.
+pub fn state_protocol(content: &str) -> Result<u8, String> {
+    let first = content
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("<!--"));
+    let Some(number) = first.and_then(|line| line.strip_prefix("Protocol:")) else {
+        return Ok(1);
+    };
+    match number.trim() {
+        "1" => Ok(1),
+        "2" => Ok(2),
+        other => Err(format!(
+            "this epic's records are protocol {other}, newer than this larch reads"
+        )),
+    }
+}
+
+/// Refuse a body whose block marks don't pair (protocol 2): for each body
+/// block, either no marks or one begin mark followed later by one end mark,
+/// outside code fences.
+///
+/// # Errors
+/// Names the first broken block.
+pub fn check_pairs(body: &str) -> Result<(), String> {
+    let lines = crate::text::split_lines_keep_ends(body);
+    let fenced = crate::text::balanced_fence_line_indices(&lines);
+    for name in BODY_BLOCKS {
+        let at = |mark: &str| {
+            (0..lines.len())
+                .filter(|index| !fenced.contains(index) && lines[*index].trim() == mark)
+                .collect::<Vec<_>>()
+        };
+        let paired = match (at(&begin(name)).as_slice(), at(&end(name)).as_slice()) {
+            ([], []) => true,
+            ([start], [stop]) => start < stop,
+            _ => false,
+        };
+        if !paired {
+            return Err(format!(
+                "the epic's {name} block is broken: its begin and end marks don't pair. Mend the description by hand"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A `state` block read from the epic body, with its records' protocol.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StateRead {
+    pub protocol: u8,
+    pub state: DurableState,
+}
+
+/// The one reader of the `state` block from the epic body.
+///
+/// It reads as a reader of `protocol`, giving `None` when there is no block.
+/// Protocol 2 first refuses marks that don't pair; every reader refuses
+/// records of an unknown protocol. The tables are read by column name when
+/// either the reader or the records are protocol 2, so a protocol-1 reader
+/// gets protocol-2 records whatever their column order, for its caller to
+/// refuse.
+///
+/// # Errors
+/// Refuses broken marks, an unknown protocol, or a malformed table.
+pub fn read_state(body: &str, protocol: u8) -> Result<Option<StateRead>, String> {
+    if protocol == 2 {
+        check_pairs(body)?;
+    }
+    let Some(content) = read_block(body, "state") else {
+        return Ok(None);
+    };
+    let records = state_protocol(&content)?;
+    Ok(Some(StateRead {
+        protocol: records,
+        state: parse_state_for(&content, protocol.max(records))?,
+    }))
 }
 
 /// One row of the human-readable plan table.
@@ -279,8 +393,8 @@ pub fn plan_rows(
             .find(|step| {
                 !placed.contains(&step.name.as_str())
                     && step.blocked_by.iter().all(|blocker| {
-                        placed.contains(&blocker.as_str())
-                            || !live.iter().any(|other| &other.name == blocker)
+                        let blocker = reference_step(blocker).0;
+                        placed.contains(&blocker) || !live.iter().any(|other| other.name == blocker)
                     })
             })
             .or_else(|| {

@@ -10,11 +10,15 @@
 pub mod binding;
 mod checkpoint;
 mod cleaning;
+mod clone;
 mod landing;
 mod looping;
+mod rows;
 mod scripted;
 mod steps;
 mod watching;
+
+pub use rows::RowsArgs;
 
 #[cfg(test)]
 mod tests;
@@ -24,8 +28,8 @@ use larch_core::implement_epic::{
     ops::RunLists,
     settings::Settings,
     table::{
-        FoundRow, MovedRow, StateTable, WaitingRow, parse_found, parse_list, parse_moved,
-        parse_waiting, render_found, render_list, render_moved, render_waiting,
+        FoundRow, MovedRow, StateTable, WaitingRow, parse_found_for, parse_list, parse_moved_for,
+        parse_waiting_for, render_found_for, render_list, render_moved, render_waiting,
     },
 };
 use std::{
@@ -72,6 +76,8 @@ pub enum ImplementEpicCommand {
     /// Restore round files from the step's first PR (section 4.5).
     #[command(name = "round-fetch")]
     RoundFetch(StepOnlyArgs),
+    /// Make a fresh clone of a step for one agent (#9169).
+    Clone(CloneArgs),
     /// Wait for CI on one commit (section 9.1).
     #[command(name = "ci-wait")]
     CiWait(CiWaitArgs),
@@ -137,6 +143,9 @@ pub enum ImplementEpicCommand {
     /// Record the operator's answer to one question (section 19).
     #[command(name = "loop-answer")]
     LoopAnswer(LoopAnswerArgs),
+    /// Merge conflicts that are only Markdown table rows, in a clone where a
+    /// merge is under way (#9194).
+    Rows(RowsArgs),
 }
 
 #[derive(Args)]
@@ -170,6 +179,9 @@ pub struct StartRunArgs {
     epic: String,
     #[arg(long)]
     session: u32,
+    /// The run's protocol; version 58's brief never passes it.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
+    protocol: u8,
 }
 
 #[derive(Args)]
@@ -324,6 +336,20 @@ pub struct RoundPostArgs {
     file: String,
     #[arg(long)]
     what: String,
+}
+
+#[derive(Args)]
+pub struct CloneArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The step's PRs in order, comma-separated, in place of the state's.
+    #[arg(long)]
+    prs: Option<String>,
+    /// The branch to check out when no PR is unmerged.
+    #[arg(long)]
+    branch: Option<String>,
 }
 
 #[derive(Args)]
@@ -572,6 +598,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Round(args) => steps::round(&args.dir),
         C::RoundPost(args) => steps::round_post(&args),
         C::RoundFetch(args) => steps::round_fetch(&args),
+        C::Clone(args) => clone::clone_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),
@@ -598,6 +625,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopStart(args) => looping::start(&args),
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
+        C::Rows(args) => rows::rows(&args),
     }
 }
 
@@ -661,20 +689,21 @@ impl Run {
     /// # Errors
     /// Refuses a malformed table.
     pub fn table(&self) -> Result<StateTable, String> {
-        StateTable::parse(&self.read("state.tsv"))
+        StateTable::parse_for(&self.read("state.tsv"), self.protocol()?)
     }
 
     /// # Errors
     /// Refuses an invalid table, writing nothing.
     pub fn save_table(&self, table: &StateTable) -> Result<(), String> {
-        table.validate()?;
-        self.write("state.tsv", &table.render())
+        let protocol = self.protocol()?;
+        table.validate_for(protocol)?;
+        self.write("state.tsv", &table.render_for(protocol))
     }
 
     /// # Errors
     /// Refuses a malformed list.
     pub fn waiting(&self) -> Result<Vec<WaitingRow>, String> {
-        parse_waiting(&self.read("waiting.tsv"))
+        parse_waiting_for(&self.read("waiting.tsv"), self.protocol()?)
     }
 
     /// # Errors
@@ -686,19 +715,19 @@ impl Run {
     /// # Errors
     /// Refuses a malformed list.
     pub fn found(&self) -> Result<Vec<FoundRow>, String> {
-        parse_found(&self.read("found.tsv"))
+        parse_found_for(&self.read("found.tsv"), self.protocol()?)
     }
 
     /// # Errors
     /// Names the file that could not be written.
     pub fn save_found(&self, rows: &[FoundRow]) -> Result<(), String> {
-        self.write("found.tsv", &render_found(rows))
+        self.write("found.tsv", &render_found_for(rows, self.protocol()?))
     }
 
     /// # Errors
     /// Refuses a malformed list.
     pub fn moved(&self) -> Result<Vec<MovedRow>, String> {
-        parse_moved(&self.read("moved.tsv"))
+        parse_moved_for(&self.read("moved.tsv"), self.protocol()?)
     }
 
     /// # Errors
@@ -753,6 +782,24 @@ impl Run {
             .open(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         writeln!(file, "{line}").map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// The run's protocol from `<run>/protocol`; a run without the file is protocol 1.
+    ///
+    /// # Errors
+    /// Refuses a file holding anything but `1` or `2`.
+    pub fn protocol(&self) -> Result<u8, String> {
+        if !self.exists("protocol") {
+            return Ok(1);
+        }
+        let text = self.read("protocol");
+        larch_core::implement_epic::settings::parse_protocol(&text).ok_or_else(|| {
+            format!(
+                "{}: `{}` is not a protocol (1 or 2)",
+                self.path("protocol").display(),
+                text.trim()
+            )
+        })
     }
 
     /// The run's settings.

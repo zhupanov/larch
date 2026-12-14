@@ -68,9 +68,7 @@ mod audit_implement_epic_tests {
         let mut s2 = Step::new("s2", StepKind::Reformat, Some(&format!("{}3", names.issue)));
         s2.state = StepState::Doing;
         let state = render_state(&DurableState {
-            table: StateTable {
-                steps: vec![s1, s2],
-            },
+            table: StateTable::new(vec![s1, s2]),
             ..DurableState::default()
         });
         format!(

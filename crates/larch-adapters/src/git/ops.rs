@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 
-use larch_core::GitCliOperation;
+use larch_core::{GitCliOperation, implement_epic::identity::REBUILD_ARGUMENTS};
 
 use super::{
     GitCliInputError, GitCliInputErrorKind, GitConfigKey, GitFilePath, GitPath, GitRef, GitRefspec,
@@ -78,6 +78,9 @@ git_op!(VersionRequest, Version);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExactDiffRequest {
+    /// Emit `/implement-epic`'s fixed `--no-index` rebuild arguments; run it
+    /// with [`super::GitCliPolicy::with_isolated_config`].
+    pub no_index: bool,
     pub cached: bool,
     /// Emit `--binary` so binary hunks survive a byte-exact patch capture.
     pub binary: bool,
@@ -103,7 +106,10 @@ impl ExactDiffRequest {
                 "diff cannot request both --name-only and --name-status",
             ));
         }
-        let mut a = Vec::new();
+        let mut a: Vec<OsString> = Vec::new();
+        if self.no_index {
+            a.extend(REBUILD_ARGUMENTS.iter().map(OsString::from));
+        }
         if self.cached {
             a.push("--cached".into());
         }
@@ -841,6 +847,11 @@ pub enum MergeRequest {
     FastForward {
         target: GitRef,
     },
+    /// A merge commit even where a fast-forward would do, with `message`.
+    NoFastForward {
+        theirs: GitRef,
+        message: OsString,
+    },
     Abort,
 }
 impl MergeRequest {
@@ -864,6 +875,16 @@ impl MergeRequest {
             }
             Self::FastForward { target } => {
                 vec!["--ff-only".into(), target.as_os_str().into()]
+            }
+            Self::NoFastForward { theirs, message } => {
+                reject_value(message)?;
+                vec![
+                    "--no-ff".into(),
+                    "--no-edit".into(),
+                    "-m".into(),
+                    message.clone(),
+                    theirs.as_os_str().into(),
+                ]
             }
             Self::Abort => vec!["--abort".into()],
         })
@@ -1186,6 +1207,7 @@ mod tests {
             cached: false,
             binary: false,
             no_ext_diff: true,
+            no_index: false,
             numstat_z_rename_50: true,
             unified_context: None,
             name_only: false,
@@ -1203,3 +1225,64 @@ mod tests {
         );
     }
 }
+
+/// `git merge-file -p` of three files for `implement-epic rows` (#9194). With
+/// `diff3`, the re-merge's fixed `--diff3 --marker-size=32 -L ours -L base -L
+/// theirs` options come first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MergeFileRequest {
+    pub diff3: bool,
+    pub ours: GitPath,
+    pub base: GitPath,
+    pub theirs: GitPath,
+}
+impl MergeFileRequest {
+    fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
+        let mut a: Vec<OsString> = vec!["-p".into()];
+        if self.diff3 {
+            a.extend(
+                [
+                    "--diff3",
+                    "--marker-size=32",
+                    "-L",
+                    "ours",
+                    "-L",
+                    "base",
+                    "-L",
+                    "theirs",
+                ]
+                .map(OsString::from),
+            );
+        }
+        a.extend([&self.ours, &self.base, &self.theirs].map(|p| p.as_os_str().into()));
+        Ok(a)
+    }
+}
+git_op!(MergeFileRequest, MergeFile);
+
+/// The fixed `-U0` word diff of two token files for `implement-epic rows`
+/// (#9194): `git diff --no-index` with its options pinned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WordDiffRequest {
+    pub old: GitPath,
+    pub new: GitPath,
+}
+impl WordDiffRequest {
+    fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
+        let mut a: Vec<OsString> = [
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--text",
+            "--inter-hunk-context=0",
+            "--diff-algorithm=myers",
+            "-U0",
+            "--",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        a.extend([&self.old, &self.new].map(|p| p.as_os_str().into()));
+        Ok(a)
+    }
+}
+git_op!(WordDiffRequest, ExactDiff);

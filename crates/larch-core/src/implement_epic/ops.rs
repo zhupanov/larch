@@ -274,6 +274,7 @@ pub fn set_field(
     value: &str,
     force: bool,
 ) -> Result<(), String> {
+    let protocol = table.protocol;
     let mut copy = table.clone();
     let step = copy.get_mut(name)?;
     let frozen = matches!(
@@ -321,6 +322,7 @@ pub fn set_field(
         "rounds" => step.rounds = number()?,
         "capped" => step.capped = number()?,
         "red_after" => step.red_after = number()?,
+        "decided_alone" if protocol == 2 => step.decided_alone = Some(number()?),
         _ => return Err(format!("column `{column}` cannot be set")),
     }
     copy.validate()?;
@@ -360,9 +362,7 @@ mod tests {
         a.head = vec!["abcdef1".to_owned()];
         let b = Step::new("b", StepKind::Issue, Some("o/r#1"));
         let c = Step::new("c", StepKind::Person, Some("o/r#2"));
-        StateTable {
-            steps: vec![a, b, c],
-        }
+        StateTable::new(vec![a, b, c])
     }
 
     #[test]
@@ -448,9 +448,7 @@ mod tests {
             Some(("o/r#1".to_owned(), ChildStatus::InProgress))
         );
         assert_eq!(lists.running.len(), 0);
-        let mut solo = StateTable {
-            steps: vec![Step::new("x", StepKind::Issue, Some("o/r#4"))],
-        };
+        let mut solo = StateTable::new(vec![Step::new("x", StepKind::Issue, Some("o/r#4"))]);
         apply(&mut solo, &mut lists, "x", &Op::Start).expect("start");
         let effect = apply(&mut solo, &mut lists, "x", &Op::GiveUp).expect("give up");
         assert_eq!(effect.child, Some(("o/r#4".to_owned(), ChildStatus::ToDo)));
@@ -523,5 +521,36 @@ mod tests {
         add_step(&mut table, Step::new("f", StepKind::Issue, None), true).expect("first");
         assert_eq!(table.steps[0].name, "f");
         assert!(add_step(&mut table, Step::new("f", StepKind::Issue, None), false).is_err());
+    }
+
+    #[test]
+    fn decided_alone_is_set_as_a_count_under_protocol_two_only() {
+        let mut table = table();
+        assert_eq!(
+            set_field(&mut table, "a", "decided_alone", "2", false),
+            Err("column `decided_alone` cannot be set".to_owned())
+        );
+        table.protocol = 2;
+        set_field(&mut table, "a", "decided_alone", "2", false).expect("a count");
+        assert_eq!(table.get("a").expect("a").decided_alone, Some(2));
+        let before = table.clone();
+        for value in ["-", "x"] {
+            assert_eq!(
+                set_field(&mut table, "a", "decided_alone", value, false),
+                Err(format!("decided_alone `{value}` is not a count"))
+            );
+        }
+        assert_eq!(
+            set_field(&mut table, "b", "merge_after", "c:merged", false),
+            Err(
+                "step `b` merges after `c:merged`, which is neither a step nor `<step>:agreed`"
+                    .to_owned()
+            )
+        );
+        set_field(&mut table, "b", "blocked_by", "a:agreed", false).expect("agreed blocker");
+        assert!(set_field(&mut table, "a", "blocked_by", "b:agreed", false).is_err());
+        assert_eq!(table.get("a").expect("a").blocked_by, Vec::<String>::new());
+        table.get_mut("b").expect("b").blocked_by.clear();
+        assert_eq!(table, before, "a refused change leaves the table as it was");
     }
 }

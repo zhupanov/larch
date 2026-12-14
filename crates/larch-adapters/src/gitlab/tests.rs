@@ -1430,8 +1430,247 @@ mod gitlab_tests {
     }
 
     #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
+    fn the_run_forge_rebases_typed_and_merges_with_the_squash_it_was_given() {
+        use larch_core::implement_epic::forge::{
+            Approvals, MergeResult, RebaseResult, RebaseWait, RunForge, SourceClone,
+        };
+        let with = format!("{P}/merge_requests/7?include_rebase_in_progress=true");
+        let base = |left: &str, right: &str| {
+            format!("{P}/repository/merge_base?refs%5B%5D={left}&refs%5B%5D={right}")
+        };
+        let branch = format!("{P}/repository/branches/main");
+        let rebase = format!("{P}/merge_requests/7/rebase");
+        let running = merge_request_json("old", "checking", None).replacen(
+            "\"draft\":false",
+            "\"draft\":false,\"rebase_in_progress\":true",
+            1,
+        );
+        let merged = merge_request_json("old", "mergeable", None)
+            .replacen("\"state\":\"opened\"", "\"state\":\"merged\"", 1)
+            .replacen(
+                "\"squash_commit_sha\":null",
+                "\"squash_commit_sha\":\"5ab\"",
+                1,
+            );
+        let tip = r#"{"name":"main","commit":{"id":"tip"}}"#;
+        let harness = Harness::new(
+            vec![
+                // Current: the head already contains the tip; no PUT.
+                Exchange::new(
+                    "GET",
+                    &with,
+                    200,
+                    &merge_request_json("old", "mergeable", None),
+                ),
+                Exchange::new("GET", &branch, 200, tip),
+                Exchange::new("GET", &base("tip", "old"), 200, r#"{"id":"tip"}"#),
+                // A PUT refused while a rebase runs waits for it.
+                Exchange::new(
+                    "GET",
+                    &with,
+                    200,
+                    &merge_request_json("old", "need_rebase", None),
+                ),
+                Exchange::new("GET", &branch, 200, tip),
+                Exchange::new("GET", &base("tip", "old"), 200, r#"{"id":"base"}"#),
+                Exchange::new("PUT", &rebase, 409, r#"{"message":"Rebase in progress"}"#),
+                Exchange::new("GET", &with, 200, &running),
+                Exchange::new("GET", &with, 200, &running),
+                Exchange::new(
+                    "GET",
+                    &with,
+                    200,
+                    &merge_request_json("new", "checking", None),
+                ),
+                // Any other refusal is an error.
+                Exchange::new(
+                    "GET",
+                    &with,
+                    200,
+                    &merge_request_json("old", "need_rebase", None),
+                ),
+                Exchange::new("GET", &branch, 200, tip),
+                Exchange::new("GET", &base("tip", "old"), 200, r#"{"id":"base"}"#),
+                Exchange::new("PUT", &rebase, 403, r#"{"message":"403 Forbidden"}"#),
+                Exchange::new(
+                    "GET",
+                    &with,
+                    200,
+                    &merge_request_json("old", "need_rebase", None),
+                ),
+                // A head that moved before the ask is an error; nothing is sent.
+                Exchange::new(
+                    "GET",
+                    &with,
+                    200,
+                    &merge_request_json("pushed", "need_rebase", None),
+                ),
+                // Kept commits: squash off, then a merge sent with squash=false.
+                Exchange::new(
+                    "PUT",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("old", "mergeable", None),
+                ),
+                Exchange::new("PUT", &format!("{P}/merge_requests/7/merge"), 200, &merged),
+                Exchange::new("PUT", &format!("{P}/merge_requests/7/merge"), 200, &merged),
+                // A recheck's failure is ignored.
+                Exchange::new(
+                    "GET",
+                    &format!("{with}&with_merge_status_recheck=true"),
+                    500,
+                    r#"{"message":"boom"}"#,
+                ),
+                Exchange::new("GET", &format!("{P}/merge_requests/7/approvals"), 404, "{}"),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7/approvals"),
+                    200,
+                    r#"{"approvals_left":0,"approved":true}"#,
+                ),
+                // A fork MR clones from its source project.
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("old", "mergeable", None).replacen(
+                        "\"draft\":false",
+                        "\"draft\":false,\"source_project_id\":99",
+                        1,
+                    ),
+                ),
+                Exchange::new(
+                    "GET",
+                    "/api/v4/projects/99",
+                    200,
+                    r#"{"id":99,"path_with_namespace":"fork/project","default_branch":"trunk",
+                    "merge_method":"merge","http_url_to_repo":"https://gitlab.example.com/fork/project.git"}"#,
+                ),
+                // A source project that names no default branch is refused.
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("old", "mergeable", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    r#"{"id":42,"path_with_namespace":"group/sub/project","merge_method":"merge"}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let mr = "group/sub/project!7";
+        let wait = RebaseWait {
+            poll_seconds: 0,
+            limit_seconds: 3,
+        };
+        assert_eq!(
+            harness
+                .run(RunForge::rebase(&forge, mr, "old", wait))
+                .expect("current"),
+            RebaseResult::Current("old".to_owned())
+        );
+        assert_eq!(
+            harness
+                .run(RunForge::rebase(&forge, mr, "old", wait))
+                .expect("rebased"),
+            RebaseResult::Rebased("new".to_owned())
+        );
+        assert!(
+            harness
+                .run(RunForge::rebase(&forge, mr, "old", wait))
+                .is_err()
+        );
+        let moved = harness
+            .run(RunForge::rebase(&forge, mr, "old", wait))
+            .expect_err("moved");
+        assert_eq!(
+            moved.kind,
+            larch_core::implement_epic::forge::FailureKind::Conflict
+        );
+        harness
+            .run(RunForge::set_squash(&forge, mr, false))
+            .expect("squash off");
+        for squash in [Some(false), None] {
+            assert_eq!(
+                harness
+                    .run(RunForge::merge(
+                        &forge,
+                        mr,
+                        "old",
+                        larch_core::implement_epic::settings::MergeMethod::Merge,
+                        squash,
+                    ))
+                    .expect("merged"),
+                MergeResult::Merged {
+                    commit: "5ab".to_owned(),
+                    squash_commit: Some("5ab".to_owned())
+                }
+            );
+        }
+        harness
+            .run(RunForge::recheck_mergeability(&forge, mr))
+            .expect("ignored");
+        assert_eq!(
+            harness
+                .run(RunForge::approvals_state(&forge, mr))
+                .expect("free tier"),
+            Approvals::default()
+        );
+        assert_eq!(
+            harness
+                .run(RunForge::approvals_state(&forge, mr))
+                .expect("paid"),
+            Approvals {
+                left: Some(0),
+                approved: Some(true)
+            }
+        );
+        assert_eq!(
+            harness
+                .run(RunForge::source_clone(&forge, mr))
+                .expect("source"),
+            SourceClone {
+                clone_url: "https://gitlab.example.com/fork/project.git".to_owned(),
+                default_branch: "trunk".to_owned()
+            }
+        );
+        assert!(
+            harness.run(RunForge::source_clone(&forge, mr)).is_err(),
+            "no default branch is no guess"
+        );
+        let recorded = harness.finish();
+        let bodies: Vec<&str> = recorded
+            .iter()
+            .filter(|request| request.method == "PUT")
+            .map(|request| request.body.as_str())
+            .collect();
+        assert_eq!(
+            bodies,
+            [
+                "",
+                "",
+                r#"{"squash":false}"#,
+                r#"{"sha":"old","squash":false}"#,
+                r#"{"sha":"old"}"#,
+            ]
+        );
+    }
+
+    #[test]
     fn the_run_forge_fails_closed_on_editor_lookups_and_flags_a_stale_base() {
-        use larch_core::implement_epic::forge::{Mergeability, RunForge};
+        use larch_core::implement_epic::forge::{Mergeability, ReviewKind, RunForge};
+        let approvals = format!("{P}/merge_requests/7/approvals");
         let issue = r#"{"id":1003,"iid":3,"project_id":42,"title":"Issue 3","description":"b",
             "state":"closed","labels":[],"author":{"id":1,"username":"ann"},
             "web_url":"https://gitlab.example.com/group/sub/project/-/issues/3"}"#;
@@ -1463,6 +1702,33 @@ mod gitlab_tests {
                     200,
                     r#"{"name":"main","commit":{"id":"tip"}}"#,
                 ),
+                // An approval owed is filled from the approvals answer.
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("abc", "not_approved", None),
+                ),
+                Exchange::new(
+                    "GET",
+                    &approvals,
+                    200,
+                    r#"{"approvals_left":1,"approved":false}"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    r#"{"id":42,"path_with_namespace":"group/sub/project","default_branch":"main","merge_method":"rebase_merge"}"#,
+                ),
+                // A failed approvals read other than a 404 fails the read.
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/merge_requests/7"),
+                    200,
+                    &merge_request_json("abc", "not_approved", None),
+                ),
+                Exchange::new("GET", &approvals, 403, r#"{"message":"403 Forbidden"}"#),
             ],
             &["glpat-one"],
         );
@@ -1486,6 +1752,19 @@ mod gitlab_tests {
             change.mergeable,
             Mergeability::Behind,
             "the base moved past the head"
+        );
+        let owed = harness
+            .run(forge.read_change("group/sub/project!7"))
+            .expect("owed");
+        let Mergeability::ReviewRequired(review) = owed.mergeable else {
+            panic!("an approval is owed: {:?}", owed.mergeable);
+        };
+        assert_eq!(review.kind, ReviewKind::Approval);
+        assert_eq!(review.approvals_left, Some(1));
+        assert!(
+            harness
+                .run(forge.read_change("group/sub/project!7"))
+                .is_err()
         );
         harness.finish();
     }
@@ -1992,8 +2271,8 @@ mod gitlab_tests {
             harness
                 .run(client.compare(&project(), "base", "head", &NeverCancelled))
                 .expect("compare")
-                .diffs[0]
-                .renamed_file
+                .diffs
+                .is_some_and(|diffs| diffs[0].renamed_file)
         );
         assert_eq!(
             harness

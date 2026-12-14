@@ -9,16 +9,18 @@ use super::{
 };
 use crate::child_process::bounded_request_in;
 use larch_adapters::{
-    AddRequest, CheckoutRequest, CloneRequest, CommitMessage, CommitRequest, ExactDiffRequest,
-    GitCli, GitCliPolicy, GitPath, GitPushTarget, GitRef, GitRefspec, GitRemote, GitUrl,
-    MergeRequest, NoopProcessObserver, PushRequest, TokioProcessRunner, runtime::Cancellation,
+    AddRequest, CheckoutRequest, CloneRequest, CommitMessage, CommitRequest, ConfigMutationRequest,
+    ExactDiffRequest, FetchMode, FetchRequest, GitCli, GitCliPolicy, GitConfigKey, GitPath,
+    GitPushTarget, GitRef, GitRefspec, GitRemote, GitUrl, GixRepository, MergeRequest,
+    NoopProcessObserver, PushRequest, RemoteMutationRequest, TokioProcessRunner,
+    runtime::Cancellation,
 };
 use larch_core::{
-    ExternalProcessRunner as _, ExternalProgram, FormatterProgram,
+    ExternalProcessRunner as _, ExternalProgram, FormatterProgram, RepositoryRead as _, Revision,
     implement_epic::{
         chore::{self, Action, Fact},
         ci::CiVerdict,
-        forge::{ChangeState, RunForge},
+        forge::{ChangeState, Failure, RunForge},
         ops::{ChildStatus, Op},
         reformat::{self, Command, Verdict},
         table::{StepKind, StepState, project_of, reference_parts},
@@ -37,8 +39,31 @@ pub struct Formatted {
     pub lines: usize,
 }
 
+/// What merging the target into a PR's branch did in its clone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MergedTarget {
+    /// The merge was pushed: the branch's new head.
+    Pushed(String),
+    /// The merge conflicted on these paths; nothing was pushed.
+    Conflict(Vec<String>),
+    /// The clone's branch is at this head, not the PR's.
+    Moved(String),
+}
+
 /// Work in private clones.
 pub trait Workspace: Send + Sync {
+    /// Clone `branch` from `source_url`, check that it is at `head`, merge
+    /// `target` fetched from `target_url` in, and push the branch without
+    /// force.
+    #[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
+    fn merge_target<'a>(
+        &'a self,
+        source_url: &'a str,
+        branch: &'a str,
+        head: &'a str,
+        target_url: &'a str,
+        target: &'a str,
+    ) -> LocalFuture<'a, MergedTarget>;
     /// Merge `base` into `branch` and push it when the merge is clean.
     fn merge_in<'a>(
         &'a self,
@@ -201,6 +226,7 @@ impl Clone {
             cached: false,
             binary: false,
             no_ext_diff: true,
+            no_index: false,
             numstat_z_rename_50: false,
             unified_context: None,
             name_only: true,
@@ -228,6 +254,7 @@ impl Clone {
             cached: true,
             binary: false,
             no_ext_diff: true,
+            no_index: false,
             numstat_z_rename_50: numstat,
             unified_context: None,
             name_only: !numstat,
@@ -262,6 +289,51 @@ impl Clone {
             .await
             .map_err(git_error)?;
         self.push(branch).await
+    }
+
+    /// The commit `HEAD` names.
+    fn head(&self) -> Result<String, String> {
+        GixRepository::open(&self.dir)
+            .and_then(|repository| repository.resolve_revision(&Revision::new("HEAD")))
+            .map(|id| id.to_hex())
+            .map_err(git_error)
+    }
+
+    async fn set_config(&self, key: &str, value: &str) -> Result<(), String> {
+        let request = ConfigMutationRequest::Set {
+            key: GitConfigKey::new(key).map_err(git_error)?,
+            value: value.into(),
+        };
+        self.cli()?
+            .config_mutation(request, &self.cancellation)
+            .await
+            .map_err(git_error)?;
+        Ok(())
+    }
+
+    /// Fetch `refs/heads/<branch>` from `url` into `FETCH_HEAD`.
+    async fn fetch_branch(&self, url: &str, branch: &str) -> Result<(), String> {
+        let remote = GitRemote::new("target").map_err(git_error)?;
+        let add = RemoteMutationRequest::Add {
+            name: remote.clone(),
+            url: GitUrl::new(url).map_err(git_error)?,
+        };
+        self.cli()?
+            .remote_mutation(add, &self.cancellation)
+            .await
+            .map_err(git_error)?;
+        let fetch = FetchRequest {
+            remote,
+            refspec: Some(GitRefspec::new(format!("refs/heads/{branch}")).map_err(git_error)?),
+            quiet: true,
+            no_tags: true,
+            mode: FetchMode::Standard,
+        };
+        self.cli()?
+            .fetch(fetch, &self.cancellation)
+            .await
+            .map_err(git_error)?;
+        Ok(())
     }
 
     async fn push(&self, branch: &str) -> Result<(), String> {
@@ -303,7 +375,176 @@ pub fn numstat_counts(text: &str) -> (usize, usize) {
     (files, lines)
 }
 
+/// Merge `target` into `branch` in a private clone; see
+/// [`Workspace::merge_target`]. `identity` names the committer where no git
+/// identity is configured (tests).
+pub async fn merge_target(
+    source_url: &str,
+    branch: &str,
+    head: &str,
+    target_url: &str,
+    target: &str,
+    identity: Option<(&str, &str)>,
+) -> Result<MergedTarget, String> {
+    let clone = Clone::new(source_url).await?;
+    clone
+        .checkout(branch, Some(&format!("origin/{branch}")))
+        .await?;
+    let at = clone.head()?;
+    if at != head {
+        return Ok(MergedTarget::Moved(at));
+    }
+    clone.set_config("commit.gpgsign", "false").await?;
+    if let Some((name, email)) = identity {
+        clone.set_config("user.name", name).await?;
+        clone.set_config("user.email", email).await?;
+    }
+    clone.fetch_branch(target_url, target).await?;
+    let merge = MergeRequest::NoFastForward {
+        theirs: reference("FETCH_HEAD")?,
+        message: format!("Merge branch '{target}' into {branch}").into(),
+    };
+    if let Err(error) = clone.cli()?.merge(merge, &clone.cancellation).await {
+        let mut conflicted = clone.changed_tracked().await?;
+        conflicted.dedup();
+        if conflicted.is_empty() {
+            return Err(git_error(error));
+        }
+        return Ok(MergedTarget::Conflict(conflicted));
+    }
+    clone.push(branch).await?;
+    Ok(MergedTarget::Pushed(clone.head()?))
+}
+
+/// The merge-in wait: a read every 10 s, up to 300 s.
+#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
+const MERGE_IN_POLL_SECONDS: u64 = 10;
+#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
+const MERGE_IN_LIMIT_SECONDS: u64 = 300;
+
+/// Why merging the target into a PR's branch failed.
+#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MergeInFailure {
+    /// A check refused it; nothing was pushed.
+    Refused(String),
+    /// The merge conflicted on these paths; nothing was pushed.
+    Conflict { pr: String, paths: Vec<String> },
+    /// The PR never showed the pushed head: ask again.
+    Timeout(String),
+    /// A forge or git call failed.
+    Failed(String),
+}
+
+impl std::fmt::Display for MergeInFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(why) | Self::Timeout(why) | Self::Failed(why) => formatter.write_str(why),
+            Self::Conflict { pr, paths } => {
+                write!(
+                    formatter,
+                    "{pr}: merging its target in conflicts in {}",
+                    paths.join(" ")
+                )
+            }
+        }
+    }
+}
+
+/// The line a merge-in prints.
+#[must_use]
+#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
+pub fn merged_in_line(pr: &str, head: &str) -> String {
+    format!("merged-in {pr} {head}")
+}
+
+/// Merge a PR's target branch into its branch, on either forge, and wait for
+/// the PR to show the new head. The PR must be at one of `heads` (the
+/// reviewed head, or the head this landing left); its branch is cloned from
+/// its source project (the fork, for a fork PR), never its project's default
+/// branch, and pushed without force. A merge keeps every commit and is
+/// fork-safe and stack-safe, where a rebase replays them as new ones.
+///
+/// # Errors
+/// Why it was not merged in.
+#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
+pub async fn merge_target_in(
+    forge: &dyn RunForge,
+    workspace: &dyn Workspace,
+    pace: &Pace,
+    pr: &str,
+    heads: &[String],
+) -> Result<String, MergeInFailure> {
+    let failed = |error: Failure| MergeInFailure::Failed(error.to_string());
+    let change = forge.read_change(pr).await.map_err(failed)?;
+    if !heads.contains(&change.head) {
+        return Err(MergeInFailure::Refused(format!(
+            "{pr}: its head {} is neither the reviewed head nor the one this landing left: not merged in",
+            change.head
+        )));
+    }
+    let source = forge.source_clone(pr).await.map_err(failed)?;
+    if change.branch == source.default_branch {
+        return Err(MergeInFailure::Refused(format!(
+            "{pr}: its branch {} is its project's default branch, and nothing is pushed to a default branch: not merged in",
+            change.branch
+        )));
+    }
+    let project = project_of(pr).unwrap_or_default();
+    let target_url = forge.settings(project).await.map_err(failed)?.clone_url;
+    let merged = workspace
+        .merge_target(
+            &source.clone_url,
+            &change.branch,
+            &change.head,
+            &target_url,
+            &change.base,
+        )
+        .await
+        .map_err(MergeInFailure::Failed)?;
+    let head = match merged {
+        MergedTarget::Pushed(head) => head,
+        MergedTarget::Conflict(paths) => {
+            return Err(MergeInFailure::Conflict {
+                pr: pr.to_owned(),
+                paths,
+            });
+        }
+        MergedTarget::Moved(at) => {
+            return Err(MergeInFailure::Refused(format!(
+                "{pr}: its branch {} is at {at}, not at {}: not merged in",
+                change.branch, change.head
+            )));
+        }
+    };
+    let start = pace.now();
+    loop {
+        if forge.read_change(pr).await.map_err(failed)?.head == head {
+            return Ok(head);
+        }
+        if u64::try_from(pace.now() - start).unwrap_or(0) >= MERGE_IN_LIMIT_SECONDS {
+            return Err(MergeInFailure::Timeout(format!(
+                "{pr} does not show its merged-in head {head} yet: ask again"
+            )));
+        }
+        pace.sleep(MERGE_IN_POLL_SECONDS).await;
+    }
+}
+
 impl Workspace for GitWorkspace {
+    fn merge_target<'a>(
+        &'a self,
+        source_url: &'a str,
+        branch: &'a str,
+        head: &'a str,
+        target_url: &'a str,
+        target: &'a str,
+    ) -> LocalFuture<'a, MergedTarget> {
+        Box::pin(merge_target(
+            source_url, branch, head, target_url, target, None,
+        ))
+    }
+
     fn merge_in<'a>(
         &'a self,
         clone_url: &'a str,

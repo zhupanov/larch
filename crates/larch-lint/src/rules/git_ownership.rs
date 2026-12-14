@@ -35,14 +35,14 @@ const TEST_SUPPORT_PREFIX: &str = "crates/larch-test-support/";
 const MATRIX_START: &str = "<!-- git-ownership-matrix:start -->";
 const MATRIX_END: &str = "<!-- git-ownership-matrix:end -->";
 
-const CLOSED_CLI_OPERATIONS: [&str; 27] = [
+const CLOSED_CLI_OPERATIONS: [&str; 28] = [
     "Add", "Apply", "BranchMutation", "Checkout", "Clean", "Clone", "Commit",
     "ConfigMutation", "ExactDiff", "Fetch", "Init", "InterpretTrailers", "LsRemote",
-    "Merge", "Pull", "Push", "Rebase", "RemoteMutation", "Reset", "Restore", "Rm",
+    "Merge", "MergeFile", "Pull", "Push", "Rebase", "RemoteMutation", "Reset", "Restore", "Rm",
     "SparseCheckout", "Stash", "SubmoduleUpdate", "TagMutation", "Version", "Worktree",
 ];
 
-const CLOSED_CLI_REQUESTS: [&str; 27] = [
+const CLOSED_CLI_REQUESTS: [&str; 29] = [
     "AddRequest",
     "ApplyRequest",
     "BranchMutationRequest",
@@ -56,6 +56,7 @@ const CLOSED_CLI_REQUESTS: [&str; 27] = [
     "InitRequest",
     "InterpretTrailersRequest",
     "LsRemoteRequest",
+    "MergeFileRequest",
     "MergeRequest",
     "PullRequest",
     "PushRequest",
@@ -69,10 +70,11 @@ const CLOSED_CLI_REQUESTS: [&str; 27] = [
     "SubmoduleRequest",
     "TagMutationRequest",
     "VersionRequest",
+    "WordDiffRequest",
     "WorktreeRequest",
 ];
 
-const CLOSED_CLI_METHODS: [(&str, &str); 26] = [
+const CLOSED_CLI_METHODS: [(&str, &str); 28] = [
     ("add", "AddRequest"),
     ("apply", "ApplyRequest"),
     ("branch_mutation", "BranchMutationRequest"),
@@ -87,6 +89,7 @@ const CLOSED_CLI_METHODS: [(&str, &str); 26] = [
     ("interpret_trailers", "InterpretTrailersRequest"),
     ("ls_remote", "LsRemoteRequest"),
     ("merge", "MergeRequest"),
+    ("merge_file", "MergeFileRequest"),
     ("pull", "PullRequest"),
     ("push", "PushRequest"),
     ("rebase", "RebaseRequest"),
@@ -98,6 +101,7 @@ const CLOSED_CLI_METHODS: [(&str, &str); 26] = [
     ("stash", "StashRequest"),
     ("submodule", "SubmoduleRequest"),
     ("tag_mutation", "TagMutationRequest"),
+    ("word_diff", "WordDiffRequest"),
     ("worktree", "WorktreeRequest"),
 ];
 
@@ -1091,6 +1095,7 @@ fn is_git_subcommand(value: &str) -> bool {
             | "ls-remote"
             | "ls-tree"
             | "merge"
+            | "merge-file"
             | "merge-base"
             | "pull"
             | "push"

@@ -11,7 +11,8 @@ use super::{
 use larch_core::implement_epic::{
     blocks, brief,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
-    table::{WaitingKind, parse_waiting},
+    settings::{parse_protocol, protocol_setting},
+    table::{WaitingKind, parse_waiting_for},
 };
 use std::fmt::Write as _;
 use std::{
@@ -32,11 +33,74 @@ fn sessions(dir: &Path) -> u32 {
         .unwrap_or(0)
 }
 
-/// The session brief template shipped with the skill.
-fn session_template() -> Result<PathBuf, String> {
-    let root =
-        env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
-    Ok(Path::new(&root).join("skills/implement-epic/references/session.md"))
+/// The session brief template the loop's protocol uses, under the plugin `root`.
+///
+/// # Errors
+/// Refuses protocol 2 when the installed skill has no protocol-2 brief.
+pub fn session_template(root: &Path, protocol: u8) -> Result<PathBuf, String> {
+    let references = root.join("skills/implement-epic/references");
+    if protocol == 1 {
+        return Ok(references.join("session.md"));
+    }
+    let path = references.join("v2/session.md");
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err("protocol 2 has no session brief in this larch".to_owned())
+    }
+}
+
+/// Decide the loop's protocol and find its session brief under the plugin
+/// `root`, before anything else is written into `dir`.
+///
+/// A `protocol` file pins it; a loop directory with `sessions` but no
+/// `protocol` file was made by version 58 and is protocol 1, left as it is;
+/// a new loop takes the setting, written atomically only once its session
+/// brief is found, so a refused start leaves no pin. The pin never changes.
+///
+/// # Errors
+/// Refuses a `protocol` file holding anything but `1` or `2`, a malformed
+/// setting, or protocol 2 with no session brief.
+pub fn pin_protocol(
+    dir: &Path,
+    root: &Path,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<(u8, PathBuf), String> {
+    let pin = dir.join("protocol");
+    let (protocol, new) = if pin.exists() {
+        let text = read(dir, "protocol");
+        match text.strip_suffix('\n').unwrap_or(&text) {
+            "1" => (1, false),
+            "2" => (2, false),
+            other => {
+                return Err(format!(
+                    "{}: `{other}` is not a protocol (1 or 2)",
+                    pin.display()
+                ));
+            }
+        }
+    } else if dir.join("sessions").exists() {
+        (1, false)
+    } else {
+        (protocol_setting(lookup)?, true)
+    };
+    let template = session_template(root, protocol)?;
+    if new {
+        write_atomic(&pin, &format!("{protocol}\n"))?;
+    }
+    Ok((protocol, template))
+}
+
+/// `loop-start`'s `steps` line for the epic `body`: `steps none` only when
+/// there is no state block.
+///
+/// # Errors
+/// Fails with the state reader's message on a block it can't read.
+pub fn steps_line(body: &str, protocol: u8) -> Result<String, String> {
+    Ok(blocks::read_state(body, protocol)?.map_or_else(
+        || "steps none".to_owned(),
+        |read| blocks::steps_line(&read.state.table),
+    ))
 }
 
 /// Start the next session: its number, continuation, answers, and prompt.
@@ -50,22 +114,22 @@ pub fn start(args: &LoopStartArgs) -> Verb {
         .join("implement-epic")
         .join(format!("loop-{}", epic.replace(['/', '#', '&', '!'], "-")));
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let root =
+        env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
+    let (protocol, template_path) =
+        pin_protocol(&dir, Path::new(&root), |name| env::var(name).ok())?;
     write_atomic(&dir.join("epic"), &format!("{epic}\n"))?;
     let steps = with_forge(&epic, async |forge, _| {
         let view = forge
             .read_epic(&epic)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(blocks::read_block(&view.body, "state")
-            .and_then(|content| blocks::parse_state(&content).ok())
-            .map_or_else(
-                || "steps none".to_owned(),
-                |state| blocks::steps_line(&state.table),
-            ))
+        steps_line(&view.body, protocol)
     })?;
-    let template = read_file(&session_template()?)?;
+    let template = read_file(&template_path)?;
     let lines = prepare(
         &dir,
+        protocol,
         &epic,
         args.continuation.as_deref(),
         &steps,
@@ -81,6 +145,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
 /// Fails on a file error or a template that does not fill.
 pub fn prepare(
     dir: &Path,
+    protocol: u8,
     epic: &str,
     given: Option<&Path>,
     steps: &str,
@@ -128,6 +193,7 @@ pub fn prepare(
         ("continuation", continuation.clone()),
         ("answers", answers.clone()),
         ("handback", handback.display().to_string()),
+        ("protocol", protocol.to_string()),
     ]
     .into_iter()
     .filter(|(key, _)| template.contains(&format!("{{{{{key}}}}}")))
@@ -139,19 +205,23 @@ pub fn prepare(
     let mut recorded = read(dir, "sessions");
     let _ = writeln!(recorded, "{session}");
     write_atomic(&dir.join("sessions"), &recorded)?;
-    Ok(vec![
-        format!("loop {}", dir.display()),
-        format!("session {session}"),
-        format!("continuation {continuation}"),
-        format!("answers {answers}"),
-        steps.to_owned(),
-        format!("spend {spend}"),
-        format!("description session {session}"),
-        format!(
-            "prompt {}",
-            brief::prompt_line(&brief_path.display().to_string())
-        ),
-    ])
+    let first = (protocol == 2).then(|| format!("protocol\t{protocol}"));
+    Ok(first
+        .into_iter()
+        .chain([
+            format!("loop {}", dir.display()),
+            format!("session {session}"),
+            format!("continuation {continuation}"),
+            format!("answers {answers}"),
+            steps.to_owned(),
+            format!("spend {spend}"),
+            format!("description session {session}"),
+            format!(
+                "prompt {}",
+                brief::prompt_line(&brief_path.display().to_string())
+            ),
+        ])
+        .collect())
 }
 
 /// Read the latest session's hand-back and decide the loop's next move.
@@ -169,7 +239,9 @@ pub fn conclude(dir: &Path) -> Result<Vec<String>, String> {
     };
     let previous_broken = dir.join("broken").exists();
     let waiting = parsed.as_ref().ok().map_or_default(|handback| {
-        parse_waiting(&read(Path::new(&handback.run), "waiting.tsv")).unwrap_or_default()
+        let run = Path::new(&handback.run);
+        let protocol = parse_protocol(&read(run, "protocol")).unwrap_or(1);
+        parse_waiting_for(&read(run, "waiting.tsv"), protocol).unwrap_or_default()
     });
     let summary = parsed
         .as_ref()

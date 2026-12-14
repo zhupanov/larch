@@ -10,8 +10,14 @@ use super::{
 };
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
-    forge::{ChangeState, ForgeKind, MergeResult, Mergeability, RunForge, UpdateResult},
-    landing::{Outcome as Landing, lock_line, lock_name, lock_pid, merge_methods, same_change},
+    forge::{
+        Approvals, ChangeRequest, ChangeState, ForgeKind, MergeResult, Mergeability, RunForge,
+        UpdateResult,
+    },
+    landing::{
+        Outcome as Landing, SETTLE_POLL_SECONDS, Settle, lock_line, lock_name, lock_pid,
+        merge_methods, same_change, settle, wants_approvals,
+    },
     ops::{Op, write_heads},
     settings::{MergeMethod, Settings, limits},
     table::{Step, StepState, project_of},
@@ -23,6 +29,57 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+/// Settle a change's merge status under protocol 2: read it, read its
+/// approvals while one is owed and none is known to be left, and ask for a
+/// recheck each poll the rule says, until the rule settles it.
+///
+/// # Errors
+/// A forge read that failed.
+#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
+pub async fn settle_change(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    pr: &str,
+    marked_ready: bool,
+) -> Result<(ChangeRequest, Settle), String> {
+    let start = pace.now();
+    let mut approvals: Option<Approvals> = None;
+    loop {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        if wants_approvals(&change, approvals.as_ref()) {
+            approvals = Some(
+                forge
+                    .approvals_state(pr)
+                    .await
+                    .map_err(|error| error.to_string())?,
+            );
+        }
+        let waited = u64::try_from(pace.now() - start).unwrap_or(0);
+        match settle(
+            pr,
+            forge.kind(),
+            &change,
+            approvals.as_ref(),
+            marked_ready,
+            waited,
+        ) {
+            Settle::Again { recheck } => {
+                if recheck {
+                    forge
+                        .recheck_mergeability(pr)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                pace.sleep(SETTLE_POLL_SECONDS).await;
+            }
+            settled => return Ok((change, settled)),
+        }
+    }
+}
 
 /// The result of waiting for CI on one commit.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -416,7 +473,7 @@ impl Lander<'_> {
         for method in methods {
             let result = self
                 .forge
-                .merge(&attempt.pr, &attempt.expected, method)
+                .merge(&attempt.pr, &attempt.expected, method, None)
                 .await;
             if matches!(result, Ok(MergeResult::MethodNotAllowed)) {
                 continue;
@@ -496,7 +553,7 @@ impl Lander<'_> {
         result: Result<MergeResult, larch_core::implement_epic::forge::Failure>,
     ) -> Result<Option<Landing>, String> {
         match result.map_err(|error| error.to_string())? {
-            MergeResult::Merged(commit) => {
+            MergeResult::Merged { commit, .. } => {
                 self.log("merged", &format!("{} {commit}", attempt.pr))?;
                 attempt.merge_commit = Some(commit);
                 Ok(None)
@@ -504,9 +561,9 @@ impl Lander<'_> {
             MergeResult::HeadMoved | MergeResult::MethodNotAllowed | MergeResult::Queued => {
                 Ok(Some(Landing::Blocked("head-moved".to_owned())))
             }
-            MergeResult::ReviewRequired(why) => Ok(Some(Landing::ReviewRequired {
+            MergeResult::ReviewRequired(review) => Ok(Some(Landing::ReviewRequired {
                 pr: attempt.pr.clone(),
-                why,
+                why: review.why,
             })),
             MergeResult::Conflict(why) => Ok(Some(conflict(attempt, &why))),
             MergeResult::QueueRed(url) => Ok(Some(Landing::Red {
@@ -578,9 +635,9 @@ impl Lander<'_> {
                 .map_err(|error| error.to_string())?;
         }
         match change.mergeable {
-            Mergeability::ReviewRequired(why) => Ok(Next::Done(Some(Landing::ReviewRequired {
+            Mergeability::ReviewRequired(review) => Ok(Next::Done(Some(Landing::ReviewRequired {
                 pr: attempt.pr.clone(),
-                why,
+                why: review.why,
             }))),
             Mergeability::Conflict => Ok(Next::Done(Some(conflict(
                 attempt,
@@ -673,11 +730,7 @@ pub async fn land(
     let unmet: Vec<&str> = step
         .merge_after
         .iter()
-        .filter(|other| {
-            table
-                .get(other)
-                .is_none_or(|other| !other.state.is_landed())
-        })
+        .filter(|item| !table.freed(item))
         .map(String::as_str)
         .collect();
     if !unmet.is_empty() {

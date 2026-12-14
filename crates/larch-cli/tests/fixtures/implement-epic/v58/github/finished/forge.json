@@ -1,0 +1,64 @@
+{
+  "changes": {
+    "a/lib#11": {
+      "base": "main",
+      "branch": "s1-branch",
+      "comments": [],
+      "draft": false,
+      "head": "a1a1a1a",
+      "merge_base": "ba5e000",
+      "merge_commit": "a000001",
+      "mergeable": "Clean",
+      "project": "a/lib",
+      "state": "Merged"
+    }
+  },
+  "issues": {
+    "a/app#1": {
+      "author_trusted": true,
+      "body": null,
+      "closer": null,
+      "comments": [
+        {
+          "author": "run-bot",
+          "body": "The /implement-epic plan changed:\n\n- 2026-12-14T20:16:24Z: first checkpoint; added s1\n",
+          "id": "101",
+          "trusted": true
+        },
+        {
+          "author": "run-bot",
+          "body": "<!-- implement-epic:timeline:20260101T000000Z -->\n```text\n### s1\n- 2026-12-14T20:16:24Z wait: CI on a/lib#11 a1a1a1a\n- 2026-12-14T20:16:24Z merged: a/lib#11 a000001\n```\n",
+          "id": "102",
+          "trusted": true
+        },
+        {
+          "author": "run-bot",
+          "body": "<!-- implement-epic:costs:20260101T000000Z -->\n```text\nkey\titem\trole\trequests\tover_200k\tpeak\tinput\toutput\tcache_read\twrite_5m\twrite_1h\trewrites\tstarts\tnotices\tfirst\tlast\tcost\tdescription\ndriver  0 0 0.00 1\ncontext 0 ok\nspend 0.00\nfinished 1 -\nstarted 1 0.00\nskills 0 0.00\ntripwire 20.00 ok\n```\n",
+          "id": "103",
+          "trusted": true
+        }
+      ],
+      "labels": [],
+      "open": false,
+      "parent": null,
+      "status": "ToDo",
+      "title": "[EPIC] Ship it"
+    },
+    "a/lib#2": {
+      "author_trusted": true,
+      "body": "Base",
+      "closer": null,
+      "comments": [],
+      "labels": [],
+      "open": false,
+      "parent": "a/app#1",
+      "status": "Done",
+      "title": "[DONE] Leaf a/lib#2"
+    }
+  },
+  "next_number": 103,
+  "projects": [
+    "a/app",
+    "a/lib"
+  ]
+}
