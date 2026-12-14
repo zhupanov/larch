@@ -11,6 +11,7 @@ use super::{
 use larch_core::implement_epic::{
     blocks, brief,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
+    settings::protocol_setting,
     table::{WaitingKind, parse_waiting},
 };
 use std::fmt::Write as _;
@@ -32,11 +33,50 @@ fn sessions(dir: &Path) -> u32 {
         .unwrap_or(0)
 }
 
-/// The session brief template shipped with the skill.
-fn session_template() -> Result<PathBuf, String> {
-    let root =
-        env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
-    Ok(Path::new(&root).join("skills/implement-epic/references/session.md"))
+/// The session brief template the loop's protocol uses, under the plugin `root`.
+///
+/// # Errors
+/// Refuses protocol 2 when the installed skill has no protocol-2 brief.
+pub fn session_template(root: &Path, protocol: u8) -> Result<PathBuf, String> {
+    let references = root.join("skills/implement-epic/references");
+    if protocol == 1 {
+        return Ok(references.join("session.md"));
+    }
+    let path = references.join("v2/session.md");
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err("protocol 2 has no session brief in this larch".to_owned())
+    }
+}
+
+/// Decide the loop's protocol before anything else is written into `dir`.
+///
+/// A `protocol` file pins it; a loop directory with `sessions` but no
+/// `protocol` file was made by version 58 and is protocol 1, left as it is;
+/// a new loop takes the setting, written atomically. The pin never changes.
+///
+/// # Errors
+/// Refuses a `protocol` file holding anything but `1` or `2`, or a malformed setting.
+pub fn pin_protocol(dir: &Path, lookup: impl Fn(&str) -> Option<String>) -> Result<u8, String> {
+    let pin = dir.join("protocol");
+    if pin.exists() {
+        let text = read(dir, "protocol");
+        return match text.strip_suffix('\n').unwrap_or(&text) {
+            "1" => Ok(1),
+            "2" => Ok(2),
+            other => Err(format!(
+                "{}: `{other}` is not a protocol (1 or 2)",
+                pin.display()
+            )),
+        };
+    }
+    if dir.join("sessions").exists() {
+        return Ok(1);
+    }
+    let protocol = protocol_setting(lookup)?;
+    write_atomic(&pin, &format!("{protocol}\n"))?;
+    Ok(protocol)
 }
 
 /// Start the next session: its number, continuation, answers, and prompt.
@@ -50,6 +90,10 @@ pub fn start(args: &LoopStartArgs) -> Verb {
         .join("implement-epic")
         .join(format!("loop-{}", epic.replace(['/', '#', '&', '!'], "-")));
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let protocol = pin_protocol(&dir, |name| env::var(name).ok())?;
+    let root =
+        env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
+    let template_path = session_template(Path::new(&root), protocol)?;
     write_atomic(&dir.join("epic"), &format!("{epic}\n"))?;
     let steps = with_forge(&epic, async |forge, _| {
         let view = forge
@@ -63,9 +107,10 @@ pub fn start(args: &LoopStartArgs) -> Verb {
                 |state| blocks::steps_line(&state.table),
             ))
     })?;
-    let template = read_file(&session_template()?)?;
+    let template = read_file(&template_path)?;
     let lines = prepare(
         &dir,
+        protocol,
         &epic,
         args.continuation.as_deref(),
         &steps,
@@ -81,6 +126,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
 /// Fails on a file error or a template that does not fill.
 pub fn prepare(
     dir: &Path,
+    protocol: u8,
     epic: &str,
     given: Option<&Path>,
     steps: &str,
@@ -128,6 +174,7 @@ pub fn prepare(
         ("continuation", continuation.clone()),
         ("answers", answers.clone()),
         ("handback", handback.display().to_string()),
+        ("protocol", protocol.to_string()),
     ]
     .into_iter()
     .filter(|(key, _)| template.contains(&format!("{{{{{key}}}}}")))
@@ -139,19 +186,23 @@ pub fn prepare(
     let mut recorded = read(dir, "sessions");
     let _ = writeln!(recorded, "{session}");
     write_atomic(&dir.join("sessions"), &recorded)?;
-    Ok(vec![
-        format!("loop {}", dir.display()),
-        format!("session {session}"),
-        format!("continuation {continuation}"),
-        format!("answers {answers}"),
-        steps.to_owned(),
-        format!("spend {spend}"),
-        format!("description session {session}"),
-        format!(
-            "prompt {}",
-            brief::prompt_line(&brief_path.display().to_string())
-        ),
-    ])
+    let first = (protocol == 2).then(|| format!("protocol\t{protocol}"));
+    Ok(first
+        .into_iter()
+        .chain([
+            format!("loop {}", dir.display()),
+            format!("session {session}"),
+            format!("continuation {continuation}"),
+            format!("answers {answers}"),
+            steps.to_owned(),
+            format!("spend {spend}"),
+            format!("description session {session}"),
+            format!(
+                "prompt {}",
+                brief::prompt_line(&brief_path.display().to_string())
+            ),
+        ])
+        .collect())
 }
 
 /// Read the latest session's hand-back and decide the loop's next move.

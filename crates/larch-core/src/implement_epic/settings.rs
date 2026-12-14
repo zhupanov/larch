@@ -3,7 +3,7 @@
 //! the default, and a malformed value is refused rather than guessed.
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 12] = [
+pub const SETTINGS: [(&str, &str); 13] = [
     ("AGENTS", "12"),
     ("TRIPWIRE", "20"),
     ("TRIPWIRE_STEPS", "3"),
@@ -16,6 +16,7 @@ pub const SETTINGS: [(&str, &str); 12] = [
     ("MERGE_METHOD", "squash,merge,rebase"),
     ("LAND_LOCKS", "$TMPDIR/implement-epic-locks.<uid>"),
     ("SKILL_BUGS_REPO", "-"),
+    ("PROTOCOL", "1"),
 ];
 
 /// The environment prefix of every setting.
@@ -175,6 +176,32 @@ impl Settings {
     }
 }
 
+/// Parse a run protocol number: `1` or `2`.
+#[must_use]
+pub fn parse_protocol(text: &str) -> Option<u8> {
+    match text.trim() {
+        "1" => Some(1),
+        "2" => Some(2),
+        _ => None,
+    }
+}
+
+/// The protocol a new loop takes: `PROTOCOL`, unset or blank meaning 1.
+///
+/// Kept apart from [`Settings`] because only a new loop reads it: a loop
+/// already pinned never consults the setting again.
+///
+/// # Errors
+/// Refuses a value other than `1` or `2`.
+pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, String> {
+    match lookup(&format!("{ENV_PREFIX}PROTOCOL")).filter(|text| !text.trim().is_empty()) {
+        None => Ok(1),
+        Some(text) => {
+            parse_protocol(&text).ok_or_else(|| format!("{ENV_PREFIX}PROTOCOL must be 1 or 2"))
+        }
+    }
+}
+
 /// Parse `12`, `12.5`, or `$12.50` into cents.
 #[must_use]
 pub fn parse_dollars(text: &str) -> Option<u64> {
@@ -230,7 +257,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 12);
+        assert_eq!(SETTINGS.len(), 13);
     }
 
     #[test]
@@ -264,6 +291,26 @@ mod tests {
                 "{name}={value}"
             );
         }
+    }
+
+    #[test]
+    fn protocol_setting_takes_one_or_two() {
+        assert_eq!(protocol_setting(lookup(&[])), Ok(1));
+        assert_eq!(protocol_setting(lookup(&[("PROTOCOL", " ")])), Ok(1));
+        assert_eq!(protocol_setting(lookup(&[("PROTOCOL", "1")])), Ok(1));
+        assert_eq!(protocol_setting(lookup(&[("PROTOCOL", "2")])), Ok(2));
+        for value in ["3", "two", "0", "12"] {
+            assert_eq!(
+                protocol_setting(lookup(&[("PROTOCOL", value)])),
+                Err(format!("{ENV_PREFIX}PROTOCOL must be 1 or 2")),
+                "{value}"
+            );
+        }
+        // The other settings never read it, so a malformed value fails no other verb.
+        assert_eq!(
+            Settings::from_lookup(lookup(&[("PROTOCOL", "3")])),
+            Ok(Settings::default())
+        );
     }
 
     #[test]

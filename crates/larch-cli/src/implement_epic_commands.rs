@@ -167,6 +167,9 @@ pub struct StartRunArgs {
     epic: String,
     #[arg(long)]
     session: u32,
+    /// The run's protocol; version 58's brief never passes it.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
+    protocol: u8,
 }
 
 #[derive(Args)]
@@ -749,6 +752,24 @@ impl Run {
             .open(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         writeln!(file, "{line}").map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// The run's protocol from `<run>/protocol`; a run without the file is protocol 1.
+    ///
+    /// # Errors
+    /// Refuses a file holding anything but `1` or `2`.
+    pub fn protocol(&self) -> Result<u8, String> {
+        if !self.exists("protocol") {
+            return Ok(1);
+        }
+        let text = self.read("protocol");
+        larch_core::implement_epic::settings::parse_protocol(&text).ok_or_else(|| {
+            format!(
+                "{}: `{}` is not a protocol (1 or 2)",
+                self.path("protocol").display(),
+                text.trim()
+            )
+        })
     }
 
     /// The run's settings.

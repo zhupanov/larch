@@ -33,10 +33,20 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | `MERGE_METHOD` | `squash,merge,rebase` | order of methods tried (GitHub; GitLab uses the project's method) |
 | `LAND_LOCKS` | `$TMPDIR/implement-epic-locks.<uid>` | machine-wide landing locks (`/tmp` when `TMPDIR` is unset) |
 | `SKILL_BUGS_REPO` | unset (log only) | where the skill's own bugs are filed |
+| `PROTOCOL` | 1 | the protocol a new loop takes: `1` or `2`; read only when a loop is created |
 
 Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local command timeout 170 s through the Bash `timeout` parameter; CI wait 30 s poll, 7200 s limit, 2 infrastructure retries per job, 60 s no-CI probe; a slow job is more than 2 times and 120 s over the base branch's same-named job; landing 5 tries, lock poll 10 s, lock note every 300 s; post-merge wait 3600 s; continuation at most 60 lines; a comment continues past 65,000 characters.
 
 Foreground waits use larch's `bgjob start` and `bgjob wait --max-wait-s 150` with the step directory as the job's tmpdir, so the job's files count as the owner's progress.
+
+## Protocols
+
+A run has a protocol number. Protocol 1 is version 58's behavior; protocol 2 is the fuller behavior epic #9138 builds. Until that epic makes protocol 2 the default, `LARCH_IMPLEMENT_EPIC_PROTOCOL=2` is the only way to choose it.
+
+- **The loop's pin.** `loop-start` decides the loop's protocol before it writes anything else into the loop directory. A `protocol` file (`1` or `2`, one line) pins it, and any other content is refused. A loop directory with a `sessions` file and no `protocol` file was made by version 58: it is protocol 1, and no `protocol` file is written into it. A new loop takes the setting and writes it to `protocol` before taking a session number. The pin never changes afterwards, whatever the setting or the installed larch says.
+- **What `loop-start` prints.** Under protocol 1, the same eight lines as version 58. Under protocol 2, one more line first: `protocol`, a tab, and `2`.
+- **The session brief.** Protocol 1 fills `references/session.md`. Protocol 2 fills `references/v2/session.md`, with one more value, `{{protocol}}`; when the installed skill has no such file, `loop-start` refuses with `protocol 2 has no session brief in this larch` before taking a session number.
+- **The run's protocol.** `start-run --protocol <1|2>` (default `1`) writes `<run>/protocol`. A run directory without that file is protocol 1. Version 58's brief never passes the flag, so a version-58 session is protocol 1 whatever larch is installed.
 
 ## Blocks in the epic
 

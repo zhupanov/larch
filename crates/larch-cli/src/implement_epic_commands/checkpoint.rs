@@ -47,6 +47,7 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         let run = Run { dir: dir.clone() };
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
+        run.write("protocol", &format!("{}\n", args.protocol))?;
         let mut lines = vec![
             format!("run {}", dir.display()),
             format!("epic {epic} {}", forge.kind().as_str()),
