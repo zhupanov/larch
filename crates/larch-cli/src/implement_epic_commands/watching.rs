@@ -187,7 +187,10 @@ pub fn session_dir_of(transcript: &Path) -> PathBuf {
 }
 
 /// Protocol 2: the run's own `transcript` file, else the session's binding.
-fn run_transcript(run: &Run) -> Result<PathBuf, String> {
+///
+/// # Errors
+/// Fails when neither names a transcript or the path breaks the rules.
+pub fn run_transcript(run: &Run) -> Result<PathBuf, String> {
     let written = run.read("transcript");
     if !written.trim().is_empty() {
         return check_transcript(Path::new(written.trim()));

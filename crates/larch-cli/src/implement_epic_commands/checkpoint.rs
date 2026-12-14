@@ -7,12 +7,16 @@ use super::{
     bindings::record_agents,
     read_file,
     steps::{add_question, epic_and_children, park, step_op},
-    watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, driver_transcript, session_costs, trip_inputs},
+    watching::{
+        EXIT_TRIPWIRE, EXIT_UNPRICED, driver_transcript, run_transcript, session_costs, trip_inputs,
+    },
 };
 use larch_core::implement_epic::{
+    bindings::transcript_id,
     blocks::{self, DurableState},
     cost::{context_line, measure, render_rows, transcript_line, tripwire},
     forge::{ChangeState, Closer, ForgeKind, Mergeability, RunForge},
+    is_token,
     ops::Op,
     scheduler::waiting_line,
     settings::{Settings, limits},
@@ -361,8 +365,22 @@ fn protocol_two_costs(
     dir: &std::path::Path,
     costs_text: &mut String,
 ) -> Option<String> {
-    if let Some(id) = dir.file_name().and_then(|name| name.to_str()) {
-        costs_text.push_str(&transcript_line(id));
+    // The id is the loop driver's transcript's: the run's checked transcript
+    // when there is one, else a `--transcripts` directory's name if a token.
+    let checked = run_transcript(run).ok().and_then(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(transcript_id)
+            .map(str::to_owned)
+    });
+    let id = checked.or_else(|| {
+        dir.file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| is_token(name))
+            .map(str::to_owned)
+    });
+    if let Some(id) = id {
+        costs_text.push_str(&transcript_line(&id));
         costs_text.push('\n');
     }
     let agents = rows

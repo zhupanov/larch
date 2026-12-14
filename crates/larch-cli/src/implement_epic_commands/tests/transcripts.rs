@@ -455,6 +455,49 @@ mod transcript_tests {
     }
 
     #[test]
+    fn an_override_directory_never_names_the_transcript_id_unless_a_token() {
+        let kind = ForgeKind::GitHub;
+        let world = world(kind);
+        let transcript = world.claude_session(ID);
+        let over = world.scratch().join("over ride");
+        agent(&over, "s1", "session 1");
+        world.run.write("protocol", "2\n").expect("protocol");
+        let checkpoint_over = |dir: &Path| {
+            lines(block_on(checkpoint(
+                world.dyn_forge(),
+                &world.run,
+                Some(dir),
+                false,
+                false,
+            )))
+        };
+        let ids = || {
+            costs_comment(&world, names(kind).epic)
+                .lines()
+                .filter(|line| line.starts_with("transcript "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+
+        // The run's checked transcript names the id, whatever the override.
+        world
+            .run
+            .write("transcript", &format!("{}\n", transcript.display()))
+            .expect("transcript");
+        checkpoint_over(&over);
+        assert_eq!(ids(), [format!("transcript {ID}")]);
+
+        // With none, an override name that is no token writes no line.
+        fs::remove_file(world.run.dir.join("transcript")).expect("remove");
+        checkpoint_over(&over);
+        assert!(ids().is_empty(), "{:?}", ids());
+        let token = world.scratch().join("abc123");
+        agent(&token, "s1", "session 1");
+        checkpoint_over(&token);
+        assert_eq!(ids(), ["transcript abc123"]);
+    }
+
+    #[test]
     fn protocol_two_checkpoints_bind_agents_and_record_the_id_on_both_forges() {
         assert_eq!(
             checkpoints(ForgeKind::GitHub),
