@@ -11,7 +11,7 @@ pub use super::ci::Check;
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
 pub use super::settings::MergeMethod;
-use std::{collections::BTreeMap, fmt, future::Future, pin::Pin};
+use std::{collections::BTreeMap, fmt, future::Future, pin::Pin, sync::OnceLock};
 
 /// Which forge's semantics apply.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -258,6 +258,21 @@ pub fn with_stale_base(mergeable: Mergeability, stale: bool) -> Mergeability {
         Mergeability::Clean if stale => Mergeability::Behind,
         other => other,
     }
+}
+
+/// The account in `cache`, read through `read` and kept on the first call.
+///
+/// # Errors
+/// The failure of `read`; nothing is cached then.
+pub async fn cached_account(
+    cache: &OnceLock<Account>,
+    read: impl Future<Output = Result<Account, Failure>>,
+) -> Result<Account, Failure> {
+    if let Some(account) = cache.get() {
+        return Ok(account.clone());
+    }
+    let read = read.await?;
+    Ok(cache.get_or_init(|| read).clone())
 }
 
 /// The body-only write of an epic whose description still equals `before`.

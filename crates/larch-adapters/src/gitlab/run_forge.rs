@@ -29,7 +29,7 @@ use larch_core::{
         forge::{
             AccessTier, Account, Branch, ChangeRequest, ChangeSize, ChangeState, Closer, Comment,
             EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
-            RepoSettings, UpdateResult,
+            RepoSettings, UpdateResult, cached_account,
         },
         landing::{Change, parse_patch},
         ops::ChildStatus,
@@ -1049,18 +1049,18 @@ impl GitLabRunForge<'_> {
     }
 
     async fn current_user(&self) -> Result<Account, Failure> {
-        if let Some(account) = self.account.get() {
-            return Ok(account.clone());
-        }
-        let user = self
-            .client
-            .current_user(self.cancellation)
-            .await
-            .map_err(|error| failure(&error))?;
-        if user.username.is_empty() {
-            return Err(other("GET /user named no account"));
-        }
-        Ok(self.account.get_or_init(|| account(&user)).clone())
+        cached_account(&self.account, async {
+            let user = self
+                .client
+                .current_user(self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?;
+            if user.username.is_empty() {
+                return Err(other("GET /user named no account"));
+            }
+            Ok(account(&user))
+        })
+        .await
     }
 
     async fn access_level(
