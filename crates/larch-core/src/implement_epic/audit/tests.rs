@@ -353,7 +353,12 @@ mod audit_tests {
         assert_eq!(costs.driver[0].tokens, 90_000);
         assert_eq!(costs.context, Some((150_000, false)));
         assert!(matches!(costs.tripwire, Some(TripLine::Tripped { .. })));
+        assert_eq!(costs.prices_read, None, "protocol 1 writes no date");
         assert!(parse_costs("key\tnope\n").is_err());
+        // Protocol 2 names the date of its prices.
+        let (costs, bad) = parse_costs(&format!("{text}prices read 2026-11-14\n")).expect("costs");
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(costs.prices_read.as_deref(), Some("2026-11-14"));
     }
 
     #[test]

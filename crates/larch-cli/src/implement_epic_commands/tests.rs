@@ -5,6 +5,7 @@ mod clone;
 mod dry_run;
 mod epic_homes;
 mod landing_rules;
+mod prices;
 mod protocol;
 mod resume;
 mod rows;

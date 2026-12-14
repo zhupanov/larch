@@ -6,11 +6,11 @@ use super::{
     binding::{normalize_epic, with_forge},
     read_file,
     steps::{add_question, epic_and_children, park, step_op},
-    watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, session_costs, trip_inputs},
+    watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, pricing, session_costs, trip_inputs},
 };
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
-    cost::{context_line, measure, render_rows, tripwire},
+    cost::{Pricing, context_line, measure, prices_read_line, render_rows, tripwire},
     forge::{ChangeState, Closer, ForgeKind, Mergeability, RunForge},
     ops::Op,
     scheduler::waiting_line,
@@ -244,7 +244,10 @@ fn costs(
 ) -> (String, Vec<String>, u8) {
     let (session, key) = run.session();
     let mut exit = 0;
-    let (rows, driver) = match session_costs(run, transcripts) {
+    let priced = pricing(run, settings).and_then(|pricing| {
+        session_costs(run, transcripts, &pricing).map(|found| (found, pricing))
+    });
+    let ((rows, driver), pricing) = match priced {
         Ok(found) => found,
         Err(why) => {
             return (
@@ -329,6 +332,10 @@ fn costs(
     // `/audit-implement-epic` can tell a drain or a tripped tripwire later.
     costs_text.push_str(&context_line(tokens, over));
     costs_text.push('\n');
+    if let Pricing::Table(table) = &pricing {
+        costs_text.push_str(&prices_read_line(table.read_date()));
+        costs_text.push('\n');
+    }
     for line in lines.iter().skip(1) {
         costs_text.push_str(line);
         costs_text.push('\n');
