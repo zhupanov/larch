@@ -29,6 +29,15 @@ pub fn parse_prs(text: &str, kind: ForgeKind) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// A branch a clone fetches as a local branch of the same name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Fetch {
+    /// The project the branch is read from: its PR's own project.
+    pub project: String,
+    /// The branch.
+    pub branch: String,
+}
+
 /// What a clone of a step takes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Plan {
@@ -36,8 +45,9 @@ pub struct Plan {
     pub project: String,
     /// The branch checked out; `None` means the project's default branch.
     pub checkout: Option<String>,
-    /// The other branches fetched as local branches tracking `origin`.
-    pub fetch: Vec<String>,
+    /// The other branches fetched: one of `project` tracks `origin`, one of
+    /// another project is read from that project's clone URL, untracked.
+    pub fetch: Vec<Fetch>,
 }
 
 /// Plan a step's clone.
@@ -45,11 +55,13 @@ pub struct Plan {
 /// `changes` are the step's PRs as read, in order; `branch` is `--branch`,
 /// used only when no PR is unmerged. The project is
 /// the last unmerged PR's, else the last PR's, else the issue's. A PR closed
-/// without merging counts as unmerged: its branch is fetched.
+/// without merging counts as unmerged: its branch is fetched from its own
+/// project.
 ///
 /// # Errors
-/// Refuses a PR whose source branch the forge does not name, and a reference
-/// with no project.
+/// Refuses a PR whose source branch the forge does not name, a reference
+/// with no project, and one branch name in two projects, which a clone
+/// cannot hold as two local branches.
 pub fn plan(issue: &str, changes: &[ChangeRequest], branch: Option<&str>) -> Result<Plan, String> {
     if let Some(change) = changes
         .iter()
@@ -76,11 +88,32 @@ pub fn plan(issue: &str, changes: &[ChangeRequest], branch: Option<&str>) -> Res
         .last()
         .map(|change| change.branch.clone())
         .or_else(|| branch.map(str::to_owned));
-    let mut fetch: Vec<String> = Vec::new();
+    let mut held: Vec<Fetch> = checkout
+        .iter()
+        .map(|branch| Fetch {
+            project: project.clone(),
+            branch: branch.clone(),
+        })
+        .collect();
+    let mut fetch: Vec<Fetch> = Vec::new();
     for change in &open[..open.len().saturating_sub(1)] {
-        if checkout.as_deref() != Some(change.branch.as_str()) && !fetch.contains(&change.branch) {
-            fetch.push(change.branch.clone());
+        let wanted = Fetch {
+            project: project_of(&change.reference)
+                .ok_or_else(|| format!("`{}` names no project", change.reference))?
+                .to_owned(),
+            branch: change.branch.clone(),
+        };
+        if let Some(other) = held.iter().find(|held| held.branch == wanted.branch) {
+            if other.project != wanted.project {
+                return Err(format!(
+                    "branch {} is in both {} and {}, and a clone holds one",
+                    wanted.branch, other.project, wanted.project
+                ));
+            }
+            continue;
         }
+        held.push(wanted.clone());
+        fetch.push(wanted);
     }
     Ok(Plan {
         project,
@@ -162,7 +195,38 @@ mod tests {
         let plan = plan("a/app#5", &changes, Some("ignored")).expect("plan");
         assert_eq!(plan.project, "a/app");
         assert_eq!(plan.checkout.as_deref(), Some("stack"));
-        assert_eq!(plan.fetch, vec!["fmt".to_owned()]);
+        assert_eq!(
+            plan.fetch,
+            vec![Fetch {
+                project: "a/app".to_owned(),
+                branch: "fmt".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_branch_is_fetched_from_its_own_project() {
+        let changes = [
+            change("a/lib#3", ChangeState::Open, "x", "main"),
+            change("a/app#4", ChangeState::Open, "y", "main"),
+        ];
+        let split = plan("a/app#5", &changes, None).expect("plan");
+        assert_eq!(split.project, "a/app");
+        assert_eq!(
+            split.fetch,
+            vec![Fetch {
+                project: "a/lib".to_owned(),
+                branch: "x".to_owned()
+            }]
+        );
+        let clash = [
+            change("a/lib#3", ChangeState::Open, "y", "main"),
+            change("a/app#4", ChangeState::Open, "y", "main"),
+        ];
+        assert_eq!(
+            plan("a/app#5", &clash, None),
+            Err("branch y is in both a/app and a/lib, and a clone holds one".to_owned())
+        );
     }
 
     #[test]
@@ -174,7 +238,7 @@ mod tests {
         let plan = plan("a/app#5", &changes, None).expect("plan");
         assert_eq!(plan.project, "a/lib");
         assert_eq!(plan.checkout.as_deref(), Some("stack"));
-        assert_eq!(plan.fetch, Vec::<String>::new());
+        assert_eq!(plan.fetch, Vec::<Fetch>::new());
     }
 
     #[test]

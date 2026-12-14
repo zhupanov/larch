@@ -45,6 +45,22 @@ mod clone_tests {
         git(repository, &["commit", "--quiet", "-m", file]);
     }
 
+    /// Serve `source` as `project` on the forge, from a bare clone beside it.
+    fn serve(world: &World, source: &GitRepository, project: &str) {
+        let bare = source.workspace_root().join("served.git");
+        let bare_text = bare.display().to_string();
+        let root = source.root().display().to_string();
+        git(source, &["clone", "--quiet", "--bare", &root, &bare_text]);
+        world.forge.add_project(project);
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(project)
+            .expect("project")
+            .clone_url = bare_text;
+    }
+
     /// Branches `main`, `topic`, `fmt` on `main`, and `stack` on `fmt`; a step
     /// `s1` on issue `<app>#5` with no PR, and a step `s2` with no issue.
     fn setup(kind: ForgeKind) -> Setup {
@@ -56,18 +72,7 @@ mod clone_tests {
         commit_on(&source, "fmt", "fmt.txt");
         commit_on(&source, "stack", "stack.txt");
         git(&source, &["checkout", "--quiet", "main"]);
-        let bare = source.workspace_root().join("app.git");
-        let bare_text = bare.display().to_string();
-        let root = source.root().display().to_string();
-        git(&source, &["clone", "--quiet", "--bare", &root, &bare_text]);
-        world.forge.add_project(names.app);
-        world
-            .forge
-            .state()
-            .settings
-            .get_mut(names.app)
-            .expect("project")
-            .clone_url = bare_text;
+        serve(&world, &source, names.app);
         let issue = format!("{}#5", names.app);
         world.forge.add_issue(&issue, "Do it", "");
         let dir = world.scratch().join("run dir");
@@ -107,6 +112,17 @@ mod clone_tests {
                 .expect("change")
                 .base = base.to_owned();
             pr
+        }
+
+        /// Another project on the forge whose `branch` has a commit of its
+        /// own; the returned source must outlive the test's clones.
+        fn add_project(&self, project: &str, branch: &str) -> GitRepository {
+            let source = GitRepository::builder(GitFixture::Refs)
+                .build()
+                .expect("fixture");
+            commit_on(&source, branch, "elsewhere.txt");
+            serve(&self.world, &source, project);
+            source
         }
 
         fn merge(&self, pr: &str) {
@@ -354,6 +370,46 @@ mod clone_tests {
                 .expect_err("refused");
             assert!(error.starts_with("git cannot fetch gone: \""), "{error}");
             assert!(setup.clones().join("s1-2").is_dir(), "the next number");
+        }
+    }
+
+    /// Two unmerged PRs in two projects that both have a branch `fmt`: the
+    /// lower PR's `fmt` comes from its own project, untracked.
+    #[test]
+    fn each_branch_is_read_from_its_prs_own_project() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let lib_project = names(kind).lib;
+            let lib = setup.add_project(lib_project, "fmt");
+            let low = format!("{lib_project}{}3", setup.change);
+            setup.world.forge.add_change(&low, "fmt", "f0f0f0f");
+            let top = setup.add(4, "stack", "main");
+            let lib_fmt = git(&lib, &["rev-parse", "refs/heads/fmt"]);
+            assert_ne!(lib_fmt, setup.head("fmt"), "each project has its own fmt");
+            let lines = setup
+                .run_clone(Some(&format!("{low},{top}")), None)
+                .expect("clone");
+            let (dir, commit) = cloned(&setup, &lines[0], 1);
+            assert_eq!(commit, setup.head("stack"));
+            assert_eq!(
+                lines[1..],
+                [
+                    format!("pr\t{low}\tfmt\tmain\t{lib_fmt}"),
+                    format!("pr\t{top}\tstack\tmain\t{}", setup.head("stack")),
+                ]
+            );
+            assert_eq!(
+                in_clone(
+                    &dir,
+                    &["for-each-ref", "--format=%(upstream)", "refs/heads/fmt"]
+                ),
+                "",
+                "a branch of another project is untracked"
+            );
+            assert_eq!(
+                in_clone(&dir, &["rev-parse", "--abbrev-ref", "stack@{upstream}"]),
+                "origin/stack"
+            );
         }
     }
 

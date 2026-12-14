@@ -2,16 +2,18 @@
 //!
 //! The clone goes to `<run>/clones/<step>-<n>`, a directory claimed by
 //! creating it exclusively, and is never reused or removed here. It is checked
-//! out at the step's last unmerged PR's branch, and every other unmerged PR's
-//! branch is a local branch tracking `origin`. A fork PR's branch is read from
-//! the PR's own project, since the forge interface reports no source project,
-//! so a fork's branch fails the call rather than clone the wrong code.
+//! out at the step's last unmerged PR's branch. Every other unmerged PR's
+//! branch is a local branch read from the PR's own project: tracking `origin`
+//! when that is the cloned project, else fetched from a remote named after the
+//! project, untracked. A fork PR's branch is read from the PR's own project,
+//! since the forge interface reports no source project, so a fork's branch
+//! fails the call rather than clone the wrong code.
 
 use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge};
 use larch_adapters::{
     BranchMutationRequest, CheckoutRequest, CloneRequest, FetchMode, FetchRequest, GitCli,
     GitCliError, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote, GitUrl, GixRepository,
-    NoopProcessObserver, TokioProcessRunner, runtime::Cancellation,
+    NoopProcessObserver, RemoteMutationRequest, TokioProcessRunner, runtime::Cancellation,
 };
 use larch_core::{
     RepositoryRead as _, Revision,
@@ -93,8 +95,22 @@ pub async fn clone_step(
         .await?;
     let git = Git::new(&dir);
     git.check_out(&checkout).await?;
+    let mut remotes: Vec<&str> = Vec::new();
     for other in &plan.fetch {
-        git.fetch_tracking(other).await?;
+        if other.project == plan.project {
+            git.fetch_tracking(&other.branch).await?;
+            continue;
+        }
+        if !remotes.contains(&other.project.as_str()) {
+            let url = forge
+                .settings(&other.project)
+                .await
+                .map_err(|error| format!("cannot read {}'s settings: {error}", other.project))?
+                .clone_url;
+            git.add_remote(&other.project, &url).await?;
+            remotes.push(&other.project);
+        }
+        git.fetch_from(&other.project, &other.branch).await?;
     }
     let repository = GixRepository::open(&dir).map_err(|error| error.to_string())?;
     let resolve = |revision: &str| {
@@ -204,8 +220,27 @@ impl Git {
 
     /// Fetch `branch` as a local branch of the same name, tracking `origin`.
     async fn fetch_tracking(&self, branch: &str) -> Result<(), String> {
+        self.fetch_from("origin", branch).await?;
+        self.track(branch).await
+    }
+
+    /// Add the remote `project`, named after the project it reads.
+    async fn add_remote(&self, project: &str, url: &str) -> Result<(), String> {
+        let request = RemoteMutationRequest::Add {
+            name: GitRemote::new(project).map_err(|error| format!("`{project}`: {error}"))?,
+            url: GitUrl::new(url).map_err(|error| error.to_string())?,
+        };
+        self.cli()?
+            .remote_mutation(request, &self.cancellation)
+            .await
+            .map_err(|error| failed(&format!("add the remote {project}"), &error))?;
+        Ok(())
+    }
+
+    /// Fetch `branch` from `remote` as a local branch of the same name.
+    async fn fetch_from(&self, remote: &str, branch: &str) -> Result<(), String> {
         let request = FetchRequest {
-            remote: GitRemote::new("origin").map_err(|error| error.to_string())?,
+            remote: GitRemote::new(remote).map_err(|error| error.to_string())?,
             refspec: Some(
                 GitRefspec::new(format!("+refs/heads/{branch}:refs/heads/{branch}"))
                     .map_err(|error| error.to_string())?,
@@ -218,7 +253,7 @@ impl Git {
             .fetch(request, &self.cancellation)
             .await
             .map_err(|error| failed(&format!("fetch {branch}"), &error))?;
-        self.track(branch).await
+        Ok(())
     }
 
     async fn track(&self, branch: &str) -> Result<(), String> {
