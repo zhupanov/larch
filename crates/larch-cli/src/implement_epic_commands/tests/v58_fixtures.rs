@@ -2,7 +2,7 @@
 //! live epic as version 58's own commands wrote them, on each fake forge,
 //! frozen under `tests/fixtures/implement-epic/v58/<forge>/<epic>/`.
 //!
-//! `epic.md` is the epic body; `forge.json` is the rest of the fake forge
+//! `epic.txt` is the epic body; `forge.json` is the rest of the fake forge
 //! (issues, comments, PRs); `golden.txt` is what resuming the fixture under
 //! protocol 1 gave on version 58: each command's exit and output lines, the
 //! final epic body, and the forge's writes, with times and paths masked.
@@ -532,7 +532,7 @@ mod v58_fixture_tests {
     fn load(kind: ForgeKind, dir: &Path) -> World {
         let n = names(kind);
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect(name);
-        let epic_body = read("epic.md");
+        let epic_body = read("epic.txt");
         let forge: Value = serde_json::from_str(&read("forge.json")).expect("forge.json");
         let world = World::new(kind, n.epic);
         for project in forge["projects"].as_array().expect("projects") {
@@ -734,7 +734,7 @@ mod v58_fixture_tests {
                     let world = played(kind, epic);
                     freeze(&world, names(kind).epic)
                 };
-                std::fs::write(dir.join("epic.md"), body).expect("epic.md");
+                std::fs::write(dir.join("epic.txt"), body).expect("epic.txt");
                 std::fs::write(dir.join("forge.json"), forge).expect("forge.json");
                 std::fs::write(dir.join("golden.txt"), resume(kind, &dir)).expect("golden");
             }
