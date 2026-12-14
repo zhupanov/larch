@@ -50,33 +50,45 @@ pub fn session_template(root: &Path, protocol: u8) -> Result<PathBuf, String> {
     }
 }
 
-/// Decide the loop's protocol before anything else is written into `dir`.
+/// Decide the loop's protocol and find its session brief under the plugin
+/// `root`, before anything else is written into `dir`.
 ///
 /// A `protocol` file pins it; a loop directory with `sessions` but no
 /// `protocol` file was made by version 58 and is protocol 1, left as it is;
-/// a new loop takes the setting, written atomically. The pin never changes.
+/// a new loop takes the setting, written atomically only once its session
+/// brief is found, so a refused start leaves no pin. The pin never changes.
 ///
 /// # Errors
-/// Refuses a `protocol` file holding anything but `1` or `2`, or a malformed setting.
-pub fn pin_protocol(dir: &Path, lookup: impl Fn(&str) -> Option<String>) -> Result<u8, String> {
+/// Refuses a `protocol` file holding anything but `1` or `2`, a malformed
+/// setting, or protocol 2 with no session brief.
+pub fn pin_protocol(
+    dir: &Path,
+    root: &Path,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<(u8, PathBuf), String> {
     let pin = dir.join("protocol");
-    if pin.exists() {
+    let (protocol, new) = if pin.exists() {
         let text = read(dir, "protocol");
-        return match text.strip_suffix('\n').unwrap_or(&text) {
-            "1" => Ok(1),
-            "2" => Ok(2),
-            other => Err(format!(
-                "{}: `{other}` is not a protocol (1 or 2)",
-                pin.display()
-            )),
-        };
+        match text.strip_suffix('\n').unwrap_or(&text) {
+            "1" => (1, false),
+            "2" => (2, false),
+            other => {
+                return Err(format!(
+                    "{}: `{other}` is not a protocol (1 or 2)",
+                    pin.display()
+                ));
+            }
+        }
+    } else if dir.join("sessions").exists() {
+        (1, false)
+    } else {
+        (protocol_setting(lookup)?, true)
+    };
+    let template = session_template(root, protocol)?;
+    if new {
+        write_atomic(&pin, &format!("{protocol}\n"))?;
     }
-    if dir.join("sessions").exists() {
-        return Ok(1);
-    }
-    let protocol = protocol_setting(lookup)?;
-    write_atomic(&pin, &format!("{protocol}\n"))?;
-    Ok(protocol)
+    Ok((protocol, template))
 }
 
 /// `loop-start`'s `steps` line for the epic `body`: `steps none` only when
@@ -102,10 +114,10 @@ pub fn start(args: &LoopStartArgs) -> Verb {
         .join("implement-epic")
         .join(format!("loop-{}", epic.replace(['/', '#', '&', '!'], "-")));
     fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let protocol = pin_protocol(&dir, |name| env::var(name).ok())?;
     let root =
         env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
-    let template_path = session_template(Path::new(&root), protocol)?;
+    let (protocol, template_path) =
+        pin_protocol(&dir, Path::new(&root), |name| env::var(name).ok())?;
     write_atomic(&dir.join("epic"), &format!("{epic}\n"))?;
     let steps = with_forge(&epic, async |forge, _| {
         let view = forge
