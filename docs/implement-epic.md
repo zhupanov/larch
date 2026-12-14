@@ -124,9 +124,15 @@ A head that a forge update or a merge-in left after review lands without a new r
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`.
 
-Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped; 4 the session cannot be priced; 5 an owner is late.
+Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
+
+### Table rows in a conflict
+
+`larch implement-epic rows --clone <dir> [--run <run dir> --step <step>] <path>...` (#9194) resolves the one kind of merge conflict that needs no judgment: rows of one Markdown table changed on both sides. It runs in a clone where a merge is under way and refuses (exit 1) a directory that is not a git work tree, one with no `MERGE_HEAD`, an unknown `--step`, or an index it cannot read.
+
+For each named path git holds unmerged, it re-merges the three stages with `git merge-file --diff3 --marker-size=32` and takes each conflict only when it is whole rows added on both sides (ours then theirs), rows each edited on one side, or one row both sides edited in separate words (merged word by word). The conflict must sit in a table body: outside every CommonMark fence, below a header and a separator row with the same cell count. A row keeps its first cell; a row added twice, a removed row, a separator row, prose, or a line both sides changed in the same or touching words leaves the path as git left it. Before writing, it checks that no marker is left and that no row was lost or duplicated against the three stages. Each line is `clean <path>`, `merged <path>: ...` or `left <path>: <why>`; the last is `clean` (exit 0, ready for `git commit --no-edit`) or `conflicts <path>...` (exit 3). With `--run` and `--step`, the result is also a `note` line in the step's log, its paths %-encoded. Every `git` call runs with no system or user configuration.
 
 ## Auditing a run
 

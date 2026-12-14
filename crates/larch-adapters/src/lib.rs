@@ -62,10 +62,11 @@ pub use git::{
     ForceWithLease, GitCli, GitCliError, GitCliInputError, GitCliInputErrorKind, GitCliPolicy,
     GitCliResult, GitConfigKey, GitFilePath, GitLsRemoteTarget, GitPath, GitPushTarget, GitRef,
     GitRefspec, GitRemote, GitToken, GitUrl, GixRepository, InitRequest, InterpretTrailersRequest,
-    LsRemoteRequest, MergeRequest, PullRequest, PushRequest, RebaseRequest, RemoteMutationRequest,
-    ResetMode, ResetRequest, RestoreRequest, RmRequest, SparseCheckoutRequest, StashRequest,
-    SubmoduleCheckout, SubmoduleRequest, TagMutationRequest, VersionRequest, WorktreePath,
-    WorktreeRequest, classify_process_error, unified_blob_diff,
+    LsRemoteRequest, MergeFileRequest, MergeRequest, PullRequest, PushRequest, RebaseRequest,
+    RemoteMutationRequest, ResetMode, ResetRequest, RestoreRequest, RmRequest,
+    SparseCheckoutRequest, StashRequest, SubmoduleCheckout, SubmoduleRequest, TagMutationRequest,
+    VersionRequest, WordDiffRequest, WorktreePath, WorktreeRequest, classify_process_error,
+    unified_blob_diff,
 };
 pub use process::{
     NoopProcessObserver, OpenFileHolderStatus, ProcessFileRouting, ProcessOutputRouting,

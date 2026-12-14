@@ -1210,3 +1210,64 @@ mod tests {
         );
     }
 }
+
+/// `git merge-file -p` of three files for `implement-epic rows` (#9194). With
+/// `diff3`, the re-merge's fixed `--diff3 --marker-size=32 -L ours -L base -L
+/// theirs` options come first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MergeFileRequest {
+    pub diff3: bool,
+    pub ours: GitPath,
+    pub base: GitPath,
+    pub theirs: GitPath,
+}
+impl MergeFileRequest {
+    fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
+        let mut a: Vec<OsString> = vec!["-p".into()];
+        if self.diff3 {
+            a.extend(
+                [
+                    "--diff3",
+                    "--marker-size=32",
+                    "-L",
+                    "ours",
+                    "-L",
+                    "base",
+                    "-L",
+                    "theirs",
+                ]
+                .map(OsString::from),
+            );
+        }
+        a.extend([&self.ours, &self.base, &self.theirs].map(|p| p.as_os_str().into()));
+        Ok(a)
+    }
+}
+git_op!(MergeFileRequest, MergeFile);
+
+/// The fixed `-U0` word diff of two token files for `implement-epic rows`
+/// (#9194): `git diff --no-index` with its options pinned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WordDiffRequest {
+    pub old: GitPath,
+    pub new: GitPath,
+}
+impl WordDiffRequest {
+    fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
+        let mut a: Vec<OsString> = [
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--text",
+            "--inter-hunk-context=0",
+            "--diff-algorithm=myers",
+            "-U0",
+            "--",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        a.extend([&self.old, &self.new].map(|p| p.as_os_str().into()));
+        Ok(a)
+    }
+}
+git_op!(WordDiffRequest, ExactDiff);
