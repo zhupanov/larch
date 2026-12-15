@@ -17,6 +17,7 @@ mod protocol;
 mod record_session;
 mod resume;
 mod risk;
+mod round_files;
 mod round_post;
 mod rows;
 mod scheduler_v2;

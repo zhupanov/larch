@@ -3,8 +3,8 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, PanelArgs, RoundPostArgs, Run, SetArgs, SplitArgs, StepArgs,
-    StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SplitArgs,
+    StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     read_file,
 };
@@ -755,6 +755,7 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     Ok(Outcome::ok(vec!["ok".to_owned()]))
 }
 
+/// `round` as version 58: the next number, reserving nothing.
 pub fn round(dir: &Path) -> Verb {
     let names: Vec<String> = fs::read_dir(dir)
         .map_err(|error| format!("{}: {error}", dir.display()))?
@@ -773,13 +774,18 @@ fn first_pr(run: &Run, step: &str) -> Result<String, String> {
         .ok_or_else(|| format!("step `{step}` has no PR"))
 }
 
+/// `round-post` under protocol 1, as version 58.
 pub fn round_post(args: &RoundPostArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if !rounds::is_round_file_name(&args.file) {
         return Err(format!("`{}` is not a round file name", args.file));
     }
+    let what = args
+        .what
+        .as_deref()
+        .ok_or_else(|| "round-post needs --what under protocol 1".to_owned())?;
     let content = read_file(&run.step_dir(&args.step)?.join(&args.file))?;
-    let body = rounds::compose_comment(&args.step, &args.file, &args.what, &content)?;
+    let body = rounds::compose_comment(&args.step, &args.file, what, &content)?;
     let pr = first_pr(&run, &args.step)?;
     with_forge(&run.epic(), async |forge, _| {
         forge
@@ -790,7 +796,8 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
     })
 }
 
-pub fn round_fetch(args: &StepOnlyArgs) -> Verb {
+/// `round-fetch` under protocol 1, as version 58: the first PR only.
+pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let pr = first_pr(&run, &args.step)?;
     let dir = run.step_dir(&args.step)?;
