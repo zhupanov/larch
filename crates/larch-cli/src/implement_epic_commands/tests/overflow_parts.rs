@@ -11,7 +11,7 @@ mod overflow_parts_tests {
     use crate::implement_epic_commands::{
         DraftArgs, Run, StartRunArgs,
         checkpoint::{checkpoint_with, start_run},
-        looping::{LoopPlace, Stops, start_loop},
+        looping::{LoopPlace, Stops, start_loop, steps_line},
         steps,
     };
     use larch_core::epic_parts::Publication;
@@ -194,8 +194,8 @@ mod overflow_parts_tests {
         }
     }
 
-    /// A protocol-2 `loop-start` into the scratch `name`.
-    fn loop_start(world: &World, name: &str) -> Result<Vec<String>, String> {
+    /// A `loop-start` of `protocol` into the scratch `name`.
+    fn loop_start(world: &World, name: &str, protocol: u8) -> Result<Vec<String>, String> {
         let root = world.scratch().join(format!("{name}-root"));
         let references = root.join("skills/implement-epic/references");
         fs::create_dir_all(references.join("v2")).expect("references");
@@ -203,7 +203,7 @@ mod overflow_parts_tests {
         fs::write(references.join("v2/session.md"), "Session {{session}}.\n").expect("brief");
         let scratch = world.scratch().join(name);
         let settings: BTreeMap<String, String> = [
-            ("LARCH_IMPLEMENT_EPIC_PROTOCOL", "2".to_owned()),
+            ("LARCH_IMPLEMENT_EPIC_PROTOCOL", protocol.to_string()),
             (
                 "LARCH_IMPLEMENT_EPIC_LOOP_PID",
                 std::process::id().to_string(),
@@ -361,7 +361,7 @@ mod overflow_parts_tests {
         let run = started(&loaded);
         assert_eq!(run.table().expect("table").steps, table.steps);
         lines(steps::next(&run));
-        let looped = loop_start(&world, "loop").expect("loop-start");
+        let looped = loop_start(&world, "loop", 2).expect("loop-start");
         assert!(looped.contains(&steps_line), "{looped:?}");
         // A second checkpoint keeps the parts it lists: nothing is posted again.
         let posted = calls(&world, "comment ");
@@ -532,7 +532,7 @@ mod overflow_parts_tests {
                 Err(message.clone())
             );
             assert_eq!(
-                loop_start(&world, &format!("loop-{edit}")),
+                loop_start(&world, &format!("loop-{edit}"), 2),
                 Err(message.clone())
             );
             assert_eq!(draft(&world), Err(message.clone()));
@@ -629,13 +629,14 @@ mod overflow_parts_tests {
         assert!(rest.ends_with(" fold state"), "{rest}");
         let folded = part_ids(&world);
         assert_eq!(folded.len(), 1);
+        let refusal = "this epic's records are protocol 2; a protocol-1 session cannot write them";
+        assert_eq!(start(&world, "one", 1), Err(refusal.to_owned()));
         assert_eq!(
-            start(&world, "one", 1),
-            Err(
-                "this epic's records are protocol 2; a protocol-1 session cannot write them"
-                    .to_owned()
-            )
+            loop_start(&world, "loop-one", 1),
+            Err(refusal.to_owned()),
+            "a protocol-1 loop-start never reads the folded block as empty"
         );
+        assert_eq!(steps_line(&body(&world), 1), Err(refusal.to_owned()));
         world
             .forge
             .state()

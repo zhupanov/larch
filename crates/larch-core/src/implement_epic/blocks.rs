@@ -367,7 +367,8 @@ pub struct StateRead {
 ///
 /// It reads as a reader of `protocol`, giving `None` when there is no block.
 /// Protocol 2 first refuses marks that don't pair, and a block whose parts
-/// [`parts::unfold`] has not put back; every reader refuses records of an
+/// [`parts::unfold`] has not put back; a protocol-1 reader refuses a block
+/// with parts as protocol-2 records; every reader refuses records of an
 /// unknown protocol. The tables are read by column name when
 /// either the reader or the records are protocol 2, so a protocol-1 reader
 /// gets protocol-2 records whatever their column order, for its caller to
@@ -383,11 +384,15 @@ pub fn read_state(body: &str, protocol: u8) -> Result<Option<StateRead>, String>
         return Ok(None);
     };
     let records = state_protocol(&content)?;
-    if protocol == 2 && parts::has_list(&content) {
-        return Err(
+    if parts::has_list(&content) {
+        // Only protocol 2 folds: a protocol-1 reader refuses the folded
+        // records as protocol 2 and never reads them as empty tables.
+        return Err(if protocol == 2 {
             "the state block lists overflow parts: it is read only after `parts::unfold` puts them back"
-                .to_owned(),
-        );
+        } else {
+            "this epic's records are protocol 2; a protocol-1 session cannot write them"
+        }
+        .to_owned());
     }
     Ok(Some(StateRead {
         protocol: records,
