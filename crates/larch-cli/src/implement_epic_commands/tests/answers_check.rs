@@ -122,7 +122,10 @@ mod answers_check_tests {
         };
         for with_run in [false, true] {
             let v58 = CheckWorkerArgs {
-                file: Some(write("answers-2.md", "## 1. disputed\n## 2. fixed in abc1234\n")),
+                file: Some(write(
+                    "answers-2.md",
+                    "## 1. disputed\n## 2. fixed in abc1234\n",
+                )),
                 kind: "answers".to_owned(),
                 counts: Some("1,1,0".to_owned()),
                 dir: None,
