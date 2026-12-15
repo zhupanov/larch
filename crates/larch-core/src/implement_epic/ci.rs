@@ -81,8 +81,12 @@ pub struct Check {
     pub started: Option<i64>,
     pub completed: Option<i64>,
     pub url: String,
-    /// The infrastructure reason of a failure, when the forge shows one.
+    /// The infrastructure reason of a failure, when the forge shows one and
+    /// the rule judging it lets the job be retried.
     pub infra: Option<String>,
+    /// The forge's failure reason when `infra` is not set, shown in output
+    /// lines; `None` when the forge gives none.
+    pub cause: Option<String>,
 }
 
 impl Check {
@@ -102,7 +106,7 @@ impl Check {
     }
 
     fn reason(&self) -> String {
-        match (&self.infra, self.state) {
+        match (self.infra.as_ref().or(self.cause.as_ref()), self.state) {
             (Some(reason), _) => word(reason),
             (None, CheckState::Done(conclusion)) => conclusion.as_str().to_owned(),
             (None, _) => "-".to_owned(),
@@ -1029,8 +1033,8 @@ pub enum Look {
 /// Decide one look at the default branch's pipeline under protocol 2.
 ///
 /// `checks` are the pipeline's latest jobs, each failed one's `infra` set
-/// only when the default-branch rule lets it be retried, and every failed
-/// bridge with none. `retries` counts each label's retries, the forge's
+/// only when the default-branch rule lets it be retried (its `cause` shows
+/// any other reason), and every failed bridge with none. `retries` counts each label's retries, the forge's
 /// listed ones ([`listed_retries`]) included. `new_jobs` holds the new job id
 /// of each label's latest retry in this call; `pipeline_failed` is the pipeline's own status, and
 /// `after_retry` says a retry ran, in this call or one the forge lists.
@@ -1129,6 +1133,7 @@ mod tests {
             completed: Some(200),
             url: format!("u/{name}"),
             infra: None,
+            cause: None,
         }
     }
 
@@ -1708,6 +1713,17 @@ mod tests {
         assert_eq!(
             post_merge_look(&[fetch.clone(), code], &none, &[], true, false, 0, false),
             Look::Final(CiVerdict::Red)
+        );
+        // A failure reason not retried is never retried, and still shown.
+        let mut stuck = done("slow", Conclusion::Failure);
+        stuck.cause = Some("stuck_or_timeout_failure".to_owned());
+        assert_eq!(
+            post_merge_look(&[stuck.clone()], &none, &[], true, false, 0, false),
+            Look::Final(CiVerdict::Red)
+        );
+        assert_eq!(
+            post_merge_lines(CiVerdict::Red, "failed", "u/p", &[stuck], &[])[1],
+            "failed slow-id ci/slow stuck_or_timeout_failure u/slow"
         );
         // Two retries, listed or this call's, end the retries.
         let spent = BTreeMap::from([("ci/fetch".to_owned(), 2)]);

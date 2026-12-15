@@ -151,7 +151,14 @@ mod github_run_forge_tests {
             job_check("ci", &code, &lost).infra.as_deref(),
             Some("runner-lost")
         );
-        assert_eq!(default_job_check("ci", &code, &lost).infra, None);
+        let kept = default_job_check("ci", &code, &lost);
+        assert_eq!(kept.infra, None);
+        assert_eq!(
+            kept.cause.as_deref(),
+            Some("runner-lost"),
+            "a reason not retried is still shown"
+        );
+        assert_eq!(default_job_check("ci", &code, &[]).cause, None);
         let unacquired = ["The job was not acquired by Runner of type hosted".to_owned()];
         assert_eq!(
             default_job_check("ci", &code, &unacquired).infra.as_deref(),

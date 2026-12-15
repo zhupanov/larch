@@ -127,6 +127,7 @@ pub fn check(name: &str, conclusion: Conclusion) -> Check {
         completed: Some(60),
         url: format!("https://ci/{name}"),
         infra: None,
+        cause: None,
     }
 }
 

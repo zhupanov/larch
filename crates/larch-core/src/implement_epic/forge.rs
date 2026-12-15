@@ -398,8 +398,9 @@ pub struct DefaultCi {
     /// The pipeline's page (GitLab); empty on GitHub.
     pub url: String,
     /// Its jobs and statuses, each failed job's `infra` set only when the
-    /// default-branch rule lets it be retried, and each failed bridge not
-    /// allowed to fail (GitLab) with none.
+    /// default-branch rule lets it be retried, else its failure reason in
+    /// `cause`, and each failed bridge not allowed to fail (GitLab) with
+    /// none.
     pub checks: Vec<Check>,
     /// Each job label's retries the forge already lists.
     pub retries: BTreeMap<String, u32>,

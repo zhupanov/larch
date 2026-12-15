@@ -563,21 +563,30 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
                 && !name.contains("checkout")
         })
     });
-    let infra = matches!(state, CheckState::Done(conclusion) if !conclusion.passed())
-        .then(|| {
-            if default_branch {
+    let failure = matches!(state, CheckState::Done(conclusion) if !conclusion.passed());
+    let reason = failure
+        .then(|| github_infra(failed_name.as_deref(), ran_before, messages))
+        .flatten()
+        .map(str::to_owned);
+    // On the default branch the failure reason is kept apart from whether
+    // the stricter rule lets the job be retried.
+    let (infra, cause) = if default_branch {
+        let retryable = failure
+            .then(|| {
                 github_default_infra(
                     failed_name.as_deref(),
                     ran_before,
                     messages,
                     conclusion == Some(Conclusion::TimedOut),
                 )
-            } else {
-                github_infra(failed_name.as_deref(), ran_before, messages)
-            }
-        })
-        .flatten()
-        .map(str::to_owned);
+            })
+            .flatten()
+            .map(str::to_owned);
+        let cause = if retryable.is_some() { None } else { reason };
+        (retryable, cause)
+    } else {
+        (reason, None)
+    };
     Check {
         job: job
             .get("id")
@@ -592,6 +601,7 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         completed: time(job, "completed_at"),
         url: text(job, "html_url"),
         infra,
+        cause,
     }
 }
 
@@ -616,6 +626,7 @@ pub fn status_check(status: &Value) -> Check {
         completed: time(status, "updated_at"),
         url: text(status, "target_url"),
         infra: None,
+        cause: None,
     }
 }
 

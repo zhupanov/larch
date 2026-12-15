@@ -46,11 +46,25 @@ mod gitlab_run_forge_tests {
         assert_eq!(default_job_infra(&system, Some(&unknown)), None);
         let timeout = job("failed", Some("stuck_or_timeout_failure"), false);
         assert_eq!(default_job_infra(&timeout, Some(&stopped)), None);
+        assert_eq!(
+            default_job_reason(&timeout, Some(&stopped)).as_deref(),
+            Some("stuck_or_timeout_failure"),
+            "a reason not retried is still shown"
+        );
+        assert_eq!(
+            default_job_reason(&system, None).as_deref(),
+            Some("runner_system_failure")
+        );
         let script = job("failed", Some("script_failure"), false);
         assert_eq!(
             default_job_infra(&script, Some(&stopped)).as_deref(),
             Some("get_sources_failure")
         );
+        assert_eq!(
+            default_job_reason(&script, Some(&began)).as_deref(),
+            Some("script_failure")
+        );
+        assert_eq!(default_job_reason(&job("failed", None, false), None), None);
         let bridge = |status: &str, allow_failure: bool| -> GitLabBridge {
             serde_json::from_value(serde_json::json!({
                 "id": 8, "name": "deploy", "stage": "ship", "status": status,

@@ -411,6 +411,7 @@ pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &st
             .clone()
             .unwrap_or_else(|| format!("{origin}/{project}/-/jobs/{}", job.id)),
         infra,
+        cause: None,
     }
 }
 
@@ -425,6 +426,16 @@ pub fn default_job_infra(job: &GitLabJob, trace: Option<&str>) -> Option<String>
         .as_ref()
         .map_or("", GitLabFailureReason::as_wire);
     gitlab_default_retryable(reason, trace).then(|| gitlab_default_reason(reason, trace).to_owned())
+}
+
+/// A failed job's failure reason on the default branch, as
+/// [`gitlab_default_reason`] reads it, whether or not it may be retried;
+/// `None` when GitLab gives none.
+#[must_use]
+pub fn default_job_reason(job: &GitLabJob, trace: Option<&str>) -> Option<String> {
+    job.failure_reason
+        .as_ref()
+        .map(|reason| gitlab_default_reason(reason.as_wire(), trace).to_owned())
 }
 
 /// One file diff as a changed file (protocol 2's `post-merge`, rule 6): no
@@ -457,6 +468,7 @@ pub fn bridge_check(bridge: &GitLabBridge, origin: &str, project: &str) -> Optio
             .clone()
             .unwrap_or_else(|| format!("{origin}/{project}/-/jobs/{}", bridge.id)),
         infra: None,
+        cause: None,
     })
 }
 
@@ -812,6 +824,11 @@ impl<'a> GitLabRunForge<'a> {
                     .await
                     .ok();
                 check.infra = default_job_infra(job, trace.as_deref());
+                check.cause = if check.infra.is_some() {
+                    None
+                } else {
+                    default_job_reason(job, trace.as_deref())
+                };
             }
             checks.push(check);
         }
