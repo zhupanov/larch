@@ -85,6 +85,25 @@ pub struct FakeChange {
     pub size: Option<ChangeSize>,
 }
 
+/// A change to an epic body that lands just before a body write, as a
+/// person's edit or another writer between the read and the write would.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BodyEdit {
+    /// Add this text at the end of the body.
+    Append(String),
+    /// Replace the whole body.
+    Replace(String),
+}
+
+/// The answer a body write loses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LostWrite {
+    /// The write is applied, then reported as a timeout.
+    Applied,
+    /// Nothing is applied, and a timeout is reported.
+    Dropped,
+}
+
 /// One fake GitLab pipeline.
 #[derive(Clone, Debug, Default)]
 pub struct FakePipeline {
@@ -176,6 +195,14 @@ pub struct FakeState {
     /// Every mutation, in order.
     pub calls: Vec<String>,
     pub next_number: u64,
+    /// Edits applied one per body write, before its compare.
+    pub body_edits: VecDeque<BodyEdit>,
+    /// Lost answers, one per body write that reaches its compare.
+    pub lost_writes: VecDeque<LostWrite>,
+    /// A file whose presence each epic read and body write records in
+    /// `watched`, as `read <bool>` or `write <bool>`.
+    pub watch: Option<std::path::PathBuf>,
+    pub watched: Vec<String>,
 }
 
 /// The fake forge.
@@ -684,7 +711,10 @@ impl RunForge for FakeRunForge {
     }
 
     fn read_epic<'a>(&'a self, epic: &'a str) -> RunFuture<'a, EpicView> {
-        let state = self.state();
+        let mut state = self.state();
+        if let Some(path) = state.watch.clone() {
+            state.watched.push(format!("read {}", path.exists()));
+        }
         boxed(
             state
                 .issues
@@ -708,13 +738,30 @@ impl RunForge for FakeRunForge {
     ) -> RunFuture<'a, ()> {
         boxed(self.check("write_epic_body").and_then(|()| {
             let mut state = self.state();
+            if let Some(path) = state.watch.clone() {
+                state.watched.push(format!("write {}", path.exists()));
+            }
+            let edit = state.body_edits.pop_front();
             let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
+            match edit {
+                Some(BodyEdit::Append(text)) => issue.body.push_str(&text),
+                Some(BodyEdit::Replace(text)) => issue.body = text,
+                None => {}
+            }
             if issue.body != before {
                 return Err(Failure::new(FailureKind::Conflict, "the body changed"));
             }
+            let lost = state.lost_writes.pop_front();
+            if lost == Some(LostWrite::Dropped) {
+                return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
+            }
+            let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
             after.clone_into(&mut issue.body);
             state.calls.push(format!("write-body {epic}"));
             drop(state);
+            if lost == Some(LostWrite::Applied) {
+                return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
+            }
             Ok(())
         }))
     }

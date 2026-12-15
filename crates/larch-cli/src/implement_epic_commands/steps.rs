@@ -321,8 +321,7 @@ pub fn next(run: &Run) -> Verb {
             .join(&step.name)
             .join(super::scripted::SCRIPT_LOCK);
         let holder = fs::read_to_string(lock).unwrap_or_default();
-        if larch_core::implement_epic::landing::lock_pid(&holder).is_some_and(super::landing::alive)
-        {
+        if larch_core::implement_epic::landing::lock_pid(&holder).is_some_and(super::locks::alive) {
             larch_core::implement_epic::ops::add(&mut running, &step.name);
         }
     }
