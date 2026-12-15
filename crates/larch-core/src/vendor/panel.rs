@@ -407,5 +407,4 @@ pub fn check_session(resumed_id: Option<&str>, reported: Option<&str>) -> Option
 }
 
 #[cfg(test)]
-#[path = "panel/tests.rs"]
 mod tests;
