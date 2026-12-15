@@ -6579,6 +6579,15 @@ clean_install_test = "clean-install-implement-epic-context"
 
 [[commands]]
 domain = "implement-epic"
+verb = "wait"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9170
+migration_issue = 9170
+clean_install_test = "clean-install-implement-epic-wait"
+
+[[commands]]
+domain = "implement-epic"
 verb = "price"
 machine_stdout = false
 owner = "rust"

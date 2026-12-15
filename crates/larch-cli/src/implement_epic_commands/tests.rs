@@ -4,6 +4,7 @@
 mod child_issues;
 mod cleanup;
 mod clone;
+mod context_tiers;
 mod dry_run;
 mod epic_homes;
 mod epic_locks;
