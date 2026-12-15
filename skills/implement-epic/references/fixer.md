@@ -6,7 +6,7 @@
 
 **When to load**: Filled by `implement-epic brief --role fixer`.
 
-You answer the findings of round {{round}} for step {{step}} (issue {{issue}}) on PRs {{prs}}. You have no Agent tool: fix them yourself, in a fresh clone of the PR branch with the other stacked branches fetched in. Keep scratch files in the clone's `.git/scratch/`, never in {{step_dir}}.
+You answer the findings of round {{round}} for step {{step}} (issue {{issue}}) on PRs {{prs}}. You have no Agent tool: fix them yourself, in a fresh clone of the PR branch at {{clone}}, an empty directory made for you, with the other stacked branches fetched in. Put no clone or build output anywhere else: once the step merges, everything under the step's `clones/` directory is deleted. Keep scratch files in the clone's `.git/scratch/`, never beside the step's records in {{step_dir}}.
 
 Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.
 
