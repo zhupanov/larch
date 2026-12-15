@@ -332,6 +332,26 @@ mod found_v2_tests {
         assert_eq!(world.run.waiting().expect("waiting").len(), 0);
     }
 
+    /// A child-limit refusal of an issue already a child of the epic marks
+    /// nothing: the epic is full of children, this one among them.
+    fn an_issue_already_a_child_is_not_marked(kind: ForgeKind) {
+        let world = world(kind, 2);
+        world.forge.script_refusal(
+            "add_child",
+            FailureKind::ChildLimit,
+            "the epic is at its limit",
+        );
+        let mut named_issue = args(&world, kind, "Leaf 5");
+        named_issue.issue = Some(5);
+        let printed = lines(found(&named_issue));
+        let five = issue(kind, 5);
+        assert_eq!(printed.len(), 2, "{printed:?}");
+        assert!(!world.run.found().expect("found")[0].child_limit);
+        assert!(found_text(&world).ends_with(&format!("\t{}\t-\n", today())));
+        assert_eq!(marked(&world, kind, &five), 0);
+        assert_eq!(world.run.waiting().expect("waiting").len(), 0);
+    }
+
     /// Acceptances 7 and 8: a timeout, or a refusal of another kind whatever
     /// its text says, leaves `adopt` at `-`, asks nothing, and the next
     /// checkpoint adopts the issue.
@@ -399,6 +419,7 @@ mod found_v2_tests {
         comments_on_a_named_issue(kind);
         an_open_issue_with_the_title_gets_a_comment(kind);
         at_the_child_limit(kind);
+        an_issue_already_a_child_is_not_marked(kind);
         a_passing_failure_is_tried_again(kind);
         protocol_one_is_unchanged(kind);
     }

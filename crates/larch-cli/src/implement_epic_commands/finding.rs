@@ -235,20 +235,35 @@ fn hold(run: &Run, name: &str, args: &FoundArgs) -> Result<(), String> {
     run.save_waiting(&rows)
 }
 
-/// Make the issue a child of the epic. A child-limit refusal marks `adopt`
-/// and the epic once; any other failure leaves `adopt` at `-` for child sync
-/// to try again, and asks nothing.
+/// Make the issue a child of the epic. A child-limit refusal of an issue
+/// that is no child yet marks `adopt` and the epic once; any other failure
+/// leaves `adopt` at `-` for child sync to try again, and asks nothing.
 async fn adopt(forge: &dyn RunForge, run: &Run, issue: &str, found_in: &str) -> Option<String> {
     let epic = run.epic();
     let why = match forge.add_child(&epic, issue).await {
         Ok(()) => return None,
         Err(why) if why.kind == FailureKind::ChildLimit => {
-            match unadopt(forge, run, &epic, issue).await {
-                Ok(()) => return Some(format!("adopt\t{issue}\t{ADOPT_CHILD_LIMIT}")),
+            match a_child(forge, &epic, issue).await {
+                Ok(true) => return None,
+                Ok(false) => match unadopt(forge, run, &epic, issue).await {
+                    Ok(()) => return Some(format!("adopt\t{issue}\t{ADOPT_CHILD_LIMIT}")),
+                    Err(error) => error,
+                },
                 Err(error) => error,
             }
         }
         Err(why) => why.to_string(),
     };
     Some(format!("differs\t{found_in}\t{issue}\tnot adopted: {why}"))
+}
+
+/// Whether `issue` is already a child of `epic`, which a forge may refuse
+/// to add twice.
+async fn a_child(forge: &dyn RunForge, epic: &str, issue: &str) -> Result<bool, String> {
+    Ok(forge
+        .epic_children(epic)
+        .await
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|child| child.reference == issue))
 }
