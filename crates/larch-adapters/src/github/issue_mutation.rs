@@ -604,6 +604,8 @@ impl<'service> IssueMutationOwner<'service> {
         }
         Err(if error.is_denied() {
             IssueMutationError::denied("write-failed")
+        } else if error.is_unreachable() {
+            IssueMutationError::unreachable("write-failed")
         } else {
             IssueMutationError::new("write-failed")
         })

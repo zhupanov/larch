@@ -385,11 +385,14 @@ fn refuse_github_only_title(title: &str) -> Result<(), IssueMutationError> {
 }
 
 /// The refusal of a work-item write that the read-back shows did not land,
-/// marked denied when GitLab refused the caller's rights. GitLab's GraphQL
-/// answers a write the caller may not make as "does not exist or you don't
-/// have permission", and the item was read just before.
+/// marked denied when GitLab refused the caller's rights, and unreachable
+/// when the write never reached GitLab. GitLab's GraphQL answers a write the
+/// caller may not make as "does not exist or you don't have permission", and
+/// the item was read just before.
 const fn write_refusal(error: &GitLabError) -> IssueMutationError {
-    if matches!(
+    if matches!(error.kind(), GitLabErrorKind::Transport) && error.status().is_none() {
+        IssueMutationError::unreachable("write-failed")
+    } else if matches!(
         error.kind(),
         GitLabErrorKind::Credential
             | GitLabErrorKind::InsufficientScope

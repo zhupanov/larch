@@ -640,7 +640,8 @@ mod github_run_forge_tests {
 
     /// A service answering each request with the first unused scripted answer
     /// for its method and path (404 when none is left), logging every
-    /// request as `METHOD path body`.
+    /// request as `METHOD path body`. A status of 0 drops the connection
+    /// with no answer.
     fn scripted(
         answers: Vec<(&'static str, &'static str, u16, Value)>,
     ) -> (
@@ -679,13 +680,16 @@ mod github_run_forge_tests {
                                 },
                             );
                         drop(answers);
-                        Ok::<_, std::convert::Infallible>(
-                            http::Response::builder()
-                                .status(status)
-                                .header("content-type", "application/json")
-                                .body(Full::new(bytes::Bytes::from(body.to_string())))
-                                .expect("response"),
-                        )
+                        if status == 0 {
+                            return Err::<_, Box<dyn std::error::Error + Send + Sync>>(
+                                "connection reset by peer".into(),
+                            );
+                        }
+                        Ok(http::Response::builder()
+                            .status(status)
+                            .header("content-type", "application/json")
+                            .body(Full::new(bytes::Bytes::from(body.to_string())))
+                            .expect("response"))
                     }
                 },
             ))
@@ -946,6 +950,38 @@ mod github_run_forge_tests {
             .await
             .expect_err("the write is refused");
         assert_eq!(refused.kind, FailureKind::Denied, "{refused}");
+    }
+
+    #[test]
+    fn a_body_write_whose_connection_drops_is_a_timeout() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(dropped_body_write());
+    }
+
+    async fn dropped_body_write() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let read = ("GET", "/repos/o/r/issues/7", 200, epic_issue());
+        let dropped_read = ("GET", "/repos/o/r/issues/7", 0, json!({}));
+        // The write's connection drops, and so does each of its three reads
+        // of the issue; the owner's own read-back then finds the body as it
+        // was, so the write never reached GitHub.
+        let (service, log) = scripted(vec![
+            read.clone(),
+            read.clone(),
+            ("PATCH", "/repos/o/r/issues/7", 0, json!({})),
+            dropped_read.clone(),
+            dropped_read.clone(),
+            dropped_read,
+            read,
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let lost = forge
+            .write_epic_body("o/r#7", "B", "B2")
+            .await
+            .expect_err("the write did not land");
+        assert_eq!(lost.kind, FailureKind::Timeout, "{lost}");
+        assert_eq!(log.lock().expect("log").len(), 7, "every answer is used");
     }
 
     #[test]
