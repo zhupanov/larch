@@ -32,7 +32,9 @@ Run `start-run --scratch {{scratch}} --epic {{epic}} --session {{session}} --pro
 
 - With `state none`: list the children marked as chores, draft `state.tsv` from the epic's plan (one step per repo's PRs; kinds, `blocked_by`, `merge_after`, and the state and PR of anything under way), and run `draft --run $RUN --file <draft>` until it passes. File each part of a cross-repo step outside its issue's repo with `split`. Closed children count as done: give their steps state `done`.
 - With `state loaded`: run `waiting-check`, then `next`.
-- Read the continuation and do its `First` and `Instructions` before the first scheduler pass. The state block governs; a continuation line that contradicts it is an anomaly (`anomaly`).
+- Run `continuation-read --run $RUN`, with `--file {{continuation}}` unless the continuation is `epic`. Log each `absent`, `conflict`, `missing` and `invalid` line as an anomaly (`anomaly`).
+- Before the first scheduler pass, record each `ahead` hand-back with `record`, act on its lines as for any hand-back, then run `next` again. When `record` refuses because the state has the step agreed at another head, run `step review <step>`, then `record` again.
+- Read the continuation and do its `First` and `Instructions` before the first scheduler pass. The state block governs; a continuation line that contradicts it is an anomaly (`anomaly`), except a hand-back the state never recorded.
 - Apply each operator answer: write it into the epic (a step's `note` with `set`, or the plan text) and settle its row with `waiting-settle`.
 
 ## 3. Act on every `next` line, in order
@@ -65,7 +67,7 @@ Run `checkpoint` after every hand-back, every merge, every change of the waiting
 ## 7. End
 
 - Done: read the epic's `## Exit` list, add a step for any item no step covers, and run `finish --run $RUN --file <summary>` with one to three short paragraphs; it closes the epic only when everything is done.
-- Otherwise write a continuation with exactly `#### Where the run stands`, `#### First`, and `#### Instructions` (`none.` when empty), at most 60 lines, and keep it with `continuation --run $RUN --file <file>`.
+- Otherwise write a continuation with exactly `#### Where the run stands`, `#### First`, and `#### Instructions` (`none.` when empty), at most 60 lines, each heading with text under it, and keep it with `continuation --run $RUN --file <file>`. For `blocked`, `tripwire` and `denied`, say exactly what holds the run and what to do; for `limit`, that the run ended at its limit. Name by its whole path (`<run root>/<run dir>/steps/<step>`) each step under way that has a directory, and each step whose hand-back was recorded since the last checkpoint.
 - Once no background command runs, run a last `checkpoint` (`--epic-closed` after `finish`). Then write {{handback}} with a shell heredoc and hand back the same text, at most 30 lines:
 
 ```text
