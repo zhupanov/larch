@@ -887,6 +887,15 @@ pub fn checkout_cause(line: Option<&str>) -> CheckoutCause {
     }
 }
 
+/// Whether a file's modes say it changed mode: both given, neither `0` (a
+/// file GitLab lists as added or deleted), and different.
+fn mode_change(file: &ChangedFile) -> bool {
+    match (file.old_mode.as_deref(), file.new_mode.as_deref()) {
+        (Some(old), Some(new)) => old != new && old != "0" && new != "0",
+        _ => false,
+    }
+}
+
 /// What a repository fetch that stayed red most likely failed on (rule 6),
 /// from the files the merge changed and the checkout error line.
 #[must_use]
@@ -935,10 +944,9 @@ pub fn diagnose(files: &[ChangedFile], error: Option<&str>, gitlab: bool) -> Str
         let hidden: Vec<&str> = yaml
             .iter()
             .filter(|file| {
-                file.patch.as_deref().map_or_else(
-                    || !file.renamed && file.old_mode == file.new_mode,
-                    hides_context,
-                )
+                file.patch
+                    .as_deref()
+                    .map_or_else(|| !file.renamed && !mode_change(file), hides_context)
             })
             .map(|file| file.path.as_str())
             .collect();
@@ -1620,6 +1628,18 @@ mod tests {
         let mut nopatch = file("a.yml", "");
         nopatch.patch = None;
         assert!(diagnose(&[nopatch.clone()], None, true).contains("changes a.yml beneath"));
+        let mut added = nopatch.clone();
+        added.old_mode = Some("0".to_owned());
+        assert!(
+            diagnose(&[added], None, true).contains("changes a.yml beneath"),
+            "an added file is no mode change alone"
+        );
+        let mut deleted = nopatch.clone();
+        deleted.new_mode = Some("0".to_owned());
+        assert!(diagnose(&[deleted], None, true).contains("changes a.yml beneath"));
+        let mut executable = nopatch.clone();
+        executable.new_mode = Some("100755".to_owned());
+        assert!(diagnose(&[executable], None, true).contains("checkout error (none in its trace)"));
         nopatch.renamed = true;
         assert!(diagnose(&[nopatch], None, true).contains("checkout error (none in its trace)"));
     }
