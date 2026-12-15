@@ -378,6 +378,7 @@ mod context_tier_tests {
             context_file: None,
             findings_file: None,
             values: set.iter().map(|value| (*value).to_owned()).collect(),
+            size: None,
         };
         let outcome = steps::brief_at(&args, Some("/tmp/x/larch/58.1.0"))?;
         let path = outcome.lines[0].strip_prefix("brief ").expect("brief line");
@@ -589,6 +590,7 @@ mod context_tier_tests {
                 context_file: None,
                 findings_file: None,
                 values: set.iter().map(|value| (*value).to_owned()).collect(),
+                size: None,
             })
         };
         assert_eq!(
@@ -629,5 +631,60 @@ mod context_tier_tests {
     #[test]
     fn protocol_one_keeps_version_58s_context_and_briefs_on_gitlab() {
         protocol_one(ForgeKind::GitLab);
+    }
+
+    /// #9164 acceptance 6: `brief --size` opens the context with the size
+    /// line under protocol 2, refuses a bad size and protocol 1, and writes
+    /// no brief when it refuses.
+    #[test]
+    fn brief_size_opens_the_context_under_protocol_two() {
+        let sized = |protocol: u8, size: Option<&str>, context: Option<&str>| {
+            let world = world(ForgeKind::GitHub, protocol, StepState::Todo, false);
+            let template = world.scratch().join("owner.md");
+            fs::write(&template, "{{context}}").expect("template");
+            let context_file = context.map(|text| {
+                let path = world.scratch().join("context.md");
+                fs::write(&path, text).expect("context");
+                path
+            });
+            let args = BriefArgs {
+                run: world.run.dir.clone(),
+                step: "s4".to_owned(),
+                role: "owner".to_owned(),
+                template,
+                why: None,
+                number: None,
+                context_file,
+                findings_file: None,
+                values: Vec::new(),
+                size: size.map(str::to_owned),
+            };
+            let brief = world.run.dir.join("steps/s4/brief-own.md");
+            let result = steps::brief_at(&args, Some("/tmp/x/larch/58.1.0"))
+                .map(|_| fs::read_to_string(&brief).expect("brief file"));
+            if result.is_err() {
+                assert!(!brief.exists(), "a refused brief writes no file");
+            }
+            result
+        };
+        assert_eq!(
+            sized(2, Some("400 changed lines"), Some("parser first\n")),
+            Ok("size: 400 changed lines\nparser first\n".to_owned())
+        );
+        assert_eq!(
+            sized(2, Some("400 changed lines"), None),
+            Ok("size: 400 changed lines\n".to_owned())
+        );
+        assert_eq!(
+            sized(2, None, Some("parser first\n")),
+            Ok("parser first\n".to_owned())
+        );
+        for bad in ["400\tlines", "400 | lines", "400\nlines", " "] {
+            assert!(sized(2, Some(bad), None).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            sized(1, Some("400 changed lines"), None),
+            Err("brief --size is protocol 2's".to_owned())
+        );
     }
 }

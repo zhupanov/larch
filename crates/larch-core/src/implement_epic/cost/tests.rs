@@ -817,7 +817,7 @@ mod session_tests {
             "K",
             3,
             &rows,
-            Some(&driver),
+            Driver::Priced(Some(&driver)),
             "session 3",
             Skills {
                 session: "58.2.0",
@@ -836,6 +836,26 @@ mod session_tests {
         assert_eq!(
             lines[3],
             "K\t2026-12-15T09:00:00Z\t2026-12-15T11:00:00Z\t58.1.0\t9\t1\t2\t0.0003\t0.0000\t0.0003\t-\t-\t-\t-\t-\t-\tloop driver"
+        );
+        // An unpriced loop driver reads `-`, never zero, and says why.
+        let text = render_session(
+            "K",
+            3,
+            &rows,
+            Driver::Unpriced(driver::NO_TRANSCRIPT),
+            "session 3",
+            Skills {
+                session: "58.2.0",
+                loop_driver: "58.1.0",
+            },
+            &figures,
+            "-",
+        );
+        assert_eq!(
+            text.lines().nth(3),
+            Some(
+                "K\t-\t-\t58.1.0\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\tloop driver: no transcript bound"
+            )
         );
     }
 
@@ -896,5 +916,65 @@ mod session_tests {
             Some("2026-12-15T10:00:00Z")
         );
         assert_eq!(parse_recorded_late_line("recorded-late soon"), None);
+    }
+}
+
+#[cfg(test)]
+mod tripwire_tests {
+    use super::super::*;
+
+    fn owned(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_loop_line_follows_spend_and_moves_no_average() {
+        let mut lines = owned(&["spend 10.00", "finished 0 -", "tripwire 20.00 ok"]);
+        add_loop_line(&mut lines, 50_u128);
+        assert_eq!(lines[0], "spend 10.00");
+        assert!(lines[1].starts_with("loop "), "{lines:?}");
+        assert_eq!(lines[2], "finished 0 -");
+    }
+
+    #[test]
+    fn a_trip_is_kept_as_one_line() {
+        let lines = owned(&[
+            "spend 75.00",
+            "finished 3 25.00",
+            "tripwire 20.00 tripped finished 25.00",
+        ]);
+        assert_eq!(
+            kept_trip_line(&lines).as_deref(),
+            Some("tripped 20.00 finished 25.00")
+        );
+        assert_eq!(kept_trip_line(&owned(&["tripwire 20.00 ok"])), None);
+        assert_eq!(
+            unpriced_trip_line("no price for x\nmore"),
+            "tripped - unpriced: no price for x"
+        );
+    }
+
+    #[test]
+    fn rejudge_reads_the_averages_at_a_new_limit() {
+        let lines = owned(&[
+            "spend 75.00",
+            "finished 3 25.00",
+            "started 3 25.00",
+            "skills 0 0.00",
+            "tripwire 20.00 tripped finished 25.00",
+        ]);
+        let trip = rejudge(&lines, 4_000).expect("averages");
+        assert!(!trip.tripped);
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 40.00 ok")
+        );
+        assert_eq!(trip.lines.len(), 5);
+        let trip = rejudge(&lines, 2_400).expect("averages");
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 24.00 tripped finished 25.00")
+        );
+        assert!(rejudge(&owned(&["tripwire - unpriced x"]), 100).is_none());
     }
 }

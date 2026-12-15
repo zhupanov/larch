@@ -475,41 +475,60 @@ pub const fn plan_status(state: StepState) -> &'static str {
     }
 }
 
-/// Build the plan rows.
+/// The live steps' names in plan order, and whether some of them wait for
+/// each other in a cycle.
 ///
-/// No dropped step shows, each row comes after its blockers, else in
-/// table order. `what` holds the text earlier plan tables gave each step and
-/// `titles` the issue titles; a new row falls back to its note.
-#[must_use]
-pub fn plan_rows(
-    table: &StateTable,
-    what: &BTreeMap<String, String>,
-    titles: &BTreeMap<String, String>,
-) -> Vec<PlanRow> {
+/// No dropped step shows, and each step comes after the live steps it is
+/// blocked by, `<step>:agreed` read as `<step>`, else in table order. Steps
+/// in a cycle are placed in table order.
+fn plan_order(table: &StateTable) -> (Vec<&str>, bool) {
     let mut placed: Vec<&str> = Vec::new();
+    let mut cycle = false;
     let live: Vec<_> = table
         .steps
         .iter()
         .filter(|step| step.state != StepState::Dropped)
         .collect();
     while placed.len() < live.len() {
-        let next = live
-            .iter()
-            .find(|step| {
-                !placed.contains(&step.name.as_str())
-                    && step.blocked_by.iter().all(|blocker| {
-                        let blocker = reference_step(blocker).0;
-                        placed.contains(&blocker) || !live.iter().any(|other| other.name == blocker)
-                    })
-            })
-            .or_else(|| {
-                live.iter()
-                    .find(|step| !placed.contains(&step.name.as_str()))
-            });
+        let ready = live.iter().find(|step| {
+            !placed.contains(&step.name.as_str())
+                && step.blocked_by.iter().all(|blocker| {
+                    let blocker = reference_step(blocker).0;
+                    placed.contains(&blocker) || !live.iter().any(|other| other.name == blocker)
+                })
+        });
+        cycle |= ready.is_none();
+        let next = ready.or_else(|| {
+            live.iter()
+                .find(|step| !placed.contains(&step.name.as_str()))
+        });
         let Some(step) = next else { break };
         placed.push(step.name.as_str());
     }
-    placed
+    (placed, cycle)
+}
+
+/// Whether the live steps wait for each other in a cycle, so that no plan
+/// order puts each row after its blockers.
+#[must_use]
+pub fn plan_cycle(table: &StateTable) -> bool {
+    plan_order(table).1
+}
+
+/// Build the plan rows.
+///
+/// No dropped step shows, each row comes after its blockers (`<step>:agreed`
+/// read as `<step>`), else in table order. `what` holds the text earlier
+/// plan tables gave each step and `titles` the issue titles; a new row falls
+/// back to its note.
+#[must_use]
+pub fn plan_rows(
+    table: &StateTable,
+    what: &BTreeMap<String, String>,
+    titles: &BTreeMap<String, String>,
+) -> Vec<PlanRow> {
+    plan_order(table)
+        .0
         .iter()
         .filter_map(|name| table.get(name))
         .map(|step| {
@@ -528,12 +547,70 @@ pub fn plan_rows(
                 } else {
                     step.blocked_by.join(", ")
                 },
-                what: text.unwrap_or_else(|| {
-                    format!("{} (the note: no title yet)", one_line(&step.note))
-                }),
+                what: text.unwrap_or_else(|| format!("{}{NO_TITLE}", one_line(&step.note))),
             }
         })
         .collect()
+}
+
+/// The mark a plan row's What carries while it is its step's note.
+pub const NO_TITLE: &str = " (the note: no title yet)";
+
+/// The What text the epic `body` already gives each step: its plan block's
+/// rows, less those still marked [`NO_TITLE`]; before the first checkpoint
+/// (no plan or state block), the body's own first `Step` table's.
+#[must_use]
+pub fn known_what(body: &str) -> BTreeMap<String, String> {
+    let plan = read_block(body, "plan");
+    if plan.is_none() && read_block(body, "state").is_none() {
+        return plan_table(body).map_or_default(|(_, rows)| rows);
+    }
+    plan.map_or_default(|text| parse_plan(&text))
+        .into_iter()
+        .filter(|row| !row.what.ends_with(NO_TITLE.trim_start()))
+        .map(|row| (row.step, row.what))
+        .collect()
+}
+
+/// The plan and state blocks' content as a checkpoint writes them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Rendered {
+    pub rows: Vec<PlanRow>,
+    /// The plan block's content.
+    pub plan: String,
+    /// The state block's content.
+    pub state: String,
+}
+
+/// Render the plan and state blocks a checkpoint writes and `show` prints.
+///
+/// The plan rows are [`plan_rows`]. The state block is
+/// [`render_state_written`] with the writer's `version` under protocol 2,
+/// else [`render_state_for`], with the `writer` line first when given.
+#[must_use]
+pub fn render_blocks(
+    state: &DurableState,
+    protocol: u8,
+    version: &str,
+    writer: Option<&str>,
+    what: &BTreeMap<String, String>,
+    titles: &BTreeMap<String, String>,
+) -> Rendered {
+    let rows = plan_rows(&state.table, what, titles);
+    let plan = render_plan(&rows);
+    let mut content = if protocol == 2 {
+        render_state_written(state, version)
+    } else {
+        render_state_for(state, protocol)
+    };
+    if let Some(line) = writer {
+        content = format!("{line}\n{content}");
+    }
+    Rendered {
+        rows,
+        plan,
+        state: content,
+    }
 }
 
 /// Render the plan block's table.
@@ -712,12 +789,11 @@ pub const CONTINUATION_HEADINGS: [&str; 3] = [
     "#### Instructions",
 ];
 
-/// Check a `continue.md`: exactly the three headings in order, no level 1 to
-/// 3 heading, no block markers, at most 60 lines.
+/// A continuation's lines, at most the continuation line limit.
 ///
 /// # Errors
-/// Names the first fault.
-pub fn check_continuation(text: &str) -> Result<(), String> {
+/// Names the line count when it is over the limit.
+pub(super) fn continuation_lines(text: &str) -> Result<Vec<&str>, String> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() > limits::CONTINUATION_LINES {
         return Err(format!(
@@ -726,6 +802,16 @@ pub fn check_continuation(text: &str) -> Result<(), String> {
             limits::CONTINUATION_LINES
         ));
     }
+    Ok(lines)
+}
+
+/// Check a `continue.md`: exactly the three headings in order, no level 1 to
+/// 3 heading, no block markers, at most 60 lines.
+///
+/// # Errors
+/// Names the first fault.
+pub fn check_continuation(text: &str) -> Result<(), String> {
+    let lines = continuation_lines(text)?;
     if text.contains("<!-- implement-epic:") || text.contains("<!-- larch:") {
         return Err("it carries block markers".to_owned());
     }

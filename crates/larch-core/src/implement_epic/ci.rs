@@ -8,7 +8,8 @@
 //! [`github_infra`] (open question 3).
 
 use super::settings::limits;
-use std::collections::BTreeMap;
+use regex::Regex;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 /// A completed check's conclusion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,8 +81,12 @@ pub struct Check {
     pub started: Option<i64>,
     pub completed: Option<i64>,
     pub url: String,
-    /// The infrastructure reason of a failure, when the forge shows one.
+    /// The infrastructure reason of a failure, when the forge shows one and
+    /// the rule judging it lets the job be retried.
     pub infra: Option<String>,
+    /// The forge's failure reason when `infra` is not set, shown in output
+    /// lines; `None` when the forge gives none.
+    pub cause: Option<String>,
 }
 
 impl Check {
@@ -101,7 +106,7 @@ impl Check {
     }
 
     fn reason(&self) -> String {
-        match (&self.infra, self.state) {
+        match (self.infra.as_ref().or(self.cause.as_ref()), self.state) {
             (Some(reason), _) => word(reason),
             (None, CheckState::Done(conclusion)) => conclusion.as_str().to_owned(),
             (None, _) => "-".to_owned(),
@@ -481,6 +486,640 @@ pub fn adopted<'a>(
         .max_by_key(|pipeline| pipeline.created)
 }
 
+// The default branch after a merge (protocol 2's `post-merge`): which failed
+// jobs may be retried, read from what the forge and the job's trace show, and
+// what a repository fetch that stayed red most likely failed on.
+
+/// GitLab failure reasons of a job that stopped before its script ran. A
+/// `stuck_or_timeout_failure` is never one: a job that ran out of time had
+/// begun its script.
+pub const GITLAB_DEFAULT_REASONS: [&str; 6] = [
+    "api_failure",
+    "get_sources_failure",
+    "runner_external_dependency_failure",
+    "runner_system_failure",
+    "scheduler_failure",
+    "unmet_prerequisites",
+];
+
+/// Trace sections a runner runs before the job's script.
+const PRE_SCRIPT_SECTIONS: [&str; 7] = [
+    "prepare_executor",
+    "prepare_script",
+    "resolve_secrets",
+    "get_sources",
+    "clear_worktree",
+    "restore_cache",
+    "download_artifacts",
+];
+
+static COLOURS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("valid colour regex"));
+static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"section_(start|end):[0-9]+:([A-Za-z0-9_.\-]+)(\[[^\]]*\])?")
+        .expect("valid section regex")
+});
+static STAMP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z \S+ ?").expect("valid timestamp regex")
+});
+static QUOTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"'[^']*'|"[^"]*"|`[^`]*`"#).expect("valid quote regex"));
+static URLS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z][A-Za-z0-9+.\-]*://\S*").expect("valid url regex"));
+static PATHS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\S*/\S*").expect("valid path regex"));
+static GITHUB_STAMP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\x{feff}?\d{4}-\d{2}-\d{2}T[0-9:.]+Z ?").expect("valid timestamp regex")
+});
+static SERVER_ERROR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"returned error: 5[0-9][0-9]").expect("valid status regex"));
+
+/// One line of a GitLab trace with its colours, carriage returns, section
+/// markers and leading runner timestamp taken off, and the sections the line
+/// started.
+fn trace_line(raw: &str) -> (String, Vec<String>) {
+    // A marker's name ends at its carriage return, so markers go first.
+    let started = MARKERS
+        .captures_iter(raw)
+        .filter(|capture| &capture[1] == "start")
+        .map(|capture| capture[2].to_owned())
+        .collect();
+    let text = MARKERS.replace_all(raw, "");
+    let text = COLOURS.replace_all(&text, "").replace('\r', "");
+    let text = STAMP.replace(&text, "").trim().to_owned();
+    (text, started)
+}
+
+/// Whether a GitLab job's trace shows it stopped before its script (rule 3).
+///
+/// It starts at least one section, every section it starts is one a
+/// runner runs before the script or on a failure, and its last line with
+/// text starts with `ERROR: Job failed`. An empty trace, one cut short, or
+/// one with any other section counts as a script that began.
+#[must_use]
+pub fn gitlab_stopped_before_script(trace: &str) -> bool {
+    let mut sections = 0;
+    let mut last = String::new();
+    for raw in trace.lines() {
+        let (text, started) = trace_line(raw);
+        for name in started {
+            let known = PRE_SCRIPT_SECTIONS.contains(&name.as_str())
+                || name.starts_with("cleanup_")
+                || name.ends_with("_on_failure");
+            if !known {
+                return false;
+            }
+            sections += 1;
+        }
+        // A runner timestamp line with nothing after it carries no text.
+        if !text.is_empty() {
+            last = text;
+        }
+    }
+    sections > 0 && last.starts_with("ERROR: Job failed")
+}
+
+/// The failure reason a failed GitLab job is judged by: a `script_failure`
+/// whose trace shows the repository fetch failed counts as
+/// `get_sources_failure`.
+#[must_use]
+pub fn gitlab_default_reason<'a>(reason: &'a str, trace: Option<&str>) -> &'a str {
+    if reason == "script_failure" && trace.is_some_and(gitlab_fetch_failed) {
+        "get_sources_failure"
+    } else {
+        reason
+    }
+}
+
+/// Whether a failed GitLab job on the default branch may be retried (rule 3).
+///
+/// Its reason, as [`gitlab_default_reason`] reads it, is one of
+/// [`GITLAB_DEFAULT_REASONS`], and its trace, which GitLab must give, shows
+/// it stopped before its script.
+#[must_use]
+pub fn gitlab_default_retryable(reason: &str, trace: Option<&str>) -> bool {
+    let reason = gitlab_default_reason(reason, trace);
+    GITLAB_DEFAULT_REASONS.contains(&reason) && trace.is_some_and(gitlab_stopped_before_script)
+}
+
+/// Classify a failed GitHub Actions job on the default branch (rule 3).
+///
+/// Stricter than [`github_infra`], since a runner lost mid-job may have run a
+/// publishing step. Only a job not acquired by a runner, one failed in
+/// `Set up job`, or one failed in a checkout step before any step of its own
+/// qualifies; a `timed_out` job never does.
+#[must_use]
+pub fn github_default_infra(
+    failed_step: Option<&str>,
+    ran_own_step_before: bool,
+    messages: &[String],
+    timed_out: bool,
+) -> Option<&'static str> {
+    if timed_out {
+        return None;
+    }
+    let acquired = messages.iter().any(|message| {
+        message
+            .to_ascii_lowercase()
+            .contains("the job was not acquired by runner")
+    });
+    if acquired {
+        return Some("system-failure");
+    }
+    github_infra(failed_step, ran_own_step_before, &[])
+}
+
+/// The retries of one job name the forge already lists (rule 3), counted
+/// before any job is judged: the times the name is listed, less one.
+#[must_use]
+pub fn listed_retries<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, u32> {
+    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+    for name in names {
+        *counts.entry(name.to_owned()).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(name, count)| (name, count.saturating_sub(1)))
+        .collect()
+}
+
+/// One file a merge changed, as the forge's diff gives it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ChangedFile {
+    pub path: String,
+    pub old_mode: Option<String>,
+    pub new_mode: Option<String>,
+    /// The unified diff's hunks; `None` when the forge lists no patch.
+    pub patch: Option<String>,
+    pub renamed: bool,
+}
+
+const SUBMODULE_MODE: &str = "160000";
+
+fn is_yaml(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml"))
+}
+
+/// The changed lines of a patch, each with the lines its hunk shows above it.
+fn hunks(patch: &str) -> Vec<Vec<&str>> {
+    let mut all: Vec<Vec<&str>> = Vec::new();
+    for line in patch.lines() {
+        if line.starts_with("@@") {
+            all.push(Vec::new());
+        } else if let Some(hunk) = all.last_mut().filter(|_| !line.starts_with('\\')) {
+            hunk.push(line);
+        }
+    }
+    all
+}
+
+fn changed(line: &str) -> bool {
+    line.starts_with('+') || line.starts_with('-')
+}
+
+fn body(line: &str) -> &str {
+    line.get(1..).unwrap_or("")
+}
+
+fn indent(text: &str) -> usize {
+    text.len() - text.trim_start().len()
+}
+
+/// Whether a YAML patch changes a get-sources hook: a changed line naming
+/// `pre_get_sources_script` or a `GIT_SUBMODULE_` variable, or a changed line
+/// beneath a `pre_get_sources_script:` key its hunk shows, a sequence item at
+/// the key's own indent included.
+fn changes_hook(patch: &str) -> bool {
+    hunks(patch).iter().any(|hunk| {
+        let mut key: Option<usize> = None;
+        hunk.iter().any(|line| {
+            let text = body(line);
+            if changed(line)
+                && (text.contains("pre_get_sources_script") || text.contains("GIT_SUBMODULE_"))
+            {
+                return true;
+            }
+            if text.trim().is_empty() {
+                return false;
+            }
+            let depth = indent(text);
+            let item = matches!(text.trim(), "-") || text.trim_start().starts_with("- ");
+            if key.is_some_and(|at| depth < at || (depth == at && !item)) {
+                key = None;
+            }
+            if changed(line) && key.is_some() {
+                return true;
+            }
+            if text.trim_start().starts_with("pre_get_sources_script:") {
+                key = Some(depth);
+            }
+            false
+        })
+    })
+}
+
+/// Whether a YAML patch has a changed line with no top-level line at or
+/// above it in its hunk.
+fn hides_context(patch: &str) -> bool {
+    hunks(patch).iter().any(|hunk| {
+        let mut top = false;
+        hunk.iter().any(|line| {
+            let text = body(line);
+            if !text.trim().is_empty() && indent(text) == 0 {
+                top = true;
+            }
+            changed(line) && !text.trim().is_empty() && !top
+        })
+    })
+}
+
+/// The first repository-fetch error of a trace (rule 6).
+///
+/// The first `fatal:`,
+/// `error:` or `ERROR:` line of the fetch section, else any `fatal:` line,
+/// any secret in it redacted, at most 200 characters. `section` is the fetch
+/// section's text when the caller found one (GitLab `get_sources`, GitHub the
+/// checkout step).
+#[must_use]
+pub fn checkout_error(section: Option<&str>, whole: &str) -> Option<String> {
+    let first = |text: &str, starts: &[&str]| {
+        text.lines()
+            .map(|raw| trace_line(raw).0)
+            .find(|line| starts.iter().any(|start| line.starts_with(start)))
+    };
+    section
+        .and_then(|text| first(text, &["fatal:", "error:", "ERROR:"]))
+        .or_else(|| first(whole, &["fatal:"]))
+        .map(|line| {
+            crate::redact_secrets_only(&line)
+                .trim_end()
+                .chars()
+                .take(200)
+                .collect()
+        })
+}
+
+/// The text of the `name` section of a GitLab trace, between its start and
+/// end markers (or the trace's end).
+#[must_use]
+pub fn gitlab_section<'a>(trace: &'a str, name: &str) -> Option<&'a str> {
+    let start = Regex::new(&format!(
+        r"section_start:[0-9]+:{}(\[[^\]]*\])?",
+        regex::escape(name)
+    ))
+    .ok()?;
+    let found = start.find(trace)?;
+    let rest = &trace[found.end()..];
+    let end = rest
+        .find(&format!(":{name}\r"))
+        .and_then(|at| rest[..at].rfind("section_end:"))
+        .unwrap_or(rest.len());
+    Some(&rest[..end])
+}
+
+/// The repository-fetch error of a GitLab job's trace (rule 6): the first
+/// error line of its `get_sources` section, else any `fatal:` line.
+#[must_use]
+pub fn gitlab_checkout_error(trace: &str) -> Option<String> {
+    checkout_error(gitlab_section(trace, "get_sources"), trace)
+}
+
+/// The repository-fetch error of a GitHub Actions job's log (rule 6).
+///
+/// The first error line of its checkout step, from its `Run actions/checkout`
+/// group to the next step's or the job's cleanup, else any `fatal:` line.
+/// Each line is read with its timestamp and `##[error]` mark taken off.
+#[must_use]
+pub fn github_checkout_error(log: &str) -> Option<String> {
+    let lines: Vec<String> = log
+        .lines()
+        .map(|line| {
+            let line = GITHUB_STAMP.replace(line, "");
+            line.strip_prefix("##[error]").unwrap_or(&line).to_owned()
+        })
+        .collect();
+    let section = lines
+        .iter()
+        .position(|line| line.starts_with("##[group]Run actions/checkout"))
+        .map(|at| {
+            let rest = &lines[at + 1..];
+            let end = rest
+                .iter()
+                .position(|line| {
+                    line.starts_with("##[group]Run ") || line.starts_with("Post job cleanup.")
+                })
+                .unwrap_or(rest.len());
+            rest[..end].join("\n")
+        });
+    checkout_error(section.as_deref(), &lines.join("\n"))
+}
+
+/// The change that landed `commit` on the default branch (rule 6).
+///
+/// Of the merged changes into the branch that hold it, each given with its
+/// merge, squash and head commits: the first whose commits name `commit`,
+/// else the first.
+#[must_use]
+pub fn landed_change<T: Copy>(merged: &[(T, Vec<String>)], commit: &str) -> Option<T> {
+    merged
+        .iter()
+        .find(|(_, commits)| commits.iter().any(|sha| sha.eq_ignore_ascii_case(commit)))
+        .or_else(|| merged.first())
+        .map(|(id, _)| *id)
+}
+
+/// Checkout errors of a runner that could not reach the remote; a
+/// `returned error: 5xx` is matched by [`SERVER_ERROR`].
+const RUNNER_ERRORS: [&str; 16] = [
+    "could not resolve host",
+    "could not resolve proxy",
+    "resolving timed out",
+    "connection timed out",
+    "operation timed out",
+    "failed to connect to",
+    "connection refused",
+    "connection reset",
+    "early eof",
+    "rpc failed",
+    "temporary failure in name resolution",
+    "no route to host",
+    "gnutls_handshake() failed",
+    "ssl_error_syscall",
+    "ssl_connect",
+    "tls handshake timeout",
+];
+
+const CODE_ERRORS: [&str; 6] = [
+    "not our ref",
+    "reference is not a tree",
+    "did not contain",
+    "unable to checkout",
+    "no url found for submodule",
+    "did not match any",
+];
+
+/// An error line with quoted parts, URLs and paths taken off, lower-cased,
+/// so a repository's name cannot decide the cause.
+fn error_words(line: &str) -> String {
+    let text = QUOTED.replace_all(line, " ");
+    let text = URLS.replace_all(&text, " ");
+    PATHS.replace_all(&text, " ").to_ascii_lowercase()
+}
+
+/// The cause a checkout error names (rule 6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckoutCause {
+    Runner,
+    Code,
+    Undetermined,
+}
+
+/// Classify a checkout error line by [`RUNNER_ERRORS`] and [`CODE_ERRORS`].
+#[must_use]
+pub fn checkout_cause(line: Option<&str>) -> CheckoutCause {
+    let Some(line) = line else {
+        return CheckoutCause::Undetermined;
+    };
+    let words = error_words(line);
+    if RUNNER_ERRORS.iter().any(|needle| words.contains(needle)) || SERVER_ERROR.is_match(&words) {
+        CheckoutCause::Runner
+    } else if CODE_ERRORS.iter().any(|needle| words.contains(needle)) {
+        CheckoutCause::Code
+    } else {
+        CheckoutCause::Undetermined
+    }
+}
+
+/// Whether a file's modes say it changed mode: both given, neither `0` (a
+/// file GitLab lists as added or deleted), and different.
+fn mode_change(file: &ChangedFile) -> bool {
+    match (file.old_mode.as_deref(), file.new_mode.as_deref()) {
+        (Some(old), Some(new)) => old != new && old != "0" && new != "0",
+        _ => false,
+    }
+}
+
+/// What a repository fetch that stayed red most likely failed on (rule 6),
+/// from the files the merge changed and the checkout error line.
+#[must_use]
+pub fn diagnose(files: &[ChangedFile], error: Option<&str>, gitlab: bool) -> String {
+    let mut code = Vec::new();
+    if files.iter().any(|file| file.path == ".gitmodules") {
+        code.push("the merge changes .gitmodules".to_owned());
+    }
+    let submodules: Vec<&str> = files
+        .iter()
+        .filter(|file| {
+            file.old_mode.as_deref() == Some(SUBMODULE_MODE)
+                || file.new_mode.as_deref() == Some(SUBMODULE_MODE)
+                || file.patch.as_deref().is_some_and(|patch| {
+                    patch
+                        .lines()
+                        .any(|line| changed(line) && body(line).starts_with("Subproject commit"))
+                })
+        })
+        .map(|file| file.path.as_str())
+        .collect();
+    if !submodules.is_empty() {
+        code.push(format!(
+            "the merge changes the submodule commits of {}",
+            submodules.join(", ")
+        ));
+    }
+    let yaml: Vec<&ChangedFile> = files.iter().filter(|file| is_yaml(&file.path)).collect();
+    if gitlab {
+        let hooks: Vec<&str> = yaml
+            .iter()
+            .filter(|file| file.patch.as_deref().is_some_and(changes_hook))
+            .map(|file| file.path.as_str())
+            .collect();
+        if !hooks.is_empty() {
+            code.push(format!(
+                "the merge changes the get-sources hooks in {}",
+                hooks.join(", ")
+            ));
+        }
+    }
+    if !code.is_empty() {
+        return format!("{}: the code's, likely", code.join("; "));
+    }
+    if gitlab {
+        let hidden: Vec<&str> = yaml
+            .iter()
+            .filter(|file| {
+                file.patch
+                    .as_deref()
+                    .map_or_else(|| !file.renamed && !mode_change(file), hides_context)
+            })
+            .map(|file| file.path.as_str())
+            .collect();
+        if !hidden.is_empty() {
+            return format!(
+                "the merge changes neither .gitmodules nor a submodule commit, and changes {} \
+                 beneath what its diff doesn't show, a get-sources hook or not: undetermined",
+                hidden.join(", ")
+            );
+        }
+    }
+    let neither = if gitlab {
+        "the merge changes neither .gitmodules, a submodule commit nor the get-sources hooks"
+    } else {
+        "the merge changes neither .gitmodules, a submodule commit"
+    };
+    match (checkout_cause(error), error) {
+        (CheckoutCause::Runner, Some(line)) => {
+            format!("{neither}, and the checkout failed reaching the remote ({line}): the runner's")
+        }
+        (CheckoutCause::Code, Some(line)) => format!(
+            "{neither}, and the checkout failed on what the repository holds ({line}): the code's, likely"
+        ),
+        (_, line) => format!(
+            "{neither}, and the checkout error ({}) tells neither the runner's nor the code's: undetermined",
+            line.unwrap_or("none in its trace")
+        ),
+    }
+}
+
+/// Whether a failed job of a red pipeline gets a `diagnosed` line (rule 6):
+/// its failure is a repository fetch (GitLab `get_sources_failure`, GitHub's
+/// checkout failure `source-fetch`) and its retries ran out.
+#[must_use]
+pub fn diagnosable(check: &Check, retries: &BTreeMap<String, u32>) -> bool {
+    check.failed()
+        && matches!(
+            check.infra.as_deref(),
+            Some("get_sources_failure" | "source-fetch")
+        )
+        && retries.get(&check.label()).copied().unwrap_or(0) >= limits::CI_INFRA_RETRIES
+}
+
+/// Why a protocol-2 `post-merge` wait is not yet settled (rule 7): what its
+/// stderr says when the limit passes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unsettled {
+    /// The pipeline is still running.
+    Running,
+    /// A job this wait retried has not yet finished.
+    RetriedOpen,
+    /// The pipeline still reads failed with no failed job after a retry.
+    FailedEmpty,
+}
+
+impl Unsettled {
+    /// The stderr line of a wait that exits 3 at its limit.
+    #[must_use]
+    pub fn message(self, commit: &str) -> String {
+        let why = match self {
+            Self::Running => "the pipeline is still running",
+            Self::RetriedOpen => "a retried job has not yet finished",
+            Self::FailedEmpty => "the pipeline still reads failed with no failed job after a retry",
+        };
+        format!("post-merge on {commit}: {why} at the limit: ask again")
+    }
+}
+
+/// What one look at the default branch's pipeline decided (rules 3 and 4).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Look {
+    /// Poll again, for this reason.
+    Wait(Unsettled),
+    /// Retry these failed jobs, then poll again.
+    Retry(Vec<Check>),
+    /// The pipeline is settled.
+    Final(CiVerdict),
+}
+
+/// Decide one look at the default branch's pipeline under protocol 2.
+///
+/// `checks` are the pipeline's latest jobs, each failed one's `infra` set
+/// only when the default-branch rule lets it be retried (its `cause` shows
+/// any other reason), and every bridge mapped as a job: one failed and not
+/// allowed to fail has no `infra` and is never retried. `retries` counts
+/// each label's retries, the forge's listed ones ([`listed_retries`])
+/// included. `new_jobs` holds the new job id of each label's latest retry in
+/// this call; `pipeline_failed` is the pipeline's own status, and
+/// `after_retry` says a retry ran, in this call or one the forge lists.
+#[must_use]
+pub fn post_merge_look(
+    checks: &[Check],
+    retries: &BTreeMap<String, u32>,
+    new_jobs: &[String],
+    pipeline_failed: bool,
+    after_retry: bool,
+    elapsed: u64,
+    base_requires_checks: bool,
+) -> Look {
+    let open = checks
+        .iter()
+        .any(|check| new_jobs.contains(&check.job) && !matches!(check.state, CheckState::Done(_)));
+    if open
+        || new_jobs
+            .iter()
+            .any(|job| checks.iter().all(|check| &check.job != job))
+    {
+        return Look::Wait(Unsettled::RetriedOpen);
+    }
+    match decide(checks, retries, elapsed, base_requires_checks) {
+        Decision::Wait => Look::Wait(Unsettled::Running),
+        Decision::Retry(jobs) => Look::Retry(jobs),
+        Decision::Final(CiVerdict::Green) if pipeline_failed && after_retry => {
+            Look::Wait(Unsettled::FailedEmpty)
+        }
+        Decision::Final(verdict) => Look::Final(verdict),
+    }
+}
+
+/// The line printed at once for one retry: `retried <job id> <name>
+/// <failure reason> <new job id>`.
+#[must_use]
+pub fn retried_line(check: &Check, new_job: &str) -> String {
+    format!(
+        "retried {} {} {} {}",
+        check.job,
+        check.label(),
+        check.reason(),
+        word(new_job)
+    )
+}
+
+/// The lines of a settled pipeline before its `tag` lines (rule 5): the
+/// `pipeline` line, then for a red each failed job's `failed` line and each
+/// `diagnosed` line, given as `(job id, what)`.
+#[must_use]
+pub fn post_merge_lines(
+    verdict: CiVerdict,
+    status: &str,
+    url: &str,
+    checks: &[Check],
+    diagnosed: &[(String, String)],
+) -> Vec<String> {
+    let mut lines = vec![format!(
+        "pipeline {} {} {}",
+        verdict.as_str(),
+        word(status),
+        word(url)
+    )];
+    if verdict != CiVerdict::Red {
+        return lines;
+    }
+    for check in checks.iter().filter(|check| check.failed()) {
+        lines.push(format!(
+            "failed {} {} {} {}",
+            check.job,
+            check.label(),
+            check.reason(),
+            word(&check.url)
+        ));
+    }
+    for (job, what) in diagnosed {
+        if let Some(check) = checks.iter().find(|check| &check.job == job) {
+            lines.push(format!("diagnosed {job} {} {what}", check.label()));
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,6 +1135,7 @@ mod tests {
             completed: Some(200),
             url: format!("u/{name}"),
             infra: None,
+            cause: None,
         }
     }
 
@@ -775,6 +1415,380 @@ mod tests {
         assert_eq!(
             render_timed(CiVerdict::Red, &red, &[], &base, "P", false, None),
             ["red failed P -", "failed a-id ci/a failure u/a"]
+        );
+    }
+
+    const ESC: &str = "\x1b[0K";
+
+    fn section(kind: &str, name: &str) -> String {
+        format!("section_{kind}:1700000000:{name}\r{ESC}")
+    }
+
+    fn fetch_trace(error: &str) -> String {
+        format!(
+            "2026-12-15T10:00:00.000001Z 00O {}Preparing the \"docker\" executor\n{}\
+             {}\x1b[32;1mGetting source from Git repository\x1b[0;m\n{error}\n{}\
+             {}Cleaning up project directory\n{}\
+             2026-12-15T10:00:09.000001Z 00E \x1b[31;1mERROR: Job failed: exit code 1\x1b[0;m\n",
+            section("start", "prepare_executor"),
+            section("end", "prepare_executor"),
+            section("start", "get_sources"),
+            section("end", "get_sources"),
+            section("start", "cleanup_file_variables"),
+            section("end", "cleanup_file_variables"),
+        )
+    }
+
+    #[test]
+    fn a_trace_stopped_before_its_script_is_read() {
+        let trace =
+            fetch_trace("fatal: unable to access 'https://h/r.git/': Could not resolve host: h");
+        assert!(gitlab_stopped_before_script(&trace));
+        assert!(gitlab_default_retryable(
+            "runner_system_failure",
+            Some(&trace)
+        ));
+        assert!(gitlab_default_retryable("script_failure", Some(&trace)));
+        assert_eq!(
+            gitlab_default_reason("script_failure", Some(&trace)),
+            "get_sources_failure"
+        );
+    }
+
+    #[test]
+    fn a_script_that_began_is_never_retried() {
+        let script = format!(
+            "{}x\n{}run\nERROR: Job failed: exit code 1\n",
+            section("start", "get_sources"),
+            section("start", "step_script")
+        );
+        assert!(!gitlab_stopped_before_script(&script));
+        assert!(!gitlab_stopped_before_script(""));
+        let unknown = format!(
+            "{}x\nERROR: Job failed\n",
+            section("start", "upload_artifacts")
+        );
+        assert!(!gitlab_stopped_before_script(&unknown));
+        let cut = format!("{}Getting source\n", section("start", "get_sources"));
+        assert!(!gitlab_stopped_before_script(&cut));
+        let trace = fetch_trace("fatal: early EOF");
+        assert!(!gitlab_default_retryable(
+            "stuck_or_timeout_failure",
+            Some(&trace)
+        ));
+        assert!(!gitlab_default_retryable("runner_system_failure", None));
+        assert!(!gitlab_default_retryable("runner_system_failure", Some("")));
+        let failure = format!(
+            "{}x\nERROR: Job failed\n",
+            section("start", "after_script_on_failure")
+        );
+        assert!(gitlab_stopped_before_script(&failure));
+    }
+
+    #[test]
+    fn github_default_branch_failures_are_stricter() {
+        assert_eq!(
+            github_default_infra(Some("Set up job"), false, &[], false),
+            Some("system-failure")
+        );
+        let lost = ["The runner has received a shutdown signal.".to_owned()];
+        assert_eq!(
+            github_default_infra(Some("Publish"), true, &lost, false),
+            None
+        );
+        let queued = ["The job was not acquired by Runner of type hosted".to_owned()];
+        assert_eq!(
+            github_default_infra(None, false, &queued, false),
+            Some("system-failure")
+        );
+        assert_eq!(
+            github_default_infra(Some("Run actions/checkout@v4"), false, &[], false),
+            Some("source-fetch")
+        );
+        assert_eq!(
+            github_default_infra(Some("Set up job"), false, &[], true),
+            None
+        );
+    }
+
+    #[test]
+    fn listed_retries_count_each_name_less_one() {
+        let counts = listed_retries(["build", "build", "build", "test"]);
+        assert_eq!(counts.get("build"), Some(&2));
+        assert_eq!(counts.get("test"), Some(&0));
+    }
+
+    fn file(path: &str, diff: &str) -> ChangedFile {
+        ChangedFile {
+            path: path.to_owned(),
+            old_mode: Some("100644".to_owned()),
+            new_mode: Some("100644".to_owned()),
+            patch: Some(diff.to_owned()),
+            renamed: false,
+        }
+    }
+
+    #[test]
+    fn a_merge_changing_submodules_or_hooks_is_the_codes() {
+        let modules = file(".gitmodules", "@@ -1 +1 @@\n-\turl = a\n+\turl = b\n");
+        assert_eq!(
+            diagnose(&[modules], None, true),
+            "the merge changes .gitmodules: the code's, likely"
+        );
+        let sub = file(
+            "vendor/x",
+            "@@ -1 +1 @@\n-Subproject commit aa\n+Subproject commit bb\n",
+        );
+        assert_eq!(
+            diagnose(&[sub], None, false),
+            "the merge changes the submodule commits of vendor/x: the code's, likely"
+        );
+        let hook = file(
+            ".gitlab-ci.yml",
+            "@@ -3,4 +3,4 @@ build:\nbuild:\n  hooks:\n    pre_get_sources_script:\n-      - git config a\n+      - git config b\n",
+        );
+        assert_eq!(
+            diagnose(&[hook], Some("fatal: x"), true),
+            "the merge changes the get-sources hooks in .gitlab-ci.yml: the code's, likely"
+        );
+        let flush = file(
+            ".gitlab-ci.yml",
+            "@@ -3,4 +3,4 @@ build:\nbuild:\n  hooks:\n    pre_get_sources_script:\n-    - git config a\n+    - git config b\n",
+        );
+        assert_eq!(
+            diagnose(&[flush], Some("fatal: x"), true),
+            "the merge changes the get-sources hooks in .gitlab-ci.yml: the code's, likely",
+            "a sequence at the key's own indent is beneath it"
+        );
+        let after = file(
+            ".gitlab-ci.yml",
+            "@@ -3,4 +3,4 @@ build:\nbuild:\n  hooks:\n    pre_get_sources_script:\n    - git config a\n    post_get_sources_script:\n-    - echo a\n+    - echo b\n",
+        );
+        assert!(
+            diagnose(&[after], None, true).ends_with("undetermined"),
+            "a sibling key at the same indent closes the hook"
+        );
+        let variable = file(
+            "ci/x.yaml",
+            "@@ -1 +1 @@\n variables:\n+  GIT_SUBMODULE_STRATEGY: recursive\n",
+        );
+        assert!(
+            diagnose(std::slice::from_ref(&variable), None, true)
+                .ends_with("hooks in ci/x.yaml: the code's, likely")
+        );
+        // GitHub reads no get-sources hooks.
+        assert!(diagnose(&[variable], None, false).ends_with("undetermined"));
+    }
+
+    #[test]
+    fn checkout_errors_are_read_from_the_fetch_step() {
+        let gitlab = format!(
+            "{}fatal: early EOF\n{}{}ERROR: Job failed: exit code 1\n",
+            section("start", "get_sources"),
+            section("end", "get_sources"),
+            section("start", "upload_artifacts_on_failure"),
+        );
+        assert_eq!(
+            gitlab_checkout_error(&gitlab).as_deref(),
+            Some("fatal: early EOF")
+        );
+        assert_eq!(gitlab_checkout_error(""), None);
+        let github = "\u{feff}2026-01-01T00:00:00.0000000Z ##[group]Run actions/checkout@v4\n\
+            2026-01-01T00:00:01.0000000Z ##[error]fatal: reference is not a tree: 0123\n\
+            2026-01-01T00:00:02.0000000Z ##[group]Run make test\n\
+            2026-01-01T00:00:03.0000000Z error: tests failed\n";
+        assert_eq!(
+            github_checkout_error(github).as_deref(),
+            Some("fatal: reference is not a tree: 0123")
+        );
+        let elsewhere = "2026-01-01T00:00:00.0000000Z ##[group]Run make\n\
+            2026-01-01T00:00:01.0000000Z fatal: could not read from remote\n";
+        assert_eq!(
+            github_checkout_error(elsewhere).as_deref(),
+            Some("fatal: could not read from remote")
+        );
+        assert_eq!(github_checkout_error("no error here"), None);
+    }
+
+    #[test]
+    fn the_landed_change_names_the_commit_or_is_the_first() {
+        let merged = [
+            (4, vec!["aa".to_owned(), "bb".to_owned()]),
+            (5, vec!["CC".to_owned()]),
+        ];
+        assert_eq!(landed_change(&merged, "cc"), Some(5));
+        assert_eq!(landed_change(&merged, "dd"), Some(4));
+        assert_eq!(landed_change::<u64>(&[], "dd"), None);
+    }
+
+    #[test]
+    fn a_yaml_change_without_context_is_undetermined() {
+        let hidden = file(
+            ".gitlab-ci.yml",
+            "@@ -40,3 +40,3 @@\n     - a\n-    - b\n+    - c\n",
+        );
+        assert_eq!(
+            diagnose(&[hidden], None, true),
+            "the merge changes neither .gitmodules nor a submodule commit, and changes .gitlab-ci.yml \
+             beneath what its diff doesn't show, a get-sources hook or not: undetermined"
+        );
+        let mut nopatch = file("a.yml", "");
+        nopatch.patch = None;
+        assert!(diagnose(&[nopatch.clone()], None, true).contains("changes a.yml beneath"));
+        let mut added = nopatch.clone();
+        added.old_mode = Some("0".to_owned());
+        assert!(
+            diagnose(&[added], None, true).contains("changes a.yml beneath"),
+            "an added file is no mode change alone"
+        );
+        let mut deleted = nopatch.clone();
+        deleted.new_mode = Some("0".to_owned());
+        assert!(diagnose(&[deleted], None, true).contains("changes a.yml beneath"));
+        let mut executable = nopatch.clone();
+        executable.new_mode = Some("100755".to_owned());
+        assert!(diagnose(&[executable], None, true).contains("checkout error (none in its trace)"));
+        nopatch.renamed = true;
+        assert!(diagnose(&[nopatch], None, true).contains("checkout error (none in its trace)"));
+    }
+
+    #[test]
+    fn the_checkout_error_decides_when_the_merge_does_not() {
+        let neither =
+            "the merge changes neither .gitmodules, a submodule commit nor the get-sources hooks";
+        let trace =
+            fetch_trace("fatal: unable to access 'https://h/r.git/': Could not resolve host: h");
+        let error = checkout_error(gitlab_section(&trace, "get_sources"), &trace);
+        assert_eq!(
+            diagnose(&[], error.as_deref(), true),
+            format!(
+                "{neither}, and the checkout failed reaching the remote \
+                 (fatal: unable to access 'https://h/r.git/': Could not resolve host: h): the runner's"
+            )
+        );
+        let tree = "fatal: reference is not a tree: 0123abcd";
+        assert_eq!(
+            diagnose(&[], Some(tree), true),
+            format!(
+                "{neither}, and the checkout failed on what the repository holds ({tree}): the code's, likely"
+            )
+        );
+        assert_eq!(
+            diagnose(&[], None, false),
+            "the merge changes neither .gitmodules, a submodule commit, and the checkout error \
+             (none in its trace) tells neither the runner's nor the code's: undetermined"
+        );
+        // A repository's name cannot decide the cause.
+        assert_eq!(
+            checkout_cause(Some(
+                "fatal: repository 'https://h/early-eof/x.git' not found"
+            )),
+            CheckoutCause::Undetermined
+        );
+        assert_eq!(
+            checkout_cause(Some(
+                "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502"
+            )),
+            CheckoutCause::Runner
+        );
+        let long = format!("fatal: {}", "x".repeat(300));
+        assert_eq!(
+            checkout_error(None, &long).map(|line| line.len()),
+            Some(200)
+        );
+    }
+
+    #[test]
+    fn post_merge_looks_and_lines() {
+        let none = BTreeMap::new();
+        let mut fetch = done("fetch", Conclusion::Failure);
+        fetch.infra = Some("get_sources_failure".to_owned());
+        assert_eq!(
+            post_merge_look(&[fetch.clone()], &none, &[], true, false, 0, false),
+            Look::Retry(vec![fetch.clone()])
+        );
+        assert_eq!(
+            retried_line(&fetch, "77"),
+            "retried fetch-id ci/fetch get_sources_failure 77"
+        );
+        // One failure for the code's sake leaves the red as it is.
+        let code = done("unit", Conclusion::Failure);
+        assert_eq!(
+            post_merge_look(&[fetch.clone(), code], &none, &[], true, false, 0, false),
+            Look::Final(CiVerdict::Red)
+        );
+        // A failure reason not retried is never retried, and still shown.
+        let mut stuck = done("slow", Conclusion::Failure);
+        stuck.cause = Some("stuck_or_timeout_failure".to_owned());
+        assert_eq!(
+            post_merge_look(&[stuck.clone()], &none, &[], true, false, 0, false),
+            Look::Final(CiVerdict::Red)
+        );
+        assert_eq!(
+            post_merge_lines(CiVerdict::Red, "failed", "u/p", &[stuck], &[])[1],
+            "failed slow-id ci/slow stuck_or_timeout_failure u/slow"
+        );
+        // Two retries, listed or this call's, end the retries.
+        let spent = BTreeMap::from([("ci/fetch".to_owned(), 2)]);
+        assert_eq!(
+            post_merge_look(&[fetch.clone()], &spent, &[], true, true, 0, false),
+            Look::Final(CiVerdict::Red)
+        );
+        // A retried job not yet listed or not yet finished is waited for.
+        let mut again = check("fetch", CheckState::Running);
+        again.job = "77".to_owned();
+        let retried = ["77".to_owned()];
+        assert_eq!(
+            post_merge_look(&[again.clone()], &none, &retried, true, true, 0, false),
+            Look::Wait(Unsettled::RetriedOpen)
+        );
+        assert_eq!(
+            post_merge_look(&[], &none, &retried, true, true, 0, false),
+            Look::Wait(Unsettled::RetriedOpen)
+        );
+        // A pipeline still failed with no failed job after a retry is waited for.
+        again.state = CheckState::Done(Conclusion::Success);
+        assert_eq!(
+            post_merge_look(&[again.clone()], &none, &retried, true, true, 0, false),
+            Look::Wait(Unsettled::FailedEmpty)
+        );
+        assert_eq!(
+            post_merge_look(&[again], &none, &retried, false, true, 0, false),
+            Look::Final(CiVerdict::Green)
+        );
+        assert_eq!(
+            post_merge_look(
+                &[check("b", CheckState::Running)],
+                &none,
+                &[],
+                false,
+                false,
+                0,
+                false
+            ),
+            Look::Wait(Unsettled::Running)
+        );
+        assert_eq!(
+            Unsettled::Running.message("abc"),
+            "post-merge on abc: the pipeline is still running at the limit: ask again"
+        );
+        let diagnosed = [("fetch-id".to_owned(), "x: the runner's".to_owned())];
+        assert_eq!(
+            post_merge_lines(
+                CiVerdict::Red,
+                "failed",
+                "u/p",
+                &[fetch.clone()],
+                &diagnosed
+            ),
+            [
+                "pipeline red failed u/p",
+                "failed fetch-id ci/fetch get_sources_failure u/fetch",
+                "diagnosed fetch-id ci/fetch x: the runner's",
+            ]
+        );
+        assert_eq!(
+            post_merge_lines(CiVerdict::Green, "success", "u/p", &[fetch], &diagnosed),
+            ["pipeline green success u/p"]
         );
     }
 }

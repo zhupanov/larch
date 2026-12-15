@@ -33,9 +33,11 @@ mod answers_check_tests {
 
     fn args(world: &World, answers: &str, counts: [usize; 3]) -> CheckWorkerArgs {
         CheckWorkerArgs {
-            file: file(world, "answers-2.md", answers),
+            file: Some(file(world, "answers-2.md", answers)),
             kind: "answers".to_owned(),
             counts: None,
+            dir: None,
+            round: None,
             run: Some(world.run.dir.clone()),
             step: Some("s1".to_owned()),
             fixed: Some(counts[0]),
@@ -66,7 +68,7 @@ mod answers_check_tests {
         assert!(refused.lines[0].starts_with("answer 1 is `later` on a blocking finding"));
         assert!(refused.lines[1].starts_with("answer 2 is `disputed` on a settled finding"));
         let mut missing = args(&world, "", [0, 0, 0]);
-        missing.file = world.run.dir.join("steps/s1/answers-9.md");
+        missing.file = Some(world.run.dir.join("steps/s1/answers-9.md"));
         assert_eq!(check_worker(&missing).expect("outcome").code, 1);
     }
 
@@ -121,9 +123,14 @@ mod answers_check_tests {
         };
         for with_run in [false, true] {
             let v58 = CheckWorkerArgs {
-                file: write("answers-2.md", "## 1. disputed\n## 2. fixed in abc1234\n"),
+                file: Some(write(
+                    "answers-2.md",
+                    "## 1. disputed\n## 2. fixed in abc1234\n",
+                )),
                 kind: "answers".to_owned(),
                 counts: Some("1,1,0".to_owned()),
+                dir: None,
+                round: None,
                 run: with_run.then(|| run.dir.clone()),
                 step: with_run.then(|| step.clone()),
                 fixed: None,
@@ -134,9 +141,11 @@ mod answers_check_tests {
             };
             assert_eq!(lines(check_worker(&v58)), vec!["ok"]);
             let protocol_two_form = CheckWorkerArgs {
-                file: write("answers-2.md", "## 1. disputed\n"),
+                file: Some(write("answers-2.md", "## 1. disputed\n")),
                 kind: "answers".to_owned(),
                 counts: None,
+                dir: None,
+                round: None,
                 run: with_run.then(|| run.dir.clone()),
                 step: with_run.then(|| step.clone()),
                 fixed: Some(0),
@@ -149,9 +158,11 @@ mod answers_check_tests {
             // #9302: an empty findings file is no review; one with its
             // `heads:` and `read:` lines and no finding is.
             let findings = |text: &str| CheckWorkerArgs {
-                file: write("findings-1.md", text),
+                file: Some(write("findings-1.md", text)),
                 kind: "findings".to_owned(),
                 counts: Some("0,0".to_owned()),
+                dir: None,
+                round: None,
                 run: with_run.then(|| run.dir.clone()),
                 step: with_run.then(|| step.clone()),
                 fixed: None,
@@ -177,9 +188,11 @@ mod answers_check_tests {
     fn protocol_two_findings_keep_their_count_check() {
         let world = world(2);
         let empty = CheckWorkerArgs {
-            file: file(&world, "findings-1.md", ""),
+            file: Some(file(&world, "findings-1.md", "")),
             kind: "findings".to_owned(),
             counts: Some("0,0".to_owned()),
+            dir: None,
+            round: None,
             run: Some(world.run.dir.clone()),
             step: Some("s1".to_owned()),
             fixed: None,

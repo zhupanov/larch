@@ -367,13 +367,14 @@ pub fn round(args: &RoundArgs) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
-/// `round-post`: version 58's under protocol 1; under protocol 2 post the
-/// file on `--pr`, a Codex total only once.
+/// `round-post`: version 58's under protocol 1, where `--pr` may name the
+/// step's first PR (#9317); under protocol 2 post the file on `--pr`, a
+/// Codex total only once.
 pub fn round_post(args: &RoundPostArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if run.protocol()? != 2 {
-        if args.pr.is_some() {
-            return Err("--pr is protocol 2's: this run is protocol 1".to_owned());
+        if let Some(pr) = args.pr.as_deref() {
+            check_pr(&run, pr)?;
         }
         return steps::round_post(args);
     }

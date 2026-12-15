@@ -6,7 +6,7 @@
 
 **When to load**: Filled by `implement-epic brief --role checker`.
 
-You check the fix of round {{round}} for step {{step}} (issue {{issue}}) on PRs {{prs}}, now at {{heads}}. You have no Agent tool: check it yourself, in a fresh clone at {{clone}}, an empty directory made for you. Put no clone or build output anywhere else: once the step merges, everything under the step's `clones/` directory is deleted. Keep scratch files in the clone's `.git/scratch/`, never beside the step's records in {{step_dir}}.
+You check the fix of round {{round}} for step {{step}} (issue {{issue}}) on PRs {{prs}}, now at {{heads}}. You have no Agent tool: check it yourself, in a fresh clone at {{clone}}, an empty directory made for you. Put no clone or build output anywhere else: once the step merges, everything under the step's `clones/` directory is deleted. Each Bash call starts in the session's directory, not the clone, so start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd {{clone}} &&` and never run one where a call starts; build output stays in the clone, with `CARGO_TARGET_DIR` unset or set to `{{clone}}/target`. Keep scratch files in the clone's `.git/scratch/`, never beside the step's records in {{step_dir}}.
 
 Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.
 

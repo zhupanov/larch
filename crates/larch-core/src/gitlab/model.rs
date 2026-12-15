@@ -443,6 +443,13 @@ pub struct GitLabPipeline {
     pub duration: Option<u64>,
     #[serde(default)]
     pub web_url: Option<String>,
+    /// What started the pipeline, such as `push` or `merge_request_event`.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Whether the pipeline runs for a tag; GitLab gives it on a single
+    /// pipeline's read, not always in a list.
+    #[serde(default)]
+    pub tag: Option<bool>,
 }
 
 fn null_as_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -471,6 +478,22 @@ pub struct GitLabCommit {
     pub id: String,
     #[serde(default)]
     pub parent_ids: Option<Vec<String>>,
+}
+
+/// One merge request of `GET projects/:id/repository/commits/:sha/merge_requests`:
+/// the fields that tell which one landed the commit.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct GitLabCommitMergeRequest {
+    pub iid: u64,
+    pub state: GitLabState,
+    pub target_branch: String,
+    /// The head commit.
+    #[serde(default)]
+    pub sha: Option<String>,
+    #[serde(default)]
+    pub merge_commit_sha: Option<String>,
+    #[serde(default)]
+    pub squash_commit_sha: Option<String>,
 }
 
 /// A merge request's `diff_refs`.
@@ -636,7 +659,15 @@ pub struct GitLabJob {
 pub struct GitLabBridge {
     pub id: u64,
     pub name: String,
+    #[serde(default)]
+    pub stage: Option<String>,
     pub status: GitLabCiStatus,
+    #[serde(default)]
+    pub failure_reason: Option<GitLabFailureReason>,
+    #[serde(default)]
+    pub allow_failure: bool,
+    #[serde(default)]
+    pub web_url: Option<String>,
     #[serde(default)]
     pub downstream_pipeline: Option<GitLabDownstreamPipeline>,
 }

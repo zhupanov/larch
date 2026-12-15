@@ -316,6 +316,8 @@ pub struct Costs {
     pub recorded_late: Option<String>,
     /// The larch the session ran: version, projection and source (#9153).
     pub skill: Option<[String; 3]>,
+    /// The loop driver row's interval (#9158).
+    pub driver_interval: Option<super::cost::driver::IntervalLine>,
 }
 
 impl Costs {
@@ -435,8 +437,9 @@ fn parse_driver(line: &str) -> Option<DriverLine> {
     }
 }
 
-/// The price lines a checkpoint writes after the tripwire line's siblings.
-const PRICE_PREFIXES: [&str; 4] = ["spend ", "finished ", "started ", "skills "];
+/// The price lines a checkpoint writes after the tripwire line's siblings,
+/// protocol 2's `loop` line among them (#9155).
+const PRICE_PREFIXES: [&str; 5] = ["spend ", "loop ", "finished ", "started ", "skills "];
 
 /// Parse a joined costs block, version 58's or protocol 2's.
 ///
@@ -514,7 +517,8 @@ pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
 }
 
 /// Read one line outside the agent rows: a driver, context, tripwire,
-/// transcript, prices, `recorded-late`, or `skill` line; any other is bad.
+/// transcript, prices, `recorded-late`, `skill`, or `driver-interval` line;
+/// any other is bad.
 fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
     if line.trim().is_empty() || PRICE_PREFIXES.iter().any(|p| line.starts_with(p)) {
         return;
@@ -533,6 +537,8 @@ fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
         costs.recorded_late = Some(time);
     } else if let Some(skill) = super::version::parse_skill_line(line) {
         costs.skill = Some(skill);
+    } else if let Some(interval) = super::cost::driver::parse_interval_line(line) {
+        costs.driver_interval = Some(interval);
     } else {
         bad.push(line.to_owned());
     }

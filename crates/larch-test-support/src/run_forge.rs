@@ -18,12 +18,12 @@
 
 use larch_core::gitlab::GitLabCiConfigSource;
 use larch_core::implement_epic::{
-    ci::{self, Check, HeadPipeline},
+    ci::{self, ChangedFile, Check, HeadPipeline},
     forge::{
         AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-        Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult, Mergeability,
-        Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge, RunFuture,
-        SourceClone, SquashPolicy, StartResult, UpdateResult,
+        Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
+        Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge,
+        RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
@@ -104,6 +104,8 @@ pub enum LostWrite {
     Applied,
     /// Nothing is applied, and a timeout is reported.
     Dropped,
+    /// Nothing is applied, and success is reported: a write the forge drops.
+    Unapplied,
 }
 
 /// One fake GitLab pipeline.
@@ -141,6 +143,13 @@ pub struct FakeState {
     pub changes: BTreeMap<String, FakeChange>,
     /// CI snapshots per `project@sha`: each read pops one, the last repeats.
     pub checks: BTreeMap<String, VecDeque<Vec<Check>>>,
+    /// The default branch's own CI per `project@sha`: each read pops one,
+    /// the last repeats; none scripted reads as `None`.
+    pub default_ci: BTreeMap<String, VecDeque<Option<DefaultCi>>>,
+    /// The files the change that landed a commit changed, per `project@sha`.
+    pub landed_files: BTreeMap<String, Vec<ChangedFile>>,
+    /// A failed job's repository-fetch error, per `project#job`.
+    pub checkout_errors: BTreeMap<String, String>,
     pub settings: BTreeMap<String, RepoSettings>,
     pub branches: BTreeMap<String, Branch>,
     pub tags: BTreeMap<String, Vec<String>>,
@@ -156,6 +165,10 @@ pub struct FakeState {
     pub statuses: BTreeMap<String, VecDeque<(Mergeability, bool)>>,
     /// Scripted approvals per change: each read pops one, the last repeats.
     pub approvals: BTreeMap<String, VecDeque<Approvals>>,
+    /// Whether a person's approval is still owed, per change; a change not
+    /// listed owes none. `approval_owed` reads it, and fails as any read
+    /// named in `failing` or `fail_times` does.
+    pub owed: BTreeMap<String, bool>,
     /// Source projects per change; absent means the target project.
     pub sources: BTreeMap<String, SourceClone>,
     /// The diff each head makes against its target, by head SHA.
@@ -211,6 +224,19 @@ pub struct FakeState {
     /// `watched`, as `read <bool>` or `write <bool>`.
     pub watch: Option<std::path::PathBuf>,
     pub watched: Vec<String>,
+    /// One-shot hooks by operation name, each run as that operation starts,
+    /// before its checks and with the state unlocked: another process acting
+    /// while the call is under way.
+    pub before: BTreeMap<String, CallHook>,
+}
+
+/// A hook [`FakeState::before`] runs once.
+pub struct CallHook(pub Box<dyn FnOnce() + Send>);
+
+impl std::fmt::Debug for CallHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CallHook")
+    }
 }
 
 /// The fake forge.
@@ -346,6 +372,10 @@ impl FakeRunForge {
     }
 
     fn check(&self, operation: &str) -> Result<(), Failure> {
+        let hook = self.state().before.remove(operation);
+        if let Some(CallHook(hook)) = hook {
+            hook();
+        }
         let (denied, failing) = {
             let mut state = self.state();
             if let Some(refusal) = state
@@ -789,6 +819,9 @@ impl RunForge for FakeRunForge {
             if lost == Some(LostWrite::Dropped) {
                 return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
             }
+            if lost == Some(LostWrite::Unapplied) {
+                return Ok(());
+            }
             let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
             after.clone_into(&mut issue.body);
             state.calls.push(format!("write-body {epic}"));
@@ -961,6 +994,9 @@ impl RunForge for FakeRunForge {
     }
 
     fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
+        if let Err(failure) = self.check("comments") {
+            return boxed(Err(failure));
+        }
         let mut state = self.state();
         boxed(
             Self::comments_of(&mut state, target)
@@ -1190,9 +1226,69 @@ impl RunForge for FakeRunForge {
         boxed(Ok(snapshot.unwrap_or_default()))
     }
 
-    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()> {
+    /// The retried job's new id is `<job>-retried`.
+    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>> {
         self.log(format!("retry {project} {job}"));
-        boxed(Ok(()))
+        boxed(
+            self.check("retry_job")
+                .map(|()| Some(format!("{job}-retried"))),
+        )
+    }
+
+    /// Logged as `default-ci <project> <commit> <pipeline id or ->`.
+    fn default_ci<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        _branch: &'a str,
+        pipeline: Option<&'a str>,
+    ) -> RunFuture<'a, Option<DefaultCi>> {
+        self.log(format!(
+            "default-ci {project} {commit} {}",
+            pipeline.unwrap_or("-")
+        ));
+        boxed(self.check("default_ci").map(|()| {
+            let mut state = self.state();
+            let queue = state
+                .default_ci
+                .entry(format!("{project}@{commit}"))
+                .or_default();
+            let read = if queue.len() > 1 {
+                queue.pop_front().flatten()
+            } else {
+                queue.front().cloned().flatten()
+            };
+            drop(state);
+            read
+        }))
+    }
+
+    fn landed_files<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        _branch: &'a str,
+    ) -> RunFuture<'a, Vec<ChangedFile>> {
+        boxed(self.check("landed_files").map(|()| {
+            self.state()
+                .landed_files
+                .get(&format!("{project}@{commit}"))
+                .cloned()
+                .unwrap_or_default()
+        }))
+    }
+
+    fn checkout_error<'a>(
+        &'a self,
+        project: &'a str,
+        job: &'a str,
+    ) -> RunFuture<'a, Option<String>> {
+        boxed(self.check("checkout_error").map(|()| {
+            self.state()
+                .checkout_errors
+                .get(&format!("{project}#{job}"))
+                .cloned()
+        }))
     }
 
     fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate> {
@@ -1380,6 +1476,13 @@ impl RunForge for FakeRunForge {
         boxed(Ok(
             Self::next_scripted(state.approvals.get_mut(change)).unwrap_or_default()
         ))
+    }
+
+    fn approval_owed<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool> {
+        if let Err(failure) = self.check("approval_owed") {
+            return boxed(Err(failure));
+        }
+        boxed(Ok(self.state().owed.get(change).copied().unwrap_or(false)))
     }
 
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone> {

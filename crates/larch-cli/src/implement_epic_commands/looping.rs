@@ -366,6 +366,12 @@ pub fn start_loop(
     stops: &dyn Stops,
     probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
 ) -> Result<Vec<String>, String> {
+    // The loop's paths are real, as the run's are; nothing is created yet.
+    let scratch = super::real_path(site.scratch)?;
+    let site = &LoopPlace {
+        scratch: &scratch,
+        ..*site
+    };
     let (open, body) = with_forge(site.epic, async |forge, _| {
         forge
             .read_epic(site.epic)
@@ -685,7 +691,8 @@ pub fn end_loop(
     let own = loop_process(lookup, &SystemProcesses::new())?;
     // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
     let lines = if dir.join(ledger::LEDGER).exists() {
-        ledger::conclude(dir, &ledger::read_body, pace)?
+        let root = lookup("CLAUDE_PLUGIN_ROOT");
+        ledger::conclude(dir, &ledger::read_body, pace, root.as_deref())?
     } else {
         conclude(dir)?
     };

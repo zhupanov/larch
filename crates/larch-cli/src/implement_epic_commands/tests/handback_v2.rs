@@ -380,8 +380,12 @@ mod handback_v2_tests {
         let s2 = issue(kind, 2);
         let done = pr(kind, 12);
         world.forge.add_change(&done, "done-branch", HEAD);
-        let fault = refused(&world, "s2", &already_done(kind, &done));
-        assert_eq!(fault, format!("{done} is not merged"));
+        // An open PR is refused after the fields are set (#9173).
+        assert_eq!(
+            record(&world, "s2", &already_done(kind, &done)).map(|_| ()),
+            Err(format!("{done} is not merged"))
+        );
+        assert_eq!(row(&world, "s2").state, StepState::Doing);
         let page = format!("see https://forge.test/{}/pull/12", names(kind).app);
         assert_eq!(
             refused(&world, "s2", &already_done(kind, &page)),
@@ -400,7 +404,7 @@ mod handback_v2_tests {
         assert_eq!(
             comments(&world, &s2),
             [format!(
-                "Done already by {done} (merge commit {COMMIT}); step `s2` of the epic records it."
+                "<!-- implement-epic:s2:done -->\nDone already by {done} (merge commit {COMMIT}); step `s2` of the epic records it."
             )]
         );
         let closed = world.forge.state().issues[&s2].clone();
@@ -423,7 +427,7 @@ mod handback_v2_tests {
         assert_eq!(
             comments(&world, &s2),
             [format!(
-                "Step s2 is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
+                "<!-- implement-epic:s2:done -->\nStep s2 is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
             )]
         );
         assert!(!world.forge.state().issues[&s2].open);
@@ -433,8 +437,10 @@ mod handback_v2_tests {
                 .count(),
             1
         );
-        // A step with a PR of its own is not done with no PR.
-        let fault = refused(
+        // A step with a PR of its own is not done with no PR: refused after
+        // the fields are set, before any forge call (#9173).
+        let calls = world.forge.state().calls.len();
+        let fault = record(
             &world,
             "s3",
             &form(
@@ -448,8 +454,12 @@ mod handback_v2_tests {
                     ("done_by", why),
                 ],
             ),
-        );
+        )
+        .map(|_| ())
+        .expect_err("refused");
         assert!(fault.contains("has a PR of its own"), "{fault}");
+        assert_eq!(world.forge.state().calls.len(), calls);
+        assert_eq!(row(&world, "s3").state, StepState::Doing);
     }
 
     #[test]
@@ -550,16 +560,30 @@ mod handback_v2_tests {
                 context_file: None,
                 findings_file: None,
                 values: Vec::new(),
+                size: None,
             }));
             assert!(brief[0].starts_with("brief "), "{brief:?}");
             let pr2 = format!("{}{}12", n.app, n.change);
-            std::fs::write(
-                run.step_dir("s2").expect("dir").join("handback.md"),
-                format!(
-                    "step: s2\nverdict: escalate\nmr: {pr2}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 3\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-4.md 1\nfound: none\n"
-                ),
-            )
-            .expect("handback");
+            let handback = format!(
+                "step: s2\nverdict: escalate\nmr: {pr2}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 3\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-4.md 1\nfound: none\n"
+            );
+            let handback_file = run.step_dir("s2").expect("dir").join("handback.md");
+            // #9328: a `note:` line is refused whole, naming the step log.
+            let state = std::fs::read_to_string(run.dir.join("state.tsv")).expect("state");
+            std::fs::write(&handback_file, format!("{handback}note: CI was red once\n"))
+                .expect("handback");
+            let refusal = steps::record(&StepOnlyArgs {
+                run: run.dir.clone(),
+                step: "s2".to_owned(),
+            })
+            .map(|_| ())
+            .expect_err("a note line is refused");
+            assert!(refusal.contains("`log --phase note`"), "{refusal}");
+            assert_eq!(
+                std::fs::read_to_string(run.dir.join("state.tsv")).expect("state"),
+                state
+            );
+            std::fs::write(&handback_file, handback).expect("handback");
             let recorded = lines(steps::record(&StepOnlyArgs {
                 run: run.dir.clone(),
                 step: "s2".to_owned(),

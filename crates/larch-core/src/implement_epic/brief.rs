@@ -12,6 +12,11 @@ pub const NO_DECISION_SENTENCE: &str = "Messages that carry no decision get no t
 pub const HEREDOC_SENTENCE: &str = "Write every report file with a shell heredoc, because the Write tool refuses subagent report files.";
 /// The sentence every brief whose agent runs local commands carries.
 pub const TIMEOUT_SENTENCE: &str = "Run each local command in the foreground with the Bash tool's `timeout` parameter set to 170000; there is no `timeout` command on macOS.";
+/// The sentence every level-4 brief carries, since each worker works in a clone.
+///
+/// An Agent-tool agent's Bash calls each start in the session's directory, the
+/// operator's own checkout, so a build there writes and tests the wrong tree.
+pub const CLONE_CALL_SENTENCE: &str = "Each Bash call starts in the session's directory, not the clone, so start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd {{clone}} &&` and never run one where a call starts; build output stays in the clone, with `CARGO_TARGET_DIR` unset or set to `{{clone}}/target`.";
 
 /// The reasons an owner with a predecessor may be started for.
 pub const OWNER_REASONS: [&str; 8] = [
@@ -117,6 +122,21 @@ pub fn refuse_rewrite(text: &str) -> Result<(), String> {
         })
 }
 
+/// The `size: <words>` line `brief --size` puts first in `{{context}}`:
+/// the plan's own words, one line with no tab and no `|`.
+///
+/// # Errors
+/// Refuses empty words, more than one line, a tab, or a `|`.
+pub fn size_line(words: &str) -> Result<String, String> {
+    let words = words.trim();
+    if words.is_empty() || words.contains(['\n', '\r', '\t', '|']) {
+        return Err(format!(
+            "--size must be one non-empty line with no tab and no `|`: {words:?}"
+        ));
+    }
+    Ok(format!("size: {words}"))
+}
+
 /// Count the owners a step's `log.md` records (`own <n>:` lines).
 #[must_use]
 pub fn owners_logged(log: &str) -> u32 {
@@ -209,6 +229,32 @@ pub fn owners_seen(log: &str, briefs: &[u32]) -> u32 {
         .unwrap_or(0);
     let briefed = briefs.iter().copied().max().unwrap_or(0);
     owners_logged(log).max(noted).max(briefed)
+}
+
+/// Protocol 2 (#9175): the tier of a step's newest `context` reading logged
+/// after its newest `own <k>:` line (version 58's line or protocol 2's note),
+/// or `None` when no reading follows it.
+#[must_use]
+pub fn reading_since_owner(log: &str) -> Option<super::timeline::Tier> {
+    let mut tier = None;
+    for line in log.lines() {
+        let Some((_, rest)) = line
+            .strip_prefix("- ")
+            .and_then(|rest| rest.split_once(' '))
+        else {
+            continue;
+        };
+        if rest.starts_with("own ") {
+            tier = None;
+        } else if let Some(text) = rest.strip_prefix("note: ") {
+            match super::timeline::parse("note", text) {
+                Ok(Some(super::timeline::Text::Own(_))) => tier = None,
+                Ok(Some(super::timeline::Text::Context(reading))) => tier = Some(reading.tier),
+                _ => {}
+            }
+        }
+    }
+    tier
 }
 
 /// Protocol 2's `--why`: `<word>[ <free words>]`, the word one of
@@ -551,6 +597,9 @@ pub fn lint(role: Role, text: &str) -> Vec<String> {
         problems.push("missing the Bash timeout sentence".to_owned());
     }
     if role.is_worker() {
+        if !flat.contains(CLONE_CALL_SENTENCE) {
+            problems.push("missing the clone-call sentence".to_owned());
+        }
         let lower = flat.to_ascii_lowercase();
         let lower = lower.replace("you have no agent tool", " ");
         problems.extend(
@@ -676,6 +725,29 @@ mod tests {
         assert_eq!(owners_seen(log, &[]), 4);
         assert_eq!(owners_seen("", &[1, 2]), 2);
         assert_eq!(owners_seen("- t note: own x: more\n", &[]), 0);
+        // #9175: the newest reading since the newest owner's line.
+        assert_eq!(reading_since_owner(""), None);
+        let fixer =
+            "- t note: context go-on 1 1: s4 own\n- t note: context fixer 150000 1: s4 own\n";
+        assert_eq!(
+            reading_since_owner(fixer),
+            Some(super::super::timeline::Tier::Fixer)
+        );
+        assert_eq!(
+            reading_since_owner(&format!("{fixer}- t note: own 2: more\n")),
+            None
+        );
+        assert_eq!(
+            reading_since_owner(&format!("{fixer}- t own 2: more\n")),
+            None,
+            "version 58's own line"
+        );
+        assert_eq!(
+            reading_since_owner(&format!(
+                "{fixer}- t note: own 2: more\n- t note: context go-on 9 1: s4 own 2\n"
+            )),
+            Some(super::super::timeline::Tier::GoOn)
+        );
         assert!(!logged_work(""));
         assert!(!logged_work(
             "- t ask: q1 holds s4: why?\n- t answer: q1 holds s4: yes\n"
@@ -882,7 +954,46 @@ mod tests {
                 lint(role, &stripped).len() == 1,
                 "{name} must fail without the sentence"
             );
+            if role.is_worker() {
+                let stripped = text.replace(CLONE_CALL_SENTENCE, "");
+                assert_eq!(
+                    lint(role, &stripped),
+                    vec!["missing the clone-call sentence".to_owned()],
+                    "{name} must fail without the clone-call sentence"
+                );
+            }
         }
+    }
+
+    /// #9175: every protocol-2 brief shipped under `references/v2/` is linted
+    /// by the role its name gives (`fix.md` a fixer, a level-4 worker), so a
+    /// worker's brief there that asks for an agent fails.
+    #[test]
+    fn every_shipped_protocol_two_brief_passes_its_roles_lint() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references/v2");
+        for entry in std::fs::read_dir(&dir).expect("v2 briefs") {
+            let path = entry.expect("entry").path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let Some(stem) = name.strip_suffix(".md") else {
+                continue;
+            };
+            let role = Role::parse(stem).unwrap_or_else(|| panic!("v2/{name} names no role"));
+            let text = std::fs::read_to_string(&path).expect("brief");
+            assert_eq!(lint(role, &text), Vec::<String>::new(), "v2/{name}");
+            if role.is_worker() {
+                let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
+                assert_eq!(
+                    lint(role, &spawning).len(),
+                    1,
+                    "v2/{name} must fail when it spawns"
+                );
+            }
+        }
+        assert_eq!(lint(Role::Fixer, "Then start an agent.").len(), 5);
     }
 
     #[test]
@@ -1001,11 +1112,11 @@ mod tests {
     #[test]
     fn the_lint_passes_good_briefs_and_fails_bad_ones() {
         let good = format!(
-            "{NO_DECISION_SENTENCE}\n{HEREDOC_SENTENCE}\n{TIMEOUT_SENTENCE}\nYou have no Agent tool."
+            "{NO_DECISION_SENTENCE}\n{HEREDOC_SENTENCE}\n{TIMEOUT_SENTENCE}\n{CLONE_CALL_SENTENCE}\nYou have no Agent tool."
         );
         assert_eq!(lint(Role::Implementer, &good).len(), 0);
         assert_eq!(lint(Role::Owner, &good).len(), 0);
-        assert_eq!(lint(Role::Reviewer, "nothing").len(), 2);
+        assert_eq!(lint(Role::Reviewer, "nothing").len(), 3);
         assert_eq!(lint(Role::Session, "nothing").len(), 2);
         let spawning = format!("{good}\nThen spawn an agent to check it, using the Agent tool.");
         assert_eq!(lint(Role::Checker, &spawning).len(), 2);

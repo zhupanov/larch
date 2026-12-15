@@ -1506,9 +1506,19 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "draft",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-show",
+        "implement-epic",
+        "show",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-split",
         "implement-epic",
         "split",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-split-start",
+        "implement-epic",
+        "split-start",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-step",
@@ -1549,6 +1559,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-record",
         "implement-epic",
         "record",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-stop-jobs",
+        "implement-epic",
+        "stop-jobs",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-check-worker",
@@ -1691,9 +1706,24 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "wait",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-await-file",
+        "implement-epic",
+        "await-file",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-fixer-check",
+        "implement-epic",
+        "fixer-check",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-price",
         "implement-epic",
         "price",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-tripwire",
+        "implement-epic",
+        "tripwire",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-checkpoint",
@@ -1731,9 +1761,19 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "waiting-settle",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-waiting-show",
+        "implement-epic",
+        "waiting-show",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-continuation",
         "implement-epic",
         "continuation",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-continuation-read",
+        "implement-epic",
+        "continuation-read",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-finish",
@@ -1759,6 +1799,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-rows",
         "implement-epic",
         "rows",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-rule",
+        "implement-epic",
+        "rule",
     ),
     CleanInstallCase::new(
         "clean-install-audit-implement-epic-collect",

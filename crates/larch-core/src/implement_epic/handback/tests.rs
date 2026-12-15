@@ -190,6 +190,25 @@ mod handback_tests {
     }
 
     #[test]
+    fn a_note_or_next_line_is_refused_naming_the_step_log() {
+        for line in ["note: CI was red once", "next: run the review"] {
+            let text = format!("{}{line}\n", handback("more", &[]));
+            let key = line.split(':').next().unwrap_or_default();
+            assert_eq!(
+                parse_owner(&text, "7b"),
+                Err(format!(
+                    "unknown key `{key}`: put notes in the step log with `log --phase note`"
+                ))
+            );
+        }
+        let other = format!("{}color: blue\n", handback("more", &[]));
+        assert_eq!(
+            parse_owner(&other, "7b"),
+            Err("unknown key `color`".to_owned())
+        );
+    }
+
+    #[test]
     fn a_refused_record_changes_nothing() {
         let parsed =
             parse_owner(&handback("merged", &[("merged", "1234567")]), "7b").expect("valid");

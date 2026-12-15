@@ -3,7 +3,7 @@
 //! and binding, `sessions.tsv`, the continuation, the panel's admission, and
 //! `loop-end`'s reading of a hand-back. Protocol 1 keeps version 58's lines.
 #[cfg(test)]
-mod loop_ledger_tests {
+pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     use super::super::{World, lines, names, panel};
     use crate::implement_epic_commands::{
         Run, StartRunArgs, WaitingSettleArgs,
@@ -46,15 +46,15 @@ mod loop_ledger_tests {
         }
     }
 
-    struct Loop {
-        world: World,
+    pub(in crate::implement_epic_commands::tests) struct Loop {
+        pub(in crate::implement_epic_commands::tests) world: World,
         root: tempfile::TempDir,
         transcript: PathBuf,
-        epic: &'static str,
+        pub(in crate::implement_epic_commands::tests) epic: &'static str,
     }
 
     impl Loop {
-        fn new(kind: ForgeKind) -> Self {
+        pub(in crate::implement_epic_commands::tests) fn new(kind: ForgeKind) -> Self {
             let epic = names(kind).epic;
             let world = World::new(kind, epic);
             world.forge.add_issue(epic, "[EPIC] Ship it", "Plan.\n");
@@ -117,12 +117,12 @@ mod loop_ledger_tests {
             )
         }
 
-        fn start(&self) -> Vec<String> {
+        pub(in crate::implement_epic_commands::tests) fn start(&self) -> Vec<String> {
             self.start_in(&self.scratch(), Some("2"), &[], None)
                 .expect("loop-start")
         }
 
-        fn end(&self) -> Vec<String> {
+        pub(in crate::implement_epic_commands::tests) fn end(&self) -> Vec<String> {
             let pid = std::process::id().to_string();
             end_loop(
                 &self.dir(),
@@ -133,7 +133,7 @@ mod loop_ledger_tests {
         }
 
         /// Session `n`'s run, as `start-run` makes it for the id `id`.
-        fn run(&self, n: u32, id: &str) -> PathBuf {
+        pub(in crate::implement_epic_commands::tests) fn run(&self, n: u32, id: &str) -> PathBuf {
             let printed = lines(start_run(&StartRunArgs {
                 scratch: self.scratch(),
                 epic: self.epic.to_owned(),
@@ -147,7 +147,14 @@ mod loop_ledger_tests {
         }
 
         /// Hand back session `n` from `run` with `verdict`.
-        fn hand_back(&self, n: u32, verdict: &str, run: &Path, continuation: &str, summary: &str) {
+        pub(in crate::implement_epic_commands::tests) fn hand_back(
+            &self,
+            n: u32,
+            verdict: &str,
+            run: &Path,
+            continuation: &str,
+            summary: &str,
+        ) {
             fs::write(
                 self.dir().join(format!("session-{n}.md")),
                 format!(
@@ -181,7 +188,10 @@ mod loop_ledger_tests {
         }
     }
 
-    fn value<'a>(printed: &'a [String], key: &str) -> &'a str {
+    pub(in crate::implement_epic_commands::tests) fn value<'a>(
+        printed: &'a [String],
+        key: &str,
+    ) -> &'a str {
         printed
             .iter()
             .find_map(|line| line.strip_prefix(&format!("{key}\t")))
@@ -639,6 +649,99 @@ mod loop_ledger_tests {
         }
     }
 
+    /// Rule 2: a heading with no text under it.
+    const NO_TEXT: &str = "#### Where the run stands\n#### First\nx\n#### Instructions\nx\n";
+    /// Rule 3: a step's file not named by its whole path.
+    const BARE: &str = "#### Where the run stands\nx\n#### First\nCarry steps/s3/fix.patch.\n#### Instructions\nx\n";
+
+    /// Session 1 hands back `next` with `text` kept in its run, pinned to
+    /// `protocol`: the file and `loop-end`'s lines.
+    fn ended(kind: ForgeKind, text: &str, protocol: &str) -> (String, Vec<String>) {
+        let looped = Loop::new(kind);
+        let id = value(&looped.start(), "id").to_owned();
+        let run = looped.run(1, &id);
+        fs::write(run.join("protocol"), protocol).expect("protocol");
+        let file = run.join("continue.md");
+        fs::write(&file, text).expect("continuation");
+        looped.hand_back(1, "next", &run, &file.display().to_string(), "none");
+        (file.display().to_string(), looped.end())
+    }
+
+    /// A new loop's first start given `text`, kept in a run pinned to
+    /// `protocol`, or with none outside any run: the file and the start.
+    fn given(
+        kind: ForgeKind,
+        text: &str,
+        protocol: Option<&str>,
+    ) -> (String, Result<Vec<String>, String>) {
+        let looped = Loop::new(kind);
+        let dir = match protocol {
+            Some(protocol) => {
+                let printed = lines(start_run(&StartRunArgs {
+                    scratch: looped.scratch(),
+                    epic: looped.epic.to_owned(),
+                    session: 1,
+                    protocol: 2,
+                    transcript: Some(looped.transcript.clone()),
+                    session_id: None,
+                    loop_dir: None,
+                }));
+                let run = PathBuf::from(printed[0].strip_prefix("run ").expect("run line"));
+                fs::write(run.join("protocol"), protocol).expect("protocol");
+                run
+            }
+            None => looped.scratch(),
+        };
+        fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("given.md");
+        fs::write(&file, text).expect("given");
+        let started = looped.start_in(&looped.scratch(), Some("2"), &[], Some(&file));
+        (file.display().to_string(), started)
+    }
+
+    /// #9168: `loop-end` and a given continuation are checked as
+    /// `continuation` checks them. Protocol 2 refuses a heading with no text
+    /// and a bare step path; protocol 1 keeps version 58's check.
+    #[test]
+    fn continuations_are_checked_by_the_runs_protocol() {
+        for kind in KINDS {
+            for (text, why) in [
+                (NO_TEXT, "`#### Where the run stands` has no text under it"),
+                (BARE, "steps/s3/fix.patch"),
+            ] {
+                let (file, printed) = ended(kind, text, "2\n");
+                assert!(
+                    printed[0].starts_with(&format!("start\tbroken\t{file}: "))
+                        && printed[0].contains(why),
+                    "{printed:?}"
+                );
+                for protocol in [Some("2\n"), None] {
+                    let (file, started) = given(kind, text, protocol);
+                    let refused = started.expect_err("refused");
+                    assert!(
+                        refused.starts_with(&format!("{file}: ")) && refused.contains(why),
+                        "{refused}"
+                    );
+                }
+
+                let today = blocks::check_continuation(text);
+                let (file, printed) = ended(kind, text, "1\n");
+                assert_eq!(
+                    printed[0],
+                    match &today {
+                        Ok(()) => format!("start\t{file}"),
+                        Err(why) => format!("start\tbroken\t{file}: {why}"),
+                    }
+                );
+                let (file, started) = given(kind, text, Some("1\n"));
+                match &today {
+                    Ok(()) => assert_eq!(value(&started.expect("start"), "continuation"), file),
+                    Err(why) => assert_eq!(started, Err(format!("{file}: {why}"))),
+                }
+            }
+        }
+    }
+
     /// A blocked session whose last checkpoint failed: the epic never got
     /// its continuation.
     fn blocked_unwritten(looped: &Loop) -> PathBuf {
@@ -937,7 +1040,9 @@ mod loop_ledger_tests {
                 session_with(&looped, n, verdict, &rows);
                 let printed = looped.end();
                 assert_eq!(printed[0], format!("stop\t{verdict}\ta reason"));
-                assert_eq!(printed.len(), 2, "{printed:?}");
+                // A tripwire stop adds its `tripped` and `raise` lines (#9155).
+                let lines = if verdict == "tripwire" { 4 } else { 2 };
+                assert_eq!(printed.len(), lines, "{printed:?}");
                 let asked = file(&looped.dir(), "asked.tsv");
                 assert_eq!(asked.lines().count(), 3, "{asked}");
                 assert!(!asked.contains("o/r#5"), "{asked}");
@@ -1186,5 +1291,204 @@ mod loop_ledger_tests {
         }));
         assert_eq!(settled, ["settled q1"]);
         assert!(file(&run, "log.md").ends_with(" answer: q1: go\n"));
+    }
+
+    // ---- The operator's tripwire limit (#9155) ------------------------------
+
+    fn set_limit(run: &Path, amount: &str) -> Vec<String> {
+        lines(crate::implement_epic_commands::watching::tripwire_verb(
+            &crate::implement_epic_commands::TripwireArgs {
+                run: run.to_path_buf(),
+                set: Some(amount.to_owned()),
+            },
+        ))
+    }
+
+    /// `loop-end` with the plugin root `root`.
+    fn end_at(looped: &Loop, root: &Path) -> Vec<String> {
+        let pid = std::process::id().to_string();
+        let root = root.display().to_string();
+        end_loop(
+            &looped.dir(),
+            &|name| match name {
+                "LARCH_IMPLEMENT_EPIC_LOOP_PID" => Some(pid.clone()),
+                "CLAUDE_PLUGIN_ROOT" => Some(root.clone()),
+                _ => None,
+            },
+            &Pace::fake(0),
+        )
+        .expect("loop-end")
+    }
+
+    /// Acceptance 3 and 5: a limit set in a session reaches the loop's next
+    /// session, in its line and its brief, until the loop ends `done`.
+    #[test]
+    fn a_set_limit_holds_for_the_loop_until_done() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            fs::write(
+                looped
+                    .root
+                    .path()
+                    .join("skills/implement-epic/references/v2/session.md"),
+                "Session {{session}}. Tripwire: {{tripwire}}.\n",
+            )
+            .expect("v2");
+            let printed = looped.start();
+            assert_eq!(value(&printed, "tripwire"), "none");
+            let at = printed
+                .iter()
+                .position(|line| line.starts_with("tripwire\t"))
+                .expect("tripwire line");
+            assert!(printed[at - 1].starts_with("limit\t"), "{printed:?}");
+            assert!(printed[at + 1].starts_with("skill\t"), "{printed:?}");
+            let run = looped.run(1, value(&printed, "id"));
+            let kept = looped.dir().join("tripwire");
+            assert_eq!(
+                set_limit(&run, "40"),
+                [format!("limit 40.00 set {}", kept.display())]
+            );
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "tripwire", &run, &file.display().to_string(), "none");
+            looped.end();
+
+            let printed = looped.start();
+            assert_eq!(value(&printed, "tripwire"), "40.00");
+            let brief = fs::read_to_string(looped.dir().join("session-2-brief.md")).expect("brief");
+            assert_eq!(brief, "Session 2. Tripwire: 40.00.\n");
+            let run = looped.run(2, value(&printed, "id"));
+            let summary = run.join("summary.md");
+            fs::write(&summary, "All done.\n").expect("summary");
+            looped.hand_back(2, "done", &run, "none", &summary.display().to_string());
+            assert_eq!(looped.end()[0], "done");
+            assert!(!kept.exists());
+            assert_eq!(value(&looped.start(), "tripwire"), "none");
+        }
+    }
+
+    /// Acceptance 7: after a tripwire stop `loop-end` prints the kept trip,
+    /// then a `raise` command whose run path, holding a space and a quote,
+    /// runs as printed.
+    #[test]
+    fn a_tripwire_stop_prints_its_trip_and_a_command_that_runs() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let made = looped.run(1, &id);
+            let run = made.with_file_name("run it's");
+            fs::rename(&made, &run).expect("rename");
+            fs::write(run.join("tripped"), "tripped 20.00 finished 25.00\n").expect("kept");
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "tripwire", &run, &file.display().to_string(), "none");
+            let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root
+            let scripts = root.path().join("scripts");
+            fs::create_dir_all(&scripts).expect("scripts");
+            let script = scripts.join("larch.sh");
+            fs::write(
+                &script,
+                "#!/bin/sh\nfor word in \"$@\"; do printf '%s\\n' \"$word\"; done\n",
+            )
+            .expect("script");
+            fs::set_permissions(
+                &script,
+                <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+            )
+            .expect("mode");
+            let printed = end_at(&looped, root.path());
+            assert_eq!(printed[0], "stop\ttripwire\ta reason");
+            assert_eq!(printed[1], "tripped\t20.00\tfinished\t25.00");
+            assert!(printed[3].starts_with("resume\t"), "{printed:?}");
+            let command = printed[2]
+                .strip_prefix("raise\t")
+                .expect("raise line")
+                .replace("<dollars>", "25");
+            let output = std::process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only shell that runs the printed raise command
+                .arg("-c")
+                .arg(&command)
+                .output()
+                .expect("sh");
+            assert!(output.status.success(), "{command}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                format!(
+                    "implement-epic\ntripwire\n--run\n{}\n--set\n25\n",
+                    run.display()
+                )
+            );
+        }
+    }
+
+    /// Acceptance 8: with no kept trip the run's last lines are read; with
+    /// no run of the session, no `raise` line.
+    #[test]
+    fn a_tripwire_stop_without_a_kept_trip_reads_the_last_lines() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(1, &id);
+            fs::write(
+                run.join("trip-lines"),
+                "spend 30.00\nfinished 3 10.00\nstarted 3 10.00\nskills 0 0.00\ntripwire 20.00 ok\n",
+            )
+            .expect("lines");
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "tripwire", &run, &file.display().to_string(), "none");
+            let printed = looped.end();
+            assert_eq!(
+                printed[1],
+                "tripped\t20.00\tunread: its averages are under the limit, as last priced"
+            );
+            assert!(printed[2].starts_with("raise\t"), "{printed:?}");
+
+            looped.start();
+            let elsewhere = looped.scratch().join("not-a-run");
+            fs::create_dir_all(&elsewhere).expect("dir");
+            let file = elsewhere.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(
+                2,
+                "tripwire",
+                &elsewhere,
+                &file.display().to_string(),
+                "none",
+            );
+            let printed = looped.end();
+            assert_eq!(printed[1], "tripped\t-\tunread: no run of session 2");
+            assert_eq!(printed.len(), 3, "{printed:?}");
+            assert!(printed[2].starts_with("resume\t"), "{printed:?}");
+        }
+    }
+
+    /// Acceptance 12: a protocol-1 loop's tripwire stop prints version 58's
+    /// lines, with no `tripped` or `raise` line.
+    #[test]
+    fn protocol_one_prints_no_tripped_or_raise_line() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            v58_dir(
+                &looped,
+                Some(&v58_handback("tripwire")),
+                false,
+                false,
+                Some("1\n"),
+            );
+            let pid = std::process::id().to_string();
+            let printed = end_loop(
+                &looped.old_dir(),
+                &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
+                &Pace::fake(0),
+            )
+            .expect("loop-end");
+            assert_eq!(
+                printed,
+                [
+                    "stop tripwire w".to_owned(),
+                    format!("resume /implement-epic {}", looped.epic)
+                ]
+            );
+        }
     }
 }

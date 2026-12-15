@@ -6273,12 +6273,30 @@ clean_install_test = "clean-install-implement-epic-draft"
 
 [[commands]]
 domain = "implement-epic"
+verb = "show"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9164
+migration_issue = 9164
+clean_install_test = "clean-install-implement-epic-show"
+
+[[commands]]
+domain = "implement-epic"
 verb = "split"
 machine_stdout = false
 owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-split"
+
+[[commands]]
+domain = "implement-epic"
+verb = "split-start"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9165
+migration_issue = 9165
+clean_install_test = "clean-install-implement-epic-split-start"
 
 [[commands]]
 domain = "implement-epic"
@@ -6351,6 +6369,15 @@ owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-record"
+
+[[commands]]
+domain = "implement-epic"
+verb = "stop-jobs"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9174
+migration_issue = 9174
+clean_install_test = "clean-install-implement-epic-stop-jobs"
 
 [[commands]]
 domain = "implement-epic"
@@ -6606,12 +6633,39 @@ clean_install_test = "clean-install-implement-epic-wait"
 
 [[commands]]
 domain = "implement-epic"
+verb = "await-file"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9175
+migration_issue = 9175
+clean_install_test = "clean-install-implement-epic-await-file"
+
+[[commands]]
+domain = "implement-epic"
+verb = "fixer-check"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9175
+migration_issue = 9175
+clean_install_test = "clean-install-implement-epic-fixer-check"
+
+[[commands]]
+domain = "implement-epic"
 verb = "price"
 machine_stdout = false
 owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-price"
+
+[[commands]]
+domain = "implement-epic"
+verb = "tripwire"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9155
+migration_issue = 9155
+clean_install_test = "clean-install-implement-epic-tripwire"
 
 [[commands]]
 domain = "implement-epic"
@@ -6678,12 +6732,30 @@ clean_install_test = "clean-install-implement-epic-waiting-settle"
 
 [[commands]]
 domain = "implement-epic"
+verb = "waiting-show"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-waiting-show"
+
+[[commands]]
+domain = "implement-epic"
 verb = "continuation"
 machine_stdout = false
 owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-continuation"
+
+[[commands]]
+domain = "implement-epic"
+verb = "continuation-read"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9168
+migration_issue = 9168
+clean_install_test = "clean-install-implement-epic-continuation-read"
 
 [[commands]]
 domain = "implement-epic"
@@ -6729,6 +6801,15 @@ owner = "rust"
 planning_issue = 9194
 migration_issue = 9194
 clean_install_test = "clean-install-implement-epic-rows"
+
+[[commands]]
+domain = "implement-epic"
+verb = "rule"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9160
+migration_issue = 9160
+clean_install_test = "clean-install-implement-epic-rule"
 
 [[callers]]
 path = ".github/workflows/ci.yaml"
