@@ -253,6 +253,9 @@ pub enum Outcome {
     Capacity,
     SessionLost,
     Failed { status: Option<i32>, detail: String },
+    /// The runner could not run or watch the CLI, such as a spawn error;
+    /// its wire class is `failed`.
+    RunnerError { detail: String },
     NoSession,
     OtherSession,
     Stopped,
@@ -269,7 +272,7 @@ impl Outcome {
             Self::RateLimited => "rate-limited",
             Self::Capacity => "capacity",
             Self::SessionLost => "session-lost",
-            Self::Failed { .. } => "failed",
+            Self::Failed { .. } | Self::RunnerError { .. } => "failed",
             Self::NoSession => "no-session",
             Self::OtherSession => "other-session",
             Self::Stopped => "stopped",
@@ -285,6 +288,7 @@ impl Outcome {
                 || format!("killed by a signal: {detail}"),
                 |code| format!("exit {code}: {detail}"),
             ),
+            Self::RunnerError { detail } => format!("not run: {detail}"),
             other => other.as_str().to_owned(),
         }
     }
@@ -343,11 +347,14 @@ pub struct CallEnd<'a> {
     pub usage: PanelUsage,
     /// The CLI's standard error, and any error text its output held.
     pub error_text: &'a str,
+    /// The runner's own error, neither a timeout nor a stop: the CLI could
+    /// not be started or watched.
+    pub runner_error: Option<&'a str>,
 }
 
 /// Classify a call that ran to its end or its time limit: timeout, then the
-/// named errors, then a lost session, then failed. A successful call still
-/// owes its session checks ([`check_session`]).
+/// named errors, then a runner error, then a lost session, then failed. A
+/// successful call still owes its session checks ([`check_session`]).
 ///
 /// A call that ended well with no answer text and no error text fails with
 /// [`NO_ANSWER_TEXT`]: it never counts as answered.
@@ -358,7 +365,7 @@ pub fn classify(end: &CallEnd<'_>) -> Outcome {
             seconds: end.seconds.to_owned(),
         };
     }
-    let failed = end.status != Some(0) || end.error_result;
+    let failed = end.status != Some(0) || end.error_result || end.runner_error.is_some();
     if !failed && !end.answer.is_empty() {
         return Outcome::Answered;
     }
@@ -376,23 +383,38 @@ pub fn classify(end: &CallEnd<'_>) -> Outcome {
     if CAPACITY.is_match(text) {
         return Outcome::Capacity;
     }
+    // The CLI never answered for itself, so it says nothing of the session.
+    if let Some(message) = end.runner_error {
+        return Outcome::RunnerError {
+            detail: first_line(message),
+        };
+    }
     if end.resumed
         && ((end.answer.is_empty() && end.usage.is_zero()) || SESSION_LOST.is_match(text))
     {
         return Outcome::SessionLost;
     }
-    let first_line = text
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or(if failed { "" } else { NO_ANSWER_TEXT });
+    let detail = first_line(text);
     Outcome::Failed {
         status: end.status,
-        detail: first_line
-            .trim()
-            .chars()
-            .take(FAILED_DETAIL_CHARS)
-            .collect(),
+        detail: if detail.is_empty() && !failed {
+            NO_ANSWER_TEXT.to_owned()
+        } else {
+            detail
+        },
     }
+}
+
+/// The first non-empty line of `text`, trimmed, at most
+/// [`FAILED_DETAIL_CHARS`] characters.
+fn first_line(text: &str) -> String {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(FAILED_DETAIL_CHARS)
+        .collect()
 }
 
 /// Check the session an answered call reported: a first call must report

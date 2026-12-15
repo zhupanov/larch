@@ -24,6 +24,7 @@ use std::{
 
 const TURN: &str = r#"{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}"#;
 const CHAT: &str = "62455177-16ee-4324-b2cf-32e9af7a640a";
+const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 
 fn fake(bin: &Path, name: &str, body: &str) {
     fs::create_dir_all(bin).expect("bin");
@@ -56,7 +57,20 @@ fn call(
     limits: &ProbeLimits,
     cancellation: &Cancellation,
 ) -> (PanelCallResult, Duration) {
-    let (name, model, effort) = match cli {
+    call_with(dir, cli, None, None, limits, cancellation)
+}
+
+/// [`call`] with the effort (the pinned one when `None`) and the session to
+/// resume.
+fn call_with(
+    dir: &Path,
+    cli: Cli,
+    effort: Option<&str>,
+    session: Option<&VendorSessionHandle>,
+    limits: &ProbeLimits,
+    cancellation: &Cancellation,
+) -> (PanelCallResult, Duration) {
+    let (name, model, pinned) = match cli {
         Cli::Codex => ("codex", "gpt-5.5", "high"),
         Cli::Cursor => ("cursor", "composer-2.5", "-"),
         _ => ("claude", "claude-opus-4-7", "high"),
@@ -71,21 +85,25 @@ fn call(
     let request = PanelCall {
         cli,
         model,
-        effort,
+        effort: effort.unwrap_or(pinned),
         workdir: dir,
         prompt: "review",
-        session: None,
+        session,
         limits,
         output_dir: &out,
         environment: &environment,
         codex_env_key: false,
         codex_baseline: PanelUsage::default(),
     };
+    run(&request, cancellation)
+}
+
+fn run(request: &PanelCall<'_>, cancellation: &Cancellation) -> (PanelCallResult, Duration) {
     let runtime = LarchRuntime::current_thread().expect("runtime");
     let runner = TokioProcessRunner::default();
     let started = Instant::now();
     let result = runtime
-        .block_on(run_panel_call(&runner, &request, cancellation))
+        .block_on(run_panel_call(&runner, request, cancellation))
         .expect("call runs");
     (result, started.elapsed())
 }
@@ -257,6 +275,36 @@ fn stopped_call_counts_reported_turns_and_kills_its_tree() {
     for pid in ["parent.pid", "child.pid", "late.pid"] {
         assert!(wait_gone(&dir.join(pid)), "{pid} lives");
     }
+}
+
+#[test]
+fn a_cli_that_cannot_start_fails_and_keeps_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let out = dir.join("out");
+    fs::create_dir_all(&out).expect("out");
+    // No `codex` anywhere on `PATH`, so the runner cannot spawn it.
+    let environment = [(ChildEnvironment::Path, dir.join("empty").into_os_string())];
+    let thread = VendorSessionHandle::create("codex", THREAD).expect("thread");
+    let limits = limits("30", "0.2");
+    let request = PanelCall {
+        cli: Cli::Codex,
+        model: "gpt-5.5",
+        effort: "high",
+        workdir: &dir,
+        prompt: "review",
+        session: Some(&thread),
+        limits: &limits,
+        output_dir: &out,
+        environment: &environment,
+        codex_env_key: false,
+        codex_baseline: PanelUsage::default(),
+    };
+    let (result, _elapsed) = run(&request, &Cancellation::new());
+    assert_eq!(result.outcome.as_str(), "failed", "{result:?}");
+    assert!(!result.outcome.starts_new_session());
+    let reason = result.outcome.reason();
+    assert!(reason.contains("spawn") && !reason.contains("signal"), "{reason}");
 }
 
 /// Acceptance 10: a resumed ask-mode chat keeps its history. Runs against

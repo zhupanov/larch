@@ -135,7 +135,6 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         result.outcome = Outcome::Stopped;
         return Ok(result);
     }
-    let error_text = ran.failed.clone().unwrap_or_else(|| ran.stderr.clone());
     let outcome = classify(&CallEnd {
         status: ran.status,
         timed_out: ran.timed_out,
@@ -144,7 +143,8 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         error_result,
         answer: &answer,
         usage,
-        error_text: &error_text,
+        error_text: &ran.stderr,
+        runner_error: ran.failed.as_deref(),
     });
     result.outcome = if outcome == Outcome::Answered {
         let expected = if call.cli == Cli::Cursor {
@@ -230,7 +230,6 @@ fn end_without_answer(call: &PanelCall<'_>, ran: &Ran, resumed: bool) -> Outcome
     if ran.status == Some(0) && !ran.timed_out && ran.failed.is_none() {
         return Outcome::NoSession;
     }
-    let error_text = ran.failed.clone().unwrap_or_else(|| ran.stderr.clone());
     classify(&CallEnd {
         status: ran.status.filter(|code| *code != 0).or(Some(1)),
         timed_out: ran.timed_out,
@@ -239,7 +238,8 @@ fn end_without_answer(call: &PanelCall<'_>, ran: &Ran, resumed: bool) -> Outcome
         error_result: true,
         answer: "",
         usage: PanelUsage::default(),
-        error_text: &error_text,
+        error_text: &ran.stderr,
+        runner_error: ran.failed.as_deref(),
     })
 }
 

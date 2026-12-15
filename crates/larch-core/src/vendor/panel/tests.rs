@@ -385,4 +385,30 @@ mod panel_tests {
         assert!(!Outcome::Stopped.earns_retry());
         assert!(!Outcome::Answered.earns_retry());
     }
+
+    #[test]
+    fn a_runner_error_is_failed_and_never_session_lost() {
+        let not_run = CallEnd {
+            status: None,
+            runner_error: Some("cannot spawn external process: No such file or directory"),
+            ..ended(0, true, "", "")
+        };
+        let outcome = classify(&not_run);
+        assert_eq!(
+            outcome,
+            Outcome::RunnerError {
+                detail: "cannot spawn external process: No such file or directory".to_owned(),
+            }
+        );
+        assert_eq!(outcome.as_str(), "failed");
+        assert!(!outcome.reason().contains("signal"), "{}", outcome.reason());
+        assert!(outcome.earns_retry());
+        assert!(!outcome.starts_new_session());
+        // A named error the CLI printed before the runner failed still wins.
+        let limited = CallEnd {
+            runner_error: Some("cannot wait for external process"),
+            ..ended(1, true, "", "HTTP 429")
+        };
+        assert_eq!(classify(&limited), Outcome::RateLimited);
+    }
 }
