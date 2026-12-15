@@ -282,6 +282,52 @@ A reformat step's issue holds one fenced `reformat` block of plain-word commands
 
 `clone --run <run> --step <step> [--prs <PR>[,<PR>...]] [--branch <name>]` gives one agent a fresh clone of a step in `<run>/steps/<step>/clones/<step>-<n>`, `n` the first number whose directory does not exist. The directory is claimed by creating it exclusively, so concurrent calls never share one, and `clone` never reuses or removes a clone; `clean` deletes it once the step merges. The step's PRs are its `mr` column, or `--prs` (change references of the run's forge). Each unmerged PR's branch is read from its source project, the fork for a fork PR; an unmerged PR whose source project the forge cannot name, as for a deleted fork, is refused with exit 1 before anything is cloned. The clone is of the last unmerged PR's source project, else the last PR's project, else the issue's; a step with no issue is refused. It is checked out at the last unmerged PR's branch, or with none at the project's default branch or `--branch`. Every other unmerged PR's branch is a local branch: tracking `origin` when its source project is the cloned project, else fetched untracked from a remote `project-<n>`, `n` counting the other projects in order of appearance, since git refuses some project names, such as `<owner>/x.lock`, as remote names. One branch name in two projects is refused, since a clone holds one. A merged PR is never fetched, and a PR closed without merging counts as unmerged. The output is tab-separated: `cloned <dir> <commit>`, then `pr <PR> <branch> <target> <head>` per PR in order, the head the clone's own and `-` for a merged PR.
 
+## Protocol 2 review: triage and settle
+
+Under protocol 2 (#9185), once a step's review round `n` has run, the owner triages every reviewer's findings into one numbered list. Its numbers are the step's finding numbers from then on. The owner marks each item `accepted` or `contested`, and only contested items are discussed. `settle` tallies the votes, so the owner never counts them. Under protocol 1 nothing calls `settle`.
+
+**The triage file.** The owner writes `<step dir>/triage-<n>.md`, logs phase `triage` with text `<n> accepted <a> contested <c>`, and posts the file on the step's first PR as a round file.
+
+```text
+heads: <each PR's head the reviews read, comma-separated, in the PRs' order>
+reviewers: <the reviewers that ran, space-separated>
+## <m>. accepted | contested: <one line>
+raised: <the findings' ids, <reviewer>-<i>, comma-separated>
+severity: blocking | not blocking
+fix <m>a (<the ids that proposed it>): <the fix, as proposed>
+fix <m>b (<ids>): <another reviewer's fix, where they differ>
+why: <for a contested item: the owner's reason, with the line or the rule that shows it>
+```
+
+- A finding's id `<reviewer>-<i>` is finding `i` of `findings-<n>-<reviewer>.md`. Every numbered finding of every reviewer's file is in exactly one item's `raised:` line.
+- `accepted` means the owner agrees: the item is fixed with its first fix at the triage's severity. `contested` means the owner disagrees, wants the fix or the severity changed, or the reviewers' proposals conflict.
+- **A panel round** has no reviewer's findings file. Its items are raised by the last check before it, `raised: check-<i>`, and its `reviewers:` line names the parties. Past the step's 3 review rounds, every blocking finding `i` of that check must be a `contested` item `i` raised by `check-<i>` alone.
+
+**A vote file**, `vote-<n>-<k>-<party>.md` for discussion round `k` (1 or 2), holds an optional `heads:` line, then one ballot per item open in that round:
+
+```text
+## <m>. keep | drop | amend <fix id> | amend new: <reason>
+severity: blocking | not blocking
+fix: <for amend new alone: the proposed fix>
+```
+
+A party whose call failed after its retry has a file holding `none: <why>` alone, after an optional `heads:` line.
+
+**`settle --dir <step dir> --round <n>`** reads `triage-<n>.md`, every `findings-<n>-<reviewer>.md`, the checks before a panel round, and the vote files of rounds 1 and 2, in one scan of the step directory. It reads nothing from the forge, so it behaves the same on GitHub and GitLab. Its rules:
+
+1. **Parties.** A round's expected parties are the triage's reviewers and the owner (`owner`). A party whose file is `none:` is no party of that round; parties are counted round by round. The owner is never `none:`.
+2. **A complete round.** A round decides only when every expected party has a file. Otherwise it decides nothing and is due again, so a successor owner calls only the parties with no file.
+3. **The threshold.** With `p` parties, a side wins with at least `p - 1` of them when `p` is 3 or more, and with all of them otherwise. `keep` and every `amend` count as fix. Fix-or-drop and the severity are each settled by the threshold. An item settles when drop wins, or when fix wins and the severity is settled too.
+4. **The second round, then a majority.** An item still open after round 1 goes to round 2. After round 2, a simple majority decides each count: fix when fix ballots are at least the drop ballots, blocking when blocking ballots are at least the not-blocking ones. A tie is fix and blocking, and its `how` is `tie`; otherwise it is `majority`. A fix wrongly kept costs one fix; a real fault wrongly dropped ships.
+5. **A settled item is frozen.** Its ballots in a later round are ignored, even ill-formed ones.
+6. **Which fix.** Only amendments name a fix: `amend <id>` names `<id>`, and `amend new` names `<m>.<k>.<party>`. The fix the most amendments name wins. With no amendment, the base fix wins: the triage fix with the most ids in its parentheses, then the first. With amendments tied at the most, the base fix wins when any ballot names it (a `keep`, or an amend of it); otherwise the tied fix the first party names wins, in the order owner, then the reviewers in the `reviewers:` line's order.
+7. **What an amend may name.** A triage alternative of that item (`<m><letter>`), or `<m>.<j>.<party>` where `j` is 1 or 2 and earlier than the current round, and that party voted `amend new` with a `fix:` line on item `m` in round `j`. The owner's own `amend new` may also be named in the same round, since the thread lists it before the panel votes. A zero-padded id such as `02.1.owner` is refused.
+8. **An outage.** When every reviewer's file of a round is `none:`, the owner's vote never decides alone. The stand-in `opus` votes, unless the triage names `opus`. With no stand-in file yet, `settle` prints `outage <k> opus due` and the round is incomplete. With its ballots it prints `outage <k> opus voted`, and `opus` is a party. When its file is `none:` too, or the triage names `opus`, it prints `outage <k> fix`: each open item settles fix with its base fix, at the triage's severity, `how` `tie`. Outside an outage the stand-in's ballots count for no one, but its `amend new` with a `fix:` line may be named later.
+
+**Output.** On success, exit 0 and one tab-separated line per item, in number order: `item <m> <fix|drop|open> <fix id or -> <blocking|not blocking|-> <how>`, where `how` is `accepted`, `agreed 1`, `agreed 2`, `majority`, `tie` or `open`. Then the outage lines, then `settled accepted <a> agreed <g> majority <j> tie <t> dropped <d> open <o>`, then `due discuss 1`, `due discuss 2` or `due compile`.
+
+**Refusals.** Exit 1, nothing on stdout, and every fault found on stderr: no triage; no reviewer, or a reviewer named twice or named `owner`; a findings file of a reviewer the `reviewers:` line doesn't name; a named reviewer with no findings file outside a panel round; the end path's panel missing an item for a blocking finding; an item numbered twice, of neither kind, or with no `raised:`, `severity:` or fix line; a fix line numbered for another item; a severity that is neither value; a raised id that is no finding of the round; a finding in no item or in two; a vote of no expected party; a `none:` with no reason, beside ballots, or for the owner; a complete round with no party; a missing ballot for an item open in its round; a ballot of no kind; a missing or unknown severity; an amend naming no alternative or an unknown one; an `amend new` with no `fix:` line; two ballots for one item; and a ballot for no contested item.
+
 ## The scheduler under protocol 2
 
 `next` is still a pure function of the run directory: the state and waiting tables, the `running` list, the `draining` marker, and two per-step files, a step's `script.lock` and the `handback-recorded` marker. It calls no forge, so it behaves the same on GitHub and GitLab. Under protocol 1 it prints exactly what [section 7](#7-the-scheduler-next) says. Under protocol 2 (#9162):
@@ -416,7 +462,7 @@ These calls and rules exist for protocol 2's landing (#9138), which wires them i
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 
