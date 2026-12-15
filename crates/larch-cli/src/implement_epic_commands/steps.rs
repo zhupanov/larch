@@ -681,6 +681,11 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
                 _ => value,
             };
             values.entry(key.to_owned()).or_insert(value);
+        } else {
+            // A `--set` of a built-in name this template doesn't use, such as
+            // the owner brief's `heads` for a fixer, is skipped like the
+            // built-in itself; any other unused key is still refused.
+            values.remove(key);
         }
     }
     if role.is_worker() && template.contains("{{clone}}") {
@@ -1209,7 +1214,28 @@ fn first_pr(run: &Run, step: &str) -> Result<String, String> {
         .ok_or_else(|| format!("step `{step}` has no PR"))
 }
 
-/// `round-post` under protocol 1, as version 58.
+/// The PR a protocol-1 `round-post` posts on: the state's first PR, or
+/// `--pr` (#9317) while the state lists none or lists that PR first. A step's
+/// owner opens its PR long before the session records the owner's hand-back.
+fn post_pr(run: &Run, step: &str, given: Option<&str>) -> Result<String, String> {
+    let Some(given) = given else {
+        return first_pr(run, step);
+    };
+    match run
+        .table()?
+        .get(step)
+        .ok_or_else(|| format!("step `{step}` is not in the state"))?
+        .mr
+        .first()
+    {
+        Some(first) if first != given => Err(format!(
+            "--pr {given} is not step `{step}`'s first PR {first}"
+        )),
+        _ => Ok(given.to_owned()),
+    }
+}
+
+/// `round-post` under protocol 1, as version 58, plus `--pr` (#9317).
 pub fn round_post(args: &RoundPostArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if !rounds::is_round_file_name(&args.file) {
@@ -1221,7 +1247,7 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         .ok_or_else(|| "round-post needs --what under protocol 1".to_owned())?;
     let content = read_file(&run.step_dir(&args.step)?.join(&args.file))?;
     let body = rounds::compose_comment(&args.step, &args.file, what, &content)?;
-    let pr = first_pr(&run, &args.step)?;
+    let pr = post_pr(&run, &args.step, args.pr.as_deref())?;
     with_forge(&run.epic(), async |forge, _| {
         forge
             .post_comment(&pr, &body)
@@ -1266,7 +1292,7 @@ pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
     })
 }
 
-fn log_anomaly(
+pub(super) fn log_anomaly(
     run: &Run,
     what: &str,
     place: &str,

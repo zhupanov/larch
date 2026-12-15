@@ -635,6 +635,7 @@ mod round_files_tests {
         use larch_core::implement_epic::{
             forge::{Comment, ForgeKind},
             rounds::compose_comment,
+            table::{StateTable, Step, StepKind, StepState},
         };
         use std::{fs, path::PathBuf};
 
@@ -738,6 +739,78 @@ mod round_files_tests {
         fn protocol_one_round_verbs_are_version_58s_on_the_fixture() {
             version_58(ForgeKind::GitHub);
             version_58(ForgeKind::GitLab);
+        }
+
+        fn post(run: &Run, pr: Option<&str>) -> Result<Vec<String>, String> {
+            round_post(&RoundPostArgs {
+                run: run.dir.clone(),
+                step: "s1".to_owned(),
+                file: "findings-1.md".to_owned(),
+                what: Some("findings".to_owned()),
+                pr: pr.map(str::to_owned),
+            })
+            .map(|outcome| outcome.lines)
+        }
+
+        /// #9317: a step's owner posts on its PR before the session records
+        /// the PR, and the state stays as it was.
+        fn first_pr_before_the_state_has_it(kind: ForgeKind) {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            world.forge.add_project(n.lib);
+            let first = format!("{}{}7", n.lib, n.change);
+            let other = format!("{}{}8", n.lib, n.change);
+            world.forge.add_change(&first, "one", "abcdef1");
+            world.forge.add_change(&other, "two", "abcdef2");
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.lib)));
+            step.state = StepState::Doing;
+            world
+                .run
+                .save_table(&StateTable::new(vec![step.clone()]))
+                .expect("table");
+            assert!(world.run.protocol().is_ok_and(|protocol| protocol == 1));
+            fs::write(
+                world.run.step_dir("s1").expect("dir").join("findings-1.md"),
+                "## 1. blocking: a\n",
+            )
+            .expect("findings");
+            let table = world.run.dir.join("state.tsv");
+            let before = fs::read(&table).expect("state");
+            let no_pr = post(&world.run, None).expect_err("no PR yet");
+            assert_eq!(no_pr, "step `s1` has no PR");
+            assert_eq!(
+                post(&world.run, Some(&first)).expect("posted"),
+                [format!("posted findings-1.md {first}")]
+            );
+            assert_eq!(fs::read(&table).expect("state"), before, "no table written");
+            assert_eq!(world.forge.state().changes[&first].comments.len(), 1);
+            assert_eq!(
+                post(&world.run, Some("not a pr")).expect_err("malformed"),
+                "`not a pr` is no PR reference"
+            );
+            step.mr = vec![first.clone()];
+            step.head = vec!["abcdef1".to_owned()];
+            step.state = StepState::Review;
+            world
+                .run
+                .save_table(&StateTable::new(vec![step]))
+                .expect("table");
+            let refused = post(&world.run, Some(&other)).expect_err("another PR");
+            assert!(refused.contains(&first), "{refused}");
+            assert_eq!(world.forge.state().changes[&other].comments.len(), 0);
+            for pr in [Some(first.as_str()), None] {
+                assert_eq!(
+                    post(&world.run, pr).expect("posted"),
+                    [format!("posted findings-1.md {first}")]
+                );
+            }
+            assert_eq!(world.forge.state().changes[&first].comments.len(), 3);
+        }
+
+        #[test]
+        fn protocol_one_round_post_takes_the_first_pr_before_the_state_has_it() {
+            first_pr_before_the_state_has_it(ForgeKind::GitHub);
+            first_pr_before_the_state_has_it(ForgeKind::GitLab);
         }
     }
 }

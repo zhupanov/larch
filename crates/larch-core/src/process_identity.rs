@@ -934,6 +934,98 @@ pub fn terminate_validated_process_group_with_policy(
     caller: &str,
     reason: &str,
 ) -> ValidationResult {
+    terminate_group(
+        host,
+        recorded,
+        policy,
+        &TerminateRequest {
+            log_path,
+            caller,
+            reason,
+            escalation: Escalation::Sleep(TERMINATE_ESCALATION_SLEEP),
+        },
+    )
+}
+
+/// Terminate a process group after validation under `policy`, sending KILL
+/// to what is left of it `grace` after the TERM.
+///
+/// Unlike [`terminate_validated_process_group_with_policy`], it stops
+/// waiting as soon as the group has no member, so a job that ends on its
+/// TERM costs no grace.
+#[must_use]
+pub fn terminate_validated_process_group_with_grace(
+    host: &dyn ProcessIdentityHost,
+    recorded: &RecordedProcessIdentity,
+    policy: ProcessIdentityValidationPolicy,
+    log_path: Option<&Path>,
+    caller: &str,
+    reason: &str,
+    grace: Duration,
+) -> ValidationResult {
+    terminate_group(
+        host,
+        recorded,
+        policy,
+        &TerminateRequest {
+            log_path,
+            caller,
+            reason,
+            escalation: Escalation::Poll(grace),
+        },
+    )
+}
+
+/// How long a termination waits between its TERM and its KILL.
+#[derive(Clone, Copy)]
+enum Escalation {
+    /// Always this long.
+    Sleep(Duration),
+    /// Up to this long, ending as soon as the group has no member.
+    Poll(Duration),
+}
+
+struct TerminateRequest<'a> {
+    log_path: Option<&'a Path>,
+    caller: &'a str,
+    reason: &'a str,
+    escalation: Escalation,
+}
+
+/// Wait between a TERM and the KILL escalation.
+fn escalation_wait(
+    host: &dyn ProcessIdentityHost,
+    recorded: &RecordedProcessIdentity,
+    escalation: Escalation,
+) {
+    match escalation {
+        Escalation::Sleep(delay) => host.sleep(delay),
+        Escalation::Poll(grace) => {
+            let deadline = host.monotonic_now().saturating_add(grace);
+            while host.monotonic_now() < deadline {
+                if collect_process_group_members_checked(host, recorded.pgid)
+                    .is_some_and(|members| members.is_empty())
+                {
+                    return;
+                }
+                host.sleep(TERMINATE_CONFIRM_POLL);
+            }
+        }
+    }
+}
+
+fn terminate_group(
+    host: &dyn ProcessIdentityHost,
+    recorded: &RecordedProcessIdentity,
+    policy: ProcessIdentityValidationPolicy,
+    request: &TerminateRequest<'_>,
+) -> ValidationResult {
+    let TerminateRequest {
+        log_path,
+        caller,
+        reason,
+        escalation,
+    } = *request;
     let validation = validate_process_identity_with_policy(host, recorded, policy);
     if !validation.ok && validation.reason != "missing-pid" {
         return validation;
@@ -982,7 +1074,7 @@ pub fn terminate_validated_process_group_with_policy(
         }
         return validation;
     }
-    host.sleep(TERMINATE_ESCALATION_SLEEP);
+    escalation_wait(host, recorded, escalation);
     let leader = validate_process_identity_with_policy(host, recorded, policy);
     if !leader.ok {
         if leader.reason == "missing-pid"
