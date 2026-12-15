@@ -13,14 +13,15 @@ use larch_core::implement_epic::{
     audit::{Costs, gather, is_session_key, parse_costs},
     bindings::transcript_id,
     cost::{
-        AgentRow, CheckpointLine, Pricing, StepFigures, cents, check_note, parse_context_line,
-        parse_drain, parse_trip_line, price_agents, prices_read_line, recorded_late_line,
-        render_agents, render_checkpoints, render_drains, render_session, session_rows,
-        transcript_line,
+        AgentRow, CheckpointLine, Pricing, Skills, StepFigures, cents, check_note,
+        parse_context_line, parse_drain, parse_trip_line, price_agents, prices_read_line,
+        recorded_late_line, render_agents, render_checkpoints, render_drains, render_session,
+        session_rows, transcript_line,
     },
     forge::Comment,
     settings::dollars,
     utc_now,
+    version::parse_skill_line,
 };
 use std::path::{Path, PathBuf};
 
@@ -108,8 +109,8 @@ struct Priced {
 }
 
 /// The costs comment's text: the session's tables from its transcripts,
-/// with the earlier row's skill and step figures, the earlier checkpoint
-/// lines, the drain, and the earlier context and tripwire lines kept.
+/// with the earlier rows' skills and step figures, the earlier checkpoint
+/// lines, the drain, and the earlier context, tripwire and skill lines kept.
 fn compose(
     key: &str,
     session: u32,
@@ -125,6 +126,15 @@ fn compose(
             .map_or_else(|| "-".to_owned(), Clone::clone)
     };
     let figures = StepFigures(FIGURES.map(cell));
+    let driver_skill = earlier
+        .and_then(|(costs, _)| {
+            costs
+                .session
+                .iter()
+                .find(|row| row.get("session").map(String::as_str) == Some(key))
+        })
+        .and_then(|row| row.get("skill"))
+        .map_or_else(|| "-".to_owned(), Clone::clone);
     let points: Vec<CheckpointLine> = earlier
         .into_iter()
         .flat_map(|(costs, _)| &costs.checkpoints)
@@ -157,7 +167,10 @@ fn compose(
             &priced.rows,
             priced.driver.as_ref(),
             &format!("session {session}"),
-            &cell("skill"),
+            Skills {
+                session: &cell("skill"),
+                loop_driver: &driver_skill,
+            },
             &figures,
             note,
         ),
@@ -167,7 +180,11 @@ fn compose(
     let kept = earlier
         .map_or("", |(_, text)| text.as_str())
         .lines()
-        .filter(|line| parse_context_line(line).is_some() || parse_trip_line(line).is_some())
+        .filter(|line| {
+            parse_context_line(line).is_some()
+                || parse_trip_line(line).is_some()
+                || parse_skill_line(line).is_some()
+        })
         .map(str::to_owned);
     let tagged = kept
         .chain([prices_read_line(&priced.read_date)])

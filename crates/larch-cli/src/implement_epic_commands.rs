@@ -22,6 +22,7 @@ mod round_files;
 mod rows;
 mod scripted;
 mod steps;
+pub mod version;
 mod watching;
 
 pub use rows::RowsArgs;

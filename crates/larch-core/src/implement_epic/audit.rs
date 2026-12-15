@@ -318,6 +318,8 @@ pub struct Costs {
     pub drains: Vec<BTreeMap<String, String>>,
     /// When `record-session` recorded the session from its transcripts.
     pub recorded_late: Option<String>,
+    /// The larch the session ran: version, projection and source (#9153).
+    pub skill: Option<[String; 3]>,
 }
 
 impl Costs {
@@ -516,7 +518,7 @@ pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
 }
 
 /// Read one line outside the agent rows: a driver, context, tripwire,
-/// transcript, prices, or `recorded-late` line; any other is bad.
+/// transcript, prices, `recorded-late`, or `skill` line; any other is bad.
 fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
     if line.trim().is_empty() || PRICE_PREFIXES.iter().any(|p| line.starts_with(p)) {
         return;
@@ -533,6 +535,8 @@ fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
         costs.prices_read = Some(date);
     } else if let Some(time) = parse_recorded_late_line(line) {
         costs.recorded_late = Some(time);
+    } else if let Some(skill) = super::version::parse_skill_line(line) {
+        costs.skill = Some(skill);
     } else {
         bad.push(line.to_owned());
     }
