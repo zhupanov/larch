@@ -6453,6 +6453,15 @@ clean_install_test = "clean-install-implement-epic-panel"
 
 [[commands]]
 domain = "implement-epic"
+verb = "reports"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9205
+migration_issue = 9205
+clean_install_test = "clean-install-implement-epic-reports"
+
+[[commands]]
+domain = "implement-epic"
 verb = "post-merge"
 machine_stdout = false
 owner = "rust"

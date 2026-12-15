@@ -241,6 +241,16 @@ mod gitlab_run_forge_tests {
         assert_eq!(view.merge_commit.as_deref(), Some("def5678"));
         assert_eq!(view.merge_base.as_deref(), Some("base123"));
         assert!(!view.not_ready);
+        // A merge GitLab is still carrying out (`locked`) reads as open.
+        for (state, read) in [
+            (GitLabState::Locked, ChangeState::Open),
+            (GitLabState::Opened, ChangeState::Open),
+            (GitLabState::Closed, ChangeState::Closed),
+        ] {
+            let mut other = request.clone();
+            other.state = state.clone();
+            assert_eq!(change_view("g/p!4", &other).state, read, "{state:?}");
+        }
         // Just marked ready: the flag is off, the status not yet recomputed.
         let stale: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
             "id": 1, "iid": 4, "project_id": 2, "title": "t", "state": "opened", "draft": false,

@@ -20,6 +20,7 @@ mod risk;
 mod round_post;
 mod rows;
 mod scheduler_v2;
+mod skill_reports;
 mod tables_v2;
 mod timeline;
 mod transcripts;

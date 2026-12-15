@@ -201,6 +201,36 @@ mod scheduler_v2_tests {
         op(world, "close", step);
     }
 
+    /// The skill step `k` merged its app and lib PRs: both merged on the
+    /// forge, which protocol 2's `skill-record` reads, and in its hand-back.
+    /// Returns the lines `skill-record` prints.
+    fn skill_merged(world: &World, kind: ForgeKind) -> Vec<String> {
+        let prs = [pr(kind, "app", 40), pr(kind, "lib", 41)];
+        let mut expected = Vec::new();
+        for pr in &prs {
+            world.forge.add_change(pr, "release", &sha('e'));
+            world
+                .forge
+                .state()
+                .changes
+                .get_mut(pr)
+                .expect("change")
+                .state = ChangeState::Merged;
+            expected.push(format!("mr {pr} merged https://forge.test/{pr}"));
+        }
+        let dir = world.run.step_dir("k").expect("dir");
+        std::fs::write(
+            dir.join("handback.md"),
+            format!(
+                "step: k\nfinished: yes\nmerged: {}\nwaiting: none\nstopped: none\nissues: none\n",
+                prs.join(",")
+            ),
+        )
+        .expect("handback");
+        expected.push("next close".to_owned());
+        expected
+    }
+
     fn state(world: &World, pr: &str) -> ChangeState {
         world.forge.state().changes.get(pr).expect("change").state
     }
@@ -285,22 +315,13 @@ mod scheduler_v2_tests {
             // waits for the whole skill step.
             finish(&world, "w", &pr(kind, "app", 13), &sha('c'));
             assert_eq!(next(&world), ["wait"]);
-            let dir = world.run.step_dir("k").expect("dir");
-            std::fs::write(
-                dir.join("handback.md"),
-                format!(
-                    "step: k\nfinished: yes\nmerged: {},{}\nwaiting: none\nstopped: none\nissues: none\n",
-                    pr(kind, "app", 40),
-                    pr(kind, "lib", 41)
-                ),
-            )
-            .expect("handback");
+            let expected = skill_merged(&world, kind);
             assert_eq!(
                 lines(steps::skill_record(&StepOnlyArgs {
                     run: world.run.dir.clone(),
                     step: "k".to_owned(),
                 })),
-                ["next close"]
+                expected
             );
             assert_eq!(next(&world), ["close k", "start g issue", "go"]);
             op(&world, "close", "k");
