@@ -11,7 +11,7 @@ mod epic_locks_tests {
     use crate::implement_epic_commands::{
         Run,
         bindings::set_test_var,
-        checkpoint::{CHANGED_FIVE_TIMES, checkpoint_with},
+        checkpoint::{CHANGED_FIVE_TIMES, checkpoint_with, write_failed},
         ledger::v2_loop_dir,
         locks::{
             EpicLocks, LoopStart, Processes, SystemProcesses, epic_lock_name, find_loop_process,
@@ -24,7 +24,7 @@ mod epic_locks_tests {
         forge::{Comment, ForgeKind},
         table::{StateTable, Step, StepKind},
     };
-    use larch_test_support::{BodyEdit, LostWrite};
+    use larch_test_support::{BodyEdit, CallHook, LostWrite};
     use std::{
         cell::Cell,
         collections::BTreeMap,
@@ -207,6 +207,65 @@ mod epic_locks_tests {
         assert_eq!(writes(&world), 0);
         assert_eq!(body(&world, kind), format!("Plan.\n{}", PERSON.repeat(5)));
         assert!(!locks(&world, kind).write.exists());
+    }
+
+    /// #9322: a forge that fails every body write, applying nothing, is
+    /// named as failing, with its last error, not as a changed description.
+    fn writes_fail(kind: ForgeKind) {
+        let world = world(kind);
+        world
+            .forge
+            .state()
+            .failing
+            .insert("write_epic_body".to_owned());
+        assert_eq!(
+            checkpoint(&world),
+            Err(write_failed("failed: write_epic_body returned 502"))
+        );
+        assert_eq!(writes(&world), 0);
+        assert_eq!(body(&world, kind), "Plan.\n");
+        assert!(!locks(&world, kind).write.exists());
+    }
+
+    /// #9322: server errors mixed with a changed read keep rule 4's refusal.
+    fn writes_fail_and_change(kind: ForgeKind) {
+        let world = world(kind);
+        {
+            let mut state = world.forge.state();
+            state.fail_times.insert("write_epic_body".to_owned(), 4);
+            state
+                .body_edits
+                .push_back(BodyEdit::Append(PERSON.to_owned()));
+        }
+        assert_eq!(checkpoint(&world), Err(CHANGED_FIVE_TIMES.to_owned()));
+        assert_eq!(writes(&world), 0);
+        assert_eq!(body(&world, kind), format!("Plan.\n{PERSON}"));
+    }
+
+    /// #9322: a server error whose read back finds another writer's body is
+    /// a change, not a failing forge.
+    fn write_fails_on_a_change(kind: ForgeKind) {
+        let world = world(kind);
+        let forge = world.forge.clone();
+        {
+            let mut state = world.forge.state();
+            state.failing.insert("write_epic_body".to_owned());
+            state.before.insert(
+                "write_epic_body".to_owned(),
+                CallHook(Box::new(move || {
+                    forge
+                        .state()
+                        .issues
+                        .get_mut(names(kind).epic)
+                        .expect("epic")
+                        .body
+                        .push_str(PERSON);
+                })),
+            );
+        }
+        assert_eq!(checkpoint(&world), Err(CHANGED_FIVE_TIMES.to_owned()));
+        assert_eq!(writes(&world), 0);
+        assert_eq!(body(&world, kind), format!("Plan.\n{PERSON}"));
     }
 
     /// Rule 3: a waiter fails past 300 seconds naming the holder's line; a
@@ -398,6 +457,9 @@ mod epic_locks_tests {
         epic_md_kept(kind);
         edit_kept(kind);
         changes_every_read(kind);
+        writes_fail(kind);
+        writes_fail_and_change(kind);
+        write_fails_on_a_change(kind);
         lock_waits(kind);
         interleaved(kind);
         guard_by_comment(kind);

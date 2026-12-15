@@ -9,6 +9,7 @@
 
 pub mod binding;
 mod bindings;
+mod carrying;
 mod checkpoint;
 mod cleaning;
 mod clone;
@@ -238,6 +239,10 @@ pub enum ImplementEpicCommand {
     WaitingShow(RunArgs),
     /// Check a continuation's form and keep it (section 20).
     Continuation(FileArgs),
+    /// Carry the step files a protocol-2 continuation names and print
+    /// `ahead` hand-backs (section 20).
+    #[command(name = "continuation-read")]
+    ContinuationRead(ContinuationReadArgs),
     /// Close the epic when everything is done and write the summary (section 20).
     Finish(FileArgs),
     /// Start the next session of the loop (section 19).
@@ -371,6 +376,14 @@ pub struct FileArgs {
 }
 
 #[derive(Args)]
+pub struct ContinuationReadArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    file: Option<PathBuf>,
+}
+
+#[derive(Args)]
 pub struct StartRunArgs {
     #[arg(long)]
     scratch: PathBuf,
@@ -482,10 +495,13 @@ pub struct BriefArgs {
     /// A round number for a fixer or checker, or a successor's number.
     #[arg(long)]
     number: Option<u32>,
-    /// A file whose text fills `{{context}}`.
+    /// A file whose text fills `{{context}}`, or the context line of
+    /// `{{note_line}}` or `{{context_line}}`; refused for a template with
+    /// none of them.
     #[arg(long)]
     context_file: Option<PathBuf>,
-    /// A file whose text fills `{{findings}}`.
+    /// A file whose text fills `{{findings}}`; refused for a template
+    /// without it.
     #[arg(long)]
     findings_file: Option<PathBuf>,
     /// `key=value` fills.
@@ -1076,6 +1092,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::WaitingSettle(args) => steps::waiting_settle(&args),
         C::WaitingShow(args) => waitlist::waiting_show(&args),
         C::Continuation(args) => steps::continuation(&args),
+        C::ContinuationRead(args) => carrying::read(&args.run, args.file.as_deref()),
         C::Finish(args) => checkpoint::finish(&args),
         C::LoopStart(args) => looping::start(&args),
         C::LoopEnd(args) => looping::end(&args),

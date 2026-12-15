@@ -8,14 +8,14 @@ mod operator_rules_tests {
     use crate::implement_epic_commands::{
         RuleArgs,
         locks::EpicLocks,
-        rule::{CHANGED_FIVE_TIMES, rule},
+        rule::{CHANGED_FIVE_TIMES, rule, write_failed},
     };
     use larch_core::implement_epic::{
         blocks::{self, parts},
         forge::ForgeKind,
         rules,
     };
-    use larch_test_support::{BodyEdit, LostWrite};
+    use larch_test_support::{BodyEdit, CallHook, LostWrite};
     use std::{fs, path::PathBuf};
 
     const PLAN: &str = "<!-- implement-epic:plan:begin -->\n| Step | Status | Issue | Blocked by | What |\n|---|---|---|---|---|\n<!-- implement-epic:plan:end -->\n";
@@ -201,6 +201,48 @@ mod operator_rules_tests {
         }
     }
 
+    /// #9322: a forge that fails every body write, applying nothing, is
+    /// named as failing, with its last error; a server error whose next read
+    /// finds another writer's body keeps the changed refusal.
+    fn writes_fail(kind: ForgeKind) {
+        let start = format!("Goal.\n\n{PLAN}{STATE}");
+        let world = world(kind, &start);
+        world
+            .forge
+            .state()
+            .failing
+            .insert("write_epic_body".to_owned());
+        assert_eq!(
+            rule(&args(&world, kind, RULE)),
+            Err(write_failed("failed: write_epic_body returned 502"))
+        );
+        assert_eq!(body(&world, kind), start);
+
+        let world = self::world(kind, &start);
+        let forge = world.forge.clone();
+        {
+            let mut state = world.forge.state();
+            state.failing.insert("write_epic_body".to_owned());
+            state.before.insert(
+                "write_epic_body".to_owned(),
+                CallHook(Box::new(move || {
+                    forge
+                        .state()
+                        .issues
+                        .get_mut(names(kind).epic)
+                        .expect("epic")
+                        .body
+                        .push_str("x\n");
+                })),
+            );
+        }
+        assert_eq!(
+            rule(&args(&world, kind, RULE)),
+            Err(CHANGED_FIVE_TIMES.to_owned())
+        );
+        assert_eq!(writes(&world), 0);
+    }
+
     /// A protocol-2 body of exactly `size` on `kind`'s forge: `prose`, then
     /// a state block whose table fills the rest.
     fn sized(prose: &str, size: usize) -> String {
@@ -287,6 +329,7 @@ mod operator_rules_tests {
         refusals(kind);
         changed_between(kind);
         read_back(kind);
+        writes_fail(kind);
         near_the_limit(kind);
         appended(kind);
     }

@@ -24,8 +24,20 @@ use larch_core::implement_epic::{
 use larch_core::{DescriptionWriter, check_shared_description_write};
 use std::path::PathBuf;
 
-/// The refusal after 5 reads that each found the description changed.
+/// The refusal after 5 tries of which at least one found the description
+/// changed.
 pub const CHANGED_FIVE_TIMES: &str = "the epic's description changed between the read and the write, 5 times: the epic is left as it is; run rule again";
+
+/// The refusal after 5 tries whose writes each failed on a server error or
+/// timeout and whose reads each found the description unchanged: the forge
+/// failing, not another writer. `last` is the last try's failure.
+#[must_use]
+pub fn write_failed(last: &str) -> String {
+    format!(
+        "the epic's description could not be written: {} tries failed ({last}); the epic is left as it is; run rule again",
+        limits::EPIC_WRITE_TRIES
+    )
+}
 
 pub fn rule(args: &RuleArgs) -> Verb {
     let text = match &args.file {
@@ -111,8 +123,16 @@ async fn tries(
 ) -> Result<(&'static str, Vec<String>), String> {
     let mut sent = false;
     let mut posted = Vec::new();
+    // Whether any try found the description changed, the last write
+    // failure, and the body a failed write was sent against.
+    let mut moved = false;
+    let mut failed = String::new();
+    let mut lost: Option<String> = None;
     for attempt in 0..=limits::EPIC_WRITE_TRIES {
         let before = read(forge, epic).await?;
+        if let Some(sent_on) = lost.take() {
+            moved |= sent_on != before;
+        }
         if rules::holds(&before, entry)? {
             return Ok((if sent { "written" } else { "there" }, Vec::new()));
         }
@@ -133,15 +153,19 @@ async fn tries(
             }
             // A changed body is made again on a new read; a lost answer is
             // told by that read.
-            Err(failure)
-                if matches!(
-                    failure.kind,
-                    FailureKind::Conflict | FailureKind::Timeout | FailureKind::Other
-                ) => {}
+            Err(failure) if failure.kind == FailureKind::Conflict => moved = true,
+            Err(failure) if matches!(failure.kind, FailureKind::Timeout | FailureKind::Other) => {
+                failed = failure.to_string();
+                lost = Some(before);
+            }
             Err(failure) => return Err(failure.to_string()),
         }
     }
-    Err(CHANGED_FIVE_TIMES.to_owned())
+    if moved {
+        Err(CHANGED_FIVE_TIMES.to_owned())
+    } else {
+        Err(write_failed(&failed))
+    }
 }
 
 /// Read the epic again and check the entry is whole in its section.

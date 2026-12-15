@@ -570,7 +570,7 @@ fn builtins(
     (round, next): (u32, u32),
     context: Option<&str>,
     protocol: u8,
-) -> [(&'static str, String); 14] {
+) -> [(&'static str, String); 15] {
     let context_line = context.map_or_else(String::new, |text| {
         format!("\n**Context**: {}", one_line(text))
     });
@@ -605,6 +605,7 @@ fn builtins(
             "note_line",
             format!("**The step's note**: {note}{context_line}"),
         ),
+        ("context_line", context_line),
         (
             "start_line",
             start_line(step, next, fix_round(dir), protocol),
@@ -650,14 +651,13 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     let context = args.context_file.as_deref().map(read_file).transpose()?;
     let context = sized_context(&run, args.size.as_deref(), context)?;
     let findings = args.findings_file.as_deref().map(read_file).transpose()?;
-    for (key, text) in [("context", &context), ("findings", &findings)] {
-        if let Some(text) = text {
-            brief::refuse_rewrite(text).map_err(|error| format!("{key}: {error}"))?;
-            if template.contains(&format!("{{{{{key}}}}}")) {
-                values.insert(key.to_owned(), text.clone());
-            }
-        }
-    }
+    place_files(
+        args,
+        &template,
+        context.as_deref(),
+        findings.as_deref(),
+        &mut values,
+    )?;
     let protocol = run.protocol()?;
     let names = super::file_names(&dir);
     let (number, own_line) = if role == brief::Role::Owner {
@@ -727,6 +727,52 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         "model opus".to_owned(),
         format!("prompt {}", brief::prompt_line(&path.display().to_string())),
     ]))
+}
+
+/// Puts the given context and findings texts into `values` for the slots
+/// the template has. A context the template has none of `{{context}}`,
+/// `{{note_line}}`, and `{{context_line}}` for, or findings with no
+/// `{{findings}}`, is refused, so a given file is never dropped without a
+/// word.
+///
+/// # Errors
+/// Refuses a text that asks for a history rewrite, and a text with no slot.
+fn place_files(
+    args: &BriefArgs,
+    template: &str,
+    context: Option<&str>,
+    findings: Option<&str>,
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let context_flag = if args.context_file.is_some() {
+        "--context-file"
+    } else {
+        "--size"
+    };
+    for (key, text, flag) in [
+        ("context", context, context_flag),
+        ("findings", findings, "--findings-file"),
+    ] {
+        if let Some(text) = text {
+            brief::refuse_rewrite(text).map_err(|error| format!("{key}: {error}"))?;
+            if template.contains(&format!("{{{{{key}}}}}")) {
+                values.insert(key.to_owned(), text.to_owned());
+            } else if key == "findings"
+                || !(template.contains("{{note_line}}") || template.contains("{{context_line}}"))
+            {
+                let slots = if key == "context" {
+                    "`{{context}}`, `{{note_line}}`, or `{{context_line}}`"
+                } else {
+                    "`{{findings}}`"
+                };
+                return Err(format!(
+                    "brief {flag}: the {} template has no {slots} to hold it",
+                    args.role
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The context text with protocol 2's `size: <words>` line first when
@@ -1764,7 +1810,131 @@ pub fn park(run: &Run, steps: &[String]) -> Result<(), String> {
 pub fn continuation(args: &FileArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let text = read_file(&args.file)?;
-    blocks::check_continuation(&text)?;
+    check_continuation_file(&run, &args.file, &text)?;
     run.write("continue.md", &text)?;
     Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
+}
+
+/// Check the continuation `text` of the file `file` as `continuation` does:
+/// by `run`'s protocol, held to the run when the file is in its directory.
+///
+/// # Errors
+/// Names the first fault.
+pub fn check_continuation_file(
+    run: &Run,
+    file: &Path,
+    text: &str,
+) -> Result<Vec<larch_core::implement_epic::continuation::Named>, String> {
+    let held = match (fs::canonicalize(file), fs::canonicalize(&run.dir)) {
+        (Ok(file), Ok(dir)) => file.starts_with(dir),
+        _ => false,
+    };
+    check_continuation_for(run, text, held)
+}
+
+/// Check a continuation as the run's protocol says: protocol 1's form, or
+/// protocol 2's form and step paths under this machine's run root, and,
+/// when `held`, rule 4's hold on the run (#9168). Gives the step paths it
+/// names (none under protocol 1).
+///
+/// # Errors
+/// Names the first fault.
+pub fn check_continuation_for(
+    run: &Run,
+    text: &str,
+    held: bool,
+) -> Result<Vec<larch_core::implement_epic::continuation::Named>, String> {
+    if run.protocol()? != 2 {
+        return blocks::check_continuation(text).map(|()| Vec::new());
+    }
+    let root = run
+        .dir
+        .parent()
+        .ok_or_else(|| format!("{} has no run root", run.dir.display()))?;
+    let mut roots = vec![root.display().to_string()];
+    if let Ok(canonical) = std::fs::canonicalize(root) {
+        roots.push(canonical.display().to_string());
+    }
+    let steps: Vec<String> = run
+        .table()?
+        .steps
+        .into_iter()
+        .map(|step| step.name)
+        .collect();
+    let named = larch_core::implement_epic::continuation::check(text, &roots, &steps)?;
+    if held {
+        held_to_run(run, &named)?;
+    }
+    Ok(named)
+}
+
+/// Protocol 2's rule 4: a continuation written in its run names every step
+/// under way and every hand-back recorded since the last checkpoint, and is
+/// written only once no owner the session started is still working.
+///
+/// # Errors
+/// Names every such step in one message.
+fn held_to_run(
+    run: &Run,
+    named: &[larch_core::implement_epic::continuation::Named],
+) -> Result<(), String> {
+    let table = run.table()?;
+    let run_dir = run
+        .dir
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let under_way = |name: &str| {
+        table
+            .get(name)
+            .is_some_and(|step| matches!(step.state, StepState::Doing | StepState::Review))
+    };
+    let is_named = |step: &str, whole: bool| {
+        named.iter().any(|path| {
+            path.run_dir == run_dir && path.step == step && (!whole || path.path.is_empty())
+        })
+    };
+    let since = checkpointed_since(run);
+    let mut faults = Vec::new();
+    for step in larch_core::implement_epic::table::parse_list(&run.read("running")) {
+        if under_way(&step) {
+            faults.push(format!("{step} is still running"));
+        }
+    }
+    for step in &table.steps {
+        let dir = run.dir.join("steps").join(&step.name);
+        if under_way(&step.name) && dir.is_dir() && !is_named(&step.name, true) {
+            faults.push(format!(
+                "{} is under way and its directory {} is not named",
+                step.name,
+                dir.display()
+            ));
+        }
+        let recorded = fs::metadata(dir.join(super::recording::RECORDED))
+            .and_then(|meta| meta.modified())
+            .ok();
+        if recorded.is_some_and(|when| when > since) && !is_named(&step.name, false) {
+            faults.push(format!(
+                "{}'s hand-back was recorded after the last checkpoint and is not named",
+                step.name
+            ));
+        }
+    }
+    if faults.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("held to its run: {}", faults.join("; ")))
+    }
+}
+
+/// The run's last confirmed checkpoint (`checkpointed`), else its start
+/// (`run.tsv`), else the epoch.
+fn checkpointed_since(run: &Run) -> std::time::SystemTime {
+    ["checkpointed", super::ledger::RUN_TSV]
+        .iter()
+        .find_map(|name| {
+            fs::metadata(run.dir.join(name))
+                .and_then(|meta| meta.modified())
+                .ok()
+        })
+        .unwrap_or(std::time::UNIX_EPOCH)
 }
