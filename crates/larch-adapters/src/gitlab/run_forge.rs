@@ -1054,11 +1054,12 @@ impl GitLabRunForge<'_> {
             .await
             .map_err(other)?;
         let request = larch_core::implement_epic::forge::body_write(&snapshot, before, after)?;
-        self.owner()
-            .apply(self.cancellation, &AUTHORIZATION, &request)
-            .await
-            .map(|_| ())
-            .map_err(larch_core::implement_epic::forge::body_write_failure)
+        larch_core::implement_epic::forge::body_write_outcome(self.owner().apply(
+            self.cancellation,
+            &AUTHORIZATION,
+            &request,
+        ))
+        .await
     }
 
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {

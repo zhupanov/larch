@@ -504,6 +504,17 @@ pub fn body_write_failure(error: crate::IssueMutationError) -> Failure {
     Failure::new(kind, error.to_string())
 }
 
+/// The outcome of a body write the issue-mutation owner applies, its refusal
+/// reported through [`body_write_failure`].
+///
+/// # Errors
+/// The owner's refusal, as [`body_write_failure`] reports it.
+pub async fn body_write_outcome<T>(
+    write: impl Future<Output = Result<T, crate::IssueMutationError>>,
+) -> Result<(), Failure> {
+    write.await.map(|_| ()).map_err(body_write_failure)
+}
+
 impl From<crate::epic_forge::ItemCloser> for Closer {
     fn from(closer: crate::epic_forge::ItemCloser) -> Self {
         match closer {
