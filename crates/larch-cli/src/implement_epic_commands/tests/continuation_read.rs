@@ -181,7 +181,23 @@ mod continuation_read_tests {
             fs::read_to_string(own.join("recorded.tsv")).expect("trimmed"),
             "abc/1\t/x\tagreed\t2020-01-01T00:00:00.000000000Z\n"
         );
+        // Replayed, the hand-back is recorded and the step is agreed.
+        let recorded =
+            crate::implement_epic_commands::recording::record(&r2, "s3", &own).expect("record");
+        assert_eq!(recorded.code, 0, "{:?}", recorded.lines);
+        let row = r2.table().expect("table");
+        assert_eq!(row.get("s3").expect("s3").state, StepState::Agreed);
+        let lines = read(&r2, &text).expect("after record");
+        assert!(
+            !lines.iter().any(|line| line.starts_with("ahead")),
+            "{lines:?}"
+        );
         // Written before the epic's last checkpoint: held by the state already.
+        fs::write(
+            own.join("handback.md"),
+            handback().replace("rounds: 1", "rounds: 2"),
+        )
+        .expect("another");
         fs::File::options()
             .write(true)
             .open(own.join("handback.md"))
