@@ -19,8 +19,8 @@ use larch_core::{
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
             Comment, EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
-            RebaseResult, RebaseWait, RepoSettings, Review, ReviewKind, SourceClone, SquashPolicy,
-            UpdateResult, cached_account,
+            RebaseResult, RebaseWait, RepoSettings, Resolution, Review, ReviewKind, SourceClone,
+            SquashPolicy, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -43,6 +43,8 @@ const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 const PAGES: usize = 10;
 /// The most changed files GitHub lists in a comparison.
 const COMPARE_FILES: usize = 300;
+/// The most sub-issues a GitHub issue may have.
+pub const SUB_ISSUE_LIMIT: u64 = 100;
 
 /// Trees read in one identity, by tree-ish.
 type Trees = BTreeMap<String, Value>;
@@ -153,6 +155,53 @@ pub fn status_title(title: &str, status: ChildStatus) -> String {
     }
 }
 
+/// What a REST issue came to: a closed one by its `state_reason` (none is
+/// completed), an open one by the Done title prefix.
+#[must_use]
+pub fn issue_resolution(title: &str, open: bool, reason: Option<&str>) -> Option<Resolution> {
+    if open {
+        return title
+            .starts_with(DONE_PREFIX)
+            .then_some(Resolution::Completed);
+    }
+    Some(match reason {
+        None | Some("completed") => Resolution::Completed,
+        Some("not_planned") => Resolution::NotPlanned,
+        Some("duplicate") => Resolution::Duplicate,
+        Some(_) => Resolution::Other,
+    })
+}
+
+/// A refused sub-issue add, typed as the child limit when the parent, read
+/// after the refusal, already has [`SUB_ISSUE_LIMIT`] sub-issues. GitHub's
+/// refusal is a plain 422, so the parent's `sub_issues_summary` tells it.
+#[must_use]
+pub fn child_limit(refusal: Failure, parent: &Value) -> Failure {
+    let total = parent
+        .pointer("/sub_issues_summary/total")
+        .and_then(Value::as_u64);
+    if refusal.kind == FailureKind::Rejected && total.is_some_and(|total| total >= SUB_ISSUE_LIMIT)
+    {
+        Failure::new(FailureKind::ChildLimit, refusal.detail)
+    } else {
+        refusal
+    }
+}
+
+/// The login of the actor of the last `closed` event, from an issue's
+/// events oldest first.
+#[must_use]
+pub fn closer_login(events: &[Value]) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .find(|event| text(event, "event") == "closed")
+        .and_then(|event| event.pointer("/actor/login"))
+        .and_then(Value::as_str)
+        .filter(|login| !login.is_empty())
+        .map(str::to_owned)
+}
+
 /// Map one REST issue to the run's view.
 #[must_use]
 pub fn issue_view(value: &Value) -> Issue {
@@ -172,6 +221,11 @@ pub fn issue_view(value: &Value) -> Issue {
         author: value.get("user").and_then(account),
         reference,
         status: title_status(&title, open),
+        resolution: issue_resolution(
+            &title,
+            open,
+            value.get("state_reason").and_then(Value::as_str),
+        ),
         title,
         body: text(value, "body"),
         open,
@@ -1090,13 +1144,25 @@ impl GitHubRunForge<'_> {
         let (repository, number) = parts(epic)?;
         let id = self.issue_id(issue).await?;
         let body = json!({"sub_issue_id": id});
-        self.json(
-            Method::Post,
-            &route(&repository, &format!("issues/{number}/sub_issues")),
-            Some(&body),
-        )
-        .await
-        .map(|_| ())
+        let refusal = match self
+            .json(
+                Method::Post,
+                &route(&repository, &format!("issues/{number}/sub_issues")),
+                Some(&body),
+            )
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(refusal) if refusal.kind == FailureKind::Rejected => refusal,
+            Err(other) => return Err(other),
+        };
+        match self
+            .get(&route(&repository, &format!("issues/{number}")))
+            .await
+        {
+            Ok(parent) => Err(child_limit(refusal, &parent)),
+            Err(_) => Err(refusal),
+        }
     }
 
     async fn remove_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {
@@ -1140,12 +1206,26 @@ impl GitHubRunForge<'_> {
     async fn closed_by(&self, issue: &str) -> Result<Option<Closer>, Failure> {
         let (repository, number) = parts(issue)?;
         let epic_forge = GitHubEpicForge::new(self.service, AUTHORIZATION);
-        let child = EpicChildRef::GitHub { repository, number };
+        let child = EpicChildRef::GitHub {
+            repository: repository.clone(),
+            number,
+        };
         let closer = epic_forge
             .closed_by(&child, self.cancellation)
             .await
             .map_err(|error| failure(FailureKind::Other, error.to_string()))?;
-        Ok(closer.map(Closer::from))
+        match closer.map(Closer::from) {
+            Some(Closer::Other(_)) => {
+                let events = self
+                    .pages(
+                        &route(&repository, &format!("issues/{number}/events")),
+                        None,
+                    )
+                    .await?;
+                Ok(Some(Closer::Other(closer_login(&events))))
+            }
+            other => Ok(other),
+        }
     }
 
     async fn create_issue(

@@ -43,6 +43,9 @@ pub enum FailureKind {
     Conflict,
     /// The request may need asking again.
     Timeout,
+    /// The forge refused to add a child because the epic is at its limit of
+    /// children (GitHub's 100 sub-issues). GitLab never returns it.
+    ChildLimit,
     Other,
 }
 
@@ -71,6 +74,7 @@ impl fmt::Display for Failure {
             FailureKind::Rejected => "rejected",
             FailureKind::Conflict => "conflict",
             FailureKind::Timeout => "timeout",
+            FailureKind::ChildLimit => "child limit",
             FailureKind::Other => "failed",
         };
         write!(
@@ -120,6 +124,18 @@ pub struct ChangeSize {
     pub deletions: u64,
 }
 
+/// What an issue came to, as the forge reports it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Resolution {
+    /// Closed as completed, or open with a Done status.
+    Completed,
+    /// Closed as won't-do.
+    NotPlanned,
+    Duplicate,
+    /// Closed with any other status.
+    Other,
+}
+
 /// An issue as read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Issue {
@@ -137,6 +153,10 @@ pub struct Issue {
     pub editor_trusted: bool,
     /// The author as the forge names it; `None` for a deleted account.
     pub author: Option<Account>,
+    /// How a closed issue was closed, or `Completed` for an open one with a
+    /// Done status; `None` for any other open issue, and for a closed one
+    /// whose close the forge does not describe.
+    pub resolution: Option<Resolution>,
 }
 
 /// A comment as read.
@@ -377,8 +397,9 @@ pub struct Branch {
 pub enum Closer {
     /// A merged PR or MR.
     Change(String),
-    /// A person or a direct push.
-    Other,
+    /// A person or a direct push, with the closer's login when the forge
+    /// gives one.
+    Other(Option<String>),
 }
 
 /// A head that lacks the base tip is behind even when the forge would merge
@@ -432,7 +453,7 @@ impl From<crate::epic_forge::ItemCloser> for Closer {
         match closer {
             crate::epic_forge::ItemCloser::ChangeRequest { reference } => Self::Change(reference),
             crate::epic_forge::ItemCloser::Commit { .. } | crate::epic_forge::ItemCloser::Other => {
-                Self::Other
+                Self::Other(None)
             }
         }
     }
@@ -450,7 +471,8 @@ pub trait RunForge: Send + Sync {
         after: &'a str,
     ) -> RunFuture<'a, ()>;
     fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>>;
-    /// Make `issue` a child of `epic`; a refusal names why.
+    /// Make `issue` a child of `epic`; a refusal names why, and one for the
+    /// epic's limit of children is [`FailureKind::ChildLimit`].
     fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
     /// Stop `issue` being a child of `epic`.
     fn remove_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()>;
@@ -458,6 +480,7 @@ pub trait RunForge: Send + Sync {
     fn read_issue<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Issue>;
     /// Move a child to To do, In progress, or closed (reopening it if needed).
     fn set_status<'a>(&'a self, issue: &'a str, status: ChildStatus) -> RunFuture<'a, ()>;
+    /// What closed `issue`; `None` while it is open.
     fn closed_by<'a>(&'a self, issue: &'a str) -> RunFuture<'a, Option<Closer>>;
     fn create_issue<'a>(
         &'a self,

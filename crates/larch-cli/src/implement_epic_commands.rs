@@ -122,6 +122,9 @@ pub enum ImplementEpicCommand {
     Checkpoint(CheckpointArgs),
     /// Sync the epic's child issues (section 18).
     Sync(RunArgs),
+    /// Reopen an issue a person or a push closed while its step was
+    /// unfinished, on the operator's word.
+    Reopen(ReopenArgs),
     /// Add a waiting row (section 21).
     #[command(name = "waiting-add")]
     WaitingAdd(WaitingAddArgs),
@@ -218,10 +221,11 @@ pub struct SplitArgs {
 pub struct StepArgs {
     #[arg(long)]
     run: PathBuf,
-    /// start, review, agreed, merged, close, already-done, give-up, or drop.
+    /// start, review, agreed, merged, close, already-done, give-up, or drop;
+    /// under protocol 2 also done.
     operation: String,
     step: String,
-    /// The PR of `already-done`.
+    /// The PR of `already-done`, or the one-line why of `done`.
     argument: Option<String>,
 }
 
@@ -494,6 +498,15 @@ pub struct CheckpointArgs {
 }
 
 #[derive(Args)]
+pub struct ReopenArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The step whose issue a person closed; required, as the operator's word.
+    #[arg(long)]
+    person: Option<String>,
+}
+
+#[derive(Args)]
 pub struct WaitingAddArgs {
     #[arg(long)]
     run: PathBuf,
@@ -629,6 +642,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Price(args) => watching::price(&args),
         C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
         C::Sync(args) => checkpoint::sync_verb(&args),
+        C::Reopen(args) => checkpoint::reopen(&args),
         C::WaitingAdd(args) => steps::waiting_add(&args),
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
         C::WaitingSettle(args) => steps::waiting_settle(&args),

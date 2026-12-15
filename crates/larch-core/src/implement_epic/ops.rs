@@ -17,6 +17,8 @@ pub enum Op {
     Merged,
     Close,
     AlreadyDone(String),
+    /// Protocol 2: done with no PR, for the one-line why its Done-when holds.
+    Done(String),
     GiveUp,
     Drop,
 }
@@ -44,6 +46,25 @@ impl Op {
         })
     }
 
+    /// Parse an operation as a run of `protocol` knows it: `done` is
+    /// protocol 2's, and its argument is a why of one line.
+    ///
+    /// # Errors
+    /// Names an unknown operation, a missing PR, or a blank or long why.
+    pub fn parse_for(name: &str, argument: Option<&str>, protocol: u8) -> Result<Self, String> {
+        if name != "done" || protocol != 2 {
+            return Self::parse(name, argument);
+        }
+        let why = argument.unwrap_or_default();
+        if why.trim().is_empty() {
+            return Err("done needs a why: where the Done-when holds".to_owned());
+        }
+        if why.contains(['\n', '\r']) {
+            return Err("the why of done is one line".to_owned());
+        }
+        Ok(Self::Done(why.trim().to_owned()))
+    }
+
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
@@ -53,6 +74,7 @@ impl Op {
             Self::Merged => "merged",
             Self::Close => "close",
             Self::AlreadyDone(_) => "already-done",
+            Self::Done(_) => "done",
             Self::GiveUp => "give-up",
             Self::Drop => "drop",
         }
@@ -62,7 +84,20 @@ impl Op {
     const fn finishes(&self) -> bool {
         matches!(
             self,
-            Self::Agreed | Self::Merged | Self::Close | Self::AlreadyDone(_) | Self::Drop
+            Self::Agreed
+                | Self::Merged
+                | Self::Close
+                | Self::AlreadyDone(_)
+                | Self::Done(_)
+                | Self::Drop
+        )
+    }
+
+    /// Whether the operation closes the step for good.
+    const fn closes(&self) -> bool {
+        matches!(
+            self,
+            Self::Close | Self::AlreadyDone(_) | Self::Done(_) | Self::Drop
         )
     }
 
@@ -171,7 +206,20 @@ pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
         (Op::Agreed, InReview) if !step.mr.is_empty() && !step.head.is_empty() => Agreed,
         (Op::Agreed, InReview) => return Err(format!("`{}` has no PR or head", step.name)),
         (Op::Merged, Agreed) => Merged,
-        (Op::Close, Merged | Agreed) => Done,
+        (Op::Done(_), _) if step.issue.is_none() => {
+            return Err(format!(
+                "`{}` has no issue: `close` is for steps without one",
+                step.name
+            ));
+        }
+        (Op::Done(_), _) if !step.mr.is_empty() => {
+            return Err(format!(
+                "`{}` has a PR of its own: it closes by `close` once that merges",
+                step.name
+            ));
+        }
+        // A retry of `done` finds the step done already.
+        (Op::Close, Merged | Agreed) | (Op::Done(_), Todo | Doing | Done) => Done,
         (Op::Close, Todo | Doing) if side_step => Done,
         (Op::AlreadyDone(_), Todo | Doing) if step.mr.is_empty() => Done,
         (Op::AlreadyDone(_), Todo | Doing) => {
@@ -216,7 +264,7 @@ pub fn apply(
     if op.finishes() {
         add(&mut lists.finished, name);
     }
-    if matches!(op, Op::Close | Op::AlreadyDone(_) | Op::Drop) {
+    if op.closes() {
         remove(&mut lists.running, name);
     }
     Ok(child_effect(table, name, op))
@@ -236,9 +284,8 @@ fn child_effect(table: &StateTable, name: &str, op: &Op) -> Effect {
         .filter(|step| step.name != name && !step.state.is_finished())
         .map(|step| step.name.as_str())
         .collect();
-    let closing = matches!(op, Op::Close | Op::AlreadyDone(_) | Op::Drop);
     let kept =
-        (closing && !others.is_empty()).then(|| format!("kept {issue} {}", others.join(",")));
+        (op.closes() && !others.is_empty()).then(|| format!("kept {issue} {}", others.join(",")));
     Effect {
         child: Some((issue, status)),
         kept,
@@ -460,6 +507,49 @@ mod tests {
         let effect = apply(&mut table, &mut lists, "b", &Op::Drop).expect("drop");
         assert_eq!(effect.kept.as_deref(), Some("kept o/r#1 a"));
         assert_eq!(ChildStatus::NotPlanned.as_str(), "not-planned");
+    }
+
+    #[test]
+    fn done_closes_a_step_with_an_issue_and_no_pr_under_protocol_two_only() {
+        assert_eq!(
+            Op::parse_for("done", Some("answered on the issue"), 1),
+            Err("unknown operation `done`".to_owned())
+        );
+        let done = Op::parse_for("done", Some(" answered on the issue "), 2).expect("done");
+        assert_eq!(done, Op::Done("answered on the issue".to_owned()));
+        assert_eq!(done.name(), "done");
+        for why in [None, Some(" "), Some("a\nb")] {
+            assert!(Op::parse_for("done", why, 2).is_err(), "{why:?}");
+        }
+        assert_eq!(Op::parse_for("start", None, 2).expect("start"), Op::Start);
+        let mut table = table();
+        let mut lists = RunLists::default();
+        let before = table.clone();
+        assert_eq!(
+            apply(&mut table, &mut lists, "a", &done),
+            Err("`a` has a PR of its own: it closes by `close` once that merges".to_owned())
+        );
+        let mut solo = StateTable::new(vec![
+            Step::new("x", StepKind::Issue, Some("o/r#4")),
+            Step::new("y", StepKind::Issue, None),
+        ]);
+        assert_eq!(
+            apply(&mut solo, &mut lists, "y", &done),
+            Err("`y` has no issue: `close` is for steps without one".to_owned())
+        );
+        assert_eq!(table, before);
+        let effect = apply(&mut table, &mut lists, "b", &done).expect("shared");
+        assert_eq!(effect.kept.as_deref(), Some("kept o/r#1 a"));
+        assert_eq!(
+            effect.child,
+            Some(("o/r#1".to_owned(), ChildStatus::InProgress))
+        );
+        let effect = apply(&mut solo, &mut lists, "x", &done).expect("done");
+        assert_eq!(effect.child, Some(("o/r#4".to_owned(), ChildStatus::Done)));
+        assert_eq!(effect.kept, None);
+        assert_eq!(solo.get("x").expect("x").state, StepState::Done);
+        assert_eq!(lists.finished, ["b", "x"]);
+        apply(&mut solo, &mut lists, "x", &done).expect("a retry finds it done");
     }
 
     #[test]

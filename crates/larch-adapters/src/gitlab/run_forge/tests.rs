@@ -386,4 +386,88 @@ mod gitlab_run_forge_tests {
             "only a description change must name its author"
         );
     }
+
+    fn work_item(widget: bool, status: Option<&str>, labels: &[&str]) -> GitLabWorkItem {
+        use larch_core::gitlab::{
+            GitLabLabel, GitLabLabelId, GitLabStatus, GitLabStatusId, GitLabWorkItemId,
+            GitLabWorkItemState, GitLabWorkItemType,
+        };
+        GitLabWorkItem {
+            id: GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id"),
+            iid: 1,
+            title: "Item".to_owned(),
+            state: GitLabWorkItemState::Closed,
+            updated_at: "2026-12-01T00:00:00Z".to_owned(),
+            confidential: false,
+            work_item_type: GitLabWorkItemType::Issue,
+            reference: None,
+            description: Some(String::new()),
+            has_status_widget: widget,
+            status: status.map(|name| GitLabStatus {
+                id: GitLabStatusId::parse("gid://gitlab/Status/1").expect("status id"),
+                name: name.to_owned(),
+            }),
+            has_hierarchy_widget: false,
+            parent: None,
+            labels: Some(
+                labels
+                    .iter()
+                    .map(|title| GitLabLabel {
+                        id: GitLabLabelId::parse("gid://gitlab/ProjectLabel/1").expect("label id"),
+                        title: (*title).to_owned(),
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    #[test]
+    fn a_closed_issue_reads_how_it_was_closed_from_its_status_or_labels() {
+        let lifecycle = GitLabLifecycleConfig::default();
+        let read = |item: &GitLabWorkItem, open: bool| work_item_resolution(item, &lifecycle, open);
+        for (status, closed, open) in [
+            (
+                Some("Done"),
+                Some(Resolution::Completed),
+                Some(Resolution::Completed),
+            ),
+            (Some("Won't do"), Some(Resolution::NotPlanned), None),
+            (Some("Won\u{2019}t do"), Some(Resolution::NotPlanned), None),
+            (Some("Duplicate"), Some(Resolution::Duplicate), None),
+            (Some("To do"), Some(Resolution::Other), None),
+            (None, Some(Resolution::Completed), None),
+        ] {
+            let item = work_item(true, status, &["larch::implementing"]);
+            assert_eq!(read(&item, false), closed, "{status:?}");
+            assert_eq!(read(&item, true), open, "{status:?}");
+        }
+        for (labels, closed, open) in [
+            (
+                &["larch::done"][..],
+                Some(Resolution::Completed),
+                Some(Resolution::Completed),
+            ),
+            (&["larch::implementing"][..], Some(Resolution::Other), None),
+            (&["bug"][..], Some(Resolution::Completed), None),
+        ] {
+            let item = work_item(false, None, labels);
+            assert_eq!(read(&item, false), closed, "{labels:?}");
+            assert_eq!(read(&item, true), open, "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn a_person_close_names_the_last_closer() {
+        let events: Vec<GitLabStateEvent> = serde_json::from_value(serde_json::json!([
+            {"id": 1, "state": "closed", "user": {"id": 2, "username": "bob"}},
+            {"id": 2, "state": "reopened", "user": {"id": 3, "username": "ann"}},
+            {"id": 3, "state": "closed", "user": {"id": 4, "username": "alice"}}
+        ]))
+        .expect("events");
+        assert_eq!(closer_username(&events).as_deref(), Some("alice"));
+        let anonymous: Vec<GitLabStateEvent> =
+            serde_json::from_value(serde_json::json!([{"id": 1, "state": "closed"}]))
+                .expect("events");
+        assert_eq!(closer_username(&anonymous), None);
+    }
 }

@@ -475,7 +475,7 @@ mod v58_fixture_tests {
                 };
                 let closer = match &issue.closer {
                     None => Value::Null,
-                    Some(Closer::Other) => json!("other"),
+                    Some(Closer::Other(_)) => json!("other"),
                     Some(Closer::Change(url)) => json!({ "change": url }),
                 };
                 (
@@ -548,7 +548,7 @@ mod v58_fixture_tests {
             };
             let closer = match &issue["closer"] {
                 Value::Null => None,
-                Value::String(_) => Some(Closer::Other),
+                Value::String(_) => Some(Closer::Other(None)),
                 change => Some(Closer::Change(text(&change["change"]))),
             };
             state.issues.insert(
@@ -571,6 +571,7 @@ mod v58_fixture_tests {
                     author: Some(run_account()),
                     edits: Vec::new(),
                     edits_unreadable: false,
+                    resolution: None,
                 },
             );
         }
