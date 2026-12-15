@@ -16,7 +16,7 @@ mod scheduler_v2_tests {
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
-        draft::{PARALLEL_TSV, malformed_parallel},
+        draft::{PARALLEL_TSV, malformed_parallel, parallel_twice},
         forge::{ChangeState, ForgeKind},
         landing::{Change, FileChange, lock_line},
         ops::add,
@@ -619,13 +619,28 @@ mod scheduler_v2_tests {
             // `next` caps at the smaller number and never stops on a line.
             world.run.write(PARALLEL_TSV, &saved).expect("saved");
             assert_eq!(next(&world), ["start w1 issue", "go"]);
+            assert_eq!(
+                steps::parallel_caps(&world.run).1,
+                [
+                    format!("next: warning: {}", parallel_twice(n.app)),
+                    format!(
+                        "next: warning: {}",
+                        malformed_parallel(&format!("Parallel: {} 1*2", n.lib))
+                    ),
+                ]
+            );
+            let malformed = format!("Parallel: {} 1*2", n.app);
             world
                 .run
-                .write(PARALLEL_TSV, &format!("Parallel: {} 1*2\n", n.app))
+                .write(PARALLEL_TSV, &format!("{malformed}\n"))
                 .expect("malformed");
             assert_eq!(
                 next(&world),
                 ["start w1 issue", "start w2 issue", "start w3 issue", "go"]
+            );
+            assert_eq!(
+                steps::parallel_caps(&world.run).1,
+                [format!("next: warning: {}", malformed_parallel(&malformed))]
             );
 
             // Protocol 1 reads no line.

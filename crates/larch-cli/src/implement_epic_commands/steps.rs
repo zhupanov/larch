@@ -365,9 +365,9 @@ pub fn next(run: &Run) -> Verb {
     }
     let settings = Run::settings()?;
     let caps = if table.protocol == 2 {
-        let (caps, warnings) = draft::read_parallel(&run.read(draft::PARALLEL_TSV));
+        let (caps, warnings) = parallel_caps(run);
         for warning in warnings {
-            eprintln!("next: warning: {warning}");
+            eprintln!("{warning}");
         }
         caps
     } else {
@@ -385,6 +385,17 @@ pub fn next(run: &Run) -> Verb {
         caps: &caps,
     })?;
     Ok(Outcome::ok(lines))
+}
+
+/// The caps protocol 2's `next` reads from the saved `Parallel:` lines, and
+/// the stderr lines it prints for their faults.
+pub fn parallel_caps(run: &Run) -> (BTreeMap<String, usize>, Vec<String>) {
+    let (caps, warnings) = draft::read_parallel(&run.read(draft::PARALLEL_TSV));
+    let warnings = warnings
+        .into_iter()
+        .map(|warning| format!("next: warning: {warning}"))
+        .collect();
+    (caps, warnings)
 }
 
 /// The step-directory marker of a recorded hand-back (protocol 2): `record`
