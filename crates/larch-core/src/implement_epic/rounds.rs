@@ -109,8 +109,10 @@ fn longest_backtick_run(text: &str) -> usize {
 }
 
 /// Read one comment back: its file name and the fenced content, if it is a
-/// well-formed round-file comment for `step`. A blank line between the line
-/// saying what it is and the fence (protocol 2's) is allowed.
+/// well-formed round-file comment for `step`.
+///
+/// A blank line between the line saying what it is and the fence (protocol
+/// 2's) is allowed.
 #[must_use]
 pub fn parse_comment(step: &str, body: &str) -> Option<(String, String)> {
     let mut lines = body.split_inclusive('\n');
@@ -291,9 +293,11 @@ fn is_key_line(line: &str) -> bool {
     })
 }
 
-/// Whether a session file is in its form: a first line holding a session id,
-/// a run of 8 or more letters, digits, `-` and `_` with a digit in it, so an
-/// error text such as "Reviewer session unavailable" is not taken for one.
+/// Whether a session file is in its form: a first line holding a session id.
+///
+/// The id is a run of 8 or more letters, digits, `-` and `_` with a digit in
+/// it, so an error text such as "Reviewer session unavailable" is not taken
+/// for one.
 #[must_use]
 pub fn session_in_form(text: &str) -> bool {
     text.lines().next().is_some_and(|line| {
