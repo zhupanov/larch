@@ -694,11 +694,7 @@ pub fn keep_next_phase(
     let path = dir.join("next-phase");
     match next {
         Some(next) if verdict == Verdict::More => super::write_atomic(&path, &next.render_file()),
-        _ => match fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("{}: {error}", path.display())),
-        },
+        _ => larch_adapters::remove_file_if_present(&path),
     }
 }
 
