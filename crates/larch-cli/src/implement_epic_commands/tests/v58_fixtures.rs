@@ -445,6 +445,8 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
                 author: text(&comment["author"]),
                 trusted: comment["trusted"].as_bool().expect("trusted"),
                 body: text(&comment["body"]),
+                created_at: String::new(),
+                system: false,
             })
             .collect()
     }
@@ -619,6 +621,9 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
                     checking: false,
                     source_project: Some(text(&change["project"])),
                     size: None,
+                    merge_base_head: None,
+                    title: String::new(),
+                    description: String::new(),
                 },
             );
         }

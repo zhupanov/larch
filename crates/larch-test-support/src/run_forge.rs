@@ -75,6 +75,11 @@ pub struct FakeChange {
     pub mergeable: Mergeability,
     pub queue: bool,
     pub merge_base: Option<String>,
+    /// The head the forge reports `merge_base` for; `None` reads as the
+    /// change's own `head`.
+    pub merge_base_head: Option<String>,
+    pub title: String,
+    pub description: String,
     pub comments: Vec<Comment>,
     /// GitLab's `squash` and `squash_on_merge`; `None` on GitHub.
     pub squash: Option<bool>,
@@ -327,6 +332,9 @@ impl FakeRunForge {
                 mergeable: Mergeability::Clean,
                 queue: false,
                 merge_base: Some("ba5e000".to_owned()),
+                merge_base_head: None,
+                title: String::new(),
+                description: String::new(),
                 comments: Vec::new(),
                 squash,
                 squash_on_merge: squash,
@@ -495,6 +503,14 @@ impl FakeRunForge {
             mergeable: change.mergeable.clone(),
             queue: change.queue,
             merge_base: change.merge_base.clone(),
+            merge_base_head: change.merge_base.as_ref().map(|_| {
+                change
+                    .merge_base_head
+                    .clone()
+                    .unwrap_or_else(|| change.head.clone())
+            }),
+            title: change.title.clone(),
+            description: change.description.clone(),
             squash: change.squash,
             squash_on_merge: change.squash_on_merge,
             checking: change.checking,
@@ -998,9 +1014,16 @@ impl RunForge for FakeRunForge {
             return boxed(Err(failure));
         }
         let mut state = self.state();
+        // As the bindings do, a forge's own system notes are left out.
         boxed(
             Self::comments_of(&mut state, target)
-                .map(|comments| comments.clone())
+                .map(|comments| {
+                    comments
+                        .iter()
+                        .filter(|comment| !comment.system)
+                        .cloned()
+                        .collect()
+                })
                 .ok_or_else(|| not_found(target)),
         )
     }
@@ -1016,6 +1039,8 @@ impl RunForge for FakeRunForge {
                 author: "run-bot".to_owned(),
                 trusted: true,
                 body: body.to_owned(),
+                created_at: String::new(),
+                system: false,
             });
             state.calls.push(format!("comment {target}"));
             drop(state);

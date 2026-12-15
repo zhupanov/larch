@@ -318,7 +318,23 @@ mod gitlab_run_forge_tests {
         assert_eq!(view.state, ChangeState::Merged);
         assert_eq!(view.merge_commit.as_deref(), Some("def5678"));
         assert_eq!(view.merge_base.as_deref(), Some("base123"));
+        assert_eq!(view.merge_base_head, None, "the diff refs name no head");
+        assert_eq!((view.title.as_str(), view.description.as_str()), ("t", ""));
         assert!(!view.not_ready);
+        let mut described = request.clone();
+        described.description = Some("Why.".to_owned());
+        described.diff_refs = Some(larch_core::gitlab::GitLabDiffRefs {
+            base_sha: Some("base123".to_owned()),
+            head_sha: Some("old5678".to_owned()),
+            start_sha: None,
+        });
+        let view = change_view("g/p!4", &described);
+        assert_eq!(view.description, "Why.");
+        assert_eq!(
+            view.merge_base_head.as_deref(),
+            Some("old5678"),
+            "the merge base is reported for the diff refs' head, which can lag"
+        );
         // A merge GitLab is still carrying out (`locked`) reads as open.
         for (state, read) in [
             (GitLabState::Locked, ChangeState::Open),

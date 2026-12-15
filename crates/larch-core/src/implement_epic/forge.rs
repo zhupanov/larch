@@ -167,6 +167,13 @@ pub struct Comment {
     /// The author has write access to the repository.
     pub trusted: bool,
     pub body: String,
+    /// When it was written, as the forge gives it; empty where it gives none
+    /// (a GitLab epic's note).
+    pub created_at: String,
+    /// The forge's own note of an event, not a person's comment (GitLab's
+    /// `system`). The bindings leave these out of `comments`; a reader of a
+    /// comment list skips any that carries it.
+    pub system: bool,
 }
 
 /// A PR's or MR's state.
@@ -251,6 +258,14 @@ pub struct ChangeRequest {
     pub queue: bool,
     /// The merge base of the head and its target, when the forge reports it.
     pub merge_base: Option<String>,
+    /// The head the forge reported `merge_base` for: GitHub's compare of
+    /// the target with `head`, GitLab's `diff_refs.head_sha`, which can lag a
+    /// push. A merge base for another head than `head` is not this head's.
+    pub merge_base_head: Option<String>,
+    /// The title, as written.
+    pub title: String,
+    /// The description, as written; empty for none.
+    pub description: String,
     /// The change's own squash flag (GitLab `squash`); `None` on GitHub.
     pub squash: Option<bool>,
     /// Whether the forge would squash it on merge (GitLab

@@ -61,6 +61,8 @@ mod round_files_tests {
                 author: author.to_owned(),
                 trusted: true,
                 body: compose_comment("s1", file, "x", content).expect("body"),
+                created_at: String::new(),
+                system: false,
             });
     }
 
@@ -703,6 +705,8 @@ mod round_files_tests {
                         author: author.to_owned(),
                         trusted,
                         body: compose_comment("s2", file, "x", text).expect("body"),
+                        created_at: String::new(),
+                        system: false,
                     });
             }
             let later = session(&world, n.epic, "b");

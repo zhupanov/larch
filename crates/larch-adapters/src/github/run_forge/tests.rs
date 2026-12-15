@@ -424,6 +424,7 @@ mod github_run_forge_tests {
                         "labels": [], "html_url": "u"
                     }).to_string()),
                     ("GET", "/repos/o/r/pulls/7") => (200, json!({
+                        "title": "Fix it", "body": "Why.",
                         "state": "open", "merged": false, "head": {"sha": "abc1234", "ref": "b", "repo": null},
                         "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
                     }).to_string()),
@@ -501,6 +502,15 @@ mod github_run_forge_tests {
             "the base is ahead of the head"
         );
         assert_eq!(change.merge_base.as_deref(), Some("base123"));
+        assert_eq!(
+            change.merge_base_head.as_deref(),
+            Some("abc1234"),
+            "the compare is of the head read"
+        );
+        assert_eq!(
+            (change.title.as_str(), change.description.as_str()),
+            ("Fix it", "Why.")
+        );
         assert_eq!(
             change.source_project, None,
             "a deleted fork's source is unknown, not the target"
@@ -1189,6 +1199,7 @@ mod github_run_forge_tests {
         let comment = |issue: u64| {
             json!({
                 "id": 41, "body": "part", "author_association": "MEMBER",
+                "created_at": "2026-12-01T10:00:00Z",
                 "user": {"login": "run-bot"},
                 "issue_url": format!("https://api.github.com/repos/o/r/issues/{issue}"),
             })
@@ -1224,6 +1235,10 @@ mod github_run_forge_tests {
                 read.body.as_str()
             ),
             ("41", "run-bot", true, "part")
+        );
+        assert_eq!(
+            (read.created_at.as_str(), read.system),
+            ("2026-12-01T10:00:00Z", false)
         );
         assert_eq!(
             forge.read_comment("o/r#7", "41").await,

@@ -111,6 +111,10 @@ fn comment_view(comment: &Value) -> Comment {
             .to_owned(),
         trusted: TRUSTED_ASSOCIATIONS.contains(&text(comment, "author_association").as_str()),
         body: text(comment, "body"),
+        created_at: text(comment, "created_at"),
+        // An issue's comments route holds people's comments only; its
+        // events are another route.
+        system: false,
     }
 }
 
@@ -886,6 +890,14 @@ impl<'a> GitHubRunForge<'a> {
             .get(&route(&repository, &format!("compare/{base}...{head}")))
             .await
             .ok();
+        // The compare is of `head` itself, so its merge base is that head's.
+        let merge_base = compare.as_ref().and_then(|compare| {
+            compare
+                .pointer("/merge_base_commit/sha")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+        let merge_base_head = merge_base.as_ref().map(|_| head.clone());
         Ok((
             ChangeRequest {
                 reference: reference.to_owned(),
@@ -919,12 +931,10 @@ impl<'a> GitHubRunForge<'a> {
                         .is_some_and(|behind| behind > 0),
                 ),
                 queue,
-                merge_base: compare.and_then(|compare| {
-                    compare
-                        .pointer("/merge_base_commit/sha")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                }),
+                merge_base,
+                merge_base_head,
+                title: text(&value, "title"),
+                description: text(&value, "body"),
                 squash: None,
                 squash_on_merge: None,
                 checking: false,
