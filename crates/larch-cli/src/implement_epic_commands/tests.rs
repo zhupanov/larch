@@ -30,6 +30,7 @@ mod round_post;
 mod rows;
 mod scheduler_v2;
 mod settle;
+mod show;
 mod skill_reports;
 mod skill_version;
 mod tables_v2;

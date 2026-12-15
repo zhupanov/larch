@@ -101,6 +101,58 @@ mod blocks_tests {
         assert_eq!(plan_status(StepState::Done), "Done");
     }
 
+    /// #9164: `<step>:agreed` is placed as `<step>`, and a cycle is found
+    /// though the rows are still placed in table order.
+    #[test]
+    fn an_agreed_blocker_places_like_its_step_and_a_cycle_is_found() {
+        let mut s1 = Step::new("s1", StepKind::Issue, Some("o/r#1"));
+        s1.note = "first".to_owned();
+        let mut s3 = Step::new("s3", StepKind::Issue, Some("o/r#3"));
+        s3.blocked_by = vec!["s2:agreed".to_owned()];
+        let s2 = Step::new("s2", StepKind::Issue, Some("o/r#2"));
+        let mut table = StateTable::new(vec![s1, s3, s2]);
+        table.protocol = 2;
+        let none = BTreeMap::new();
+        let order = |table: &StateTable| -> Vec<String> {
+            plan_rows(table, &none, &none)
+                .into_iter()
+                .map(|row| row.step)
+                .collect()
+        };
+        assert_eq!(order(&table), ["s1", "s2", "s3"]);
+        assert!(!plan_cycle(&table));
+        assert_eq!(
+            plan_rows(&table, &none, &none)[2].blocked_by,
+            "s2:agreed",
+            "the cell keeps the reference as written"
+        );
+
+        table.steps[2].blocked_by = vec!["s3".to_owned()];
+        assert!(plan_cycle(&table));
+        assert_eq!(order(&table), ["s1", "s3", "s2"]);
+        // A dropped step leaves the cycle.
+        table.steps[1].state = StepState::Dropped;
+        assert!(!plan_cycle(&table));
+    }
+
+    /// #9164: the What a body already gives: its plan block's rows less
+    /// those still marked with their note; before the first checkpoint, its
+    /// own `Step` table's.
+    #[test]
+    fn known_what_reads_the_plan_block_or_the_plans_own_table() {
+        let own = "| Step | Issue | What |\n|---|---|---|\n| s1 | o/r#1 | Parse it |\n";
+        assert_eq!(known_what(own)["s1"], "Parse it");
+        assert!(known_what("").is_empty());
+        let plan = "| Step | Status | Issue | Blocked by | What |\n|---|---|---|---|---|\n| s1 | Todo | o/r#1 | - | Parse \\| it |\n| s2 | Todo | o/r#2 | - | later (the note: no title yet) |\n";
+        let body = write_block(own, "plan", Some(plan)).expect("plan");
+        let what = known_what(&body);
+        assert_eq!(what.len(), 1, "{what:?}");
+        assert_eq!(what["s1"], "Parse | it");
+        // A state block with no plan block: no What, as the checkpoint reads it.
+        let state = write_block("Goal.\n", "state", Some("S")).expect("state");
+        assert!(known_what(&format!("{state}{own}")).is_empty());
+    }
+
     #[test]
     fn the_first_checkpoint_replaces_the_plans_own_step_table() {
         let body = "Intro\n\n| Step | Issue | What |\n|---|---|---|\n| `1` | o/r#1 | Do it |\n| 2 | o/r#2 | Then |\n\nAfter\n";

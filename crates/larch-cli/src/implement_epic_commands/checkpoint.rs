@@ -210,7 +210,7 @@ fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
     Ok(())
 }
 
-fn durable(run: &Run) -> Result<DurableState, String> {
+pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
     Ok(DurableState {
         table: run.table()?,
         waiting: run.waiting()?,
@@ -218,6 +218,17 @@ fn durable(run: &Run) -> Result<DurableState, String> {
         moved: run.moved()?,
         no_skill_steps: run.exists("no-skill-steps"),
     })
+}
+
+/// The run's session key and when the session started, as its key begins.
+///
+/// # Errors
+/// Refuses a key that does not begin with its start time.
+pub(super) fn session_start(run: &Run) -> Result<(String, String), String> {
+    let (_, key) = run.session();
+    let started = blocks::key_started(&key)
+        .ok_or_else(|| format!("the session key `{key}` does not begin with its start time"))?;
+    Ok((key, started))
 }
 
 /// The new body: the three blocks rewritten, everything else kept.
@@ -236,18 +247,13 @@ async fn compose_body(
     }
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
-    let (base, previous, what) = if first {
-        let what = blocks::plan_table(body).map_or_default(|(_, rows)| rows);
-        (blocks::take_plan_table(body), Vec::new(), what)
+    let what = blocks::known_what(body);
+    let (base, previous) = if first {
+        (blocks::take_plan_table(body), Vec::new())
     } else {
         let previous =
             blocks::read_block(body, "plan").map_or_default(|text| blocks::parse_plan(&text));
-        let what = previous
-            .iter()
-            .filter(|row| !row.what.ends_with("(the note: no title yet)"))
-            .map(|row| (row.step.clone(), row.what.clone()))
-            .collect();
-        (body.to_owned(), previous, what)
+        (body.to_owned(), previous)
     };
     let mut titles = BTreeMap::new();
     for step in state
@@ -262,21 +268,21 @@ async fn compose_body(
             titles.insert(issue.clone(), item.title);
         }
     }
-    let rows = blocks::plan_rows(&state.table, &what, &titles);
+    let rendered = blocks::render_blocks(
+        &state,
+        protocol,
+        &Identity::running().version,
+        writer,
+        &what,
+        &titles,
+    );
+    let rows = rendered.rows;
     let mut changes = blocks::plan_changes(&previous, &rows);
     if first {
         changes.insert(0, "first checkpoint".to_owned());
     }
-    let mut updated = blocks::write_block(&base, "plan", Some(&blocks::render_plan(&rows)))?;
-    let mut content = if protocol == 2 {
-        blocks::render_state_written(&state, &Identity::running().version)
-    } else {
-        blocks::render_state_for(&state, protocol)
-    };
-    if let Some(line) = writer {
-        content = format!("{line}\n{content}");
-    }
-    updated = blocks::write_block(&updated, "state", Some(&content))?;
+    let mut updated = blocks::write_block(&base, "plan", Some(&rendered.plan))?;
+    updated = blocks::write_block(&updated, "state", Some(&rendered.state))?;
     let continuation = run.read("continue.md");
     let continuation_line = if epic_closed {
         updated = blocks::write_block(&updated, "continuation", None)?;
@@ -702,9 +708,7 @@ async fn write_locked(
     epic_closed: bool,
 ) -> Result<(Vec<String>, String, Vec<String>), String> {
     let epic = run.epic();
-    let (_, key) = run.session();
-    let started = blocks::key_started(&key)
-        .ok_or_else(|| format!("the session key `{key}` does not begin with its start time"))?;
+    let (key, started) = session_start(run)?;
     let locks = EpicLocks::new(
         &lock_dir(settings, &run.dir),
         forge.kind(),

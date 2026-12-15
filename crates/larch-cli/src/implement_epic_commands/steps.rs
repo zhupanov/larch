@@ -3,10 +3,12 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SettleArgs,
-    SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, RunArgs, SetArgs,
+    SettleArgs, SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
+    checkpoint::{durable, session_start},
     finding, read_file,
+    version::Identity,
 };
 use larch_core::implement_epic::{
     answers, blocks, brief, chore, draft,
@@ -90,6 +92,46 @@ pub fn draft(args: &DraftArgs) -> Verb {
         ));
         Ok(Outcome::ok(lines))
     })
+}
+
+/// The stderr line of `show` when the steps wait for each other in a cycle.
+pub const SHOW_CYCLE: &str = "show: the steps wait for each other in a cycle";
+
+/// `show`: the plan table, an empty line, and the state block, exactly as
+/// the next checkpoint renders them, from the run directory alone. A row the
+/// run's `epic.md` already gives a What keeps it; any other shows its note,
+/// since the title is the checkpoint's to fetch. No forge call, no write.
+pub fn show(args: &RunArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let protocol = run.protocol()?;
+    if blocks::plan_cycle(&StateTable::parse_rows_for(
+        &run.read("state.tsv"),
+        protocol,
+    )?) {
+        eprintln!("{SHOW_CYCLE}");
+        return Ok(Outcome::with_code(Vec::new(), 1));
+    }
+    let state = durable(&run)?;
+    let writer = if protocol == 2 {
+        let (key, started) = session_start(&run)?;
+        Some(blocks::writer_line(&key, &started))
+    } else {
+        None
+    };
+    let rendered = blocks::render_blocks(
+        &state,
+        protocol,
+        &Identity::running().version,
+        writer.as_deref(),
+        &blocks::known_what(&run.read("epic.md")),
+        &BTreeMap::new(),
+    );
+    Ok(Outcome::ok(
+        format!("{}\n{}", rendered.plan, rendered.state)
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    ))
 }
 
 pub fn split(args: &SplitArgs) -> Verb {

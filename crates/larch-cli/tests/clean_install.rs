@@ -1506,6 +1506,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "draft",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-show",
+        "implement-epic",
+        "show",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-split",
         "implement-epic",
         "split",
