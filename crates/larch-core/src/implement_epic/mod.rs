@@ -17,6 +17,7 @@
 //! * [`identity`]: a change's identity and the stacked-head rule (#9147).
 //! * [`reformat`] and [`chore`]: script-only steps (sections 10 and 11).
 //! * [`clone`]: a fresh clone of a step per agent (#9169).
+//! * [`staging`]: what `review-cli` stages for one reviewer call (#9179).
 //! * [`rows`]: Markdown table rows merged in a conflict (#9194).
 //! * [`skill_step`]: skill-step hand-backs (section 12).
 //! * [`reports`]: a skill step's reports and the timeline's `### skill steps` tables (#9205).
@@ -79,6 +80,7 @@ pub mod settings;
 pub mod settle;
 pub mod skill_step;
 pub mod split;
+pub mod staging;
 pub mod sync;
 pub mod table;
 pub mod timeline;
