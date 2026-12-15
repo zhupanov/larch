@@ -1212,5 +1212,20 @@ pub fn render_drains(session: &str, record: &str) -> Option<String> {
     ))
 }
 
+/// The costs line `record-session` adds: `recorded-late <UTC time>`, so a
+/// reader can tell a session recorded from its transcripts afterwards.
+#[must_use]
+pub fn recorded_late_line(time: &str) -> String {
+    format!("recorded-late {time}")
+}
+
+/// Read a [`recorded_late_line`] back: its time.
+#[must_use]
+pub fn parse_recorded_late_line(line: &str) -> Option<String> {
+    let time = line.strip_prefix("recorded-late ")?;
+    super::parse_utc(time)?;
+    Some(time.to_owned())
+}
+
 #[cfg(test)]
 mod tests;

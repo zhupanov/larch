@@ -781,4 +781,15 @@ mod session_tests {
             "table checkpoints\nsession\ttime\trequests\tcontext\tdollars\tfinished\nK.1\t2026-12-15T10:00:00Z\t1\t2\t0.0000\t0\n"
         );
     }
+
+    #[test]
+    fn recorded_late_lines_round_trip() {
+        let line = recorded_late_line("2026-12-15T10:00:00Z");
+        assert_eq!(line, "recorded-late 2026-12-15T10:00:00Z");
+        assert_eq!(
+            parse_recorded_late_line(&line).as_deref(),
+            Some("2026-12-15T10:00:00Z")
+        );
+        assert_eq!(parse_recorded_late_line("recorded-late soon"), None);
+    }
 }
