@@ -1060,7 +1060,7 @@ Inputs (filled into the brief): issue, step, epic, repo, run and step directory,
   - PR ready at a head: wait for CI, then the first review;
   - in review at round n: continue at that round. A findings file of a red CI's failed jobs has no checker of its own: the checker still due is the last other round's, or, with none, the first review;
   - agreed at a head, then red or in conflict: a fixer at round n with those findings.
-- The **land line** is either "you land this step" (with the landing command, plus the keep-commits flag when the note says `never rebased` or `commits kept`), or "the driver lands this step (why)". The driver lands when the step has a `merge_after` or a check around the merge.
+- The **land line** is either "you land this step" (with the landing command, plus the keep-commits flag when the note says `never rebased` or `commits kept`), or "the driver lands this step (why)". The driver lands when the step has a `merge_after` or a check around the merge, or, under protocol 1, when the step is not yet `agreed` (see [Protocols](#protocols)).
 
 The brief-filling helper **refuses** any context or findings text that asks for a rebase or a force-push (the words rebase, rebased, rebasing, force-push, force push, `push -f`, `--force`, in any case). The landing helpers' own names for rebasing are exempt. An owner's brief needs `why=<reason>` whenever the step has a predecessor in this run: `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other`. The reason is logged as `own <n>: <reason>`.
 
