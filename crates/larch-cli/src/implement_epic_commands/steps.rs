@@ -98,16 +98,40 @@ pub fn split(args: &SplitArgs) -> Verb {
 }
 
 /// Write one child's status, reporting a refusal as a line.
-async fn write_status(forge: &dyn RunForge, issue: &str, status: ChildStatus) -> String {
+pub async fn write_status(forge: &dyn RunForge, issue: &str, status: ChildStatus) -> String {
     match forge.set_status(issue, status).await {
         Ok(()) => format!("status {issue} {}", status.as_str()),
         Err(error) => format!("differs - {issue} status not written: {error}"),
     }
 }
 
+/// Post `text` on `issue` unless a comment with that body is already there.
+///
+/// # Errors
+/// Fails on a forge error.
+pub async fn post_comment_once(
+    forge: &dyn RunForge,
+    issue: &str,
+    text: &str,
+) -> Result<(), String> {
+    let posted = forge
+        .comments(issue)
+        .await
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|comment| comment.body == text);
+    if !posted {
+        forge
+            .post_comment(issue, text)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn step(args: &StepArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let op = Op::parse(&args.operation, args.argument.as_deref())?;
+    let op = Op::parse_for(&args.operation, args.argument.as_deref(), run.protocol()?)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
         step_op(forge, &run, &args.step, &op).await
@@ -120,6 +144,9 @@ pub fn step(args: &StepArgs) -> Verb {
 /// Refuses a move the step's state does not allow, or an already-done PR that
 /// is not merged.
 pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Verb {
+    if let Op::Done(why) = op {
+        return done_op(forge, run, name, why).await;
+    }
     let mut table = run.table()?;
     let mut lists = run.lists();
     let issue = table.get(name).and_then(|step| step.issue.clone());
@@ -153,6 +180,42 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
             .map_err(|error| error.to_string())?;
     }
     if let Some((issue, status)) = effect.child {
+        lines.push(write_status(forge, &issue, status).await);
+    }
+    lines.extend(effect.kept);
+    Ok(Outcome::ok(lines))
+}
+
+/// Protocol 2's `done`: a step whose issue's Done-when holds with no PR.
+/// Each part is done once, so a retry after a failure logs and comments
+/// nothing more: the log note, the state, the status, the comment, and the
+/// close once every step sharing the issue is finished.
+async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb {
+    let mut table = run.table()?;
+    let mut lists = run.lists();
+    let effect = apply(&mut table, &mut lists, name, &Op::Done(why.to_owned()))?;
+    let note = format!("done with no PR: {why}");
+    let log = fs::read_to_string(run.step_dir(name)?.join("log.md")).unwrap_or_default();
+    if !log
+        .lines()
+        .any(|line| line.ends_with(&format!(" note: {note}")))
+    {
+        run.log(name, &waiting::log_line(&utc_now(), "note", &note))?;
+    }
+    run.save_table(&table)?;
+    run.save_lists(&lists)?;
+    let mut lines = vec![format!("step {name} {}", StepState::Done)];
+    let Some((issue, status)) = effect.child else {
+        return Ok(Outcome::ok(lines));
+    };
+    if !status.is_closed() {
+        lines.push(write_status(forge, &issue, status).await);
+    }
+    let text = format!(
+        "Step {name} is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
+    );
+    post_comment_once(forge, &issue, &text).await?;
+    if status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);
     }
     lines.extend(effect.kept);

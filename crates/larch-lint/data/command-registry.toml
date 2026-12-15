@@ -6561,6 +6561,15 @@ clean_install_test = "clean-install-implement-epic-sync"
 
 [[commands]]
 domain = "implement-epic"
+verb = "reopen"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9167
+migration_issue = 9167
+clean_install_test = "clean-install-implement-epic-reopen"
+
+[[commands]]
+domain = "implement-epic"
 verb = "waiting-add"
 machine_stdout = false
 owner = "rust"
