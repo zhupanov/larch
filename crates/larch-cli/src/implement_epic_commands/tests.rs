@@ -17,6 +17,7 @@ mod protocol;
 mod record_session;
 mod resume;
 mod rows;
+mod skill_version;
 mod tables_v2;
 mod timeline;
 mod transcripts;

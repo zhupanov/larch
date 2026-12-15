@@ -21,6 +21,7 @@ mod reviewers;
 mod rows;
 mod scripted;
 mod steps;
+mod version;
 mod watching;
 
 pub use rows::RowsArgs;
