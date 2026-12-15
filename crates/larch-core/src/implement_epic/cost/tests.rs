@@ -216,7 +216,7 @@ mod cost_tests {
 
     #[test]
     fn agents_charge_to_their_steps_and_sessions() {
-        let rows = price_agents(&tree()).expect("rows");
+        let rows = price_agents(&tree(), &Pricing::Compiled).expect("rows");
         let sub = rows.iter().find(|row| row.id == "sub").expect("sub");
         assert_eq!((sub.item.as_str(), sub.role.as_str()), ("k", "skill/sub"));
         let session = session_rows(&rows, 2);
@@ -293,7 +293,7 @@ mod cost_tests {
 
     #[test]
     fn context_is_measured_by_description() {
-        let rows = price_agents(&tree()).expect("rows");
+        let rows = price_agents(&tree(), &Pricing::Compiled).expect("rows");
         assert_eq!(
             measure(&rows, "a own", 2_000_000).as_deref(),
             Some("hand-back 2500000 1")
@@ -339,7 +339,11 @@ mod cost_tests {
             ),
         ]
         .join("\n");
-        let rows = price_agents(&[file("x", "a implement", None, &[text])]).expect("rows");
+        let rows = price_agents(
+            &[file("x", "a implement", None, &[text])],
+            &Pricing::Compiled,
+        )
+        .expect("rows");
         assert_eq!(rows[0].rewrites, 1);
         assert_eq!(rows[0].requests, 3);
         assert_eq!(rows[0].peak, 105_010);

@@ -23,7 +23,8 @@ pub mod report;
 
 use super::blocks::{COMMENT_NAMES, parse_comment, parse_marker};
 use super::cost::{
-    ROWS_HEADER, TripLine, parse_context_line, parse_transcript_line, parse_trip_line,
+    ROWS_HEADER, TripLine, parse_context_line, parse_prices_read_line, parse_transcript_line,
+    parse_trip_line,
 };
 use super::forge::Comment;
 use super::table::one_line;
@@ -339,6 +340,8 @@ pub struct Costs {
     pub tripwire: Option<TripLine>,
     /// The loop driver's transcript id; written under protocol 2 only.
     pub transcript: Option<String>,
+    /// The date of the prices the checkpoint used (protocol 2).
+    pub prices_read: Option<String>,
 }
 
 fn parse_row(line: &str) -> Option<CostRow> {
@@ -402,6 +405,8 @@ pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
             costs.tripwire = Some(trip);
         } else if let Some(id) = parse_transcript_line(line) {
             costs.transcript = Some(id.to_owned());
+        } else if let Some(date) = parse_prices_read_line(line) {
+            costs.prices_read = Some(date);
         } else {
             bad.push(line.to_owned());
         }

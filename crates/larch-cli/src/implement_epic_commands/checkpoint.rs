@@ -8,13 +8,16 @@ use super::{
     read_file,
     steps::{add_question, epic_and_children, park, step_op},
     watching::{
-        EXIT_TRIPWIRE, EXIT_UNPRICED, driver_transcript, run_transcript, session_costs, trip_inputs,
+        EXIT_TRIPWIRE, EXIT_UNPRICED, driver_transcript, pricing, run_transcript, session_costs,
+        trip_inputs,
     },
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
     blocks::{self, DurableState},
-    cost::{context_line, measure, render_rows, transcript_line, tripwire},
+    cost::{
+        Pricing, context_line, measure, prices_read_line, render_rows, transcript_line, tripwire,
+    },
     forge::{ChangeState, Closer, ForgeKind, Mergeability, RunForge},
     is_token,
     ops::Op,
@@ -257,8 +260,11 @@ fn costs(
 ) -> (String, Vec<String>, u8) {
     let (session, key) = run.session();
     let mut exit = 0;
-    let (rows, driver, dir) = match session_costs(run, transcripts) {
-        Ok(found) => (found.rows, found.driver, found.dir),
+    let priced = pricing(run, settings).and_then(|pricing| {
+        session_costs(run, transcripts, &pricing).map(|found| (found, pricing))
+    });
+    let (rows, driver, dir, pricing) = match priced {
+        Ok((found, pricing)) => (found.rows, found.driver, found.dir, pricing),
         Err(why) => {
             return (
                 String::new(),
@@ -343,7 +349,7 @@ fn costs(
     costs_text.push_str(&context_line(tokens, over));
     costs_text.push('\n');
     let binding = if run.protocol() == Ok(2) {
-        protocol_two_costs(run, &key, &rows, &dir, &mut costs_text)
+        protocol_two_costs(run, &key, &rows, &pricing, &dir, &mut costs_text)
     } else {
         None
     };
@@ -355,16 +361,22 @@ fn costs(
     (costs_text, lines, exit)
 }
 
-/// Protocol 2's part of the costs: the transcript's id in the comment, and
-/// the session's agents added to its binding. A binding that can't be
-/// updated is a line of the checkpoint's output, never a failed checkpoint.
+/// Protocol 2's part of the costs: the prices' read date and the
+/// transcript's id in the comment, and the session's agents added to its
+/// binding. A binding that can't be updated is a line of the checkpoint's
+/// output, never a failed checkpoint.
 fn protocol_two_costs(
     run: &Run,
     key: &str,
     rows: &[larch_core::implement_epic::cost::AgentRow],
+    pricing: &Pricing,
     dir: &std::path::Path,
     costs_text: &mut String,
 ) -> Option<String> {
+    if let Pricing::Table(table) = pricing {
+        costs_text.push_str(&prices_read_line(table.read_date()));
+        costs_text.push('\n');
+    }
     // The id is the loop driver's transcript's: the run's checked transcript
     // when there is one, else a `--transcripts` directory's name if a token.
     let checked = run_transcript(run).ok().and_then(|path| {

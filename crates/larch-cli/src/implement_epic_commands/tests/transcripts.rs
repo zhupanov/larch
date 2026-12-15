@@ -341,8 +341,9 @@ mod transcript_tests {
             .write("transcript", &format!("{}\n", transcript.display()))
             .expect("transcript");
         let outcome = price(&PriceArgs {
-            run: world.run.dir.clone(),
+            run: Some(world.run.dir.clone()),
             transcripts: None,
+            date: false,
         })
         .expect("price");
         assert_eq!(outcome.code, 1, "{:?}", outcome.lines);

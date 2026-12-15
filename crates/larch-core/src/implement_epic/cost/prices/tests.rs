@@ -1,0 +1,276 @@
+#[cfg(test)]
+mod price_table_tests {
+    use super::super::super::{Pricing, Request, cents, parse_prices_read_line, prices_read_line};
+    use super::super::*;
+
+    const DATED: &str = "# Prices, read 2026-11-14.\n";
+
+    fn table(rows: &str) -> Result<PriceTable, String> {
+        PriceTable::parse(&format!("{DATED}{HEADER}\n{rows}"))
+    }
+
+    fn haiku(context: u64) -> Request {
+        // Every token kind present; the context is input + read + both writes.
+        let each = context / 4;
+        Request {
+            model: "claude-haiku-5-5".to_owned(),
+            input: each,
+            cache_read: each,
+            write_5m: each,
+            write_1h: context - 3 * each,
+            output: 1_000,
+            ..Request::default()
+        }
+    }
+
+    /// The Codex and Cursor models the shipped `reviewers.tsv` pins, read by
+    /// column name. Until that file ships (#9176) they are the pins it will
+    /// ship.
+    fn reviewer_pins() -> Vec<String> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../skills/implement-epic/reviewers.tsv"
+        );
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return vec!["gpt-6.3-astra".to_owned(), "composer-2.5".to_owned()];
+        };
+        let mut lines = text
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty());
+        let header: Vec<&str> = lines.next().expect("header").split('\t').collect();
+        let column = |name: &str| {
+            header
+                .iter()
+                .position(|cell| *cell == name)
+                .unwrap_or_else(|| panic!("reviewers.tsv has no `{name}` column"))
+        };
+        let (cli, model) = (column("cli"), column("model"));
+        lines
+            .map(|line| line.split('\t').collect::<Vec<_>>())
+            .filter(|cells| matches!(cells.get(cli), Some(&"codex" | &"cursor")))
+            .map(|cells| cells[model].to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_shipped_file_parses_dated_with_a_subscription_row_per_pin() {
+        let shipped = PriceTable::shipped().expect("the shipped prices.tsv parses");
+        assert_eq!(shipped.read_date(), "2026-11-14");
+        let pins = reviewer_pins();
+        assert!(pins.len() >= 2, "a Codex and a Cursor pin: {pins:?}");
+        for model in pins {
+            let rate = shipped
+                .lookup(&model, Billing::Subscription)
+                .unwrap_or_else(|why| panic!("reviewers.tsv pins {model}: {why}"));
+            assert_eq!(rate.cost(&haiku(1_000_000)), 0, "{model}");
+            assert!(
+                shipped.lookup(&model, Billing::Metered).is_err(),
+                "no metered row is shipped for {model}"
+            );
+        }
+        for (model, price) in super::super::super::PRICES {
+            let rate = shipped.lookup(model, Billing::Metered).expect(model);
+            assert_eq!(
+                (
+                    rate.input,
+                    rate.output,
+                    rate.cache_read,
+                    rate.write_5m,
+                    rate.write_1h
+                ),
+                (
+                    price.input,
+                    price.output,
+                    price.cache_read,
+                    price.write_5m,
+                    price.write_1h
+                ),
+                "{model} keeps protocol 1's rates"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_context_prices_the_whole_request_at_the_factor() {
+        let shipped = PriceTable::shipped().expect("shipped");
+        let rate = shipped
+            .lookup("claude-haiku-5-5", Billing::Metered)
+            .expect("haiku");
+        let base = Rate { long: None, ..rate };
+        let over = haiku(100_001);
+        assert_eq!(over.context(), 100_001);
+        assert_eq!(rate.cost(&over), 5 * base.cost(&over));
+        for kind in 0..5 {
+            let mut one = Request {
+                model: over.model.clone(),
+                input: 100_001,
+                ..Request::default()
+            };
+            // The same context, but only one kind of token priced apart.
+            match kind {
+                0 => {}
+                1 => one.output = 7,
+                2 => (one.input, one.cache_read) = (1, 100_000),
+                3 => (one.input, one.write_5m) = (1, 100_000),
+                _ => (one.input, one.write_1h) = (1, 100_000),
+            }
+            assert_eq!(rate.cost(&one), 5 * base.cost(&one), "kind {kind}");
+        }
+        let at = haiku(100_000);
+        assert_eq!(at.context(), 100_000);
+        assert_eq!(rate.cost(&at), base.cost(&at), "exactly `over`: base price");
+    }
+
+    #[test]
+    fn protocol_one_keeps_the_one_hour_write_surcharge() {
+        let over = haiku(100_001);
+        let compiled = over.priced(&Pricing::Compiled).expect("priced");
+        assert_eq!(compiled, over.cost().expect("priced"));
+        let table = Pricing::Table(PriceTable::shipped().expect("shipped"));
+        let whole = over.priced(&table).expect("priced");
+        assert!(compiled < whole, "{compiled} < {whole}");
+        // Version 58's figure: only the 1-hour writes at 5 times their rate.
+        let expected = u128::from(over.input) * 100_000
+            + u128::from(over.output) * 500_000
+            + u128::from(over.cache_read) * 10_000
+            + u128::from(over.write_5m) * 125_000
+            + u128::from(over.write_1h) * 200_000 * 5;
+        assert_eq!(compiled, expected);
+    }
+
+    #[test]
+    fn lookups_by_model_and_billing_mode() {
+        let shipped = PriceTable::shipped().expect("shipped");
+        assert_eq!(
+            shipped
+                .lookup("gpt-6.3-astra", Billing::Subscription)
+                .map(|rate| rate.cost(&haiku(500))),
+            Ok(0)
+        );
+        assert_eq!(
+            shipped.lookup("gpt-6.3-astra", Billing::Metered),
+            Err("model gpt-6.3-astra (metered): add its row to prices.tsv".to_owned())
+        );
+        assert_eq!(
+            shipped.lookup("claude-opus-5-5[1m]", Billing::Metered),
+            shipped.lookup("claude-opus-5-5", Billing::Metered)
+        );
+        let pricing = Pricing::Table(shipped);
+        let opus = Request {
+            model: "claude-opus-5-5[1m]".to_owned(),
+            input: 1_000_000,
+            ..Request::default()
+        };
+        assert_eq!(opus.priced(&pricing).map(cents), Ok(400));
+        let unknown = Request {
+            model: "claude-mystery-1".to_owned(),
+            ..Request::default()
+        };
+        assert_eq!(
+            unknown.priced(&pricing),
+            Err("model claude-mystery-1 (metered): add its row to prices.tsv".to_owned())
+        );
+    }
+
+    #[test]
+    fn another_file_prices_its_own_models() {
+        let custom =
+            table("gpt-6.3-astra\tmetered\t1.25\t10\t0.125\t0\t0\t-\t-\n").expect("custom table");
+        let rate = custom
+            .lookup("gpt-6.3-astra", Billing::Metered)
+            .expect("priced");
+        assert_eq!(
+            (rate.input, rate.output, rate.cache_read),
+            (1_250_000, 10_000_000, 125_000)
+        );
+        assert!(custom.lookup("claude-opus-5-5", Billing::Metered).is_err());
+        let half = table("m\tmetered\t1\t1\t1\t1\t1\t10\t1.5\n").expect("fractional factor");
+        let rate = half.lookup("m", Billing::Metered).expect("m");
+        let request = Request {
+            input: 11,
+            ..Request::default()
+        };
+        assert_eq!(rate.cost(&request), 11 * 1_000_000 * 3 / 2);
+    }
+
+    #[test]
+    fn faults_are_refused_with_their_line_numbers() {
+        let row = "m\tmetered\t1\t1\t1\t1\t1\t-\t-";
+        for (text, fault) in [
+            (format!("{DATED}{row}\n"), "line 2: the header is not"),
+            (
+                format!("{DATED}{HEADER}\nm\tmetered\t1\t1\t1\t1\t1\t-\n"),
+                "line 3: 8 fields, not 9",
+            ),
+            (
+                format!("{DATED}{HEADER}\nm\tapi\t1\t1\t1\t1\t1\t-\t-\n"),
+                "line 3: mode `api` is not `metered` or `subscription`",
+            ),
+            (
+                format!("{DATED}{HEADER}\nm\tmetered\t-1\t1\t1\t1\t1\t-\t-\n"),
+                "line 3: input `-1` is not a non-negative decimal",
+            ),
+            (
+                format!("{DATED}{HEADER}\nm\tmetered\t1\t1\t1\t1\t1\t100\t-\n"),
+                "line 3: over `100` and factor `-` must both be `-` or both numbers",
+            ),
+            (
+                format!("{DATED}{HEADER}\nm\tmetered\t1\t1\t1\t1\t1\t0\t5\n"),
+                "line 3: over `0` is not a whole number of at least 1",
+            ),
+            (
+                format!("{DATED}{HEADER}\nm\tmetered\t1\t1\t1\t1\t1\t9\t0\n"),
+                "line 3: factor `0` is not a decimal greater than 0",
+            ),
+            (
+                format!("{DATED}{HEADER}\n{row}\n{row}\n"),
+                "line 4: m metered is priced twice",
+            ),
+            (
+                format!("{DATED}{HEADER}\nm\tsubscription\t0\t0.01\t0\t0\t0\t-\t-\n"),
+                "line 3: m subscription has a price other than 0",
+            ),
+            (
+                format!("# Prices, undated.\n{HEADER}\n{row}\n"),
+                "no comment line names the date the prices were read",
+            ),
+            (
+                format!("# Prices, read 2026-02-30.\n{HEADER}\n{row}\n"),
+                "no comment line names the date the prices were read",
+            ),
+            (DATED.to_owned(), "no header"),
+        ] {
+            let refused = PriceTable::parse(&text).expect_err(&text);
+            assert!(refused.contains(fault), "{refused} should name {fault}");
+        }
+        // Every fault is named, not only the first.
+        let refused = PriceTable::parse(&format!(
+            "{HEADER}\nm\tapi\t1\t1\t1\t1\t1\t-\t-\nn\tmetered\t1.1234567\t1\t1\t1\t1\t-\t-\n"
+        ))
+        .expect_err("faults");
+        assert!(refused.contains("line 2: mode `api`"), "{refused}");
+        assert!(refused.contains("line 3: input `1.1234567`"), "{refused}");
+        assert!(
+            refused.contains("no comment line names the date"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn the_first_read_date_counts_and_is_recorded() {
+        let text = format!(
+            "# bread 2025-01-01 is no date\n# Prices read 2026-11-14.\n# Corrected, read 2026-12-01.\n{HEADER}\n"
+        );
+        let table = PriceTable::parse(&text).expect("table");
+        assert_eq!(table.read_date(), "2026-11-14");
+        assert_eq!(
+            prices_read_line(table.read_date()),
+            "prices read 2026-11-14"
+        );
+        assert_eq!(
+            parse_prices_read_line("prices read 2026-11-14"),
+            Some("2026-11-14".to_owned())
+        );
+        assert_eq!(parse_prices_read_line("prices read soon"), None);
+    }
+}

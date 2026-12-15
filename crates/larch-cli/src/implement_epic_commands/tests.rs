@@ -7,6 +7,7 @@ mod epic_homes;
 mod forge_rules;
 mod landing_rules;
 mod merge_in;
+mod prices;
 mod protocol;
 mod resume;
 mod rows;

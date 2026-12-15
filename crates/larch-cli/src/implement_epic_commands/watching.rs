@@ -8,7 +8,10 @@ use super::{
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
-    cost::{AgentFile, AgentRow, TripInputs, measure, price_agents, session_rows, tripwire},
+    cost::{
+        AgentFile, AgentRow, Pricing, TripInputs, measure, price_agents, prices::PriceTable,
+        session_rows, tripwire,
+    },
     settings::Settings,
     table::{StepKind, parse_list},
     watch::{Event, Owner, look},
@@ -289,14 +292,45 @@ pub struct SessionCosts {
     pub dir: PathBuf,
 }
 
+/// The prices file: `PRICES` when set, else the shipped one.
+///
+/// # Errors
+/// Names a file that cannot be read, or every fault of one that does not parse.
+pub fn price_table(settings: &Settings) -> Result<PriceTable, String> {
+    match &settings.prices {
+        None => PriceTable::shipped().map_err(|why| format!("the shipped prices.tsv: {why}")),
+        Some(path) => {
+            let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+            PriceTable::parse(&text).map_err(|why| format!("{path}: {why}"))
+        }
+    }
+}
+
+/// The prices the run's protocol uses, read once per command: protocol 1
+/// the compiled-in table, protocol 2 the prices file.
+///
+/// # Errors
+/// Fails when the run's protocol or its prices file cannot be read.
+pub fn pricing(run: &Run, settings: &Settings) -> Result<Pricing, String> {
+    if run.protocol()? == 2 {
+        price_table(settings).map(Pricing::Table)
+    } else {
+        Ok(Pricing::Compiled)
+    }
+}
+
 /// Price the session's agents and the loop driver.
 ///
 /// # Errors
 /// Fails on an unpriced model or a non-standard tier.
-pub fn session_costs(run: &Run, transcripts: Option<&Path>) -> Result<SessionCosts, String> {
+pub fn session_costs(
+    run: &Run,
+    transcripts: Option<&Path>,
+    pricing: &Pricing,
+) -> Result<SessionCosts, String> {
     let (session, _) = run.session();
     let dir = find_transcripts(run, transcripts, &format!("session {session}"))?;
-    let rows = price_agents(&agent_files(&dir))?;
+    let rows = price_agents(&agent_files(&dir), pricing)?;
     let driver = rows.iter().find(|row| row.id == "loop").cloned();
     Ok(SessionCosts {
         rows: session_rows(&rows, session),
@@ -340,8 +374,9 @@ pub fn price_session(
     run: &Run,
     transcripts: Option<&Path>,
     settings: &Settings,
+    pricing: &Pricing,
 ) -> Result<(Vec<String>, bool), String> {
-    let rows = session_costs(run, transcripts)?.rows;
+    let rows = session_costs(run, transcripts, pricing)?.rows;
     let trip = tripwire(
         &rows,
         &trip_inputs(run),
@@ -352,9 +387,15 @@ pub fn price_session(
 }
 
 pub fn price(args: &PriceArgs) -> Verb {
-    let run = Run::open(&args.run)?;
     let settings = Run::settings()?;
-    match price_session(&run, args.transcripts.as_deref(), &settings) {
+    if args.date {
+        let table = price_table(&settings)?;
+        return Ok(Outcome::ok(vec![table.read_date().to_owned()]));
+    }
+    let run = Run::open(args.run.as_deref().ok_or("--run is required")?)?;
+    let priced = pricing(&run, &settings)
+        .and_then(|pricing| price_session(&run, args.transcripts.as_deref(), &settings, &pricing));
+    match priced {
         Ok((lines, tripped)) => Ok(Outcome::with_code(
             lines,
             if tripped { EXIT_TRIPWIRE } else { 0 },
@@ -372,7 +413,7 @@ pub fn context(args: &ContextArgs) -> Verb {
         settings.context
     };
     let dir = find_transcripts(&run, args.transcripts.as_deref(), &args.description)?;
-    let rows = price_agents(&agent_files(&dir))?;
+    let rows = price_agents(&agent_files(&dir), &pricing(&run, &settings)?)?;
     let line = measure(&rows, &args.description, limit)
         .ok_or_else(|| format!("no agent described `{}`", args.description))?;
     if args.driver && line.starts_with("hand-back") {
@@ -465,6 +506,7 @@ pub async fn watch_once(
 ) -> Result<Outcome, String> {
     let start = pace.now();
     let mut priced_at = start;
+    let pricing = pricing(run, settings);
     loop {
         let now = pace.now();
         let last_wake = run.read("last-wake").trim().parse().ok();
@@ -490,7 +532,11 @@ pub async fn watch_once(
         if now - priced_at >= i64::try_from(settings.watch_seconds).unwrap_or(60) {
             priced_at = now;
             if !run.exists("tripped") {
-                match price_session(run, transcripts, settings) {
+                let priced = pricing
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|pricing| price_session(run, transcripts, settings, pricing));
+                match priced {
                     Ok((lines, true)) => {
                         run.write("tripped", "\n")?;
                         return Ok(Outcome::with_code(lines, EXIT_TRIPWIRE));
