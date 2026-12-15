@@ -14,6 +14,7 @@ mod merge_in;
 mod prices;
 mod protocol;
 mod resume;
+mod round_post;
 mod rows;
 mod tables_v2;
 mod timeline;
