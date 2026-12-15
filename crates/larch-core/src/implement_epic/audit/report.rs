@@ -1,7 +1,7 @@
 //! The audit report: per-session facts, cross-session patterns, and the
 //! evidence ids a proposal may cite.
 
-use super::{Entry, Fault, Session, anomaly_id, block_id};
+use super::{Entry, Fault, Session, anomaly_id, block_id, to_cents};
 use crate::implement_epic::cost::TripLine;
 use crate::implement_epic::parse_utc;
 use crate::implement_epic::settings::dollars;
@@ -409,22 +409,26 @@ fn render_roles(text: &mut String, key: &str, costs: &super::Costs) {
             .or_default();
         slot.0 += 1;
         slot.1 += row.requests;
-        slot.2 += row.cents;
+        slot.2 += row.cost;
     }
     text.push_str("\n| Role | Agents | Turns | Cost (USD) |\n|---|---|---|---|\n");
     for role in ROLE_ORDER {
-        if let Some((agents, turns, cents)) = by_role.get(role) {
+        if let Some((agents, turns, cost)) = by_role.get(role) {
             let _ = writeln!(
                 text,
                 "| {role} | {agents} | {turns} | {} |",
-                dollars(*cents)
+                dollars(to_cents(*cost))
             );
         }
     }
-    let (agents, turns, cents) = by_role.values().fold((0, 0, 0), |acc, row| {
+    let (agents, turns, cost) = by_role.values().fold((0, 0, 0), |acc, row| {
         (acc.0 + row.0, acc.1 + row.1, acc.2 + row.2)
     });
-    let _ = writeln!(text, "| total | {agents} | {turns} | {} |", dollars(cents));
+    let _ = writeln!(
+        text,
+        "| total | {agents} | {turns} | {} |",
+        dollars(to_cents(cost))
+    );
 }
 
 /// A normalized anomaly text: lower case, digit runs as `#`, single spaces.
@@ -904,7 +908,7 @@ impl Audit<'_> {
         for (index, session) in self.sessions.iter().enumerate() {
             for row in session.costs.iter().flat_map(|costs| &costs.rows) {
                 let role = role_of(&session.key, &row.key, &row.role);
-                by_role.entry(role).or_insert_with(|| vec![0; labels.len()])[index] += row.cents;
+                by_role.entry(role).or_insert_with(|| vec![0; labels.len()])[index] += row.cost;
                 // A session agent's item is its session number, which a step
                 // may share: the role decides before the step lookup.
                 let kind = if matches!(role, "loop driver" | "session agent") || row.item == "-" {
@@ -915,28 +919,28 @@ impl Audit<'_> {
                         .cloned()
                         .unwrap_or_else(|| "unknown step".to_owned())
                 };
-                by_kind.entry(kind).or_insert_with(|| vec![0; labels.len()])[index] += row.cents;
+                by_kind.entry(kind).or_insert_with(|| vec![0; labels.len()])[index] += row.cost;
             }
         }
-        let row = |name: &str, cents: &[u64]| {
-            let figures: Vec<String> = cents.iter().map(|c| dollars(*c)).collect();
+        let row = |name: &str, costs: &[u64]| {
+            let figures: Vec<String> = costs.iter().map(|c| dollars(to_cents(*c))).collect();
             format!(
                 "| {name} | {} | {} |\n",
                 figures.join(" | "),
-                dollars(cents.iter().sum())
+                dollars(to_cents(costs.iter().sum()))
             )
         };
         text.push_str("\n### Cost by role (USD)\n\n");
         text.push_str(&header.replace("{}", "Role"));
         for role in ROLE_ORDER {
-            if let Some(cents) = by_role.get(role) {
-                text.push_str(&row(role, cents));
+            if let Some(costs) = by_role.get(role) {
+                text.push_str(&row(role, costs));
             }
         }
         text.push_str("\n### Cost by step kind (USD)\n\n");
         text.push_str(&header.replace("{}", "Kind"));
-        for (kind, cents) in &by_kind {
-            text.push_str(&row(kind, cents));
+        for (kind, costs) in &by_kind {
+            text.push_str(&row(kind, costs));
         }
         let ids: Vec<String> = self
             .sessions

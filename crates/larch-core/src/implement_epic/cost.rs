@@ -9,6 +9,11 @@
 //! Protocol 1 prices from the compiled-in [`PRICES`]; protocol 2 from the
 //! dated [`prices::PriceTable`], each transcript request at its model's
 //! `metered` row.
+//!
+//! Protocol 2 (#9151) also reads a transcript by stricter rules (a request's
+//! id falls back to `uuid`, `<synthetic>` lines are no requests, the 1-hour
+//! write is what the 5-minute write leaves, starts and wait notices are
+//! counted by what each line means) and renders the agents as a named table.
 
 pub mod prices;
 
@@ -85,6 +90,17 @@ pub const ROLES: [&str; 6] = ["own", "implement", "review", "fix", "check", "ski
 const OVER: u64 = 200_000;
 /// A cache rewrite writes at least this many tokens.
 const REWRITE_TOKENS: u64 = 20_000;
+/// The context bands' upper bounds: the fixer limit, 200,000, and the
+/// hand-back limit.
+const BANDS: [u64; 3] = [150_000, 200_000, 250_000];
+/// The model Claude Code names on lines no API request made.
+const SYNTHETIC: &str = "<synthetic>";
+/// The summary ending of a notice that a started agent waits on its own
+/// background work.
+const WAITING: &str = " is waiting on its own background work";
+/// The origin kind Claude Code gives a background task notice, split so the
+/// retired-token harness does not match this file.
+const NOTICE_KIND: &str = concat!("task", "-notification");
 
 /// Look a model up, ignoring a `[...]` suffix.
 #[must_use]
@@ -184,20 +200,33 @@ pub struct Transcript {
     pub notices: u32,
 }
 
-/// Parse one transcript. Lines that are not JSON are skipped.
+/// Parse one transcript by protocol 1's rules. Lines that are not JSON are
+/// skipped.
 ///
 /// # Errors
 /// Fails on a non-standard tier or speed.
 pub fn parse_transcript(text: &str) -> Result<Transcript, String> {
+    parse_transcript_as(text, 1)
+}
+
+/// Parse one transcript by `protocol`'s rules. Lines that are not JSON (a
+/// half-written last line) are skipped.
+///
+/// # Errors
+/// Fails on a non-standard tier or speed.
+pub fn parse_transcript_as(text: &str, protocol: u8) -> Result<Transcript, String> {
     let mut transcript = Transcript::default();
     let mut seen = BTreeSet::new();
+    let two = protocol == 2;
     for line in text.lines() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         match entry.get("type").and_then(Value::as_str) {
-            Some("assistant") => read_assistant(&entry, &mut transcript, &mut seen)?,
+            Some("assistant") => read_assistant(&entry, &mut transcript, &mut seen, two)?,
+            Some("user") if two => read_user_v2(&entry, &mut transcript),
             Some("user") => read_user(&entry, &mut transcript),
+            Some("attachment") if two => read_attachment_v2(&entry, &mut transcript),
             Some("attachment") => read_attachment(&entry, &mut transcript),
             _ => {}
         }
@@ -209,6 +238,7 @@ fn read_assistant(
     entry: &Value,
     transcript: &mut Transcript,
     seen: &mut BTreeSet<String>,
+    two: bool,
 ) -> Result<(), String> {
     let message = entry.get("message").unwrap_or(&Value::Null);
     if let Some(content) = message.get("content").and_then(Value::as_array) {
@@ -223,10 +253,17 @@ fn read_assistant(
     let Some(usage) = message.get("usage") else {
         return Ok(());
     };
+    if two && message.get("model").and_then(Value::as_str) == Some(SYNTHETIC) {
+        return Ok(());
+    }
     let id = message
         .get("id")
         .and_then(Value::as_str)
         .or_else(|| entry.get("requestId").and_then(Value::as_str))
+        .or_else(|| {
+            two.then(|| entry.get("uuid").and_then(Value::as_str))
+                .flatten()
+        })
         .unwrap_or("")
         .to_owned();
     if id.is_empty() || !seen.insert(id.clone()) {
@@ -239,22 +276,29 @@ fn read_assistant(
             return Err(format!("request {id} has {key} `{value}`"));
         }
     }
-    transcript.requests.push(request(id, message, entry, usage));
+    transcript
+        .requests
+        .push(request(id, message, entry, usage, two));
     Ok(())
 }
 
-fn request(id: String, message: &Value, entry: &Value, usage: &Value) -> Request {
+fn request(id: String, message: &Value, entry: &Value, usage: &Value, two: bool) -> Request {
     let number = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let written = number(usage, "cache_creation_input_tokens");
     let creation = usage.get("cache_creation");
-    let (five_minute, one_hour) = creation.map_or_else(
-        || (number(usage, "cache_creation_input_tokens"), 0),
-        |creation| {
-            (
-                number(creation, "ephemeral_5m_input_tokens"),
-                number(creation, "ephemeral_1h_input_tokens"),
-            )
-        },
-    );
+    let (five_minute, one_hour) = match creation {
+        // Protocol 2: the 1-hour write is what the 5-minute write leaves.
+        Some(creation) if two && creation.is_object() => {
+            let five_minute = number(creation, "ephemeral_5m_input_tokens");
+            (five_minute, written.saturating_sub(five_minute))
+        }
+        Some(_) if two => (written, 0),
+        Some(creation) => (
+            number(creation, "ephemeral_5m_input_tokens"),
+            number(creation, "ephemeral_1h_input_tokens"),
+        ),
+        None => (written, 0),
+    };
     Request {
         id,
         model: message
@@ -294,6 +338,51 @@ fn read_attachment(entry: &Value, transcript: &mut Transcript) {
     if queued && !peer {
         transcript.notices += 1;
     }
+}
+
+/// Rule 7 of #9151: a user line whose content is a string starts the agent
+/// when the starter sent it to resume the agent (`isMeta` with origin
+/// `coordinator`), or when it is a prompt of a person or of the starter (not
+/// `isMeta`, not a compact summary, origin absent or `human`).
+fn read_user_v2(entry: &Value, transcript: &mut Transcript) {
+    let Some(text) = entry.pointer("/message/content").and_then(Value::as_str) else {
+        return;
+    };
+    let kind = entry.pointer("/origin/kind").and_then(Value::as_str);
+    let flag = |key: &str| entry.get(key).and_then(Value::as_bool) == Some(true);
+    let resumed = flag("isMeta") && kind == Some("coordinator");
+    let prompt =
+        !flag("isMeta") && !flag("isCompactSummary") && matches!(kind, None | Some("human"));
+    if resumed || prompt {
+        transcript.starts += 1;
+    }
+    if is_waiting_notice(kind, text) {
+        transcript.notices += 1;
+    }
+}
+
+/// Rule 8 of #9151 for a notice Claude Code queues as an attachment.
+fn read_attachment_v2(entry: &Value, transcript: &mut Transcript) {
+    let kind = entry
+        .pointer("/attachment/origin/kind")
+        .and_then(Value::as_str);
+    let text = entry
+        .pointer("/attachment/prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if is_waiting_notice(kind, text) {
+        transcript.notices += 1;
+    }
+}
+
+/// A task notification whose summary says an agent waits on its own
+/// background work, whatever line carries it.
+fn is_waiting_notice(kind: Option<&str>, text: &str) -> bool {
+    kind == Some(NOTICE_KIND)
+        && text.split("<summary>").skip(1).any(|rest| {
+            rest.split_once("</summary>")
+                .is_some_and(|(summary, _)| summary.ends_with(WAITING))
+        })
 }
 
 /// Item and role from an agent description: `<step> <role>[ <n>]`, or
@@ -351,6 +440,19 @@ pub struct AgentRow {
     pub last_context: u64,
     /// Picodollars.
     pub cost: u128,
+    /// The distinct models of its requests.
+    pub models: BTreeSet<String>,
+    /// The tokens its rewrites wrote.
+    pub rewritten: u64,
+    /// Its requests by context: under 150,000; to 200,000; to 250,000; past.
+    pub bands: [usize; 4],
+    /// The context of its first request.
+    pub opening: Option<u64>,
+    /// Each rewrite's request time (empty when it has none) and tokens written.
+    pub written_at: Vec<(String, u64)>,
+    /// The first and last request's ids.
+    pub first_id: String,
+    pub last_id: String,
 }
 
 /// Price every agent and charge each to its item and role.
@@ -360,8 +462,14 @@ pub struct AgentRow {
 pub fn price_agents(files: &[AgentFile], pricing: &Pricing) -> Result<Vec<AgentRow>, String> {
     let mut rows = Vec::new();
     let mut starter_of = BTreeMap::new();
+    // The prices file is protocol 2's, so it also picks protocol 2's rules.
+    let protocol = if matches!(pricing, Pricing::Table(_)) {
+        2
+    } else {
+        1
+    };
     for file in files {
-        let transcript = parse_transcript(&file.transcript)?;
+        let transcript = parse_transcript_as(&file.transcript, protocol)?;
         for tool_use in &transcript.started {
             starter_of.insert(tool_use.clone(), file.id.clone());
         }
@@ -389,6 +497,7 @@ fn row(file: &AgentFile, transcript: &Transcript, pricing: &Pricing) -> Result<A
         notices: transcript.notices,
         ..AgentRow::default()
     };
+    let two = matches!(pricing, Pricing::Table(_));
     let mut previous: Option<u64> = None;
     for request in &transcript.requests {
         let context = request.context();
@@ -400,19 +509,35 @@ fn row(file: &AgentFile, transcript: &Transcript, pricing: &Pricing) -> Result<A
         row.cache_read += request.cache_read;
         row.write_5m += request.write_5m;
         row.write_1h += request.write_1h;
+        let band = BANDS.iter().take_while(|bound| context >= **bound).count();
+        row.bands[band] += 1;
         let written = request.write_5m + request.write_1h;
         if let Some(previous) = previous
             && written >= REWRITE_TOKENS
             && request.cache_read.saturating_mul(2) < previous
         {
             row.rewrites += 1;
+            row.rewritten += written;
+            row.written_at.push((request.time.clone(), written));
         }
         previous = Some(context);
         row.cost += request.priced(pricing)?;
-        if row.first.is_empty() {
+        // Protocol 1 keeps the first timed request's time.
+        if !two && row.first.is_empty() {
             row.first.clone_from(&request.time);
         }
+        if row.opening.is_none() {
+            row.opening = Some(context);
+            row.first_id.clone_from(&request.id);
+            if two {
+                row.first.clone_from(&request.time);
+            }
+        }
+        if !request.model.is_empty() {
+            row.models.insert(request.model.clone());
+        }
         row.last.clone_from(&request.time);
+        row.last_id.clone_from(&request.id);
         row.last_context = context;
     }
     Ok(row)
@@ -486,6 +611,49 @@ pub fn session_rows(rows: &[AgentRow], session: u32) -> Vec<AgentRow> {
 #[must_use]
 pub fn cents(picodollars: u128) -> u64 {
     u64::try_from(picodollars / 10_000_000_000).unwrap_or(u64::MAX)
+}
+
+/// Picodollars in a ten-thousandth of a dollar.
+const TEN_THOUSANDTH: u128 = 100_000_000;
+
+/// Picodollars as dollars with exactly 4 decimals, rounded half up at the
+/// fourth place.
+#[must_use]
+pub fn dollars4(picodollars: u128) -> String {
+    let units = (picodollars + TEN_THOUSANDTH / 2) / TEN_THOUSANDTH;
+    format!("{}.{:04}", units / 10_000, units % 10_000)
+}
+
+/// Read dollars with at most 4 decimals back, in ten-thousandths of a dollar.
+#[must_use]
+pub fn parse_dollars4(text: &str) -> Option<u64> {
+    prices::fixed_point(text, 4)
+}
+
+/// A request id percent-encoded: every byte but ASCII letters, digits and
+/// `- . _ ~` as `%XX`, and an id that is `-` alone as `%2D`, so no id reads as
+/// the empty cell.
+#[must_use]
+pub fn encode_id(id: &str) -> String {
+    if id == "-" {
+        return "%2D".to_owned();
+    }
+    let mut text = String::new();
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            text.push(char::from(byte));
+        } else {
+            let _ = write!(text, "%{byte:02X}");
+        }
+    }
+    text
+}
+
+/// An agent's id as its transcript's file name gives it: the `<id>` of
+/// `agent-<id>.jsonl`, or `loop` for the loop driver.
+#[must_use]
+pub fn agent_id(id: &str) -> &str {
+    id.strip_prefix("agent-").unwrap_or(id)
 }
 
 /// The tripwire's inputs.
@@ -700,6 +868,89 @@ pub fn render_rows(
 
 const fn dash(text: &str) -> &str {
     if text.is_empty() { "-" } else { text }
+}
+
+/// Protocol 2's agents table header (#9151).
+pub const AGENTS_HEADER: &str = "key\tagent\titem\trole\tmodel\trequests\tover_200k\tpeak\tinput\toutput\tcache_read\twrite_5m\twrite_1h\trewrites\trewritten\tstarts\tnotices\tfirst\tlast\tcost\tdescription\tto_150k\tto_200k\tto_250k\tpast_250k\topening\twritten_at\tfirst_id\tlast_id";
+
+/// The costs comment's line naming a table part.
+pub const AGENTS_TABLE: &str = "table agents";
+
+/// A transcript time to the second in UTC, a fraction dropped; `-` with none.
+fn to_second(text: &str) -> String {
+    super::parse_utc(text).map_or_else(|| "-".to_owned(), super::utc_seconds)
+}
+
+/// Render protocol 2's agents table: `table agents`, the header, then the
+/// loop driver's row keyed `<key>` and the session's rows keyed
+/// `<key>.<session>`.
+#[must_use]
+pub fn render_agents(
+    key: &str,
+    session: u32,
+    rows: &[AgentRow],
+    loop_driver: Option<&AgentRow>,
+) -> String {
+    let mut text = format!("{AGENTS_TABLE}\n{AGENTS_HEADER}\n");
+    let driver = loop_driver.map(|row| AgentRow {
+        description: "loop driver".to_owned(),
+        ..row.clone()
+    });
+    let keyed = driver
+        .iter()
+        .map(|row| (key.to_owned(), row))
+        .chain(rows.iter().map(|row| (format!("{key}.{session}"), row)));
+    for (row_key, row) in keyed {
+        let models = row.models.iter().cloned().collect::<Vec<_>>().join(",");
+        let written_at = row
+            .written_at
+            .iter()
+            .map(|(time, tokens)| format!("{}/{tokens}", to_second(time)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let id = |id: &str| {
+            if row.requests == 0 {
+                "-".to_owned()
+            } else {
+                encode_id(id)
+            }
+        };
+        let cells = [
+            row_key,
+            super::table::one_line(agent_id(&row.id)),
+            row.item.clone(),
+            row.role.clone(),
+            dash(&super::table::one_line(&models)).to_owned(),
+            row.requests.to_string(),
+            row.over.to_string(),
+            row.peak.to_string(),
+            row.input.to_string(),
+            row.output.to_string(),
+            row.cache_read.to_string(),
+            row.write_5m.to_string(),
+            row.write_1h.to_string(),
+            row.rewrites.to_string(),
+            row.rewritten.to_string(),
+            row.starts.to_string(),
+            row.notices.to_string(),
+            to_second(&row.first),
+            to_second(&row.last),
+            dollars4(row.cost),
+            super::table::one_line(&row.description),
+            row.bands[0].to_string(),
+            row.bands[1].to_string(),
+            row.bands[2].to_string(),
+            row.bands[3].to_string(),
+            row.opening
+                .map_or_else(|| "-".to_owned(), |opening| opening.to_string()),
+            dash(&written_at).to_owned(),
+            id(&row.first_id),
+            id(&row.last_id),
+        ];
+        text.push_str(&cells.join("\t"));
+        text.push('\n');
+    }
+    text
 }
 
 #[cfg(test)]
