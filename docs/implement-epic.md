@@ -18,6 +18,8 @@ The skill's prompts hold only the judgment calls. Every deterministic operation 
 
 An agent is never resumed. Briefs are filled into files by `brief`, and an Agent call's prompt is one line pointing at the file. Level-4 briefs never ask for an agent; a unit test in `crates/larch-core/src/implement_epic/brief.rs` lints the shipped briefs for that and for the required sentences.
 
+`brief` never drops a given file. `--context-file` (and protocol 2's `--size`) needs a template with `{{context}}`, `{{note_line}}`, or `{{context_line}}`: of the shipped ones, the step owner's, the skill-step agent's, and the implementer's. `--findings-file` needs `{{findings}}`: the fixer's. A template without the slot is refused (exit 1) with a message naming the flag, the role, and the missing slot, and no brief is written (#9321).
+
 ## Forge reads
 
 Besides issues, epics, comments, PRs, CI, and merges, `RunForge` reads five facts for protocol 2. No protocol-1 command uses them.
