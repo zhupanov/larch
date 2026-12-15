@@ -380,8 +380,12 @@ mod handback_v2_tests {
         let s2 = issue(kind, 2);
         let done = pr(kind, 12);
         world.forge.add_change(&done, "done-branch", HEAD);
-        let fault = refused(&world, "s2", &already_done(kind, &done));
-        assert_eq!(fault, format!("{done} is not merged"));
+        // An open PR is refused after the fields are set (#9173).
+        assert_eq!(
+            record(&world, "s2", &already_done(kind, &done)).map(|_| ()),
+            Err(format!("{done} is not merged"))
+        );
+        assert_eq!(row(&world, "s2").state, StepState::Doing);
         let page = format!("see https://forge.test/{}/pull/12", names(kind).app);
         assert_eq!(
             refused(&world, "s2", &already_done(kind, &page)),
@@ -400,7 +404,7 @@ mod handback_v2_tests {
         assert_eq!(
             comments(&world, &s2),
             [format!(
-                "Done already by {done} (merge commit {COMMIT}); step `s2` of the epic records it."
+                "<!-- implement-epic:s2:done -->\nDone already by {done} (merge commit {COMMIT}); step `s2` of the epic records it."
             )]
         );
         let closed = world.forge.state().issues[&s2].clone();
@@ -423,7 +427,7 @@ mod handback_v2_tests {
         assert_eq!(
             comments(&world, &s2),
             [format!(
-                "Step s2 is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
+                "<!-- implement-epic:s2:done -->\nStep s2 is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
             )]
         );
         assert!(!world.forge.state().issues[&s2].open);
@@ -433,8 +437,10 @@ mod handback_v2_tests {
                 .count(),
             1
         );
-        // A step with a PR of its own is not done with no PR.
-        let fault = refused(
+        // A step with a PR of its own is not done with no PR: refused after
+        // the fields are set, before any forge call (#9173).
+        let calls = world.forge.state().calls.len();
+        let fault = record(
             &world,
             "s3",
             &form(
@@ -448,8 +454,12 @@ mod handback_v2_tests {
                     ("done_by", why),
                 ],
             ),
-        );
+        )
+        .map(|_| ())
+        .expect_err("refused");
         assert!(fault.contains("has a PR of its own"), "{fault}");
+        assert_eq!(world.forge.state().calls.len(), calls);
+        assert_eq!(row(&world, "s3").state, StepState::Doing);
     }
 
     #[test]

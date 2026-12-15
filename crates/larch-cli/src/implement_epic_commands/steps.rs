@@ -15,7 +15,6 @@ use larch_core::implement_epic::{
     handback::{
         OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, parse_owner,
         record_owner,
-        v2::{OwnerHandbackV2, parse_owner_v2, record_owner_v2},
     },
     ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
@@ -57,7 +56,12 @@ pub fn draft(args: &DraftArgs) -> Verb {
                 return Ok(Outcome::with_code(lines, 1));
             }
         };
-        let check = draft::check(&table, &chores, no_skill_steps, has_state, protocol);
+        let mut check = draft::check(&table, &chores, no_skill_steps, has_state, protocol);
+        if protocol == 2 {
+            let pacing = draft::check_parallel(&body, &table);
+            check.faults.extend(pacing.faults);
+            check.warnings.extend(pacing.warnings);
+        }
         lines.extend(check.faults.iter().map(|fault| format!("fault {fault}")));
         lines.extend(
             check
@@ -75,6 +79,9 @@ pub fn draft(args: &DraftArgs) -> Verb {
         run.save_table(&table)?;
         if no_skill_steps {
             run.write("no-skill-steps", "\n")?;
+        }
+        if protocol == 2 {
+            run.write(draft::PARALLEL_TSV, &draft::render_parallel(&body))?;
         }
         lines.push(format!(
             "draft {} {}",
@@ -215,7 +222,7 @@ async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb
 ///
 /// # Errors
 /// Names the log that could not be written.
-fn note_once(run: &Run, name: &str, note: &str) -> Result<(), String> {
+pub(super) fn note_once(run: &Run, name: &str, note: &str) -> Result<(), String> {
     let log = fs::read_to_string(run.step_dir(name)?.join("log.md")).unwrap_or_default();
     if !log
         .lines()
@@ -387,6 +394,15 @@ pub fn next(run: &Run) -> Verb {
         }
     }
     let settings = Run::settings()?;
+    let caps = if table.protocol == 2 {
+        let (caps, warnings) = parallel_caps(run);
+        for warning in warnings {
+            eprintln!("{warning}");
+        }
+        caps
+    } else {
+        BTreeMap::new()
+    };
     let lines = scheduler::next(scheduler::Inputs {
         table: &table,
         waiting: &waiting,
@@ -396,8 +412,20 @@ pub fn next(run: &Run) -> Verb {
         no_skill_steps: run.exists("no-skill-steps"),
         handed_back: &handed_back,
         scripted: &scripted,
+        caps: &caps,
     })?;
     Ok(Outcome::ok(lines))
+}
+
+/// The caps protocol 2's `next` reads from the saved `Parallel:` lines, and
+/// the stderr lines it prints for their faults.
+pub fn parallel_caps(run: &Run) -> (BTreeMap<String, usize>, Vec<String>) {
+    let (caps, warnings) = draft::read_parallel(&run.read(draft::PARALLEL_TSV));
+    let warnings = warnings
+        .into_iter()
+        .map(|warning| format!("next: warning: {warning}"))
+        .collect();
+    (caps, warnings)
 }
 
 /// The step-directory marker of a recorded hand-back (protocol 2): `record`
@@ -407,7 +435,7 @@ pub fn next(run: &Run) -> Verb {
 pub const HANDBACK_RECORDED: &str = "handback-recorded";
 
 /// Mark the step's agent as handed back, under protocol 2.
-fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
+pub(super) fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
     if run.protocol()? == 2 {
         super::write_atomic(&dir.join(HANDBACK_RECORDED), &format!("{}\n", utc_now()))?;
     }
@@ -872,20 +900,18 @@ pub fn deadline(args: &DeadlineArgs) -> Verb {
 }
 
 /// `record`: the owner's hand-back in the form of the run's protocol, checked
-/// whole before anything changes.
+/// whole before anything changes. Under protocol 2 it is recorded once, or
+/// with a clear remainder ([`super::recording`]).
 pub fn record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let dir = run.step_dir(&args.step)?;
-    let text = read_file(&dir.join("handback.md"))?;
-    let (handback, v2) = if run.protocol()? == 2 {
-        let v2 = parse_owner_v2(&text, &args.step)?;
-        (v2.owner.clone(), Some(v2))
-    } else {
-        (parse_owner(&text, &args.step)?, None)
-    };
+    if run.protocol()? == 2 {
+        return super::recording::record(&run, &args.step, &dir);
+    }
+    let handback = parse_owner(&read_file(&dir.join("handback.md"))?, &args.step)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        record_handback(forge, &run, &handback, v2.as_ref(), &dir).await
+        record_handback(forge, &run, &handback, &dir).await
     })
 }
 
@@ -893,7 +919,6 @@ async fn record_handback(
     forge: &dyn RunForge,
     run: &Run,
     handback: &OwnerHandback,
-    v2: Option<&OwnerHandbackV2>,
     dir: &Path,
 ) -> Verb {
     let mut table = run.table()?;
@@ -911,13 +936,7 @@ async fn record_handback(
             return Err(format!("{pr} is not merged"));
         }
     }
-    let recorded = match v2 {
-        Some(v2) => record_owner_v2(&mut table, &mut lists, v2, &utc_now())?,
-        None => record_owner(&mut table, &mut lists, handback, &utc_now())?,
-    };
-    if let Some((why, _)) = &recorded.done {
-        note_once(run, &handback.step, &format!("done with no PR: {why}"))?;
-    }
+    let recorded = record_owner(&mut table, &mut lists, handback, &utc_now())?;
     if let Some(row) = &recorded.approval {
         let added = waiting::add(
             &mut rows,
@@ -936,21 +955,7 @@ async fn record_handback(
     mark_handed_back(run, dir)?;
     let _ = fs::remove_file(dir.join("deadline"));
     let _ = fs::remove_file(dir.join("fix-round"));
-    if let Some(v2) = v2 {
-        keep_next_phase(dir, handback.verdict, v2.next.as_ref())?;
-        if let (Verdict::More, Some(left)) = (handback.verdict, &v2.left) {
-            note_once(
-                run,
-                &handback.step,
-                &format!("left ignored on a more, its next carrying the work left: {left}"),
-            )?;
-        }
-    }
     let mut lines = recorded.lines;
-    if let Some((why, effect)) = recorded.done {
-        let child = done_child(forge, &handback.step, &why, effect).await?;
-        lines.splice(0..0, child);
-    }
     if let (Some(pr), Some(issue)) = (&recorded.already_done, &issue) {
         let change = forge
             .read_change(pr)

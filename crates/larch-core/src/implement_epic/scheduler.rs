@@ -8,11 +8,15 @@
 //! only work that must still hand back, `done` needs an empty waiting list,
 //! and a skill step under way frees each project once its own PRs there
 //! merged. Protocol 1 is version 58's scheduler, unchanged.
+//!
+//! Under protocol 2 the epic's `Parallel: <project> <n>` lines (#9163) also
+//! cap how many of one project's steps are under way at once, and a step
+//! under way that waits lends its place to what it waits for.
 
 use super::table::{
     StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of, reference_step,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Everything the scheduler reads.
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +35,8 @@ pub struct Inputs<'a> {
     pub handed_back: &'a [String],
     /// Steps whose `script.lock` holder process is alive.
     pub scripted: &'a [String],
+    /// The epic's `Parallel:` caps, by project (protocol 2).
+    pub caps: &'a BTreeMap<String, usize>,
 }
 
 /// A skill step's PR state in its `head` cell (protocol 2) that frees its
@@ -109,6 +115,155 @@ fn note_waits(note: &str) -> bool {
     note.starts_with("left: ") || note.contains("; left: ")
 }
 
+/// The project a `Parallel:` line can cap a step in: an issue or reformat
+/// step's issue's project. Other kinds, and a step with no issue, are in
+/// none.
+#[must_use]
+pub fn paced_project(step: &Step) -> Option<&str> {
+    matches!(step.kind, StepKind::Issue | StepKind::Reformat)
+        .then_some(step.issue.as_deref())
+        .flatten()
+        .and_then(project_of)
+}
+
+/// Whether a step counts against its project's cap: `doing`, `review` or
+/// `agreed`.
+const fn paces(state: StepState) -> bool {
+    matches!(
+        state,
+        StepState::Doing | StepState::Review | StepState::Agreed
+    )
+}
+
+/// A lender's place in one capped project: whether a step under way uses it,
+/// and the `todo` steps there it may go to.
+struct Place<'a> {
+    project: &'a str,
+    used: bool,
+    reaches: BTreeSet<&'a str>,
+}
+
+/// One pass's pacing (protocol 2, #9163): each capped project's steps under
+/// way, and the places the steps under way that wait lend.
+struct Pacing<'a> {
+    caps: &'a BTreeMap<String, usize>,
+    under: BTreeMap<&'a str, usize>,
+    places: Vec<Place<'a>>,
+}
+
+impl<'a> Pacing<'a> {
+    fn new(table: &'a StateTable, caps: &'a BTreeMap<String, usize>) -> Self {
+        let mut pacing = Self {
+            caps,
+            under: BTreeMap::new(),
+            places: Vec::new(),
+        };
+        for step in &table.steps {
+            if let Some(project) = pacing.capped(step).filter(|_| paces(step.state)) {
+                *pacing.under.entry(project).or_default() += 1;
+            }
+        }
+        for lender in &table.steps {
+            if pacing.capped(lender).is_none() || !paces(lender.state) || !waits(table, lender) {
+                continue;
+            }
+            let mut places: BTreeMap<&str, Place<'a>> = BTreeMap::new();
+            for reached in walk(table, lender) {
+                let Some(project) = pacing.capped(reached) else {
+                    continue;
+                };
+                let place = places.entry(project).or_insert_with(|| Place {
+                    project,
+                    used: false,
+                    reaches: BTreeSet::new(),
+                });
+                if paces(reached.state) {
+                    place.used = true;
+                } else {
+                    place.reaches.insert(reached.name.as_str());
+                }
+            }
+            pacing.places.extend(places.into_values());
+        }
+        pacing
+    }
+
+    /// The step's project when a `Parallel:` line caps it.
+    fn capped(&self, step: &'a Step) -> Option<&'a str> {
+        paced_project(step).filter(|project| self.caps.contains_key(*project))
+    }
+
+    /// Whether the `todo` step `name` in `project` may start: below the cap,
+    /// or on a place lent to it that no step uses yet.
+    fn may_start(&self, name: &str, project: &str) -> bool {
+        let under = self.under.get(project).copied().unwrap_or_default();
+        under < self.caps.get(project).copied().unwrap_or(usize::MAX)
+            || self.places.iter().any(|place| {
+                place.project == project && !place.used && place.reaches.contains(name)
+            })
+    }
+
+    /// The step `name` in `project` started: it counts, and uses every place
+    /// lent to it there.
+    fn started(&mut self, name: &str, project: &'a str) {
+        *self.under.entry(project).or_default() += 1;
+        for place in &mut self.places {
+            if place.project == project && place.reaches.contains(name) {
+                place.used = true;
+            }
+        }
+    }
+}
+
+/// Whether a step waits: its `blocked_by` is not free, or it is `agreed` and
+/// its `merge_after` is not free.
+fn waits(table: &StateTable, step: &Step) -> bool {
+    !unfreed_blockers(table, step).is_empty()
+        || (step.state == StepState::Agreed && !freed(table, &step.merge_after))
+}
+
+/// The steps a waiting lender waits for, walking back and skipping steps that
+/// are `merged`, `done` or `dropped`: from the lender its `blocked_by`, and its
+/// `merge_after` when it is `agreed`; from a plain item `x`, `x` and then
+/// `x`'s `blocked_by` and `merge_after`; from `x:agreed`, `x` alone when it is
+/// `agreed`, else `x` and then `x`'s `blocked_by`.
+fn walk<'a>(table: &'a StateTable, lender: &'a Step) -> Vec<&'a Step> {
+    let mut queue: VecDeque<&str> = lender.blocked_by.iter().map(String::as_str).collect();
+    if lender.state == StepState::Agreed {
+        queue.extend(lender.merge_after.iter().map(String::as_str));
+    }
+    let mut seen = BTreeSet::new();
+    let mut reached: Vec<&Step> = Vec::new();
+    while let Some(item) = queue.pop_front() {
+        if !seen.insert(item) {
+            continue;
+        }
+        let (name, agreed) = reference_step(item);
+        let Some(step) = table.get(name) else {
+            continue;
+        };
+        if step.name == lender.name
+            || matches!(
+                step.state,
+                StepState::Merged | StepState::Done | StepState::Dropped
+            )
+        {
+            continue;
+        }
+        if !reached.iter().any(|known| known.name == step.name) {
+            reached.push(step);
+        }
+        if agreed && step.state == StepState::Agreed {
+            continue;
+        }
+        queue.extend(step.blocked_by.iter().map(String::as_str));
+        if !agreed {
+            queue.extend(step.merge_after.iter().map(String::as_str));
+        }
+    }
+    reached
+}
+
 /// Run the scheduler.
 ///
 /// # Errors
@@ -124,6 +279,7 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         .filter(|step| running.contains(step.name.as_str()) && holds_agent(step.kind))
         .count();
     let mut slots = inputs.agents.saturating_sub(with_agent);
+    let mut pacing = (v2 && !inputs.caps.is_empty()).then(|| Pacing::new(table, inputs.caps));
     let mut lines = Vec::new();
     let mut acted = false;
     for step in &table.steps {
@@ -142,13 +298,23 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         } else {
             freed(table, &step.blocked_by)
         };
-        let context = StepContext {
+        let mut context = StepContext {
             ready: blockers_free && !held.contains(name),
             held: held.contains(name),
             landable: freed(table, &step.merge_after) && (!v2 || blockers_free),
             protocol: table.protocol,
         };
+        let paced = pacing
+            .as_ref()
+            .and_then(|pacing| pacing.capped(step))
+            .filter(|_| step.state == StepState::Todo);
+        if let (Some(pacing), Some(project)) = (&pacing, paced) {
+            context.ready &= pacing.may_start(name, project);
+        }
         if let Some(line) = action(step, context, inputs.draining, &mut slots) {
+            if let (Some(pacing), Some(project)) = (&mut pacing, paced) {
+                pacing.started(name, project);
+            }
             acted |= if v2 {
                 counts(step, &line)
             } else {
@@ -356,6 +522,7 @@ mod tests {
             no_skill_steps: false,
             handed_back: &[],
             scripted: &[],
+            caps: &BTreeMap::new(),
         })
         .expect("next")
     }
@@ -471,6 +638,7 @@ mod tests {
             no_skill_steps: false,
             handed_back: &[],
             scripted: &[],
+            caps: &BTreeMap::new(),
         })
         .expect("drain");
         assert_eq!(drained, ["person p1", "land y", "drain 1"]);
@@ -488,6 +656,7 @@ mod tests {
             no_skill_steps: true,
             handed_back: &[],
             scripted: &[],
+            caps: &BTreeMap::new(),
         });
         assert!(result.is_err());
         assert_eq!(run(&table, &[], &[], 12), ["start s skill", "go"]);
@@ -587,6 +756,7 @@ mod tests {
             no_skill_steps: false,
             handed_back: &owned(handed_back),
             scripted: &owned(scripted),
+            caps: &BTreeMap::new(),
         })
         .expect("drain")
     }
@@ -818,5 +988,245 @@ mod tests {
         table.protocol = 1;
         table.steps[0].head = list("merged,merged");
         assert_eq!(run(&table, &[], &["k"], 12), ["land l", "go"]);
+    }
+
+    // ---- Pacing (#9163) -----------------------------------------------------
+
+    const WIDGETS_1: &[(&str, usize)] = &[("acme/widgets", 1)];
+
+    fn widget(name: &str, number: u32, state: StepState, blockers: &str) -> Step {
+        let issue = format!("acme/widgets#{number}");
+        on(step(name, StepKind::Issue, state, blockers), Some(&issue))
+    }
+
+    fn gadget(name: &str, number: u32, state: StepState, blockers: &str) -> Step {
+        let issue = format!("acme/gadgets#{number}");
+        on(step(name, StepKind::Issue, state, blockers), Some(&issue))
+    }
+
+    fn after(mut step: Step, items: &str) -> Step {
+        step.merge_after = list(items);
+        step
+    }
+
+    /// A pass with the given `Parallel:` caps.
+    fn paced(table: &StateTable, running: &[&str], caps: &[(&str, usize)]) -> Vec<String> {
+        let running: Vec<String> = running.iter().map(|s| (*s).to_owned()).collect();
+        let caps: BTreeMap<String, usize> = caps
+            .iter()
+            .map(|(project, n)| ((*project).to_owned(), *n))
+            .collect();
+        next(Inputs {
+            table,
+            waiting: &[],
+            running: &running,
+            agents: 12,
+            draining: false,
+            no_skill_steps: false,
+            handed_back: &[],
+            scripted: &[],
+            caps: &caps,
+        })
+        .expect("next")
+    }
+
+    fn walked(table: &StateTable, lender: &str) -> Vec<String> {
+        walk(table, table.get(lender).expect("lender"))
+            .iter()
+            .map(|step| step.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_cap_holds_a_projects_steps_in_table_order() {
+        let mut table = v2(vec![
+            widget("w1", 1, StepState::Todo, "-"),
+            widget("w2", 2, StepState::Todo, "-"),
+            on(
+                step("w3", StepKind::Reformat, StepState::Todo, "-"),
+                Some("acme/widgets#3"),
+            ),
+            gadget("g1", 4, StepState::Todo, "-"),
+            on(step("k", StepKind::Skill, StepState::Todo, "-"), None),
+        ]);
+        let all = [
+            "start w1 issue",
+            "start w2 issue",
+            "reformat w3",
+            "start g1 issue",
+            "start k skill",
+            "go",
+        ];
+        assert_eq!(paced(&table, &[], &[]), all, "no line, no change");
+        assert_eq!(
+            paced(&table, &[], &[("acme/widgets", 2)]),
+            [
+                "start w1 issue",
+                "start w2 issue",
+                "start g1 issue",
+                "start k skill",
+                "go"
+            ]
+        );
+        assert_eq!(
+            paced(&table, &[], &[("acme/widgets", 1), ("acme/gadgets", 1)]),
+            ["start w1 issue", "start g1 issue", "start k skill", "go"]
+        );
+        table.steps[0].state = StepState::Doing;
+        assert_eq!(
+            paced(&table, &["w1"], WIDGETS_1),
+            ["start g1 issue", "start k skill", "go"]
+        );
+        // The slot limit still applies on top of the cap.
+        let one_slot = next(Inputs {
+            table: &table,
+            waiting: &[],
+            running: &[],
+            agents: 1,
+            draining: false,
+            no_skill_steps: false,
+            handed_back: &[],
+            scripted: &[],
+            caps: &BTreeMap::from([("acme/widgets".to_owned(), 1)]),
+        })
+        .expect("next");
+        assert_eq!(one_slot, ["start w1 issue", "go"]);
+
+        table.protocol = 1;
+        assert_eq!(
+            paced(&table, &["w1"], WIDGETS_1),
+            [
+                "start w2 issue",
+                "reformat w3",
+                "start g1 issue",
+                "start k skill",
+                "go"
+            ],
+            "protocol 1 ignores the line"
+        );
+    }
+
+    #[test]
+    fn a_step_under_way_keeps_its_place_until_it_merged() {
+        let mut table = v2(vec![
+            widget("a", 1, StepState::Doing, "-"),
+            widget("b", 2, StepState::Todo, "-"),
+        ]);
+        assert_eq!(paced(&table, &[], WIDGETS_1), ["start a issue", "go"]);
+        assert_eq!(paced(&table, &["a"], WIDGETS_1), ["wait"]);
+        table.steps[0].state = StepState::Review;
+        assert_eq!(paced(&table, &[], WIDGETS_1), ["review a", "go"]);
+        table.steps[0].state = StepState::Agreed;
+        assert_eq!(paced(&table, &[], WIDGETS_1), ["land a", "go"]);
+        table.steps[0].state = StepState::Merged;
+        assert_eq!(
+            paced(&table, &[], WIDGETS_1),
+            ["close a", "start b issue", "go"]
+        );
+    }
+
+    #[test]
+    fn a_waiting_step_lends_its_place_to_what_it_waits_for() {
+        let table = v2(vec![
+            after(widget("a", 1, StepState::Agreed, "-"), "b"),
+            widget("b", 2, StepState::Todo, "-"),
+            widget("u", 3, StepState::Todo, "-"),
+        ]);
+        assert_eq!(paced(&table, &[], WIDGETS_1), ["start b issue", "go"]);
+
+        let mut table = v2(vec![
+            after(widget("a", 1, StepState::Agreed, "-"), "b"),
+            widget("b", 2, StepState::Todo, "c"),
+            widget("c", 3, StepState::Todo, "-"),
+            widget("u", 4, StepState::Todo, "-"),
+        ]);
+        assert_eq!(paced(&table, &[], WIDGETS_1), ["start c issue", "go"]);
+        table.steps[2].state = StepState::Doing;
+        assert_eq!(paced(&table, &["c"], WIDGETS_1), ["wait"]);
+        table.steps[2].state = StepState::Merged;
+        assert_eq!(
+            paced(&table, &[], WIDGETS_1),
+            ["start b issue", "close c", "go"]
+        );
+    }
+
+    #[test]
+    fn a_lender_lends_one_step_at_a_time() {
+        let mut table = v2(vec![
+            after(widget("a", 1, StepState::Agreed, "-"), "b1,b2"),
+            widget("b1", 2, StepState::Todo, "-"),
+            widget("b2", 3, StepState::Todo, "-"),
+        ]);
+        assert_eq!(paced(&table, &[], WIDGETS_1), ["start b1 issue", "go"]);
+        table.steps[1].state = StepState::Doing;
+        assert_eq!(paced(&table, &["b1"], WIDGETS_1), ["wait"]);
+        table.steps[1].state = StepState::Agreed;
+        assert_eq!(paced(&table, &[], WIDGETS_1), ["land b1", "go"]);
+        table.steps[1].state = StepState::Merged;
+        assert_eq!(
+            paced(&table, &[], WIDGETS_1),
+            ["close b1", "start b2 issue", "go"]
+        );
+    }
+
+    #[test]
+    fn a_shared_prerequisite_in_another_project_keeps_the_lenders_place() {
+        let caps = &[("acme/widgets", 1), ("acme/gadgets", 1)];
+        let mut table = v2(vec![
+            after(widget("a", 1, StepState::Agreed, "-"), "p"),
+            widget("b", 2, StepState::Todo, "p"),
+            gadget("p", 3, StepState::Todo, "-"),
+            gadget("g", 4, StepState::Doing, "-"),
+        ]);
+        assert_eq!(
+            paced(&table, &["g"], caps),
+            ["start p issue", "go"],
+            "p starts on a's place in acme/gadgets"
+        );
+        table.steps[2].state = StepState::Doing;
+        assert_eq!(paced(&table, &["g", "p"], caps), ["wait"]);
+        table.steps[2].state = StepState::Merged;
+        assert_eq!(
+            paced(&table, &["g"], caps),
+            ["land a", "close p", "go"],
+            "one step lands; b waits for it"
+        );
+        table.steps[0].state = StepState::Merged;
+        table.steps[2].state = StepState::Done;
+        assert_eq!(
+            paced(&table, &["g"], caps),
+            ["close a", "start b issue", "go"]
+        );
+    }
+
+    #[test]
+    fn an_agreed_item_stops_the_walk() {
+        let mut table = v2(vec![
+            after(widget("a", 1, StepState::Agreed, "-"), "y"),
+            after(widget("y", 2, StepState::Todo, "-"), "x:agreed"),
+            widget("x", 3, StepState::Agreed, "-"),
+        ]);
+        assert_eq!(walked(&table, "a"), ["y", "x"]);
+        assert_eq!(
+            paced(&table, &[], WIDGETS_1),
+            ["land x", "go"],
+            "x uses a's place"
+        );
+        table.steps[2].state = StepState::Merged;
+        assert_eq!(
+            paced(&table, &[], WIDGETS_1),
+            ["start y issue", "close x", "go"]
+        );
+
+        let mut table = v2(vec![
+            after(widget("a", 1, StepState::Agreed, "-"), "x:agreed"),
+            after(widget("x", 2, StepState::Doing, "-"), "z"),
+            widget("z", 3, StepState::Todo, "-"),
+        ]);
+        assert_eq!(walked(&table, "a"), ["x"], "z is not reached");
+        assert_eq!(paced(&table, &["x"], WIDGETS_1), ["wait"]);
+        table.steps[1].merge_after.clear();
+        table.steps[1].blocked_by = list("z");
+        assert_eq!(walked(&table, "a"), ["x", "z"]);
     }
 }

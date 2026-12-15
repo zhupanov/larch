@@ -20,6 +20,7 @@ mod locks;
 mod looping;
 mod operator_answers;
 mod record_session;
+mod recording;
 mod reports;
 mod reviewers;
 mod round_files;
@@ -74,7 +75,9 @@ pub enum ImplementEpicCommand {
     Log(LogArgs),
     /// Set an owner's deadline (section 13).
     Deadline(DeadlineArgs),
-    /// Record an owner hand-back in one operation (section 8.1).
+    /// Record an owner hand-back in one operation (section 8.1). Under
+    /// protocol 2 a replay changes nothing, and a forge failure exits 3 with
+    /// an `unrecorded` line, to run again.
     Record(StepOnlyArgs),
     /// Check a worker hand-back's counts against its file (section 8.2).
     #[command(name = "check-worker")]
