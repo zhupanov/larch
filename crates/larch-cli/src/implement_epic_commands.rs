@@ -26,7 +26,9 @@ mod reports;
 mod reviewers;
 mod round_files;
 mod rows;
+mod rule;
 mod scripted;
+mod splitting;
 mod steps;
 pub mod version;
 mod waitlist;
@@ -71,6 +73,16 @@ pub enum ImplementEpicCommand {
     Show(RunArgs),
     /// File one part of a cross-repo step as its own sub-issue (section 6).
     Split(SplitArgs),
+    /// Protocol 2: record an owner's split of its step at the start (#9165).
+    ///
+    /// Reads `split.md` and each `part-<i>.md` from the step's directory and
+    /// checks them all first: a fault prints `split refused <why>` and exits
+    /// 1 with nothing posted, filed or changed. Then posts the split on the
+    /// step's issue once, files parts 2 up once each as children of the
+    /// epic, adds their steps first, adds them to every dependent of the
+    /// step, and notes the split on the step. Safe to run again.
+    #[command(name = "split-start")]
+    SplitStart(StepOnlyArgs),
     /// Move a step through one transition and sync its child issue (section 5.1).
     Step(StepArgs),
     /// Set columns of a step (section 4.2).
@@ -212,10 +224,36 @@ pub enum ImplementEpicCommand {
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
     Rows(RowsArgs),
+    /// Write an operator's rule into the epic's description, quoted, under
+    /// `### The operator's rules` (#9160).
+    ///
+    /// The rule's text comes from `--file`, else from standard input. Prints
+    /// `rule written <epic>`, or `rule there <epic>` when the section already
+    /// holds the entry, tab-separated.
+    Rule(RuleArgs),
     /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
     Reviewers(ReviewersArgs),
     /// Print a step's review panel from the last risk line of its log (#9171).
     Panel(PanelArgs),
+}
+
+#[derive(Args)]
+pub struct RuleArgs {
+    /// The epic: `owner/repo#n`, `group&iid`, a URL of either, or a bare number.
+    #[arg(long)]
+    epic: String,
+    /// What the rule covers, one line with no tab and no `|` (`step s4`, `the run`).
+    #[arg(long)]
+    scope: String,
+    /// The question the rule answered (`q3`), or `-`.
+    #[arg(long)]
+    question: String,
+    /// The day the operator gave it, `YYYY-MM-DD`; today in UTC by default.
+    #[arg(long)]
+    date: Option<String>,
+    /// The rule's text; standard input without it.
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -908,6 +946,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Draft(args) => steps::draft(&args),
         C::Show(args) => steps::show(&args),
         C::Split(args) => steps::split(&args),
+        C::SplitStart(args) => splitting::split_start(&args),
         C::Step(args) => steps::step(&args),
         C::Set(args) => steps::set(&args),
         C::Add(args) => steps::add(&args),
@@ -958,6 +997,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
         C::Rows(args) => rows::rows(&args),
+        C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),
     }
@@ -979,7 +1019,7 @@ impl Run {
             return Err(format!("{} is no run directory", dir.display()));
         }
         Ok(Self {
-            dir: dir.to_path_buf(),
+            dir: real_dir(dir)?,
         })
     }
 
@@ -1087,7 +1127,8 @@ impl Run {
         self.write("running", &render_list(&lists.running))
     }
 
-    /// The step's directory, created on demand.
+    /// The step's directory, created on demand, as its real path: a step
+    /// directory linked in from an earlier run is the directory it names.
     ///
     /// # Errors
     /// Refuses an unsafe step name.
@@ -1097,7 +1138,7 @@ impl Run {
         }
         let dir = self.dir.join("steps").join(step);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        Ok(dir)
+        real_dir(&dir)
     }
 
     /// Append one line to a step's `log.md`, or the run's own `log.md` for `-`.
@@ -1146,6 +1187,40 @@ impl Run {
 }
 
 pub use crate::implement_commands::write_atomic;
+
+/// A directory's real path, with no symlinked ancestor: on macOS `/var` is a
+/// link to `/private/var`, and larch's path guards refuse a linked ancestor.
+///
+/// # Errors
+/// Names the directory that could not be resolved.
+pub fn real_dir(dir: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(dir).map_err(|error| format!("{}: {error}", dir.display()))
+}
+
+/// A path's real form before it exists: its nearest existing ancestor's
+/// real path with the rest joined on, so nothing is created.
+///
+/// # Errors
+/// Names the ancestor that could not be resolved.
+pub fn real_path(path: &Path) -> Result<PathBuf, String> {
+    for ancestor in path.ancestors() {
+        let base = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        if fs::symlink_metadata(base).is_ok() {
+            let real = real_dir(base)?;
+            let rest = path.strip_prefix(ancestor).unwrap_or(path);
+            return Ok(if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            });
+        }
+    }
+    Err(format!("{}: no ancestor exists", path.display()))
+}
 
 /// The names of the entries in `dir`, or none when it cannot be read.
 #[must_use]

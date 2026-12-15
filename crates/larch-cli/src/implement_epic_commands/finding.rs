@@ -231,7 +231,7 @@ fn hold(run: &Run, name: &str, args: &FoundArgs) -> Result<(), String> {
 ///
 /// # Errors
 /// Fails when the found rows cannot be read or saved.
-async fn adopt(
+pub(super) async fn adopt(
     forge: &dyn RunForge,
     run: &Run,
     issue: &str,
@@ -278,7 +278,7 @@ fn adopted(run: &Run, issue: &str) -> Result<(), String> {
 
 /// Whether `issue` is already a child of `epic`, which a forge may refuse
 /// to add twice.
-async fn a_child(forge: &dyn RunForge, epic: &str, issue: &str) -> Result<bool, String> {
+pub(super) async fn a_child(forge: &dyn RunForge, epic: &str, issue: &str) -> Result<bool, String> {
     Ok(forge
         .epic_children(epic)
         .await

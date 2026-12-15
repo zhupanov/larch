@@ -19,10 +19,12 @@ mod landing_rules;
 mod loop_driver;
 mod loop_ledger;
 mod merge_in;
+mod operator_rules;
 mod overflow_parts;
 mod own_closes;
 mod prices;
 mod protocol;
+mod real_paths;
 mod record_once;
 mod record_session;
 mod resume;
@@ -31,10 +33,12 @@ mod round_files;
 mod round_post;
 mod rows;
 mod scheduler_v2;
+mod set_builtins;
 mod settle;
 mod show;
 mod skill_reports;
 mod skill_version;
+mod split_start;
 mod tables_v2;
 mod timeline;
 mod transcripts;
@@ -136,7 +140,10 @@ pub struct World {
     pub forge: Arc<FakeRunForge>,
     pub run: Run,
     pub pace: Pace,
-    scratch_dir: tempfile::TempDir,
+    /// Kept so the scratch directory lives as long as the world.
+    _scratch_dir: tempfile::TempDir,
+    /// The scratch directory's real path, as `Run::open` resolves it.
+    scratch_path: PathBuf,
 }
 
 impl World {
@@ -144,16 +151,17 @@ impl World {
         let forge = Arc::new(FakeRunForge::new(kind));
         set_test_forge(Some(forge.clone() as Arc<dyn RunForge>));
         let scratch = tempfile::tempdir().expect("scratch"); // lint-tempfile-dir: ok a disposable run directory per test
+        let scratch_path = std::fs::canonicalize(scratch.path()).expect("scratch path");
         set_test_env(Some(
             [(
                 "HOME".to_owned(),
-                scratch.path().join("home").display().to_string(),
+                scratch_path.join("home").display().to_string(),
             )]
             .into(),
         ));
-        let dir = scratch.path().join("run");
+        let dir = scratch_path.join("run");
         std::fs::create_dir_all(dir.join("steps")).expect("run dir");
-        super::locks::set_test_locks(Some(scratch.path().join("locks")));
+        super::locks::set_test_locks(Some(scratch_path.join("locks")));
         let run = Run { dir };
         run.write("epic", &format!("{epic}\n")).expect("epic");
         run.write("session", "1 20260101T000000Z\n")
@@ -162,7 +170,8 @@ impl World {
             forge,
             run,
             pace: Pace::fake(1_000_000),
-            scratch_dir: scratch,
+            _scratch_dir: scratch,
+            scratch_path,
         }
     }
 
@@ -171,7 +180,7 @@ impl World {
     }
 
     pub fn scratch(&self) -> &Path {
-        self.scratch_dir.path()
+        &self.scratch_path
     }
 
     /// A Claude Code configuration directory under the scratch directory,

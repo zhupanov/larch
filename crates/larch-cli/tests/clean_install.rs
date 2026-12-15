@@ -1516,6 +1516,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "split",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-split-start",
+        "implement-epic",
+        "split-start",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-step",
         "implement-epic",
         "step",
@@ -1774,6 +1779,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-rows",
         "implement-epic",
         "rows",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-rule",
+        "implement-epic",
+        "rule",
     ),
     CleanInstallCase::new(
         "clean-install-audit-implement-epic-collect",

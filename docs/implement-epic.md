@@ -61,6 +61,8 @@ Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local comma
 
 Foreground waits use larch's `bgjob start` and `bgjob wait --max-wait-s 150` with the step directory as the job's tmpdir, so the job's files count as the owner's progress.
 
+Run and step paths are real paths, under either protocol. `start-run` and `loop-start` resolve `--scratch`, every verb resolves `--run`, and a step directory that is a symlink (an earlier run's step linked into this one) is used and printed as the directory it names. So no path a run prints or fills into a brief has a symlinked ancestor (on macOS, `/var/folders/...` becomes `/private/var/folders/...`), and `bgjob start --tmpdir <step directory>` and `scripts/larch.sh` with `CLAUDE_PLUGIN_ROOT` set to a clone in a step directory pass larch's symlinked-ancestor guards as given.
+
 ## Clones
 
 As soon as a step merges, every clone and every build artifact made while implementing, reviewing, fixing, or checking it is deleted. The step's records stay: `log.md`, hand-backs, briefs, round files (`findings-*.md`, `answers-*.md`), and `bgjob` status files.
@@ -318,6 +320,44 @@ A part list has one line per comment, in the block the part came from:
 4. Delete the comments that begin with a part first line, pass the per-session comments' trust rule (write access on GitHub, the run's own account on GitLab), and are not listed by the confirmed body. A failed deletion prints `part <id> left: <why>` and does not fail the checkpoint; the next checkpoint's cleanup tries again. Other comments are never deleted.
 
 The comments a confirmed body lists are never edited or deleted before the next body is confirmed, so after any failure the epic reads as the last checkpoint left it. **Keep the part comments**: deleting or editing a listed one by hand makes the state unreadable. The forge calls behind this are `read_comment` (one comment of the epic by id, with its author) and `delete_comment` (GitHub's issue comment, GitLab's group epic note).
+
+### The operator's rules
+
+A rule the operator gives in conversation reaches only the session agent that runs, so `rule` (#9160) writes it into the epic's description, where the next session finds it. It is a new command, the same under both protocols; only protocol 2's session brief says when to use it.
+
+`larch implement-epic rule --epic <ref> --scope <scope> --question <q or -> [--date <YYYY-MM-DD>] [--file <path>]` takes the rule's text from `--file`, else from standard input. `--date` is today in UTC by default. It refuses, exit 1 with the epic unchanged: a date that is not `YYYY-MM-DD` with month `01` to `12` and day `01` to `31`; a scope that is blank, more than one line, or holds a tab or `|`; a question that is neither `-` nor one word of ASCII letters, digits, `_` and `-`; a rule with no line but blank ones; a file it can't read.
+
+**The entry.** The date, the scope and the question, then the rule's lines, each after a `>` and one space (an empty line gets `>` alone), so that taking the quote off gives the rule back. Blank lines before the rule's first line and after its last are dropped.
+
+```text
+(2026-01-02, step s4, answering q3):
+
+> merge acme/widgets#12 by hand
+```
+
+With `--question -` the first line is `(2026-01-02, step s4):`.
+
+**Where it goes.** Under one `### The operator's rules` heading, outside every block larch writes (each `implement-epic` block and `/epic`'s record) and outside fenced code. A fenced line is never read as a heading or a block mark, and a fence the description ends inside runs to its end. When the section is there, the entry goes at its end, after one blank line: the section ends before the next heading of any level or the next block mark. When it is not, a new section goes before the first larch block other than `plan`, else before a fence the description ends inside, else at the end:
+
+```markdown
+### The operator's rules
+
+The operator's rules for this run, each in their words, quoted, with its date, its scope and the question it answered, if any (`larch implement-epic rule`).
+
+(2026-01-02, step s4, answering q3):
+
+> merge acme/widgets#12 by hand
+```
+
+Every other byte of the description is kept, a last line with no line end included.
+
+**Written once.** When the section already holds the entry whole (its lines in a row, and no quoted line right after them), nothing is written and `rule` prints `rule there <ref>`, tab-separated. A shorter rule that begins a longer one is no match, and a copy elsewhere in the description is none.
+
+**The write.** Under the epic's write lock (see [One writer machine per epic](#one-writer-machine-per-epic)), with the lock line `<pid> rule of <epic> -`. Each try reads the description, puts the entry into the unfolded copy, folds it as a checkpoint does (see [Size and overflow parts](#size-and-overflow-parts)), with the entry counted in the whole body, and writes it with the compare-before-write and the shared description check. A body changed since the read is made again on a new read; after 5 tries the refusal is `the epic's description changed between the read and the write, 5 times: the epic is left as it is; run rule again`. A write whose answer was lost is told by the next read. A body over the limit even folded is refused with the epic unchanged. An epic whose state block is protocol 1 is never folded: a body over the limit is refused.
+
+**Read back.** After the write, `rule` reads the epic again and checks the entry is whole in the section, then prints `rule written <ref>` (tab-separated), followed by any `part <id> left: <why>` line of the part cleanup. Otherwise it refuses: `the rule isn't read back from <ref>: run rule again, which writes it where it isn't there`. A hand edit is never the fix, since a checkpoint could lose it.
+
+**Both forges.** The description is the GitHub epic issue's body or the GitLab group epic's description, read and written through `RunForge`. Neither forge offers a conditional write, so the compare-before-write and the 5 tries narrow the window between two machines but don't close it. The size limits are the checkpoint's.
 
 ### Tables
 
@@ -724,6 +764,31 @@ Under protocol 2 (#9164) drafting and adding steps follow these rules. Under pro
 
 `draft` can't see whether a step needs a reformat as well, or takes only part of its issue, so the last three rules aren't checked. Writing them down is the only guard.
 
+## A split at a step's start
+
+Under protocol 2 (#9165), an owner that finds at the start that its issue is over the plan's size (the `size:` line of its brief) splits it into parts and opens no PR. `split-start` records the split. Under protocol 1 it is refused (`split refused split-start is protocol 2's: this run is protocol 1`), and `step close` behaves as version 58's.
+
+- **The owner's files.** In `<run>/steps/<step>/` the owner writes `split.md`, one block per part, then hands back verdict `escalate` with the line `stuck split <run>/steps/<step>/split.md`, counts 0, and `blocking` and `other` both `-`. It pushes no branch.
+
+  ```markdown
+  ## 1. <title of part 1>
+  needs: -
+  - <Done-when item, as the issue words it>
+
+  ## 2. <title of part 2>
+  needs: 1
+  - <...>
+  ```
+
+  Text before the first heading is not read. For each part `i` from 2 up it also writes `part-<i>.md`, the body of that part's issue. Its first line is `Part <i> of #<n>, split at its start (over the plan's size: <estimate> against <size>)`, where `#<n>` is the step's issue number in its own project; the rest says what the part changes and gives its Done-when.
+- **`split-start --run <run> --step <step>`.** It reads those files and the step directory's `split.tsv`, and checks everything before it writes anything. A fault prints `split refused <why>` on stdout and exits 1 with nothing posted, filed or changed: a step that is not an issue step, has no issue, or is not `doing` or `review` with no PR; no part heading, or fewer than 2 parts; headings not numbered `1`, `2`, ... in order (`## <n>. <title>`); a part with no `needs:` line or more than one; a `needs:` entry that is not a part number, or names its own part or a later one; part 1 needing anything; a part with no Done-when line (one starting with a dash and a space); a missing or empty `part-<i>.md`, or one whose first line is not the form above; a title with a tab or a `|`; a part's step name taken by a step that is not this split's own part (one `split.tsv` records with the same issue); a `split.tsv` row of a part `split.md` lacks; a note already marked by an earlier run that names other parts than `split.md` gives (`step <step>'s note names parts <steps>, but split.md gives parts <steps>`); a table the changes would break; and, when `split.md` was rewritten since an earlier run, the part whose title differs from its `split.tsv` row's issue (`part <i>'s title differs from its split.tsv row: <issue> is titled <title>`). Whether every Done-when item of the issue landed in some part is the owner's rule, since the issue is prose. On a refusal the session agent gives the split back to a successor owner (`--why stuck split`) to write again.
+- **The comment.** `split.md` goes on the step's issue as a comment (a note on GitLab), followed by the marker line `<!-- implement-epic:split:<step> -->`, unless a comment of the run's own account already carries that marker. It prints `posted <issue>` or `posted already <issue>`.
+- **The parts, each filed once**, in the file's order. Part `i` is step `<step>-p<i>`, its issue in the step's issue's project, titled with the part's heading text, its body `part-<i>.md` followed by the marker line `<!-- implement-epic:split:<step>:part-<i> -->`. Before filing it the command looks in `split.tsv` (`part issue step`, one row per part, written right after each filing), then for an open issue of the project with the part's title whose body carries the part's marker (`find_open_issue`, then `read_issue`), which covers a stop after the forge filed the issue and before its row was written. An open issue with the title and no marker is not the part. A part found either way is not filed again, and its missing row is written. Each part gets a found row once, `found_in` the step and `against` `none`, and is made a child of the epic as `found` does: a child-limit refusal sets `adopt` to `no: child limit` and comments on the epic once, any other failure leaves `adopt` at `-`, and the exit status stays 0. A part filed by an earlier run is adopted only when it is no child yet. It prints `part <i> <issue> <part step> filed`, `found` or `kept`, then any adoption line of `found`, space-separated.
+- **The table**, in one validated save once every part has an issue. Each part's step the table lacks is added first (as `add --first`), kind `issue`, its `blocked_by` the steps its `needs:` names (part 1 is `<step>` itself), its `merge_after` a copy of `<step>`'s. Every other step whose `blocked_by` or `merge_after` names `<step>` or `<step>:agreed`, parts excluded, gets every part's step in that column in the same form, each once, so part 1's merge frees none of them early; each changed column prints `dependent <dependent> <column> <added steps>`. The step's note becomes `<its note>; split: part 1 of the split posted on <issue>; parts <part steps>; left: parts <part steps>` (without the leading note and its semicolon when the note is `-`), unless it already holds `split: part 1 of the split posted on <issue>`; it prints `noted <step>`. The last line is `split <step> <k> parts`, exit 0. The session agent then starts a successor owner on the step with `--why stuck split`, at the start of a new step. Every later owner brief carries the note, so the successor owns part 1 alone, splits nothing, and names the issue in its PR as "part of", never with a closing keyword.
+- **The issue stays open.** Under protocol 2, `step close <step>` is refused while the note lists parts and any of them is neither `merged`, `done` nor `dropped` (a part the table lacks counts as not merged): `close refused: parts <steps> not merged`, with the table unchanged. Once `<step>` is `merged`, the scheduler prints `close <step>` without counting it as an act, because the note holds a `left:` part. When the last part merges, the session agent closes the step, which closes the issue.
+- **Safe to run again.** A run again with the same files after a stop at any point ends in the same table, note, comments and issues as one run without a stop, and prints `posted already`, `kept` or `found` for what an earlier run did.
+- **Both forges.** Comments, issue creation, the child link, `find_open_issue` and `read_issue` go through the run's forge interface. The child link is a sub-issue on GitHub and an epic child on GitLab.
+
 ## The owner's hand-back
 
 Under protocol 2 (#9172), `record` reads the owner's `<step dir>/handback.md` in the form below. Under protocol 1 it reads version 58's 14 keys ([section 8.1](#81-owner-hand-back-20-lines-also-written-to-handbackmd)), accepts `disputed` and short SHAs, and records as before.
@@ -789,7 +854,7 @@ Under protocol 2 (#9173), `record` records a hand-back once, whole, or leaves a 
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `price`, `tripwire`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `waiting-show`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `price`, `tripwire`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `waiting-show`, `continuation`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left, or, under protocol 2, `record` stopped by a forge failure (its `unrecorded` line; run it again); 4 the session cannot be priced; 5 an owner is late.
 
