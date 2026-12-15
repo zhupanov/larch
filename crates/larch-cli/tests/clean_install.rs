@@ -1561,6 +1561,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "record",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-stop-jobs",
+        "implement-epic",
+        "stop-jobs",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-check-worker",
         "implement-epic",
         "check-worker",
@@ -1704,6 +1709,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-price",
         "implement-epic",
         "price",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-tripwire",
+        "implement-epic",
+        "tripwire",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-checkpoint",

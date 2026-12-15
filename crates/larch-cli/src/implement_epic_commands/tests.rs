@@ -27,6 +27,7 @@ mod protocol;
 mod real_paths;
 mod record_once;
 mod record_session;
+mod reply_left;
 mod resume;
 mod risk;
 mod round_files;
@@ -42,6 +43,7 @@ mod split_start;
 mod tables_v2;
 mod timeline;
 mod transcripts;
+mod tripwire_v2;
 mod v58_fixtures;
 mod waitlist_v2;
 

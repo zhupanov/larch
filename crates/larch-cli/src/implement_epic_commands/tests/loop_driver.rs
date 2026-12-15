@@ -14,6 +14,7 @@ mod loop_driver_tests {
         ledger::{LEDGER, RUN_TSV, render_pairs},
         loop_driver::recorded_late,
         record_session::record_session,
+        watching::watch_once,
     };
     use larch_core::implement_epic::{
         bindings::Binding,
@@ -24,6 +25,7 @@ mod loop_driver_tests {
         },
         forge::{FailureKind, ForgeKind},
         ledger::{LedgerRow, render_ledger},
+        settings::Settings,
         table::{StateTable, Step, StepKind},
     };
     use serde_json::json;
@@ -655,6 +657,66 @@ mod loop_driver_tests {
             );
             assert!(!costs.contains("driver-interval"), "{costs}");
             assert!(!fixture.dir.join(DRIVER_TSV).exists());
+        }
+    }
+
+    /// #9155 acceptance 6: a loop driver's row of 50 dollars is printed as
+    /// `loop 50.00` after `spend`, at a checkpoint and a wait, and moves
+    /// neither `spend` nor any average.
+    #[test]
+    fn the_loop_line_moves_no_average_on_both_forges() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind, 1, &[0]);
+            let mut lines = driver_lines(&[]);
+            lines.push(
+                json!({
+                    "type": "assistant",
+                    "timestamp": "2026-01-01T00:02:30Z",
+                    "message": {
+                        "id": "big",
+                        "model": "claude-opus-5-5",
+                        "content": [],
+                        "usage": {"input_tokens": 0, "output_tokens": 2_500_000},
+                    },
+                })
+                .to_string(),
+            );
+            fixture.write_driver(&lines);
+            fixture.session_agent(0, "2026-01-01T00:03:00Z");
+            let (code, printed) = fixture.checkpoint(0, "2026-01-01T00:05:00Z");
+            assert_eq!(code, 0, "{printed:?}");
+            let at = printed
+                .iter()
+                .position(|line| line.starts_with("spend "))
+                .expect("spend");
+            assert_eq!(printed[at], "spend 0.00", "{printed:?}");
+            assert_eq!(printed[at + 1], "loop 50.00", "{printed:?}");
+            assert_eq!(printed[at + 2], "finished 0 -", "{printed:?}");
+            assert_eq!(printed[at + 3], "started 0 0.00", "{printed:?}");
+            assert!(
+                printed.contains(&"tripwire 20.00 ok".to_owned()),
+                "{printed:?}"
+            );
+            let costs = fixture.costs(&fixture.epic, IDS[0]);
+            assert!(costs.contains("\nloop 50.00\n"), "{costs}");
+
+            let run = &fixture.runs[0];
+            let waited = block_on(watch_once(
+                run,
+                &Pace::fake(second("2026-01-01T00:06:00Z")),
+                &Settings {
+                    await_seconds: 0,
+                    ..Settings::default()
+                },
+                None,
+                false,
+            ))
+            .expect("watch");
+            assert_eq!(waited.code, 0, "{:?}", waited.lines);
+            assert_eq!(
+                run.read("trip-lines").lines().take(2).collect::<Vec<_>>(),
+                ["spend 0.00", "loop 50.00"]
+            );
         }
     }
 }

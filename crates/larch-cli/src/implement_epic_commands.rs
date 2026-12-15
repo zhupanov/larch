@@ -22,6 +22,7 @@ mod looping;
 mod operator_answers;
 mod record_session;
 mod recording;
+mod replying;
 mod reports;
 mod reviewers;
 mod round_files;
@@ -99,8 +100,13 @@ pub enum ImplementEpicCommand {
     Deadline(DeadlineArgs),
     /// Record an owner hand-back in one operation (section 8.1). Under
     /// protocol 2 a replay changes nothing, and a forge failure exits 3 with
-    /// an `unrecorded` line, to run again.
-    Record(StepOnlyArgs),
+    /// an `unrecorded` line, to run again; `--reply` records an owner's reply
+    /// that came with no hand-back file, when it is in the hand-back's form.
+    Record(RecordArgs),
+    /// Protocol 2: stop the bgjob jobs left running in one step directory,
+    /// or in every step directory of the run, by their registry entries.
+    #[command(name = "stop-jobs")]
+    StopJobs(StopJobsArgs),
     /// Check a worker hand-back's counts against its file (section 8.2).
     #[command(name = "check-worker")]
     CheckWorker(CheckWorkerArgs),
@@ -182,6 +188,9 @@ pub enum ImplementEpicCommand {
     Wait(JobWaitArgs),
     /// Price the session and check the tripwire (section 16).
     Price(PriceArgs),
+    /// Protocol 2: set the run's tripwire limit, kept for its loop, or read
+    /// the last pricing's tripwire lines (#9155).
+    Tripwire(TripwireArgs),
     /// Write the run's state into the epic and sync its children (section 17).
     Checkpoint(CheckpointArgs),
     /// Record a session that ended without its last checkpoint from its
@@ -305,6 +314,30 @@ pub struct StepOnlyArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
+}
+
+#[derive(Args)]
+pub struct RecordArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// Protocol 2: the reply of the step's newest owner's Agent call, which
+    /// came with no hand-back recorded.
+    #[arg(long)]
+    reply: Option<PathBuf>,
+    /// Protocol 2: check the reply's form alone, changing nothing.
+    #[arg(long, requires = "reply")]
+    check: bool,
+}
+
+#[derive(Args)]
+pub struct StopJobsArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The one step whose jobs to stop; every step of the run without it.
+    #[arg(long)]
+    step: Option<String>,
 }
 
 #[derive(Args)]
@@ -551,7 +584,8 @@ pub struct RoundPostArgs {
     /// What the file is; protocol 1 needs it, protocol 2 says it from the name.
     #[arg(long)]
     what: Option<String>,
-    /// Protocol 2: the PR to post on.
+    /// The PR to post on. Protocol 2 needs it; protocol 1 takes the step's
+    /// first PR, before the state records it or as recorded.
     #[arg(long)]
     pr: Option<String>,
 }
@@ -659,6 +693,10 @@ pub struct WatchArgs {
     /// The Claude Code session directory holding `subagents/`.
     #[arg(long)]
     transcripts: Option<PathBuf>,
+    /// Protocol 2: a wait while winding down, which ends neither on a trip
+    /// nor on an unpriced session.
+    #[arg(long)]
+    tripped: bool,
 }
 
 #[derive(Args, Default)]
@@ -770,6 +808,15 @@ pub struct PriceArgs {
     /// Print the date the prices were read, and nothing else.
     #[arg(long)]
     date: bool,
+}
+
+#[derive(Args)]
+pub struct TripwireArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The new limit in dollars a step.
+    #[arg(long)]
+    set: Option<String>,
 }
 
 #[derive(Args)]
@@ -938,7 +985,8 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Brief(args) => steps::brief(&args),
         C::Log(args) => steps::log(&args),
         C::Deadline(args) => steps::deadline(&args),
-        C::Record(args) => steps::record(&args),
+        C::Record(args) => replying::record(&args),
+        C::StopJobs(args) => replying::stop_jobs(&args),
         C::CheckWorker(args) => steps::check_worker(&args),
         C::Round(args) => round_files::round(&args),
         C::RoundPost(args) => round_files::round_post(&args),
@@ -966,6 +1014,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Context(args) => watching::context(&args),
         C::Wait(args) => watching::job_wait(&args),
         C::Price(args) => watching::price(&args),
+        C::Tripwire(args) => watching::tripwire_verb(&args),
         C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
         C::RecordSession(args) => record_session::record_session(&args),
         C::Sync(args) => checkpoint::sync_verb(&args),

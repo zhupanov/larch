@@ -16,6 +16,7 @@ use super::{
     binding::with_forge,
     checkpoint::marked_by_run,
     locks::{try_lock, unlock},
+    replying::stop_step_jobs,
     steps::{keep_next_phase, mark_handed_back, note_once},
     write_atomic,
 };
@@ -24,6 +25,7 @@ use larch_core::implement_epic::{
     handback::{
         Verdict,
         recording::{self, Move, RecordLine},
+        remainder::{self, LEFT_TSV},
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     ops::{Effect, RunLists},
@@ -108,13 +110,47 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
     if let Some(last) = recording::last_record(&recorded)
         && last.replays(&digest, modified(&file)?)
     {
-        return Ok(Outcome::ok(vec![format!(
+        let mut lines = vec![format!(
             "replay {step}: {} was recorded whole at {} (next {}) and not written since: nothing changed, no line for the session again",
             resolved.display(),
             recording::utc_nanos(last.when),
             last.verdict
-        )]));
+        )];
+        lines.extend(replay_remainder(run, step, dir, &bytes)?);
+        return Ok(Outcome::ok(lines));
     }
+    let recorded = record_anew(run, step, dir, bytes, &resolved, digest);
+    // The owner has handed back, refused or not: no job it left running may
+    // outlive it.
+    let stopped = stop_step_jobs(run, &[(step.to_owned(), dir.to_path_buf())]);
+    match (recorded, stopped) {
+        (Ok(mut outcome), Ok(lines)) => {
+            outcome.lines.extend(lines);
+            Ok(outcome)
+        }
+        (Ok(_), Err(why)) => Err(why),
+        (Err(why), Ok(lines)) => {
+            // The refusal goes to stderr: the jobs stopped go to stdout first.
+            let mut stdout = std::io::stdout().lock();
+            for line in &lines {
+                let _ = writeln!(stdout, "{line}");
+            }
+            Err(why)
+        }
+        (Err(why), Err(also)) => Err(format!("{why}; {also}")),
+    }
+}
+
+/// A hand-back that is no replay: checked, its moves made, and recorded.
+fn record_anew(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    bytes: Vec<u8>,
+    resolved: &Path,
+    digest: String,
+) -> Verb {
+    let file = dir.join("handback.md");
     let text =
         String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", file.display()))?;
     let table = run.table()?;
@@ -154,6 +190,48 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
         Err((Stop::Refused(why), _)) => Err(why),
         Err((Stop::Failed(failure), at)) => walk.unrecorded(&moves[..at], &moves[at..], &failure),
     }
+}
+
+/// The `left` of a `merged`, `review-required` or `agreed` hand-back.
+fn landed_left(handback: &OwnerHandbackV2) -> Option<&str> {
+    matches!(
+        handback.owner.verdict,
+        Verdict::Merged | Verdict::ReviewRequired | Verdict::Agreed
+    )
+    .then_some(handback.left.as_deref())
+    .flatten()
+}
+
+/// On a replay, the `remainder add` line again while nothing holds the rest
+/// of the step's issue, recording first the next free name when another
+/// issue's step has taken the recorded one.
+fn replay_remainder(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    bytes: &[u8],
+) -> Result<Vec<String>, String> {
+    let Some(handback) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| parse_owner_v2(text, step).ok())
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(left) = landed_left(&handback) else {
+        return Ok(Vec::new());
+    };
+    let path = dir.join(LEFT_TSV);
+    let tsv = fs::read_to_string(&path).unwrap_or_default();
+    let Some(kept) = remainder::recorded(&tsv, left) else {
+        return Ok(Vec::new());
+    };
+    let Some((line, new)) = remainder::replay(&run.table()?, step, left, &kept)? else {
+        return Ok(Vec::new());
+    };
+    if kept != [new.clone()] {
+        write_atomic(&path, &remainder::keep(&tsv, left, &[new]))?;
+    }
+    Ok(vec![line])
 }
 
 /// When a file was last written.
@@ -330,7 +408,20 @@ impl Walk<'_> {
     /// session's lines, and the record line.
     fn finish(mut self, record: &RecordLine) -> Verb {
         let owner = self.handback.owner.clone();
-        let lines = self.afresh(recording::finish)?;
+        let left = landed_left(&self.handback).map(str::to_owned);
+        let left_path = self.dir.join(LEFT_TSV);
+        let tsv = fs::read_to_string(&left_path).unwrap_or_default();
+        let (lines, linked) = self.afresh(|table, lists, handback| {
+            let mut lines = recording::finish(table, lists, handback)?;
+            let Some(text) = &left else {
+                return Ok((lines, Vec::new()));
+            };
+            let recorded = remainder::recorded(&tsv, text);
+            let (line, steps) =
+                remainder::link(table, &handback.owner.step, text, recorded.as_deref())?;
+            lines.push(line);
+            Ok((lines, steps))
+        })?;
         mark_handed_back(self.run, self.dir)?;
         let _ = fs::remove_file(self.dir.join("deadline"));
         let _ = fs::remove_file(self.dir.join("fix-round"));
@@ -341,6 +432,9 @@ impl Walk<'_> {
                 &owner.step,
                 &format!("left ignored on a more, its next carrying the work left: {left}"),
             )?;
+        }
+        if let Some(text) = &left {
+            write_atomic(&left_path, &remainder::keep(&tsv, text, &linked))?;
         }
         let path = self.dir.join(RECORDED);
         fs::OpenOptions::new()

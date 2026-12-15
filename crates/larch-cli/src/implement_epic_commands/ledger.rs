@@ -23,12 +23,15 @@ use larch_core::implement_epic::{
         BROKEN, LedgerRow, broke_before, ledger_running, loop_key, loop_name, next_start,
         parse_last_start, parse_ledger, render_ledger, session_id, state_name, v58_running,
     },
-    looping::{SessionHandback, SessionVerdict, parse_session, tab_question_line},
+    looping::{
+        SessionHandback, SessionVerdict, no_run_line, parse_session, raise_line, tab_question_line,
+        tripped_line,
+    },
     operator_answers::{
         ANSWERED, ASKED, asked_rows, carried_entries, parse_answered, render_asked,
     },
     panel_pins::{Cli, ReviewerProbe},
-    settings::{parse_protocol, protocol_setting},
+    settings::{dollars, parse_dollars, parse_protocol, protocol_setting},
     table::{WaitingKind, WaitingRow, one_line, parse_waiting_for},
     utc_seconds,
 };
@@ -43,6 +46,8 @@ use std::{
 pub const RUN_TSV: &str = "run.tsv";
 /// The protocol-2 ledger file.
 pub const LEDGER: &str = "sessions.tsv";
+/// The loop's kept tripwire limit, and a run's own (#9155).
+pub const TRIPWIRE: &str = "tripwire";
 
 fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
@@ -506,6 +511,7 @@ pub fn start_session(
     let transcript = start.transcript.display().to_string();
     let transcript_id = transcript_id_of(start.transcript)?;
     let skill = skill_tabbed(&(start.skill)(start.new_loop)?);
+    let tripwire = kept_limit(dir);
     let issued = issue(start, &rows, pace, locks)?;
     let session = issued.session;
     let answers = take_answers(dir, session)?;
@@ -537,7 +543,7 @@ pub fn start_session(
             ("protocol", "2".to_owned()),
             ("transcript", transcript.clone()),
             ("limit", "none".to_owned()),
-            ("tripwire", "none".to_owned()),
+            ("tripwire", tripwire.clone()),
             ("panel", start.panel.1.clone()),
         ]
         .into_iter()
@@ -579,7 +585,7 @@ pub fn start_session(
         steps,
         spend,
         "limit\tnone".to_owned(),
-        "tripwire\tnone".to_owned(),
+        format!("tripwire\t{tripwire}"),
         skill,
     ];
     lines.extend(start.panel.0.iter().cloned());
@@ -589,6 +595,14 @@ pub fn start_session(
         larch_core::implement_epic::brief::prompt_line(&brief_path.display().to_string())
     ));
     Ok(lines)
+}
+
+/// The limit the loop keeps for its next session (#9155): its `tripwire`
+/// file's dollars, or `none`.
+fn kept_limit(dir: &Path) -> String {
+    parse_dollars(&read(dir, TRIPWIRE))
+        .filter(|cents| *cents > 0)
+        .map_or_else(|| "none".to_owned(), dollars)
 }
 
 /// Undo a start that failed or was stopped after the operator's answers
@@ -699,7 +713,10 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 /// recorded mid-session to a question it keeps, all under the loop's
 /// ledger lock.
 /// `body_now` reads the epic's description, needed only to test whether a
-/// stopped session's continuation reached the epic.
+/// stopped session's continuation reached the epic. A `tripwire` stop
+/// prints the session's run's `tripped` line and, when a run is found, the
+/// `raise` command under the plugin `root` (#9155); a `done` end removes
+/// the loop's kept limit.
 ///
 /// # Errors
 /// Fails on a ledger lock that can't be taken, a malformed or empty
@@ -708,6 +725,7 @@ pub fn conclude(
     dir: &Path,
     body_now: &dyn Fn(&str) -> Result<String, String>,
     pace: &Pace,
+    root: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let epic = read(dir, "epic").trim().to_owned();
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing ended"))?;
@@ -773,6 +791,7 @@ pub fn conclude(
                     lines.push(format!("start\t{}", file.clone().unwrap_or_default()));
                 }
                 SessionVerdict::Done => {
+                    remove_file(&dir.join(TRIPWIRE))?;
                     lines.push("done".to_owned());
                     let summary = read(Path::new(""), handback.summary.as_deref().unwrap_or(""));
                     lines.extend(summary.lines().map(str::to_owned));
@@ -790,6 +809,10 @@ pub fn conclude(
                 verdict => {
                     keep(Some(Path::new(&handback.run)))?;
                     lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
+                    if verdict == SessionVerdict::Tripwire {
+                        let run = session_run(dir, Some(Path::new(&handback.run)), &epic, n, &id);
+                        lines.extend(trip_lines(run.as_deref(), n, root));
+                    }
                     resume_with(&mut lines)?;
                 }
             }
@@ -806,13 +829,32 @@ pub fn conclude(
     Ok(lines)
 }
 
+/// A tripwire stop's `tripped` line and, when the session's run is found,
+/// its `raise` line.
+fn trip_lines(run: Option<&Path>, n: u32, root: Option<&str>) -> Vec<String> {
+    let Some(run) = run else {
+        return vec![no_run_line(n)];
+    };
+    vec![
+        tripped_line(&read(run, "tripped"), &read(run, "trip-lines")),
+        raise_line(root, &run.display().to_string()),
+    ]
+}
+
 /// Remove the last end's `asked.tsv`, answered or not.
 ///
 /// # Errors
 /// Names the file when it is there and can't be removed.
 pub fn remove_asked(dir: &Path) -> Result<(), String> {
-    let path = dir.join(ASKED);
-    match fs::remove_file(&path) {
+    remove_file(&dir.join(ASKED))
+}
+
+/// Remove `path` when it is there.
+///
+/// # Errors
+/// Names the file when it is there and can't be removed.
+fn remove_file(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("{}: {error}", path.display()))
         }
