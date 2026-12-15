@@ -164,6 +164,57 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_rerun_job_is_the_same_name_from_a_later_attempt() {
+        let old = json!({"id": 7, "name": "build", "run_attempt": 1});
+        let jobs = [
+            json!({"id": 8, "name": "test", "run_attempt": 2}),
+            json!({"id": 7, "name": "build", "run_attempt": 1}),
+            json!({"id": 9, "name": "build", "run_attempt": 2}),
+        ];
+        assert_eq!(rerun_job(&old, &jobs).as_deref(), Some("9"));
+        assert_eq!(rerun_job(&old, &jobs[..2]), None);
+    }
+
+    #[test]
+    fn a_github_retry_reads_the_new_jobs_id() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(github_retry_reads());
+    }
+
+    async fn github_retry_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, _log) = scripted(vec![
+            ("POST", "/repos/o/r/actions/jobs/7/rerun", 201, Value::Null),
+            (
+                "GET",
+                "/repos/o/r/actions/jobs/7",
+                200,
+                json!({"id": 7, "run_id": 3, "name": "build", "run_attempt": 1}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/actions/runs/3/jobs",
+                200,
+                json!({"total_count": 1, "jobs": [{"id": 9, "name": "build", "run_attempt": 2}]}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(
+            forge.retry_job("o/r", "7").await.expect("retry").as_deref(),
+            Some("9")
+        );
+        let (service, _log) = scripted(vec![(
+            "POST",
+            "/repos/o/r/actions/jobs/7/rerun",
+            201,
+            Value::Null,
+        )]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(forge.retry_job("o/r", "7").await.expect("retry"), None);
+    }
+
+    #[test]
     fn actions_jobs_classify_infrastructure_narrowly() {
         let job = json!({
             "id": 9,

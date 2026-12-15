@@ -480,6 +480,17 @@ pub fn default_branch_run(run: &Value, branch: &str) -> bool {
     text(run, "head_branch") == branch && text(run, "event") == "push"
 }
 
+/// The job a rerun of `old` started (protocol 2's `post-merge`, rule 3): of
+/// the run's latest `jobs`, the one of the same name from a later attempt.
+#[must_use]
+pub fn rerun_job(old: &Value, jobs: &[Value]) -> Option<String> {
+    let attempt = |job: &Value| job.get("run_attempt").and_then(Value::as_u64).unwrap_or(0);
+    jobs.iter()
+        .find(|job| text(job, "name") == text(old, "name") && attempt(job) > attempt(old))
+        .and_then(|job| job.get("id").and_then(Value::as_u64))
+        .map(|id| id.to_string())
+}
+
 /// The retries a workflow run already lists: its `run_attempt` less one.
 #[must_use]
 pub fn run_retries(run: &Value) -> u32 {
@@ -914,6 +925,22 @@ impl<'a> GitHubRunForge<'a> {
         let repository = repository(project)?;
         let value = self.get(&format!("/repos/{project}")).await?;
         Ok((repository, value))
+    }
+
+    /// The id of the job a rerun of `job` started: the old job's run read
+    /// again for its latest jobs ([`rerun_job`]).
+    async fn rerun_job_id(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
+        let old = self
+            .get(&format!("/repos/{project}/actions/jobs/{job}"))
+            .await?;
+        let run = old.get("run_id").and_then(Value::as_u64).unwrap_or(0);
+        let jobs = self
+            .pages(
+                &format!("/repos/{project}/actions/runs/{run}/jobs"),
+                Some("jobs"),
+            )
+            .await?;
+        Ok(rerun_job(&old, &jobs))
     }
 
     async fn all_checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
@@ -1733,14 +1760,16 @@ impl GitHubRunForge<'_> {
         std::future::ready(Ok(StartResult::Unsupported))
     }
 
+    /// The rerun answers nothing, so the new job's id is read after it from
+    /// the run's latest jobs; a read that fails or finds none gives `None`.
     async fn retry_job(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
         self.json(
             Method::Post,
             &format!("/repos/{project}/actions/jobs/{job}/rerun"),
             None,
         )
-        .await
-        .map(|_| None)
+        .await?;
+        Ok(self.rerun_job_id(project, job).await.ok().flatten())
     }
 
     async fn base_durations(
