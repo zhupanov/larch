@@ -250,7 +250,14 @@ pub fn apply(
     op: &Op,
 ) -> Result<Effect, String> {
     let mut copy = table.clone();
-    transition(copy.get_mut(name)?, op)?;
+    let protocol = copy.protocol;
+    let step = copy.get_mut(name)?;
+    transition(step, op)?;
+    if protocol == 2 && *op == Op::Start && step.kind == StepKind::Skill {
+        // PR states an earlier attempt read are not confirmed by this one, and
+        // a stale `merged` would free its dependents too early.
+        step.head.clear();
+    }
     copy.validate()?;
     *table = copy;
     match op {
@@ -507,6 +514,36 @@ mod tests {
         let effect = apply(&mut table, &mut lists, "b", &Op::Drop).expect("drop");
         assert_eq!(effect.kept.as_deref(), Some("kept o/r#1 a"));
         assert_eq!(ChildStatus::NotPlanned.as_str(), "not-planned");
+    }
+
+    #[test]
+    fn a_skill_steps_start_forgets_its_pr_states_under_protocol_two_only() {
+        let mut skill = Step::new("k", StepKind::Skill, Some("o/r#3"));
+        skill.state = StepState::Doing;
+        skill.mr = list("acme/widgets#40,acme/gadgets#41");
+        skill.head = list("merged,open");
+        let mut issue = Step::new("s", StepKind::Issue, Some("o/r#4"));
+        issue.mr = list("o/r#10");
+        issue.head = list("abcdef1");
+        let mut table = StateTable::new(vec![skill, issue]);
+        table.protocol = 2;
+        let mut lists = RunLists::default();
+        apply(&mut table, &mut lists, "k", &Op::Start).expect("start");
+        apply(&mut table, &mut lists, "s", &Op::Start).expect("start");
+        let k = table.get("k").expect("k");
+        assert_eq!(k.head, Vec::<String>::new());
+        assert_eq!(k.mr, ["acme/widgets#40", "acme/gadgets#41"]);
+        assert_eq!(
+            table.get("s").expect("s").head,
+            ["abcdef1"],
+            "an issue step keeps its head"
+        );
+
+        // Protocol 1 keeps a skill step's head as it is.
+        table.protocol = 1;
+        table.get_mut("k").expect("k").head = list("abcdef1,1234567");
+        apply(&mut table, &mut lists, "k", &Op::Start).expect("start");
+        assert_eq!(table.get("k").expect("k").head, ["abcdef1", "1234567"]);
     }
 
     #[test]

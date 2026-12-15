@@ -3,8 +3,8 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, PanelArgs, RoundPostArgs, Run, SetArgs, SplitArgs, StepArgs,
-    StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SplitArgs,
+    StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     read_file,
 };
@@ -307,16 +307,18 @@ pub fn next(run: &Run) -> Verb {
     let table = run.table()?;
     let waiting = run.waiting()?;
     let mut running = run.lists().running;
-    // A scripted job of a live process holds its step without an agent.
+    let mut scripted = Vec::new();
+    let mut handed_back = Vec::new();
     for step in &table.steps {
-        let lock = run
-            .dir
-            .join("steps")
-            .join(&step.name)
-            .join(super::scripted::SCRIPT_LOCK);
-        let holder = fs::read_to_string(lock).unwrap_or_default();
+        let dir = run.dir.join("steps").join(&step.name);
+        let holder = fs::read_to_string(dir.join(super::scripted::SCRIPT_LOCK)).unwrap_or_default();
+        // A scripted job of a live process holds its step without an agent.
         if larch_core::implement_epic::landing::lock_pid(&holder).is_some_and(super::locks::alive) {
             larch_core::implement_epic::ops::add(&mut running, &step.name);
+            scripted.push(step.name.clone());
+        }
+        if table.protocol == 2 && dir.join(HANDBACK_RECORDED).exists() {
+            handed_back.push(step.name.clone());
         }
     }
     let settings = Run::settings()?;
@@ -327,8 +329,24 @@ pub fn next(run: &Run) -> Verb {
         agents: settings.agents,
         draining: run.exists("draining"),
         no_skill_steps: run.exists("no-skill-steps"),
+        handed_back: &handed_back,
+        scripted: &scripted,
     })?;
     Ok(Outcome::ok(lines))
+}
+
+/// The step-directory marker of a recorded hand-back (protocol 2): `record`
+/// and `skill-record` write it, and the next owner's or skill agent's `brief`
+/// removes it. A step on the running list that has it waits for no hand-back,
+/// so a drain does not count it.
+pub const HANDBACK_RECORDED: &str = "handback-recorded";
+
+/// Mark the step's agent as handed back, under protocol 2.
+fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
+    if run.protocol()? == 2 {
+        super::write_atomic(&dir.join(HANDBACK_RECORDED), &format!("{}\n", utc_now()))?;
+    }
+    Ok(())
 }
 
 /// The round a landing conflict or red CI left for a fixer, if any.
@@ -557,6 +575,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     }
     if matches!(role, brief::Role::Owner | brief::Role::Skill) {
         // The step now has an agent: it holds a slot until its hand-back.
+        let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
         let mut lists = run.lists();
         larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
         run.save_lists(&lists)?;
@@ -812,6 +831,7 @@ async fn record_handback(
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
+    mark_handed_back(run, dir)?;
     let _ = fs::remove_file(dir.join("deadline"));
     let _ = fs::remove_file(dir.join("fix-round"));
     let mut lines = recorded.lines;
@@ -874,6 +894,7 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     Ok(Outcome::ok(vec!["ok".to_owned()]))
 }
 
+/// `round` as version 58: the next number, reserving nothing.
 pub fn round(dir: &Path) -> Verb {
     let names: Vec<String> = fs::read_dir(dir)
         .map_err(|error| format!("{}: {error}", dir.display()))?
@@ -892,13 +913,18 @@ fn first_pr(run: &Run, step: &str) -> Result<String, String> {
         .ok_or_else(|| format!("step `{step}` has no PR"))
 }
 
+/// `round-post` under protocol 1, as version 58.
 pub fn round_post(args: &RoundPostArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if !rounds::is_round_file_name(&args.file) {
         return Err(format!("`{}` is not a round file name", args.file));
     }
+    let what = args
+        .what
+        .as_deref()
+        .ok_or_else(|| "round-post needs --what under protocol 1".to_owned())?;
     let content = read_file(&run.step_dir(&args.step)?.join(&args.file))?;
-    let body = rounds::compose_comment(&args.step, &args.file, &args.what, &content)?;
+    let body = rounds::compose_comment(&args.step, &args.file, what, &content)?;
     let pr = first_pr(&run, &args.step)?;
     with_forge(&run.epic(), async |forge, _| {
         forge
@@ -909,7 +935,8 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
     })
 }
 
-pub fn round_fetch(args: &StepOnlyArgs) -> Verb {
+/// `round-fetch` under protocol 1, as version 58: the first PR only.
+pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let pr = first_pr(&run, &args.step)?;
     let dir = run.step_dir(&args.step)?;
@@ -963,7 +990,8 @@ fn log_anomaly(
 
 pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let text = read_file(&run.step_dir(&args.step)?.join("handback.md"))?;
+    let dir = run.step_dir(&args.step)?;
+    let text = read_file(&dir.join("handback.md"))?;
     let handback = skill_step::parse(&text, &args.step)?;
     let mut table = run.table()?;
     let mut lists = run.lists();
@@ -980,6 +1008,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
+    mark_handed_back(&run, &dir)?;
     Ok(Outcome::ok(vec![next]))
 }
 
