@@ -10,17 +10,22 @@ use super::{
     collect_bounded_response,
 };
 use larch_core::{
-    DONE_PREFIX, GitHubCloseReason, GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX,
-    IssueCreateRequest, IssueMutationField, IssueMutationRequest, ProcessCancellation,
+    DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
+    GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
+    IssueMutationField, IssueMutationRequest, ProcessCancellation,
     epic_forge::EpicForge,
     forge::EpicChildRef,
     implement_epic::{
-        ci::{Check, CheckState, Conclusion, github_infra, wall_seconds},
+        ci::{
+            ChangedFile, Check, CheckState, Conclusion, github_checkout_error,
+            github_default_infra, github_infra, landed_change, wall_seconds,
+        },
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-            Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, Review,
-            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
+            Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+            MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
+            cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -461,6 +466,77 @@ pub fn source_clone(pull: &Value) -> Result<SourceClone, Failure> {
 /// Map one Actions job to a check, classifying an infrastructure failure.
 #[must_use]
 pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
+    job_check_by(workflow, job, messages, false)
+}
+
+/// Map one job of the default branch's own run to a check (protocol 2's
+/// `post-merge`, rule 3): a failure is infrastructure only by
+/// [`github_default_infra`], so a lost runner or a `timed_out` job is not.
+#[must_use]
+pub fn default_job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
+    job_check_by(workflow, job, messages, true)
+}
+
+/// Whether a workflow run is the default branch's own (protocol 2's
+/// `post-merge`, rule 2): pushed to `branch`, never a pull request's run.
+#[must_use]
+pub fn default_branch_run(run: &Value, branch: &str) -> bool {
+    text(run, "head_branch") == branch && text(run, "event") == "push"
+}
+
+/// The job a rerun of `old` started (protocol 2's `post-merge`, rule 3): of
+/// the run's latest `jobs`, the one of the same name from a later attempt.
+#[must_use]
+pub fn rerun_job(old: &Value, jobs: &[Value]) -> Option<String> {
+    let attempt = |job: &Value| job.get("run_attempt").and_then(Value::as_u64).unwrap_or(0);
+    jobs.iter()
+        .find(|job| text(job, "name") == text(old, "name") && attempt(job) > attempt(old))
+        .and_then(|job| job.get("id").and_then(Value::as_u64))
+        .map(|id| id.to_string())
+}
+
+/// A merged pull request into `branch` with the commits that may be the
+/// one it landed: its merge (or squash) commit and its head.
+#[must_use]
+pub fn merged_pull(pull: &Value, branch: &str) -> Option<(u64, Vec<String>)> {
+    let merged = pull.get("merged_at").is_some_and(|at| !at.is_null());
+    let base = pull.pointer("/base/ref").and_then(Value::as_str) == Some(branch);
+    let number = pull.get("number").and_then(Value::as_u64)?;
+    (merged && base).then(|| {
+        let commits = [pull.get("merge_commit_sha"), pull.pointer("/head/sha")]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        (number, commits)
+    })
+}
+
+/// One file of a pull request's or a commit's file list as a changed file
+/// (protocol 2's `post-merge`, rule 6). GitHub gives no file modes, and no
+/// patch for a binary or too large file.
+#[must_use]
+pub fn changed_file(file: &Value) -> ChangedFile {
+    ChangedFile {
+        path: text(file, "filename"),
+        old_mode: None,
+        new_mode: None,
+        patch: file.get("patch").and_then(Value::as_str).map(str::to_owned),
+        renamed: text(file, "status") == "renamed",
+    }
+}
+
+/// The retries a workflow run already lists: its `run_attempt` less one.
+#[must_use]
+pub fn run_retries(run: &Value) -> u32 {
+    run.get("run_attempt")
+        .and_then(Value::as_u64)
+        .and_then(|attempt| u32::try_from(attempt.saturating_sub(1)).ok())
+        .unwrap_or(0)
+}
+
+fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch: bool) -> Check {
     let conclusion = job
         .get("conclusion")
         .and_then(Value::as_str)
@@ -488,10 +564,30 @@ pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
                 && !name.contains("checkout")
         })
     });
-    let infra = matches!(state, CheckState::Done(conclusion) if !conclusion.passed())
+    let failure = matches!(state, CheckState::Done(conclusion) if !conclusion.passed());
+    let reason = failure
         .then(|| github_infra(failed_name.as_deref(), ran_before, messages))
         .flatten()
         .map(str::to_owned);
+    // On the default branch the failure reason is kept apart from whether
+    // the stricter rule lets the job be retried.
+    let (infra, cause) = if default_branch {
+        let retryable = failure
+            .then(|| {
+                github_default_infra(
+                    failed_name.as_deref(),
+                    ran_before,
+                    messages,
+                    conclusion == Some(Conclusion::TimedOut),
+                )
+            })
+            .flatten()
+            .map(str::to_owned);
+        let cause = if retryable.is_some() { None } else { reason };
+        (retryable, cause)
+    } else {
+        (reason, None)
+    };
     Check {
         job: job
             .get("id")
@@ -506,7 +602,20 @@ pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
         completed: time(job, "completed_at"),
         url: text(job, "html_url"),
         infra,
+        cause,
     }
+}
+
+/// A job log GitHub refuses to give: not found, gone (expired), or
+/// forbidden. Any other failed download is asked again.
+#[must_use]
+pub fn job_log_refused(error: &GitHubActionsError) -> bool {
+    matches!(
+        error.kind(),
+        GitHubActionsErrorKind::Response | GitHubActionsErrorKind::Authorization
+    ) && ["HTTP 403", "HTTP 404", "HTTP 410"]
+        .iter()
+        .any(|status| error.to_string().contains(status))
 }
 
 /// Map one commit status to a check.
@@ -530,6 +639,7 @@ pub fn status_check(status: &Value) -> Check {
         completed: time(status, "updated_at"),
         url: text(status, "target_url"),
         infra: None,
+        cause: None,
     }
 }
 
@@ -876,9 +986,51 @@ impl<'a> GitHubRunForge<'a> {
         Ok((repository, value))
     }
 
+    /// The id of the job a rerun of `job` started: the old job's run read
+    /// again for its latest jobs ([`rerun_job`]).
+    async fn rerun_job_id(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
+        let old = self
+            .get(&format!("/repos/{project}/actions/jobs/{job}"))
+            .await?;
+        let run = old.get("run_id").and_then(Value::as_u64).unwrap_or(0);
+        let jobs = self
+            .pages(
+                &format!("/repos/{project}/actions/runs/{run}/jobs"),
+                Some("jobs"),
+            )
+            .await?;
+        Ok(rerun_job(&old, &jobs))
+    }
+
     async fn all_checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
+        Ok(self.checks_on(project, sha, false).await?.0)
+    }
+
+    /// The default branch's own CI on `sha` (protocol 2's `post-merge`,
+    /// rule 2): the jobs of the commit's runs pushed to the default branch,
+    /// classified by the default-branch rule, plus the commit's statuses;
+    /// and each job label's retries the runs already list.
+    ///
+    /// # Errors
+    /// A failed read.
+    pub async fn default_branch_checks(
+        &self,
+        project: &str,
+        sha: &str,
+    ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
+        self.checks_on(project, sha, true).await
+    }
+
+    async fn checks_on(
+        &self,
+        project: &str,
+        sha: &str,
+        default_branch: bool,
+    ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
         let (repository, value) = self.repo(project).await?;
+        let base = text(&value, "default_branch");
         let mut checks = Vec::new();
+        let mut retries = BTreeMap::new();
         for run in self
             .pages(
                 &route(&repository, &format!("actions/runs?head_sha={sha}")),
@@ -886,6 +1038,9 @@ impl<'a> GitHubRunForge<'a> {
             )
             .await?
         {
+            if default_branch && !default_branch_run(&run, &base) {
+                continue;
+            }
             let workflow = text(&run, "name");
             let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
             if text(&run, "status") == "waiting" {
@@ -916,7 +1071,15 @@ impl<'a> GitHubRunForge<'a> {
                 } else {
                     Vec::new()
                 };
-                checks.push(job_check(&workflow, &job, &messages));
+                let check = if default_branch {
+                    let check = default_job_check(&workflow, &job, &messages);
+                    let entry = retries.entry(check.label()).or_insert(0);
+                    *entry = (*entry).max(run_retries(&run));
+                    check
+                } else {
+                    job_check(&workflow, &job, &messages)
+                };
+                checks.push(check);
             }
         }
         for status in self
@@ -929,10 +1092,9 @@ impl<'a> GitHubRunForge<'a> {
         {
             checks.push(status_check(status));
         }
-        let base = text(&value, "default_branch");
         let required = self.required_checks(&repository, &base).await;
         mark_required(&mut checks, &required);
-        Ok(checks)
+        Ok((checks, retries))
     }
 
     async fn durations(
@@ -1591,6 +1753,67 @@ impl GitHubRunForge<'_> {
         self.all_checks(project, sha).await
     }
 
+    /// GitHub reads the repository's own default branch, not `branch`, and
+    /// has no pipeline id to follow.
+    async fn default_ci(
+        &self,
+        project: &str,
+        commit: &str,
+        _branch: &str,
+        _pipeline: Option<&str>,
+    ) -> Result<Option<DefaultCi>, Failure> {
+        let (checks, retries) = self.default_branch_checks(project, commit).await?;
+        Ok((!checks.is_empty()).then(|| DefaultCi {
+            checks,
+            retries,
+            ..DefaultCi::default()
+        }))
+    }
+
+    async fn landed_files(
+        &self,
+        project: &str,
+        commit: &str,
+        branch: &str,
+    ) -> Result<Vec<ChangedFile>, Failure> {
+        let pulls = self
+            .pages(&format!("/repos/{project}/commits/{commit}/pulls"), None)
+            .await?;
+        let merged: Vec<(u64, Vec<String>)> = pulls
+            .iter()
+            .filter_map(|pull| merged_pull(pull, branch))
+            .collect();
+        let files = match landed_change(&merged, commit) {
+            Some(number) => {
+                self.pages(&format!("/repos/{project}/pulls/{number}/files"), None)
+                    .await?
+            }
+            None => self
+                .get(&format!("/repos/{project}/commits/{commit}"))
+                .await?
+                .get("files")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        Ok(files.iter().map(changed_file).collect())
+    }
+
+    async fn checkout_error(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
+        let id = job
+            .parse::<u64>()
+            .map_err(|error| failure(FailureKind::Rejected, error.to_string()))?;
+        match self
+            .service
+            .download_job_log(&repository(project)?, id, self.cancellation)
+            .await
+        {
+            Ok(log) => Ok(github_checkout_error(&log)),
+            Err(error) if job_log_refused(&error) => Ok(None),
+            Err(error) => Err(failure(FailureKind::Other, error.to_string())),
+        }
+    }
+
     /// The gating CI is the check runs and statuses on the head; GitHub
     /// never answers `NotYet`.
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
@@ -1642,14 +1865,16 @@ impl GitHubRunForge<'_> {
         std::future::ready(Ok(StartResult::Unsupported))
     }
 
-    async fn retry_job(&self, project: &str, job: &str) -> Result<(), Failure> {
+    /// The rerun answers nothing, so the new job's id is read after it from
+    /// the run's latest jobs; a read that fails or finds none gives `None`.
+    async fn retry_job(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
         self.json(
             Method::Post,
             &format!("/repos/{project}/actions/jobs/{job}/rerun"),
             None,
         )
-        .await
-        .map(|_| ())
+        .await?;
+        Ok(self.rerun_job_id(project, job).await.ok().flatten())
     }
 
     async fn base_durations(

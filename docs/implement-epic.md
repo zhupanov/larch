@@ -718,6 +718,33 @@ A head that a forge update or a merge-in left after review lands without a new r
 
 Exit codes are unchanged: 0 with the verdict lines, 1 with the reason on stderr.
 
+## Post-merge under protocol 2
+
+`post-merge --run <run> --project <project> --commit <sha>` waits for the default branch's CI on a merge commit (#9196). Under protocol 1 it takes, prints, and decides what §9.4 says: no retries, and `pipeline timeout - <commit>` with exit 0 at the limit. Under protocol 2:
+
+- **Arguments and limits.** `--commit` is 40 hexadecimal digits, refused otherwise. The wait polls every 30 s for up to 3600 s. Every forge read follows the patient-read rule of the CI waits.
+- **The pipeline.** GitLab lists `pipelines?sha=<commit>&ref=<default branch>`, skips any whose `source` is `merge_request_event`, and reads, newest first, the first whose `ref` is the default branch and whose `tag` is `false`. A tag named like the branch is never read or retried. After a retry the wait follows the retried pipeline by its id. GitHub reads the check runs of the commit's `push` workflow runs whose `head_branch` is the default branch, plus the commit's statuses. A run a tag push started is never read or retried, and statuses are never retried. No pipeline after 60 s gives `pipeline none - -`; on GitHub, when the branch requires a check, the wait goes on.
+- **Retries.** A failed job not allowed to fail is retried only when every failed job of the pipeline qualifies, so one failure for the code's sake leaves the red as it is.
+  - On GitLab the failure reason is `api_failure`, `get_sources_failure`, `runner_external_dependency_failure`, `runner_system_failure`, `scheduler_failure` or `unmet_prerequisites`, never `stuck_or_timeout_failure`. A `script_failure` whose trace shows a failed repository fetch counts as `get_sources_failure`. The trace must also show the job stopped before its script: it starts at least one section, every section is one a runner runs before the script (`prepare_executor`, `prepare_script`, `resolve_secrets`, `get_sources`, `clear_worktree`, `restore_cache`, `download_artifacts`) or on a failure (`cleanup_*`, `*_on_failure`), and its last line with text starts with `ERROR: Job failed`. An empty trace, a cut one, an unknown section, or a trace GitLab will not give (not found or forbidden) counts as a script that began. A trace read that fails otherwise is asked again. A bridge counts as a job: one still pending or running is waited for, and one on its manual button counts as manual. A failed bridge not allowed to fail is listed, never retried, and blocks the retry of the rest.
+  - On GitHub the job failed in `Set up job`, was not acquired by a runner, or failed in a checkout step before any step of its own. A runner-lost message does not qualify here, since the job may have published before the runner was lost, and a `timed_out` job never does.
+  - Each job name is retried at most twice, counting the retries the forge already lists: GitLab's jobs with `include_retried=true` less one per name, GitHub's `run_attempt` less one. A session that asks again after exit 3 never retries a job a third time.
+  - Each retry prints `retried <job id> <name> <failure reason> <new job id>` at once, ahead of everything else. A retry the forge refuses is said on stderr; retrying stops and the verdict stands.
+- **After a retry** the wait goes on until every retried job has finished. A pipeline still failed with no failed job after a retry, this call's or an earlier one the forge lists, is waited for.
+- **Output** on a settled pipeline, exit 0:
+  ```text
+  pipeline <green|red|manual|none> <status> <url>
+  failed <job id> <name> <failure reason> <job url>
+  diagnosed <job id> <name> <what>
+  tag <name>
+  ```
+  `failed` lines (red only) name each failed job or bridge not allowed to fail, with the forge's failure reason whether or not the job could be retried (GitHub's is the one the pull request rule gives), else its conclusion. `manual` means the pipeline stopped at a job waiting for its button, with no failure.
+- **`diagnosed`** follows each failed repository fetch (GitLab `get_sources_failure`, GitHub a checkout failure) whose retries ran out. It reads the change of the merged PR into the default branch whose merge, squash or head commit is the commit, else the first such PR, else the commit's own diff, and the job's log (GitLab's `get_sources` section, GitHub's checkout step), and says the first that applies:
+  - `the merge changes .gitmodules`, `the merge changes the submodule commits of <paths>`, or (GitLab) `the merge changes the get-sources hooks in <paths>`, joined by a semicolon, then `: the code's, likely`. A hook change is a changed `.yml` or `.yaml` line naming `pre_get_sources_script` or a `GIT_SUBMODULE_` variable, or a changed line beneath a `pre_get_sources_script:` key its hunk shows.
+  - On GitLab, a `.yml` or `.yaml` change whose context the diff does not show: `…, and changes <paths> beneath what its diff doesn't show, a get-sources hook or not: undetermined`.
+  - Otherwise the checkout error decides: the first `fatal:`, `error:` or `ERROR:` line of the fetch section, else any `fatal:` line, at most 200 characters with any secret redacted, matched with quoted parts, URLs and paths taken off. A failure reaching the remote (an unresolved host, a timeout, a refused or reset connection, an early EOF, an RPC or 5xx failure, a TLS handshake failure) is `the runner's`. A failure on what the repository holds (`not our ref`, `reference is not a tree`, `did not contain`, `unable to checkout`, `no url found for submodule`, `did not match any`) is `the code's, likely`. Anything else, or no error line, is `undetermined`; a log the forge no longer gives (not found, gone, or forbidden) has no error line.
+- **At the limit** the wait exits 3 with no `pipeline` line. Stderr says it is still running, a retried job has not yet finished, or the pipeline is still failed with no failed job after a retry, and ends `ask again`. A read that still fails after the patient tries exits 1.
+- **How the session reads it.** A `red` with a `failed` job for the code's sake, or a `diagnosed … the code's, likely`, is a bug of the step that landed the commit. A `manual` is no failure. A `red` whose every failed job is infrastructure after its retries, or is diagnosed `the runner's` or `undetermined`, is an anomaly, not a bug.
+
 ## Forge calls for protocol 2's landing
 
 These calls and rules exist for protocol 2's landing (#9138), which wires them in. Under protocol 1 nothing here changes what a command takes, prints, or decides: every existing merge sends `squash: None`, a failed GitLab rebase is still a conflict, and nothing is rechecked.
@@ -887,7 +914,7 @@ Under protocol 2 (#9168), `continuation --run <run> --file <f>`, the checkpoint,
 
 `larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `stop-jobs`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `price`, `tripwire`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `waiting-show`, `continuation`, `continuation-read`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
 
-Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left, or, under protocol 2, `record` stopped by a forge failure (its `unrecorded` line; run it again); 4 the session cannot be priced; 5 an owner is late.
+Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left, or for `post-merge` under protocol 2 a wait still unsettled at its limit (ask again), or, under protocol 2, `record` stopped by a forge failure (its `unrecorded` line; run it again); 4 the session cannot be priced; 5 an owner is late.
 
 ### Table rows in a conflict
 
@@ -1280,7 +1307,7 @@ A check the step's note asks for before or after the merge runs around the landi
 
 #### 9.4 Post-merge
 
-Wait for the default branch's CI on the merge commit (1 h limit) and print `pipeline <green|red|manual|none> <status> <url>` and one `tag <name>` per tag on the commit. A red on the default branch is a bug (§14); a run stopped at a manual job is not.
+Wait for the default branch's CI on the merge commit (1 h limit) and print `pipeline <green|red|manual|none> <status> <url>` and one `tag <name>` per tag on the commit. Protocol 2's wait retries jobs that stopped before their script, diagnoses failed fetches, and exits 3 at its limit; see "Post-merge under protocol 2". A red on the default branch is a bug (§14); a run stopped at a manual job is not.
 
 ### 10. Reformat steps
 

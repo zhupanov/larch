@@ -120,6 +120,207 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_job_log_github_refuses_is_none_and_any_other_failure_is_asked_again() {
+        let error = |kind, status: &str| {
+            GitHubActionsError::new(
+                kind,
+                format!("GitHub returned HTTP {status}; retry-after=none"),
+            )
+        };
+        for status in ["404 Not Found", "410 Gone"] {
+            assert!(job_log_refused(&error(
+                GitHubActionsErrorKind::Response,
+                status
+            )));
+        }
+        assert!(job_log_refused(&error(
+            GitHubActionsErrorKind::Authorization,
+            "403 Forbidden"
+        )));
+        assert!(!job_log_refused(&error(
+            GitHubActionsErrorKind::Authorization,
+            "401 Unauthorized"
+        )));
+        assert!(!job_log_refused(&error(
+            GitHubActionsErrorKind::Response,
+            "502 Bad Gateway"
+        )));
+        assert!(!job_log_refused(&error(
+            GitHubActionsErrorKind::RateLimited,
+            "403 Forbidden"
+        )));
+        assert!(!job_log_refused(&GitHubActionsError::new(
+            GitHubActionsErrorKind::Transport,
+            "offline"
+        )));
+    }
+
+    #[test]
+    fn default_branch_runs_and_jobs_follow_the_stricter_rule() {
+        let pushed = json!({"head_branch": "main", "event": "push", "run_attempt": 3});
+        assert!(default_branch_run(&pushed, "main"));
+        assert!(!default_branch_run(&pushed, "trunk"));
+        assert!(!default_branch_run(
+            &json!({"head_branch": "main", "event": "pull_request"}),
+            "main"
+        ));
+        assert!(!default_branch_run(
+            &json!({"head_branch": "v1", "event": "push"}),
+            "main"
+        ));
+        assert_eq!(run_retries(&pushed), 2);
+        assert_eq!(run_retries(&json!({"run_attempt": 1})), 0);
+        assert_eq!(run_retries(&json!({})), 0);
+        let setup = json!({"id": 4, "name": "build", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            default_job_check("ci", &setup, &[]).infra.as_deref(),
+            Some("system-failure")
+        );
+        let code = json!({"id": 1, "name": "t", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run tests", "conclusion": "failure"}
+        ]});
+        let lost = ["The runner has received a shutdown signal.".to_owned()];
+        assert_eq!(
+            job_check("ci", &code, &lost).infra.as_deref(),
+            Some("runner-lost")
+        );
+        let kept = default_job_check("ci", &code, &lost);
+        assert_eq!(kept.infra, None);
+        assert_eq!(
+            kept.cause.as_deref(),
+            Some("runner-lost"),
+            "a reason not retried is still shown"
+        );
+        assert_eq!(default_job_check("ci", &code, &[]).cause, None);
+        let unacquired = ["The job was not acquired by Runner of type hosted".to_owned()];
+        assert_eq!(
+            default_job_check("ci", &code, &unacquired).infra.as_deref(),
+            Some("system-failure")
+        );
+        let timed_out = json!({"id": 2, "name": "t", "status": "completed", "conclusion": "timed_out", "steps": [
+            {"name": "Set up job", "conclusion": "failure"}
+        ]});
+        assert_eq!(default_job_check("ci", &timed_out, &unacquired).infra, None);
+    }
+
+    #[test]
+    fn a_merged_pull_into_the_branch_gives_its_commits() {
+        let pull = json!({"number": 5, "merged_at": "2026-01-01T00:00:00Z",
+            "base": {"ref": "main"}, "merge_commit_sha": "m", "head": {"sha": "h"}});
+        assert_eq!(
+            merged_pull(&pull, "main"),
+            Some((5, vec!["m".to_owned(), "h".to_owned()]))
+        );
+        assert_eq!(merged_pull(&pull, "trunk"), None);
+        let open = json!({"number": 6, "merged_at": null, "base": {"ref": "main"}});
+        assert_eq!(merged_pull(&open, "main"), None);
+        let file = changed_file(&json!({"filename": "b.yml", "status": "renamed"}));
+        assert_eq!(
+            (file.path.as_str(), file.patch, file.renamed),
+            ("b.yml", None, true)
+        );
+    }
+
+    #[test]
+    fn the_landed_files_are_the_landing_pulls_else_the_commits() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(landed_files_reads());
+    }
+
+    async fn landed_files_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let pulls = json!([
+            {"number": 4, "merged_at": "t", "base": {"ref": "main"}, "merge_commit_sha": "x", "head": {"sha": "y"}},
+            {"number": 5, "merged_at": "t", "base": {"ref": "main"}, "merge_commit_sha": "c1", "head": {"sha": "z"}}
+        ]);
+        let files = json!([{"filename": "sub", "status": "modified",
+            "patch": "@@ -1 +1 @@\n-Subproject commit a\n+Subproject commit b"}]);
+        let (service, log) = scripted(vec![
+            ("GET", "/repos/o/r/commits/c1/pulls", 200, pulls),
+            ("GET", "/repos/o/r/pulls/5/files", 200, files),
+            ("GET", "/repos/o/r/commits/c2/pulls", 200, json!([])),
+            (
+                "GET",
+                "/repos/o/r/commits/c2",
+                200,
+                json!({"files": [{"filename": ".gitmodules", "status": "modified", "patch": "@@ -1 +1 @@"}]}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let landed = forge
+            .landed_files("o/r", "c1", "main")
+            .await
+            .expect("files");
+        assert_eq!(landed.len(), 1);
+        assert_eq!(landed[0].path, "sub");
+        let own = forge
+            .landed_files("o/r", "c2", "main")
+            .await
+            .expect("files");
+        assert_eq!(own[0].path, ".gitmodules");
+        let sent = log.lock().expect("log").clone();
+        assert!(
+            !sent.iter().any(|line| line.contains("pulls/4/")),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_rerun_job_is_the_same_name_from_a_later_attempt() {
+        let old = json!({"id": 7, "name": "build", "run_attempt": 1});
+        let jobs = [
+            json!({"id": 8, "name": "test", "run_attempt": 2}),
+            json!({"id": 7, "name": "build", "run_attempt": 1}),
+            json!({"id": 9, "name": "build", "run_attempt": 2}),
+        ];
+        assert_eq!(rerun_job(&old, &jobs).as_deref(), Some("9"));
+        assert_eq!(rerun_job(&old, &jobs[..2]), None);
+    }
+
+    #[test]
+    fn a_github_retry_reads_the_new_jobs_id() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(github_retry_reads());
+    }
+
+    async fn github_retry_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, _log) = scripted(vec![
+            ("POST", "/repos/o/r/actions/jobs/7/rerun", 201, Value::Null),
+            (
+                "GET",
+                "/repos/o/r/actions/jobs/7",
+                200,
+                json!({"id": 7, "run_id": 3, "name": "build", "run_attempt": 1}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/actions/runs/3/jobs",
+                200,
+                json!({"total_count": 1, "jobs": [{"id": 9, "name": "build", "run_attempt": 2}]}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(
+            forge.retry_job("o/r", "7").await.expect("retry").as_deref(),
+            Some("9")
+        );
+        let (service, _log) = scripted(vec![(
+            "POST",
+            "/repos/o/r/actions/jobs/7/rerun",
+            201,
+            Value::Null,
+        )]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(forge.retry_job("o/r", "7").await.expect("retry"), None);
+    }
+
+    #[test]
     fn actions_jobs_classify_infrastructure_narrowly() {
         let job = json!({
             "id": 9,
@@ -1225,6 +1426,51 @@ mod github_run_forge_tests {
         assert_eq!(
             forge.closed_by("o/r#7").await.expect("closer"),
             Some(Closer::Other(Some("alice".to_owned())))
+        );
+    }
+
+    #[test]
+    fn the_default_branch_checks_skip_tag_and_pull_request_runs() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(default_branch_reads());
+    }
+
+    async fn default_branch_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let runs = json!({"total_count": 3, "workflow_runs": [
+            {"id": 1, "name": "ci", "head_branch": "main", "event": "push", "run_attempt": 3, "status": "completed"},
+            {"id": 2, "name": "ci", "head_branch": "main", "event": "pull_request", "status": "completed"},
+            {"id": 3, "name": "release", "head_branch": "v1", "event": "push", "status": "completed"}
+        ]});
+        let jobs = json!({"total_count": 1, "jobs": [{"id": 7, "name": "build", "status": "completed",
+            "conclusion": "failure", "steps": [{"name": "Set up job", "conclusion": "failure"}]}]});
+        let (service, log) = scripted(vec![
+            ("GET", "/repos/o/r", 200, json!({"default_branch": "main"})),
+            ("GET", "/repos/o/r/actions/runs", 200, runs),
+            ("GET", "/repos/o/r/actions/runs/1/jobs", 200, jobs),
+            (
+                "GET",
+                "/repos/o/r/commits/c1/status",
+                200,
+                json!({"statuses": []}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let (checks, retries) = forge
+            .default_branch_checks("o/r", "c1")
+            .await
+            .expect("read");
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].label(), "ci/build");
+        assert_eq!(checks[0].infra.as_deref(), Some("system-failure"));
+        assert_eq!(retries.get("ci/build"), Some(&2));
+        let sent = log.lock().expect("log").clone();
+        assert!(
+            !sent
+                .iter()
+                .any(|line| line.contains("runs/2/") || line.contains("runs/3/")),
+            "{sent:?}"
         );
     }
 
