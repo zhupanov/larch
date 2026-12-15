@@ -380,19 +380,24 @@ impl RebaseWatch {
     }
 }
 
-/// Map one CI job to a check.
-#[must_use]
-pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &str) -> Check {
-    let state = match &job.status {
+/// Where a job or bridge of this status stands.
+const fn ci_state(status: &GitLabCiStatus, allow_failure: bool) -> CheckState {
+    match status {
         GitLabCiStatus::Success => CheckState::Done(Conclusion::Success),
         GitLabCiStatus::Skipped => CheckState::Done(Conclusion::Skipped),
-        GitLabCiStatus::Failed if job.allow_failure => CheckState::Done(Conclusion::Neutral),
+        GitLabCiStatus::Failed if allow_failure => CheckState::Done(Conclusion::Neutral),
         GitLabCiStatus::Failed => CheckState::Done(Conclusion::Failure),
         GitLabCiStatus::Canceled => CheckState::Done(Conclusion::Cancelled),
         GitLabCiStatus::Manual => CheckState::WaitingApproval,
         GitLabCiStatus::Running | GitLabCiStatus::Canceling => CheckState::Running,
         _ => CheckState::Pending,
-    };
+    }
+}
+
+/// Map one CI job to a check.
+#[must_use]
+pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &str) -> Check {
+    let state = ci_state(&job.status, job.allow_failure);
     let failed = matches!(state, CheckState::Done(Conclusion::Failure));
     let infra = if !failed {
         None
@@ -460,16 +465,20 @@ pub fn changed_file(diff: GitLabDiff) -> ChangedFile {
     }
 }
 
-/// A failed bridge not allowed to fail, as a failed check never retried
-/// (protocol 2's `post-merge`, rule 3); any other bridge gives none.
+/// A bridge as a check (protocol 2's `post-merge`, rule 3), its state
+/// mapped as a job's: one still pending or running is waited for, one on
+/// its manual button waits for approval, and a failed one not allowed to
+/// fail is a failure never retried, its reason in `cause`.
 #[must_use]
-pub fn bridge_check(bridge: &GitLabBridge, origin: &str, project: &str) -> Option<Check> {
-    (bridge.status == GitLabCiStatus::Failed && !bridge.allow_failure).then(|| Check {
+pub fn bridge_check(bridge: &GitLabBridge, origin: &str, project: &str) -> Check {
+    let state = ci_state(&bridge.status, bridge.allow_failure);
+    let failed = state == CheckState::Done(Conclusion::Failure);
+    Check {
         job: bridge.id.to_string(),
         workflow: bridge.stage.clone().unwrap_or_default(),
         name: bridge.name.clone(),
-        state: CheckState::Done(Conclusion::Failure),
-        required: true,
+        state,
+        required: !bridge.allow_failure,
         started: None,
         completed: None,
         url: bridge
@@ -477,8 +486,11 @@ pub fn bridge_check(bridge: &GitLabBridge, origin: &str, project: &str) -> Optio
             .clone()
             .unwrap_or_else(|| format!("{origin}/{project}/-/jobs/{}", bridge.id)),
         infra: None,
-        cause: None,
-    })
+        cause: failed
+            .then_some(bridge.failure_reason.as_ref())
+            .flatten()
+            .map(|reason| reason.as_wire().to_owned()),
+    }
 }
 
 impl<'a> GitLabRunForge<'a> {
@@ -854,7 +866,7 @@ impl<'a> GitLabRunForge<'a> {
         checks.extend(
             bridges
                 .iter()
-                .filter_map(|bridge| bridge_check(bridge, &origin, project.as_str())),
+                .map(|bridge| bridge_check(bridge, &origin, project.as_str())),
         );
         Ok((checks, retries))
     }

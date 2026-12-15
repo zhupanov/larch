@@ -72,13 +72,27 @@ mod gitlab_run_forge_tests {
             }))
             .expect("bridge")
         };
-        let failed = bridge_check(&bridge("failed", false), "https://gl", "g/p").expect("failed");
+        let failed = bridge_check(&bridge("failed", false), "https://gl", "g/p");
         assert_eq!(failed.label(), "ship/deploy");
         assert_eq!(failed.state, CheckState::Done(Conclusion::Failure));
+        assert!(failed.required);
         assert_eq!(failed.infra, None);
         assert_eq!(failed.url, "https://gl/g/p/-/jobs/8");
-        assert_eq!(bridge_check(&bridge("failed", true), "", ""), None);
-        assert_eq!(bridge_check(&bridge("success", false), "", ""), None);
+        let state = |status: &str, allow_failure: bool| {
+            let check = bridge_check(&bridge(status, allow_failure), "", "");
+            (check.state, check.required)
+        };
+        assert_eq!(
+            state("failed", true),
+            (CheckState::Done(Conclusion::Neutral), false)
+        );
+        assert_eq!(
+            state("success", false),
+            (CheckState::Done(Conclusion::Success), true)
+        );
+        assert_eq!(state("running", false), (CheckState::Running, true));
+        assert_eq!(state("pending", false), (CheckState::Pending, true));
+        assert_eq!(state("manual", false), (CheckState::WaitingApproval, true));
     }
 
     #[test]
