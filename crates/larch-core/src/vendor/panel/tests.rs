@@ -189,15 +189,6 @@ fn a_fast_model_and_a_foreign_session_are_refused() {
 }
 
 #[test]
-fn seconds_must_be_positive_numbers() {
-    assert_eq!(parse_seconds("CLI_SECONDS", "0.5"), Ok(0.5));
-    assert_eq!(parse_seconds("CLI_SECONDS", "900"), Ok(900.0));
-    for bad in ["0", "-1", "abc", "", "inf", "NaN"] {
-        assert!(parse_seconds("CLI_SECONDS", bad).is_err(), "{bad}");
-    }
-}
-
-#[test]
 fn billing_follows_the_cli() {
     assert_eq!(billing(Cli::Codex, true), Billing::Metered);
     assert_eq!(billing(Cli::Codex, false), Billing::Subscription);

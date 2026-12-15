@@ -3,7 +3,7 @@
 //! the default, and a malformed value is refused rather than guessed.
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 18] = [
+pub const SETTINGS: [(&str, &str); 19] = [
     ("AGENTS", "12"),
     ("TRIPWIRE", "20"),
     ("TRIPWIRE_STEPS", "3"),
@@ -21,6 +21,7 @@ pub const SETTINGS: [(&str, &str); 18] = [
     ("PRICES", "-"),
     ("REVIEWERS", "-"),
     ("PROBE_SECONDS", "30"),
+    ("CLI_SECONDS", "900"),
     ("GRACE_SECONDS", "2"),
 ];
 
@@ -273,21 +274,38 @@ pub struct ProbeLimits {
     pub grace: Seconds,
 }
 
+fn read_seconds(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: &str,
+) -> Result<Seconds, String> {
+    let text = lookup(&format!("{ENV_PREFIX}{name}"))
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| default.to_owned());
+    parse_seconds(&text)
+        .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a number of seconds above 0"))
+}
+
 /// Read `PROBE_SECONDS` (default 30) and `GRACE_SECONDS` (default 2).
 ///
 /// # Errors
 /// Refuses a value that is not a number of seconds above 0.
 pub fn probe_limits(lookup: impl Fn(&str) -> Option<String>) -> Result<ProbeLimits, String> {
-    let read = |name: &str, default: &str| {
-        let text = lookup(&format!("{ENV_PREFIX}{name}"))
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| default.to_owned());
-        parse_seconds(&text)
-            .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a number of seconds above 0"))
-    };
     Ok(ProbeLimits {
-        probe: read("PROBE_SECONDS", "30")?,
-        grace: read("GRACE_SECONDS", "2")?,
+        probe: read_seconds(&lookup, "PROBE_SECONDS", "30")?,
+        grace: read_seconds(&lookup, "GRACE_SECONDS", "2")?,
+    })
+}
+
+/// Read a reviewer call's limits: `CLI_SECONDS` (default 900) as the call's
+/// watchdog, and `GRACE_SECONDS` (default 2) between its TERM and its KILL.
+///
+/// # Errors
+/// Refuses a value that is not a number of seconds above 0.
+pub fn cli_limits(lookup: impl Fn(&str) -> Option<String>) -> Result<ProbeLimits, String> {
+    Ok(ProbeLimits {
+        probe: read_seconds(&lookup, "CLI_SECONDS", "900")?,
+        grace: read_seconds(&lookup, "GRACE_SECONDS", "2")?,
     })
 }
 
@@ -367,7 +385,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 18);
+        assert_eq!(SETTINGS.len(), 19);
     }
 
     #[test]
@@ -433,6 +451,14 @@ mod tests {
             reviewers_setting(lookup(&[("REVIEWERS", "/x/reviewers.tsv")])).as_deref(),
             Some("/x/reviewers.tsv")
         );
+        let calls = cli_limits(lookup(&[])).expect("defaults");
+        assert_eq!(calls.probe.duration, std::time::Duration::from_secs(900));
+        assert_eq!(calls.grace.duration, std::time::Duration::from_secs(2));
+        let calls = cli_limits(lookup(&[("CLI_SECONDS", "0.5"), ("GRACE_SECONDS", "0.2")]))
+            .expect("fractions");
+        assert_eq!(calls.probe.duration, std::time::Duration::from_millis(500));
+        assert_eq!(calls.grace.duration, std::time::Duration::from_millis(200));
+        assert!(cli_limits(lookup(&[("CLI_SECONDS", "0")])).is_err());
         let limits = probe_limits(lookup(&[])).expect("defaults");
         assert_eq!(limits.probe.duration, std::time::Duration::from_secs(30));
         assert_eq!(limits.grace.duration, std::time::Duration::from_secs(2));

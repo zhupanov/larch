@@ -9,10 +9,6 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-/// Default seconds a call may run (`LARCH_IMPLEMENT_EPIC_CLI_SECONDS`).
-pub const DEFAULT_CLI_SECONDS: f64 = 900.0;
-/// Default seconds between TERM and KILL (`LARCH_IMPLEMENT_EPIC_GRACE_SECONDS`).
-pub const DEFAULT_GRACE_SECONDS: f64 = 2.0;
 /// Most characters of a failed call's first error line kept in its reason.
 pub const FAILED_DETAIL_CHARS: usize = 200;
 
@@ -21,8 +17,6 @@ pub const FAILED_DETAIL_CHARS: usize = 200;
 pub enum RequestError {
     /// The model is a dearer `-fast` mode.
     FastModel(String),
-    /// A time limit is not a number of seconds above 0.
-    BadSeconds { name: &'static str, value: String },
     /// The session handle belongs to another CLI.
     WrongSession,
 }
@@ -36,32 +30,12 @@ impl std::fmt::Display for RequestError {
                     "`{model}` is a dearer -fast mode; pin the model itself"
                 )
             }
-            Self::BadSeconds { name, value } => {
-                write!(
-                    formatter,
-                    "{name} must be a number of seconds above 0, not `{value}`"
-                )
-            }
             Self::WrongSession => formatter.write_str("the session belongs to another CLI"),
         }
     }
 }
 
 impl std::error::Error for RequestError {}
-
-/// Parse a seconds setting: a number above 0, fractions allowed.
-///
-/// # Errors
-/// Refuses anything else.
-pub fn parse_seconds(name: &'static str, value: &str) -> Result<f64, RequestError> {
-    match value.trim().parse::<f64>() {
-        Ok(seconds) if seconds.is_finite() && seconds > 0.0 => Ok(seconds),
-        _ => Err(RequestError::BadSeconds {
-            name,
-            value: value.to_owned(),
-        }),
-    }
-}
 
 /// The session vendor a CLI's handles carry.
 #[must_use]
