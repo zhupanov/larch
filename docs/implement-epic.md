@@ -488,7 +488,7 @@ Under protocol 2 (#9170) a step owner's context is read against two limits. Unde
 
 ## The owner's hand-back
 
-Under protocol 2 (#9172), `record` reads the owner's `<step dir>/handback.md` in the form below. Under protocol 1 it reads version 58's 14 keys ([section 8.1](#8-the-step-owner)), accepts `disputed` and short SHAs, and records as before.
+Under protocol 2 (#9172), `record` reads the owner's `<step dir>/handback.md` in the form below. Under protocol 1 it reads version 58's 14 keys ([section 8.1](#81-owner-hand-back-20-lines-also-written-to-handbackmd)), accepts `disputed` and short SHAs, and records as before.
 
 ```text
 step: <step>
