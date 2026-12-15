@@ -46,7 +46,10 @@ mod continuation_v2_tests {
         let (_temp, run) = run(2);
         let refused = check(&run, OLD).expect_err("old form");
         assert!(refused.contains("has no text under it"), "{refused}");
-        let root = run.dir.parent().expect("root").display().to_string();
+        let root = fs::canonicalize(run.dir.parent().expect("root"))
+            .expect("real root")
+            .display()
+            .to_string();
         let good = format!(
             "#### Where the run stands\nCarry {root}/r1/steps/s3/fix.patch.\n#### First\nx\n#### Instructions\nnone.\n"
         );
