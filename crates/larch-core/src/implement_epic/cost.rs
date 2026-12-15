@@ -1154,6 +1154,14 @@ fn summary_row(
     cells.join("\t")
 }
 
+/// The larch versions of a session table's two rows: the session's, and
+/// the one its loop driver started with.
+#[derive(Clone, Copy, Debug)]
+pub struct Skills<'a> {
+    pub session: &'a str,
+    pub loop_driver: &'a str,
+}
+
 /// Render the session table: the session's row keyed `<key>.<session>`
 /// (`driver` the session agent's cost, described `session_agent`), then the
 /// loop driver's row keyed `<key>` and noted `loop driver`.
@@ -1165,7 +1173,7 @@ pub fn render_session(
     rows: &[AgentRow],
     loop_driver: Option<&AgentRow>,
     session_agent: &str,
-    skill: &str,
+    skills: Skills,
     figures: &StepFigures,
     note: &str,
 ) -> String {
@@ -1180,7 +1188,7 @@ pub fn render_session(
         &format!("{key}.{session}"),
         &all,
         own,
-        skill,
+        skills.session,
         figures,
         note,
     ));
@@ -1191,7 +1199,7 @@ pub fn render_session(
         key,
         &driver,
         cost,
-        "-",
+        skills.loop_driver,
         &StepFigures::default(),
         "loop driver",
     ));

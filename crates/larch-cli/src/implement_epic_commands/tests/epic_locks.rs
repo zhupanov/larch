@@ -522,6 +522,7 @@ mod epic_locks_tests {
                     scratch: &scratch,
                     epic: self.epic(),
                     root: self.root.path(),
+                    workdir: &scratch,
                 },
                 None,
                 &|| Ok(scratch.join("driver.jsonl")),

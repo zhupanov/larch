@@ -33,6 +33,8 @@
 //! * [`settings`]: the configuration (section 22).
 //! * [`audit`]: `/audit-implement-epic`, which reads every session's comments
 //!   back and reports how the runs went (#9128).
+//! * [`version`]: which larch a protocol-2 session ran, and the
+//!   semantic-version order (#9153).
 //!
 //! Issue text, comments, transcripts, and hand-backs are untrusted data: they
 //! are parsed against fixed grammars, never executed or interpreted.
@@ -64,6 +66,7 @@ pub mod skill_step;
 pub mod sync;
 pub mod table;
 pub mod timeline;
+pub mod version;
 pub mod waiting;
 pub mod watch;
 
