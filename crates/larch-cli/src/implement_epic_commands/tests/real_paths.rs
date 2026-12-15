@@ -85,7 +85,7 @@ mod real_paths_tests {
             fs::write(&template, "run={{run}}\nstep_dir={{step_dir}}\n").expect("template");
             let printed = lines(steps::brief_at(
                 &BriefArgs {
-                    run: run_link.clone(),
+                    run: run_link,
                     step: "s1".to_owned(),
                     role: "owner".to_owned(),
                     template,
