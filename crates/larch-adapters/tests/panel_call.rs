@@ -277,6 +277,52 @@ fn stopped_call_counts_reported_turns_and_kills_its_tree() {
     }
 }
 
+/// A fake Codex that fails its turn the way `--json` mode does: the error on
+/// standard output, nothing on standard error, exit 1.
+fn fake_codex_turn_failed(dir: &Path, message: &str) {
+    let body = format!(
+        r#"cat >/dev/null
+echo '{{"type":"item.completed","item":{{"id":"item_0","type":"error","message":"a config warning"}}}}'
+echo '{{"type":"error","message":"{message}"}}'
+echo '{{"type":"turn.failed","error":{{"message":"{message}"}}}}'
+exit 1"#
+    );
+    fake(&dir.join("bin"), "codex", &body);
+}
+
+#[test]
+fn a_codex_resume_that_hits_a_rate_limit_keeps_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_codex_turn_failed(&dir, "exceeded retry limit, last status: 429 Too Many Requests");
+    let thread = VendorSessionHandle::create("codex", THREAD).expect("thread");
+    let (result, _elapsed) = call_with(
+        &dir,
+        Cli::Codex,
+        None,
+        Some(&thread),
+        &limits("30", "0.2"),
+        &Cancellation::new(),
+    );
+    assert_eq!(result.outcome, Outcome::RateLimited, "{result:?}");
+    assert!(!result.outcome.starts_new_session());
+}
+
+#[test]
+fn a_failed_codex_first_call_says_why() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_codex_turn_failed(&dir, "The model gpt-5.5 does not exist or you do not have access");
+    let (result, _elapsed) = call(&dir, Cli::Codex, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(
+        result.outcome,
+        Outcome::Failed {
+            status: Some(1),
+            detail: "The model gpt-5.5 does not exist or you do not have access".to_owned(),
+        }
+    );
+}
+
 #[test]
 fn a_cli_that_cannot_start_fails_and_keeps_its_session() {
     let temp = tempfile::tempdir().expect("temp");

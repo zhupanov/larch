@@ -292,6 +292,26 @@ mod panel_tests {
     }
 
     #[test]
+    fn codex_error_text_reads_error_and_turn_failed_events() {
+        let stream = [
+            r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#,
+            r#"{"type":"item.completed","item":{"type":"error","message":"a config warning"}}"#,
+            r#"{"type":"error","message":"HTTP 429 Too Many Requests"}"#,
+            "not json",
+            r#"{"type":"turn.failed","error":{"message":"exceeded retry limit"}}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            codex_error_text(&stream),
+            "HTTP 429 Too Many Requests\nexceeded retry limit\n"
+        );
+        assert_eq!(
+            codex_error_text(r#"{"type":"turn.completed","usage":{"input_tokens":1}}"#),
+            ""
+        );
+    }
+
+    #[test]
     fn session_checks() {
         assert_eq!(check_session(None, None), Some(Outcome::NoSession));
         assert_eq!(check_session(None, Some("a")), None);

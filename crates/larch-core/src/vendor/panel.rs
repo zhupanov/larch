@@ -161,6 +161,31 @@ pub fn codex_usage(stream: &str) -> PanelUsage {
     total
 }
 
+/// The error messages in a Codex `--json` event stream, one per line: each
+/// `error` event's `message` and each `turn.failed` event's `error.message`.
+/// In `--json` mode Codex writes its turn errors there, not to standard
+/// error. `item.completed` items of type `error` are config warnings and are
+/// left out.
+#[must_use]
+pub fn codex_error_text(stream: &str) -> String {
+    let mut text = String::new();
+    for line in stream.lines() {
+        let Ok(event) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let message = match event.get("type").and_then(Value::as_str) {
+            Some("error") => event.get("message"),
+            Some("turn.failed") => event.get("error").and_then(|error| error.get("message")),
+            _ => None,
+        };
+        if let Some(message) = message.and_then(Value::as_str) {
+            text.push_str(message);
+            text.push('\n');
+        }
+    }
+    text
+}
+
 /// The Codex thread id of a first call: exactly one `thread.started` event.
 #[must_use]
 pub fn codex_thread_id(stream: &str) -> Option<String> {

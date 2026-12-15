@@ -15,7 +15,7 @@ use larch_core::{
     parse_cursor_create_chat_id,
     reviewer_panel::{
         CallEnd, Outcome, PanelUsage, billing, check_request, check_session, classify,
-        codex_thread_id, codex_usage, parse_json_result,
+        codex_error_text, codex_thread_id, codex_usage, parse_json_result,
     },
 };
 use std::{ffi::OsString, fs, num::NonZeroUsize, path::Path};
@@ -135,6 +135,12 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         result.outcome = Outcome::Stopped;
         return Ok(result);
     }
+    // In `--json` mode Codex writes its turn errors to standard output.
+    let error_text = if call.cli == Cli::Codex {
+        format!("{}\n{}", ran.stderr, codex_error_text(&ran.stdout))
+    } else {
+        ran.stderr.clone()
+    };
     let outcome = classify(&CallEnd {
         status: ran.status,
         timed_out: ran.timed_out,
@@ -143,7 +149,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         error_result,
         answer: &answer,
         usage,
-        error_text: &ran.stderr,
+        error_text: &error_text,
         runner_error: ran.failed.as_deref(),
     });
     result.outcome = if outcome == Outcome::Answered {
