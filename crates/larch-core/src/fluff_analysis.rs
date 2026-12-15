@@ -254,7 +254,8 @@ fn parse_offset_magnitude(text: &str) -> Option<i32> {
     Some(hours * 3600 + minutes * 60 + seconds)
 }
 
-fn parse_ascii_digits<T: std::str::FromStr>(text: &str) -> Option<T> {
+/// A whole number written in ASCII digits only.
+pub fn parse_ascii_digits<T: std::str::FromStr>(text: &str) -> Option<T> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }

@@ -676,48 +676,14 @@ fn check_result(
     Ok(())
 }
 
-/// %-encode a path for a log note (rule 12).
-#[must_use]
-pub fn encode_path(path: &str) -> String {
-    if path == "-" {
-        return "%2D".to_owned();
-    }
-    let mut out = String::with_capacity(path.len());
-    for c in path.chars() {
-        match c {
-            '%' => out.push_str("%25"),
-            ' ' => out.push_str("%20"),
-            '\t' => out.push_str("%09"),
-            ';' => out.push_str("%3B"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
 /// The note line logged for a result (rule 12).
 #[must_use]
 pub fn note(conflicts: &[String], merged: &[String]) -> String {
-    let join = |paths: &[String]| {
-        if paths.is_empty() {
-            "-".to_owned()
-        } else {
-            paths
-                .iter()
-                .map(|path| encode_path(path))
-                .collect::<Vec<_>>()
-                .join(" ")
-        }
-    };
-    if conflicts.is_empty() {
-        format!("rows: clean; merged {}", join(merged))
-    } else {
-        format!(
-            "rows: conflicts {}; merged {}",
-            join(conflicts),
-            join(merged)
-        )
+    super::timeline::RowsNote {
+        conflicts: conflicts.to_vec(),
+        merged: merged.to_vec(),
     }
+    .to_string()
 }
 
 #[cfg(test)]
