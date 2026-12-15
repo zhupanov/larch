@@ -941,7 +941,12 @@ fn under_way(run: &Run, step: &str) -> Result<bool, String> {
 /// Record that the forge refused found `issue` as a child for its limit of
 /// children, and say so once on the epic. The comment goes first, so a sync
 /// that fails to post it tries the add, and the comment, again.
-async fn unadopt(forge: &dyn RunForge, run: &Run, epic: &str, issue: &str) -> Result<(), String> {
+pub(super) async fn unadopt(
+    forge: &dyn RunForge,
+    run: &Run,
+    epic: &str,
+    issue: &str,
+) -> Result<(), String> {
     let account = forge
         .current_user()
         .await

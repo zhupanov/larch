@@ -6,7 +6,7 @@ use super::{
     LogArgs, MoveArgs, Outcome, PanelArgs, RoundPostArgs, Run, SetArgs, SplitArgs, StepArgs,
     StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
-    read_file,
+    finding, read_file,
 };
 use larch_core::implement_epic::{
     blocks, brief, chore, draft,
@@ -716,7 +716,7 @@ async fn record_handback(
     Ok(Outcome::ok(lines))
 }
 
-fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), String> {
+pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), String> {
     for log in logs {
         run.log(&log.step, &log.line)?;
     }
@@ -870,13 +870,39 @@ pub fn found(args: &FoundArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let kind =
         FoundKind::parse(&args.kind).ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
+    let protocol = run.protocol()?;
+    if protocol != 2 {
+        refuse_protocol_two_options(args)?;
+    }
     let body = read_file(&args.body_file)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        file_found(forge, &run, args, kind, &body).await
+        if protocol == 2 {
+            finding::file_found(forge, &run, args, kind, &body).await
+        } else {
+            file_found(forge, &run, args, kind, &body).await
+        }
     })
 }
 
+/// Under protocol 1 `found` takes what version 58 took.
+fn refuse_protocol_two_options(args: &FoundArgs) -> Result<(), String> {
+    for (option, given) in [
+        ("against", args.against.is_some()),
+        ("labels", args.labels.is_some()),
+        ("name", args.name.is_some()),
+        ("blocked-by", args.blocked_by.is_some()),
+        ("merge-after", args.merge_after.is_some()),
+        ("issue", args.issue.is_some()),
+    ] {
+        if given {
+            return Err(format!("`--{option}` is protocol 2's"));
+        }
+    }
+    Ok(())
+}
+
+/// `found` under protocol 1, as version 58 files.
 async fn file_found(
     forge: &dyn RunForge,
     run: &Run,
@@ -886,13 +912,6 @@ async fn file_found(
 ) -> Verb {
     let epic = run.epic();
     let mut table = run.table()?;
-    if run.protocol()? == 2 {
-        // Under protocol 2 a found row names steps of the table.
-        table.get_mut(&args.step)?;
-        if let Some(against) = args.bug_of.as_deref().filter(|against| *against != "none") {
-            table.get_mut(against)?;
-        }
-    }
     let mut lines = Vec::new();
     let existing = forge
         .find_open_issue(&args.project, &args.title)
