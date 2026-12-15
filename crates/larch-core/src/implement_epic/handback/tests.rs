@@ -263,4 +263,29 @@ mod handback_tests {
         assert!(check_worker("## 1. fixed in nope\n", claim).is_err());
         assert!(check_worker("## 1. fixed\n", claim).is_err());
     }
+
+    // #9302: a protocol-1 findings file shows the heads and files it read.
+    #[test]
+    fn findings_carry_evidence_of_a_review() {
+        let clean = "heads: abcdef1\nread: a.rs docs/b.md\n";
+        assert_eq!(check_review_evidence(clean), Ok(()));
+        let stacked = "heads: abcdef1 1234567\nread: a.rs\n\n## 1. blocking: a\nread: x\n";
+        assert_eq!(check_review_evidence(stacked), Ok(()));
+        let commas = "heads: abcdef1,1234567\nread: a.rs, docs/b.md\n";
+        assert_eq!(check_review_evidence(commas), Ok(()));
+        for refused in [
+            "",
+            "read: a.rs\n",
+            "heads: abcdef1\n",
+            "heads:\nread: a.rs\n",
+            "heads: main\nread: a.rs\n",
+            "heads: abcdef1\nread:\n",
+            "heads: ,\nread: a.rs\n",
+            "heads: abcdef1,main\nread: a.rs\n",
+            "heads: abcdef1\nread: ,\n",
+            "## 1. blocking: a\nheads: abcdef1\nread: a.rs\n",
+        ] {
+            assert!(check_review_evidence(refused).is_err(), "{refused:?}");
+        }
+    }
 }

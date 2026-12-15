@@ -519,6 +519,47 @@ pub fn check_worker(text: &str, claim: WorkerClaim) -> Result<(), String> {
     Ok(())
 }
 
+/// Check that a protocol-1 findings file shows a review was read (#9302).
+///
+/// Before its first numbered heading the file must hold a `heads:` line
+/// naming one or more commit SHAs the review read and a `read:` line listing
+/// one or more files it read in full, each list split on whitespace or
+/// commas, as a brief's comma-joined `{{heads}}` is. So an empty file, which a
+/// reviewer that read nothing could write, is refused.
+///
+/// # Errors
+/// Names the missing or empty line.
+pub fn check_review_evidence(text: &str) -> Result<(), String> {
+    let preamble: Vec<&str> = text
+        .lines()
+        .take_while(|line| !line.starts_with("## "))
+        .collect();
+    let value = |key: &str| {
+        preamble
+            .iter()
+            .find_map(|line| line.strip_prefix(key))
+            .map(|list| {
+                list.split(|c: char| c.is_whitespace() || c == ',')
+                    .filter(|word| !word.is_empty())
+            })
+    };
+    let heads: Vec<&str> = value("heads:")
+        .ok_or("no `heads:` line before the first finding: the file shows no review")?
+        .collect();
+    if heads.is_empty() {
+        return Err("the `heads:` line names no head".to_owned());
+    }
+    if let Some(head) = heads.iter().find(|head| !is_sha(head)) {
+        return Err(format!("`heads:` holds `{head}`, not a commit SHA"));
+    }
+    let read = value("read:")
+        .ok_or("no `read:` line before the first finding: the file shows no review")?;
+    if read.count() == 0 {
+        return Err("the `read:` line lists no file".to_owned());
+    }
+    Ok(())
+}
+
 fn heading_kind(rest: &str, claim: WorkerClaim) -> Option<&'static str> {
     match claim {
         WorkerClaim::Findings { .. } => {
