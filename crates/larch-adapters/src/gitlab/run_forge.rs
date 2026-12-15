@@ -35,9 +35,10 @@ use larch_core::{
         },
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-            Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, Review,
-            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
+            Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+            MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
+            cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -1584,6 +1585,28 @@ impl GitLabRunForge<'_> {
 
     async fn checks(&self, project_path: &str, sha: &str) -> Result<Vec<Check>, Failure> {
         async move { self.pipeline_checks(&project(project_path)?, sha).await }.await
+    }
+
+    async fn default_ci(
+        &self,
+        project_path: &str,
+        commit: &str,
+        branch: &str,
+    ) -> Result<Option<DefaultCi>, Failure> {
+        let project = project(project_path)?;
+        let Some(pipeline) = self
+            .default_branch_pipeline(&project, commit, branch)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let (checks, retries) = self.default_branch_checks(&project, pipeline.id).await?;
+        Ok(Some(DefaultCi {
+            status: pipeline.status.as_wire().to_owned(),
+            url: self.pipeline_url(&project, &pipeline),
+            checks,
+            retries,
+        }))
     }
 
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {

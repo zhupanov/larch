@@ -21,9 +21,9 @@ use larch_core::implement_epic::{
     ci::{self, Check, HeadPipeline},
     forge::{
         AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-        Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult, Mergeability,
-        Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge, RunFuture,
-        SourceClone, SquashPolicy, StartResult, UpdateResult,
+        Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
+        Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge,
+        RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
@@ -143,6 +143,9 @@ pub struct FakeState {
     pub changes: BTreeMap<String, FakeChange>,
     /// CI snapshots per `project@sha`: each read pops one, the last repeats.
     pub checks: BTreeMap<String, VecDeque<Vec<Check>>>,
+    /// The default branch's own CI per `project@sha`: each read pops one,
+    /// the last repeats; none scripted reads as `None`.
+    pub default_ci: BTreeMap<String, VecDeque<Option<DefaultCi>>>,
     pub settings: BTreeMap<String, RepoSettings>,
     pub branches: BTreeMap<String, Branch>,
     pub tags: BTreeMap<String, Vec<String>>,
@@ -1222,6 +1225,28 @@ impl RunForge for FakeRunForge {
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()> {
         self.log(format!("retry {project} {job}"));
         boxed(Ok(()))
+    }
+
+    fn default_ci<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        _branch: &'a str,
+    ) -> RunFuture<'a, Option<DefaultCi>> {
+        boxed(self.check("default_ci").map(|()| {
+            let mut state = self.state();
+            let queue = state
+                .default_ci
+                .entry(format!("{project}@{commit}"))
+                .or_default();
+            let read = if queue.len() > 1 {
+                queue.pop_front().flatten()
+            } else {
+                queue.front().cloned().flatten()
+            };
+            drop(state);
+            read
+        }))
     }
 
     fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate> {

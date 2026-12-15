@@ -18,9 +18,10 @@ use larch_core::{
         ci::{Check, CheckState, Conclusion, github_default_infra, github_infra, wall_seconds},
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-            Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, Review,
-            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
+            Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+            MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
+            cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -1664,6 +1665,21 @@ impl GitHubRunForge<'_> {
 
     async fn checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
         self.all_checks(project, sha).await
+    }
+
+    /// GitHub reads the repository's own default branch, not `branch`.
+    async fn default_ci(
+        &self,
+        project: &str,
+        commit: &str,
+        _branch: &str,
+    ) -> Result<Option<DefaultCi>, Failure> {
+        let (checks, retries) = self.default_branch_checks(project, commit).await?;
+        Ok((!checks.is_empty()).then(|| DefaultCi {
+            checks,
+            retries,
+            ..DefaultCi::default()
+        }))
     }
 
     /// The gating CI is the check runs and statuses on the head; GitHub

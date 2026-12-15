@@ -389,6 +389,22 @@ pub struct RepoSettings {
     pub squash: SquashPolicy,
 }
 
+/// The default branch's own CI of a commit (protocol 2's `post-merge`,
+/// rule 2).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DefaultCi {
+    /// The pipeline's own status, such as `failed` (GitLab); empty on GitHub.
+    pub status: String,
+    /// The pipeline's page (GitLab); empty on GitHub.
+    pub url: String,
+    /// Its jobs and statuses, each failed job's `infra` set only when the
+    /// default-branch rule lets it be retried, and each failed bridge not
+    /// allowed to fail (GitLab) with none.
+    pub checks: Vec<Check>,
+    /// Each job label's retries the forge already lists.
+    pub retries: BTreeMap<String, u32>,
+}
+
 /// A branch as read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Branch {
@@ -667,6 +683,16 @@ pub trait RunForge: Send + Sync {
     /// Every check run and commit status on `sha`.
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()>;
+    /// The default branch's own CI of `commit` (protocol 2's `post-merge`):
+    /// on GitLab the pipeline on `branch`, no tag's or merge request's; on
+    /// GitHub the check runs of the runs pushed to the repository's default
+    /// branch, and the commit's statuses. `None` when there is none.
+    fn default_ci<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, Option<DefaultCi>>;
     /// The CI that gates `head` of `change` (protocol 2): on GitLab the
     /// merge request's head pipeline, merged-results ones included; on
     /// GitHub the check runs and statuses on `head`.
@@ -871,6 +897,10 @@ macro_rules! impl_run_forge {
 
             fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
                 Box::pin(self.retry_job(project, job))
+            }
+
+            fn default_ci<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::DefaultCi>> {
+                Box::pin(self.default_ci(project, commit, branch))
             }
 
             fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {
