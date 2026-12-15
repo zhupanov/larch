@@ -34,6 +34,7 @@ mod round_files;
 mod round_post;
 mod rows;
 mod scheduler_v2;
+mod set_builtins;
 mod settle;
 mod show;
 mod skill_reports;
