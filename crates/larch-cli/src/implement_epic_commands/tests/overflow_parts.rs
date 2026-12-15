@@ -217,6 +217,7 @@ mod overflow_parts_tests {
                 scratch: &scratch,
                 epic: &epic(world),
                 root: &root,
+                workdir: &scratch,
             },
             None,
             &|| Ok(scratch.join("driver.jsonl")),

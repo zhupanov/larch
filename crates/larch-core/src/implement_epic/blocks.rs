@@ -214,6 +214,28 @@ pub fn render_state_for(state: &DurableState, protocol: u8) -> String {
     }
 }
 
+/// [`render_state_for`] under protocol 2, with the line naming the writer's
+/// `version` after [`PROTOCOL_LINE`]; a version larch can't read writes none.
+#[must_use]
+pub fn render_state_written(state: &DurableState, version: &str) -> String {
+    let text = render_tables(state, 2);
+    if version == super::version::UNKNOWN {
+        format!("{PROTOCOL_LINE}\n\n{text}")
+    } else {
+        format!(
+            "{PROTOCOL_LINE}\n\n{}\n\n{text}",
+            super::version::written_line(version)
+        )
+    }
+}
+
+/// The version the `state` block of `body` records as its last writer's, if
+/// it has a block with a [`super::version::written_line`].
+#[must_use]
+pub fn recorded_version(body: &str) -> Option<String> {
+    read_block(body, "state").and_then(|content| super::version::read_written(&content))
+}
+
 /// The state block's hidden writer line under protocol 2: the session that
 /// wrote the block, and when its run started (`YYYY-MM-DDTHH:MM:SSZ`).
 #[must_use]

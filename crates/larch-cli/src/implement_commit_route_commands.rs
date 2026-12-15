@@ -208,9 +208,13 @@ fn head_sha(repo_root: &Path) -> String {
 
 /// Discover the git top-level of the current working directory.
 pub fn repo_root_toplevel() -> Option<PathBuf> {
+    repo_root_of(&env::current_dir().ok()?)
+}
+
+/// Discover the git top-level of `dir`.
+pub fn repo_root_of(dir: &Path) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt as _;
-    let cwd = env::current_dir().ok()?;
-    let work_dir = GixRepository::discover(&cwd).ok()?.location().work_dir?;
+    let work_dir = GixRepository::discover(dir).ok()?.location().work_dir?;
     let bytes = work_dir.as_bytes().to_vec();
     (!bytes.contains(&0)).then(|| PathBuf::from(OsString::from_vec(bytes)))
 }

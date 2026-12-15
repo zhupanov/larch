@@ -63,15 +63,25 @@ pub(super) fn alive(pid: u32) -> bool {
         .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok())
 }
 
-/// Try once to take `path`: create it, or take it over from a dead holder by
-/// an atomic rename. Returns whether this process now holds it.
-pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
-    // The lock appears whole: its line is written first, then hard-linked in.
-    let temporary = path.with_extension(format!("new-{}", std::process::id()));
+/// Make `path` hold `line`, whole: the line is written beside it first, then
+/// hard-linked into place, so the file is never seen half-written. Returns
+/// the link's result; an error writing the line beside it fails.
+pub(super) fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>, String> {
+    let temporary = path.with_extension(format!(
+        "new-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
     fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
     let linked = fs::hard_link(&temporary, path);
     let _ = fs::remove_file(&temporary);
-    match linked {
+    Ok(linked)
+}
+
+/// Try once to take `path`: create it, or take it over from a dead holder by
+/// an atomic rename. Returns whether this process now holds it.
+pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
+    match link_whole(path, line)? {
         Ok(()) => return Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(format!("{}: {error}", path.display())),
@@ -90,11 +100,7 @@ pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
         }
         let _ = fs::remove_file(&stale);
     }
-    let temporary = path.with_extension(format!("new-{}", std::process::id()));
-    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
-    Ok(linked.is_ok())
+    Ok(link_whole(path, line)?.is_ok())
 }
 
 /// Remove a lock only when this holder holds it.

@@ -9,6 +9,7 @@ use crate::{
     argparse_compat::{parse_with_flags, usage_error},
     github_repository_resolution,
     hook_commands::DENY_EDIT_WRITE_TOKENS,
+    implement_epic_commands::version::stale_check,
     session_env_commands,
 };
 use larch_adapters::{
@@ -19,8 +20,8 @@ use larch_adapters::{
     write_confined_file, write_session_id, write_uncommitted_session_setup_marker,
 };
 use larch_core::{
-    RepositoryRead, allowed_session_roots, binary_on_path, cleanup_cache_sessions_root,
-    read_process_identity, validate_repo_root_value,
+    allowed_session_roots, binary_on_path, cleanup_cache_sessions_root,
+    implement_epic::version::Stale, read_process_identity, validate_repo_root_value,
 };
 use std::{
     collections::BTreeMap,
@@ -1326,58 +1327,21 @@ fn stale_plugin_notice() -> Vec<String> {
     let Some(root) = env::var_os("CLAUDE_PLUGIN_ROOT").map(PathBuf::from) else {
         return Vec::new();
     };
-    let installed = root.join(".claude-plugin/plugin.json");
     let Ok(cwd) = env::current_dir() else {
         return Vec::new();
     };
-    let Ok(repository) = larch_adapters::GixRepository::discover(&cwd) else {
-        return Vec::new();
-    };
-    let Some(worktree) = repository.location().work_dir else {
-        return Vec::new();
-    };
-    let worktree = PathBuf::from(String::from_utf8_lossy(worktree.as_bytes()).into_owned());
-    if !worktree.join("skills/implement/SKILL.md").is_file() {
-        return Vec::new();
-    }
-    let working = worktree.join(".claude-plugin/plugin.json");
-    let (Ok(installed), Ok(working)) = (plugin_version(&installed), plugin_version(&working))
-    else {
-        return Vec::new();
-    };
-    if version_compare(&working, &installed).is_gt() {
+    stale_plugin_notice_at(&root, &cwd)
+}
+
+/// The notice for the installed plugin at `root` and the working tree
+/// holding `cwd`.
+fn stale_plugin_notice_at(root: &Path, cwd: &Path) -> Vec<String> {
+    if let Stale::WorkingTreeAhead(working, installed) = stale_check(root, cwd) {
         return vec![format!(
             "**⚠ larch: installed plugin version ({installed}) is behind the working tree ({working}). Reinstall or refresh the plugin from this checkout before the next run to pick up the latest fixes. Continuing with the cached version.**"
         )];
     }
     Vec::new()
-}
-
-fn plugin_version(path: &Path) -> Result<String, ()> {
-    let content = fs::read_to_string(path).map_err(|_| ())?;
-    serde_json::from_str::<serde_json::Value>(&content)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("version")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .filter(|value| !value.is_empty())
-        .ok_or(())
-}
-
-fn version_compare(left: &str, right: &str) -> std::cmp::Ordering {
-    let parse = |value: &str| {
-        value
-            .split('.')
-            .take(3)
-            .map(|part| part.parse::<i64>().unwrap_or_default())
-            .chain(std::iter::repeat(0))
-            .take(3)
-            .collect::<Vec<_>>()
-    };
-    parse(left).cmp(&parse(right))
 }
 
 fn path_binary_found(name: &str) -> String {
@@ -1409,8 +1373,13 @@ fn text(value: Option<&std::ffi::OsStr>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{SetupResult, write_setup_envelope};
-    use std::io::{self, Write};
+    use super::{SetupResult, stale_plugin_notice_at, write_setup_envelope};
+    use std::{
+        fs,
+        io::{self, Write},
+        path::Path,
+        process::Command,
+    };
 
     fn result() -> SetupResult {
         SetupResult {
@@ -1522,5 +1491,48 @@ mod tests {
             writer.bytes,
             b"NOTICE=before\nSESSION_TMPDIR=/tmp/session\nSESSION_ID=session-id\n"
         );
+    }
+
+    /// Write a `plugin.json` that says `version` under `dir`.
+    fn plugin(dir: &Path, version: &str) {
+        fs::create_dir_all(dir.join(".claude-plugin")).expect("plugin dir");
+        fs::write(
+            dir.join(".claude-plugin/plugin.json"),
+            format!("{{\n  \"name\": \"larch\",\n  \"version\": \"{version}\"\n}}\n"),
+        )
+        .expect("plugin.json");
+    }
+
+    #[test]
+    fn the_stale_plugin_notice_follows_the_shared_rule() {
+        let installed = tempfile::tempdir().expect("installed"); // lint-tempfile-dir: ok a disposable plugin root
+        let tree = tempfile::tempdir().expect("tree"); // lint-tempfile-dir: ok a disposable dev clone
+        let status = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
+            .arg("-C")
+            .arg(tree.path())
+            .args(["init", "--quiet"])
+            .status()
+            .expect("run git fixture");
+        assert!(status.success(), "git init failed");
+        fs::create_dir_all(tree.path().join("skills/implement")).expect("skills");
+        fs::write(tree.path().join("skills/implement/SKILL.md"), "x\n").expect("skill");
+        let work = tree.path().join("work");
+        fs::create_dir_all(&work).expect("work dir");
+        let notice = |working: &str, installed_version: &str| {
+            plugin(tree.path(), working);
+            plugin(installed.path(), installed_version);
+            stale_plugin_notice_at(installed.path(), &work)
+        };
+        let ahead = |installed_version: &str, working: &str| {
+            vec![format!(
+                "**⚠ larch: installed plugin version ({installed_version}) is behind the working tree ({working}). Reinstall or refresh the plugin from this checkout before the next run to pick up the latest fixes. Continuing with the cached version.**"
+            )]
+        };
+
+        assert_eq!(notice("58.2.0", "58.1.0"), ahead("58.1.0", "58.2.0"));
+        assert_eq!(notice("1.2.1rc", "1.2.0"), ahead("1.2.0", "1.2.1rc"));
+        assert_eq!(notice("1.2.0", "1.2.1rc"), Vec::<String>::new());
+        assert_eq!(notice("58.1.0", "58.1.0"), Vec::<String>::new());
+        assert_eq!(notice("58.0.0", "58.1.0"), Vec::<String>::new());
     }
 }

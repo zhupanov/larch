@@ -12,6 +12,7 @@ use super::{
     LoopAnswerArgs, LoopDirArgs, LoopStartArgs, Outcome, Verb,
     binding::{normalize_epic, with_forge},
     read_file,
+    version::{Identity, Release, stale_check},
     watching::{agent_descriptions, driver_transcript, session_dir_of},
     write_atomic,
 };
@@ -23,6 +24,7 @@ use larch_core::implement_epic::{
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
     settings::{Settings, loop_pid_setting, parse_protocol, protocol_setting},
     table::{WaitingKind, parse_waiting_for},
+    version,
 };
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,11 +169,14 @@ pub fn start(args: &LoopStartArgs) -> Verb {
     let root =
         env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
     let lookup = |name: &str| env::var(name).ok();
+    // A current directory larch can't read is no larch checkout.
+    let workdir = env::current_dir().unwrap_or_default();
     let lines = start_loop(
         &LoopPlace {
             scratch: &args.scratch,
             epic: &epic,
             root: Path::new(&root),
+            workdir: &workdir,
         },
         args.continuation.as_deref(),
         &|| driver_transcript(args.transcript.as_deref()),
@@ -243,11 +248,13 @@ fn watch_stops() -> Result<(), String> {
     }
 }
 
-/// Where a loop starts: its scratch directory, its epic, and the plugin root.
+/// Where a loop starts: its scratch directory, its epic, the plugin root,
+/// and the current directory, whose working tree the stale-plugin rule reads.
 pub struct LoopPlace<'a> {
     pub scratch: &'a Path,
     pub epic: &'a str,
     pub root: &'a Path,
+    pub workdir: &'a Path,
 }
 
 /// The loop directory of `epic` under `scratch`.
@@ -256,6 +263,36 @@ pub fn loop_dir(scratch: &Path, epic: &str) -> PathBuf {
     scratch
         .join("implement-epic")
         .join(format!("loop-{}", epic.replace(['/', '#', '&', '!'], "-")))
+}
+
+/// The version the loop of the run at `run_dir` started with: its loop
+/// directory's `skill` file, or `-` (#9153). A run directory lives in
+/// `<scratch>/implement-epic`, beside its loop's directory.
+#[must_use]
+pub fn loop_skill(run_dir: &Path, epic: &str) -> String {
+    run_dir.parent().and_then(Path::parent).map_or_else(
+        || version::UNKNOWN.to_owned(),
+        |scratch| version::or_unknown(read(&loop_dir(scratch, epic), "skill").trim()),
+    )
+}
+
+/// Protocol 2's `skill` line of a `loop-start` (#9153), for the epic `body`
+/// it read. At the loop's `first` session it writes the running version to
+/// the loop directory's `skill` file.
+///
+/// # Errors
+/// Fails when the `skill` file can't be written.
+fn skill_line(site: &LoopPlace, dir: &Path, body: &str, first: bool) -> Result<String, String> {
+    let running = Identity::read(Some(site.root), &Release::built()).version;
+    if first {
+        write_atomic(&dir.join("skill"), &format!("{running}\n"))?;
+    }
+    let recorded = blocks::recorded_version(body);
+    Ok(version::loop_line(
+        &running,
+        recorded.as_deref(),
+        &stale_check(site.root, site.workdir),
+    ))
 }
 
 /// The epic's locks, as the settings read through `lookup` place them.
@@ -371,19 +408,21 @@ fn begin(
         write_atomic(&dir.join("protocol"), &format!("{protocol}\n"))?;
     }
     write_atomic(&dir.join("epic"), &format!("{}\n", site.epic))?;
-    let counts = with_forge(site.epic, async |forge, _| {
+    let (counts, body) = with_forge(site.epic, async |forge, _| {
         let view = forge
             .read_epic(site.epic)
             .await
             .map_err(|error| error.to_string())?;
-        if protocol == 2 {
-            let body = blocks::parts::unfold(forge, site.epic, &view.body).await?;
-            return steps_line(&body, protocol);
-        }
-        steps_line(&view.body, protocol)
+        let body = if protocol == 2 {
+            blocks::parts::unfold(forge, site.epic, &view.body).await?
+        } else {
+            view.body
+        };
+        Ok((steps_line(&body, protocol)?, body))
     })?;
     let template = read_template(template_path, protocol, site.root)?;
-    let lines = prepare(
+    let first = sessions(dir) == 0;
+    let mut lines = prepare(
         dir,
         protocol,
         site.epic,
@@ -393,6 +432,14 @@ fn begin(
         &template,
         site.scratch,
     )?;
+    if protocol == 2 {
+        let skill = skill_line(site, dir, &body, first)?;
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with("description "))
+            .unwrap_or(lines.len());
+        lines.insert(at, skill);
+    }
     if stops.stopped() {
         return Err("stopped before printing the prompt: the loop's lock is put back".to_owned());
     }

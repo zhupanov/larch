@@ -45,7 +45,8 @@ pub fn marker(step: &str, file: &str) -> String {
     format!("<!-- implement-epic:{step}:{file} -->")
 }
 
-/// Compose the comment that carries one round file.
+/// Compose the comment that carries one round file under protocol 1: the
+/// marker line, the line saying what it is, then the fenced file.
 ///
 /// # Errors
 /// Refuses an unsafe step or file name.
@@ -55,6 +56,24 @@ pub fn compose_comment(
     what: &str,
     content: &str,
 ) -> Result<String, String> {
+    compose(step, file, what, content, "")
+}
+
+/// Compose the comment that carries one round file under protocol 2: as
+/// protocol 1's, with a blank line before the fence.
+///
+/// # Errors
+/// Refuses an unsafe step or file name.
+pub fn compose_protocol_two_comment(
+    step: &str,
+    file: &str,
+    what: &str,
+    content: &str,
+) -> Result<String, String> {
+    compose(step, file, what, content, "\n")
+}
+
+fn compose(step: &str, file: &str, what: &str, content: &str, gap: &str) -> Result<String, String> {
     if !is_token(step) || !is_round_file_name(file) {
         return Err(format!(
             "`{step}` / `{file}` is not a safe step and file name"
@@ -63,7 +82,10 @@ pub fn compose_comment(
     let longest = longest_backtick_run(content);
     let fence = "`".repeat(longest.max(2) + 1);
     let what = super::table::one_line(what);
-    let mut body = format!("{}\n{what}\n{fence}text\n{content}", marker(step, file));
+    let mut body = format!(
+        "{}\n{what}\n{gap}{fence}text\n{content}",
+        marker(step, file)
+    );
     if !content.is_empty() && !content.ends_with('\n') {
         body.push('\n');
     }
@@ -88,6 +110,9 @@ fn longest_backtick_run(text: &str) -> usize {
 
 /// Read one comment back: its file name and the fenced content, if it is a
 /// well-formed round-file comment for `step`.
+///
+/// A blank line between the line saying what it is and the fence (protocol
+/// 2's) is allowed.
 #[must_use]
 pub fn parse_comment(step: &str, body: &str) -> Option<(String, String)> {
     let mut lines = body.split_inclusive('\n');
@@ -100,7 +125,10 @@ pub fn parse_comment(step: &str, body: &str) -> Option<(String, String)> {
         return None;
     }
     lines.next()?;
-    let opening = lines.next()?.trim_end();
+    let mut opening = lines.next()?.trim_end();
+    if opening.is_empty() {
+        opening = lines.next()?.trim_end();
+    }
     let fence_length = opening.bytes().take_while(|byte| *byte == b'`').count();
     if fence_length < 3 || opening[fence_length..].trim() != "text" {
         return None;
@@ -175,6 +203,431 @@ pub fn restore(step: &str, comments: &[MarkedComment], present: &[String]) -> Re
     restore
 }
 
+// Protocol 2 (#9178): every kind of round file, review counting, and which
+// comment of a name counts.
+
+/// The round a protocol-2 round file or reservation belongs to: findings,
+/// reviewer findings, answers, triage, discuss, vote, decided, after and
+/// exhausted files, and `round-<n>` reservations.
+#[must_use]
+pub fn round_of_any(name: &str) -> Option<u32> {
+    if let Some(number) = name.strip_prefix("round-") {
+        return number.parse().ok();
+    }
+    let stem = name.strip_suffix(".md")?;
+    let (kind, rest) = stem.split_once('-')?;
+    if !matches!(
+        kind,
+        "findings" | "answers" | "triage" | "discuss" | "vote" | "decided" | "after" | "exhausted"
+    ) {
+        return None;
+    }
+    let number = rest.split('-').next()?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+/// The next round under protocol 2: one more than the largest round of any
+/// round file or reservation, or 1 if none.
+#[must_use]
+pub fn next_round_any<'a>(names: impl IntoIterator<Item = &'a str>) -> u32 {
+    names
+        .into_iter()
+        .filter_map(round_of_any)
+        .max()
+        .map_or(1, |largest| largest.saturating_add(1))
+}
+
+/// The lines of a findings file before its first numbered heading.
+fn preamble(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .take_while(|line| numbered_heading(line).is_none())
+}
+
+/// `## <i>. blocking: …` or `## <i>. not blocking: …`: its number.
+fn numbered_heading(line: &str) -> Option<u32> {
+    let rest = line.strip_prefix("## ")?;
+    let (number, rest) = rest.split_once(". ")?;
+    if !(rest.starts_with("blocking: ") || rest.starts_with("not blocking: ")) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+/// Whether a findings file is in its form.
+///
+/// Its `## ` headings are numbered `## <i>. blocking: …` or
+/// `## <i>. not blocking: …` from 1 in order. A file with no heading lists
+/// nothing (an empty file, or a check's `settled:` and `later:` lines): it is
+/// in form only when each non-blank line is a `key: value` line whose key is
+/// a lowercase letter, then lowercase letters, digits, `_` or `-`, so free
+/// text never passes for a round with nothing to list.
+#[must_use]
+pub fn findings_in_form(text: &str) -> bool {
+    let mut expected = 1;
+    for line in text.lines().filter(|line| line.starts_with("## ")) {
+        if numbered_heading(line) != Some(expected) {
+            return false;
+        }
+        expected += 1;
+    }
+    expected > 1
+        || text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .all(is_key_line)
+}
+
+/// `<key>: <value>` or `<key>:` with a key of `[a-z][a-z0-9_-]*`.
+fn is_key_line(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(key, value)| {
+        key.bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_lowercase())
+            && key.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            })
+            && (value.is_empty() || value.starts_with(' '))
+    })
+}
+
+/// Whether a session file is in its form: a first line holding a session id.
+///
+/// The id is a run of 8 or more letters, digits, `-` and `_` with a digit in
+/// it, so an error text such as "Reviewer session unavailable" is not taken
+/// for one.
+#[must_use]
+pub fn session_in_form(text: &str) -> bool {
+    text.lines().next().is_some_and(|line| {
+        line.split(|character: char| {
+            !(character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        })
+        .any(|word| word.len() >= 8 && word.bytes().any(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// A compiled `findings-<n>.md` that is a check's: a `settled:` and a `later:`
+/// line before its first numbered heading.
+#[must_use]
+pub fn is_check(text: &str) -> bool {
+    let lines: Vec<&str> = preamble(text).collect();
+    lines.iter().any(|line| line.starts_with("settled:"))
+        && lines.iter().any(|line| line.starts_with("later:"))
+}
+
+/// The round an after-agreement check checks: an `after: <n>` line before the
+/// first numbered heading of its `findings-<m>.md`, or the number an
+/// `after-<m>.md` names.
+#[must_use]
+pub fn after_of(text: &str) -> Option<u32> {
+    preamble(text).find_map(|line| line.strip_prefix("after:")?.trim().parse().ok())
+}
+
+/// The review rounds that ran, in order.
+///
+/// A round ran when a reviewer's
+/// `findings-<n>-<reviewer>.md` exists, or its `findings-<n>.md` is a check's;
+/// the one check after agreement is not a review round. `read` gives a file's
+/// text.
+#[must_use]
+pub fn review_rounds(names: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<u32> {
+    let mut after = std::collections::BTreeSet::new();
+    let mut ran = std::collections::BTreeSet::new();
+    for name in names {
+        let Some(stem) = name.strip_suffix(".md") else {
+            continue;
+        };
+        if let Some(number) = stem
+            .strip_prefix("after-")
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            after.insert(number);
+            continue;
+        }
+        let Some(rest) = stem.strip_prefix("findings-") else {
+            continue;
+        };
+        match rest.split_once('-') {
+            Some((number, reviewer)) if !reviewer.is_empty() => {
+                if let Ok(number) = number.parse::<u32>() {
+                    ran.insert(number);
+                }
+            }
+            Some(_) => {}
+            None => {
+                let Ok(number) = rest.parse::<u32>() else {
+                    continue;
+                };
+                let text = read(name).unwrap_or_default();
+                if after_of(&text).is_some() {
+                    after.insert(number);
+                } else if is_check(&text) {
+                    ran.insert(number);
+                }
+            }
+        }
+    }
+    ran.difference(&after).copied().collect()
+}
+
+/// A failed party's marker vote: `none: <why>` alone, after an optional
+/// `heads:` line.
+#[must_use]
+pub fn is_marker_vote(text: &str) -> bool {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let mut first = lines.next();
+    if first.is_some_and(|line| line.starts_with("heads:")) {
+        first = lines.next();
+    }
+    first.is_some_and(|line| line.starts_with("none: ") && line.len() > 6) && lines.next().is_none()
+}
+
+/// Whether `name` is a vote file: `vote-<n>-<k>-<party>.md`.
+#[must_use]
+pub fn is_vote(name: &str) -> bool {
+    matches!(discuss_or_vote(name), Some(("vote", _, _)))
+}
+
+/// Whether `name` is a Codex thread's total:
+/// `usage-<role>-<round>-codex-<attempt>[-for-<reviewer>]-<digest>.md`.
+#[must_use]
+pub fn is_codex_total(name: &str) -> bool {
+    name.starts_with("usage-") && name.contains("-codex-") && is_round_file_name(name)
+}
+
+/// Whether `name` is one reviewer's or party's file, which `round-adopt`
+/// settles: `findings-<n>-<reviewer>.md`, `vote-*.md`, or `session-*.md`.
+#[must_use]
+pub fn is_adoptable(name: &str) -> bool {
+    if !is_round_file_name(name) {
+        return false;
+    }
+    let reviewer_findings = name
+        .strip_suffix(".md")
+        .and_then(|stem| stem.strip_prefix("findings-"))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(number, reviewer)| {
+            !number.is_empty()
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && !reviewer.is_empty()
+        });
+    reviewer_findings || is_vote(name) || name.starts_with("session-")
+}
+
+/// Whether a round after `round` was reserved or written among `names`: a
+/// late call of `round` then writes nothing.
+#[must_use]
+pub fn later_round<'a>(names: impl IntoIterator<Item = &'a str>, round: u32) -> bool {
+    names
+        .into_iter()
+        .filter_map(round_of_any)
+        .any(|other| other > round)
+}
+
+/// The line a protocol-2 round file's comment says what it is with.
+#[must_use]
+pub fn describe(name: &str) -> String {
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    let words: Vec<&str> = stem.split('-').collect();
+    match words.as_slice() {
+        ["findings", n] => format!("Findings of round {n}"),
+        ["findings", n, reviewer @ ..] => {
+            format!("Findings of round {n} by {}", reviewer.join("-"))
+        }
+        ["triage", n] => format!("Triage of round {n}"),
+        ["discuss", n, thread] => format!("Discussion {thread} of round {n}"),
+        ["vote", n, thread, party @ ..] => {
+            format!(
+                "Vote of {} on discussion {thread} of round {n}",
+                party.join("-")
+            )
+        }
+        ["answers", n] => format!("Answers of round {n}"),
+        ["decided", n] => format!("Findings decided alone at round {n}"),
+        ["after", m] => format!("The check after agreement, round {m}"),
+        ["exhausted", m] => format!("No reviewer could check after agreement, round {m}"),
+        ["session", rest @ ..] => format!("Reviewer session {}", rest.join("-")),
+        ["usage", ..] => "A Codex thread's total".to_owned(),
+        _ => format!("Round file {name}"),
+    }
+}
+
+/// A comment with its id, as protocol 2 reads it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IdComment {
+    pub id: String,
+    pub author: String,
+    pub body: String,
+}
+
+impl From<super::forge::Comment> for IdComment {
+    fn from(comment: super::forge::Comment) -> Self {
+        Self {
+            id: comment.id,
+            author: comment.author,
+            body: comment.body,
+        }
+    }
+}
+
+/// What a protocol-2 selection chose.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Selection {
+    /// The counting content of each name.
+    pub files: BTreeMap<String, String>,
+    /// `skipped <name> comment <id>: <why>` lines, in comment order.
+    pub skipped: Vec<String>,
+}
+
+fn order_key(index: usize, id: &str) -> (u64, usize) {
+    (id.parse().unwrap_or(u64::MAX), index)
+}
+
+fn discuss_or_vote(name: &str) -> Option<(&'static str, u32, u32)> {
+    let stem = name.strip_suffix(".md")?;
+    let (kind, rest) = if let Some(rest) = stem.strip_prefix("discuss-") {
+        ("discuss", rest)
+    } else {
+        ("vote", stem.strip_prefix("vote-")?)
+    };
+    let mut parts = rest.splitn(3, '-');
+    let round = parts.next()?.parse().ok()?;
+    let thread = parts.next()?.parse().ok()?;
+    Some((kind, round, thread))
+}
+
+/// Whether a round is counted, from the names and texts it can see: its
+/// compiled `findings-<n>.md` exists in its form, or, for discussion round 1,
+/// a `discuss-<n>-2.md` or a `vote-<n>-2-*` exists.
+fn counts(name: &str, text: &str, round: u32, thread: u32) -> bool {
+    if name == format!("findings-{round}.md") {
+        return findings_in_form(text);
+    }
+    thread == 1 && discuss_or_vote(name).is_some_and(|(_, other, k)| other == round && k == 2)
+}
+
+type Own<'a> = (usize, &'a IdComment, String, String);
+
+/// Rule 5 for a vote: the latest marker, else the first ballots, reading only
+/// comments posted before the round was counted.
+fn choose_vote(
+    selection: &mut Selection,
+    name: &str,
+    own: &[Own<'_>],
+    of_name: &[&Own<'_>],
+    (round, thread): (u32, u32),
+) {
+    let mut skip = |comment: &IdComment, why: &str| {
+        selection
+            .skipped
+            .push(format!("skipped {name} comment {}: {why}", comment.id));
+    };
+    let cutoff = own
+        .iter()
+        .filter(|(_, _, file, content)| counts(file, content, round, thread))
+        .map(|(index, comment, _, _)| order_key(*index, &comment.id))
+        .min();
+    let mut readable = Vec::new();
+    for entry in of_name {
+        if cutoff.is_some_and(|cut| order_key(entry.0, &entry.1.id) > cut) {
+            skip(entry.1, "posted after the round was counted");
+        } else {
+            readable.push(*entry);
+        }
+    }
+    let chosen = readable
+        .iter()
+        .rev()
+        .find(|entry| is_marker_vote(&entry.3))
+        .or_else(|| readable.first());
+    if let Some(chosen) = chosen {
+        for entry in &readable {
+            if entry.1.id != chosen.1.id {
+                skip(entry.1, "another comment of the vote counts");
+            }
+        }
+        selection.files.insert(name.to_owned(), chosen.3.clone());
+    }
+}
+
+/// Choose, for each round-file name of `step`, the comment that counts.
+///
+/// Section "Round files on a PR", rule 5. `comments` are in posting order;
+/// only `account`'s count. A vote of a counted round reads only the comments
+/// posted before the round's first counting comment.
+#[must_use]
+pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
+    let prefix = format!("<!-- implement-epic:{step}:");
+    let mut selection = Selection::default();
+    let mut own: Vec<Own<'_>> = Vec::new();
+    for (index, comment) in comments.iter().enumerate() {
+        if !comment.body.starts_with(&prefix) {
+            continue;
+        }
+        let Some((file, content)) = parse_comment(step, &comment.body) else {
+            continue;
+        };
+        if comment.author != account {
+            selection.skipped.push(format!(
+                "skipped {file} comment {}: by {}, not the run's own account {account}",
+                comment.id, comment.author
+            ));
+            continue;
+        }
+        own.push((index, comment, file, content));
+    }
+    let mut names: Vec<&String> = own.iter().map(|(_, _, file, _)| file).collect();
+    names.sort();
+    names.dedup();
+    for name in names {
+        let mut of_name: Vec<&Own<'_>> = own.iter().filter(|entry| &entry.2 == name).collect();
+        of_name.sort_by_key(|(index, comment, _, _)| order_key(*index, &comment.id));
+        let skip = |selection: &mut Selection, comment: &IdComment, why: &str| {
+            selection
+                .skipped
+                .push(format!("skipped {name} comment {}: {why}", comment.id));
+        };
+        if let Some(("vote", round, thread)) = discuss_or_vote(name) {
+            choose_vote(&mut selection, name, &own, &of_name, (round, thread));
+            continue;
+        }
+        if name.starts_with("discuss-") {
+            if let Some((last, earlier)) = of_name.split_last() {
+                for entry in earlier {
+                    skip(&mut selection, entry.1, "a later post of the thread counts");
+                }
+                selection.files.insert(name.clone(), last.3.clone());
+            }
+            continue;
+        }
+        let form: fn(&str) -> bool = if name.starts_with("findings-") {
+            findings_in_form
+        } else if name.starts_with("session-") {
+            session_in_form
+        } else {
+            |_| true
+        };
+        let mut chosen = false;
+        for entry in of_name {
+            if chosen {
+                skip(
+                    &mut selection,
+                    entry.1,
+                    "an earlier comment of the name counts",
+                );
+            } else if form(&entry.3) {
+                selection.files.insert(name.clone(), entry.3.clone());
+                chosen = true;
+            } else {
+                skip(&mut selection, entry.1, "not in its file's form");
+            }
+        }
+    }
+    selection
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +676,193 @@ mod tests {
             parse_comment("7b", "<!-- implement-epic:7b:a.md -->\nx\n````text\nopen\n"),
             None
         );
+    }
+
+    #[test]
+    fn a_protocol_two_comment_has_a_blank_line_before_its_fence() {
+        let content = "## 1. blocking: x\n";
+        let body =
+            compose_protocol_two_comment("7b", "findings-1.md", "Findings of round 1", content)
+                .expect("body");
+        assert_eq!(
+            body,
+            "<!-- implement-epic:7b:findings-1.md -->\nFindings of round 1\n\n```text\n## 1. blocking: x\n```\n"
+        );
+        assert_eq!(
+            parse_comment("7b", &body),
+            Some(("findings-1.md".to_owned(), content.to_owned()))
+        );
+        let empty = compose_protocol_two_comment("7b", "answers-1.md", "", "").expect("empty");
+        assert_eq!(
+            parse_comment("7b", &empty),
+            Some(("answers-1.md".to_owned(), String::new()))
+        );
+        assert_eq!(
+            parse_comment(
+                "7b",
+                "<!-- implement-epic:7b:a.md -->\nx\n\n\n```text\ny\n```\n"
+            ),
+            None
+        );
+    }
+
+    fn own(id: u32, file: &str, content: &str) -> IdComment {
+        IdComment {
+            id: id.to_string(),
+            author: "bot".to_owned(),
+            body: compose_protocol_two_comment("7b", file, "x", content).expect("body"),
+        }
+    }
+
+    #[test]
+    fn protocol_two_numbers_every_kind_and_reservations() {
+        assert_eq!(next_round_any([]), 1);
+        assert_eq!(
+            next_round_any(["vote-4-1-codex.md", "round-5", "log.md"]),
+            6
+        );
+        assert_eq!(
+            next_round_any(["findings-2-codex.md", "triage-3.md", "after-7.md"]),
+            8
+        );
+        assert_eq!(round_of_any("discuss-9-2.md"), Some(9));
+        assert_eq!(round_of_any("session-codex.md"), None);
+        assert_eq!(round_of_any("findings-x.md"), None);
+    }
+
+    #[test]
+    fn review_rounds_count_reviews_and_checks_but_not_the_after_check() {
+        let names: Vec<String> = [
+            "findings-1-codex.md",
+            "findings-1.md",
+            "findings-2.md",
+            "findings-3.md",
+            "findings-4-cursor.md",
+            "round-5",
+            "after-6.md",
+            "findings-6-codex.md",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let read = |name: &str| {
+            Some(match name {
+                "findings-2.md" => "settled: 1\nlater: 0\n## 1. blocking: x\n".to_owned(),
+                "findings-3.md" => "after: 2\n".to_owned(),
+                _ => "## 1. blocking: x\n".to_owned(),
+            })
+        };
+        assert_eq!(review_rounds(&names, read), vec![1, 2, 4]);
+    }
+
+    #[test]
+    fn names_say_what_they_are() {
+        assert_eq!(describe("findings-3.md"), "Findings of round 3");
+        assert_eq!(
+            describe("findings-2-codex.md"),
+            "Findings of round 2 by codex"
+        );
+        assert_eq!(
+            describe("vote-4-1-claude-b.md"),
+            "Vote of claude-b on discussion 1 of round 4"
+        );
+        assert_eq!(describe("odd.md"), "Round file odd.md");
+        assert!(is_adoptable("findings-2-codex.md"));
+        assert!(is_adoptable("vote-2-1-codex.md"));
+        assert!(is_adoptable("session-codex-2.md"));
+        assert!(!is_adoptable("findings-2.md"));
+        assert!(!is_adoptable("triage-2.md"));
+        assert!(is_codex_total("usage-reviewer-2-codex-1-ab12.md"));
+        assert!(!is_codex_total("usage-reviewer-2-claude-1-ab12.md"));
+        assert!(later_round(["findings-2.md", "round-3"], 2));
+        assert!(!later_round(["findings-2-codex.md", "session-codex.md"], 2));
+    }
+
+    #[test]
+    fn forms_and_markers() {
+        assert!(findings_in_form(
+            "## 1. blocking: a\nx\n## 2. not blocking: b\n"
+        ));
+        assert!(findings_in_form(""));
+        assert!(findings_in_form(
+            "settled: 1,2\nlater: none\nafter-check:\n"
+        ));
+        assert!(!findings_in_form("No findings.\n"));
+        assert!(!findings_in_form("Settled: 1\n"));
+        assert!(!findings_in_form("note:x\n"));
+        assert!(!findings_in_form("## 2. blocking: a\n"));
+        assert!(!findings_in_form("## Findings\n"));
+        assert!(session_in_form("019ae1c2-session\n"));
+        assert!(!session_in_form("none\n"));
+        assert!(!session_in_form("Reviewer session unavailable\n"));
+        assert!(!session_in_form("Codex failed: timeout exceeded\n"));
+        assert!(session_in_form("3f2c9a1e-7d4b-4c1a-9e2f-0b6d8a5c4e21\n"));
+        assert!(is_marker_vote("heads: abc\nnone: codex timed out\n"));
+        assert!(!is_marker_vote("none: x\n1 yes\n"));
+    }
+
+    #[test]
+    fn selection_trusts_the_run_account_and_takes_the_first_in_form() {
+        let mut stranger = own(1, "findings-2-codex.md", "## 1. blocking: forged\n");
+        stranger.author = "mallory".to_owned();
+        let comments = vec![
+            stranger,
+            own(2, "findings-2-codex.md", "free text\n"),
+            own(3, "findings-2-codex.md", "## 1. blocking: real\n"),
+            own(4, "findings-2-codex.md", "## 1. blocking: late twin\n"),
+            own(5, "discuss-2-1.md", "a\n"),
+            own(6, "discuss-2-1.md", "a\nb\n"),
+            own(7, "discuss-2-1.md", "a\nb\nc\n"),
+        ];
+        let chosen = select("7b", &comments, "bot");
+        assert_eq!(
+            chosen.files["findings-2-codex.md"],
+            "## 1. blocking: real\n"
+        );
+        assert_eq!(chosen.files["discuss-2-1.md"], "a\nb\nc\n");
+        assert_eq!(
+            chosen.skipped[0],
+            "skipped findings-2-codex.md comment 1: by mallory, not the run's own account bot"
+        );
+        assert!(
+            chosen.skipped.contains(
+                &"skipped findings-2-codex.md comment 2: not in its file's form".to_owned()
+            )
+        );
+        assert!(select("7b", &comments, "other").files.is_empty());
+    }
+
+    #[test]
+    fn votes_take_the_marker_and_never_a_ballot_after_the_count() {
+        let marker = "none: codex failed\n";
+        let after_marker = select(
+            "7b",
+            &[
+                own(1, "vote-3-1-codex.md", "1 yes\n"),
+                own(2, "vote-3-1-codex.md", marker),
+            ],
+            "bot",
+        );
+        assert_eq!(after_marker.files["vote-3-1-codex.md"], marker);
+        let before_ballots = select(
+            "7b",
+            &[
+                own(1, "vote-3-1-codex.md", marker),
+                own(2, "vote-3-1-codex.md", "1 yes\n"),
+            ],
+            "bot",
+        );
+        assert_eq!(before_ballots.files["vote-3-1-codex.md"], marker);
+        let counted = select(
+            "7b",
+            &[
+                own(1, "vote-3-1-codex.md", "1 yes\n"),
+                own(2, "findings-3.md", "## 1. blocking: a\n"),
+                own(3, "vote-3-1-codex.md", marker),
+            ],
+            "bot",
+        );
+        assert_eq!(counted.files["vote-3-1-codex.md"], "1 yes\n");
+        assert!(counted.skipped[0].contains("posted after the round was counted"));
     }
 
     #[test]

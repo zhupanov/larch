@@ -717,7 +717,10 @@ mod session_tests {
             &rows,
             Some(&driver),
             "session 3",
-            "-",
+            Skills {
+                session: "58.2.0",
+                loop_driver: "58.1.0",
+            },
             &figures,
             "gave up s4",
         );
@@ -726,11 +729,11 @@ mod session_tests {
         assert_eq!(lines[1], SESSION_HEADER);
         assert_eq!(
             lines[2],
-            "K.3\t2026-12-15T09:59:00Z\t2026-12-15T10:40:00Z\t-\t9\t3\t6\t0.0005\t0.0018\t0.0023\t2\t1.50\t3\t-\t0\t0.00\tgave up s4"
+            "K.3\t2026-12-15T09:59:00Z\t2026-12-15T10:40:00Z\t58.2.0\t9\t3\t6\t0.0005\t0.0018\t0.0023\t2\t1.50\t3\t-\t0\t0.00\tgave up s4"
         );
         assert_eq!(
             lines[3],
-            "K\t2026-12-15T09:00:00Z\t2026-12-15T11:00:00Z\t-\t9\t1\t2\t0.0003\t0.0000\t0.0003\t-\t-\t-\t-\t-\t-\tloop driver"
+            "K\t2026-12-15T09:00:00Z\t2026-12-15T11:00:00Z\t58.1.0\t9\t1\t2\t0.0003\t0.0000\t0.0003\t-\t-\t-\t-\t-\t-\tloop driver"
         );
     }
 
