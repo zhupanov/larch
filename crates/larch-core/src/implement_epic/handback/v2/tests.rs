@@ -425,6 +425,23 @@ mod handback_v2_tests {
     }
 
     #[test]
+    fn the_risk_is_no_lower_than_the_steps_note_forces() {
+        let easy =
+            parse_owner_v2(&handback("agreed", &[("risk", "easy one line")]), "7b").expect("valid");
+        let mut table = table(StepState::Doing, Some("o/r#1"));
+        table.get_mut("7b").expect("step").note = "Risk: hard, the parser".to_owned();
+        let before = table.clone();
+        assert_eq!(
+            record_owner_v2(&mut table, &mut lists(), &easy, "t"),
+            Err("\"risk: easy one line\": the step's note `Risk: hard, the parser` says `Risk: hard`: log `hard` or higher, not `easy`".to_owned())
+        );
+        assert_eq!(table, before);
+        let hard = parse_owner_v2(&handback("agreed", &[("risk", "hard the parser")]), "7b")
+            .expect("valid");
+        record_owner_v2(&mut table, &mut lists(), &hard, "t").expect("record");
+    }
+
+    #[test]
     fn the_whole_form_is_checked() {
         let full = handback("agreed", &[]);
         assert_eq!(

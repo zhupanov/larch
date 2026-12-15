@@ -330,7 +330,8 @@ fn check(handback: &OwnerHandbackV2) -> Result<(), String> {
 ///
 /// As [`super::record_owner`] does, with protocol 2's rules: `blocking: -`
 /// on a landed verdict only for a step already in `review`; a `left` only
-/// for a step with an issue; a head `-` keeping the row's head of that PR;
+/// for a step with an issue; a `risk` no lower than the step's note forces;
+/// a head `-` keeping the row's head of that PR;
 /// `decided_alone` set only above the state's; and an already-done line
 /// naming no PR moving the step `done`. Nothing changes on a fault.
 ///
@@ -357,6 +358,10 @@ pub fn record_owner_v2(
     }
     if handback.left.is_some() && step.issue.is_none() && handback.owner.verdict != Verdict::More {
         return Err(format!("`{name}` has no issue: give `left: none`"));
+    }
+    if let Some(given) = &handback.risk {
+        let text = given.to_string();
+        risk::check(&text, &step.note).map_err(|fault| format!("\"risk: {text}\": {fault}"))?;
     }
     let mut owner = handback.owner.clone();
     owner.head = kept_heads(&owner, step)?;
