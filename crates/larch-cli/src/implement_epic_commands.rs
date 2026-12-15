@@ -17,6 +17,7 @@ mod gating;
 mod landing;
 mod ledger;
 mod locks;
+mod loop_driver;
 mod looping;
 mod operator_answers;
 mod record_session;
@@ -424,17 +425,43 @@ pub struct DeadlineArgs {
     ci: bool,
 }
 
+/// The arguments of `check-worker`'s other forms, which clap refuses with
+/// protocol 2's `--kind compiled --dir --round`.
+const COMPILED_CONFLICTS: [&str; 9] = [
+    "file",
+    "counts",
+    "run",
+    "step",
+    "fixed",
+    "disputed",
+    "later",
+    "findings",
+    "decisions",
+];
+
 #[derive(Args)]
 pub struct CheckWorkerArgs {
-    #[arg(long)]
-    file: PathBuf,
-    /// findings or answers.
+    /// The worker's file: findings and answers.
+    #[arg(long, required_unless_present = "dir", conflicts_with_all = ["dir", "round"])]
+    file: Option<PathBuf>,
+    /// findings or answers; under protocol 2 also compiled.
     #[arg(long)]
     kind: String,
     /// The claimed counts, comma-separated: version 58's form, and protocol
     /// 2's `findings`.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["dir", "round"])]
     counts: Option<String>,
+    /// Protocol 2's compiled: the step directory, inside a run's `steps`.
+    #[arg(long, requires = "round", conflicts_with_all = COMPILED_CONFLICTS)]
+    dir: Option<PathBuf>,
+    /// Protocol 2's compiled: the review round whose list to check.
+    #[arg(
+        long,
+        requires = "dir",
+        conflicts_with_all = COMPILED_CONFLICTS,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    round: Option<u32>,
     /// The run; its protocol says which form applies. Protocol 2's `answers`
     /// needs it.
     #[arg(long, requires = "step")]
@@ -1114,4 +1141,18 @@ pub fn file_names(dir: &Path) -> Vec<String> {
 /// Names the file that could not be read.
 pub fn read_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Read a file that may be absent: an absent file reads as empty.
+///
+/// # Errors
+/// Names the file when any other read failure occurs.
+pub fn read_optional_file(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(String::new())
+        } else {
+            Err(format!("{}: {error}", path.display()))
+        }
+    })
 }

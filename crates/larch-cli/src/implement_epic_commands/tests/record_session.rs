@@ -11,8 +11,8 @@ mod record_session_tests {
         bindings::Binding,
         blocks::{comment_marker, compose_comments},
         cost::{
-            CheckpointLine, SESSION_HEADER, Skills, StepFigures, render_agents, render_checkpoints,
-            render_session,
+            CheckpointLine, Driver, SESSION_HEADER, Skills, StepFigures, render_agents,
+            render_checkpoints, render_session,
         },
         forge::{Comment, ForgeKind},
     };
@@ -91,7 +91,7 @@ mod record_session_tests {
                 KEY,
                 1,
                 &[],
-                None,
+                Driver::Priced(None),
                 "session 1",
                 Skills {
                     session: "skill-v1",
@@ -202,7 +202,8 @@ mod record_session_tests {
             let driver_skill = costs
                 .lines()
                 .find(|line| {
-                    line.starts_with(&format!("{KEY}\t")) && line.ends_with("\tloop driver")
+                    line.starts_with(&format!("{KEY}\t"))
+                        && line.ends_with("\tloop driver: no loop recorded")
                 })
                 .and_then(|line| line.split('\t').nth(3));
             assert_eq!(

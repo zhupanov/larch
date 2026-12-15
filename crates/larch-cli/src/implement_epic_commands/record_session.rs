@@ -7,6 +7,7 @@ use super::{
     binding::{normalize_epic, with_forge},
     bindings::read_binding,
     checkpoint::write_comments,
+    loop_driver::{LoopRow, recorded_late},
     watching::{agent_files, check_transcript, price_table, session_dir_of},
 };
 use larch_core::implement_epic::{
@@ -103,7 +104,7 @@ fn earlier_costs(comments: &[Comment], key: &str) -> Result<Option<(Costs, Strin
 /// What the session's priced transcripts give.
 struct Priced {
     rows: Vec<AgentRow>,
-    driver: Option<AgentRow>,
+    driver: LoopRow,
     read_date: String,
     transcript_id: Option<String>,
 }
@@ -160,12 +161,12 @@ fn compose(
             })
     };
     let mut parts = vec![
-        render_agents(key, session, &priced.rows, priced.driver.as_ref()),
+        render_agents(key, session, &priced.rows, priced.driver.row()),
         render_session(
             key,
             session,
             &priced.rows,
-            priced.driver.as_ref(),
+            priced.driver.driver(),
             &format!("session {session}"),
             Skills {
                 session: &cell("skill"),
@@ -186,7 +187,12 @@ fn compose(
                 || parse_skill_line(line).is_some()
         })
         .map(str::to_owned);
-    let tagged = kept
+    let tagged = priced
+        .driver
+        .line()
+        .map(str::to_owned)
+        .into_iter()
+        .chain(kept)
         .chain([prices_read_line(&priced.read_date)])
         .chain(priced.transcript_id.as_deref().map(transcript_line))
         .chain([recorded_late_line(&utc_now())]);
@@ -225,10 +231,8 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     let transcript = find_transcript(run.as_ref(), &key, &epic, args.transcript.as_deref())?;
     let table = price_table(&Run::settings()?)?;
     let read_date = table.read_date().to_owned();
-    let all = match price_agents(
-        &agent_files(&session_dir_of(&transcript)),
-        &Pricing::Table(table),
-    ) {
+    let pricing = Pricing::Table(table);
+    let all = match price_agents(&agent_files(&session_dir_of(&transcript)), &pricing) {
         Ok(rows) => rows,
         Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
     };
@@ -240,23 +244,36 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             transcript.display()
         ));
     }
-    let priced = Priced {
-        driver: all.into_iter().find(|row| row.id == "loop"),
-        rows,
-        read_date,
-        transcript_id: transcript
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(transcript_id)
-            .map(str::to_owned),
-    };
-    let spent = dollars(cents(priced.rows.iter().map(|row| row.cost).sum()));
-    with_forge(&epic, async |forge, _| {
+    let transcript_id = transcript
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(transcript_id)
+        .map(str::to_owned);
+    let spent = dollars(cents(rows.iter().map(|row| row.cost).sum()));
+    with_forge(&epic, async |forge, pace| {
         let comments = forge
             .comments(&epic)
             .await
             .map_err(|error| error.to_string())?;
         let earlier = earlier_costs(&comments, &key)?;
+        let driver = match recorded_late(
+            run.as_ref(),
+            &epic,
+            args.session,
+            &key,
+            &transcript,
+            &pricing,
+            pace.now_millis(),
+        ) {
+            Ok(driver) => driver,
+            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+        };
+        let priced = Priced {
+            rows,
+            driver,
+            read_date,
+            transcript_id,
+        };
         let text = compose(
             &key,
             args.session,
@@ -266,6 +283,8 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             &args.note,
         );
         write_comments(forge, &epic, "costs", &key, &text).await?;
+        // The loop driver's cut is recorded once its comment is written.
+        priced.driver.record()?;
         if let Some(anomalies) = &anomalies {
             write_comments(forge, &epic, "anomalies", &key, anomalies).await?;
         }
