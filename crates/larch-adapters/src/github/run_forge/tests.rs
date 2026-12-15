@@ -896,6 +896,11 @@ mod github_run_forge_tests {
                     async move {
                         let method = request.method().as_str().to_owned();
                         let path = request.uri().path().to_owned();
+                        // An answer whose path holds a query is for that query alone.
+                        let full = request
+                            .uri()
+                            .path_and_query()
+                            .map_or_else(|| path.clone(), |full| full.as_str().to_owned());
                         let body = request.into_body().collect().await.map_or_else(
                             |_| String::new(),
                             |body| String::from_utf8_lossy(&body.to_bytes()).into_owned(),
@@ -906,7 +911,7 @@ mod github_run_forge_tests {
                         let mut answers = answers.lock().expect("answers");
                         let (status, body) = answers
                             .iter()
-                            .position(|(m, p, _, _)| *m == method && *p == path)
+                            .position(|(m, p, _, _)| *m == method && (*p == path || *p == full))
                             .map_or_else(
                                 || (404, json!({})),
                                 |index| {
@@ -1187,6 +1192,13 @@ mod github_run_forge_tests {
         assert_eq!(refused.kind, FailureKind::Denied, "{refused}");
     }
 
+    #[test]
+    fn an_issues_comments_are_read_over_every_page_oldest_first() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comments_over_pages());
+    }
+
     fn comment_rows(first: u64, count: u64) -> Value {
         Value::Array(
             (first..first + count)
@@ -1199,6 +1211,40 @@ mod github_run_forge_tests {
                 })
                 .collect(),
         )
+    }
+
+    async fn comments_over_pages() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, _) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=1",
+                200,
+                comment_rows(1, 100),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=2",
+                200,
+                comment_rows(101, 1),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let comments = forge.comments("o/r#5").await.expect("comments");
+        assert_eq!(comments.len(), 101, "both pages are read");
+        assert!(
+            comments
+                .iter()
+                .zip(1..)
+                .all(|(comment, id)| comment.id == id.to_string()
+                    && comment.body == format!("c{id}")
+                    && !comment.system),
+            "in the forge's order, oldest first"
+        );
+        assert_eq!(
+            (comments[100].author.as_str(), comments[100].created_at.as_str()),
+            ("ann", "2026-12-01T10:00:41Z")
+        );
     }
 
     #[test]
