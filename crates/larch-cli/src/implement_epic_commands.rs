@@ -15,6 +15,7 @@ mod clone;
 mod finding;
 mod gating;
 mod landing;
+mod ledger;
 mod locks;
 mod looping;
 mod record_session;
@@ -95,6 +96,18 @@ pub enum ImplementEpicCommand {
     /// Protocol 2: count the step's review rounds, reserving nothing.
     #[command(name = "round-count")]
     RoundCount(RoundFetchArgs),
+    /// Protocol 2: check a review round's triage and votes, and tally every
+    /// item (#9185).
+    ///
+    /// Reads `triage-<n>.md`, every `findings-<n>-<reviewer>.md` and the vote
+    /// files `vote-<n>-<k>-<party>.md` of discussion rounds 1 and 2 from the
+    /// step directory, in one scan, and nothing from the forge. Prints one
+    /// tab-separated line per item, `item <m> <fix|drop|open> <fix id or ->
+    /// <blocking|not blocking|-> <how>`, then any `outage <k> opus due`,
+    /// `outage <k> opus voted` or `outage <k> fix` line, the `settled` line,
+    /// and `due discuss 1`, `due discuss 2` or `due compile`. Exits 1 with
+    /// every fault found and nothing on stdout when a file is out of form.
+    Settle(SettleArgs),
     /// Make a fresh clone of a step for one agent (#9169).
     Clone(CloneArgs),
     /// Wait for CI on one commit (section 9.1).
@@ -262,6 +275,13 @@ pub struct StartRunArgs {
     /// `loop-start` resolved it; else found by `CLAUDE_CODE_SESSION_ID`.
     #[arg(long)]
     transcript: Option<PathBuf>,
+    /// Protocol 2: the session's id, as `loop-start` printed it; it names
+    /// the run directory and keys the session's comments.
+    #[arg(long, requires = "loop_dir")]
+    session_id: Option<String>,
+    /// Protocol 2: the loop directory, as `loop-start` printed it.
+    #[arg(long = "loop", requires = "session_id")]
+    loop_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -454,6 +474,16 @@ pub struct RoundAdoptArgs {
     /// The reviewer's file's name in the step directory.
     #[arg(long)]
     file: String,
+}
+
+#[derive(Args)]
+pub struct SettleArgs {
+    /// The step directory.
+    #[arg(long)]
+    dir: PathBuf,
+    /// The review round `n` whose triage to settle.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    round: u32,
 }
 
 #[derive(Args)]
@@ -805,6 +835,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::RoundAdopt(args) => round_files::round_adopt(&args),
         C::RoundReview(args) => round_files::round_review(&args),
         C::RoundCount(args) => round_files::round_count(&args),
+        C::Settle(args) => steps::settle(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Land(args) => landing::land_verb(&args),

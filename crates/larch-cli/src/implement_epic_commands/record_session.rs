@@ -217,7 +217,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     };
     if !is_session_key(&key) {
         return Err(format!(
-            "`{key}` is no session key (the session's start, YYYYMMDDTHHMMSSZ)"
+            "`{key}` is no session key (the session's start, YYYYMMDDTHHMMSSZ, or its id, YYYYMMDDTHHMMSSZ-<4 hex>)"
         ));
     }
     let anomalies = run.as_ref().map(read_anomalies).transpose()?.flatten();

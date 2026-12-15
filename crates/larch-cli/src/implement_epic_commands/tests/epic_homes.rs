@@ -58,6 +58,8 @@ mod epic_homes_tests {
             session: 1,
             protocol: 1,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         }))
     }
 
@@ -150,6 +152,8 @@ mod epic_homes_tests {
                     session: 1,
                     protocol: 1,
                     transcript: None,
+                    session_id: None,
+                    loop_dir: None,
                 })
                 .expect_err(config);
                 assert!(

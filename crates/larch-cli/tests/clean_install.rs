@@ -1586,6 +1586,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "round-count",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-settle",
+        "implement-epic",
+        "settle",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-clone",
         "implement-epic",
         "clone",

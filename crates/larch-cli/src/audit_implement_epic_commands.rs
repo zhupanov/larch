@@ -167,27 +167,44 @@ fn write_inputs(
 pub fn collect(args: &CollectArgs) -> Verb {
     let epic = normalize_epic(&args.epic)?;
     let settings = Settings::from_lookup(|name| std::env::var(name).ok())?;
-    let (view, comments, kind) = with_forge(&epic, async |forge, _| {
+    let (view, unfolded, comments, kind) = with_forge(&epic, async |forge, _| {
         let view = forge
             .read_epic(&epic)
             .await
             .map_err(|error| error.to_string())?;
+        let unfolded = blocks::parts::unfold(forge, &epic, &view.body).await;
         let comments = forge
             .comments(&epic)
             .await
             .map_err(|error| error.to_string())?;
-        Ok((view, comments, forge.kind()))
+        Ok((view, unfolded, comments, forge.kind()))
     })?;
     fresh_dir(&args.out)?;
-    let state_text = blocks::read_block(&view.body, "state");
-    let plan_text = blocks::read_block(&view.body, "plan");
     let mut unattributed = Vec::new();
+    // A part that can't be put back makes the state unreadable, never empty.
+    let (body, state) = match unfolded {
+        Ok(body) => {
+            let state = final_state(&body, &mut unattributed);
+            (body, state)
+        }
+        Err(why) => {
+            unattributed.push(Fault {
+                session: "-".to_owned(),
+                block: "state".to_owned(),
+                why: one_line(&format!("the state block is unreadable: {why}")),
+                unreadable: true,
+            });
+            (view.body.clone(), None)
+        }
+    };
+    let state_text = blocks::read_block(&body, "state");
+    let plan_text = blocks::read_block(&body, "plan");
     let facts = EpicFacts {
         reference: epic,
         forge: kind.as_str().to_owned(),
         open: view.open,
         url: view.url,
-        state: final_state(&view.body, &mut unattributed),
+        state,
         has_plan: plan_text.is_some(),
     };
     let gathered = gather(&comments);
