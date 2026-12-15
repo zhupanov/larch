@@ -6417,6 +6417,15 @@ clean_install_test = "clean-install-implement-epic-round-count"
 
 [[commands]]
 domain = "implement-epic"
+verb = "settle"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9185
+migration_issue = 9185
+clean_install_test = "clean-install-implement-epic-settle"
+
+[[commands]]
+domain = "implement-epic"
 verb = "clone"
 machine_stdout = false
 owner = "rust"
