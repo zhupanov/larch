@@ -198,7 +198,7 @@ pub fn tab_question_line(row: &WaitingRow) -> String {
     format!(
         "question\t{}\t{}\t{}",
         row.reference,
-        super::answers::holds_text(&row.holds),
+        super::operator_answers::holds_text(&row.holds),
         row.why
     )
 }

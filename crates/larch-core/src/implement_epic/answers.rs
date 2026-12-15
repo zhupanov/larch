@@ -1,290 +1,281 @@
-//! Protocol 2's questions and answers ledger (#9159).
+//! Protocol 2's answers file (#9182): its grammar, and its check against the
+//! findings it answers and the owner's decisions.
 //!
-//! The loop directory's `asked.tsv` holds the questions the last end kept
-//! for the operator, and `answered.tsv` each answer recorded with the run
-//! and question it answers.
-//!
-//! Every function here is pure; the CLI owns the files and the ledger lock.
+//! An answers file `answers-<n>.md` has one numbered heading per finding of
+//! `findings-<n>.md`: `## <m>. fixed in <sha>`, `## <m>. later` or
+//! `## <m>. disputed`, text allowed after the kind. A settled finding is only
+//! answered `fixed`, or `later` when settled not blocking; `disputed` is for a
+//! checker's new finding or a red pipeline's failed job.
 
-use super::ledger::cell_text;
-use super::table::{WaitingKind, WaitingRow};
-use std::fmt::Write as _;
+use super::table::is_sha;
+use std::collections::BTreeMap;
 
-/// The questions the last `loop-end` kept, in the loop directory.
-pub const ASKED: &str = "asked.tsv";
-/// Every recorded answer, in the loop directory.
-pub const ANSWERED: &str = "answered.tsv";
-/// The loop's ledger lock, in the loop directory.
-pub const LEDGER_LOCK: &str = "ledger.lock";
-pub const ASKED_HEADER: &str = "ref\tholds\tquestion\trun";
-pub const ANSWERED_HEADER: &str = "run\tref\tgrant\tpr\thead\tused\tanswer\tquestion";
-
-/// One row of `asked.tsv`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Asked {
-    pub reference: String,
-    /// The held steps, comma-separated, or `-`.
-    pub holds: String,
-    /// The question as the row asks it.
-    pub question: String,
-    /// The run directory that asked it.
-    pub run: String,
+/// An answer's kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    Fixed,
+    Later,
+    Disputed,
 }
 
-/// The question rows of `rows`, asked by the run directory `run`.
-#[must_use]
-pub fn asked_rows(rows: &[WaitingRow], run: &str) -> Vec<Asked> {
-    rows.iter()
-        .filter(|row| row.kind == WaitingKind::Question)
-        .map(|row| Asked {
-            reference: row.reference.clone(),
-            holds: holds_text(&row.holds),
-            question: row.why.clone(),
-            run: run.to_owned(),
-        })
-        .collect()
-}
-
-/// Held steps as a cell: comma-separated, or `-` for none.
-#[must_use]
-pub fn holds_text(holds: &[String]) -> String {
-    if holds.is_empty() {
-        "-".to_owned()
-    } else {
-        holds.join(",")
-    }
-}
-
-/// Render `asked.tsv`.
-#[must_use]
-pub fn render_asked(rows: &[Asked]) -> String {
-    render(
-        ASKED_HEADER,
-        rows.iter()
-            .map(|row| vec![&row.reference, &row.holds, &row.question, &row.run]),
-    )
-}
-
-/// Read `asked.tsv`; empty text holds no row.
-///
-/// # Errors
-/// Refuses another header or a row of another width.
-pub fn parse_asked(text: &str) -> Result<Vec<Asked>, String> {
-    cells(text, ASKED, ASKED_HEADER)?
-        .into_iter()
-        .map(|cells| match &cells[..] {
-            [reference, holds, question, run] => Ok(Asked {
-                reference: reference.clone(),
-                holds: holds.clone(),
-                question: question.clone(),
-                run: run.clone(),
-            }),
-            _ => Err(width(ASKED, 4, &cells)),
-        })
-        .collect()
-}
-
-/// One row of `answered.tsv`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Answered {
-    /// The run directory that asked the question.
-    pub run: String,
-    pub reference: String,
-    /// `lift` or `hold` for a lift question; `-` otherwise.
-    pub grant: String,
-    pub pr: String,
-    pub head: String,
-    /// `-` while the answer is open; the settle's time once it is used.
-    pub used: String,
-    pub answer: String,
-    pub question: String,
-}
-
-impl Answered {
-    /// An open answer of an ordinary question, its cells on one line.
-    #[must_use]
-    pub fn new(run: &str, reference: &str, answer: &str, question: &str) -> Self {
-        Self {
-            run: run.to_owned(),
-            reference: reference.to_owned(),
-            grant: "-".to_owned(),
-            pr: "-".to_owned(),
-            head: "-".to_owned(),
-            used: "-".to_owned(),
-            answer: cell_text(answer),
-            question: cell_text(question),
+impl Kind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Later => "later",
+            Self::Disputed => "disputed",
         }
     }
+}
 
-    #[must_use]
-    pub fn open(&self) -> bool {
-        self.used == "-"
+/// The claimed counts of an answers file.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Counts {
+    pub fixed: usize,
+    pub disputed: usize,
+    pub later: usize,
+}
+
+/// One finding of a findings file, as the answers check reads it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Finding {
+    blocking: bool,
+    origin: Origin,
+    settled: bool,
+}
+
+/// Where a finding comes from, for what may dispute it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Origin {
+    /// A finding the panel has seen.
+    Panel,
+    /// A checker's new finding, its heading ending `(new)`.
+    New,
+    /// A red pipeline's failed job: `## <m>. blocking: the job <name> failed`.
+    FailedJob,
+}
+
+/// `<m>. <rest>` of a numbered `## <m>. ` heading; any other line is text.
+fn numbered(line: &str) -> Option<(u32, &str)> {
+    let (number, rest) = line.strip_prefix("## ")?.split_once(". ")?;
+    Some((number.parse::<u32>().ok()?, rest))
+}
+
+fn answer_kind(rest: &str) -> Option<Kind> {
+    let rest = rest.trim_end();
+    let word = |kind: &str| {
+        rest == kind
+            || rest
+                .strip_prefix(kind)
+                .is_some_and(|tail| tail.starts_with(':') || tail.starts_with(' '))
+    };
+    if let Some(sha) = rest.strip_prefix("fixed in ") {
+        let sha = sha
+            .split(|character: char| character.is_whitespace() || character == ':')
+            .next()
+            .unwrap_or("");
+        return is_sha(sha).then_some(Kind::Fixed);
+    }
+    if word("later") {
+        Some(Kind::Later)
+    } else if word("disputed") {
+        Some(Kind::Disputed)
+    } else {
+        None
     }
 }
 
-/// Render `answered.tsv`.
-#[must_use]
-pub fn render_answered(rows: &[Answered]) -> String {
-    render(
-        ANSWERED_HEADER,
-        rows.iter().map(|row| {
-            vec![
-                &row.run,
-                &row.reference,
-                &row.grant,
-                &row.pr,
-                &row.head,
-                &row.used,
-                &row.answer,
-                &row.question,
-            ]
-        }),
-    )
+/// Parse an answers or decisions file: its answers by number, and its faults.
+/// `decision` takes only `later: <why>` and `disputed: <why>`.
+fn parse(text: &str, decision: bool) -> (BTreeMap<u32, Kind>, Vec<String>) {
+    let mut answers = BTreeMap::new();
+    let mut faults = Vec::new();
+    for line in text.lines() {
+        let Some(heading) = numbered(line) else {
+            continue;
+        };
+        let (number, rest) = heading;
+        let kind = if decision {
+            if rest.starts_with("later: ") {
+                Some(Kind::Later)
+            } else if rest.starts_with("disputed: ") {
+                Some(Kind::Disputed)
+            } else {
+                None
+            }
+        } else {
+            answer_kind(rest)
+        };
+        let Some(kind) = kind else {
+            faults.push(format!("heading `{line}` has no kind"));
+            continue;
+        };
+        if answers.insert(number, kind).is_some() {
+            faults.push(format!("finding {number} is answered twice"));
+        }
+    }
+    (answers, faults)
 }
 
-/// Read `answered.tsv`; empty text holds no row.
+/// Whether an answers file is in its form, as fetching a round file reads it.
+#[must_use]
+pub fn answers_in_form(text: &str) -> bool {
+    parse(text, false).1.is_empty()
+}
+
+/// The findings of a findings file by number.
+fn findings(text: &str) -> BTreeMap<u32, Finding> {
+    let mut out = BTreeMap::new();
+    let mut current: Option<u32> = None;
+    for line in text.lines() {
+        if let Some((number, rest)) = numbered(line) {
+            let blocking = rest.starts_with("blocking: ");
+            if blocking || rest.starts_with("not blocking: ") {
+                let new = rest.trim_end().ends_with("(new)");
+                let failed_job = rest
+                    .strip_prefix("blocking: the job ")
+                    .and_then(|tail| tail.strip_suffix(" failed"))
+                    .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace));
+                let origin = if failed_job {
+                    Origin::FailedJob
+                } else if new {
+                    Origin::New
+                } else {
+                    Origin::Panel
+                };
+                out.insert(
+                    number,
+                    Finding {
+                        blocking,
+                        origin,
+                        settled: false,
+                    },
+                );
+                current = Some(number);
+                continue;
+            }
+        }
+        if line.starts_with("## ") {
+            current = None;
+        } else if line.trim_start().starts_with("settled:")
+            && let Some(finding) = current.and_then(|number| out.get_mut(&number))
+        {
+            finding.settled = true;
+        }
+    }
+    out
+}
+
+/// The `later` and `disputed` rules of one answer or decision.
+fn rule_faults(number: u32, kind: Kind, finding: &Finding, what: &str) -> Option<String> {
+    match kind {
+        Kind::Later if finding.blocking => Some(format!(
+            "{what} {number} is `later` on a blocking finding: blocking work is never left for later"
+        )),
+        Kind::Disputed if finding.settled => Some(format!(
+            "{what} {number} is `disputed` on a settled finding: a settled finding is never disputed again"
+        )),
+        Kind::Disputed if finding.origin == Origin::Panel => Some(format!(
+            "{what} {number} is `disputed` on a finding that is neither a checker's new finding nor a failed job"
+        )),
+        _ => None,
+    }
+}
+
+/// Check an answers file under protocol 2: its grammar and counts, and with
+/// `findings`, against them, and with `decisions`, against the owner's
+/// decisions. Every fault is listed.
 ///
 /// # Errors
-/// Refuses another header or a row of another width.
-pub fn parse_answered(text: &str) -> Result<Vec<Answered>, String> {
-    cells(text, ANSWERED, ANSWERED_HEADER)?
-        .into_iter()
-        .map(|cells| match &cells[..] {
-            [run, reference, grant, pr, head, used, answer, question] => Ok(Answered {
-                run: run.clone(),
-                reference: reference.clone(),
-                grant: grant.clone(),
-                pr: pr.clone(),
-                head: head.clone(),
-                used: used.clone(),
-                answer: answer.clone(),
-                question: question.clone(),
-            }),
-            _ => Err(width(ANSWERED, 8, &cells)),
-        })
-        .collect()
-}
-
-/// Whether `reference`, asked by `run`, has an answer still open.
-#[must_use]
-pub fn answered_already(rows: &[Answered], run: &str, reference: &str) -> bool {
-    rows.iter()
-        .any(|row| row.open() && row.run == run && row.reference == reference)
-}
-
-/// The answer a settle of the question row `reference` asking `question`
-/// takes: the newest open one with that ref and that question, whatever
-/// run asked it.
-#[must_use]
-pub fn answer_for(rows: &[Answered], reference: &str, question: &str) -> Option<usize> {
-    let question = cell_text(question);
-    rows.iter()
-        .rposition(|row| row.open() && row.reference == reference && row.question == question)
-}
-
-/// Whether `answers.md`'s `text` already holds an entry for `reference`.
-#[must_use]
-pub fn in_answers_md(text: &str, reference: &str) -> bool {
-    let heading = format!("#### {reference}");
-    text.lines().any(|line| line.trim_end() == heading)
-}
-
-fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> String {
-    let mut text = format!("{header}\n");
-    for row in rows {
-        let cells: Vec<String> = row.into_iter().map(|cell| cell_text(cell)).collect();
-        let _ = writeln!(text, "{}", cells.join("\t"));
+/// Every fault, one per entry.
+pub fn check(
+    text: &str,
+    claim: Counts,
+    findings_text: Option<&str>,
+    decisions_text: Option<&str>,
+) -> Result<Counts, Vec<String>> {
+    let (answers, mut faults) = parse(text, false);
+    let mut found = Counts::default();
+    for kind in answers.values() {
+        match kind {
+            Kind::Fixed => found.fixed += 1,
+            Kind::Disputed => found.disputed += 1,
+            Kind::Later => found.later += 1,
+        }
     }
-    text
-}
-
-fn cells(text: &str, name: &str, header: &str) -> Result<Vec<Vec<String>>, String> {
-    let mut lines = text.lines();
-    match lines.next() {
-        None => return Ok(Vec::new()),
-        Some(line) if line == header => {}
-        Some(other) => return Err(format!("{name}: `{other}` is not its header")),
+    for (kind, claimed, have) in [
+        (Kind::Fixed, claim.fixed, found.fixed),
+        (Kind::Disputed, claim.disputed, found.disputed),
+        (Kind::Later, claim.later, found.later),
+    ] {
+        if claimed != have {
+            faults.push(format!(
+                "{}: --{} says {claimed}, the file has {have}",
+                kind.as_str(),
+                kind.as_str()
+            ));
+        }
     }
-    Ok(lines
-        .filter(|line| !line.is_empty())
-        .map(|line| line.split('\t').map(str::to_owned).collect())
-        .collect())
-}
-
-fn width(name: &str, count: usize, cells: &[String]) -> String {
-    format!("{name}: `{}` has not {count} cells", cells.join("\t"))
+    if let Some(findings_text) = findings_text {
+        let findings = findings(findings_text);
+        for (number, kind) in &answers {
+            match findings.get(number) {
+                None => faults.push(format!(
+                    "answer {number} answers no finding: the findings file has no finding {number}"
+                )),
+                Some(finding) => faults.extend(rule_faults(*number, *kind, finding, "answer")),
+            }
+        }
+        for number in findings.keys() {
+            if !answers.contains_key(number) {
+                faults.push(format!("finding {number} has no answer"));
+            }
+        }
+        if let Some(decisions_text) = decisions_text {
+            let (decisions, decision_faults) = parse(decisions_text, true);
+            faults.extend(
+                decision_faults
+                    .into_iter()
+                    .map(|fault| format!("decisions: {fault}")),
+            );
+            for (number, kind) in &decisions {
+                match findings.get(number) {
+                    None => faults.push(format!(
+                        "decision {number} decides no finding: the findings file has no finding {number}"
+                    )),
+                    Some(finding) => {
+                        faults.extend(rule_faults(*number, *kind, finding, "decision"));
+                    }
+                }
+                match answers.get(number) {
+                    Some(answer) if answer == kind => {}
+                    answer => faults.push(format!(
+                        "answer {number} is {}, the owner decided {}",
+                        answer.map_or("missing", |answer| answer.as_str()),
+                        kind.as_str()
+                    )),
+                }
+            }
+            for (number, kind) in &answers {
+                let own_failed_job = *kind == Kind::Disputed
+                    && findings.get(number).is_some_and(|finding| {
+                        finding.origin == Origin::FailedJob && !finding.settled
+                    });
+                if *kind != Kind::Fixed && !decisions.contains_key(number) && !own_failed_job {
+                    faults.push(format!(
+                        "answer {number} is {}, which the owner did not decide",
+                        kind.as_str()
+                    ));
+                }
+            }
+        }
+    }
+    if faults.is_empty() {
+        Ok(found)
+    } else {
+        Err(faults)
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(kind: WaitingKind, reference: &str, holds: &[&str], why: &str) -> WaitingRow {
-        WaitingRow {
-            kind,
-            reference: reference.to_owned(),
-            holds: holds.iter().map(|step| (*step).to_owned()).collect(),
-            since: "t".to_owned(),
-            why: why.to_owned(),
-        }
-    }
-
-    #[test]
-    fn asked_keeps_each_question_row_and_its_run() {
-        let rows = [
-            row(WaitingKind::Question, "q1", &[], "Which  way?"),
-            row(WaitingKind::Approval, "o/r#5", &["s2"], "review"),
-            row(
-                WaitingKind::Question,
-                "q2",
-                &["s4", "s5"],
-                "Merge it? go ahead or hold",
-            ),
-        ];
-        let asked = asked_rows(&rows, "/r/1");
-        let text = render_asked(&asked);
-        assert_eq!(
-            text,
-            format!(
-                "{ASKED_HEADER}\nq1\t-\tWhich  way?\t/r/1\nq2\ts4,s5\tMerge it? go ahead or hold\t/r/1\n"
-            )
-        );
-        assert_eq!(parse_asked(&text), Ok(asked));
-        assert_eq!(parse_asked(""), Ok(Vec::new()));
-        assert!(parse_asked("ref\tholds\n").is_err());
-        assert!(parse_asked(&format!("{ASKED_HEADER}\nq1\t-\n")).is_err());
-    }
-
-    #[test]
-    fn answers_are_one_line_cells_and_settle_by_question() {
-        let mut rows = vec![
-            Answered::new("/r/1", "q3", "Go ahead:\tmerge\nit first.", "Merge it?"),
-            Answered::new("/r/1", "q4", "hold", "Wait?"),
-        ];
-        assert_eq!(rows[0].answer, "Go ahead: merge it first.");
-        let text = render_answered(&rows);
-        assert!(text.starts_with(&format!(
-            "{ANSWERED_HEADER}\n/r/1\tq3\t-\t-\t-\t-\tGo ahead"
-        )));
-        assert_eq!(parse_answered(&text), Ok(rows.clone()));
-        assert!(answered_already(&rows, "/r/1", "q3"));
-        assert!(!answered_already(&rows, "/r/2", "q3"));
-        assert_eq!(answer_for(&rows, "q3", "Merge it?"), Some(0));
-        assert_eq!(answer_for(&rows, "q3", "Another question?"), None);
-        rows[0].used = "2026-01-02T03:04:05Z".to_owned();
-        assert!(!answered_already(&rows, "/r/1", "q3"));
-        assert_eq!(answer_for(&rows, "q3", "Merge it?"), None);
-        rows.push(Answered::new("/r/2", "q3", "later", "Merge it?"));
-        rows.push(Answered::new("/r/3", "q3", "newest", "Merge it?"));
-        assert_eq!(answer_for(&rows, "q3", "Merge it?"), Some(3));
-        assert!(parse_answered("run\n").is_err());
-    }
-
-    #[test]
-    fn answers_md_entries_are_found_by_heading() {
-        let text = "#### q3\n\nQuestion: x\n\nAnswer: #### q4\n\n";
-        assert!(in_answers_md(text, "q3"));
-        assert!(!in_answers_md(text, "q4"));
-        assert!(!in_answers_md("## q3\ngo\n", "q3"));
-    }
-}
+mod tests;

@@ -9,11 +9,15 @@ use super::{
     finding, read_file,
 };
 use larch_core::implement_epic::{
-    blocks, brief, chore, draft,
+    answers, blocks, brief, chore, draft,
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
-    handback::{Verdict, WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
-    ops::{ChildStatus, Op, add_step, apply, set_field, shared_status},
+    handback::{
+        OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, parse_owner,
+        record_owner,
+        v2::{OwnerHandbackV2, parse_owner_v2, record_owner_v2},
+    },
+    ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
@@ -199,19 +203,44 @@ async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb
     let mut table = run.table()?;
     let mut lists = run.lists();
     let effect = apply(&mut table, &mut lists, name, &Op::Done(why.to_owned()))?;
-    let note = format!("done with no PR: {why}");
+    note_once(run, name, &format!("done with no PR: {why}"))?;
+    run.save_table(&table)?;
+    run.save_lists(&lists)?;
+    let mut lines = vec![format!("step {name} {}", StepState::Done)];
+    lines.extend(done_child(forge, name, why, effect).await?);
+    Ok(Outcome::ok(lines))
+}
+
+/// Log `note` in the step's log unless a note with that text is there.
+///
+/// # Errors
+/// Names the log that could not be written.
+fn note_once(run: &Run, name: &str, note: &str) -> Result<(), String> {
     let log = fs::read_to_string(run.step_dir(name)?.join("log.md")).unwrap_or_default();
     if !log
         .lines()
         .any(|line| line.ends_with(&format!(" note: {note}")))
     {
-        run.log(name, &waiting::log_line(&utc_now(), "note", &note))?;
+        run.log(name, &waiting::log_line(&utc_now(), "note", note))?;
     }
-    run.save_table(&table)?;
-    run.save_lists(&lists)?;
-    let mut lines = vec![format!("step {name} {}", StepState::Done)];
+    Ok(())
+}
+
+/// The child issue of a step moved `done` with no PR: its status, its
+/// comment unless posted already, and its close once every step sharing it
+/// is finished.
+///
+/// # Errors
+/// Fails on a forge error posting the comment.
+async fn done_child(
+    forge: &dyn RunForge,
+    name: &str,
+    why: &str,
+    effect: Effect,
+) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
     let Some((issue, status)) = effect.child else {
-        return Ok(Outcome::ok(lines));
+        return Ok(lines);
     };
     if !status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);
@@ -224,7 +253,7 @@ async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb
         lines.push(write_status(forge, &issue, status).await);
     }
     lines.extend(effect.kept);
-    Ok(Outcome::ok(lines))
+    Ok(lines)
 }
 
 /// Read the epic and its children.
@@ -709,7 +738,6 @@ fn next_phase_start(
 ///
 /// # Errors
 /// Names the file that could not be written or removed.
-#[cfg_attr(not(test), allow(dead_code))] // the hand-back leaf (#9172) calls it from `record`
 pub fn keep_next_phase(
     dir: &Path,
     verdict: Verdict,
@@ -788,21 +816,29 @@ pub fn deadline(args: &DeadlineArgs) -> Verb {
     )]))
 }
 
+/// `record`: the owner's hand-back in the form of the run's protocol, checked
+/// whole before anything changes.
 pub fn record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let dir = run.step_dir(&args.step)?;
     let text = read_file(&dir.join("handback.md"))?;
-    let handback = parse_owner(&text, &args.step)?;
+    let (handback, v2) = if run.protocol()? == 2 {
+        let v2 = parse_owner_v2(&text, &args.step)?;
+        (v2.owner.clone(), Some(v2))
+    } else {
+        (parse_owner(&text, &args.step)?, None)
+    };
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        record_handback(forge, &run, &handback, &dir).await
+        record_handback(forge, &run, &handback, v2.as_ref(), &dir).await
     })
 }
 
 async fn record_handback(
     forge: &dyn RunForge,
     run: &Run,
-    handback: &larch_core::implement_epic::handback::OwnerHandback,
+    handback: &OwnerHandback,
+    v2: Option<&OwnerHandbackV2>,
     dir: &Path,
 ) -> Verb {
     let mut table = run.table()?;
@@ -820,7 +856,13 @@ async fn record_handback(
             return Err(format!("{pr} is not merged"));
         }
     }
-    let recorded = record_owner(&mut table, &mut lists, handback, &utc_now())?;
+    let recorded = match v2 {
+        Some(v2) => record_owner_v2(&mut table, &mut lists, v2, &utc_now())?,
+        None => record_owner(&mut table, &mut lists, handback, &utc_now())?,
+    };
+    if let Some((why, _)) = &recorded.done {
+        note_once(run, &handback.step, &format!("done with no PR: {why}"))?;
+    }
     if let Some(row) = &recorded.approval {
         let added = waiting::add(
             &mut rows,
@@ -839,7 +881,21 @@ async fn record_handback(
     mark_handed_back(run, dir)?;
     let _ = fs::remove_file(dir.join("deadline"));
     let _ = fs::remove_file(dir.join("fix-round"));
+    if let Some(v2) = v2 {
+        keep_next_phase(dir, handback.verdict, v2.next.as_ref())?;
+        if let (Verdict::More, Some(left)) = (handback.verdict, &v2.left) {
+            note_once(
+                run,
+                &handback.step,
+                &format!("left ignored on a more, its next carrying the work left: {left}"),
+            )?;
+        }
+    }
     let mut lines = recorded.lines;
+    if let Some((why, effect)) = recorded.done {
+        let child = done_child(forge, &handback.step, &why, effect).await?;
+        lines.splice(0..0, child);
+    }
     if let (Some(pr), Some(issue)) = (&recorded.already_done, &issue) {
         let change = forge
             .read_change(pr)
@@ -867,7 +923,26 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
     Ok(())
 }
 
+/// `check-worker`: version 58's count check under protocol 1; under
+/// protocol 2 `answers` is checked by its grammar, against `--findings` and
+/// `--decisions` (#9182).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
+    let protocol = match &args.run {
+        Some(run) => Run::open(run)?.protocol()?,
+        None => 1,
+    };
+    let answers_args = args.fixed.is_some()
+        || args.disputed.is_some()
+        || args.later.is_some()
+        || args.findings.is_some();
+    if protocol == 2 && args.kind == "answers" {
+        return check_answers(args);
+    }
+    if answers_args {
+        return Err(
+            "--fixed, --disputed, --later and --findings are protocol 2's answers'".to_owned(),
+        );
+    }
     let text = if args.file.exists() {
         read_file(&args.file)?
     } else {
@@ -875,6 +950,8 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     };
     let counts: Vec<usize> = args
         .counts
+        .as_deref()
+        .ok_or_else(|| "check-worker needs --counts".to_owned())?
         .split(',')
         .map(|count| {
             count
@@ -897,6 +974,47 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     };
     check_counts(&text, claim)?;
     Ok(Outcome::ok(vec!["ok".to_owned()]))
+}
+
+/// Protocol 2's `check-worker --kind answers`: every fault on its own line,
+/// exit 1; nothing is recorded or posted.
+fn check_answers(args: &CheckWorkerArgs) -> Verb {
+    if args.counts.is_some() {
+        return Err(
+            "protocol 2's answers take --fixed, --disputed and --later, not --counts".to_owned(),
+        );
+    }
+    let (Some(fixed), Some(disputed), Some(later)) = (args.fixed, args.disputed, args.later) else {
+        return Err("protocol 2's answers need --fixed, --disputed and --later".to_owned());
+    };
+    if let (Some(run), Some(step)) = (&args.run, &args.step) {
+        Run::open(run)?.step_dir(step)?;
+    }
+    let name = args.file.file_name().map_or_else(
+        || args.file.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    if !args.file.exists() {
+        return Ok(Outcome::with_code(
+            vec![format!("{} does not exist", args.file.display())],
+            1,
+        ));
+    }
+    let text = read_file(&args.file)?;
+    let findings = args.findings.as_deref().map(read_file).transpose()?;
+    let decisions = args.decisions.as_deref().map(read_file).transpose()?;
+    let claim = answers::Counts {
+        fixed,
+        disputed,
+        later,
+    };
+    match answers::check(&text, claim, findings.as_deref(), decisions.as_deref()) {
+        Ok(counts) => Ok(Outcome::ok(vec![format!(
+            "{name}: {} fixed, {} disputed, {} later",
+            counts.fixed, counts.disputed, counts.later
+        )])),
+        Err(faults) => Ok(Outcome::with_code(faults, 1)),
+    }
 }
 
 /// `round` as version 58: the next number, reserving nothing.
@@ -1431,7 +1549,7 @@ pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) 
         }
         let pairs = super::ledger::read_pairs(&run.dir.join(super::ledger::RUN_TSV));
         let dir = pairs.get("loop").map(Path::new);
-        super::answers::settle_question(pace, dir, reference, &row.why, &now, settle)?
+        super::operator_answers::settle_question(pace, dir, reference, &row.why, &now, settle)?
     } else {
         settle(None)?
     };

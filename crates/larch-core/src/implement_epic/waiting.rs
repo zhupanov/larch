@@ -155,7 +155,7 @@ pub fn settle_recorded(
     let logs = if row.kind == WaitingKind::Question {
         let mut text = format!(
             "{reference} holds {}",
-            super::answers::holds_text(&row.holds)
+            super::operator_answers::holds_text(&row.holds)
         );
         if let Some(answer) = answer {
             text.push_str(": ");

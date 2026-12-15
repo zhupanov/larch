@@ -700,7 +700,7 @@ pub fn end_loop(
 }
 
 /// Record one answer verbatim: under protocol 2's ledger (#9159), with the
-/// question it answers (see `answers.rs`); else as version 58 did.
+/// question it answers (see `operator_answers.rs`); else as version 58 did.
 ///
 /// # Errors
 /// Refuses a ref that was not asked.
@@ -712,7 +712,7 @@ pub fn record_answer(
 ) -> Result<Vec<String>, String> {
     let pinned = read(dir, "protocol");
     if pinned.strip_suffix('\n').unwrap_or(&pinned) == "2" && dir.join(ledger::LEDGER).exists() {
-        return super::answers::record(dir, reference, answer, pace);
+        return super::operator_answers::record(dir, reference, answer, pace);
     }
     let asked = read(dir, "asked.tsv");
     if !asked
