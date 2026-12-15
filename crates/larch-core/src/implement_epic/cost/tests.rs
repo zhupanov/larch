@@ -422,6 +422,44 @@ mod agent_rows_tests {
     }
 
     #[test]
+    fn protocol_one_skips_a_synthetic_line_and_still_fails_an_unknown_model() {
+        let placeholder = line(
+            &json!({"id": "s"}),
+            "<synthetic>",
+            &json!({"input_tokens": 0, "output_tokens": 0}),
+        );
+        let read = parse_transcript(&placeholder).expect("parse");
+        assert_eq!(read.requests.len(), 0, "a synthetic line is no request");
+        let rows = price_agents(
+            &[AgentFile {
+                id: "agent-x".to_owned(),
+                description: "a own".to_owned(),
+                tool_use: None,
+                transcript: placeholder,
+            }],
+            &Pricing::Compiled,
+        )
+        .expect("a synthetic line is never unpriced");
+        assert_eq!(rows[0].requests, 0);
+        // A real model with no price still stops the session as unpriced.
+        let unknown = line(&json!({"id": "u"}), "claude-unknown-9", &context(1));
+        let error = price_agents(
+            &[AgentFile {
+                id: "agent-y".to_owned(),
+                description: "a own".to_owned(),
+                tool_use: None,
+                transcript: unknown,
+            }],
+            &Pricing::Compiled,
+        )
+        .expect_err("an unknown model is unpriced");
+        assert!(
+            error.contains("unpriced model `claude-unknown-9`"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn the_one_hour_write_is_what_the_five_minute_write_leaves() {
         let split = json!({
             "input_tokens": 0,
