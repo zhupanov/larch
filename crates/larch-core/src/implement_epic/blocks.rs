@@ -20,6 +20,8 @@ use crate::{DescriptionWriter, check_shared_description_write};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+pub mod parts;
+
 /// The body blocks, in body order.
 pub const BODY_BLOCKS: [&str; 3] = ["plan", "state", "continuation"];
 /// The per-session comment names.
@@ -342,8 +344,9 @@ pub struct StateRead {
 /// The one reader of the `state` block from the epic body.
 ///
 /// It reads as a reader of `protocol`, giving `None` when there is no block.
-/// Protocol 2 first refuses marks that don't pair; every reader refuses
-/// records of an unknown protocol. The tables are read by column name when
+/// Protocol 2 first refuses marks that don't pair, and a block whose parts
+/// [`parts::unfold`] has not put back; every reader refuses records of an
+/// unknown protocol. The tables are read by column name when
 /// either the reader or the records are protocol 2, so a protocol-1 reader
 /// gets protocol-2 records whatever their column order, for its caller to
 /// refuse.
@@ -358,6 +361,12 @@ pub fn read_state(body: &str, protocol: u8) -> Result<Option<StateRead>, String>
         return Ok(None);
     };
     let records = state_protocol(&content)?;
+    if protocol == 2 && parts::has_list(&content) {
+        return Err(
+            "the state block lists overflow parts: it is read only after `parts::unfold` puts them back"
+                .to_owned(),
+        );
+    }
     Ok(Some(StateRead {
         protocol: records,
         state: parse_state_for(&content, protocol.max(records))?,

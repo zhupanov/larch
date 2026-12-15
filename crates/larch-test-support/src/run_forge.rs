@@ -173,6 +173,8 @@ pub struct FakeState {
     pub failing: BTreeSet<String>,
     /// Operation names that fail as a 502 this many more times.
     pub fail_times: BTreeMap<String, u32>,
+    /// Operations named in `fail_times` first pass this many more times.
+    pub pass_first: BTreeMap<String, u32>,
     /// GitLab pipelines by id.
     pub pipelines: BTreeMap<String, FakePipeline>,
     /// A merge request's head pipeline id, by change.
@@ -331,11 +333,17 @@ impl FakeRunForge {
     fn check(&self, operation: &str) -> Result<(), Failure> {
         let (denied, failing) = {
             let mut state = self.state();
-            let counted = state.fail_times.get_mut(operation).is_some_and(|left| {
-                let fails = *left > 0;
+            let passes = state.pass_first.get_mut(operation).is_some_and(|left| {
+                let passes = *left > 0;
                 *left = left.saturating_sub(1);
-                fails
+                passes
             });
+            let counted = !passes
+                && state.fail_times.get_mut(operation).is_some_and(|left| {
+                    let fails = *left > 0;
+                    *left = left.saturating_sub(1);
+                    fails
+                });
             (
                 state.denied.contains(operation),
                 counted || state.failing.contains(operation),
@@ -973,6 +981,30 @@ impl RunForge for FakeRunForge {
                 .ok_or_else(|| not_found(id))?;
             body.clone_into(&mut comment.body);
             state.calls.push(format!("edit-comment {target} {id}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn read_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, Option<Comment>> {
+        boxed(self.check("read_comment").and_then(|()| {
+            Self::comments_of(&mut self.state(), target)
+                .map(|comments| comments.iter().find(|comment| comment.id == id).cloned())
+                .ok_or_else(|| not_found(target))
+        }))
+    }
+
+    fn delete_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("delete_comment").and_then(|()| {
+            let mut state = self.state();
+            let comments =
+                Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
+            let before = comments.len();
+            comments.retain(|comment| comment.id != id);
+            if comments.len() == before {
+                return Err(not_found(id));
+            }
+            state.calls.push(format!("delete-comment {target} {id}"));
             drop(state);
             Ok(())
         }))

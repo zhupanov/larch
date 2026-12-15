@@ -376,6 +376,10 @@ fn begin(
             .read_epic(site.epic)
             .await
             .map_err(|error| error.to_string())?;
+        if protocol == 2 {
+            let body = blocks::parts::unfold(forge, site.epic, &view.body).await?;
+            return steps_line(&body, protocol);
+        }
         steps_line(&view.body, protocol)
     })?;
     let template = read_template(template_path, protocol, site.root)?;

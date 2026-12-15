@@ -27,6 +27,7 @@ use larch_core::{
         classify_failure_reason,
     },
     implement_epic::{
+        blocks::parts::comment_number,
         ci::{
             Check, CheckState, Conclusion, HeadPipeline, gitlab_fetch_failed, head_pipeline,
             merge_commit_of,
@@ -1296,6 +1297,32 @@ impl GitLabRunForge<'_> {
             .update_issue_note(&project, iid, note, body, self.cancellation)
             .await
             .map(|_| ())
+            .map_err(|error| failure(&error))
+    }
+
+    async fn read_comment(&self, target: &str, id: &str) -> Result<Option<Comment>, Failure> {
+        let wanted = comment_number(id).ok_or_else(|| other(format!("`{id}` is no note id")))?;
+        Ok(self
+            .notes(target)
+            .await?
+            .into_iter()
+            .find(|note| comment_number(&note.id).as_deref() == Some(wanted.as_str())))
+    }
+
+    async fn delete_comment(&self, target: &str, id: &str) -> Result<(), Failure> {
+        if !target.contains('&') {
+            return Err(other("only an epic's notes are deleted"));
+        }
+        let global = if id.starts_with("gid://gitlab/") {
+            id.to_owned()
+        } else {
+            let number =
+                comment_number(id).ok_or_else(|| other(format!("`{id}` is no note id")))?;
+            format!("gid://gitlab/Note/{number}")
+        };
+        self.client
+            .destroy_work_item_note(&global, self.cancellation)
+            .await
             .map_err(|error| failure(&error))
     }
 
