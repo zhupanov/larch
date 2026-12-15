@@ -291,14 +291,16 @@ fn is_key_line(line: &str) -> bool {
     })
 }
 
-/// Whether a session file is in its form: a first line holding a session id.
+/// Whether a session file is in its form: a first line holding a session id,
+/// a run of 8 or more letters, digits, `-` and `_` with a digit in it, so an
+/// error text such as "Reviewer session unavailable" is not taken for one.
 #[must_use]
 pub fn session_in_form(text: &str) -> bool {
     text.lines().next().is_some_and(|line| {
         line.split(|character: char| {
             !(character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
         })
-        .any(|word| word.len() >= 8)
+        .any(|word| word.len() >= 8 && word.bytes().any(|byte| byte.is_ascii_digit()))
     })
 }
 
@@ -787,6 +789,9 @@ mod tests {
         assert!(!findings_in_form("## Findings\n"));
         assert!(session_in_form("019ae1c2-session\n"));
         assert!(!session_in_form("none\n"));
+        assert!(!session_in_form("Reviewer session unavailable\n"));
+        assert!(!session_in_form("Codex failed: timeout exceeded\n"));
+        assert!(session_in_form("3f2c9a1e-7d4b-4c1a-9e2f-0b6d8a5c4e21\n"));
         assert!(is_marker_vote("heads: abc\nnone: codex timed out\n"));
         assert!(!is_marker_vote("none: x\n1 yes\n"));
     }
