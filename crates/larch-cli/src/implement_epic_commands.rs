@@ -18,6 +18,7 @@ mod landing;
 mod ledger;
 mod locks;
 mod looping;
+mod operator_answers;
 mod record_session;
 mod reports;
 mod reviewers;
@@ -757,8 +758,11 @@ pub struct WaitingSettleArgs {
     run: PathBuf,
     #[arg(long)]
     reference: String,
-    #[arg(long, default_value = "-")]
-    answer: String,
+    /// Protocol 1: the answer to log (`-` when not given). Protocol 2
+    /// refuses it for a question row: the answer logged is the operator's
+    /// words recorded by `loop-answer`.
+    #[arg(long)]
+    answer: Option<String>,
 }
 
 #[derive(Args)]

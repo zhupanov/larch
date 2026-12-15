@@ -31,6 +31,7 @@
 //! * [`looping`]: the loop driver and the session hand-back (sections 19 and 20).
 //! * [`ledger`]: protocol 2's loop directory name, session ids, and
 //!   `sessions.tsv` (#9157).
+//! * [`operator_answers`]: protocol 2's questions and answers ledger (#9159).
 //! * [`waiting`]: the waiting list and questions (section 21).
 //! * [`timeline`]: the log's phases, the fixed forms of their texts and
 //!   notes, and the timeline comment's reader (#9154).
@@ -61,6 +62,7 @@ pub mod identity;
 pub mod landing;
 pub mod ledger;
 pub mod looping;
+pub mod operator_answers;
 pub mod ops;
 pub mod panel_pins;
 pub mod reformat;
