@@ -13,7 +13,6 @@ use super::{
     steps::check_continuation_for,
 };
 use larch_core::implement_epic::{
-    blocks,
     continuation::{Named, never_carried, trim_recorded},
     handback::{
         recording::{RecordLine, digest},
@@ -345,12 +344,13 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
     Ok(Outcome::ok(lines))
 }
 
-/// The epic's last checkpoint as the run read it: the start of the session
-/// that wrote the state block (its writer line), from the run's `epic.md`.
+/// The run file holding the epic's last checkpoint as `start-run` read it:
+/// the start of the session that wrote the state block (its writer line).
+pub const LAST_CHECKPOINT: &str = "epic-checkpoint";
+
+/// The epic's last checkpoint as the run read it, from `LAST_CHECKPOINT`.
 fn last_checkpoint(run: &Run) -> Option<jiff::Timestamp> {
-    let body = run.read("epic.md");
-    let (_, started) = blocks::read_writer(&blocks::read_block(&body, "state")?)?;
-    started.parse().ok()
+    run.read(LAST_CHECKPOINT).trim().parse().ok()
 }
 
 /// The `ahead` and `invalid` lines (rule 7).

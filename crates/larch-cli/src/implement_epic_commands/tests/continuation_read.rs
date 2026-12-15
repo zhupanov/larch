@@ -2,8 +2,15 @@
 //! this machine, the provenance refusals, and the `ahead` lines.
 #[cfg(test)]
 mod continuation_read_tests {
-    use crate::implement_epic_commands::{Run, carrying};
-    use larch_core::implement_epic::table::{StateTable, Step, StepKind, StepState};
+    use super::super::{World, block_on, lines, names};
+    use crate::implement_epic_commands::{
+        Run, StartRunArgs, carrying,
+        checkpoint::{checkpoint, start_run},
+    };
+    use larch_core::implement_epic::{
+        forge::ForgeKind,
+        table::{StateTable, Step, StepKind, StepState},
+    };
     use std::{fs, path::Path};
 
     const EPIC: &str = "acme/tools#9";
@@ -203,11 +210,8 @@ mod continuation_read_tests {
             .open(own.join("handback.md"))
             .and_then(|file| file.set_modified(std::time::UNIX_EPOCH))
             .expect("old");
-        r2.write(
-            "epic.md",
-            "<!-- implement-epic:state:begin -->\n<!-- implement-epic:writer 20261215T000000Z-abcd 2026-12-15T00:00:00Z -->\nProtocol: 2\n<!-- implement-epic:state:end -->\n",
-        )
-        .expect("epic.md");
+        r2.write(carrying::LAST_CHECKPOINT, "2026-12-15T00:00:00Z\n")
+            .expect("threshold");
         let lines = read(&r2, &text).expect("again");
         assert!(
             !lines.iter().any(|line| line.starts_with("ahead")),
@@ -219,6 +223,98 @@ mod continuation_read_tests {
             lines.last().expect("invalid").starts_with("invalid s3 "),
             "{lines:?}"
         );
+    }
+
+    /// Rule 7's threshold in a protocol-2 run started without `--loop`: a
+    /// carried hand-back written before the epic's last checkpoint gives no
+    /// `ahead` line, one written after it gives one. On both forges.
+    #[test]
+    fn a_run_started_without_loop_keeps_the_threshold() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            world.forge.add_project(n.app);
+            world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+            let leaf = format!("{}#3", n.app);
+            world.forge.add_issue(&leaf, "Leaf", "A leaf.\n");
+            world
+                .forge
+                .state()
+                .issues
+                .get_mut(&leaf)
+                .expect("leaf")
+                .parent = Some(n.epic.to_owned());
+            let transcript = world.claude_session("0b6fd1c2");
+            // The epic's state, written by the session started 2026-01-01.
+            world.run.write("protocol", "2\n").expect("protocol");
+            let mr = format!("{}{}30", n.app, n.change);
+            let mut step = Step::new("s3", StepKind::Issue, Some(&leaf));
+            step.state = StepState::Review;
+            step.mr = vec![mr.clone()];
+            step.head = vec![HEAD.to_owned()];
+            step.decided_alone = Some(0);
+            let mut table = StateTable::new(vec![step]);
+            table.protocol = 2;
+            world.run.save_table(&table).expect("table");
+            let transcripts = world.scratch().join("transcripts");
+            fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
+            let written = block_on(checkpoint(
+                world.dyn_forge(),
+                &world.run,
+                Some(&transcripts),
+                false,
+                false,
+            ))
+            .expect("checkpoint");
+            assert!(written.lines[0].starts_with("checkpoint "), "{written:?}");
+
+            let printed = lines(start_run(&StartRunArgs {
+                scratch: world.scratch().join("two"),
+                epic: n.epic.to_owned(),
+                session: 2,
+                protocol: 2,
+                transcript: Some(transcript),
+                session_id: None,
+                loop_dir: None,
+            }));
+            let run = Run::open(Path::new(
+                printed[0].strip_prefix("run ").expect("run line"),
+            ))
+            .expect("run");
+            assert!(!run.exists("run.tsv"), "started without --loop");
+            let root = run.dir.parent().expect("root").to_path_buf();
+            let r1 = run_dir(&root, "r1", n.epic, StepState::Review);
+            let source = r1.dir.join("steps/s3/handback.md");
+            put(
+                &r1.dir.join("steps/s3"),
+                "handback.md",
+                &handback().replace("acme/tools#30", &mr),
+            );
+            let text = continuation(&[format!("{}/r1/steps/s3", root.display())]);
+            let aged = |when: std::time::SystemTime| {
+                fs::File::options()
+                    .write(true)
+                    .open(&source)
+                    .and_then(|file| file.set_modified(when))
+                    .expect("aged");
+                let _ = fs::remove_dir_all(run.dir.join("steps/s3"));
+                read(&run, &text).expect("read")
+            };
+            let before = aged(std::time::UNIX_EPOCH);
+            assert!(
+                !before.iter().any(|line| line.starts_with("ahead")),
+                "{before:?}"
+            );
+            let after = aged(std::time::SystemTime::now());
+            assert_eq!(
+                after.last().expect("ahead"),
+                &format!(
+                    "ahead s3 review agreed {}",
+                    run.dir.join("steps/s3/handback.md").display()
+                ),
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]
