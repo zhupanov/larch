@@ -1,6 +1,7 @@
 //! The protocol-2 CI wait (#9146): the CI that gates the PR's head, CI
 //! started once where a configured head has none, patient reads, and full
-//! SHAs. Protocol 1 keeps [`super::landing::ci_wait`].
+//! SHAs, and an end at a change that conflicts with its target (#9269).
+//! Protocol 1 keeps [`super::landing::ci_wait`].
 
 use super::{
     binding::Pace,
@@ -8,7 +9,10 @@ use super::{
 };
 use larch_core::implement_epic::{
     ci::{self, Check, CiVerdict, Decision},
-    forge::{ChangeRequest, ChangeState, ForgeKind, Gate, RepoSettings, RunForge, StartResult},
+    forge::{
+        ChangeRequest, ChangeState, ForgeKind, Gate, Mergeability, RepoSettings, RunForge,
+        StartResult,
+    },
     settings::limits,
     table::project_of,
 };
@@ -36,6 +40,8 @@ struct Waiter<'a> {
     last_error: Option<String>,
     /// A start failed: the next poll looks for the pipeline it may have made.
     unanswered: bool,
+    /// Polls in a row that read the open change as conflicting.
+    conflicts: u32,
 }
 
 impl<'a> Waiter<'a> {
@@ -75,11 +81,23 @@ impl<'a> Waiter<'a> {
         // Only an open change has been checked at the reviewed head: a
         // merged one may sit at a head nobody reviewed, so it is never started.
         let open = change.state == ChangeState::Open;
+        if open && change.mergeable == Mergeability::Conflict {
+            self.conflicts += 1;
+        } else {
+            self.conflicts = 0;
+        }
         if self.unanswered {
             self.adopt_or_start(open).await?;
         }
         let what = format!("{pr}'s gating CI");
         let gate = self.read(&what, move || forge.gating_ci(pr, head)).await?;
+        // GitHub runs no PR CI at a head that conflicts with its target: a
+        // conflict read twice in a row with no gating checks ends the wait.
+        let checked = matches!(&gate, Gate::Ours { checks, .. } if !checks.is_empty());
+        if self.conflicts >= limits::CI_CONFLICT_POLLS && !checked {
+            let line = ci::conflict_line(&change.url);
+            return Ok(Some(self.result(CiVerdict::Conflict, vec![line])));
+        }
         match gate {
             Gate::Ours {
                 checks,
@@ -288,8 +306,10 @@ fn none_line() -> String {
 
 /// Wait for the CI that gates `head` of `pr` (protocol 2): a 30 s poll and a
 /// 2 h limit, reads asked again, and with `start` the PR's CI started once
-/// where its configured head has none. Each failure asked again is said on
-/// stderr and kept in `notes`.
+/// where its configured head has none. A PR read as conflicting with its
+/// target on two polls in a row, with no gating checks at its head, ends the
+/// wait `conflict <PR URL>`. Each failure asked again is said on stderr and
+/// kept in `notes`.
 ///
 /// # Errors
 /// Fails when `head` is no full SHA or no longer the PR's head, the PR is
@@ -331,6 +351,7 @@ pub async fn gated_wait(
         failed_starts: 0,
         last_error: None,
         unanswered: false,
+        conflicts: 0,
     };
     let project = waiter.project.clone();
     let settings = waiter
