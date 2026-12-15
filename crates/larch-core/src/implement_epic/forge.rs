@@ -682,7 +682,9 @@ pub trait RunForge: Send + Sync {
     }
     /// Every check run and commit status on `sha`.
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
-    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()>;
+    /// Retry a failed job: the retried job's new id when the forge's answer
+    /// gives it (GitLab), else `None` (GitHub, whose rerun answers nothing).
+    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>>;
     /// The default branch's own CI of `commit` (protocol 2's `post-merge`):
     /// on GitLab the pipeline on `branch`, no tag's or merge request's; on
     /// GitHub the check runs of the runs pushed to the repository's default
@@ -895,7 +897,7 @@ macro_rules! impl_run_forge {
                 Box::pin(self.checks(project, sha))
             }
 
-            fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+            fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
                 Box::pin(self.retry_job(project, job))
             }
 

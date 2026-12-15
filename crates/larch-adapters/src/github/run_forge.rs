@@ -1733,14 +1733,14 @@ impl GitHubRunForge<'_> {
         std::future::ready(Ok(StartResult::Unsupported))
     }
 
-    async fn retry_job(&self, project: &str, job: &str) -> Result<(), Failure> {
+    async fn retry_job(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
         self.json(
             Method::Post,
             &format!("/repos/{project}/actions/jobs/{job}/rerun"),
             None,
         )
         .await
-        .map(|_| ())
+        .map(|_| None)
     }
 
     async fn base_durations(

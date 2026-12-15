@@ -1655,12 +1655,12 @@ impl GitLabRunForge<'_> {
         }
     }
 
-    async fn retry_job(&self, project_path: &str, job: &str) -> Result<(), Failure> {
+    async fn retry_job(&self, project_path: &str, job: &str) -> Result<Option<String>, Failure> {
         let job = job.parse::<u64>().map_err(other)?;
         self.client
             .retry_job(&project(project_path)?, job, self.cancellation)
             .await
-            .map(|_| ())
+            .map(|retried| Some(retried.id.to_string()))
             .map_err(|error| failure(&error))
     }
 
