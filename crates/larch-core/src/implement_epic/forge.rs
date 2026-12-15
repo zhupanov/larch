@@ -724,7 +724,8 @@ pub trait RunForge: Send + Sync {
     fn approvals_state<'a>(&'a self, change: &'a str) -> RunFuture<'a, Approvals>;
     /// Whether a person's approval is still owed on a change: GitHub's
     /// review decision `REVIEW_REQUIRED` or `CHANGES_REQUESTED` (none or
-    /// `APPROVED` is not owed); GitLab's `approvals_left` above 0. A read
+    /// `APPROVED` is not owed); GitLab's `approvals_left` above 0, none
+    /// owed where the paid approvals endpoint is missing. Any other read
     /// that fails is an error, never "not owed".
     fn approval_owed<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool>;
     /// The clone URL and default branch of the project a change's branch

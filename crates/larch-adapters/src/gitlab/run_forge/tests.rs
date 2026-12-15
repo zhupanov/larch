@@ -501,6 +501,9 @@ mod gitlab_run_forge_tests {
                 "/api/v4/projects/g%2Fp/merge_requests/13/approvals" => {
                     (200, r#"{"approvals_left":0,"approved":true}"#)
                 }
+                "/api/v4/projects/g%2Fp/merge_requests/15/approvals" => {
+                    (500, r#"{"message":"500 Internal Server Error"}"#)
+                }
                 _ => (404, r#"{"message":"404 Not found"}"#),
             };
             HttpResponseBuilder::new(status)
@@ -530,8 +533,12 @@ mod gitlab_run_forge_tests {
         assert!(forge.approval_owed("g/p!12").await.expect("owed"));
         assert!(!forge.approval_owed("g/p!13").await.expect("not owed"));
         assert!(
-            forge.approval_owed("g/p!14").await.is_err(),
-            "a failed read is never \"not owed\""
+            !forge.approval_owed("g/p!14").await.expect("no endpoint"),
+            "a missing approvals endpoint owes nothing"
+        );
+        assert!(
+            forge.approval_owed("g/p!15").await.is_err(),
+            "any other failed read is never \"not owed\""
         );
         stub.finish().expect("stub");
     }
