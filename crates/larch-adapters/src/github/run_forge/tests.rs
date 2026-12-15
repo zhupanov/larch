@@ -1273,6 +1273,50 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn the_default_branch_checks_skip_tag_and_pull_request_runs() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(default_branch_reads());
+    }
+
+    async fn default_branch_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let runs = json!({"total_count": 3, "workflow_runs": [
+            {"id": 1, "name": "ci", "head_branch": "main", "event": "push", "run_attempt": 3, "status": "completed"},
+            {"id": 2, "name": "ci", "head_branch": "main", "event": "pull_request", "status": "completed"},
+            {"id": 3, "name": "release", "head_branch": "v1", "event": "push", "status": "completed"}
+        ]});
+        let jobs = json!({"total_count": 1, "jobs": [{"id": 7, "name": "build", "status": "completed",
+            "conclusion": "failure", "steps": [{"name": "Set up job", "conclusion": "failure"}]}]});
+        let (service, log) = scripted(vec![
+            ("GET", "/repos/o/r", 200, json!({"default_branch": "main"})),
+            ("GET", "/repos/o/r/actions/runs", 200, runs),
+            ("GET", "/repos/o/r/actions/runs/1/jobs", 200, jobs),
+            (
+                "GET",
+                "/repos/o/r/commits/c1/status",
+                200,
+                json!({"statuses": []}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let (checks, retries) = forge
+            .default_branch_checks("o/r", "c1")
+            .await
+            .expect("read");
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].label(), "ci/build");
+        assert_eq!(checks[0].infra.as_deref(), Some("system-failure"));
+        assert_eq!(retries.get("ci/build"), Some(&2));
+        let log = log.lock().expect("log");
+        assert!(
+            !log.iter()
+                .any(|line| line.contains("runs/2/") || line.contains("runs/3/")),
+            "{log:?}"
+        );
+    }
+
+    #[test]
     fn the_gating_ci_is_the_heads_checks_and_no_start_is_sent() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
