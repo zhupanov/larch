@@ -61,4 +61,4 @@ found: none
 
 Repeat `escalate:` and `found:` lines as needed. The counts cover the step's earlier owners too (from the log's last `end` or `agreed` line).
 
-These keys only, each as shown: any other key, such as `note:` or `next:`, makes `record` refuse the whole file. Put notes, and what a successor should do next, in the step log with `log --phase note`, which the successor reads first.
+These keys only, each as shown: under protocol 1, any other key, such as `note:` or `next:`, makes `record` refuse the whole file. Put notes, and what a successor should do next, in the step log with `log --phase note`, which the successor reads first.
