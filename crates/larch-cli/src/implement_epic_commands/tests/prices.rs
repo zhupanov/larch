@@ -7,14 +7,17 @@ mod prices_tests {
     use super::super::{World, block_on, lines, names};
     use crate::audit_implement_epic_commands::{CollectArgs, collect};
     use crate::implement_epic_commands::{
-        PriceArgs,
+        ContextArgs, PriceArgs,
         binding::Pace,
         checkpoint::{checkpoint, checkpoint_with},
-        watching::{EXIT_UNPRICED, price, price_table},
+        watching::{EXIT_UNPRICED, context, price, price_table},
     };
     use larch_core::implement_epic::{
         blocks,
-        cost::{AGENTS_HEADER, CHECKPOINTS_HEADER, ROWS_HEADER, SESSION_HEADER, prices::Billing},
+        cost::{
+            AGENTS_HEADER, CHECKPOINTS_HEADER, ROWS_HEADER, SESSION_HEADER, parse_drain,
+            prices::Billing,
+        },
         forge::ForgeKind,
         settings::Settings,
         table::{StateTable, Step, StepKind},
@@ -239,6 +242,125 @@ mod prices_tests {
                     "{costs}"
                 );
             }
+        }
+    }
+
+    /// A session agent whose one request's context is `context` tokens.
+    fn at_context(world: &World, context: u64) -> PathBuf {
+        let dir = world.scratch().join(format!("context-{context}"));
+        std::fs::create_dir_all(dir.join("subagents")).expect("transcripts");
+        let request = json!({
+            "type": "assistant",
+            "timestamp": "2026-01-01T00:01:00Z",
+            "message": {
+                "id": "m1",
+                "model": "claude-haiku-5-5",
+                "content": [],
+                "usage": {"input_tokens": context, "output_tokens": 1},
+            },
+        });
+        std::fs::write(dir.join("subagents/a1.jsonl"), format!("{request}\n")).expect("jsonl");
+        std::fs::write(
+            dir.join("subagents/a1.meta.json"),
+            json!({"description": "session 1"}).to_string(),
+        )
+        .expect("meta");
+        dir
+    }
+
+    /// Acceptance 3: the first checkpoint at or over the driver limit
+    /// (200,000 by default) writes `draining` as its time and context, once.
+    #[test]
+    fn the_first_checkpoint_over_the_limit_records_the_drain_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, Some(2));
+            assert_eq!(
+                noted(&world, &at_context(&world, 150_000), false, None),
+                Ok(0)
+            );
+            assert!(!world.run.exists("draining"));
+            let before = larch_core::implement_epic::utc_now();
+            assert_eq!(
+                noted(&world, &at_context(&world, 210_000), false, None),
+                Ok(0)
+            );
+            let record = world.run.read("draining");
+            let (time, tokens) = parse_drain(&record).expect("a drain record");
+            assert_eq!(tokens, 210_000);
+            assert!(time >= before, "{time} {before}");
+            let later = at_context(&world, 230_000);
+            for _ in 0..3 {
+                assert_eq!(noted(&world, &later, false, None), Ok(0));
+                assert_eq!(world.run.read("draining"), record);
+                let costs = costs_comment(&world, n.epic).expect("costs comment");
+                assert!(costs.contains(&format!(".1\t{time}\t210000\n")), "{costs}");
+            }
+        }
+    }
+
+    /// `context --driver`: under protocol 2 it writes the same two fields,
+    /// once; under protocol 1 an empty record.
+    #[test]
+    fn context_driver_records_the_drain_by_protocol() {
+        for protocol in [Some(2), None] {
+            let world = world(ForgeKind::GitHub, protocol);
+            let measure = |context_tokens: u64| {
+                lines(context(&ContextArgs {
+                    run: world.run.dir.clone(),
+                    description: "session 1".to_owned(),
+                    transcripts: Some(at_context(&world, context_tokens)),
+                    driver: true,
+                }))
+            };
+            assert_eq!(measure(210_000), ["hand-back 210000 1"]);
+            let record = world.run.read("draining");
+            if protocol.is_some() {
+                assert_eq!(
+                    parse_drain(&record).map(|(_, tokens)| tokens),
+                    Some(210_000)
+                );
+                measure(230_000);
+                assert_eq!(world.run.read("draining"), record);
+            } else {
+                assert_eq!(record, "\n");
+            }
+        }
+    }
+
+    /// Acceptance 11: protocol 1 keeps version 58's comment, its driver
+    /// lines thinned by the wall clock, and `checkpoint --late`.
+    #[test]
+    fn protocol_one_keeps_driver_lines_and_late_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, None);
+            assert_eq!(
+                noted(&world, &at_context(&world, 150_000), false, None),
+                Ok(0)
+            );
+            assert_eq!(
+                noted(&world, &at_context(&world, 160_000), false, None),
+                Ok(0)
+            );
+            // Both fall in one wall-clock window: the run keeps the first
+            // driver line, and the comment shows it and the latest.
+            assert_eq!(world.run.read("driver-lines").lines().count(), 1);
+            let costs = costs_comment(&world, n.epic).expect("costs comment");
+            assert!(costs.contains(&format!("\n{ROWS_HEADER}\n")), "{costs}");
+            assert!(!costs.contains("table "), "{costs}");
+            let drivers = costs.lines().filter(|line| line.starts_with("driver "));
+            assert_eq!(drivers.count(), 2, "{costs}");
+            assert_eq!(
+                noted(&world, &at_context(&world, 170_000), true, None),
+                Ok(0)
+            );
+            let costs = costs_comment(&world, n.epic).expect("costs comment");
+            assert!(
+                !costs.contains("\ntripwire "),
+                "a late checkpoint drops the averages: {costs}"
+            );
+            assert!(costs.contains("\ncontext 170000 ok\n"), "{costs}");
         }
     }
 

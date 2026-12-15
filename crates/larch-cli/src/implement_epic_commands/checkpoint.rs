@@ -201,7 +201,7 @@ async fn compose_body(
 }
 
 /// Write one session comment set (all its parts), editing in place.
-async fn write_comments(
+pub(super) async fn write_comments(
     forge: &dyn RunForge,
     epic: &str,
     name: &str,

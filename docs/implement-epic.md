@@ -143,6 +143,18 @@ Under protocol 2 (#9152) the costs comment also holds three tables after `table 
 - **`table drains`.** Columns `session`, `time`, `context`. The first checkpoint (or `context --driver`) that finds the session agent's context at or over `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT` writes the run's `draining` record as `<time>\t<context>`, once. Later checkpoints leave it as it is. The drain line comes from that record and is never thinned. An empty record, as an older checkpoint wrote, gives no drain line.
 - **`checkpoint --note <text>`.** A note is one line with no tab and no `|`. Any other note is refused with exit 1, and nothing is written. The note becomes the session row's `note`, and a checkpoint without `--note` writes `-`. At done the session passes `--note 'epic closed'`.
 - **`checkpoint --late`.** Under protocol 2 it exits 1 and names `record-session`.
+- **The audit.** `/audit-implement-epic` reads the three tables by name. It reports a session's summary row, its drain, and a late record, and a drains row shows the session drained.
+
+### A session recorded late
+
+`larch implement-epic record-session --epic <ref> --session <n> (--run <run directory> | --key <session key>) [--transcript <.jsonl>] --note <text>` records a session that ended without its last checkpoint (killed, out of context, the machine slept). It runs outside any session and writes the session's comments only, never the body, so it takes no lock.
+
+- **Transcripts.** The loop driver's transcript is the run's `transcript` record, else the session's binding, else `--transcript`. It prices the agent described `session <n>`, its agents, and the loop driver as a checkpoint would.
+- **What it writes.** The session's costs comment, by its key, edited in place among the trusted comments. A comment with the key's marker by an untrusted account is left alone, and a new one is written beside it. Every other session's comments stay as they are.
+- **What it keeps.** From the session's earlier row: `skill` and the six step and average cells, or `-` in each for a session never recorded. Its checkpoint lines, drain, `context` line, and `tripwire` line stay. It adds no checkpoint line, since its context is unknown. It adds the line `recorded-late <UTC time>`.
+- **With `--run`.** The key and number come from the run. Its `anomalies.md`, when present and not blank, replaces the session's anomalies comment. Its `draining` record, when it holds a line, is the drain line.
+- **Output.** `recorded <key> <dollars> <epic>`: the session's rows without the loop driver's, 2 decimals.
+- **Refusals.** Exit 1 with the epic unchanged: an unpriced session (`unpriced <why>`, as `price` prints it), an `anomalies.md` it can't read (before any forge read), a `--key` that is no session key, a note that breaks the note's rule, or an epic or comments it can't read or write.
 
 ## Blocks in the epic
 
@@ -238,7 +250,7 @@ These calls and rules exist for protocol 2's landing (#9138), which wires them i
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 

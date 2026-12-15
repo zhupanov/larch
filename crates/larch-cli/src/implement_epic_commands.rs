@@ -16,6 +16,7 @@ mod gating;
 mod landing;
 mod locks;
 mod looping;
+mod record_session;
 mod rows;
 mod scripted;
 mod steps;
@@ -122,6 +123,10 @@ pub enum ImplementEpicCommand {
     Price(PriceArgs),
     /// Write the run's state into the epic and sync its children (section 17).
     Checkpoint(CheckpointArgs),
+    /// Record a session that ended without its last checkpoint from its
+    /// transcripts (protocol 2).
+    #[command(name = "record-session")]
+    RecordSession(RecordSessionArgs),
     /// Sync the epic's child issues (section 18).
     Sync(RunArgs),
     /// Add a waiting row (section 21).
@@ -504,6 +509,28 @@ pub struct CheckpointArgs {
 }
 
 #[derive(Args)]
+pub struct RecordSessionArgs {
+    /// The epic the session ran.
+    #[arg(long)]
+    epic: String,
+    /// The session's number.
+    #[arg(long)]
+    session: u32,
+    /// The session's run directory: its key, number, anomalies and drain.
+    #[arg(long, required_unless_present = "key", conflicts_with = "key")]
+    run: Option<PathBuf>,
+    /// The session's key, when its run directory is gone.
+    #[arg(long)]
+    key: Option<String>,
+    /// The loop driver's transcript, when neither the run nor a binding names it.
+    #[arg(long)]
+    transcript: Option<PathBuf>,
+    /// One line for the session row's note (no tab, no `|`).
+    #[arg(long)]
+    note: String,
+}
+
+#[derive(Args)]
 pub struct WaitingAddArgs {
     #[arg(long)]
     run: PathBuf,
@@ -638,6 +665,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Context(args) => watching::context(&args),
         C::Price(args) => watching::price(&args),
         C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
+        C::RecordSession(args) => record_session::record_session(&args),
         C::Sync(args) => checkpoint::sync_verb(&args),
         C::WaitingAdd(args) => steps::waiting_add(&args),
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
