@@ -1684,6 +1684,9 @@ mod gitlab_tests {
                     r#"{"id":1,"username":"ann","access_level":30}"#,
                 ),
                 Exchange::new("POST", GQL, 200, r#"{"errors":[{"message":"no access"}]}"#),
+                // A closed issue's work item read for how it ended fails: no
+                // resolution.
+                Exchange::new("POST", GQL, 200, r#"{"errors":[{"message":"no access"}]}"#),
                 Exchange::new(
                     "GET",
                     &format!("{P}/merge_requests/7"),
@@ -1745,6 +1748,7 @@ mod gitlab_tests {
             !read.editor_trusted,
             "a failed editor lookup leaves the edit untrusted"
         );
+        assert_eq!(read.resolution, None);
         let change = harness
             .run(forge.read_change("group/sub/project!7"))
             .expect("change");

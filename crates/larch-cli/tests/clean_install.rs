@@ -1681,6 +1681,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "sync",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-reopen",
+        "implement-epic",
+        "reopen",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-waiting-add",
         "implement-epic",
         "waiting-add",

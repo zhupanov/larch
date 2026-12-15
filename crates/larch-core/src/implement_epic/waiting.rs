@@ -17,7 +17,7 @@ pub struct LogLine {
 /// One owner-log line: `- <UTC ISO-8601> <phase>: <text>`.
 #[must_use]
 pub fn log_line(now: &str, phase: &str, text: &str) -> String {
-    format!("- {now} {phase}: {}", one_line(text))
+    super::timeline::line(now, phase, text)
 }
 
 /// The number of a `q<n>` ref.

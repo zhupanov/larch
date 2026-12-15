@@ -20,8 +20,8 @@ use larch_core::implement_epic::{
     forge::{
         AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
         Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult, Mergeability,
-        Pipeline, RebaseResult, RebaseWait, RepoSettings, RunForge, RunFuture, SourceClone,
-        SquashPolicy, StartResult, UpdateResult,
+        Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge, RunFuture,
+        SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
@@ -54,6 +54,9 @@ pub struct FakeIssue {
     /// A page of the edit history cannot be read (on GitLab, a notes page
     /// that is no JSON array).
     pub edits_unreadable: bool,
+    /// How it was closed; `None` reads from `status` (not planned, else
+    /// completed). A status write clears it.
+    pub resolution: Option<Resolution>,
 }
 
 /// One fake PR or MR.
@@ -184,6 +187,9 @@ pub struct FakeState {
     pub starts: BTreeMap<String, VecDeque<FakeStart>>,
     /// The account the run is logged in as.
     pub account: Option<Account>,
+    /// The most children an epic takes; an add past it is refused as the
+    /// child limit.
+    pub child_limit: Option<usize>,
     /// Access tiers by project, then login; an account not listed is `None`.
     pub tiers: BTreeMap<String, BTreeMap<String, AccessTier>>,
     /// Every mutation, in order.
@@ -403,6 +409,11 @@ impl FakeRunForge {
             author_trusted: issue.author_trusted,
             editor_trusted: issue.author_trusted,
             author: issue.author.clone(),
+            resolution: issue.resolution.or(match (issue.open, issue.status) {
+                (false, Some(ChildStatus::NotPlanned)) => Some(Resolution::NotPlanned),
+                (true, Some(ChildStatus::Done)) | (false, _) => Some(Resolution::Completed),
+                (true, _) => None,
+            }),
         }
     }
 
@@ -768,6 +779,21 @@ impl RunForge for FakeRunForge {
     fn add_child<'a>(&'a self, epic: &'a str, issue: &'a str) -> RunFuture<'a, ()> {
         boxed(self.check("add_child").and_then(|()| {
             let mut state = self.state();
+            let children = state
+                .issues
+                .values()
+                .filter(|item| item.parent.as_deref() == Some(epic))
+                .count();
+            let fresh = state
+                .issues
+                .get(issue)
+                .is_some_and(|item| item.parent.is_none());
+            if fresh && state.child_limit.is_some_and(|limit| children >= limit) {
+                return Err(Failure::new(
+                    FailureKind::ChildLimit,
+                    "the epic is at its limit of children",
+                ));
+            }
             let item = state
                 .issues
                 .get_mut(issue)
@@ -843,6 +869,7 @@ impl RunForge for FakeRunForge {
             item.title = title;
             item.open = !status.is_closed();
             item.status = Some(status);
+            item.resolution = None;
             state
                 .calls
                 .push(format!("status {issue} {}", status.as_str()));

@@ -985,6 +985,113 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_closed_issue_reads_how_it_was_closed_and_an_open_one_its_done_title() {
+        let closed = |reason: Value| {
+            issue_view(&json!({"state": "closed", "title": "Fix", "state_reason": reason}))
+                .resolution
+        };
+        assert_eq!(closed(json!("completed")), Some(Resolution::Completed));
+        assert_eq!(closed(Value::Null), Some(Resolution::Completed));
+        assert_eq!(closed(json!("not_planned")), Some(Resolution::NotPlanned));
+        assert_eq!(closed(json!("duplicate")), Some(Resolution::Duplicate));
+        assert_eq!(closed(json!("other")), Some(Resolution::Other));
+        let open = |title: String| issue_view(&json!({"state": "open", "title": title})).resolution;
+        assert_eq!(
+            open(format!("{DONE_PREFIX}Fix")),
+            Some(Resolution::Completed)
+        );
+        assert_eq!(open(format!("{IMPLEMENTING_PREFIX}Fix")), None);
+        assert_eq!(open("Fix".to_owned()), None);
+    }
+
+    #[test]
+    fn a_sub_issue_add_refused_at_the_limit_is_the_child_limit() {
+        // The sub-issue add's refusal and the parent read after it.
+        let refusal = status_failure(
+            422,
+            &json!({
+                "message": "Validation Failed",
+                "errors": [{"resource": "Issue", "code": "custom", "field": "sub_issue_id"}],
+                "status": "422"
+            }),
+            "/repos/o/r/issues/1/sub_issues",
+        );
+        let parent = |total: u64| json!({"number": 1, "state": "open", "sub_issues_summary": {"total": total, "completed": 0, "percent_completed": 0}});
+        let limited = child_limit(refusal.clone(), &parent(SUB_ISSUE_LIMIT));
+        assert_eq!(limited.kind, FailureKind::ChildLimit);
+        assert_eq!(limited.detail, refusal.detail);
+        assert_eq!(child_limit(refusal.clone(), &parent(99)), refusal);
+        assert_eq!(child_limit(refusal.clone(), &json!({"number": 1})), refusal);
+        let denied = status_failure(403, &json!({"message": "Forbidden"}), "sub_issues");
+        assert_eq!(
+            child_limit(denied.clone(), &parent(SUB_ISSUE_LIMIT)),
+            denied
+        );
+    }
+
+    #[test]
+    fn a_person_close_names_the_last_closer() {
+        let events = [
+            json!({"event": "closed", "actor": {"login": "bob"}}),
+            json!({"event": "reopened", "actor": {"login": "ann"}}),
+            json!({"event": "closed", "actor": {"login": "alice"}}),
+            json!({"event": "labeled", "actor": {"login": "carl"}}),
+        ];
+        assert_eq!(closer_login(&events).as_deref(), Some("alice"));
+        assert_eq!(
+            closer_login(&[json!({"event": "closed", "actor": null})]),
+            None
+        );
+        assert_eq!(closer_login(&[]), None);
+    }
+
+    #[test]
+    fn a_person_close_whose_events_read_fails_has_no_closer_name() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(closer_without_events());
+    }
+
+    async fn closer_without_events() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let mut closed = epic_issue();
+        closed["state"] = json!("closed");
+        // No pull request closed the issue, and its events read fails: the
+        // closer is a person or a push with no name, and no error.
+        let (service, log) = scripted(vec![
+            ("GET", "/repos/o/r/issues/7", 200, closed),
+            (
+                "POST",
+                "/graphql",
+                200,
+                json!({"data": {"repository": {"issues": {
+                    "nodes": [{"number": 7, "closedByPullRequestsReferences": {
+                        "nodes": [], "pageInfo": {"hasNextPage": false}}}],
+                    "pageInfo": {"hasNextPage": false, "endCursor": null}
+                }}}}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/7/events",
+                403,
+                json!({"message": "Resource not accessible by integration"}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(
+            forge.closed_by("o/r#7").await.expect("best-effort name"),
+            Some(Closer::Other(None))
+        );
+        assert!(
+            log.lock()
+                .expect("log")
+                .iter()
+                .any(|request| request.starts_with("GET /repos/o/r/issues/7/events")),
+            "the events read was tried"
+        );
+    }
+
+    #[test]
     fn the_gating_ci_is_the_heads_checks_and_no_start_is_sent() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

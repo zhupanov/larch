@@ -13,7 +13,7 @@ mod prices_tests {
     };
     use larch_core::implement_epic::{
         blocks,
-        cost::prices::Billing,
+        cost::{AGENTS_HEADER, ROWS_HEADER, prices::Billing},
         forge::ForgeKind,
         settings::Settings,
         table::{StateTable, Step, StepKind},
@@ -95,6 +95,19 @@ mod prices_tests {
             .to_owned()
     }
 
+    /// A protocol-2 agents table row by column name: the session agent's.
+    fn agents_cell(costs: &str, name: &str) -> String {
+        let column = AGENTS_HEADER
+            .split('\t')
+            .position(|column| column == name)
+            .expect("a column");
+        let row = costs
+            .lines()
+            .find(|line| line.contains("\tsession 1\t"))
+            .expect("the session agent's row");
+        row.split('\t').nth(column).expect("a cell").to_owned()
+    }
+
     /// A protocol-2 checkpoint: the long-context Haiku request costs 5 times
     /// its base price (0.51) in every kind, the date is recorded, and the
     /// audit reads the comment with no malformed line.
@@ -105,11 +118,15 @@ mod prices_tests {
         let (written, code) = run_checkpoint(&world, &dir);
         assert_eq!(code, 0, "{written:?}");
         let costs = costs_comment(&world, n.epic).expect("costs comment");
-        assert!(costs.contains("\nprices read 2026-11-14\n"), "{costs}");
+        assert!(costs.contains("\n\nprices read 2026-11-14\n"), "{costs}");
         assert!(
-            the_agent_row(&costs).ends_with("\t2.55\tsession 1"),
+            costs.contains(&format!("\ntable agents\n{AGENTS_HEADER}\n")),
             "{costs}"
         );
+        assert_eq!(agents_cell(&costs, "cost"), "2.5500", "{costs}");
+        assert_eq!(agents_cell(&costs, "agent"), "a1", "{costs}");
+        assert_eq!(agents_cell(&costs, "model"), "claude-haiku-5-5");
+        assert_eq!(agents_cell(&costs, "first_id"), "m1");
         let out = world.scratch().join("audit");
         lines(collect(&CollectArgs {
             epic: n.epic.to_owned(),
@@ -137,6 +154,8 @@ mod prices_tests {
             assert_eq!(code, 0, "{written:?}");
             let costs = costs_comment(&world, names(kind).epic).expect("costs comment");
             assert!(!costs.contains("prices read"), "{costs}");
+            assert!(costs.contains(&format!("\n{ROWS_HEADER}\n")), "{costs}");
+            assert!(!costs.contains("table agents"), "{costs}");
             // Only 1-hour writes carry the surcharge, and there are none.
             assert!(
                 the_agent_row(&costs).ends_with("\t0.51\tsession 1"),

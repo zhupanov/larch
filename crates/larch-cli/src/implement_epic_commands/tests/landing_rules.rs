@@ -2,12 +2,16 @@
 #[cfg(test)]
 mod landing_rules_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
-    use crate::implement_epic_commands::landing::{ci_wait, land, record_landing};
+    use crate::implement_epic_commands::landing::{ci_wait, land, queued_commit, record_landing};
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
-        forge::{ForgeKind, MergeResult, Mergeability, Review, ReviewKind, UpdateResult},
+        forge::{
+            ChangeState, ForgeKind, MergeResult, Mergeability, Review, ReviewKind, RunForge as _,
+            UpdateResult,
+        },
         landing::{Change, FileChange},
         table::{StateTable, Step, StepKind, StepState},
+        timeline::{Merged, check as check_line},
     };
 
     fn change_of(line: &str) -> Change {
@@ -437,6 +441,29 @@ mod landing_rules_tests {
                     .iter()
                     .any(|call| call == &format!("enqueue {pr}"))
             );
+        }
+    }
+
+    /// A queued merge the forge reports without a merge commit (a GitLab
+    /// fast-forward merge without squash) is logged at the change's head, so
+    /// its `merged` line keeps protocol 2's form.
+    #[test]
+    fn a_queued_merge_without_a_merge_commit_logs_the_head() {
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let names = names(kind);
+            let world = World::new(kind, names.epic);
+            let project = format!("{}-ff", names.lib);
+            let pr = format!("{project}{}7", names.change);
+            world.forge.add_project(&project);
+            world.forge.add_change(&pr, "feature", HEAD);
+            world.forge.state().changes.get_mut(&pr).expect("pr").state = ChangeState::Merged;
+            let change = block_on(world.forge.read_change(&pr)).expect("change");
+            assert_eq!(change.merge_commit, None);
+            let commit = queued_commit(&change);
+            assert_eq!(commit, HEAD);
+            let line = Merged { pr, commit }.to_string();
+            assert!(check_line(2, "merged", &line).is_ok(), "{line}");
         }
     }
 

@@ -1,6 +1,7 @@
 //! Tests of the `implement-epic` verbs against the in-memory forge, on both
 //! forge bindings.
 
+mod child_issues;
 mod cleanup;
 mod clone;
 mod dry_run;
@@ -16,6 +17,7 @@ mod resume;
 mod round_files;
 mod rows;
 mod tables_v2;
+mod timeline;
 mod transcripts;
 mod v58_fixtures;
 

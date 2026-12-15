@@ -111,6 +111,26 @@ Protocol 1 prices from the four-row table compiled into larch, and only a 1-hour
 - **Exact arithmetic.** Prices become integers (micro-dollars per million tokens) and a factor an exact fraction, so the same transcripts give the same figures on every machine.
 - **Unpriced.** No row for the model and mode fails the pricing with `unpriced model <model> (<mode>): add its row to prices.tsv`. A request whose `service_tier` or `speed` is present and not `standard` fails it with the tier named, and a prices file that can't be read or parsed with its path and faults named. `checkpoint` and `watch` exit 4 and `price` exits 1 with the `unpriced` line, as for any unpriced model. The checkpoint still writes the state, with no costs comment.
 
+## Agent cost rows
+
+Under protocol 1 the costs comment, its row header, and its counts are exactly version 58's. Under protocol 2 (#9151) each agent's row says more, and the comment is read by name.
+
+- **The comment's shape.** Its text is parts separated by one blank line. A table part is a line `table <name>`, then a tab-separated header, then its rows. Every other part is one tagged line whose first word says what it is: `driver`, `context`, `prices read`, `transcript`, and the price lines. A reader finds a table by its name and a column by its header name, and skips a table or column it doesn't know. A comment whose first line is version 58's row header is read as version 58's.
+- **`table agents`.** One row per agent, with columns `key`, `agent`, `item`, `role`, `model`, `requests`, `over_200k`, `peak`, `input`, `output`, `cache_read`, `write_5m`, `write_1h`, `rewrites`, `rewritten`, `starts`, `notices`, `first`, `last`, `cost`, `description`, `to_150k`, `to_200k`, `to_250k`, `past_250k`, `opening`, `written_at`, `first_id`, `last_id`.
+  - `agent` is the `<id>` of the agent's `agent-<id>.jsonl`, or `loop` for the loop driver. `model` lists the distinct models of its requests, sorted and comma-separated.
+  - `first` and `last` are UTC to the second (`2026-01-02T03:04:05Z`). `cost` is dollars with exactly 4 decimals, the exact cost rounded half up at the fourth place.
+  - `to_150k`, `to_200k`, `to_250k`, and `past_250k` count its requests by context: under 150,000 (the fixer limit), to under 200,000, to under 250,000 (the hand-back limit), and 250,000 or more. `opening` is its first request's context.
+  - `rewritten` sums what its rewrites wrote, and `written_at` lists each as `<time>/<tokens>` (`-/<tokens>` with no time).
+  - `first_id` and `last_id` are its first and last request's ids, percent-encoded: every byte but ASCII letters, digits, and `- . _ ~` as `%XX`, and an id of `-` alone as `%2D`.
+  - A column with nothing to say is `-`.
+- **A request.** An assistant line with a `message.usage` object, unless its model is `<synthetic>`. Its id is `message.id`, else `requestId`, else `uuid`, and a repeated id counts once. A line that is not JSON is skipped.
+- **Tokens.** With `w` the `cache_creation_input_tokens`: when `usage.cache_creation` is an object, `write_5m` is its `ephemeral_5m_input_tokens` and `write_1h` is what is left of `w`; otherwise all of `w` is `write_5m`. A request's context is its input, cache reads, and `w`.
+- **A rewrite.** A request after the first that wrote at least 20,000 tokens while reading under half the previous request's context from the cache.
+- **Starts.** A user line whose content is a string counts when it is `isMeta` with origin kind `coordinator` (the starter resuming the agent), or when it is not `isMeta`, not a compact summary, and has no origin kind or `human`. Reminders, task notifications, and a compacted context's summary count nothing.
+- **Notices.** A line whose origin kind marks a background task notice and whose `<summary>` ends `is waiting on its own background work`. Claude Code writes it as a user line or as a queued attachment, and both count.
+- **Sums.** The tripwire's averages, the session's spend, and the price lines use the exact costs, so rounding a row never moves a trip.
+- **The audit.** `/audit-implement-epic` reads both forms by column name. A version-58 row's new columns read `-`, its cost the cents as written. An agents table lacking a column the audit reads is malformed.
+
 ## Blocks in the epic
 
 Only bounded blocks live in the epic body. A checkpoint rewrites only these blocks, keeps every other byte, and proves the write keeps the shared description contract with `/epic`'s proposal block (`check_shared_description_write`, writer `ImplementEpic`).
@@ -126,9 +146,9 @@ Only bounded blocks live in the epic body. A checkpoint rewrites only these bloc
 | `plan` | body | the Plan table: `Step \| Status \| Issue \| Blocked by \| What`, each row after its blockers, no dropped step |
 | `state` | body | the state, waiting, found, and moved tables as fenced `state.tsv`, `waiting.tsv`, `found.tsv`, `moved.tsv` blocks, plus a `Skill steps: none` line when set |
 | `continuation` | body | the last session's `continue.md`; removed when the epic closes |
-| `timeline` | comment per session | the session's step logs |
+| `timeline` | comment per session | the session's step logs (see [Timeline](#timeline)) |
 | `anomalies` | comment per session | the session's `anomalies.md` |
-| `costs` | comment per session | the loop driver's row (key `<session key>`), the session's agent rows (key `<session key>.<n>`), driver lines, the session agent's `context <tokens> <ok\|over>` line, under protocol 2 the `prices read <YYYY-MM-DD>` line, and the price lines (`spend`, `finished`, `started`, `skills`, `tripwire`) when the checkpoint priced the tripwire |
+| `costs` | comment per session | the loop driver's row (key `<session key>`), the session's agent rows (key `<session key>.<n>`), driver lines, the session agent's `context <tokens> <ok\|over>` line, under protocol 2 the `prices read <YYYY-MM-DD>` line, and the price lines (`spend`, `finished`, `started`, `skills`, `tripwire`) when the checkpoint priced the tripwire; under protocol 2 the rows are `table agents` and every part is separated by a blank line (see [Agent cost rows](#agent-cost-rows)) |
 
 Each per-session comment starts with `<!-- implement-epic:<name>:<session key> -->`, holds its text in a fence longer than any backtick run inside it, is edited in place at each checkpoint, and continues in `<!-- implement-epic:<name>:<session key>:2 -->` and so on. Round files on PRs are trusted from any account with write access, so a run can change operator or token (section 4.5). The per-session epic comments are matched by marker among comments by accounts with write access on GitHub; on GitLab, where larch reads no group membership, only the run account's epic notes count. Both rules fail closed. The first checkpoint replaces the plan's own first table whose first column is `Step`.
 
@@ -176,6 +196,71 @@ A reformat step's issue holds one fenced `reformat` block of plain-word commands
 
 `clone --run <run> --step <step> [--prs <PR>[,<PR>...]] [--branch <name>]` gives one agent a fresh clone of a step in `<run>/steps/<step>/clones/<step>-<n>`, `n` the first number whose directory does not exist. The directory is claimed by creating it exclusively, so concurrent calls never share one, and `clone` never reuses or removes a clone; `clean` deletes it once the step merges. The step's PRs are its `mr` column, or `--prs` (change references of the run's forge). Each unmerged PR's branch is read from its source project, the fork for a fork PR; an unmerged PR whose source project the forge cannot name, as for a deleted fork, is refused with exit 1 before anything is cloned. The clone is of the last unmerged PR's source project, else the last PR's project, else the issue's; a step with no issue is refused. It is checked out at the last unmerged PR's branch, or with none at the project's default branch or `--branch`. Every other unmerged PR's branch is a local branch: tracking `origin` when its source project is the cloned project, else fetched untracked from a remote `project-<n>`, `n` counting the other projects in order of appearance, since git refuses some project names, such as `<owner>/x.lock`, as remote names. One branch name in two projects is refused, since a clone holds one. A merged PR is never fetched, and a PR closed without merging counts as unmerged. The output is tab-separated: `cloned <dir> <commit>`, then `pr <PR> <branch> <target> <head>` per PR in order, the head the clone's own and `-` for a merged PR.
 
+## Child issues and the epic's end
+
+Under protocol 2 (#9167), `step`, `checkpoint`, `sync`, and `finish` change as below. Under protocol 1 they take, print, and decide what they did before, and `done` is an unknown operation.
+
+- **`step --run <run> done <step> <why>`.** It moves a `todo` or `doing` step whose issue's Done-when holds with no PR to `done`. It is refused for a step with no issue (`close` is for those), a step with its own PR (it closes by `close` once that merges), and a blank or multi-line why. In order, it logs `note: done with no PR: <why>` in the step's log unless that text is there already, writes the state, sets the issue's status, posts `Step <step> is done with no PR or review of its own: its Done-when holds with no change to make. <why> (/implement-epic)` on the issue unless a comment with exactly that body is there, and closes the issue Done once every step sharing it is finished, else prints `kept <issue> <steps>`. A retry after a failure finds the step `done` and repeats nothing done already. No review is recorded: `mr`, `head`, and `review` stay `-`.
+- **Status.** An issue is To do while its steps haven't begun, In progress once one has begun or has a PR, and closed once all are finished: Done when one of them is `done`, won't-do when all are `dropped`.
+- **`reopen --run <run> --person <step>`.** It carries out the operator's answer to the checkpoint's question about an issue a person or a direct push closed while its step was unfinished. It is refused without `--person`, for a step with no issue, and for a `merged`, `done`, or `dropped` step. An open issue prints `open <issue>`. Otherwise it reopens the issue with `Reopened on the operator's word: step <step> of the epic is <state>; it was closed by <login or ->.`, sets the status its steps want, settles that question when it is on the waiting list, and prints `reopened <issue> <login or ->` and `status <issue> <status>`. `reopen` is a new command, so it works under either protocol.
+- **Who closed it.** `RunForge::closed_by` gives a person's or a push's close with the closer's login when the forge names one: the actor of GitHub's last `closed` event, the `user.username` of GitLab's last closing state event.
+- **Counts.** The child line stays `children <count> <done> <in progress> <to do> <other> <no step's>`. `done` is a child closed as completed or open with a Done status; `in progress` and `to do` go by status; `other` is a child closed as won't-do or a duplicate, or with any other status; `no step's` counts every child, open or closed, that no step works. An `Issue` carries how it ended: on GitHub a closed issue's `state_reason` (`completed` or none is done, `not_planned` and `duplicate` are other) and an open issue's Done title prefix; on GitLab the status widget (Done is done, Won't do and Duplicate are other), else the lifecycle label, and a closed issue with no status or label is done.
+- **The child limit.** `RunForge::add_child` refuses an epic at the forge's limit of children with `FailureKind::ChildLimit`. GitHub allows 100 sub-issues: its binding reads the parent after a refused add and gives the child limit when its `sub_issues_summary.total` is 100 or more. GitLab has no such limit and never gives it. When a found row's issue is refused that way, the sync sets its `adopt` to `no: child limit`, posts `Filed during this run and not a child: the epic is at the forge's limit of children. <issue>` on the epic under the marker line `<!-- implement-epic:unadopted:<issue> -->` unless a comment of the run's account carries it, prints `differs <step> <issue> not adopted: child limit`, and asks nothing. Each later sync prints `unadopted <issue> child limit` and tries no add. Any other refusal, and a plan step's issue refused for the limit, keep `adopt` at `-` and ask as before, so the add is tried again.
+- **`finish`.** With anything open it prints, one per line, `open step <step> <state>` for each step neither `done` nor `dropped`, `open child <issue> <status>` for each open child, and `open waiting <kind> <ref> <holds>` for each waiting row, then exits 1 and closes nothing, whether or not the epic is closed already. With nothing open it prints `closed <epic>`, or `already-closed <epic>` for an epic closed already, then writes the summary.
+- **The continuation.** A checkpoint that reads the epic closed drops the continuation block and prints `continuation dropped`, with or without `--epic-closed`.
+
+## Timeline
+
+A step's `log.md` (and the run's own) is the only record of what happened inside a step once the run directory is gone, and an audit computes phase durations, review rounds, pipeline and lock waits, conflicts and context growth from it. This section is the one place its grammar is written down; `larch-core`'s `implement_epic::timeline` module is the one place it is coded. Every larch writer formats a fixed form with that module, `log` checks with it, and readers parse with it.
+
+**Protocols.** Under protocol 1, `log` takes version 58's eleven phases (`start handback wait pipeline escalate agreed merged end note ask answer`) and any text, and larch's own writers keep version 58's wording. The rules below are protocol 2's.
+
+**The line.** Every line is `- <YYYY-MM-DDTHH:MM:SSZ> <phase>: <text>`, UTC to the second, the text one line, not empty, tabs made spaces. `log --run <r> --step <s> --phase <p> --text <t>` writes it, and refuses (exit 1) a phase outside the list below, naming the phases, and a text that breaks its form, naming the form expected.
+
+**The phases:** `start handback wait pipeline risk review triage discuss settled decided escalate agreed merged end note ask answer`.
+
+**Phases whose text has a fixed form.** A PR is written as larch writes a PR reference for the forge (`acme/widgets#12` on GitHub, `acme/widgets!12` on GitLab); heads and commits are 40-hex SHAs; `<n>` and `<k>` are whole numbers.
+
+| Phase | Text |
+|---|---|
+| `start` | the agent's description, `<step> <role>[ <n>]` (`s4 own 2`) |
+| `wait` | `<PR> <head>`: a CI wait starting on that head, whoever waits |
+| `pipeline` | the CI wait's first line as `ci-wait` prints it, then the head it ran on: `<verdict> <status> <url> <seconds or -> <head>`, the seconds `-` when the forge reports none, or `none - - - <head>` |
+| `risk` | `<easy\|moderate\|hard\|risky> <reason>` |
+| `review` | `<round> ran <clis> failed <clis or ->`, the CLIs comma-separated (`codex`, `cursor`, `opus`, `fable`), a stand-in written `<stand-in> for <cli>` (`opus for codex`) |
+| `triage` | `<round> accepted <n> contested <n>` |
+| `discuss` | `<round>-<k> parties <parties>`, the parties comma-separated |
+| `settled` | the settle command's `settled` line: `settled accepted <a> agreed <g> majority <j> tie <t> dropped <d> open <o>` |
+| `decided` | `<round> <finding number> <why>` |
+| `agreed` | `<heads> rounds <n> blocking <n> other <n> capped <n> decided_alone <n>`, heads comma-separated in the step's PR order |
+| `merged` | `<PR> <merge commit>` |
+| `ask` | `<q> holds <steps or ->: <question>` |
+| `answer` | `<q> holds <steps or ->`, then `; lifts <PR> at <head>` when the settle lifted a PR's approval, then `: <the operator's answer>` when one was recorded (a lift taken on a standing grant writes `by the operator's standing grant <g>: <words>` as that answer) |
+
+`handback`, `escalate`, `end` and plain `note` text is free.
+
+**Notes with a fixed form.** A `note` whose text starts with one of these prefixes must follow its form, so `note: pushed the fix` is refused while `note: looked at the CI config` is free.
+
+| Note | Form | Written by |
+|---|---|---|
+| a push | `pushed <sha>: <what>` | the owner, at each commit it pushes |
+| a check run | `ran <target>: <result>` | the owner, at each local check |
+| a context reading | `context <go-on\|fixer\|hand-back> <tokens> <requests>: <description>` | `context` with a run and a step |
+| a successor's reason | `own <n>: <reason>`, `<n>` the new owner's number, `<reason>` starting with `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other` | `brief` when given a `why=` |
+| a lock request | `landing: asks for the lock of <project> as <owner\|reformat\|driver>, asked <time>, process <pid>` | `land` |
+| a lock wait | `landing: waits for the lock of <project>, held by <step> of <epic>`, and every 300 s `landing: still waits for the lock of <project>, held by <step> of <epic>, after <n>s` | `land` |
+| a lock taken | `landing: takes the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s` | `land` |
+| a lock given up | `landing: gives up the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s: <stopped by HUP\|INT\|TERM or exit <status>>` | `land` |
+| a lock taken over | `landing: takes over the lock of <project> from <step> of <epic>, whose process <pid> is gone` | `land` |
+| a conflict | `landing: ends conflict <PR>: <why>` | `land` |
+| a rows merge | `rows: clean; merged <paths or ->` or `rows: conflicts <paths>; merged <paths or ->` | `rows` |
+
+In a `rows:` note each path is percent-encoded (`%` as `%25`, space `%20`, tab `%09`, `;` `%3B`, a path that is `-` alone `%2D`) and paths are space-separated, so a path with blanks keeps its bounds. `<time>` is UTC to the second and `<n>` whole seconds. The ask, take and give-up notes of one request share `<project>`, `<waiter>`, `<time>` and `<pid>`, so a reader pairs them, and a retry in the same second is another request because its process differs; a wait note belongs to the request it follows.
+
+**Today's writers under protocol 2.** `land` writes its CI wait as `wait: <PR> <head>` (protocol 1: `CI on <PR> <head>`) and its wait for a project's lock as the lock-wait notes (protocol 1: `wait: landing lock held by <pid> <step> of <epic>` every 300 s), so a `wait` line always means CI and a reader can time a pipeline from it. Its `merged` line is `<PR> <merge commit>` under both. The other writers of these forms use the module as they arrive.
+
+**The timeline comment.** Each checkpoint copies the run's log under `### run` and every step's log under `### <step>`, without filtering: a line not of the line's form (one written by hand) is copied as is, and a reader reports it as a fault. A heading of more than one word (no step name holds a space) opens a section of another kind, such as `### skill steps` with its fenced tables; the timeline reader passes over its lines to the next heading, and the section's own reader reads it.
+
 ## Same change
 
 A head that a forge update or a merge-in left after review lands without a new review only when it makes the reviewed change. Protocol 1 compares, per path, the added and removed lines as unordered sets. Protocol 2 compares a change's identity (#9147), built by `RunForge::change_identity` against the head's merge base with the target branch, a given commit, or a merged PR's recorded base commit.
@@ -220,7 +305,7 @@ These calls and rules exist for protocol 2's landing (#9138), which wires them i
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 
