@@ -10,17 +10,20 @@ pub enum VendorSessionVendor {
     Codex,
     /// Cursor chat-id resume.
     Cursor,
+    /// Claude session UUID resume.
+    Claude,
 }
 
 impl VendorSessionVendor {
     /// Parse a vendor key accepted by session handles.
     ///
     /// # Errors
-    /// Rejects vendors other than `codex` and `cursor`.
+    /// Rejects vendors other than `codex`, `cursor` and `claude`.
     pub fn parse(vendor: &str) -> Result<Self, VendorSessionError> {
         match vendor {
             "codex" => Ok(Self::Codex),
             "cursor" => Ok(Self::Cursor),
+            "claude" => Ok(Self::Claude),
             _ => Err(VendorSessionError {
                 kind: VendorSessionErrorKind::UnsupportedVendor,
             }),
@@ -33,6 +36,7 @@ impl VendorSessionVendor {
         match self {
             Self::Codex => "codex",
             Self::Cursor => "cursor",
+            Self::Claude => "claude",
         }
     }
 }
@@ -49,7 +53,7 @@ impl VendorSessionHandle {
     ///
     /// # Errors
     /// Rejects unsupported vendors, empty or whitespace-bearing ids, control
-    /// characters, flag-like ids, non-UUID Codex ids, and invalid Cursor ids.
+    /// characters, flag-like ids, non-UUID Codex or Claude ids, and invalid Cursor ids.
     pub fn create(vendor: &str, session_id: &str) -> Result<Self, VendorSessionError> {
         let typed = VendorSessionVendor::parse(vendor)?;
         validate_session_id(typed, session_id)?;
@@ -89,7 +93,7 @@ impl VendorSessionError {
 /// Categories of session-handle rejection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VendorSessionErrorKind {
-    /// Vendor is not `codex` or `cursor`.
+    /// Vendor is not `codex`, `cursor` or `claude`.
     UnsupportedVendor,
     /// Session id failed structural validation.
     InvalidSessionId,
@@ -129,7 +133,9 @@ fn validate_session_id(
         });
     }
     let ok = match vendor {
-        VendorSessionVendor::Codex => codex_session_uuid_re().is_match(session_id),
+        VendorSessionVendor::Codex | VendorSessionVendor::Claude => {
+            codex_session_uuid_re().is_match(session_id)
+        }
         VendorSessionVendor::Cursor => session_id_re().is_match(session_id),
     };
     if ok {
