@@ -3,8 +3,8 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SplitArgs,
-    StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SettleArgs,
+    SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     finding, read_file,
 };
@@ -18,7 +18,7 @@ use larch_core::implement_epic::{
         v2::{OwnerHandbackV2, parse_owner_v2, record_owner_v2},
     },
     ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
-    reports, risk, rounds, scheduler, skill_step,
+    reports, risk, rounds, scheduler, settle as tally, skill_step,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
         project_of, reference_parts, reference_step,
@@ -40,7 +40,12 @@ pub fn draft(args: &DraftArgs) -> Verb {
             .collect();
         let no_skill_steps = args.no_skill_steps || draft::declares_no_skill_steps(&view.body);
         let protocol = run.protocol()?;
-        let has_state = blocks::read_state(&view.body, protocol)?.is_some();
+        let body = if protocol == 2 {
+            blocks::parts::unfold(forge, &epic, &view.body).await?
+        } else {
+            view.body.clone()
+        };
+        let has_state = blocks::read_state(&body, protocol)?.is_some();
         let mut lines: Vec<String> = chores
             .iter()
             .map(|issue| format!("chore-child {issue}"))
@@ -960,6 +965,24 @@ pub fn round(dir: &Path) -> Verb {
     Ok(Outcome::ok(vec![
         rounds::next_round(names.iter().map(String::as_str)).to_string(),
     ]))
+}
+
+/// `settle` (#9185): read the round's triage, findings and vote files in
+/// one scan of the step directory, then tally them.
+pub fn settle(args: &SettleArgs) -> Verb {
+    let mut files = BTreeMap::new();
+    for entry in
+        fs::read_dir(&args.dir).map_err(|error| format!("{}: {error}", args.dir.display()))?
+    {
+        let entry = entry.map_err(|error| format!("{}: {error}", args.dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if tally::reads(&name) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            files.insert(name, read_file(&entry.path())?);
+        }
+    }
+    tally::settle(args.round, &files)
+        .map(Outcome::ok)
+        .map_err(|faults| faults.join("; "))
 }
 
 fn first_pr(run: &Run, step: &str) -> Result<String, String> {

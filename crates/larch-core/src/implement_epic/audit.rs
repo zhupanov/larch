@@ -33,15 +33,11 @@ pub use super::timeline::{Entry, parse_timeline};
 use std::collections::BTreeMap;
 
 /// Whether `text` is a session key: the compact UTC time its run started,
-/// `YYYYMMDDTHHMMSSZ`.
+/// `YYYYMMDDTHHMMSSZ`, or a protocol-2 session id, that time with `-` and
+/// four lowercase hex digits (#9157).
 #[must_use]
 pub fn is_session_key(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() == 16
-        && bytes[..8].iter().all(u8::is_ascii_digit)
-        && bytes[8] == b'T'
-        && bytes[9..15].iter().all(u8::is_ascii_digit)
-        && bytes[15] == b'Z'
+    super::ledger::is_start_key(text) || super::ledger::is_session_id(text)
 }
 
 /// The citation id of one session block: `<name>:<key>`, the marker's own words.

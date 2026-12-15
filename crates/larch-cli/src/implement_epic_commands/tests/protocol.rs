@@ -95,6 +95,8 @@ mod protocol_tests {
             session: 2,
             protocol,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         }
     }
 
@@ -136,6 +138,8 @@ mod protocol_tests {
                 session: 1,
                 protocol: 2,
                 transcript: None,
+                session_id: None,
+                loop_dir: None,
             }))
             .contains(&"state none".to_owned()),
             "an epic with no state block may start under protocol 2"

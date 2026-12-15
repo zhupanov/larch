@@ -591,6 +591,13 @@ pub trait RunForge: Send + Sync {
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String>;
     fn edit_comment<'a>(&'a self, target: &'a str, id: &'a str, body: &'a str)
     -> RunFuture<'a, ()>;
+    /// One comment of the epic `target` by its decimal id, with its author;
+    /// `None` when the epic has no such comment. GitHub reads the issue
+    /// comment in the epic's repository, GitLab the group epic's note.
+    fn read_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, Option<Comment>>;
+    /// Delete one comment of the epic `target`: on GitHub the issue comment,
+    /// on GitLab the group epic's note (by global or decimal id).
+    fn delete_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, ()>;
     fn read_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ChangeRequest>;
     /// The open change from `branch`, if any.
     fn find_change<'a>(
@@ -806,6 +813,14 @@ macro_rules! impl_run_forge {
 
             fn edit_comment<'a>(&'a self, target: &'a str, id: &'a str, body: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
                 Box::pin(self.edit_comment(target, id, body))
+            }
+
+            fn read_comment<'a>(&'a self, target: &'a str, id: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::Comment>> {
+                Box::pin(self.read_comment(target, id))
+            }
+
+            fn delete_comment<'a>(&'a self, target: &'a str, id: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.delete_comment(target, id))
             }
 
             fn read_change<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::ChangeRequest> {

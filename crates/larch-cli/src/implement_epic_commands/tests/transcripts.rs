@@ -72,6 +72,8 @@ mod transcript_tests {
             number: 1,
             transcript: transcript.display().to_string(),
             transcript_id: ID.to_owned(),
+            loop_id: None,
+            launched: None,
             agents: Vec::new(),
         }
     }
@@ -106,28 +108,6 @@ mod transcript_tests {
         );
         assert_eq!(driver_transcript(None), Ok(transcript.clone()));
         assert_eq!(driver_transcript(Some(&transcript)), Ok(transcript.clone()));
-
-        // Passed to the session: a line, and the brief's `{{transcript}}`.
-        let dir = world.scratch().join("loop");
-        fs::create_dir_all(&dir).expect("loop");
-        let printed = prepare(
-            &dir,
-            2,
-            "o/r#1",
-            Some(&transcript),
-            None,
-            "steps none",
-            "Session {{session}} reads {{transcript}}.\n",
-            &dir,
-        )
-        .expect("prepare");
-        assert_eq!(printed.len(), 10, "{printed:?}");
-        assert_eq!(printed[8], format!("transcript {}", transcript.display()));
-        assert!(printed[9].starts_with("prompt "), "{printed:?}");
-        assert_eq!(
-            fs::read_to_string(dir.join("session-1-brief.md")).expect("brief"),
-            format!("Session 1 reads {}.\n", transcript.display())
-        );
     }
 
     #[test]
@@ -155,6 +135,8 @@ mod transcript_tests {
             session: 1,
             protocol: 2,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         });
         assert_eq!(refused, Err(NONE.to_owned()));
         assert!(!world.scratch().join("two").exists());
@@ -218,6 +200,8 @@ mod transcript_tests {
             session: 1,
             protocol: 2,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         }));
         let run = PathBuf::from(started[0].strip_prefix("run ").expect("run"));
         let written = fs::read_to_string(run.join("transcript")).expect("transcript file");
@@ -239,100 +223,25 @@ mod transcript_tests {
         assert_eq!(bound.agents, ["right"]);
     }
 
+    /// Protocol 1 numbers from the ledger alone.
     #[test]
-    fn a_new_session_number_passes_every_session_in_the_transcript() {
+    fn protocol_one_numbers_from_the_ledger_alone() {
         let world = world(ForgeKind::GitHub);
         let transcript = world.claude_session(ID);
-        let session_dir = transcript.with_extension("");
-        agent(&session_dir, "a", "session 1");
-        agent(&session_dir, "b", "session 3");
-        agent(&session_dir, "c", "9150 own");
-        let dir = world.scratch().join("loop");
-        fs::create_dir_all(&dir).expect("loop");
-        fs::write(dir.join("sessions"), "1\n").expect("ledger");
-        let template = "Session {{session}}.\n";
-        let printed = prepare(
-            &dir,
-            2,
-            "o/r#1",
-            Some(&transcript),
-            None,
-            "steps none",
-            template,
-            &dir,
-        )
-        .expect("prepare");
-        assert_eq!(printed[2], "session 4", "{printed:?}");
-        assert_eq!(
-            fs::read_to_string(dir.join("sessions")).expect("ledger"),
-            "1\n4\n"
-        );
-
-        // Protocol 1 numbers from the ledger alone.
+        agent(&transcript.with_extension(""), "b", "session 3");
         let old = world.scratch().join("old");
         fs::create_dir_all(&old).expect("old");
         fs::write(old.join("sessions"), "1\n").expect("ledger");
-        let printed =
-            prepare(&old, 1, "o/r#1", None, None, "steps none", template, &old).expect("prepare");
+        let printed = prepare(
+            &old,
+            "o/r#1",
+            None,
+            "steps none",
+            "Session {{session}}.\n",
+            &old,
+        )
+        .expect("prepare");
         assert_eq!(printed[1], "session 2", "{printed:?}");
-    }
-
-    #[test]
-    fn a_jumped_session_number_keeps_the_given_continuation_and_the_last_spend() {
-        let world = world(ForgeKind::GitHub);
-        let transcript = world.claude_session(ID);
-        let session_dir = transcript.with_extension("");
-        for (id, number) in [("a", 1), ("b", 2), ("c", 3)] {
-            agent(&session_dir, id, &format!("session {number}"));
-        }
-        let template = "Session {{session}}.\n";
-        let given = world.scratch().join("continuation.md");
-
-        // An empty ledger is this loop's first pass, whatever the number.
-        let first = world.scratch().join("first");
-        fs::create_dir_all(&first).expect("first");
-        fs::write(first.join("next-continuation"), "epic\n").expect("next");
-        let printed = prepare(
-            &first,
-            2,
-            "o/r#1",
-            Some(&transcript),
-            Some(&given),
-            "steps none",
-            template,
-            &first,
-        )
-        .expect("prepare");
-        assert_eq!(printed[2], "session 4", "{printed:?}");
-        assert_eq!(
-            printed[3],
-            format!("continuation {}", given.display()),
-            "{printed:?}"
-        );
-
-        // The spend comes from this loop's last session, not the number below.
-        let later = world.scratch().join("later");
-        fs::create_dir_all(&later).expect("later");
-        fs::write(later.join("sessions"), "1\n").expect("ledger");
-        fs::write(
-            later.join("session-1.md"),
-            "spend 12.50\nfinished 2\nstarted 3\n",
-        )
-        .expect("hand-back");
-        let printed = prepare(
-            &later,
-            2,
-            "o/r#1",
-            Some(&transcript),
-            Some(&given),
-            "steps none",
-            template,
-            &later,
-        )
-        .expect("prepare");
-        assert_eq!(printed[2], "session 4", "{printed:?}");
-        assert_eq!(printed[3], "continuation epic", "{printed:?}");
-        assert_eq!(printed[6], "spend 12.50 2 3", "{printed:?}");
     }
 
     fn priced_refusal(world: &World, transcript: &Path) -> String {
