@@ -38,7 +38,7 @@ mod panel_pins_tests {
         let pins = table("review\tcodex\tgpt-6.3-astra\thigh\ncheck\tcodex\tgpt-6.1-astra\tlow\ndiscuss\tcodex\tgpt-6.3-astra\thigh\n")
             .expect("pins");
         assert_eq!(pins.models(Cli::Codex), ["gpt-6.3-astra", "gpt-6.1-astra"]);
-        assert!(pins.models(Cli::Cursor).is_empty());
+        assert_eq!(pins.models(Cli::Cursor), Vec::<String>::new());
         assert_eq!(
             pins.pin(Role::Check, Cli::Codex)
                 .map(|pin| pin.effort.as_deref()),
@@ -73,7 +73,7 @@ mod panel_pins_tests {
         );
         assert!(table("review\tcursor\tcomposer-2.5-fast\t-\n").is_err());
         assert!(table("review\tcursor\tcomposer-2.5\t-\textra\n").is_err());
-        assert!(table("").expect("a header alone").pins().is_empty());
+        assert_eq!(table("").expect("a header alone").pins(), &[] as &[Pin]);
     }
 
     #[test]
@@ -113,7 +113,10 @@ mod panel_pins_tests {
             ),
             Vec::<String>::new()
         );
-        assert!(newer_models(&strings(&["composer-2.5"]), &listed).is_empty());
+        assert_eq!(
+            newer_models(&strings(&["composer-2.5"]), &listed),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
