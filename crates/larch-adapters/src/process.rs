@@ -29,7 +29,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
-    task::JoinHandle,
+    task::{AbortHandle, JoinHandle},
     time,
 };
 
@@ -287,6 +287,7 @@ impl TokioProcessRunner {
                 ));
             }
         };
+        let deadline = time::Instant::now() + request.timeout();
         let streams = match Captures::start(&mut child, &request) {
             Ok(streams) => streams,
             Err(error) => {
@@ -305,7 +306,7 @@ impl TokioProcessRunner {
             }
         };
         let wait = wait_for_child(&mut child, &request, cancellation).await;
-        let (status, interrupted) = match wait {
+        let (status, mut interrupted) = match wait {
             Ok(result) => result,
             Err(error) => {
                 streams.abort().await;
@@ -313,10 +314,19 @@ impl TokioProcessRunner {
                 return Err(error);
             }
         };
-        let captured_pair = match streams.finish().await {
+        let (finished, cut_off) = finish_streams(&mut child, streams, &request, deadline).await;
+        if cut_off {
+            interrupted = interrupted.or(Some(ProcessErrorKind::TimedOut));
+        }
+        let captured_pair = match finished {
             Ok(captured) => captured,
             Err(error) => {
-                self.observe(ProcessEventKind::Failed, &request, None);
+                let event = if cut_off {
+                    ProcessEventKind::TimedOut
+                } else {
+                    ProcessEventKind::Failed
+                };
+                self.observe(event, &request, None);
                 return Err(error);
             }
         };
@@ -865,6 +875,56 @@ impl Captures {
         self.stderr.abort();
         let _results = tokio::join!(self.stdin, self.stdout, self.stderr);
     }
+
+    fn abort_handles(&self) -> [AbortHandle; 3] {
+        [
+            self.stdin.abort_handle(),
+            self.stdout.abort_handle(),
+            self.stderr.abort_handle(),
+        ]
+    }
+}
+
+/// Wait for the child's pipes to close, at most until `deadline`.
+///
+/// A process the leader left behind can hold a pipe open after the leader
+/// exits, so the deadline bounds this wait too. Past it the leader's process
+/// group, which lives while any member does, gets TERM, then KILL after the
+/// grace. Pipes still open after one more grace are abandoned. The flag says
+/// whether the deadline cut the wait off.
+async fn finish_streams(
+    child: &mut OwnedChild,
+    streams: Captures,
+    request: &ProcessRequest,
+    deadline: time::Instant,
+) -> (Result<CapturedPair, ProcessError>, bool) {
+    let aborts = streams.abort_handles();
+    let finish = streams.finish();
+    tokio::pin!(finish);
+    if let Ok(finished) = time::timeout_at(deadline, &mut finish).await {
+        return (finished, false);
+    }
+    // Signals are best effort: the bounded waits below decide the outcome.
+    let _term = child.request_shutdown();
+    let graceful = time::timeout(request.shutdown_grace(), &mut finish).await;
+    let _kill = child.force_kill();
+    if let Ok(finished) = graceful {
+        return (finished, true);
+    }
+    if let Ok(finished) = time::timeout(request.shutdown_grace(), &mut finish).await {
+        return (finished, true);
+    }
+    for abort in aborts {
+        abort.abort();
+    }
+    (
+        Err(ProcessError::new(
+            ProcessErrorKind::TimedOut,
+            interruption_message(ProcessErrorKind::TimedOut),
+            None,
+        )),
+        true,
+    )
 }
 
 async fn write_input(mut stdin: ChildStdin, input: Vec<u8>) -> io::Result<()> {

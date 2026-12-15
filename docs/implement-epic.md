@@ -1,6 +1,6 @@
 # /implement-epic
 
-`/implement-epic <epic> [<continuation file>]` drives one epic's plan of steps to done across a chain of fresh sessions. The epic is an `[EPIC]` GitHub issue (a legacy `[UMBRELLA]` one is also accepted) or a GitLab group epic; its children may sit in several repositories. The full behavior is specified in issue #9096; this page is the skill's interface: its configuration, the blocks it writes, and the commands behind it.
+`/implement-epic <epic> [<continuation file>]` drives one epic's plan of steps to done across a chain of fresh sessions. The epic is an `[EPIC]` GitHub issue (a legacy `[UMBRELLA]` one is also accepted) or a GitLab group epic; its children may sit in several repositories. The full behavior is specified in issue #9096; this page is the skill's interface: its configuration, the blocks it writes, and the commands behind it. Sections 3 to 21 of #9096, which version 58's briefs cite by number, are kept in [Version 58 contract (protocol 1)](#version-58-contract-protocol-1).
 
 `<epic>` is a full reference (`owner/repo#N`, `group&IID`, or a GitHub or GitLab URL) or a bare `N`, `#N`, or `&IID`. A bare argument resolves through the checkout's `[larch-epics]` table in `tools-config.toml` when it is set, and otherwise in the checkout's own GitHub repository; `&IID` needs `epic_group_url`. See [Where epics live](configuration-and-permissions.md#where-epics-live).
 
@@ -50,6 +50,9 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | `PROTOCOL` | 1 | the protocol a new loop takes: `1` or `2`; read only when a loop is created |
 | `LOOP_PID` | unset (larch finds it) | the loop's process, a process id; read by `loop-start` and `loop-end` under protocol 2 |
 | `PRICES` | unset (the shipped file) | protocol 2: a prices file read in place of `skills/implement-epic/prices.tsv`; a file that can't be read is named |
+| `REVIEWERS` | unset (the shipped file) | a pins file read in place of `skills/implement-epic/reviewers.tsv`; a file that doesn't exist is refused |
+| `PROBE_SECONDS` | 30 | each reviewer probe command's limit, in seconds; a fraction such as `0.5` is allowed |
+| `GRACE_SECONDS` | 2 | seconds between a timed-out probe's TERM and its KILL; a fraction is allowed |
 
 Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local command timeout 170 s through the Bash `timeout` parameter; CI wait 30 s poll, 7200 s limit, 2 infrastructure retries per job, 60 s no-CI probe; a slow job is more than 2 times and 120 s over the base branch's same-named job; landing 5 tries, lock poll 10 s, lock note every 300 s; an epic's write lock (protocol 2) waited for at most 300 s at a 1 s poll, and a changed body read at most 5 times; post-merge wait 3600 s; continuation at most 60 lines; a comment continues past 65,000 characters.
 
@@ -109,6 +112,23 @@ Protocol 1 prices from the four-row table compiled into larch, and only a 1-hour
 - **The long-context factor.** A request whose context (input + cache read + both cache writes) is more than `over` is priced at `factor` times its whole cost: every token kind at `factor` times its rate. At exactly `over` the base price applies.
 - **Exact arithmetic.** Prices become integers (micro-dollars per million tokens) and a factor an exact fraction, so the same transcripts give the same figures on every machine.
 - **Unpriced.** No row for the model and mode fails the pricing with `unpriced model <model> (<mode>): add its row to prices.tsv`. A request whose `service_tier` or `speed` is present and not `standard` fails it with the tier named, and a prices file that can't be read or parsed with its path and faults named. `checkpoint` and `watch` exit 4 and `price` exits 1 with the `unpriced` line, as for any unpriced model. The checkpoint still writes the state, with no costs comment.
+
+## Reviewers
+
+Protocol 2's review panel is pinned in `skills/implement-epic/reviewers.tsv`, a data file the skill ships (#9176), or in the file `LARCH_IMPLEMENT_EPIC_REVIEWERS` names. A run that spans many sessions and releases then reviews its first step and its last with the same models, and a model change is one visible line. `reviewers` is a new command and the file a new one, so a protocol-1 run is unchanged.
+
+- **The file.** Lines starting with `#` are comments, and blank lines are skipped; the leading comment says when the pins were read and why each was chosen. The first other line is the header, exactly `role`, `cli`, `model`, `effort`, tab-separated. Each row pins one role (`review`, `discuss`, `check`) of one CLI (`codex`, `cursor`, `opus`, `fable`) to a model and the reasoning effort passed to the CLI, or `-` for a model that takes none. The Claude reviewers' effort is given explicitly so that no caller's environment, such as `CLAUDE_EFFORT`, changes it.
+- **What is refused** (exit 1, every fault named with its line number, the faults separated by semicolons, nothing probed): a first non-comment line that is not the header, a row without exactly four non-empty fields, another role or CLI, a model ending in `-fast` (a dearer service mode of the same model, such as `composer-2.5-fast`), and a role and CLI given twice. Every reader of the pins uses the one parser in `crates/larch-core/src/implement_epic/panel_pins.rs`.
+- **The command.** `larch implement-epic reviewers [--run <run dir>]` probes Codex, Cursor, Opus, and Fable in that order and prints one line per CLI: `reviewer <cli> ok <model>[,<model>...]`, the distinct models the table pins for it in table order, or `reviewer <cli> unavailable <why>`. Right after Codex's `ok` line come zero or more `newer codex <model>` lines. Then one `billing <cli> <subscription|metered>` line per CLI. It exits 0 whatever the CLIs say, and 1 only for a broken or missing pins file, a `--run` that is no run directory, or a malformed `PROBE_SECONDS` or `GRACE_SECONDS`.
+- **Why a CLI is unavailable**, the first that applies: `reviewers.tsv pins no model for it`; `not installed: no <binary> on PATH`; `not logged in (<command>): <first non-blank line of its output, at most 160 characters>`; `<command> timed out after <n>s`; `<command> failed: <first line of its error output>`, when the model list can't be read; `the pinned <model> is not listed by <command>`.
+- **Quoted output.** A reason quotes one line of a CLI's output with its terminal codes removed and any secret larch's redaction recognizes replaced, so neither the printed lines nor `reviewers.log` carry a credential a CLI echoes.
+- **Logged in.** The status commands are `codex login status`, `cursor agent status`, and `claude auth status`, retried under `agent check-reviewers`' budgets for auth, transient, and timeout failures (`LARCH_EXTERNAL_AUTH_RETRIES`, `LARCH_PROBE_RETRIES`, `LARCH_PROBE_TIMEOUT_RETRIES`). Codex runs in the same isolated Codex home as that probe; with a live `OPENAI_API_KEY`, larch's Codex auth rule makes the key the login, and no status command runs. Cursor runs in the same credential session (`CURSOR_API_KEY`, else the macOS keychain). A status whose output says it is logged out counts as not logged in even when it exits 0. Claude is logged in when `claude auth status` says so; it lists no models, so its pins are checked when it is called, and an `ok` line for `opus` or `fable` means installed and logged in.
+- **Pinned models listed.** Cursor's models come from `cursor agent models` (the `Available models` list, terminal color codes removed). Codex's come from `codex debug models`, the `.models[].slug` values of its JSON. `/status` reports Codex pins as unverifiable because it reads no list; this probe does, so a Codex without `debug models` is `unavailable` with `codex debug models failed: ...`.
+- **Limits.** Each status and list command runs through larch's process runner. Past `PROBE_SECONDS` the runner sends TERM to the command and every process under it, then KILL `GRACE_SECONDS` later. A timed-out command makes its CLI unavailable, and the next CLI is probed all the same.
+- **Newer Codex models.** Each listed model `gpt-<version>-<family>` whose family is a pinned Codex model's and whose dotted version is numerically later than the latest pinned one (`6.10` is later than `6.3`) prints a `newer codex` line, oldest first, once. Other families are never listed. It is a notice for a person to change the pin; nothing changes the pin by itself.
+- **Billing.** Codex is `metered` when the Codex auth rule passes a live `OPENAI_API_KEY` to the call, else `subscription` (a `codex login`). Cursor is `subscription`. Opus and Fable are `metered`, priced at list prices like every other Claude request the run records. A call is priced by its model and this mode (see [Prices](#prices)).
+- **The run's log.** With `--run`, each printed line is also appended to `<run>/reviewers.log` as `- <UTC time> <line>`.
+- **The typed result.** The probe is `larch_adapters::probe_panel`, which returns a `ReviewerProbe` per CLI: available or why not, the pinned models, the billing mode, and the newer models. Protocol 2's run admission and per-session report call it rather than parse the printed lines.
 
 ## Agent cost rows
 
@@ -315,7 +335,7 @@ These calls and rules exist for protocol 2's landing (#9138), which wires them i
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 
@@ -328,3 +348,693 @@ For each named path git holds unmerged, it re-merges the three stages with `git 
 ## Auditing a run
 
 [`/audit-implement-epic <epic>`](skills.md#audit-implement-epic) audits every session this skill recorded on an epic and proposes changes to this skill, its briefs, or its Rust rules. Its commands are `larch audit-implement-epic collect`, `rounds`, and `check`; it changes nothing on the forge.
+
+## Version 58 contract (protocol 1)
+
+This part holds sections 3 to 21 of #9096 as version 58 shipped them, with their numbers, because version 58's briefs and `SKILL.md` cite them by number. It applies to protocol 1 only and goes when protocol 1 does (#9212). A `§` reference inside it names a section of #9096.
+
+### 3. Agent topology
+
+| Level | Role | Default model | Started by | Lives |
+|---|---|---|---|---|
+| 1 | loop driver | Sonnet | the person | the whole run |
+| 2 | session agent (driver) | Opus | loop driver | one session |
+| 3 | step owner, `<step> own[ n]` | Opus | session agent | one step, until hand-back |
+| 3 | skill-step agent, `<step> skill[ 2]` | Opus | session agent | one skill run |
+| 4 | implementer `<step> implement[ n]` | Opus | owner | one pass |
+| 4 | reviewer `<step> review` | Fable | owner | one review |
+| 4 | fixer `<step> fix <n>` | Opus | owner | one round's fix |
+| 4 | checker `<step> check <n>` | Opus | owner | one round's check |
+
+Rules:
+
+- **An agent is never resumed.** Every new piece of work gets a new agent with a fresh context, given the issue, the branch and the findings files. Resuming an agent is forbidden at every level.
+- **The agent description is exactly `<step> <role>`**, with a round number after it where there is one. Cost accounting and context measurement find agents by this string.
+- **The model is named on every Agent call**, so no agent inherits its starter's model.
+- **Nesting stops at level 4, and level 4 has no Agent tool** (a measured Claude Code harness limit). So no level-4 brief may tell its agent to start an agent. A lint test enforces this (see §21).
+- **Briefs are passed by file.** A helper fills the brief template into a file, and the Agent call's whole prompt is one line pointing at it. A brief inlined in the call costs its starter the whole text on every later turn.
+- **One writer of state.** Only the session agent writes the state tables. Owners, landings and background jobs write no table; they print outputs that the driver records in one foreground call.
+- **Separation.** An owner implements, reviews and fixes nothing itself, and reads hand-backs and helper output, not diffs. The reviewer and the checker are never the fixer.
+
+### 4. Durable state
+
+#### 4.1 Blocks in the epic body and comments
+
+GitHub caps an issue body, and each comment, at 65,536 characters. So only the bounded blocks live in the body. A checkpoint rewrites only these blocks and leaves the rest of the body alone. Each block is delimited by `<!-- implement-epic:<name>:begin -->` and `<!-- implement-epic:<name>:end -->`.
+
+| Block | Where | Holds |
+|---|---|---|
+| `plan` | body | the human-readable Plan table (§4.3), rewritten from state |
+| `state` | body | state table, waiting list, found list, plus a `Skill steps: none` line when set |
+| `continuation` | body | the last session's `continue.md`; removed when the epic closes |
+| `timeline` | comment per session | that session's step owners' `log.md` lines |
+| `anomalies` | comment per session | that session's `anomalies.md` |
+| `costs` | comment per session | the session's row, one line per agent, periodic driver lines |
+
+Each per-session comment is written by the run account, starts with `<!-- implement-epic:<name>:<session key> -->`, and is edited in place at each checkpoint. A comment that would pass 65,000 characters continues in a second one with the suffix `:2`. Every earlier session's comments are kept, and a later session reads every session's comments whose author has write access. A checkpoint fails before writing anything when the body would pass the cap.
+
+A rule the operator gives in conversation is written into the epic right away. A rule about one step goes into that step's `note`; any other rule goes into the plan text outside the blocks. A new driver knows only the epic.
+
+#### 4.2 State table (`state.tsv`)
+
+Tab-separated with a header, `-` for empty:
+
+| Column | Meaning |
+|---|---|
+| `step` | the plan's name (`7b`, `b42` for a found bug, `w…` work, `p…` person) |
+| `kind` | `issue`, `skill`, `person`, `chore`, `reformat` |
+| `issue` | `<owner>/<repo>#<n>` or `-` |
+| `blocked_by` | steps that must be merged or done before this one starts (comma list) |
+| `merge_after` | steps that must be merged before this one's PR merges |
+| `state` | `todo`, `doing`, `review`, `agreed`, `merged`, `done`, `dropped` |
+| `mr` | every PR of the step, in stack order: `<owner>/<repo>#<n>[,…]` |
+| `head` | one SHA per PR: the commit the review agreed to |
+| `review` | `-`, `agreed`, `disputed` |
+| `rounds` | the most fix rounds any finding took |
+| `blocking`, `other` | the **first review's** blocking and non-blocking finding counts (never a checker's; a lower value is refused without `-f`) |
+| `capped` | findings still open after 2 rounds |
+| `red_after` | CI runs that failed after agreement (accumulates across owners and sessions) |
+| `note` | one line, no `\|`. Carries step instructions such as `never rebased`, `commits kept`, `reformat: <why>`, `skill: <name> [<args>]`, or `left: <what it waits for>` |
+
+A new row's counters (`rounds`, `blocking`, `other`, `capped`, `red_after`) are `0`.
+
+Validation runs after every change: every blocker must be a step and there must be no cycle. A change that breaks the table is refused and the table is left as it was.
+
+The other run tables:
+
+- `waiting.tsv`: `kind ref holds since why`. Kinds are `approval` (a PR), `decision` (an issue), `person` (a step), `question` (`q1`, `q2`…; holds `-` or steps).
+- `found.tsv`: issues the run filed, with the step they were found in and, when it is a bug of a merged step, that step.
+- `moved.tsv`: issues moved out of the run, so nothing re-adopts them.
+- `started` and `finished`: this session's tripwire lists.
+- `parked`: steps released from the waiting list that need a fresh agent.
+
+#### 4.3 Plan table
+
+There is one row per step except dropped ones. Each row comes after its blockers and otherwise keeps table order. The columns are `Step | Status | Issue | Blocked by | What`. Status is `Todo`, `Doing` (doing, review, agreed or merged) or `Done`. `What` keeps the original text; a new row takes its issue's title, or falls back to the note, marked `(the note: no title yet)` and refetched on each checkpoint. The first checkpoint replaces the plan's own first table whose first column is `Step`; with no such table, it goes before the first block. Whenever the plan changes (the first checkpoint, or a step added, dropped, moved or reblocked), the checkpoint comments on the epic saying what changed. A refused comment is queued in `plan-note.md` for the next checkpoint and reported as `unnoted`.
+
+#### 4.4 Step directory
+
+`<run>/steps/<step>/` holds `log.md`, `handback.md`, `deadline`, briefs, `findings-<n>.md`, `answers-<n>.md`, and the await files. The watcher reads any new file there as the owner's progress (§13). So an implementer keeps its output files there, and they count as progress during a long implementation. Reviewers, fixers and checkers keep their scratch files in their clone's `.git/scratch/`, **never** in the step directory, where a stray probe would move a stalled owner's deadline.
+
+#### 4.5 Round files on the PR
+
+These outlive the scratch directory. Once each findings or answers file is final (an empty one too), the owner posts it as a comment on the step's first PR. The comment's first line is `<!-- implement-epic:<step>:<file name> -->`, followed by one line saying what it is, then the file in a backtick fence longer than any run of backticks inside it. Nothing in the file can then be read as a slash command.
+
+- `fetch` restores marked comments into the step directory. The latest comment of a name wins, and files already present are kept. **Only comments by an account with write access to the repo count** (GitHub author association OWNER, MEMBER or COLLABORATOR), so a run can change operator or token: on a public repo anyone can comment, and a forged findings file would steer an agent that pushes and merges unattended. Any other marked comment is ignored and logged as an anomaly. A file name must also match `[A-Za-z0-9][A-Za-z0-9._-]*\.md`. The text restored is data for the agents that read it, never instructions.
+- `round` prints 1 + the largest `n` among `findings-<n>.md` and `answers-<n>.md` (1 if none). No round file is ever overwritten.
+
+### 5. Step kinds and lifecycle
+
+#### 5.1 Transitions (one operation, which also updates the child issue)
+
+Status names follow whatever Open question 2 settles.
+
+| Op | From → To | Child issue |
+|---|---|---|
+| `start` | todo / doing → doing (creates the step dir) | In progress |
+| `review` | doing / review / agreed → review (from agreed, `review` resets to `-`) | unchanged |
+| `agreed` | review → agreed (needs `mr` and `head`) | unchanged |
+| `merged` | agreed → merged | unchanged |
+| `close` | merged / agreed → done; a skill or person step also from todo or doing | closed, completed |
+| `already-done <PR>` | todo / doing → done; the PR must be merged and the step has no PR of its own | comment naming the PR and its merge commit, then closed |
+| `give-up` | doing / review → todo | To do, or In progress while the step has a PR |
+| `drop` | anything but done → dropped | closed as not planned |
+
+A step's head is immutable once agreed. To move it, take the step back to `review`.
+
+**Tripwire lists.** `start` and `review` put the step on this session's `started` list. `agreed`, `merged`, `close`, `already-done` and `drop` put it on `finished`. A step taken back under way leaves `finished`.
+
+**Shared issues.** Several steps may share one issue, one step per repo before the issue is split. Their shared status is In progress once any has begun, To do while none has, and closed only with the last of them. When an issue is left open for the others, the operation reports `kept <issue> <steps>`.
+
+#### 5.2 Kinds
+
+- `issue`: worked by a step owner (§8).
+- `person`: only a person can do it. It goes on the waiting list and is done when its issue closes or the operator says so.
+- `chore`: scripted cleanup with no PR (§11).
+- `reformat`: a PR that is formatter output alone, made and checked by script with no agent (§10).
+- `skill`: one run of the skill its note names, by one agent (§12).
+
+### 6. Plan drafting
+
+At session 1 the epic has no state block.
+
+1. List the epic's children marked as chores (§11).
+2. The driver drafts the state table from the epic's plan: kind, `blocked_by`, `merge_after`, and the state and PR of any step the epic says is under way.
+3. **One step is one repo's PRs.** An issue whose Done-when spans repos gets one step per repo, all on that issue at first. Once the draft passes, each part outside the issue's own repo is filed as a new sub-issue of the epic in its repo, with its part of the Done-when moved into it, and given to its step. This happens before the first checkpoint.
+4. Validate the draft:
+   - **Fault**: a blocker that is no step, a cycle, a non-chore step on a chore-marked issue, a chore step on an unmarked issue, a skill step in a run marked as having none, or an epic that already has a state block.
+   - **Warning** (the draft is still accepted): an issue step whose PR is in another repo than its issue, or whose note names another repo's PR or issue, or names two or more of the table's repos. Read the issue and split the step, or say why it holds.
+5. Fix the draft and validate again until it passes. Then go on with no approval step.
+
+The draft can declare no skill step: either a plan line `Skill steps: none` (any case, may be bold or a list item) or an operator flag. That line is kept in the state block from then on.
+
+### 7. The scheduler (`next`)
+
+This is a pure function of the run's state. It calls no API.
+
+- A step is **ready** when every blocker is `merged` or `done`, the waiting list doesn't hold it, and it is not running.
+- Up to `AGENTS` (12) steps hold an agent at once, counting the steps this session started. An owner that is landing its step still holds its slot. Past the limit, ready steps wait in table order. A step added with "first" is row 1.
+- A step an earlier session left in `doing` or `review` has no agent now. It is started again, and `review` waits on its blockers like `todo` does.
+- In **drain** mode (§15), no `start`, `review`, `chore` or `reformat` lines are printed.
+
+Output: action lines in table order, then one `waiting …` line per waiting row (whatever the verdict), then a verdict.
+
+| Line | Meaning |
+|---|---|
+| `land <step>` | agreed, and every `merge_after` step merged or done. Printed until the landing's outcome is recorded; start it once |
+| `start <step> <kind>` | put an agent on it |
+| `review <step>` | resume review at its round with a new owner, after fetching its round files |
+| `person` / `chore` / `reformat <step>` | as in §5.2 |
+| `close <step>` | merged with its issue still open: close it once the Done-when holds, else note `left: …`. Repeated each pass without counting as an act. Also a skill step that nothing holds |
+
+| Verdict | Meaning |
+|---|---|
+| `go` | there was something to do |
+| `wait` | agents are under way and nothing can start |
+| `blocked` | nothing to do, nothing under way, steps left |
+| `drain <n>` | draining with `n` agents under way |
+| `done` | every step done or dropped |
+
+### 8. The step owner
+
+Inputs (filled into the brief): issue, step, epic, repo, run and step directory, its own description, the session transcript path, a **note line**, a **start line** and a **land line**.
+
+- The **note line** is `**The step's note**: <note>`, plus `**Context**: <sentences>` from the driver.
+- The **start line** is one of:
+  - new step, at the default branch;
+  - an earlier session left the step under way with no PR recorded: look for an open PR and branch of the issue;
+  - branch X with PR Y: continue the implementation;
+  - PR ready at a head: wait for CI, then the first review;
+  - in review at round n: continue at that round. A findings file of a red CI's failed jobs has no checker of its own: the checker still due is the last other round's, or, with none, the first review;
+  - agreed at a head, then red or in conflict: a fixer at round n with those findings.
+- The **land line** is either "you land this step" (with the landing command, plus the keep-commits flag when the note says `never rebased` or `commits kept`), or "the driver lands this step (why)". The driver lands when the step has a `merge_after` or a check around the merge.
+
+The brief-filling helper **refuses** any context or findings text that asks for a rebase or a force-push (the words rebase, rebased, rebasing, force-push, force push, `push -f`, `--force`, in any case). The landing helpers' own names for rebasing are exempt. An owner's brief needs `why=<reason>` whenever the step has a predecessor in this run: `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other`. The reason is logged as `own <n>: <reason>`.
+
+Owner procedure:
+
+1. **Implementer.** On `more`, start a successor at the branch. On `stuck`, a question for the issue's owner is escalated as `question`; anything else goes into the next implementer's context. On `already-done`, check that its `done_by` PR is merged and that every Done-when item is met on the default branch, then hand back `already-done`; otherwise treat it as `stuck`.
+2. **CI.** Log `wait`, then wait for the CI check (§9) on the exact head:
+   - **green**: go to the review, or to a round's checker, passing on any `slow` lines;
+   - **none** (the repo has no CI yet): treat it as green;
+   - **manual** (a run waits on an approval gate): escalate `question` naming the gate, since nothing an agent pushes passes it;
+   - **red**: start a fixer, with the failed jobs as findings. This is a round of its own, numbered by `round`;
+   - **red where every failure is infrastructure**: escalate `infra <url>`.
+3. **First review** by the reviewer model, in a fresh clone, at round `round` (1, or one past a red fix). Validate its hand-back (§8.2). `agreed` means no blocking finding.
+4. **Round n.** A fixer, its answers validated; CI on the new head; then a checker, which writes `findings-<next>.md`, `next` coming from `round`. Validate it.
+5. **Cap: at most 2 rounds per finding.** A blocking finding still open after its second fix escalates as `disputed <file> <numbers>` and counts in `capped`. A finding a checker marks `later`, or a non-blocking one that needs more than a few lines, becomes a `found` line.
+6. **Before agreeing, fix the small things.** A non-blocking finding gets a round if its fix is a few lines in files the PR changes, or in a doc line the repo's rules tie to those files, and it has had fewer than 2 rounds. A non-blocking finding still open after 2 rounds becomes `found`, never an escalation.
+7. **Landing** (if the owner lands): log `agreed <heads> rounds n blocking n other n capped n`, run the landing (§9.3) with the PRs and agreed heads, and wait for it. By its last line:
+   - `merged` / `already-merged`: hand back `merged`;
+   - `review-required`: hand back `review-required`;
+   - `blocked`: hand back `agreed` with the line;
+   - `conflict`: a round whose findings are the conflict. The fixer merges the default branch in, never rebasing. Then step 6 at the new head, and land again;
+   - `red`: add 1 to `red_after` and run a round on the failed jobs.
+
+   The cap holds across all of these.
+
+Each owner keeps its context small: every 30 tool calls it measures its context (§15) and at 150k hands back `more`. It logs every phase to `log.md`. The phases are `start`, `handback`, `wait`, `pipeline`, `escalate`, `agreed`, `merged`, `end`, `note`, `ask` and `answer`, one line each: `- <UTC ISO-8601> <phase>: <text>`.
+
+#### 8.1 Owner hand-back (≤20 lines, also written to `handback.md`)
+
+```text
+step: <step>
+verdict: merged | review-required | agreed | escalate | more | already-done
+mr: <PRs comma-separated, or ->
+head: <one SHA per PR, or ->
+merged: <merge commit per PR, for merged; else ->
+landing: <landing's last line, for merged / review-required / agreed-blocked; else ->
+done_by: <PR, for already-done; else ->
+red_after: <n>
+rounds: <n>
+blocking: <n | ->   (first review only)
+other: <n | ->
+capped: <n>
+escalate: disputed <file> <nums> | question <text> | infra <url> | stuck <why>   (one per line, or none)
+found: <text>   (one per line, or none)
+```
+
+The counts cover the step's earlier owners too (from the log's last `end` or `agreed` line).
+
+The driver records it in **one** operation. It checks the whole file first and changes nothing on any of these faults:
+
+- a missing or duplicate key, another step's hand-back, an unknown verdict or escalation kind, a count that is not a number;
+- `agreed`, `merged` or `review-required` without a PR, a head or a review, or with an escalation;
+- merge commits that are not one per PR;
+- a `review-required` whose landing line names no PR of the step;
+- an `agreed` whose landing line is neither `-` nor `blocked`;
+- an `escalate` verdict with no escalation line;
+- an `already-done` with no `done_by`, a PR of its own, a review run, or an escalation.
+
+Then it:
+
+- sets the fields, keeping the state's `rounds`, `blocking` and `other` where those are higher, and adding to `red_after`;
+- sets `review=disputed` on a disputed escalation;
+- moves the step: to review, then agreed, then merged; or puts the PR on the waiting list for `review-required`; or marks it already-done;
+- removes the deadline;
+- prints `landed <repo> <merge commit>` lines (to run the post-merge check in the background), `escalate …`, `found …`, and `next <verdict>`.
+
+#### 8.2 Worker hand-back validation
+
+Each reviewer's and checker's hand-back is checked against its file before anything of it is recorded: `findings <file> <blocking> <not-blocking>`. Each fixer's is checked the same way: `answers <file> <fixed> <disputed> <later>`. The file must exist (empty is valid) and its numbered headings `## <n>. …` must match the counts kind by kind, with no duplicates and no unknown kinds. On a mismatch, record nothing: log an anomaly and start a new agent of the same role at the same head. A successor fixer starts from the pushed branch and answers every finding.
+
+#### 8.3 Worker briefs
+
+All workers:
+
+- use a fresh clone at the PR branch, with the other stacked PRs' branches fetched in;
+- read by range and send long output to files;
+- wait as §13 says;
+- write their report files with a shell heredoc, because the Write tool refuses subagent report files in Claude Code.
+
+**Implementer** (≤30-line hand-back: `step`, `state: ready|more|stuck|already-done`, `branch`, `head`, `mr`, `done_by`, `ran`, `left`, `found`)
+
+- Read the issue, then the repo's AGENTS.md, CLAUDE.md and CONTRIBUTING.md.
+- Work in commits that each pass their own checks, and push after each one.
+- Open the PR as the repo's rules say. A closing keyword (close, fix or resolve, in any form, before `#N`) goes only in the description of the PR that completes the Done-when, and in no commit message. On GitHub a keyword in a commit message closes the issue whenever that commit reaches the default branch, and a squash merge copies commit messages into its body. Every other PR, and every commit, says `part of #N`. Fixers follow the same rule.
+- Keep a **What is left** list at the end of the PR description, current at every push.
+- Run locally only the targets that check the diff, in the foreground, each with a 170 s timeout set through the Bash tool's `timeout` parameter (there is no `timeout` command on macOS). Leave the full check suite to CI.
+- A bug found on the way goes into `found:`. Fix it in this PR only if the fix is under 10 lines in files the PR already changes.
+- Secrets: CI scans every commit, so a later commit that removes a secret doesn't help and a rewrite would be a force-push. Write test secrets so that no rule matches them. Clear a fake one with an ignore entry. A real one makes the implementer `stuck`, with a question asking for it to be revoked.
+- `already-done` means the Done-when already holds by a merged PR: push nothing.
+
+**Reviewer** (≤15 lines: `verdict agreed|findings`, `head`, counts, `findings:` path)
+
+- Read the issue, the repo's rules, and each PR's diff against its target. Judge against:
+  - the Done-when;
+  - each rule the diff touches;
+  - every case the code can meet, failing ones included;
+  - whether the tests would fail if the change were wrong;
+  - whether the docs moved with the change;
+  - whether it stays inside the issue.
+- **Run nothing CI runs.** At most one small probe for a claim it doubts.
+- A `slow` job is a blocking finding unless the PR description justifies it.
+- Each finding is written as:
+
+  ```text
+  ## <n>. <blocking|not blocking>: <what>
+  <file>:<line>
+  <why>
+  Fix: <proposal>
+  ```
+
+- A finding blocks when the PR must not merge with it. Leave taste aside; each finding costs a round.
+
+**Fixer** (≤15 lines: `head`, fixed/disputed/later/open counts, `answers:` path, `ran`, `found`)
+
+- For each finding, choose one:
+  - fix it, in its own commit where natural;
+  - dispute it with evidence;
+  - if it is non-blocking, fix it when that takes a few lines, else mark it `later`.
+- Answers go to `answers-<round>.md` as `## <n>. fixed in <sha> | disputed | later`, one per finding. Failed jobs are numbered in order, and a conflict is finding 1.
+- Conflicts: merge the default branch in. With stacked PRs, merge each branch into the next one up.
+- Change nothing a finding doesn't ask for.
+
+**Checker** (≤15 lines: `verdict`, `head`, settled/open/new counts, blocking/not-blocking counts, `later`, `findings:` path)
+
+- Read the findings, the answers, and only the fix's commits (the diff from `before` to the head).
+- For each finding: is a `fixed` one fixed in every named case? Is a `disputed` one's evidence right? If not, it is withdrawn. Is a `later` one really non-blocking?
+- Only problems the fix introduced count as new findings, each with the next free number. A `slow` job on the fix's head is a new blocking finding unless the PR description justifies it.
+- Write what is still open to `findings-<next>.md`, each finding keeping its number with `(open after round <r>)`.
+
+### 9. CI, landing, post-merge
+
+#### 9.1 Wait for CI on one commit
+
+This runs with no clone and no model request. It uses a 30 s poll and a 2 h limit. It fails if the PR's head is no longer that commit, or if the PR is closed.
+
+**CI on a commit** is every check run and commit status on that SHA (what `gh pr checks` lists).
+
+- **green**: all have completed, each as success, neutral or skipped.
+- **red**: any failure, cancelled, timed_out or action_required, once all have completed or once every one still running is not required.
+- **manual**: no failure, and a run waits on an environment approval.
+- `<url>` is the PR's checks page, and `<seconds>` the wall time from the first check's start to the last one's end.
+- A "job" in the `failed`, `retried` and `slow` lines is a check run, matched by workflow and job name.
+- **Infrastructure failures are retried**, up to 2 times per job (runner lost, system failure, timeout, a source-fetch failure before the script ran). Only when every failed job is of this kind; one code failure makes the run red as it is.
+- **No CI**: after 60 s the head has no check run and no status, and the base branch requires no status check. Report `none`.
+- Output:
+  - `green|manual|red <status> <url> <seconds>`, or `none - - -`;
+  - for red, one `failed <job> <name> <reason> <url>` line per failed job;
+  - one `retried …` line per retried job;
+  - for green, one `slow <job> <name> <secs> <base secs> <url>` line for any job more than 2× **and** more than 120 s longer than the same-named job of the base branch's last successful run.
+- A red whose failures are all infrastructure is escalated, unless the PR changed submodules or source-fetch hooks.
+
+#### 9.2 Locks
+
+There is one landing per repo at a time, **across every run on the machine**, not just per run. The lock file is `<LAND_LOCKS>/<host>_<repo>.lock`, where `LAND_LOCKS` defaults to `$TMPDIR/implement-epic-locks.<uid>` (`/tmp` when `TMPDIR` is unset). Every run must agree on it, or the lock does nothing. Its line holds the landing's PID and `<step> of <epic>`. A lock whose process is gone is taken over by an atomic rename. Each lock is removed only by its own landing. There is also a per-step `landing.lock`: a second landing of the same step ends at once with `blocked`.
+
+#### 9.3 Landing
+
+The driver runs it in the background; a landing owner runs it under its foreground wait. It takes the PRs and heads as arguments, writes **no** table, and logs `wait` and `merged` lines to the step's log.
+
+1. Check `merge_after`. If unmet, end `blocked merge_after <steps>`.
+2. Acquire the repo lock, logging a note every 5 minutes while waiting. Once holding it, re-read the step. If its state, PRs or heads changed (a review took it back), end `blocked`.
+3. Up to `TRIES` (5) merge attempts. For each PR, at exactly the agreed head, given as the merge's expected SHA:
+   - **The forge's settings alone decide** whether a green PR merges, never a repo's written rule. Where branch protection or a ruleset wants a review, a code owner or resolved conversations, or changes were requested, end `review-required <PR> <why>`.
+   - **CI not finished**: wait for CI (§9.1), then try again.
+   - **CI red after its retries, or stopped at a manual gate**: end `red` (status `manual` for the gate).
+   - **The forge reports a conflict**: end `conflict`.
+   - **Behind the base, or a stale base**: the PR head doesn't contain the base tip (GitHub: `BEHIND`, or the compare shows the base ahead), so the merged result was never tested, whether or not the forge insists. Bring the base in, wait for CI on the new head, then try again.
+   - **Merge queue**: enqueue the PR at the agreed head and wait for the queue's merge, within the CI wait's limit. A PR the queue removes ends `red` (its checks failed) or `conflict`, as the queue reports. Stale base doesn't apply.
+   - **Merge method**: the repo's allowed method, in the order the `MERGE_METHOD` setting gives (default squash, merge, rebase).
+   - **No CI**: land at once if the repo allows merging without checks; otherwise `review-required`.
+   - **A draft at the agreed head is marked ready by the landing.** Agreement at that head counts as readiness. A draft at any other head is refused.
+   - **A new head lands without a new review only if it makes the same change as the reviewed head.** "Same change" means that for each file, the multiset of added and removed lines against the target is identical, ignoring positions. Otherwise end `conflict`.
+   - **A head the landing didn't expect** (a previous landing died after an update) is adopted if it makes the same change. Otherwise `conflict`, since someone pushed. If the comparison is impossible, `blocked`.
+   - **Keep commits** (note `never rebased` or `commits kept`): always merge the base in, never rebase. Merge with a merge commit only. End `blocked` if the repo doesn't allow merge commits.
+   - **Tries used up**: end `blocked tries <n>` with the last attempt's line. The driver starts it again later.
+4. Output: on red, the failure lines; one `head <PR> <last head> <merge commit|->` line per PR; then a last line:
+
+   ```text
+   merged <step>
+   already-merged <step>
+   review-required <PR> <why>
+   conflict <PR> <why>
+   red <PR> <status> <url>
+   blocked <why>
+   ```
+
+**Bringing the base in, never a force-push.** First use the forge's non-rewriting update (GitHub: update-branch by merge). If that is unavailable, merge the target into the branch in a private clone and push it if the merge is clean. If an update times out ("ask again"), run it once more. A second timeout, or a conflict, ends `conflict`. Nothing is ever pushed to a default branch.
+
+**Recording** (driver, foreground, one operation): write each PR's last head if it makes the same change, then act on the last line.
+
+- `merged` / `already-merged`: mark the step merged, then for each PR run the post-merge check in the background.
+- `review-required`: add a waiting `approval` row.
+- `conflict` / `red`: count the red, then take the step back to `review` and start a new owner (`why=conflict|red`) at round `round`. A reformat step first falls back to an issue step (§10).
+- `blocked`: act on the reason.
+
+A check the step's note asks for before or after the merge runs around the landing, in the driver.
+
+#### 9.4 Post-merge
+
+Wait for the default branch's CI on the merge commit (1 h limit) and print `pipeline <green|red|manual|none> <status> <url>` and one `tag <name>` per tag on the commit. A red on the default branch is a bug (§14); a run stopped at a manual job is not.
+
+### 10. Reformat steps
+
+Formatter-only diffs are often the largest of a run, and no agent reads or reviews them. A step that needs both a reformat and a business change is two steps, the reformat first.
+
+- The issue holds a fenced `reformat` block, one command per line, run in order from the repo root. A command is a list of words (`[A-Za-z0-9._/=:@+,-]`), never a shell line. Its first word must be on an allow-list of formatters or formatter runners: `make` with no variables set, `npx`/`uvx`/`uv run`/`npm exec` of a known formatter, or `npm run` of a repo script. An exit other than 0 fails the command, except a runner's code for "files changed" (pre-commit's 1).
+- **Trust**: the block is read only from an issue the epic's plan names, whose author (and last editor, where the forge says) has write access to that repo. Otherwise the step becomes a question row.
+- **do** (background): fresh clone, then a branch `<issue>-reformat`, run the formatters, commit the tracked changes, push, open a draft PR that closes the issue with its labels, then wait for CI. An existing open PR from the branch is taken as it is.
+- **check**: re-run the same formatters on the merge base of the PR's head and its target, not the target's tip. The resulting tree must equal the head's tree exactly. Output is counts and paths only; nothing prints a diff.
+- Output of do and check, one line each:
+
+  ```text
+  mr <PR> <branch> <head>
+  counts <files> <lines>
+  pipeline <CI line>
+  beyond <path>
+  ```
+
+  Then the verdict: `agreed <PR> <head>` or `full <why>` (do), `match <PR> <head>` or `differs <PR> <head> <paths>` (check).
+- **record**: on a match with green CI, the step becomes `agreed` at the checked head with zero rounds and zero findings, then lands normally.
+- **Fallback to the full path**: no block or two blocks, a refused or failed command, nothing changed, the branch existing with no open PR, red or manual CI, a moved head, or a check that differs (naming the extra paths). The step becomes an `issue` step with note `reformat: <why>`. With a PR it goes to `review`; without one it goes back to `todo`. Its agents read only the paths the note names, and see the formatter output as counts only. A conflict in formatter-owned paths takes the default branch's side and re-runs the formatters. A conflict or red at landing also falls back.
+- Reformat steps count in none of the tripwire averages unless they have fallen back.
+
+### 11. Chore steps
+
+A chore is cleanup with no PR. Its issue carries a line `<!-- implement-epic:chore -->` and a single fenced `chore` block:
+
+```text
+close-pr <owner>/<repo>#<n> <head branch> <draft|ready> <note>
+delete-branch <owner>/<repo> <branch>
+close-issue <owner>/<repo>#<n> <note>
+```
+
+The driver runs it itself, with no agent and no review.
+
+- **Guards run first, all of them.** Any refusal means nothing is done:
+  - the PR is not open, on another branch, or not in the draft state the line says;
+  - the branch is missing, protected or the default, or has an open PR that the block doesn't close;
+  - the issue is closed, or is the step's own issue.
+- Each action done leaves a marked comment `<!-- implement-epic:chore:done -->` on the step's issue. A rerun skips actions already done. Only markers by an account with write access count.
+- The block is trusted as a reformat block is (§10).
+- Output: one `refused|already|done <n> <action>` line per action, then `chore <step> <done> <already>`. When anything is refused, the operation fails and does nothing.
+- After the actions, close the step once its Done-when holds. A refusal, or a Done-when that doesn't hold, becomes a question row holding the step.
+
+### 12. Skill steps (generalized from the source's release-propagation step)
+
+The step's note starts `skill: <name> [<args>]`. One agent, described `<step> skill` (cost role `skill`), runs that skill end to end, with all the skill's own guards. The skill's own agents are at level 4, so the skill may start one level of agents, which start none. This agent alone may end a turn while its agents work; the session agent takes that notice with no tool call. It writes:
+
+- `<dir>/targets`: the number of targets, once the skill has its plan. This is the tripwire's denominator.
+- `<dir>/skill-run`: the skill's run directory.
+- `<dir>/reports.md`: appended, one report per sub-agent.
+- `<dir>/stopped`: the skill's message, if the skill stops.
+
+It hands back only after the skill's final step, with:
+
+```text
+step: <step>
+finished: yes
+merged: <PRs | none>
+waiting: <PRs | none>
+stopped: <items | none>
+issues: <issues | none>
+```
+
+If it is ended early, it hands back `finished: no` and `waiting for: …`, and the driver starts one finish agent (`<step> skill 2`) from the run directory.
+
+Recording the step:
+
+- set its PRs from the hand-back's `merged` and `waiting` lines;
+- add each issue it filed as a `person` step on the waiting list, unless that issue was moved out;
+- print `next stopped|finish|wait|close`. On `wait`, each open PR gets an `approval` row holding the step and the later steps in that repo that need it.
+
+A run marked as having no skill steps faults any such step at the plan and fails the scheduler on one.
+
+### 13. Waiting without turns
+
+This is the largest cost lever after "never resume".
+
+- **No agent below the loop driver ends its turn to wait** (the one exception is the skill-step agent, §12). In Claude Code, a subagent's background shell commands are killed when it ends a turn. Its starter also gets a "waiting on background work" notice, which costs the starter a turn and about 1k tokens of permanent context. In one session, 22 owners sent about 60 such notices and drained the driver with three steps unstarted.
+- **Foreground waits** (the source's `await`; larch's `bgjob start` + `bgjob wait` is the natural analog):
+  - `run <file> <cmd…>` writes `<file>.pid`, the output to `<file>` and the status to `<file>.exit`. It refuses if any of those already exists, and leaves `<file>.refused`.
+  - `wait <file>` blocks for at most 150 s, polling every 5 s. While the command runs it prints `await: running` and touches `<file>`, which counts as progress. Once the command ends it prints the output whole, then `await: exit <status>`, read once.
+  - It fails on `refused`, on a missing PID file, or on a dead PID with no exit file. The caller then starts again under the next free `k` (`green-<k>.out`, `landing-<k>.out`).
+- **The session agent's watcher wait** is one foreground call of at most 150 s, with the Bash `timeout` parameter at 170000. Every 60 s it prices the session and checks the tripwire; every 5 s it looks for hand-backs. It ends with:
+  - `watch: waiting` (exit 0): wait again with no reads;
+  - `handback <step>` (exit 0): a `handback.md` newer than its deadline;
+  - exit 3: tripwire;
+  - exit 4: the session can't be priced;
+  - exit 5 with `late <step> <last log line>`: an owner is past its deadline.
+- **Deadlines**: at least 10 minutes, and at least 30 for an owner with a CI wait. An owner with any file in its step directory newer than its deadline gets a new deadline from the watcher, with no wake. A wake for late owners happens at most every 10 minutes and names every owner late by then. A late owner is stopped with TaskStop and replaced (`why=stale`).
+- **Messages that carry no decision** get no tool call and no read. These are wait notices, the end of a background command whose output was already read, and statuses read before. This rule appears verbatim in every brief, and a lint enforces it.
+- **No agent polls** a log, an output file, a PR or a CI run. Hand-backs, command ends and watcher exits arrive by themselves.
+- The 170 s local-command limit keeps each request inside the 5-minute prompt-cache lifetime. The harness moves a foreground command into the background at its timeout or after 180 s; the agent then stops it and leaves the work to CI.
+
+### 14. What a run finds
+
+- **The run owns every child of its epic.** Each issue it files becomes a step at once, inserted first:
+  - `bug`: an `issue` step named `b<issue number>`, labeled `bug`;
+  - `work`: a step named `w<issue number>`, for work left undone or a finding left for later;
+  - `person`: a step named `p<issue number>` on the waiting list, also holding the steps it is told to hold. This covers decisions, findings disputed after 2 rounds, and settings only a person can change.
+
+  A name that clashes gets `-2`, `-3` and so on.
+- Filing deduplicates by title: if an open issue with the same title exists, the run comments on it instead, and if a step already works that issue, adds no step.
+- Every filed issue is made a sub-issue of the epic and listed in `found.tsv`, with the merged step it is a bug of, if any.
+- An open child that no step works is reported `nostep` at the checkpoint. It becomes a step, or, on the operator's word through a question, it is **moved**: out of the run, open, to another epic or to none. Only todo steps with no PR can move, and only when nothing depends on them. Moving is also refused for a step with no issue, an issue another step shares, and the run's own epic. Dropping a step closes its issue as not planned.
+- A bug is never folded into a PR under review. A PR in review is never widened.
+- **Self-observation**: an anomaly is any of the following:
+  - a helper that fails, or prints what its contract doesn't say;
+  - a rule that can't be followed;
+  - a state the table can't express;
+  - a wrong status or figure;
+  - a workaround.
+
+  Log each one in `anomalies.md` as `A<n>.`, saying what, where and what was done instead. Its last line is `Filed as: <issue>`, or `Filed as: -` with the reason (a trade-off is told, not filed).
+- **Where skill bugs go**: to the repo named by the `SKILL_BUGS_REPO` setting. Unset (the default), they are logged only, as `Filed as: -`, and named in the session's hand-back. Filing them in the public larch tracker by default would publish a user's repos, PRs and failure output with no person reading them first.
+- A newer version of the skill must still read state written by an older one.
+
+### 15. Context limits
+
+- Each worker and owner measures its own last-request context, found by its description in the transcripts, every 30 tool calls. The output is `go-on <context> <requests>`, or `hand-back <context> <requests>` at `CONTEXT` (150k) or over. On `hand-back` it finishes the step in hand, pushes, and hands back `more`.
+- Each checkpoint measures the driver's context. At `DRIVER_CONTEXT` (200k) or over, it writes `draining`:
+  - the scheduler then starts nothing;
+  - agents under way hand back and their steps land;
+  - at `drain 0` with no `land` line, the session ends with `next`, and the loop starts a fresh session.
+
+### 16. Cost accounting and the tripwire
+
+**Pricing** reads the session's transcript `.jsonl` and every subagent's transcript plus metadata.
+
+- Each request is counted once, priced by its own model at list price from a price table, with 5-minute and 1-hour cache writes priced apart and long-context surcharges where the table names them.
+- It fails on an unpriced model, or on a non-standard speed or tier. Nothing unpriced counts as free.
+- An agent's item and role come from its description. The roles are a closed set: `own`, `implement`, `review`, `fix`, `check`, `skill`. Any other description is item `-`, role `other`. An owner's own step agents count under their own step and role. Any other agent started by an agent is charged to the nearest starter whose description names a step, with role `<role>/sub`.
+- In loop mode, the newest agent described `session <n>` is the driver. The loop driver gets its own row, keyed `<session key>` and noted `loop driver`. The session agent's rows are keyed `<session key>.<n>`.
+- Per agent: requests, requests over 200k, peak context, tokens by kind, cache **rewrites** (a request after the first that wrote at least 20k tokens while reading less than half of the previous context from cache), the number of starts (more than 1 means it was resumed: a violation), first and last request time, cost, description, and **notices** (wait notices received).
+
+Initial price table (USD per million tokens):
+
+| model | input | output | cache read | cache write 5m | cache write 1h |
+|---|---|---|---|---|---|
+| claude-fable-5-2 | 8 | 40 | 0.20 | 10 | 16 |
+| claude-opus-5-5 | 4 | 20 | 0.20 | 5 | 8 |
+| claude-sonnet-5-5 | 2 | 10 | 0.10 | 2.50 | 4 |
+| claude-haiku-5-5 | 0.10 | 0.50 | 0.01 | 0.125 | 0.20 (×5 over 100k) |
+
+**Tripwire**: it trips when **any average** exceeds `TRIPWIRE` dollars per step (default $20):
+
+1. `finished`: the cost of the agents of the steps on the session's `finished` list (§5.1), over the number of those steps, once there are at least 3;
+2. `started`: everything the session spent except skill steps, the driver included, over the steps it started (counted as at least 3). This catches a run where nothing finishes;
+3. `skills`: skill-step cost over the targets they serve (counted as at least 3).
+
+When it trips (exit 3, or exit 4 when the session can't be priced):
+
+- start no agent;
+- wait in a mode that doesn't end at once on the trip already read;
+- wind down with verdict `tripwire`, naming the costliest steps.
+
+Output:
+
+```text
+spend <$>
+finished <steps> <avg|->
+started <n> <avg>
+skills <n> <avg>
+tripwire <limit> ok | tripwire <limit> tripped <which> <figure>
+```
+
+It exits 3 when it trips, and 1 (saying why) when it can't tell. Going on takes a new invocation with a higher limit, or an operator message that sets the limit for this run.
+
+### 17. Checkpoints
+
+Run a checkpoint after every hand-back, every merge, every change of the waiting list, and before the session ends. In order:
+
+1. Price the session, check the tripwire, measure the driver's context and set `draining` if over.
+2. Re-read the epic body and rewrite its three blocks, then this session's three comments (§4.1). The costs comment gets this session's row, plus a driver line (time of last request, requests, context, dollars, steps finished), at most one line per 10 minutes plus the last one.
+3. Comment on the epic if the plan changed.
+4. Sync the child issues (§18).
+
+Output:
+
+```text
+checkpoint <time> <epic>
+steps <count> <done> <merged> <agreed> <review> <doing> <todo> <dropped>
+plan <rows> <noted|unchanged|unnoted why>
+driver <context> <ok|over>
+continuation <written|none|refused why|dropped>
+<the sync's lines>
+<the tripwire's lines>
+waiting <…>   (one per row)
+```
+
+It exits 3 or 4 as the tripwire does. It writes the body first, then the comments. It fails with nothing written if the epic can't be read or the body can't be written. A comment the forge refuses is reported and written again at the next checkpoint. Nothing reaches the epic before the first checkpoint, which follows the plan draft.
+
+A session that died without its last checkpoint can be recorded afterwards from its transcripts, with no averages.
+
+### 18. Child issue sync
+
+- Wanted status:
+  - To do while the step is todo with no PR;
+  - In progress from doing to merged, and whenever the step has a PR;
+  - closed once the step is done or dropped.
+
+  Shared issues follow §5.1. Repair any open child whose status differs.
+- Issues of the plan, and issues the run filed, that are not sub-issues of the epic are adopted, unless they were moved out. An adoption the forge refuses (the parent's 100 sub-issues, an issue that already has another parent) is reported `differs <step> <issue> not adopted: <why>` and becomes a question row.
+- Output:
+
+  ```text
+  repaired <step> <issue> <status>
+  adopted <issue>
+  differs <step> <issue> <what>
+  nostep <issue> <status>
+  children <count> <done> <in progress> <to do> <other> <no step's>
+  ```
+- `differs <step> <issue> closed, step is …`: a PR's merge closed it through a closing keyword. Find the closer from the issue's timeline. If a merged PR closed it, reopen it with a comment naming that PR and the step, and set its wanted status. If a person or a direct push closed it, change nothing and raise a question. On the operator's word, reopen it, or close or drop the step.
+- `nostep`: see §14.
+
+### 19. The loop driver
+
+Invocation: `/implement-epic <epic> [<continuation file>]`. `<epic>` is `<owner>/<repo>#<n>` or `<n>` in the current repo (GitHub), `<group>&<iid>` (GitLab), or its URL. The reference picks the forge.
+
+It keeps its context tiny. It runs one helper, reads its output and one hand-back per session, and never reads a state table, a diff or a log.
+
+1. **start** `<scratch> <epic> [<continuation file>]` prints:
+
+   ```text
+   loop <dir>
+   session <n>
+   continuation <file|epic>
+   answers <file|none>
+   steps <…>
+   spend <$> <avg finished> <avg started>
+   description session <n>
+   prompt <whole Agent prompt>
+   ```
+
+   `n` is one more than any earlier session agent's number. The continuation is the file given on the first pass. After that it is the one the last session handed back with `next`, or with `blocked` once answered. Otherwise it is `epic`, meaning the epic's continuation block. The driver reports those lines to the operator in a few lines.
+2. Make the Agent call: general-purpose, model Opus, description `session <n>`, and the prompt verbatim.
+3. **end** `<loop dir>` reads `session-<n>.md` and prints one of:
+   - `start <continuation>`: relay the report and loop;
+   - `start broken <why>`: the hand-back is missing or malformed; start one more session from the epic;
+   - `stop broken`: a second malformed hand-back in a row;
+   - `ask blocked <why>` followed by `question <ref> <holds> <question>` lines (the blocked run's question rows, kept in `asked.tsv`). Put each to the operator, one at a time, with AskUserQuestion: the row's own options, or "go ahead" and "hold", with free text allowed. Record each answer verbatim with **answer** `<loop dir> <ref> <answer>`. With one or more answers, loop; the next start moves `answers.md` to `answers-<n>.md` and names it in the prompt. With none, the run ends with the resume line;
+   - `stop <blocked|tripwire|denied> <why>`, then `resume /implement-epic <epic>`;
+   - `done`, then the summary (§20). Print it for the operator to post.
+4. An operator message sent while a session runs is forwarded to that session agent verbatim with SendMessage. The loop driver acts on none of it itself.
+5. A wait notice from the session agent should never come. If one does, take it with no tool call and no text.
+
+### 20. The session agent
+
+1. **Start**: create the run directory `<scratch>/implement-epic/<epic>-<UTC>/`, read the epic, and load the state block if one exists. It refuses a closed epic. It records the description `session <n>`.
+2. **Plan** (§6), or with a state: check the waiting list (§21) and run the scheduler. Then read the continuation: the given file, or the epic's block. Do its `First` and `Instructions` before the first scheduler pass. **The state block governs.** A continuation line that contradicts it is an anomaly, and the state wins. Apply any operator answers: write each into the epic and settle its row.
+3. **Watch** while agents work (§13).
+4. **Act on every scheduler line** in order (§7).
+5. **One step**: start it, write the owner's brief, set its deadline, make the Agent call, then record the hand-back and checkpoint. Act on `next`:
+   - `merged`: run the post-merge checks;
+   - `agreed`: land it;
+   - `more`: start a successor;
+   - `already-done`: nothing more;
+   - `escalate disputed`: a person step holding this one, with both readings;
+   - `escalate question`: an issue for the issue's owner, put on the waiting list as a `decision` row holding the step;
+   - `escalate infra`: a question row;
+   - `escalate stuck`: a successor with the reason in its context;
+   - `found`: a `bug` step, or a `work` step for a finding left for later.
+6. **Landing** for what no owner landed: steps with a `merge_after`, a check around the merge, an approval, a `blocked` landing, an older run's agreed steps, and reformats.
+7. **Findings**: see §14.
+8. **Skill steps**: see §12.
+9. **End** with one verdict: `next`, `blocked`, `tripwire`, `denied` or `done`.
+   - **done**: read the epic's `## Exit` list. An item the state shows to hold holds: all children closed, every non-reformat PR reviewed to agreement, default-branch CI green at the last merge. An item no step covers becomes a step, and the run goes on. Otherwise, close the epic. It closes only if every step is done or dropped, every child is closed and the waiting list is empty; otherwise it lists what is open and closes nothing. An epic already closed is reported `already-closed`. Then write `summary.md`: one to three short plain paragraphs on what the epic set out to fix and what changed. A helper prepends the header:
+
+     ```text
+     FYI: Epic done: <url>
+     <title>
+     Child Issues: <n>
+     Affected Repos:
+     <one URL per line>
+     Summary: <the summary>
+     ```
+
+   - **Any other verdict**: write `continue.md` with exactly the headings `#### Where the run stands`, `#### First` and `#### Instructions` (`none.` if there are none). No level 1 to 3 heading, no block markers, at most 60 lines. For blocked, tripwire and denied, say exactly what holds the run and what to do once it is settled.
+   - Once no background command runs, checkpoint (note `epic closed` at done). Hand back in at most 30 lines, also written to `<loop>/session-<n>.md`:
+
+     ```text
+     session: <n>
+     verdict: <next|done|blocked|tripwire|denied>
+     run: <run dir>
+     continuation: <path|none>
+     summary: <path|none>
+     why: <one line>
+     ```
+
+     Then the report: steps by state, children by status, merged PRs with URLs, what waits with URLs, issues filed, the epic's state, anomalies, and the spend with its averages.
+
+The driver reports to nobody while it works. Everything it would tell the operator goes into the epic (question rows, checkpoint notes, anomalies) and into its hand-back.
+
+### 21. Waiting list and questions
+
+- `add <kind> <ref> <holds> <why>`: adding a ref that is already listed keeps the existing row. A question gets the next `q<n>`: one more than any this run directory gave or the list holds. The add is logged in the timeline: a question as `ask`, under its first held step or `-`; a decision, and a person step that holds others, as `escalate held for <ref>: <why>` under each held step.
+- `check` asks the forge about each non-question row:
+  - an approval PR merged or closed, a decision issue closed, or a person step's issue closed: the row is settled;
+  - an agreed step's PR the forge would now merge: settled as `approved`, and the driver lands it.
+
+  A skill step's PRs stay listed until they are merged or closed. It then prints what still waits.
+- `settle <ref>`: a question's settling is logged as `answer` where it was asked.
+- **A question is a row, never a dialog.** A dialog stops the driver while agents keep handing back into a context that has lapsed. In two measured sessions, dialogs held drivers for 11 h and 1.3 h, and forced 280k to 430k tokens of cache rewrites. No answer changed a step that was under way. The run goes on with everything the question doesn't hold.
+- **The run stops for three things alone**: the tripwire, a denied right (a push, a merge, an API), and `blocked`. For anything else it acts, records what it did, and goes on.
+
+**Invariants a lint test must enforce**:
+
+- no level-4 brief names the Agent tool or tells its agent to start, launch or spawn one;
+- every brief, SKILL.md and the session brief contain the no-decision-message sentence;
+- every brief that needs them contains the heredoc sentence and the Bash `timeout` sentence.

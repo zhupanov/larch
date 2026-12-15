@@ -69,6 +69,7 @@ pub use model_pins::{
     codex_pinned_model_declarations, codex_pinned_models, cursor_pinned_model_declarations,
     cursor_pinned_models, list_failed_detail, model_list_timeout_seconds, parse_cursor_model_list,
     resolve_codex_model_pins, resolve_cursor_model_pins_from_list, resolve_model_pins,
+    strip_terminal_codes,
 };
 pub use probe_cache::{
     CODEX_PROBE_GATE_IMMEDIATE_TTL, CodexProbeAttempt, CodexProbeLoop, CursorProbeLoop,

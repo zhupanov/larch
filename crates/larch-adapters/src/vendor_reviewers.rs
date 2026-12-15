@@ -34,6 +34,10 @@ use std::{
     time::Duration,
 };
 
+mod panel;
+
+pub use panel::{PanelProbeContext, probe_panel};
+
 /// Bounded capture ceiling for one probe or model-list child.
 const PROBE_OUTPUT_LIMIT: usize = 256 * 1024;
 
@@ -195,6 +199,16 @@ async fn run_cursor_model_list_in_session<R: ExternalProcessRunner>(
     for (key, value) in session.child_environment() {
         request = request.with_environment(key, value);
     }
+    run_outcome(runner, request, cancellation).await
+}
+
+/// Run one probe child: its exit code and output, `124` and nothing when it
+/// timed out, `1` and nothing when it could not run.
+async fn run_outcome<R: ExternalProcessRunner>(
+    runner: &R,
+    request: ProcessRequest,
+    cancellation: &dyn ProcessCancellation,
+) -> CursorModelListOutcome {
     match runner.run(request, cancellation).await {
         Ok(output) => CursorModelListOutcome {
             returncode: output.status().code().unwrap_or(1),
