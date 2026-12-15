@@ -381,6 +381,52 @@ pub enum Closer {
     Other,
 }
 
+/// The CI that gates a change's head (protocol 2).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Gate {
+    /// The gating CI is the head's.
+    Ours {
+        checks: Vec<Check>,
+        /// The gating CI's page; `None` when the PR's page stands in.
+        url: Option<String>,
+        /// The pipeline's own duration in whole seconds; `None` when the
+        /// forge gives none.
+        seconds: Option<u64>,
+        /// The project the checks run in, where a retry of one is sent; `None`
+        /// for the change's own project.
+        project: Option<String>,
+    },
+    /// A gating pipeline is there, but it is another commit's, or whose it is
+    /// cannot yet be told.
+    NotYet,
+    /// No gating pipeline at all on the change.
+    Absent,
+}
+
+/// What a request to start a change's CI did (protocol 2).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StartResult {
+    Started {
+        id: String,
+        url: String,
+    },
+    /// The forge refused with a message of its own; asking again is useless.
+    Refused(String),
+    /// The forge has no call that starts a change's CI.
+    Unsupported,
+}
+
+/// One CI pipeline of a change, as the forge lists it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Pipeline {
+    pub id: String,
+    pub sha: String,
+    pub git_ref: String,
+    /// Unix seconds.
+    pub created: Option<i64>,
+    pub url: String,
+}
+
 /// A head that lacks the base tip is behind even when the forge would merge
 /// it: the merged result was never tested (section 9.3, stale base).
 #[must_use]
@@ -576,6 +622,19 @@ pub trait RunForge: Send + Sync {
     /// Every check run and commit status on `sha`.
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()>;
+    /// The CI that gates `head` of `change` (protocol 2): on GitLab the
+    /// merge request's head pipeline, merged-results ones included; on
+    /// GitHub the check runs and statuses on `head`.
+    fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate>;
+    /// Whether `project` has a CI configuration at `sha` (GitLab: its
+    /// `ci_config_path`, another project's or a URL counting as one, or Auto
+    /// DevOps). GitHub reads none and answers `true`.
+    fn ci_configured<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, bool>;
+    /// The change's CI pipelines (GitLab); none on GitHub.
+    fn ci_pipelines<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<Pipeline>>;
+    /// Start the change's CI once. An error means the start may or may not
+    /// have happened.
+    fn start_ci<'a>(&'a self, change: &'a str) -> RunFuture<'a, StartResult>;
     /// Job durations, by label, of the base branch's last successful run.
     fn base_durations<'a>(
         &'a self,
@@ -753,6 +812,22 @@ macro_rules! impl_run_forge {
 
             fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
                 Box::pin(self.retry_job(project, job))
+            }
+
+            fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {
+                Box::pin(self.gating_ci(change, head))
+            }
+
+            fn ci_configured<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
+                Box::pin(self.ci_configured(project, sha))
+            }
+
+            fn ci_pipelines<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::Pipeline>> {
+                Box::pin(self.ci_pipelines(change))
+            }
+
+            fn start_ci<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::StartResult> {
+                Box::pin(self.start_ci(change))
             }
 
             fn base_durations<'a>(&'a self, project: &'a str, branch: &'a str,) -> $crate::implement_epic::forge::RunFuture<'a, ::std::collections::BTreeMap<String, u64>> {

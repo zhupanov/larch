@@ -523,6 +523,7 @@ mod epic_locks_tests {
                     root: self.root.path(),
                 },
                 None,
+                &|| Ok(scratch.join("driver.jsonl")),
                 &lookup(settings),
                 &super::super::Pace::fake(0),
                 stops,

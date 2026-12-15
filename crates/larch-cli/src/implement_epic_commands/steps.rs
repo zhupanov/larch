@@ -448,6 +448,10 @@ pub fn brief(args: &BriefArgs) -> Verb {
             values.entry(key.to_owned()).or_insert(value);
         }
     }
+    if role.is_worker() && template.contains("{{clone}}") {
+        let clone = super::cleaning::new_clone_dir(&dir, role.word())?;
+        values.insert("clone".to_owned(), clone.display().to_string());
+    }
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
     let suffix = if number > 1 {
         format!("-{number}")

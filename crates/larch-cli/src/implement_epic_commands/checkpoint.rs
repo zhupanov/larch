@@ -4,15 +4,23 @@
 use super::{
     CheckpointArgs, FileArgs, Outcome, Run, RunArgs, StartRunArgs, Verb,
     binding::{Pace, epic_host, normalize_epic, with_forge},
+    bindings::record_agents,
     locks::{EpicLocks, hold, lock_dir, unlock, write_line},
     read_file,
     steps::{add_question, epic_and_children, park, step_op},
-    watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, pricing, session_costs, trip_inputs},
+    watching::{
+        EXIT_TRIPWIRE, EXIT_UNPRICED, driver_transcript, pricing, run_transcript, session_costs,
+        trip_inputs,
+    },
 };
 use larch_core::implement_epic::{
+    bindings::transcript_id,
     blocks::{self, DurableState},
-    cost::{Pricing, context_line, measure, prices_read_line, render_rows, tripwire},
+    cost::{
+        Pricing, context_line, measure, prices_read_line, render_rows, transcript_line, tripwire,
+    },
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
+    is_token,
     ops::Op,
     scheduler::waiting_line,
     settings::{Settings, limits},
@@ -50,6 +58,11 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             }
             _ => {}
         }
+        let transcript = if args.protocol == 2 {
+            Some(driver_transcript(args.transcript.as_deref())?)
+        } else {
+            None
+        };
         let key = compact(&utc_now());
         let slug = epic.replace(['/', '#', '&', '!'], "-");
         let dir = args
@@ -62,6 +75,9 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
         run.write("protocol", &format!("{}\n", args.protocol))?;
+        if let Some(path) = &transcript {
+            run.write("transcript", &format!("{}\n", path.display()))?;
+        }
         let mut lines = vec![
             format!("run {}", dir.display()),
             format!("epic {epic} {}", forge.kind().as_str()),
@@ -249,8 +265,8 @@ fn costs(
     let priced = pricing(run, settings).and_then(|pricing| {
         session_costs(run, transcripts, &pricing).map(|found| (found, pricing))
     });
-    let ((rows, driver), pricing) = match priced {
-        Ok(found) => found,
+    let (rows, driver, dir, pricing) = match priced {
+        Ok((found, pricing)) => (found.rows, found.driver, found.dir, pricing),
         Err(why) => {
             return (
                 String::new(),
@@ -334,15 +350,59 @@ fn costs(
     // `/audit-implement-epic` can tell a drain or a tripped tripwire later.
     costs_text.push_str(&context_line(tokens, over));
     costs_text.push('\n');
-    if let Pricing::Table(table) = &pricing {
-        costs_text.push_str(&prices_read_line(table.read_date()));
-        costs_text.push('\n');
-    }
+    let binding = if run.protocol() == Ok(2) {
+        protocol_two_costs(run, &key, &rows, &pricing, &dir, &mut costs_text)
+    } else {
+        None
+    };
     for line in lines.iter().skip(1) {
         costs_text.push_str(line);
         costs_text.push('\n');
     }
+    lines.extend(binding);
     (costs_text, lines, exit)
+}
+
+/// Protocol 2's part of the costs: the prices' read date and the
+/// transcript's id in the comment, and the session's agents added to its
+/// binding. A binding that can't be updated is a line of the checkpoint's
+/// output, never a failed checkpoint.
+fn protocol_two_costs(
+    run: &Run,
+    key: &str,
+    rows: &[larch_core::implement_epic::cost::AgentRow],
+    pricing: &Pricing,
+    dir: &std::path::Path,
+    costs_text: &mut String,
+) -> Option<String> {
+    if let Pricing::Table(table) = pricing {
+        costs_text.push_str(&prices_read_line(table.read_date()));
+        costs_text.push('\n');
+    }
+    // The id is the loop driver's transcript's: the run's checked transcript
+    // when there is one, else a `--transcripts` directory's name if a token.
+    let checked = run_transcript(run).ok().and_then(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(transcript_id)
+            .map(str::to_owned)
+    });
+    let id = checked.or_else(|| {
+        dir.file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| is_token(name))
+            .map(str::to_owned)
+    });
+    if let Some(id) = id {
+        costs_text.push_str(&transcript_line(&id));
+        costs_text.push('\n');
+    }
+    let agents = rows
+        .iter()
+        .map(|row| row.id.strip_prefix("agent-").unwrap_or(&row.id));
+    record_agents(key, &run.epic(), agents)
+        .err()
+        .map(|why| format!("binding refused {why}"))
 }
 
 fn check_cap(body: &str) -> Result<(), String> {
@@ -554,6 +614,18 @@ pub async fn checkpoint_with(
         }
     }
     lines.extend(sync_children(forge, run).await?);
+    for step in run
+        .table()?
+        .steps
+        .iter()
+        .filter(|step| step.state.is_landed())
+    {
+        // A clone a process still worked in at the step's `clean` is retried here.
+        let cleaned = super::cleaning::clean_step(run, &step.name).await?;
+        if cleaned.len() > 1 {
+            lines.extend(cleaned);
+        }
+    }
     lines.extend(
         price_lines
             .into_iter()

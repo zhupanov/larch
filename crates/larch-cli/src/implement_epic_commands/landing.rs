@@ -4,6 +4,7 @@
 use super::{
     CiWaitArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
+    gating::gated_wait,
     locks::{lock_dir, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, Workspace},
@@ -12,8 +13,8 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
-        Approvals, ChangeRequest, ChangeState, ForgeKind, MergeResult, Mergeability, RunForge,
-        UpdateResult,
+        Approvals, ChangeRequest, ChangeState, FailureKind, ForgeKind, MergeResult, Mergeability,
+        RunForge, RunFuture, UpdateResult,
     },
     landing::{
         Outcome as Landing, SETTLE_POLL_SECONDS, Settle, lock_line, lock_name, merge_methods,
@@ -85,7 +86,7 @@ pub struct CiResult {
     pub lines: Vec<String>,
 }
 
-fn fetch_related(path: &str) -> bool {
+pub(super) fn fetch_related(path: &str) -> bool {
     path == ".gitmodules"
         || path == ".lfsconfig"
         || path == ".gitattributes"
@@ -169,10 +170,71 @@ pub async fn ci_wait(
     }
 }
 
+/// Ask a forge read again after a failure (protocol 2's patient reads):
+/// every failure but not-found is asked again after the poll, the pause cut
+/// to what is left before `limit_at`, up to 5 tries in all. Each failure
+/// asked again is said on stderr and kept in `notes`. Writes never come here.
+///
+/// # Errors
+/// The forge's error on not-found, on the fifth failure, or with no time left.
+pub(super) async fn patient<'f, T>(
+    pace: &Pace,
+    limit_at: i64,
+    what: &str,
+    notes: &mut Vec<String>,
+    mut read: impl FnMut() -> RunFuture<'f, T>,
+) -> Result<T, String> {
+    let mut tries = 0;
+    loop {
+        let error = match read().await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        tries += 1;
+        let pause = u64::try_from(limit_at - pace.now())
+            .unwrap_or(0)
+            .min(limits::CI_POLL_SECONDS);
+        if error.kind == FailureKind::NotFound || tries >= limits::CI_READ_TRIES || pause == 0 {
+            return Err(error.to_string());
+        }
+        let line = format!(
+            "GET {what} failed, asked again in {pause}s ({tries} of {}): {error}",
+            limits::CI_READ_TRIES
+        );
+        eprintln!("{line}");
+        notes.push(line);
+        pace.sleep(pause).await;
+    }
+}
+
+/// The CI wait a run of `protocol` uses: protocol 2's gated wait, or
+/// version 58's wait on the head's checks.
+///
+/// # Errors
+/// The wait's failure.
+pub async fn ci_wait_for(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    protocol: u8,
+    pr: &str,
+    head: &str,
+    start: bool,
+) -> Result<CiResult, String> {
+    if protocol == 2 {
+        gated_wait(forge, pace, pr, head, start, &mut Vec::new()).await
+    } else {
+        ci_wait(forge, pace, pr, head).await
+    }
+}
+
 pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    let protocol = run.protocol()?;
+    if args.start && protocol != 2 {
+        return Err("--start needs a protocol-2 run; this run is protocol 1".to_owned());
+    }
     with_forge(&run.epic(), async |forge, pace| {
-        let result = ci_wait(forge, pace, &args.pr, &args.head).await?;
+        let result = ci_wait_for(forge, pace, protocol, &args.pr, &args.head, args.start).await?;
         Ok(Outcome::ok(result.lines))
     })
 }
@@ -269,7 +331,17 @@ impl Lander<'_> {
             "wait",
             &format!("CI on {} {}", attempt.pr, attempt.expected),
         )?;
-        let result = ci_wait(self.forge, self.pace, &attempt.pr, &attempt.expected).await?;
+        // Under protocol 2 a landing always starts CI a configured head lacks.
+        let protocol = self.run.protocol()?;
+        let result = ci_wait_for(
+            self.forge,
+            self.pace,
+            protocol,
+            &attempt.pr,
+            &attempt.expected,
+            true,
+        )
+        .await?;
         match result.verdict {
             CiVerdict::Green => Ok(None),
             CiVerdict::None if allow_none => Ok(None),

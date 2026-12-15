@@ -37,7 +37,7 @@ Run `start-run --scratch {{scratch}} --epic {{epic}} --session {{session}}`. It 
 - `start <step> issue`: `brief --role owner --template ${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/owner.md` first (add `--why <reason>` only when it asks: a step an earlier owner or session left under way), then `step start <step>`, `deadline --ci`, and one Agent call with the printed `description`, `model`, and `prompt`. Use the `general-purpose` agent type. `brief` puts the step on the running list; its hand-back takes it off.
 - `review <step>`: `round-fetch`, then an owner as above with `--why`.
 - `start <step> skill`: `brief --role skill --template .../skill-step.md`, then `step start <step>` and one Agent call (description `<step> skill`).
-- `land <step>`: run `land` in a bgjob (below), then `land-record --file <its output>` and act on its lines: `landed <repo> <commit>` run `post-merge` for each; `owner <step> why=conflict|red` start a new owner with that `--why`; `approval <PR>` the PR now waits for a person; `blocked <step> <why>` act on the reason (an unmet `merge_after` waits; `tries 5` lands again later).
+- `land <step>`: run `land` in a bgjob (below), then `land-record --file <its output>` and act on its lines: `landed <repo> <commit>` run `post-merge` for each, and `clean` once (section 5); `owner <step> why=conflict|red` start a new owner with that `--why`; `approval <PR>` the PR now waits for a person; `blocked <step> <why>` act on the reason (an unmet `merge_after` waits; `tries 5` lands again later).
 - `close <step>`: close it once its Done-when holds (`step close`); else `set <step> note=left: <what>`.
 - `person <step>`: `waiting-add --kind person --reference <step>`.
 - `chore <step>`: `chore`; on a refusal nothing was done and a question row holds the step. After the actions, close the step with `step close` once its Done-when holds.
@@ -53,7 +53,7 @@ Long helpers (`land`, `ci-wait`, `post-merge`, `reformat-do`, `reformat-check`) 
 
 ## 5. One step's hand-back
 
-`record --step <step>` (or `skill-record`), then `checkpoint --run $RUN`. Act on `next`: `merged` run `post-merge` for each `landed` line; `agreed` land it; `more` a successor owner (`--why more`); `escalate disputed` a person step with both readings (`found --kind person --holds <step>`); `escalate question` a decision issue for the issue's owner (`found --kind person` then `waiting-add --kind decision`); `escalate infra` a question row; `escalate stuck` a successor (`--why stuck`); each `found` line a `bug` or `work` step (`found`).
+`record --step <step>` (or `skill-record`), then `checkpoint --run $RUN`. Right after a `record` or `land-record` leaves a step `merged` or `done` (a `merged` or `already-done` hand-back, a `merged` or `already-merged` landing), run `clean --run $RUN --step <step>`: it deletes the step's clones and their build output in every session's run directory, and prints `removed <path> <bytes>` for each and `freed <step> <bytes>`. A `busy` clone, one a running process works in, stays until a later `checkpoint` deletes it. Act on `next`: `merged` run `post-merge` for each `landed` line; `agreed` land it; `more` a successor owner (`--why more`); `escalate disputed` a person step with both readings (`found --kind person --holds <step>`); `escalate question` a decision issue for the issue's owner (`found --kind person` then `waiting-add --kind decision`); `escalate infra` a question row; `escalate stuck` a successor (`--why stuck`); each `found` line a `bug` or `work` step (`found`).
 
 ## 6. Checkpoints
 

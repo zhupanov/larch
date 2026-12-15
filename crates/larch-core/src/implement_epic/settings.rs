@@ -39,6 +39,14 @@ pub mod limits {
     pub const CI_LIMIT_SECONDS: u64 = 7_200;
     pub const CI_INFRA_RETRIES: u32 = 2;
     pub const CI_NONE_PROBE_SECONDS: u64 = 60;
+    /// Protocol 2: a head with a CI configuration and no pipeline has its CI
+    /// started once this long into the wait.
+    pub const CI_START_SECONDS: u64 = 120;
+    /// Protocol 2: a failed start counts as the one started when a pipeline
+    /// was created no earlier than this before the first try.
+    pub const CI_START_ADOPT_SECONDS: i64 = 60;
+    /// Protocol 2: tries of one read, and of a start, before the wait fails.
+    pub const CI_READ_TRIES: u32 = 5;
     /// A job is slow when it is more than this factor and this many seconds
     /// over the base branch's same-named job.
     pub const SLOW_FACTOR: u64 = 2;

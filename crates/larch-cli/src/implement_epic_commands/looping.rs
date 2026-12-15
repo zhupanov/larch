@@ -11,10 +11,13 @@ use super::locks::{
 use super::{
     LoopAnswerArgs, LoopDirArgs, LoopStartArgs, Outcome, Verb,
     binding::{normalize_epic, with_forge},
-    read_file, write_atomic,
+    read_file,
+    watching::{agent_descriptions, driver_transcript, session_dir_of},
+    write_atomic,
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
+    bindings::next_session,
     blocks, brief,
     forge::ForgeKind,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
@@ -142,6 +145,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             root: Path::new(&root),
         },
         args.continuation.as_deref(),
+        &|| driver_transcript(args.transcript.as_deref()),
         &lookup,
         &Pace::real(),
         &Signals,
@@ -260,19 +264,27 @@ pub fn loop_process(
 /// `loop-start` (section 19). Under protocol 2 the loop's lock is taken,
 /// under the epic's write lock, before anything is written to the loop
 /// directory, and put back when the start fails or is stopped before its
-/// prompt.
+/// prompt. Under protocol 2, `transcript` finds the loop driver's
+/// transcript before anything is taken or written.
 ///
 /// # Errors
-/// Fails on a forge or file error, or a live loop of the epic.
+/// Fails on a forge or file error, a transcript not found, or a live loop of
+/// the epic.
 pub fn start_loop(
     site: &LoopPlace,
     given: Option<&Path>,
+    transcript: &dyn Fn() -> Result<PathBuf, String>,
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
     stops: &dyn Stops,
 ) -> Result<Vec<String>, String> {
     let dir = loop_dir(site.scratch, site.epic);
     let (protocol, template_path, new) = decide_protocol(&dir, site.root, lookup)?;
+    let transcript = if protocol == 2 {
+        Some(transcript()?)
+    } else {
+        None
+    };
     let taken = if protocol == 2 {
         let processes = SystemProcesses::new();
         let own = loop_process(lookup, &processes)?;
@@ -292,7 +304,16 @@ pub fn start_loop(
     } else {
         None
     };
-    let result = begin(site, &dir, protocol, new, &template_path, given, stops);
+    let result = begin(
+        site,
+        &dir,
+        protocol,
+        new,
+        &template_path,
+        transcript.as_deref(),
+        given,
+        stops,
+    );
     if result.is_err()
         && let Some(taken) = &taken
     {
@@ -302,12 +323,17 @@ pub fn start_loop(
 }
 
 /// Everything `loop-start` does once the loop's lock is settled.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each input is one part of the loop's start"
+)]
 fn begin(
     site: &LoopPlace,
     dir: &Path,
     protocol: u8,
     new: bool,
     template_path: &Path,
+    transcript: Option<&Path>,
     given: Option<&Path>,
     stops: &dyn Stops,
 ) -> Result<Vec<String>, String> {
@@ -328,6 +354,7 @@ fn begin(
         dir,
         protocol,
         site.epic,
+        transcript,
         given,
         &counts,
         &template,
@@ -343,18 +370,32 @@ fn begin(
 ///
 /// # Errors
 /// Fails on a file error or a template that does not fill.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each input is one fill of the session brief"
+)]
 pub fn prepare(
     dir: &Path,
     protocol: u8,
     epic: &str,
+    transcript: Option<&Path>,
     given: Option<&Path>,
     steps: &str,
     template: &str,
     scratch: &Path,
 ) -> Result<Vec<String>, String> {
-    let session = sessions(dir) + 1;
+    // This loop's last session, from its own ledger: under protocol 2 the
+    // new number can jump past numbers other loops took in the transcript.
+    let last = sessions(dir);
+    let session = transcript.map_or_else(
+        || last + 1,
+        |path| {
+            let descriptions = agent_descriptions(&session_dir_of(path));
+            next_session(last, descriptions.iter().map(String::as_str))
+        },
+    );
     let continuation = match given {
-        Some(path) if session == 1 => path.display().to_string(),
+        Some(path) if last == 0 => path.display().to_string(),
         _ => {
             let next = read(dir, "next-continuation").trim().to_owned();
             if next.is_empty() {
@@ -371,7 +412,7 @@ pub fn prepare(
     } else {
         "none".to_owned()
     };
-    let previous = read(dir, &format!("session-{}.md", session.saturating_sub(1)));
+    let previous = read(dir, &format!("session-{last}.md"));
     let spend = ["spend ", "finished ", "started "]
         .iter()
         .map(|prefix| {
@@ -394,6 +435,10 @@ pub fn prepare(
         ("answers", answers.clone()),
         ("handback", handback.display().to_string()),
         ("protocol", protocol.to_string()),
+        (
+            "transcript",
+            transcript.map_or_default(|path| path.display().to_string()),
+        ),
     ]
     .into_iter()
     .filter(|(key, _)| template.contains(&format!("{{{{{key}}}}}")))
@@ -406,6 +451,7 @@ pub fn prepare(
     let _ = writeln!(recorded, "{session}");
     write_atomic(&dir.join("sessions"), &recorded)?;
     let first = (protocol == 2).then(|| format!("protocol\t{protocol}"));
+    let transcript_line = transcript.map(|path| format!("transcript {}", path.display()));
     Ok(first
         .into_iter()
         .chain([
@@ -416,11 +462,12 @@ pub fn prepare(
             steps.to_owned(),
             format!("spend {spend}"),
             format!("description session {session}"),
-            format!(
-                "prompt {}",
-                brief::prompt_line(&brief_path.display().to_string())
-            ),
         ])
+        .chain(transcript_line)
+        .chain([format!(
+            "prompt {}",
+            brief::prompt_line(&brief_path.display().to_string())
+        )])
         .collect())
 }
 

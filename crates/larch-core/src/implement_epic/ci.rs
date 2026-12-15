@@ -240,6 +240,22 @@ pub fn render(
     url: &str,
     fetch_changed: bool,
 ) -> Vec<String> {
+    let seconds = Some(wall_seconds(checks));
+    render_timed(verdict, checks, retried, base, url, fetch_changed, seconds)
+}
+
+/// [`render`] with the verdict line's seconds given: under protocol 2 a
+/// GitLab pipeline's own duration, `-` when the forge gives none.
+#[must_use]
+pub fn render_timed(
+    verdict: CiVerdict,
+    checks: &[Check],
+    retried: &[Check],
+    base: &BTreeMap<String, u64>,
+    url: &str,
+    fetch_changed: bool,
+    seconds: Option<u64>,
+) -> Vec<String> {
     if verdict == CiVerdict::None {
         return vec!["none - - -".to_owned()];
     }
@@ -248,11 +264,8 @@ pub fn render(
         CiVerdict::Red => "failed",
         _ => "manual",
     };
-    let mut lines = vec![format!(
-        "{} {status} {url} {}",
-        verdict.as_str(),
-        wall_seconds(checks)
-    )];
+    let seconds = seconds.map_or_else(|| "-".to_owned(), |seconds| seconds.to_string());
+    let mut lines = vec![format!("{} {status} {url} {seconds}", verdict.as_str())];
     let failed: Vec<&Check> = checks.iter().filter(|check| check.failed()).collect();
     if verdict == CiVerdict::Red {
         lines.extend(failed.iter().map(|check| {
@@ -359,6 +372,103 @@ pub fn gitlab_fetch_failed(trace: &str) -> bool {
         .unwrap_or(after.len());
     let fetch_part = &after[..script];
     script == after.len() && (fetch_part.contains("ERROR:") || fetch_part.contains("fatal:"))
+}
+
+/// Refuse a head that is not a full commit SHA, 40 hexadecimal digits in
+/// either case (protocol 2). No forge answer proves a prefix unique.
+///
+/// # Errors
+/// Names the value and what is wanted.
+pub fn full_sha(text: &str) -> Result<(), String> {
+    if text.len() == 40 && text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{text}` is no full SHA: give the 40 hexadecimal digits of the commit"
+        ))
+    }
+}
+
+/// Check a given head against `pr`'s head (protocol 2): equal ignoring case.
+/// A shorter hexadecimal value that starts the head is named an abbreviated
+/// SHA, never a moved head.
+///
+/// # Errors
+/// Says why the given head is not the PR's head.
+pub fn head_check(given: &str, pr: &str, head: &str) -> Result<(), String> {
+    let lower = given.to_ascii_lowercase();
+    let abbreviated = !given.is_empty()
+        && given.len() < head.len()
+        && given.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && head.to_ascii_lowercase().starts_with(&lower);
+    if abbreviated {
+        return Err(format!(
+            "{given} is an abbreviated SHA, a prefix of {pr}'s head {head}: give the full SHA of the commit reviewed"
+        ));
+    }
+    full_sha(given)?;
+    if given.eq_ignore_ascii_case(head) {
+        Ok(())
+    } else {
+        Err(format!("{pr}'s head is no longer {given}"))
+    }
+}
+
+/// The ref GitLab runs a merge request's merged-results pipelines on.
+#[must_use]
+pub fn merged_results_ref(iid: &str) -> String {
+    format!("refs/merge-requests/{iid}/merge")
+}
+
+/// Whose a merge request's head pipeline is, from its SHA and ref alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeadPipeline {
+    /// It ran on the head.
+    Head,
+    /// A merged-results pipeline: its commit's parents tell.
+    MergedResults,
+    /// Another commit's.
+    Other,
+}
+
+/// Classify a head pipeline of merge request `iid` whose head is `head`.
+#[must_use]
+pub fn head_pipeline(iid: &str, head: &str, sha: &str, git_ref: &str) -> HeadPipeline {
+    if !sha.is_empty() && sha.eq_ignore_ascii_case(head) {
+        HeadPipeline::Head
+    } else if git_ref == merged_results_ref(iid) {
+        HeadPipeline::MergedResults
+    } else {
+        HeadPipeline::Other
+    }
+}
+
+/// A merged-results commit is the head's only when it has exactly two
+/// parents and the second is the head. The first is the target's tip, which
+/// a head reset onto the target would also match.
+#[must_use]
+pub fn merge_commit_of(parents: &[String], head: &str) -> bool {
+    matches!(parents, [_, second] if second.eq_ignore_ascii_case(head))
+}
+
+/// The pipeline a start whose answer was lost made: one at `head` or on the
+/// merged-results ref, created no earlier than the adoption window before
+/// the first try.
+#[must_use]
+pub fn adopted<'a>(
+    pipelines: &'a [super::forge::Pipeline],
+    iid: &str,
+    head: &str,
+    first_try: i64,
+) -> Option<&'a super::forge::Pipeline> {
+    let since = first_try - limits::CI_START_ADOPT_SECONDS;
+    pipelines
+        .iter()
+        .filter(|pipeline| {
+            pipeline.sha.eq_ignore_ascii_case(head) || pipeline.git_ref == merged_results_ref(iid)
+        })
+        .filter(|pipeline| pipeline.created.is_some_and(|created| created >= since))
+        .max_by_key(|pipeline| pipeline.created)
 }
 
 #[cfg(test)]
@@ -558,5 +668,102 @@ mod tests {
         assert_eq!(Conclusion::Cancelled.as_str(), "cancelled");
         assert_eq!(CiVerdict::Manual.as_str(), "manual");
         assert_eq!(wall_seconds(&[]), 0);
+    }
+
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn heads_are_full_shas_in_either_case() {
+        assert_eq!(full_sha(HEAD), Ok(()));
+        assert_eq!(full_sha(&HEAD.to_ascii_uppercase()), Ok(()));
+        assert!(full_sha("xyz").is_err());
+        assert!(full_sha(&HEAD[..12]).is_err());
+        assert_eq!(head_check(HEAD, "g/p!7", HEAD), Ok(()));
+        assert_eq!(
+            head_check(&HEAD.to_ascii_uppercase(), "g/p!7", HEAD),
+            Ok(())
+        );
+        assert_eq!(
+            head_check(&HEAD[..12], "g/p!7", HEAD),
+            Err(format!(
+                "0123456789ab is an abbreviated SHA, a prefix of g/p!7's head {HEAD}: give the full SHA of the commit reviewed"
+            ))
+        );
+        assert_eq!(
+            head_check("xyz", "g/p!7", HEAD),
+            Err("`xyz` is no full SHA: give the 40 hexadecimal digits of the commit".to_owned())
+        );
+        assert!(head_check("fffffff", "g/p!7", HEAD).is_err_and(|why| why.contains("no full SHA")));
+        let other = "f".repeat(40);
+        assert_eq!(
+            head_check(&other, "g/p!7", HEAD),
+            Err(format!("g/p!7's head is no longer {other}"))
+        );
+    }
+
+    #[test]
+    fn head_pipelines_are_told_by_sha_ref_and_parents() {
+        assert_eq!(
+            head_pipeline("7", HEAD, &HEAD.to_ascii_uppercase(), "feature"),
+            HeadPipeline::Head
+        );
+        assert_eq!(
+            head_pipeline("7", HEAD, "merge1", "refs/merge-requests/7/merge"),
+            HeadPipeline::MergedResults
+        );
+        assert_eq!(
+            head_pipeline("7", HEAD, "", "refs/merge-requests/8/merge"),
+            HeadPipeline::Other
+        );
+        assert_eq!(
+            head_pipeline("7", HEAD, "old", "feature"),
+            HeadPipeline::Other
+        );
+        let tip = "tip".to_owned();
+        assert!(merge_commit_of(&[tip.clone(), HEAD.to_owned()], HEAD));
+        assert!(!merge_commit_of(&[HEAD.to_owned(), tip.clone()], HEAD));
+        assert!(!merge_commit_of(&[HEAD.to_owned()], HEAD));
+        assert!(!merge_commit_of(&[tip.clone(), HEAD.to_owned(), tip], HEAD));
+    }
+
+    #[test]
+    fn a_lost_start_adopts_a_fresh_pipeline_at_the_head_or_merge_ref() {
+        let pipeline =
+            |id: &str, sha: &str, git_ref: &str, created: i64| super::super::forge::Pipeline {
+                id: id.to_owned(),
+                sha: sha.to_owned(),
+                git_ref: git_ref.to_owned(),
+                created: Some(created),
+                url: format!("u/{id}"),
+            };
+        let rows = [
+            pipeline("1", HEAD, "feature", 900),
+            pipeline("2", "other", "feature", 1_000),
+            pipeline("3", "merge", "refs/merge-requests/7/merge", 950),
+        ];
+        assert_eq!(
+            adopted(&rows, "7", HEAD, 1_000).map(|row| row.id.as_str()),
+            Some("3")
+        );
+        assert_eq!(adopted(&rows, "7", HEAD, 1_100), None, "all too old");
+        assert_eq!(
+            adopted(&rows[..2], "7", HEAD, 960).map(|row| row.id.as_str()),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn a_pipeline_duration_or_a_dash_is_the_verdict_lines_seconds() {
+        let green = [done("a", Conclusion::Success)];
+        let base = BTreeMap::new();
+        assert_eq!(
+            render_timed(CiVerdict::Green, &green, &[], &base, "P", false, Some(42)),
+            ["green success P 42"]
+        );
+        let red = [done("a", Conclusion::Failure)];
+        assert_eq!(
+            render_timed(CiVerdict::Red, &red, &[], &base, "P", false, None),
+            ["red failed P -", "failed a-id ci/a failure u/a"]
+        );
     }
 }

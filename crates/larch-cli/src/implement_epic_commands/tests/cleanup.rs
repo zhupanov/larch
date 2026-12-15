@@ -1,0 +1,314 @@
+//! Deleting a merged step's clones (#9250) on both forges.
+#[cfg(test)]
+mod cleanup_tests {
+    use super::super::{FakeWorkspace, World, block_on, check, lines, names};
+    use crate::implement_epic_commands::{
+        BriefArgs, Run, StepOnlyArgs,
+        checkpoint::checkpoint,
+        cleaning::{self, clean_step},
+        clone::claim,
+        landing::{land, record_landing},
+        steps,
+    };
+    use larch_core::implement_epic::{
+        ci::Conclusion,
+        forge::{ChangeState, ForgeKind},
+        table::{StateTable, Step, StepKind, StepState},
+    };
+    use std::{fs, path::Path};
+
+    const RECORDS: [&str; 6] = [
+        "log.md",
+        "handback.md",
+        "brief-implement.md",
+        "findings-1.md",
+        "answers-1.md",
+        "bgjob-land/status",
+    ];
+
+    /// A world with step `s1` in `state` on one PR at `abcdef1`, green CI.
+    fn world(kind: ForgeKind, state: StepState) -> (World, String) {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+        world.forge.add_project(n.app);
+        let pr = format!("{}{}7", n.app, n.change);
+        world.forge.add_change(&pr, "feature", "abcdef1");
+        world.forge.script_checks(
+            n.app,
+            "abcdef1",
+            vec![vec![check("test", Conclusion::Success)]],
+        );
+        let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.app)));
+        step.state = state;
+        step.mr = vec![pr.clone()];
+        step.head = vec!["abcdef1".to_owned()];
+        world
+            .run
+            .save_table(&StateTable::new(vec![step]))
+            .expect("table");
+        (world, pr)
+    }
+
+    /// A clone with a build tree under a step directory, beside its records.
+    fn clone_in(step_dir: &Path, word: &str) -> std::path::PathBuf {
+        let clone = cleaning::new_clone_dir(step_dir, word).expect("clone dir");
+        fs::create_dir_all(clone.join(".git/scratch")).expect("git");
+        fs::write(clone.join(".git/HEAD"), "ref: refs/heads/feature\n").expect("head");
+        fs::create_dir_all(clone.join("target/debug")).expect("target");
+        fs::write(clone.join("target/debug/larch"), vec![0_u8; 4096]).expect("binary");
+        for record in RECORDS {
+            let path = step_dir.join(record);
+            fs::create_dir_all(path.parent().expect("parent")).expect("record dir");
+            if !path.exists() {
+                fs::write(&path, "kept\n").expect("record");
+            }
+        }
+        clone
+    }
+
+    fn args(world: &World) -> StepOnlyArgs {
+        StepOnlyArgs {
+            run: world.run.dir.clone(),
+            step: "s1".to_owned(),
+        }
+    }
+
+    fn assert_records_kept(step_dir: &Path) {
+        for record in RECORDS {
+            assert!(step_dir.join(record).is_file(), "{record} was deleted");
+        }
+    }
+
+    #[test]
+    fn a_merged_hand_back_frees_the_clones_and_keeps_the_records() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = world(kind, StepState::Doing);
+            let dir = world.run.step_dir("s1").expect("dir");
+            let implement = clone_in(&dir, "implement");
+            let review = clone_in(&dir, "review");
+            assert!(implement.ends_with("clones/implement-1"));
+            assert!(
+                cleaning::clean(&args(&world)).is_err(),
+                "a doing step with an open PR is no merged step"
+            );
+            assert!(implement.is_dir());
+            let handback = format!(
+                "step: s1\nverdict: merged\nmr: {pr}\nhead: abcdef1\nmerged: 0123abc\nlanding: merged s1\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n"
+            );
+            fs::write(dir.join("handback.md"), handback).expect("handback");
+            let recorded = lines(steps::record(&args(&world)));
+            assert_eq!(recorded.last().map(String::as_str), Some("next merged"));
+            let cleaned = lines(cleaning::clean(&args(&world)));
+            assert!(
+                cleaned.contains(&format!("removed {} 4120", implement.display())),
+                "{cleaned:?}"
+            );
+            assert!(
+                cleaned
+                    .iter()
+                    .any(|line| line.starts_with(&format!("removed {} ", review.display())))
+            );
+            assert_eq!(cleaned.last().map(String::as_str), Some("freed s1 8240"));
+            assert!(!implement.exists() && !review.exists());
+            assert_records_kept(&dir);
+            let again = lines(cleaning::clean(&args(&world)));
+            assert_eq!(again, ["freed s1 0"]);
+        }
+    }
+
+    #[test]
+    fn a_driver_landing_frees_every_session_s_clones_of_the_step() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, _) = world(kind, StepState::Agreed);
+            let dir = world.run.step_dir("s1").expect("dir");
+            let fix = clone_in(&dir, "fix");
+            // An earlier session of the same epic, and a run of another epic.
+            let earlier = Run {
+                dir: world.scratch().join("earlier"),
+            };
+            fs::create_dir_all(&earlier.dir).expect("earlier");
+            earlier
+                .write("epic", &world.run.read("epic"))
+                .expect("epic");
+            let earlier_dir = earlier.step_dir("s1").expect("dir");
+            let old = clone_in(&earlier_dir, "implement");
+            let other = Run {
+                dir: world.scratch().join("other"),
+            };
+            fs::create_dir_all(&other.dir).expect("other");
+            other.write("epic", "o/other#9\n").expect("epic");
+            let foreign = clone_in(&other.step_dir("s1").expect("dir"), "implement");
+            let output = block_on(land(
+                world.dyn_forge(),
+                &world.pace,
+                &world.run,
+                &FakeWorkspace::default(),
+                "s1",
+            ))
+            .expect("land");
+            assert_eq!(output.last().map(String::as_str), Some("merged s1"));
+            block_on(record_landing(
+                world.dyn_forge(),
+                &world.run,
+                "s1",
+                &output.join("\n"),
+            ))
+            .expect("record");
+            let cleaned = lines(cleaning::clean(&args(&world)));
+            for gone in [&fix, &old] {
+                assert!(!gone.exists(), "{cleaned:?}");
+                assert!(
+                    cleaned
+                        .iter()
+                        .any(|line| line.starts_with(&format!("removed {} ", gone.display())))
+                );
+            }
+            assert!(foreign.is_dir(), "another epic's run is no scratch root");
+            assert_records_kept(&dir);
+            assert_records_kept(&earlier_dir);
+        }
+    }
+
+    #[test]
+    fn an_owner_landing_cleans_once_its_prs_read_merged() {
+        let (world, pr) = world(ForgeKind::GitHub, StepState::Agreed);
+        let dir = world.run.step_dir("s1").expect("dir");
+        let clone = clone_in(&dir, "implement");
+        assert!(cleaning::clean(&args(&world)).is_err());
+        assert!(clone.is_dir());
+        if let Some(change) = world.forge.state().changes.get_mut(&pr) {
+            change.state = ChangeState::Merged;
+        }
+        let cleaned = lines(cleaning::clean(&args(&world)));
+        assert_eq!(cleaned.last().map(String::as_str), Some("freed s1 4120"));
+        assert!(!clone.exists());
+    }
+
+    #[test]
+    fn clean_frees_the_clones_the_clone_verb_claims_for_the_step_alone() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Merged);
+        let steps = world.run.dir.join("steps");
+        let (claimed, name) = claim(&steps.join("s1/clones"), "s1").expect("claim");
+        assert_eq!(name, "s1-1");
+        fs::create_dir_all(claimed.join("target/debug")).expect("target");
+        fs::write(claimed.join("target/debug/larch"), vec![0_u8; 4096]).expect("binary");
+        let (decoy, _) = claim(&steps.join("s10/clones"), "s10").expect("claim");
+        let cleaned = lines(cleaning::clean(&args(&world)));
+        assert!(
+            cleaned.contains(&format!("removed {} 4096", claimed.display())),
+            "{cleaned:?}"
+        );
+        assert!(!claimed.exists());
+        assert!(decoy.is_dir(), "step s10's clone is no clone of s1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_path_outside_the_recorded_clone_paths_is_deleted() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Merged);
+        let outside = world.scratch().join("outside");
+        fs::create_dir_all(&outside).expect("outside");
+        fs::write(outside.join("keep.txt"), "mine").expect("keep");
+        // A clone directory that is a symlink out of the run is refused.
+        let earlier = world.scratch().join("earlier");
+        fs::create_dir_all(earlier.join("steps/s1")).expect("earlier");
+        fs::write(earlier.join("epic"), world.run.read("epic")).expect("epic");
+        std::os::unix::fs::symlink(&outside, earlier.join("steps/s1/clones")).expect("link");
+        // A symlink inside the clones directory goes, but not what it names.
+        let dir = world.run.step_dir("s1").expect("dir");
+        fs::create_dir_all(dir.join("clones")).expect("clones");
+        let link = dir.join("clones/link");
+        std::os::unix::fs::symlink(&outside, &link).expect("link");
+        // Files beside the clones directory are no clone.
+        fs::create_dir_all(dir.join("notes")).expect("notes");
+        let cleaned = lines(cleaning::clean(&args(&world)));
+        assert!(
+            cleaned.contains(&format!(
+                "kept {} not a directory of the run",
+                earlier.join("steps/s1/clones").display()
+            )),
+            "{cleaned:?}"
+        );
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(
+            fs::read_to_string(outside.join("keep.txt")).expect("kept"),
+            "mine"
+        );
+        assert!(dir.join("notes").is_dir());
+        let bad = StepOnlyArgs {
+            run: world.run.dir.clone(),
+            step: "../s1".to_owned(),
+        };
+        assert!(cleaning::clean(&bad).is_err());
+    }
+
+    #[test]
+    fn a_busy_clone_is_kept_and_the_next_checkpoint_frees_it() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Merged);
+        let dir = world.run.step_dir("s1").expect("dir");
+        let clone = clone_in(&dir, "check");
+        let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
+            .arg("60")
+            .current_dir(&clone)
+            .spawn()
+            .expect("sleep");
+        let busy = block_on(clean_step(&world.run, "s1")).expect("clean");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            busy.contains(&format!("busy {} process", clone.display())),
+            "{busy:?}"
+        );
+        assert!(clone.is_dir());
+        let outcome = block_on(checkpoint(
+            world.dyn_forge(),
+            &world.run,
+            None,
+            false,
+            false,
+        ))
+        .expect("checkpoint");
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line.starts_with(&format!("removed {} ", clone.display()))),
+            "{:?}",
+            outcome.lines
+        );
+        assert!(!clone.exists());
+        assert_records_kept(&dir);
+    }
+
+    #[test]
+    fn worker_briefs_name_a_new_clone_directory_each() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Doing);
+        let template = world.scratch().join("implementer.md");
+        fs::write(&template, "Clone into {{clone}}.\n").expect("template");
+        let brief = |role: &str| BriefArgs {
+            run: world.run.dir.clone(),
+            step: "s1".to_owned(),
+            role: role.to_owned(),
+            template: template.clone(),
+            why: None,
+            number: None,
+            context_file: None,
+            findings_file: None,
+            values: Vec::new(),
+        };
+        let dir = world.run.step_dir("s1").expect("dir");
+        for (role, clone) in [
+            ("implementer", "implement-1"),
+            ("implementer", "implement-2"),
+            ("reviewer", "review-1"),
+        ] {
+            lines(steps::brief(&brief(role)));
+            let path = dir.join("clones").join(clone);
+            assert!(path.is_dir(), "{clone}");
+            let stem = clone.rsplit_once('-').map_or(clone, |(stem, _)| stem);
+            let filled = fs::read_to_string(dir.join(format!("brief-{stem}.md"))).expect("brief");
+            assert_eq!(filled, format!("Clone into {}.\n", path.display()));
+        }
+    }
+}

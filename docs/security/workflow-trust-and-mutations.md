@@ -1107,6 +1107,14 @@ pointer or unavailable lease makes age-based cleanup fail closed. Retention is
 not a lock for an unknown or unreferenced stale session. Stale private session
 state can be deleted permanently when it passes those gates.
 
+`/implement-epic`'s `clean` deletes only the entries of a merged step's
+`steps/<step>/clones/` directories in the run directories of the same epic
+beside the current run. Those entries are the directories `brief` makes for
+workers and the `<step>-<n>` clones `clone` makes. It follows no symlink,
+refuses a step that is neither recorded as merged nor has every PR merged on
+the forge, and keeps any clone a running process works in, or every clone when
+it cannot read the processes.
+
 SessionStart maintenance hooks are fail-soft and non-blocking. They must not
 turn local paths, logs, or subprocess diagnostics into advisory instructions.
 Automated merge remains gated on validated pull-request state and green
@@ -1276,9 +1284,19 @@ Every accepted create uses the shared redacting issue owner and orphan rollback.
 - Each leaf becomes a child of the epic, and declared prerequisites become `is_blocked_by` links between leaves, through the epic interface's idempotent, read-back operations. An epic is never blocked on GitLab, so a declared edge to or from the epic is refused, except `epic <- direct leaf`, which the child relation owns.
 - The final read-back requires exactly the expected children, every resolved leaf's exact text, every declared link present and every removed one absent, no blocker on an independent new leaf, and no cycle.
 
+## Implement-epic transcripts
+
+Under protocol 2, `/implement-epic` reads and prices only Claude Code transcripts that larch found on the machine itself: the path given with `--transcript`, or the one `CLAUDE_CODE_SESSION_ID` names under `<config>/projects`. A run directory sits in scratch space and a binding in the user's state directory, so every transcript path read from either is checked at the point of use: a regular file, not a symbolic link, named `<id>.jsonl`, beneath `<config>/projects` once `..` and links in its directories are resolved. A tampered file therefore cannot make larch read and publish figures from an arbitrary file. Epic text and comments are never read for a path. The costs comment carries only the transcript's id, which names no local path. See [Transcripts](../implement-epic.md#transcripts).
+
 ## Implement-epic merge-in
 
 Protocol 2's landing (#9138) brings a stale PR up by merging its target branch in, and this push is the one branch write it makes outside its own clone. It pushes only when each check holds: the PR is at the reviewed head or at the head this landing left, its branch is cloned from the source project the forge names for the PR (the fork, for a fork PR) and is at that head in the clone, and the branch is not that project's default branch. The target branch is fetched from the target project's own clone URL. The merge commit is unsigned (`commit.gpgsign=false`) and is pushed to `refs/heads/<branch>` without force, so a branch that moved in the meantime refuses the push. A conflict pushes nothing. On a project whose policy squashes every merge, a step that keeps its commits is refused, and a GitLab merge that comes back squashed fails after its `merged` line.
+
+## Implement-epic CI start
+
+Protocol 2's CI wait (#9146) makes one more forge write, and it acts in the operator's name. On GitLab it sends `POST /projects/:id/merge_requests/:iid/pipelines` only under protocol 2 (`ci-wait --start` and every protocol-2 landing), only when the merge request has no gating pipeline at all (gate `Absent`), its head has a CI configuration, and 120 s of the wait have passed. Earlier in the same poll the wait reads the merge request, and the start is sent only when that read finds it open at the reviewed full SHA: an open merge request at another head stops the wait, and a merged one is never started, since its head may be a commit nobody reviewed. The start is sent once and never resent blindly. After a failed request, the next poll reads the merge request's pipelines and adopts one at the head SHA or on its merged-results ref that was created no earlier than 60 s before the first try. Only without one, and only while the merge request is still open at the reviewed head, is the request sent again, and 5 failed tries in a row fail the wait. A refusal carrying GitLab's own message fails the wait at once. GitHub has no such call, so nothing is sent there.
+
+The pipeline runs with the operator's identity: the account of larch's GitLab token triggers it, and its CI job token acts with that account's access to protected variables, runners, and other projects. For a fork merge request, GitLab may run the pipeline in the parent project, with the parent's CI/CD variables, against the fork's code at whatever the merge request's head is when GitLab gets the request. The head check narrows that window to one poll but cannot close it: a commit the fork's author pushes between the check and the request runs with the parent's variables. The gate reads a pipeline as the head's only at the reviewed SHA, so such a run never lets unreviewed code land, but its jobs have already run.
 
 ## Audit implement-epic
 

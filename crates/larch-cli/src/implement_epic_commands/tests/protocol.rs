@@ -93,6 +93,7 @@ mod protocol_tests {
             epic: epic.to_owned(),
             session: 2,
             protocol,
+            transcript: None,
         })
         .map(|outcome| outcome.lines)
     }
@@ -123,12 +124,14 @@ mod protocol_tests {
     fn records_meet(kind: ForgeKind) {
         let n = names(kind);
         let world = world(kind);
+        world.claude_session("0b6fd1c2");
         assert!(
             lines(start_run(&StartRunArgs {
                 scratch: world.scratch().join("first"),
                 epic: n.epic.to_owned(),
                 session: 1,
                 protocol: 2,
+                transcript: None,
             }))
             .contains(&"state none".to_owned()),
             "an epic with no state block may start under protocol 2"
@@ -172,6 +175,7 @@ mod protocol_tests {
                 epic: n.epic.to_owned(),
                 session: 2,
                 protocol: 2,
+                transcript: None,
             }))
             .contains(&"state loaded".to_owned())
         );
@@ -230,6 +234,7 @@ mod protocol_tests {
                 epic: n.epic.to_owned(),
                 session: 2,
                 protocol: 1,
+                transcript: None,
             }))
             .contains(&"state loaded".to_owned())
         );
