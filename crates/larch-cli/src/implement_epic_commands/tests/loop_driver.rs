@@ -12,13 +12,15 @@ mod loop_driver_tests {
         bindings::write_binding,
         checkpoint::checkpoint_with,
         ledger::{LEDGER, RUN_TSV, render_pairs},
+        loop_driver::recorded_late,
         record_session::record_session,
     };
     use larch_core::implement_epic::{
         bindings::Binding,
         cost::{
-            AGENTS_HEADER, ROWS_HEADER, SESSION_HEADER,
+            AGENTS_HEADER, Pricing, ROWS_HEADER, SESSION_HEADER,
             driver::{DRIVER_TSV, parse_cuts},
+            prices::PriceTable,
         },
         forge::{FailureKind, ForgeKind},
         ledger::{LedgerRow, render_ledger},
@@ -555,6 +557,54 @@ mod loop_driver_tests {
             assert!(
                 interval(&second).is_some_and(|line| line.contains(" 2026-01-01T01:00:59.000Z ")),
                 "{second}"
+            );
+        }
+    }
+
+    /// A loop's last session recorded late, after another loop ran in the
+    /// same transcript, counts up to just before that loop's beginning, not
+    /// up to now.
+    #[test]
+    fn a_late_record_stops_before_a_later_loop_on_both_forges() {
+        for kind in KINDS {
+            let mut fixture = Fixture::new(kind, 1, &[0]);
+            let other = match kind {
+                ForgeKind::GitHub => "a/app#9",
+                ForgeKind::GitLab => "g&9",
+            };
+            fixture
+                .world
+                .forge
+                .add_issue(other, "[EPIC] Ship more", "Plan.\n");
+            let dir = fixture.world.scratch().join("implement-epic/loop-b");
+            fixture.add_loop(other, &dir, 1, &[0], 1);
+            let mut driver = driver_lines(&[2]);
+            driver.push(prompt("/implement-epic again", "2026-01-01T01:00:59.000Z"));
+            driver.push(request("e2", HAIKU, "2026-01-01T01:02:30Z"));
+            fixture.write_driver(&driver);
+            fixture.checkpointed(1, "2026-01-01T01:05:00Z");
+            let row = recorded_late(
+                Some(&fixture.runs[0]),
+                &fixture.epic,
+                1,
+                IDS[0],
+                &fixture.transcript,
+                &Pricing::Table(PriceTable::shipped().expect("prices")),
+                second("2026-01-01T02:00:00Z") * 1000,
+            )
+            .expect("priced");
+            let agents = row.row().expect("a loop row");
+            assert_eq!(agents.requests, 1, "{row:?}");
+            assert_eq!(agents.last_id, "d2");
+            assert_eq!(
+                row.line(),
+                Some(
+                    format!(
+                        "driver-interval {} 2026-01-01T00:00:59.900Z 2026-01-01T01:00:58.999Z",
+                        IDS[0]
+                    )
+                    .as_str()
+                )
             );
         }
     }

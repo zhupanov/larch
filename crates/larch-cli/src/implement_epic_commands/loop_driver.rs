@@ -5,14 +5,14 @@
 
 use super::{
     Run,
-    bindings::read_binding,
+    bindings::{bindings_dir, read_binding},
     ledger::{RUN_TSV, ledger, read_pairs},
     read_optional_file,
     watching::check_transcript,
     write_atomic,
 };
 use larch_core::implement_epic::{
-    bindings::Binding,
+    bindings::{Binding, parse_binding},
     cost::{
         AgentRow, Driver, Pricing,
         driver::{
@@ -119,10 +119,14 @@ fn read_cuts(dir: &Path) -> Result<Vec<Cut>, String> {
     parse_cuts(&text).map_err(|why| format!("{}: {why}", dir.display()))
 }
 
-/// Price session `number` (id `key`) of `place` from `transcript` up to
-/// `to`, Unix milliseconds.
+fn read_transcript(transcript: &Path) -> Result<String, String> {
+    fs::read_to_string(transcript).map_err(|error| format!("{}: {error}", transcript.display()))
+}
+
+/// Price session `number` (id `key`) of `place` from its transcript's
+/// `text` up to `to`, Unix milliseconds.
 fn price(
-    transcript: &Path,
+    text: &str,
     place: &Loop,
     number: u32,
     key: &str,
@@ -131,7 +135,7 @@ fn price(
 ) -> Result<LoopRow, String> {
     let cuts = read_cuts(&place.dir)?;
     let span = driver::span(&cuts, &place.loop_id, key, to);
-    price_span(transcript, place, &span, pricing, |from, untimed| {
+    price_span(text, place, &span, pricing, |from, untimed| {
         Some(Cut {
             session: number,
             id: key.to_owned(),
@@ -143,22 +147,20 @@ fn price(
     })
 }
 
-/// Price `span` of `place` from `transcript`; `cut` gives the cut to
-/// record from the interval's start and untimed ids.
+/// Price `span` of `place` from its transcript's `text`; `cut` gives the
+/// cut to record from the interval's start and untimed ids.
 fn price_span(
-    transcript: &Path,
+    text: &str,
     place: &Loop,
     span: &Span,
     pricing: &Pricing,
     cut: impl FnOnce(Option<i64>, Vec<String>) -> Option<Cut>,
 ) -> Result<LoopRow, String> {
-    let text = fs::read_to_string(transcript)
-        .map_err(|error| format!("{}: {error}", transcript.display()))?;
     let launched = ledger(&place.dir)?
         .iter()
         .find(|row| row.loop_id == place.loop_id)
         .and_then(|row| millis(&row.launched));
-    let read = driver::interval(&text, launched, span, pricing)?;
+    let read = driver::interval(text, launched, span, pricing)?;
     Ok(LoopRow::Priced {
         line: interval_line(&place.loop_id, read.from, span.to),
         cut: cut(read.from, read.untimed),
@@ -185,11 +187,41 @@ pub fn at_checkpoint(run: &Run, pricing: &Pricing, now: i64) -> Result<LoopRow, 
     let Some(place) = loop_of(Some(run), Some(&binding)) else {
         return Ok(LoopRow::Unpriced(NO_LOOP.to_owned()));
     };
-    price(&transcript, &place, number, &key, now, pricing)
+    let text = read_transcript(&transcript)?;
+    price(&text, &place, number, &key, now, pricing)
+}
+
+/// Whether two paths name one file.
+fn same_file(one: &Path, other: &Path) -> bool {
+    match (fs::canonicalize(one), fs::canonicalize(other)) {
+        (Ok(one), Ok(other)) => one == other,
+        _ => one == other,
+    }
+}
+
+/// Just before the beginning of the first other loop in the transcript at
+/// `transcript` (its `text`) that launched after `after`, Unix
+/// milliseconds: another loop's session whose binding names the same
+/// transcript. None when there is none.
+fn next_loop_start(transcript: &Path, text: &str, loop_id: &str, after: i64) -> Option<i64> {
+    let launched = fs::read_dir(bindings_dir().ok()?)
+        .ok()?
+        .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
+        .filter_map(|text| parse_binding(&text).ok())
+        .filter(|binding| {
+            binding.loop_id.as_deref().is_some_and(|id| id != loop_id)
+                && same_file(Path::new(&binding.transcript), transcript)
+        })
+        .filter_map(|binding| millis(binding.launched.as_deref()?))
+        .filter(|&launched| launched > after)
+        .min()?;
+    let begun = driver::beginning(text, launched).map_or(launched, |(_, time)| time);
+    Some(begun - 1)
 }
 
 /// A late record's loop driver row: from the last cut to the last request
-/// before the next session's launch (`now` when none launched), only while
+/// before the next session's launch (when none launched, `now`, or just
+/// before a later loop's beginning in the same transcript), only while
 /// no later session of the loop has a cut. Once one has, a session with its
 /// own cut is priced again over that cut, which stays as it is; one with
 /// none is unpriced, naming the session whose row counts it.
@@ -228,13 +260,24 @@ pub fn recorded_late(
             || Ok(LoopRow::Unpriced(counted_in(&row.id))),
             |own| {
                 let span = recorded_span(&cuts, own);
-                price_span(transcript, &place, &span, pricing, |_, _| None)
+                price_span(
+                    &read_transcript(transcript)?,
+                    &place,
+                    &span,
+                    pricing,
+                    |_, _| None,
+                )
             },
         );
     }
-    let to = later
-        .first()
-        .and_then(|row| millis(&row.launched))
-        .map_or(now, |launched| launched - 1);
-    price(transcript, &place, number, key, to, pricing)
+    let text = read_transcript(transcript)?;
+    let to = later.first().map_or_else(
+        || {
+            millis(&ours[at].launched)
+                .and_then(|launched| next_loop_start(transcript, &text, &place.loop_id, launched))
+                .map_or(now, |start| start.min(now))
+        },
+        |row| millis(&row.launched).map_or(now, |launched| launched - 1),
+    );
+    price(&text, &place, number, key, to, pricing)
 }
