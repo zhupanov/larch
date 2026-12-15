@@ -1,7 +1,8 @@
 //! One review panel call through the process runner (#9177).
 //!
 //! The runner is the watchdog: past the time limit, or on a stop, it sends
-//! TERM to the CLI's process tree, then KILL after the grace. Its standard
+//! TERM to the CLI's process tree, then KILL after the grace. A call that
+//! ends normally gets the same for what the CLI left in its group. Its standard
 //! output and error go to the caller's output directory, then
 //! `larch_core::vendor::panel` reads and classifies them.
 
@@ -297,7 +298,9 @@ async fn run<R: ExternalProcessRunner>(
         call.limits.grace.duration,
         NonZeroUsize::new(CALL_OUTPUT_LIMIT).unwrap_or(NonZeroUsize::MIN),
     )
-    .map_err(|error| PanelCallRefused(error.to_string()))?;
+    .map_err(|error| PanelCallRefused(error.to_string()))?
+    // Cursor leaves a worker-server behind in its group after a normal exit.
+    .with_group_reaped_on_exit();
     for (key, value) in call.environment {
         request = request.with_environment(*key, value.clone());
     }

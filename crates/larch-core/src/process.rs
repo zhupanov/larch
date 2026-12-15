@@ -884,6 +884,7 @@ pub struct ProcessRequest {
     timeout: Duration,
     shutdown_grace: Duration,
     output_limit: NonZeroUsize,
+    reap_group_on_exit: bool,
 }
 
 impl fmt::Debug for ProcessRequest {
@@ -904,6 +905,7 @@ impl fmt::Debug for ProcessRequest {
             .field("timeout", &self.timeout)
             .field("shutdown_grace", &self.shutdown_grace)
             .field("output_limit", &self.output_limit)
+            .field("reap_group_on_exit", &self.reap_group_on_exit)
             .finish_non_exhaustive()
     }
 }
@@ -948,6 +950,7 @@ impl ProcessRequest {
             timeout,
             shutdown_grace,
             output_limit,
+            reap_group_on_exit: false,
         })
     }
 
@@ -963,6 +966,15 @@ impl ProcessRequest {
     #[must_use]
     pub fn with_stdin(mut self, stdin: impl Into<Vec<u8>>) -> Self {
         self.stdin = stdin.into();
+        self
+    }
+
+    /// Also end what the child leaves in its process group when it exits
+    /// normally: TERM, then KILL after the shutdown grace. Off by default;
+    /// a timeout or a stop ends the group either way.
+    #[must_use]
+    pub const fn with_group_reaped_on_exit(mut self) -> Self {
+        self.reap_group_on_exit = true;
         self
     }
 
@@ -1004,6 +1016,11 @@ impl ProcessRequest {
     #[must_use]
     pub const fn output_limit(&self) -> NonZeroUsize {
         self.output_limit
+    }
+
+    #[must_use]
+    pub const fn reaps_group_on_exit(&self) -> bool {
+        self.reap_group_on_exit
     }
 }
 
