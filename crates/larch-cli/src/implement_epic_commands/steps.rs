@@ -111,6 +111,30 @@ pub async fn write_status(forge: &dyn RunForge, issue: &str, status: ChildStatus
     }
 }
 
+/// Post `text` on `issue` unless a comment with that body is already there.
+///
+/// # Errors
+/// Fails on a forge error.
+pub async fn post_comment_once(
+    forge: &dyn RunForge,
+    issue: &str,
+    text: &str,
+) -> Result<(), String> {
+    let posted = forge
+        .comments(issue)
+        .await
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|comment| comment.body == text);
+    if !posted {
+        forge
+            .post_comment(issue, text)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn step(args: &StepArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let op = Op::parse_for(&args.operation, args.argument.as_deref(), run.protocol()?)?;
@@ -196,18 +220,7 @@ async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb
     let text = format!(
         "Step {name} is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
     );
-    let posted = forge
-        .comments(&issue)
-        .await
-        .map_err(|error| error.to_string())?
-        .iter()
-        .any(|comment| comment.body == text);
-    if !posted {
-        forge
-            .post_comment(&issue, &text)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
+    post_comment_once(forge, &issue, &text).await?;
     if status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);
     }
