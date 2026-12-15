@@ -643,7 +643,15 @@ pub struct GitLabJob {
 pub struct GitLabBridge {
     pub id: u64,
     pub name: String,
+    #[serde(default)]
+    pub stage: Option<String>,
     pub status: GitLabCiStatus,
+    #[serde(default)]
+    pub failure_reason: Option<GitLabFailureReason>,
+    #[serde(default)]
+    pub allow_failure: bool,
+    #[serde(default)]
+    pub web_url: Option<String>,
     #[serde(default)]
     pub downstream_pipeline: Option<GitLabDownstreamPipeline>,
 }

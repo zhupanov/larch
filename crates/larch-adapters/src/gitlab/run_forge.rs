@@ -19,17 +19,18 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
-        GitLabAccessLevel, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus, GitLabError,
-        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
-        GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
-        GitLabPipeline, GitLabProjectPath, GitLabReference, GitLabSquashOption, GitLabState,
-        GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemUpdate,
-        branch_pipeline, classify_failure_reason, default_branch_candidates,
+        GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus,
+        GitLabError, GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob,
+        GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
+        GitLabNamespacePath, GitLabPipeline, GitLabProjectPath, GitLabReference,
+        GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem,
+        GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
     },
     implement_epic::{
         blocks::parts::comment_number,
         ci::{
-            Check, CheckState, Conclusion, HeadPipeline, gitlab_fetch_failed, head_pipeline,
+            Check, CheckState, Conclusion, HeadPipeline, gitlab_default_reason,
+            gitlab_default_retryable, gitlab_fetch_failed, head_pipeline, listed_retries,
             merge_commit_of,
         },
         forge::{
@@ -412,6 +413,39 @@ pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &st
     }
 }
 
+/// A failed job's `infra` on the default branch (protocol 2's `post-merge`,
+/// rule 3): its failure reason as [`gitlab_default_reason`] reads it, set
+/// only when [`gitlab_default_retryable`] lets it be retried. `trace` is
+/// `None` when GitLab would not give it.
+#[must_use]
+pub fn default_job_infra(job: &GitLabJob, trace: Option<&str>) -> Option<String> {
+    let reason = job
+        .failure_reason
+        .as_ref()
+        .map_or("", GitLabFailureReason::as_wire);
+    gitlab_default_retryable(reason, trace).then(|| gitlab_default_reason(reason, trace).to_owned())
+}
+
+/// A failed bridge not allowed to fail, as a failed check never retried
+/// (protocol 2's `post-merge`, rule 3); any other bridge gives none.
+#[must_use]
+pub fn bridge_check(bridge: &GitLabBridge, origin: &str, project: &str) -> Option<Check> {
+    (bridge.status == GitLabCiStatus::Failed && !bridge.allow_failure).then(|| Check {
+        job: bridge.id.to_string(),
+        workflow: bridge.stage.clone().unwrap_or_default(),
+        name: bridge.name.clone(),
+        state: CheckState::Done(Conclusion::Failure),
+        required: true,
+        started: None,
+        completed: None,
+        url: bridge
+            .web_url
+            .clone()
+            .unwrap_or_else(|| format!("{origin}/{project}/-/jobs/{}", bridge.id)),
+        infra: None,
+    })
+}
+
 impl<'a> GitLabRunForge<'a> {
     #[must_use]
     pub const fn new(
@@ -724,6 +758,60 @@ impl<'a> GitLabRunForge<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// The checks of the default branch's own pipeline (protocol 2's
+    /// `post-merge`, rule 3): its latest jobs, each failed one's `infra` set
+    /// by [`default_job_infra`] from its trace, then each failed bridge not
+    /// allowed to fail; and each job label's retries GitLab already lists.
+    ///
+    /// # Errors
+    /// A failed read of the jobs or bridges.
+    pub async fn default_branch_checks(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline: u64,
+    ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
+        let origin = self.origin();
+        let listed = self
+            .client
+            .pipeline_jobs(project, pipeline, true, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let labels: Vec<String> = listed
+            .iter()
+            .map(|job| job_check(job, false, &origin, project.as_str()).label())
+            .collect();
+        let retries = listed_retries(labels.iter().map(String::as_str));
+        let jobs = self
+            .client
+            .pipeline_jobs(project, pipeline, false, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let mut checks = Vec::new();
+        for job in &jobs {
+            let mut check = job_check(job, false, &origin, project.as_str());
+            if matches!(check.state, CheckState::Done(Conclusion::Failure)) {
+                let trace = self
+                    .client
+                    .job_trace(project, job.id, self.cancellation)
+                    .await
+                    .ok();
+                check.infra = default_job_infra(job, trace.as_deref());
+            }
+            checks.push(check);
+        }
+        let bridges = self
+            .client
+            .pipeline_bridges(project, pipeline, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        checks.extend(
+            bridges
+                .iter()
+                .filter_map(|bridge| bridge_check(bridge, &origin, project.as_str())),
+        );
+        Ok((checks, retries))
     }
 
     /// A pipeline's jobs as checks, failures infrastructure-classified.

@@ -18,6 +18,49 @@ mod gitlab_run_forge_tests {
     }
 
     #[test]
+    fn default_branch_jobs_and_bridges_follow_the_stricter_rule() {
+        let section = |kind: &str, name: &str| format!("section_{kind}:1700000000:{name}\r\x1b[0K");
+        let stopped = format!(
+            "{}Getting source from Git repository\nfatal: unable to access: Could not resolve host: h\n{}ERROR: Job failed: exit code 1\n",
+            section("start", "get_sources"),
+            section("end", "get_sources"),
+        );
+        let began = format!(
+            "{}tests\n{}ERROR: Job failed: exit code 1\n",
+            section("start", "step_script"),
+            section("end", "step_script"),
+        );
+        let system = job("failed", Some("runner_system_failure"), false);
+        assert_eq!(
+            default_job_infra(&system, Some(&stopped)).as_deref(),
+            Some("runner_system_failure")
+        );
+        assert_eq!(default_job_infra(&system, Some(&began)), None);
+        assert_eq!(default_job_infra(&system, None), None);
+        let timeout = job("failed", Some("stuck_or_timeout_failure"), false);
+        assert_eq!(default_job_infra(&timeout, Some(&stopped)), None);
+        let script = job("failed", Some("script_failure"), false);
+        assert_eq!(
+            default_job_infra(&script, Some(&stopped)).as_deref(),
+            Some("get_sources_failure")
+        );
+        let bridge = |status: &str, allow_failure: bool| -> GitLabBridge {
+            serde_json::from_value(serde_json::json!({
+                "id": 8, "name": "deploy", "stage": "ship", "status": status,
+                "allow_failure": allow_failure
+            }))
+            .expect("bridge")
+        };
+        let failed = bridge_check(&bridge("failed", false), "https://gl", "g/p").expect("failed");
+        assert_eq!(failed.label(), "ship/deploy");
+        assert_eq!(failed.state, CheckState::Done(Conclusion::Failure));
+        assert_eq!(failed.infra, None);
+        assert_eq!(failed.url, "https://gl/g/p/-/jobs/8");
+        assert_eq!(bridge_check(&bridge("failed", true), "", ""), None);
+        assert_eq!(bridge_check(&bridge("success", false), "", ""), None);
+    }
+
+    #[test]
     fn jobs_map_with_failure_reasons() {
         let infra = job_check(
             &job("failed", Some("runner_system_failure"), false),
