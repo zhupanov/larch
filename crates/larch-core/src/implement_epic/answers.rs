@@ -1,0 +1,290 @@
+//! Protocol 2's questions and answers ledger (#9159).
+//!
+//! The loop directory's `asked.tsv` holds the questions the last end kept
+//! for the operator, and `answered.tsv` each answer recorded with the run
+//! and question it answers.
+//!
+//! Every function here is pure; the CLI owns the files and the ledger lock.
+
+use super::ledger::cell_text;
+use super::table::{WaitingKind, WaitingRow};
+use std::fmt::Write as _;
+
+/// The questions the last `loop-end` kept, in the loop directory.
+pub const ASKED: &str = "asked.tsv";
+/// Every recorded answer, in the loop directory.
+pub const ANSWERED: &str = "answered.tsv";
+/// The loop's ledger lock, in the loop directory.
+pub const LEDGER_LOCK: &str = "ledger.lock";
+pub const ASKED_HEADER: &str = "ref\tholds\tquestion\trun";
+pub const ANSWERED_HEADER: &str = "run\tref\tgrant\tpr\thead\tused\tanswer\tquestion";
+
+/// One row of `asked.tsv`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Asked {
+    pub reference: String,
+    /// The held steps, comma-separated, or `-`.
+    pub holds: String,
+    /// The question as the row asks it.
+    pub question: String,
+    /// The run directory that asked it.
+    pub run: String,
+}
+
+/// The question rows of `rows`, asked by the run directory `run`.
+#[must_use]
+pub fn asked_rows(rows: &[WaitingRow], run: &str) -> Vec<Asked> {
+    rows.iter()
+        .filter(|row| row.kind == WaitingKind::Question)
+        .map(|row| Asked {
+            reference: row.reference.clone(),
+            holds: holds_text(&row.holds),
+            question: row.why.clone(),
+            run: run.to_owned(),
+        })
+        .collect()
+}
+
+/// Held steps as a cell: comma-separated, or `-` for none.
+#[must_use]
+pub fn holds_text(holds: &[String]) -> String {
+    if holds.is_empty() {
+        "-".to_owned()
+    } else {
+        holds.join(",")
+    }
+}
+
+/// Render `asked.tsv`.
+#[must_use]
+pub fn render_asked(rows: &[Asked]) -> String {
+    render(
+        ASKED_HEADER,
+        rows.iter()
+            .map(|row| vec![&row.reference, &row.holds, &row.question, &row.run]),
+    )
+}
+
+/// Read `asked.tsv`; empty text holds no row.
+///
+/// # Errors
+/// Refuses another header or a row of another width.
+pub fn parse_asked(text: &str) -> Result<Vec<Asked>, String> {
+    cells(text, ASKED, ASKED_HEADER)?
+        .into_iter()
+        .map(|cells| match &cells[..] {
+            [reference, holds, question, run] => Ok(Asked {
+                reference: reference.clone(),
+                holds: holds.clone(),
+                question: question.clone(),
+                run: run.clone(),
+            }),
+            _ => Err(width(ASKED, 4, &cells)),
+        })
+        .collect()
+}
+
+/// One row of `answered.tsv`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Answered {
+    /// The run directory that asked the question.
+    pub run: String,
+    pub reference: String,
+    /// `lift` or `hold` for a lift question; `-` otherwise.
+    pub grant: String,
+    pub pr: String,
+    pub head: String,
+    /// `-` while the answer is open; the settle's time once it is used.
+    pub used: String,
+    pub answer: String,
+    pub question: String,
+}
+
+impl Answered {
+    /// An open answer of an ordinary question, its cells on one line.
+    #[must_use]
+    pub fn new(run: &str, reference: &str, answer: &str, question: &str) -> Self {
+        Self {
+            run: run.to_owned(),
+            reference: reference.to_owned(),
+            grant: "-".to_owned(),
+            pr: "-".to_owned(),
+            head: "-".to_owned(),
+            used: "-".to_owned(),
+            answer: cell_text(answer),
+            question: cell_text(question),
+        }
+    }
+
+    #[must_use]
+    pub fn open(&self) -> bool {
+        self.used == "-"
+    }
+}
+
+/// Render `answered.tsv`.
+#[must_use]
+pub fn render_answered(rows: &[Answered]) -> String {
+    render(
+        ANSWERED_HEADER,
+        rows.iter().map(|row| {
+            vec![
+                &row.run,
+                &row.reference,
+                &row.grant,
+                &row.pr,
+                &row.head,
+                &row.used,
+                &row.answer,
+                &row.question,
+            ]
+        }),
+    )
+}
+
+/// Read `answered.tsv`; empty text holds no row.
+///
+/// # Errors
+/// Refuses another header or a row of another width.
+pub fn parse_answered(text: &str) -> Result<Vec<Answered>, String> {
+    cells(text, ANSWERED, ANSWERED_HEADER)?
+        .into_iter()
+        .map(|cells| match &cells[..] {
+            [run, reference, grant, pr, head, used, answer, question] => Ok(Answered {
+                run: run.clone(),
+                reference: reference.clone(),
+                grant: grant.clone(),
+                pr: pr.clone(),
+                head: head.clone(),
+                used: used.clone(),
+                answer: answer.clone(),
+                question: question.clone(),
+            }),
+            _ => Err(width(ANSWERED, 8, &cells)),
+        })
+        .collect()
+}
+
+/// Whether `reference`, asked by `run`, has an answer still open.
+#[must_use]
+pub fn answered_already(rows: &[Answered], run: &str, reference: &str) -> bool {
+    rows.iter()
+        .any(|row| row.open() && row.run == run && row.reference == reference)
+}
+
+/// The answer a settle of the question row `reference` asking `question`
+/// takes: the newest open one with that ref and that question, whatever
+/// run asked it.
+#[must_use]
+pub fn answer_for(rows: &[Answered], reference: &str, question: &str) -> Option<usize> {
+    let question = cell_text(question);
+    rows.iter()
+        .rposition(|row| row.open() && row.reference == reference && row.question == question)
+}
+
+/// Whether `answers.md`'s `text` already holds an entry for `reference`.
+#[must_use]
+pub fn in_answers_md(text: &str, reference: &str) -> bool {
+    let heading = format!("#### {reference}");
+    text.lines().any(|line| line.trim_end() == heading)
+}
+
+fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> String {
+    let mut text = format!("{header}\n");
+    for row in rows {
+        let cells: Vec<String> = row.into_iter().map(|cell| cell_text(cell)).collect();
+        let _ = writeln!(text, "{}", cells.join("\t"));
+    }
+    text
+}
+
+fn cells(text: &str, name: &str, header: &str) -> Result<Vec<Vec<String>>, String> {
+    let mut lines = text.lines();
+    match lines.next() {
+        None => return Ok(Vec::new()),
+        Some(line) if line == header => {}
+        Some(other) => return Err(format!("{name}: `{other}` is not its header")),
+    }
+    Ok(lines
+        .filter(|line| !line.is_empty())
+        .map(|line| line.split('\t').map(str::to_owned).collect())
+        .collect())
+}
+
+fn width(name: &str, count: usize, cells: &[String]) -> String {
+    format!("{name}: `{}` has not {count} cells", cells.join("\t"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(kind: WaitingKind, reference: &str, holds: &[&str], why: &str) -> WaitingRow {
+        WaitingRow {
+            kind,
+            reference: reference.to_owned(),
+            holds: holds.iter().map(|step| (*step).to_owned()).collect(),
+            since: "t".to_owned(),
+            why: why.to_owned(),
+        }
+    }
+
+    #[test]
+    fn asked_keeps_each_question_row_and_its_run() {
+        let rows = [
+            row(WaitingKind::Question, "q1", &[], "Which  way?"),
+            row(WaitingKind::Approval, "o/r#5", &["s2"], "review"),
+            row(
+                WaitingKind::Question,
+                "q2",
+                &["s4", "s5"],
+                "Merge it? go ahead or hold",
+            ),
+        ];
+        let asked = asked_rows(&rows, "/r/1");
+        let text = render_asked(&asked);
+        assert_eq!(
+            text,
+            format!(
+                "{ASKED_HEADER}\nq1\t-\tWhich  way?\t/r/1\nq2\ts4,s5\tMerge it? go ahead or hold\t/r/1\n"
+            )
+        );
+        assert_eq!(parse_asked(&text), Ok(asked));
+        assert_eq!(parse_asked(""), Ok(Vec::new()));
+        assert!(parse_asked("ref\tholds\n").is_err());
+        assert!(parse_asked(&format!("{ASKED_HEADER}\nq1\t-\n")).is_err());
+    }
+
+    #[test]
+    fn answers_are_one_line_cells_and_settle_by_question() {
+        let mut rows = vec![
+            Answered::new("/r/1", "q3", "Go ahead:\tmerge\nit first.", "Merge it?"),
+            Answered::new("/r/1", "q4", "hold", "Wait?"),
+        ];
+        assert_eq!(rows[0].answer, "Go ahead: merge it first.");
+        let text = render_answered(&rows);
+        assert!(text.starts_with(&format!(
+            "{ANSWERED_HEADER}\n/r/1\tq3\t-\t-\t-\t-\tGo ahead"
+        )));
+        assert_eq!(parse_answered(&text), Ok(rows.clone()));
+        assert!(answered_already(&rows, "/r/1", "q3"));
+        assert!(!answered_already(&rows, "/r/2", "q3"));
+        assert_eq!(answer_for(&rows, "q3", "Merge it?"), Some(0));
+        assert_eq!(answer_for(&rows, "q3", "Another question?"), None);
+        rows[0].used = "2026-01-02T03:04:05Z".to_owned();
+        assert!(!answered_already(&rows, "/r/1", "q3"));
+        assert_eq!(answer_for(&rows, "q3", "Merge it?"), None);
+        rows.push(Answered::new("/r/2", "q3", "later", "Merge it?"));
+        rows.push(Answered::new("/r/3", "q3", "newest", "Merge it?"));
+        assert_eq!(answer_for(&rows, "q3", "Merge it?"), Some(3));
+        assert!(parse_answered("run\n").is_err());
+    }
+
+    #[test]
+    fn answers_md_entries_are_found_by_heading() {
+        let text = "#### q3\n\nQuestion: x\n\nAnswer: #### q4\n\n";
+        assert!(in_answers_md(text, "q3"));
+        assert!(!in_answers_md(text, "q4"));
+        assert!(!in_answers_md("## q3\ngo\n", "q3"));
+    }
+}

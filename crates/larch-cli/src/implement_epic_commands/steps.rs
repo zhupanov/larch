@@ -16,8 +16,8 @@ use larch_core::implement_epic::{
     ops::{ChildStatus, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
     table::{
-        FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
-        project_of, reference_parts, reference_step,
+        FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
+        one_line, project_of, reference_parts, reference_step,
     },
     timeline, utc_now, waiting, watch,
 };
@@ -1389,12 +1389,54 @@ fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), Stri
 
 pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if run.protocol()? == 2 {
+        return settle_two(&run, &args.reference, args.answer.as_deref(), &Pace::real());
+    }
     let mut rows = run.waiting()?;
-    let (row, logs) = waiting::settle(&mut rows, &args.reference, &args.answer, &utc_now())?;
+    let answer = args.answer.as_deref().unwrap_or("-");
+    let (row, logs) = waiting::settle(&mut rows, &args.reference, answer, &utc_now())?;
     run.save_waiting(&rows)?;
     write_logs(&run, &logs)?;
     park(&run, &row.holds)?;
     Ok(Outcome::ok(vec![format!("settled {}", row.reference)]))
+}
+
+/// Protocol 2's `waiting-settle` (#9159): a question row's answer is the
+/// operator's words `loop-answer` recorded in the loop's `answered.tsv`,
+/// taken and marked used under the loop's ledger lock; `--answer` is
+/// refused for it.
+///
+/// # Errors
+/// Refuses a ref not listed, `--answer` for a question row, or a ledger
+/// lock that can't be taken.
+pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) -> Verb {
+    let mut rows = run.waiting()?;
+    let row = rows
+        .iter()
+        .find(|row| row.reference == reference)
+        .cloned()
+        .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
+    let now = utc_now();
+    let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
+        let (row, logs) = waiting::settle_recorded(&mut rows, reference, answer, &now)?;
+        run.save_waiting(&rows)?;
+        write_logs(run, &logs)?;
+        Ok(row)
+    };
+    let settled = if row.kind == WaitingKind::Question {
+        if given.is_some() {
+            return Err(
+                "--answer: a question's answer is the operator's recorded words".to_owned(),
+            );
+        }
+        let pairs = super::ledger::read_pairs(&run.dir.join(super::ledger::RUN_TSV));
+        let dir = pairs.get("loop").map(Path::new);
+        super::answers::settle_question(pace, dir, reference, &row.why, &now, settle)?
+    } else {
+        settle(None)?
+    };
+    park(run, &settled.holds)?;
+    Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
 
 /// Record steps released from the waiting list that need a fresh agent.

@@ -135,6 +135,42 @@ pub fn settle(
     Ok((row, logs))
 }
 
+/// Protocol 2's settle (#9159): remove the row, logging a question's
+/// `answer` where it was asked as `<q> holds <steps or ->`, then
+/// `: <answer>` only when the operator's answer was recorded.
+///
+/// # Errors
+/// Names a ref that is not listed.
+pub fn settle_recorded(
+    rows: &mut Vec<WaitingRow>,
+    reference: &str,
+    answer: Option<&str>,
+    now: &str,
+) -> Result<(WaitingRow, Vec<LogLine>), String> {
+    let index = rows
+        .iter()
+        .position(|row| row.reference == reference)
+        .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
+    let row = rows.remove(index);
+    let logs = if row.kind == WaitingKind::Question {
+        let mut text = format!(
+            "{reference} holds {}",
+            super::answers::holds_text(&row.holds)
+        );
+        if let Some(answer) = answer {
+            text.push_str(": ");
+            text.push_str(answer);
+        }
+        vec![LogLine {
+            step: row.holds.first().cloned().unwrap_or_else(|| "-".to_owned()),
+            line: log_line(now, "answer", &text),
+        }]
+    } else {
+        Vec::new()
+    };
+    Ok((row, logs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +257,31 @@ mod tests {
         add(&mut rows, WaitingKind::Person, "p9", &[], "sign", "t", 0).expect("person");
         assert_eq!(settle(&mut rows, "p9", "", "u").expect("settle").1.len(), 0);
         assert_eq!(question_number("q12"), Some(12));
+
+        add(
+            &mut rows,
+            WaitingKind::Question,
+            "",
+            &holds(&["s4", "s5"]),
+            "merge?",
+            "t",
+            1,
+        )
+        .expect("q");
+        let (_, logs) =
+            settle_recorded(&mut rows, "q2", Some("Go ahead: merge it first."), "u").expect("q2");
+        assert_eq!(logs[0].step, "s4");
+        assert_eq!(
+            logs[0].line,
+            "- u answer: q2 holds s4,s5: Go ahead: merge it first."
+        );
+        add(&mut rows, WaitingKind::Question, "", &[], "why?", "t", 2).expect("q");
+        let (_, logs) = settle_recorded(&mut rows, "q3", None, "u").expect("q3");
+        assert_eq!(
+            (logs[0].step.as_str(), logs[0].line.as_str()),
+            ("-", "- u answer: q3 holds -")
+        );
+        assert!(settle_recorded(&mut rows, "q3", None, "u").is_err());
         assert_eq!(question_number("o/r#1"), None);
     }
 }

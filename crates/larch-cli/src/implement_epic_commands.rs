@@ -7,6 +7,7 @@
 //! never interpret issue text, comments, or hand-backs beyond their fixed
 //! grammars. Only the session agent writes the state tables.
 
+mod answers;
 pub mod binding;
 mod bindings;
 mod checkpoint;
@@ -737,8 +738,11 @@ pub struct WaitingSettleArgs {
     run: PathBuf,
     #[arg(long)]
     reference: String,
-    #[arg(long, default_value = "-")]
-    answer: String,
+    /// Protocol 1: the answer to log (`-` when not given). Protocol 2
+    /// refuses it for a question row: the answer logged is the operator's
+    /// words recorded by `loop-answer`.
+    #[arg(long)]
+    answer: Option<String>,
 }
 
 #[derive(Args)]
