@@ -9,7 +9,7 @@ use super::{
     finding, read_file,
 };
 use larch_core::implement_epic::{
-    blocks, brief, chore, draft,
+    answers, blocks, brief, chore, draft,
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
@@ -19,8 +19,8 @@ use larch_core::implement_epic::{
     ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
     table::{
-        FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
-        project_of, reference_parts, reference_step,
+        FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
+        one_line, project_of, reference_parts, reference_step,
     },
     timeline, utc_now, waiting, watch,
 };
@@ -899,7 +899,26 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
     Ok(())
 }
 
+/// `check-worker`: version 58's count check under protocol 1; under
+/// protocol 2 `answers` is checked by its grammar, against `--findings` and
+/// `--decisions` (#9182).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
+    let protocol = match &args.run {
+        Some(run) => Run::open(run)?.protocol()?,
+        None => 1,
+    };
+    let answers_args = args.fixed.is_some()
+        || args.disputed.is_some()
+        || args.later.is_some()
+        || args.findings.is_some();
+    if protocol == 2 && args.kind == "answers" {
+        return check_answers(args);
+    }
+    if answers_args {
+        return Err(
+            "--fixed, --disputed, --later and --findings are protocol 2's answers'".to_owned(),
+        );
+    }
     let text = if args.file.exists() {
         read_file(&args.file)?
     } else {
@@ -907,6 +926,8 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     };
     let counts: Vec<usize> = args
         .counts
+        .as_deref()
+        .ok_or_else(|| "check-worker needs --counts".to_owned())?
         .split(',')
         .map(|count| {
             count
@@ -929,6 +950,47 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     };
     check_counts(&text, claim)?;
     Ok(Outcome::ok(vec!["ok".to_owned()]))
+}
+
+/// Protocol 2's `check-worker --kind answers`: every fault on its own line,
+/// exit 1; nothing is recorded or posted.
+fn check_answers(args: &CheckWorkerArgs) -> Verb {
+    if args.counts.is_some() {
+        return Err(
+            "protocol 2's answers take --fixed, --disputed and --later, not --counts".to_owned(),
+        );
+    }
+    let (Some(fixed), Some(disputed), Some(later)) = (args.fixed, args.disputed, args.later) else {
+        return Err("protocol 2's answers need --fixed, --disputed and --later".to_owned());
+    };
+    if let (Some(run), Some(step)) = (&args.run, &args.step) {
+        Run::open(run)?.step_dir(step)?;
+    }
+    let name = args.file.file_name().map_or_else(
+        || args.file.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    if !args.file.exists() {
+        return Ok(Outcome::with_code(
+            vec![format!("{} does not exist", args.file.display())],
+            1,
+        ));
+    }
+    let text = read_file(&args.file)?;
+    let findings = args.findings.as_deref().map(read_file).transpose()?;
+    let decisions = args.decisions.as_deref().map(read_file).transpose()?;
+    let claim = answers::Counts {
+        fixed,
+        disputed,
+        later,
+    };
+    match answers::check(&text, claim, findings.as_deref(), decisions.as_deref()) {
+        Ok(counts) => Ok(Outcome::ok(vec![format!(
+            "{name}: {} fixed, {} disputed, {} later",
+            counts.fixed, counts.disputed, counts.later
+        )])),
+        Err(faults) => Ok(Outcome::with_code(faults, 1)),
+    }
 }
 
 /// `round` as version 58: the next number, reserving nothing.
@@ -1421,12 +1483,54 @@ fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), Stri
 
 pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if run.protocol()? == 2 {
+        return settle_two(&run, &args.reference, args.answer.as_deref(), &Pace::real());
+    }
     let mut rows = run.waiting()?;
-    let (row, logs) = waiting::settle(&mut rows, &args.reference, &args.answer, &utc_now())?;
+    let answer = args.answer.as_deref().unwrap_or("-");
+    let (row, logs) = waiting::settle(&mut rows, &args.reference, answer, &utc_now())?;
     run.save_waiting(&rows)?;
     write_logs(&run, &logs)?;
     park(&run, &row.holds)?;
     Ok(Outcome::ok(vec![format!("settled {}", row.reference)]))
+}
+
+/// Protocol 2's `waiting-settle` (#9159): a question row's answer is the
+/// operator's words `loop-answer` recorded in the loop's `answered.tsv`,
+/// taken and marked used under the loop's ledger lock; `--answer` is
+/// refused for it.
+///
+/// # Errors
+/// Refuses a ref not listed, `--answer` for a question row, or a ledger
+/// lock that can't be taken.
+pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) -> Verb {
+    let mut rows = run.waiting()?;
+    let row = rows
+        .iter()
+        .find(|row| row.reference == reference)
+        .cloned()
+        .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
+    let now = utc_now();
+    let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
+        let (row, logs) = waiting::settle_recorded(&mut rows, reference, answer, &now)?;
+        run.save_waiting(&rows)?;
+        write_logs(run, &logs)?;
+        Ok(row)
+    };
+    let settled = if row.kind == WaitingKind::Question {
+        if given.is_some() {
+            return Err(
+                "--answer: a question's answer is the operator's recorded words".to_owned(),
+            );
+        }
+        let pairs = super::ledger::read_pairs(&run.dir.join(super::ledger::RUN_TSV));
+        let dir = pairs.get("loop").map(Path::new);
+        super::operator_answers::settle_question(pace, dir, reference, &row.why, &now, settle)?
+    } else {
+        settle(None)?
+    };
+    park(run, &settled.holds)?;
+    Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
 
 /// Record steps released from the waiting list that need a fresh agent.

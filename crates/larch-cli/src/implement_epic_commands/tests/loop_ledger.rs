@@ -6,12 +6,13 @@
 mod loop_ledger_tests {
     use super::super::{World, lines, names, panel};
     use crate::implement_epic_commands::{
-        StartRunArgs,
+        Run, StartRunArgs, WaitingSettleArgs,
         binding::Pace,
         bindings::bindings_dir,
         checkpoint::start_run,
         ledger::{RUN_TSV, read_pairs, v2_loop_dir},
-        looping::{LoopPlace, Stops, end_loop, loop_dir, start_loop},
+        looping::{LoopPlace, Stops, end_loop, loop_dir, record_answer, start_loop},
+        steps::{settle_two, waiting_settle},
     };
     use larch_core::implement_epic::{
         bindings::parse_binding,
@@ -19,8 +20,10 @@ mod loop_ledger_tests {
         cost::{AGENTS_HEADER, SESSION_HEADER},
         forge::{Comment, ForgeKind},
         ledger::{LEDGER_HEADER, parse_ledger},
+        operator_answers::{ANSWERED_HEADER, ASKED_HEADER},
     };
     use std::{
+        fmt::Write as _,
         fs,
         path::{Path, PathBuf},
     };
@@ -835,5 +838,353 @@ mod loop_ledger_tests {
             ];
             assert_eq!(value(&looped.start(), "spend"), "3.24\t0.8000\t0.8000");
         }
+    }
+
+    // ---- Questions and answers ledger (#9159) ------------------------------
+
+    fn waiting(run: &Path, rows: &[(&str, &str, &str)]) {
+        let mut text = "kind\tref\tholds\tsince\twhy\n".to_owned();
+        for (kind, reference, why) in rows {
+            let _ = writeln!(text, "{kind}\t{reference}\t-\t2026-01-01T00:00:00Z\t{why}");
+        }
+        fs::write(run.join("waiting.tsv"), text).expect("waiting");
+    }
+
+    /// Start session `n`, make its run with `rows` waiting, and hand it back.
+    fn session_with(
+        looped: &Loop,
+        n: u32,
+        verdict: &str,
+        rows: &[(&str, &str, &str)],
+    ) -> (PathBuf, PathBuf) {
+        let id = value(&looped.start(), "id").to_owned();
+        let run = looped.run(n, &id);
+        waiting(&run, rows);
+        let file = run.join("continue.md");
+        fs::write(&file, CONTINUATION).expect("continuation");
+        looped.hand_back(n, verdict, &run, &file.display().to_string(), "none");
+        (run, file)
+    }
+
+    fn answer(looped: &Loop, reference: &str, text: &str) -> Result<Vec<String>, String> {
+        record_answer(&looped.dir(), reference, text, &Pace::fake(0))
+    }
+
+    fn file(dir: &Path, name: &str) -> String {
+        fs::read_to_string(dir.join(name)).unwrap_or_default()
+    }
+
+    const MERGE: &str = "Merge acme/widgets#12 before s5?  go ahead or hold";
+
+    /// Acceptance 1 and 7: a `next` end keeps its questions unprinted; an
+    /// answer before the next start is recorded with its run and question,
+    /// and that start names it beside the `next`'s continuation.
+    #[test]
+    fn a_next_end_keeps_its_questions_for_answer() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let rows = [("question", "q1", "Which way?"), ("question", "q2", MERGE)];
+            let (run, continuation) = session_with(&looped, 1, "next", &rows);
+            assert_eq!(looped.end(), [format!("start\t{}", continuation.display())]);
+            let shown = run.display().to_string();
+            assert_eq!(
+                file(&looped.dir(), "asked.tsv"),
+                format!("{ASKED_HEADER}\nq1\t-\tWhich way?\t{shown}\nq2\t-\t{MERGE}\t{shown}\n")
+            );
+            assert_eq!(
+                answer(&looped, "q2", "Go ahead: merge it first."),
+                Ok(vec!["answered\tq2".to_owned()])
+            );
+            assert_eq!(
+                file(&looped.dir(), "answered.tsv"),
+                format!(
+                    "{ANSWERED_HEADER}\n{shown}\tq2\t-\t-\t-\t-\tGo ahead: merge it first.\t{MERGE}\n"
+                )
+            );
+            assert_eq!(
+                file(&looped.dir(), "answers.md"),
+                format!("#### q2\n\nQuestion: {MERGE}\n\nAnswer: Go ahead: merge it first.\n\n")
+            );
+            let printed = looped.start();
+            let answers = looped.dir().join("answers-2.md");
+            assert_eq!(value(&printed, "answers"), answers.display().to_string());
+            assert_eq!(
+                value(&printed, "continuation"),
+                continuation.display().to_string()
+            );
+            let moved = fs::read_to_string(&answers).expect("moved");
+            assert!(moved.starts_with("#### q2\n"), "{moved}");
+            assert!(
+                !looped.dir().join("asked.tsv").exists(),
+                "the start removed it"
+            );
+        }
+    }
+
+    /// Acceptance 2 and 3: `tripwire` and `denied` stop as before and keep
+    /// their questions; `blocked` asks each, the question byte for byte; a
+    /// `done` keeps none, and each end removes the last end's.
+    #[test]
+    fn every_end_but_done_keeps_its_questions() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let rows = [
+                ("question", "q1", "Which way?"),
+                ("approval", "o/r#5", "a review"),
+                ("question", "q2", MERGE),
+            ];
+            for (n, verdict) in (1..).zip(["tripwire", "denied"]) {
+                session_with(&looped, n, verdict, &rows);
+                let printed = looped.end();
+                assert_eq!(printed[0], format!("stop\t{verdict}\ta reason"));
+                assert_eq!(printed.len(), 2, "{printed:?}");
+                let asked = file(&looped.dir(), "asked.tsv");
+                assert_eq!(asked.lines().count(), 3, "{asked}");
+                assert!(!asked.contains("o/r#5"), "{asked}");
+            }
+            session_with(&looped, 3, "blocked", &rows);
+            let printed = looped.end();
+            assert_eq!(
+                printed[..3],
+                [
+                    "ask\tblocked\ta reason".to_owned(),
+                    "question\tq1\t-\tWhich way?".to_owned(),
+                    format!("question\tq2\t-\t{MERGE}"),
+                ]
+            );
+            assert!(printed[3].starts_with("resume\t"), "{printed:?}");
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(4, &id);
+            waiting(&run, &rows);
+            let summary = run.join("summary.md");
+            fs::write(&summary, "All done.\n").expect("summary");
+            looped.hand_back(4, "done", &run, "none", &summary.display().to_string());
+            assert_eq!(looped.end()[0], "done");
+            assert!(!looped.dir().join("asked.tsv").exists());
+            assert_eq!(
+                answer(&looped, "q1", "x"),
+                Err("the last end asked no q1".to_owned())
+            );
+        }
+    }
+
+    /// Acceptance 4 and 6: refusals leave `answered.tsv` and `answers.md`
+    /// unchanged.
+    #[test]
+    fn refused_answers_record_nothing() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let rows = [
+                ("question", "q1", "Which way?"),
+                ("approval", "o/r#5", "a review"),
+            ];
+            session_with(&looped, 1, "next", &rows);
+            looped.end();
+            answer(&looped, "q1", "left").expect("first");
+            let before = listing(&looped.dir());
+            for (reference, why) in [
+                ("q9", "the last end asked no q9"),
+                ("o/r#5", "the last end asked no o/r#5"),
+                ("q1", "q1 is answered already"),
+            ] {
+                assert_eq!(answer(&looped, reference, "x"), Err(why.to_owned()));
+            }
+            assert!(answer(&looped, "q1", " \n").is_err());
+            assert_eq!(listing(&looped.dir()), before);
+            // Answered under the same heading by hand, not in `answered.tsv`.
+            fs::write(looped.dir().join("answered.tsv"), "").expect("emptied");
+            let emptied = listing(&looped.dir());
+            assert_eq!(
+                answer(&looped, "q1", "x"),
+                Err("q1 is answered already".to_owned())
+            );
+            assert_eq!(listing(&looped.dir()), emptied);
+            fs::remove_file(looped.dir().join("answers.md")).expect("answers");
+            let lock = looped.dir().join("ledger.lock");
+            fs::write(&lock, format!("{} another writer\n", std::process::id())).expect("lock");
+            let listed = listing(&looped.dir());
+            assert_eq!(
+                answer(&looped, "q1", "x"),
+                Err(format!(
+                    "the ledger lock {} is held by {} another writer: nothing recorded",
+                    lock.display(),
+                    std::process::id()
+                ))
+            );
+            assert_eq!(listing(&looped.dir()), listed);
+        }
+    }
+
+    /// Acceptance 5: mid-session, an answer to a question row of the
+    /// running session's run goes to `answered.tsv` alone; before that run
+    /// exists, or for a ref it doesn't ask, it is refused.
+    #[test]
+    fn a_running_session_takes_answers_to_its_own_run() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let dir = looped.dir();
+            assert_eq!(
+                answer(&looped, "q1", "x"),
+                Err(format!(
+                    "{} asked no question, and session 1 has no run under way to answer one in",
+                    dir.display()
+                ))
+            );
+            let run = looped.run(1, &id);
+            waiting(&run, &[("question", "q1", "Which way?")]);
+            assert_eq!(
+                answer(&looped, "q7", "x"),
+                Err(format!(
+                    "session 1's run asks no q7: {}/waiting.tsv has no such question row",
+                    run.display()
+                ))
+            );
+            assert_eq!(
+                answer(&looped, "q1", "Left."),
+                Ok(vec!["answered\tq1".to_owned()])
+            );
+            assert_eq!(
+                file(&dir, "answered.tsv"),
+                format!(
+                    "{ANSWERED_HEADER}\n{}\tq1\t-\t-\t-\t-\tLeft.\tWhich way?\n",
+                    run.display()
+                )
+            );
+            assert!(!dir.join("answers.md").exists());
+            assert_eq!(
+                answer(&looped, "q1", "Right."),
+                Err("q1 is answered already".to_owned())
+            );
+        }
+    }
+
+    /// A mid-session answer to a question the session's `tripwire` end
+    /// keeps reaches the next start's answers file, and is not taken again.
+    #[test]
+    fn a_mid_session_answer_reaches_the_next_start() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(1, &id);
+            waiting(
+                &run,
+                &[("question", "q3", MERGE), ("question", "q4", "Wait?")],
+            );
+            assert_eq!(
+                answer(&looped, "q3", "Go ahead: merge it first."),
+                Ok(vec!["answered\tq3".to_owned()])
+            );
+            assert!(!looped.dir().join("answers.md").exists());
+            let continuation = run.join("continue.md");
+            fs::write(&continuation, CONTINUATION).expect("continuation");
+            looped.hand_back(
+                1,
+                "tripwire",
+                &run,
+                &continuation.display().to_string(),
+                "none",
+            );
+            assert_eq!(looped.end()[0], "stop\ttripwire\ta reason");
+            assert_eq!(
+                answer(&looped, "q3", "again"),
+                Err("q3 is answered already".to_owned())
+            );
+            let printed = looped.start();
+            let answers = looped.dir().join("answers-2.md");
+            assert_eq!(value(&printed, "answers"), answers.display().to_string());
+            assert_eq!(
+                fs::read_to_string(&answers).expect("moved"),
+                format!("#### q3\n\nQuestion: {MERGE}\n\nAnswer: Go ahead: merge it first.\n\n")
+            );
+        }
+    }
+
+    fn settle(run: &Path, reference: &str, given: Option<&str>) -> Result<Vec<String>, String> {
+        let run = Run::open(run)?;
+        settle_two(&run, reference, given, &Pace::fake(0)).map(|outcome| outcome.lines)
+    }
+
+    /// Acceptance 8 and 9: a settle logs the operator's recorded words and
+    /// marks them used, even in the next session's run the question was
+    /// restored into; a reused ref asking another question, or one never
+    /// answered, logs no words; `--answer` is refused.
+    #[test]
+    fn a_settle_logs_the_recorded_words() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            session_with(
+                &looped,
+                1,
+                "next",
+                &[("question", "q3", MERGE), ("question", "q4", "Wait?")],
+            );
+            looped.end();
+            answer(&looped, "q3", "Go ahead: merge it first.").expect("q3");
+            answer(&looped, "q4", "Hold.").expect("q4");
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(2, &id);
+            waiting(
+                &run,
+                &[
+                    ("question", "q3", MERGE),
+                    ("question", "q4", "Another question?"),
+                    ("question", "q5", "Never answered?"),
+                ],
+            );
+            assert_eq!(
+                settle(&run, "q3", Some("paraphrase")),
+                Err("--answer: a question's answer is the operator's recorded words".to_owned())
+            );
+            for reference in ["q3", "q4", "q5"] {
+                assert_eq!(
+                    settle(&run, reference, None),
+                    Ok(vec![format!("settled\t{reference}")])
+                );
+            }
+            let timeline = file(&run, "log.md");
+            let texts: Vec<&str> = timeline
+                .lines()
+                .filter_map(|line| line.split_once(" answer: ").map(|(_, text)| text))
+                .collect();
+            assert_eq!(
+                texts,
+                [
+                    "q3 holds -: Go ahead: merge it first.",
+                    "q4 holds -",
+                    "q5 holds -"
+                ],
+                "{timeline}"
+            );
+            let answered = file(&looped.dir(), "answered.tsv");
+            let used: Vec<&str> = answered
+                .lines()
+                .skip(1)
+                .map(|line| line.split('\t').nth(5).expect("used"))
+                .collect();
+            assert_eq!(used.len(), 2, "{answered}");
+            assert_ne!(used[0], "-", "q3's answer is used");
+            assert_eq!(used[1], "-", "q4's answer asked another question");
+            assert_eq!(
+                settle(&run, "q3", None),
+                Err("`q3` is not on the waiting list".to_owned())
+            );
+        }
+    }
+
+    /// Acceptance 10: under protocol 1, `waiting-settle` logs the answer as
+    /// given, as version 58 did.
+    #[test]
+    fn protocol_one_settles_as_version_58() {
+        let looped = Loop::new(ForgeKind::GitHub);
+        let run = looped.world.run.dir.clone();
+        waiting(&run, &[("question", "q1", "Which way?")]);
+        let settled = lines(waiting_settle(&WaitingSettleArgs {
+            run: run.clone(),
+            reference: "q1".to_owned(),
+            answer: Some("go".to_owned()),
+        }));
+        assert_eq!(settled, ["settled q1"]);
+        assert!(file(&run, "log.md").ends_with(" answer: q1: go\n"));
     }
 }

@@ -685,7 +685,7 @@ pub fn end_loop(
     let own = loop_process(lookup, &SystemProcesses::new())?;
     // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
     let lines = if dir.join(ledger::LEDGER).exists() {
-        ledger::conclude(dir, &ledger::read_body)?
+        ledger::conclude(dir, &ledger::read_body, pace)?
     } else {
         conclude(dir)?
     };
@@ -699,11 +699,21 @@ pub fn end_loop(
     Ok(lines)
 }
 
-/// Record one answer verbatim.
+/// Record one answer verbatim: under protocol 2's ledger (#9159), with the
+/// question it answers (see `operator_answers.rs`); else as version 58 did.
 ///
 /// # Errors
 /// Refuses a ref that was not asked.
-pub fn record_answer(dir: &Path, reference: &str, answer: &str) -> Result<Vec<String>, String> {
+pub fn record_answer(
+    dir: &Path,
+    reference: &str,
+    answer: &str,
+    pace: &Pace,
+) -> Result<Vec<String>, String> {
+    let pinned = read(dir, "protocol");
+    if pinned.strip_suffix('\n').unwrap_or(&pinned) == "2" && dir.join(ledger::LEDGER).exists() {
+        return super::operator_answers::record(dir, reference, answer, pace);
+    }
     let asked = read(dir, "asked.tsv");
     if !asked
         .lines()
@@ -722,5 +732,6 @@ pub fn answer(args: &LoopAnswerArgs) -> Verb {
         &args.dir,
         &args.reference,
         &args.answer,
+        &Pace::real(),
     )?))
 }

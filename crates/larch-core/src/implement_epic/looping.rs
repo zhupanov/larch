@@ -191,6 +191,18 @@ pub fn question_line(row: &WaitingRow) -> String {
     format!("question {} {holds} {}", row.reference, row.why)
 }
 
+/// Protocol 2's `question\t<ref>\t<holds>\t<question>` line, the question
+/// whole and unchanged, with any choices it names.
+#[must_use]
+pub fn tab_question_line(row: &WaitingRow) -> String {
+    format!(
+        "question\t{}\t{}\t{}",
+        row.reference,
+        super::operator_answers::holds_text(&row.holds),
+        row.why
+    )
+}
+
 /// Render `end`'s output lines.
 #[must_use]
 pub fn end_lines(end: &End, epic: &str, summary: Option<&str>) -> Vec<String> {
@@ -221,6 +233,18 @@ pub fn answer_entry(reference: &str, answer: &str) -> String {
     if !entry.ends_with('\n') {
         entry.push('\n');
     }
+    entry
+}
+
+/// Protocol 2's `answers.md` entry: the ref as a heading, the question as
+/// the row asked it, and the answer verbatim.
+#[must_use]
+pub fn recorded_entry(reference: &str, question: &str, answer: &str) -> String {
+    let mut entry = format!("#### {reference}\n\nQuestion: {question}\n\nAnswer: {answer}");
+    if !entry.ends_with('\n') {
+        entry.push('\n');
+    }
+    entry.push('\n');
     entry
 }
 
@@ -306,6 +330,24 @@ mod tests {
         );
         assert_eq!(end_lines(&End::StopBroken, "e", None).len(), 2);
         assert_eq!(answer_entry("q1", "go ahead"), "## q1\ngo ahead\n");
+        assert_eq!(
+            recorded_entry(
+                "q3",
+                "Merge acme/widgets#12 before s5? go ahead or hold",
+                "Go ahead: merge it first."
+            ),
+            "#### q3\n\nQuestion: Merge acme/widgets#12 before s5? go ahead or hold\n\nAnswer: Go ahead: merge it first.\n\n"
+        );
+        assert_eq!(
+            recorded_entry("q1", "x", "a\nb\n"),
+            "#### q1\n\nQuestion: x\n\nAnswer: a\nb\n\n"
+        );
+        let mut asked = question();
+        asked.why = "Pick  one: a, b or c?".to_owned();
+        assert_eq!(
+            tab_question_line(&asked),
+            "question\tq1\t4\tPick  one: a, b or c?"
+        );
         assert_eq!(SessionVerdict::Denied.as_str(), "denied");
     }
 }
