@@ -520,17 +520,25 @@ fn start_line(step: &Step, round: u32, fix_round: Option<u32>, protocol: u8) -> 
     }
 }
 
-fn land_line(run: &Run, step: &Step) -> String {
+/// The owner brief's land line. Under protocol 1, `land` refuses a step that
+/// is not `agreed`, and only the session agent records an owner's `agreed`
+/// hand-back, so the driver lands such a step; an owner lands only a step
+/// already `agreed` (a successor after a red or a conflict).
+fn land_line(run: &Run, step: &Step, protocol: u8) -> String {
     let note = step.note.to_ascii_lowercase();
     let check = ["before the merge", "after the merge", "around the merge"]
         .iter()
         .any(|phrase| note.contains(phrase));
-    if !step.merge_after.is_empty() || check {
-        let why = if step.merge_after.is_empty() {
-            "a check runs around the merge"
-        } else {
-            "it merges after other steps"
-        };
+    let why = if !step.merge_after.is_empty() {
+        Some("it merges after other steps")
+    } else if check {
+        Some("a check runs around the merge")
+    } else if protocol == 1 && step.state != StepState::Agreed {
+        Some("it is not agreed yet")
+    } else {
+        None
+    };
+    if let Some(why) = why {
         return format!("The driver lands this step ({why}): hand back `agreed`.");
     }
     let keep = if step.keeps_commits() {
@@ -601,7 +609,7 @@ fn builtins(
             "start_line",
             start_line(step, next, fix_round(dir), protocol),
         ),
-        ("land_line", land_line(run, step)),
+        ("land_line", land_line(run, step, protocol)),
     ]
 }
 
