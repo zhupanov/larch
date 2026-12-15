@@ -27,6 +27,7 @@ use larch_core::implement_epic::{
     utc_now, waiting,
 };
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::{collections::BTreeMap, fs, path::Path};
 
 /// Settle a change's merge status under protocol 2: read it, read its
@@ -1174,10 +1175,128 @@ pub async fn post_merge(
     Ok(lines)
 }
 
+/// Protocol 2's wait for the default branch's own CI on a merge commit
+/// (section 9.4, issue #9196). Every read is patient. A failed job is retried
+/// only when the default-branch rule lets every failed job be, at most
+/// [`limits::CI_INFRA_RETRIES`] times per label, the forge's listed retries
+/// counted. Each `retried` line goes to `emit` at once. A retry the forge
+/// refuses is said on stderr and the red stands. At the limit the wait says
+/// why on stderr and exits 3 with no `pipeline` line.
+///
+/// # Errors
+/// A read that fails past its patient tries.
+pub async fn post_merge_v2(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    project: &str,
+    commit: &str,
+    emit: &mut (dyn FnMut(&str) + Send),
+) -> Result<Outcome, String> {
+    let start = pace.now();
+    let limit_at = start + i64::try_from(limits::POST_MERGE_SECONDS).unwrap_or(i64::MAX);
+    let mut notes = Vec::new();
+    let settings = patient(pace, limit_at, "settings", &mut notes, || {
+        forge.settings(project)
+    })
+    .await?;
+    let branch = settings.default_branch.clone();
+    let mut own: BTreeMap<String, u32> = BTreeMap::new();
+    let mut new_jobs: Vec<String> = Vec::new();
+    let (verdict, read) = loop {
+        let read = patient(pace, limit_at, "default-branch CI", &mut notes, || {
+            forge.default_ci(project, commit, &branch)
+        })
+        .await?
+        .unwrap_or_default();
+        let mut retries = read.retries.clone();
+        for (label, count) in &own {
+            let listed = retries.entry(label.clone()).or_default();
+            *listed = (*listed).max(*count);
+        }
+        let after_retry = !own.is_empty() || retries.values().any(|count| *count > 0);
+        let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
+        let look = ci::post_merge_look(
+            &read.checks,
+            &retries,
+            &new_jobs,
+            read.status == "failed",
+            after_retry,
+            elapsed,
+            settings.requires_checks,
+        );
+        let unsettled = match look {
+            ci::Look::Final(verdict) => break (verdict, read),
+            ci::Look::Wait(why) => why,
+            ci::Look::Retry(jobs) => {
+                let mut refused = false;
+                for job in jobs {
+                    match forge.retry_job(project, &job.job).await {
+                        Ok(new_job) => {
+                            let new_job = new_job.unwrap_or_else(|| "-".to_owned());
+                            emit(&ci::retried_line(&job, &new_job));
+                            *own.entry(job.label()).or_default() += 1;
+                            if new_job != "-" {
+                                new_jobs.push(new_job);
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "post-merge on {commit}: retry of {} refused: {error}",
+                                job.job
+                            );
+                            refused = true;
+                            break;
+                        }
+                    }
+                }
+                if refused {
+                    break (CiVerdict::Red, read);
+                }
+                ci::Unsettled::RetriedOpen
+            }
+        };
+        if elapsed >= limits::POST_MERGE_SECONDS {
+            eprintln!("{}", unsettled.message(commit));
+            return Ok(Outcome::with_code(Vec::new(), 3));
+        }
+        pace.sleep(limits::CI_POLL_SECONDS).await;
+    };
+    let status = if read.status.is_empty() {
+        match verdict {
+            CiVerdict::Green => "success",
+            CiVerdict::Red => "failed",
+            CiVerdict::Manual => "manual",
+            CiVerdict::None | CiVerdict::Conflict => "-",
+        }
+    } else {
+        read.status.as_str()
+    };
+    let url = if read.url.is_empty() {
+        read.checks.first().map_or("-", |check| check.url.as_str())
+    } else {
+        read.url.as_str()
+    };
+    let mut lines = ci::post_merge_lines(verdict, status, url, &read.checks, &[]);
+    let tags = patient(pace, limit_at, "tags", &mut notes, || {
+        forge.commit_tags(project, commit)
+    })
+    .await?;
+    lines.extend(tags.into_iter().map(|tag| format!("tag {tag}")));
+    Ok(Outcome::ok(lines))
+}
+
 pub fn post_merge_verb(args: &PostMergeArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if run.protocol()? == 2 {
         ci::full_sha(&args.commit)?;
+        return with_forge(&run.epic(), async |forge, pace| {
+            post_merge_v2(forge, pace, &args.project, &args.commit, &mut |line| {
+                let mut stdout = std::io::stdout().lock();
+                let _ = writeln!(stdout, "{line}");
+                let _ = stdout.flush();
+            })
+            .await
+        });
     }
     with_forge(&run.epic(), async |forge, pace| {
         Ok(Outcome::ok(

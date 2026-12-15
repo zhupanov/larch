@@ -1225,7 +1225,10 @@ impl RunForge for FakeRunForge {
     /// The retried job's new id is `<job>-retried`.
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>> {
         self.log(format!("retry {project} {job}"));
-        boxed(Ok(Some(format!("{job}-retried"))))
+        boxed(
+            self.check("retry_job")
+                .map(|()| Some(format!("{job}-retried"))),
+        )
     }
 
     fn default_ci<'a>(
