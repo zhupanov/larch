@@ -168,7 +168,7 @@ mod tables_v2_tests {
     }
 
     /// An author row: a PR in the forge's own form, holding steps, kept by
-    /// `waiting-check` and keeping its step from landing.
+    /// `waiting-check` while its PR is open and keeping its step from landing.
     fn author_row(world: &World, kind: ForgeKind) -> String {
         let n = names(kind);
         let pr = format!("{}{}12", n.app, n.change);
@@ -181,11 +181,10 @@ mod tables_v2_tests {
         // a PR's form), are refused.
         for reference in [other_form, format!("{}#5", n.app)] {
             let refused = author(world, &reference, "s4").map(|outcome| outcome.lines);
-            assert!(
-                refused
-                    .as_ref()
-                    .is_err_and(|why| why.starts_with("an author row's ref is a PR reference")),
-                "{reference}: {refused:?}"
+            assert_eq!(
+                refused,
+                Err("waiting-add refused: an author's ref is its PR".to_owned()),
+                "{reference}"
             );
         }
         assert!(
@@ -196,13 +195,9 @@ mod tables_v2_tests {
             author(world, &pr, "s4").map(|outcome| outcome.lines),
             Ok(vec![format!("waiting {pr} added")])
         );
+        world.forge.add_change(&pr, "b", "abcdef1");
         let checked = block_on(check_waiting(world.dyn_forge(), &world.run)).expect("check");
-        assert_eq!(checked.len(), 1, "{checked:?}");
-        assert!(
-            checked[0].starts_with(&format!("waiting author {pr} s4 ")),
-            "{checked:?}"
-        );
-        assert!(checked[0].ends_with(" its author merges"), "{checked:?}");
+        assert_eq!(checked, [format!("waitlist 1 {pr}")]);
         assert_eq!(
             world.run.waiting().expect("waiting").len(),
             1,

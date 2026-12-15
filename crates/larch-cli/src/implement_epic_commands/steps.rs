@@ -6,16 +6,15 @@ use super::{
     LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SettleArgs,
     SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
-    finding, read_file,
+    finding, read_file, read_optional_file,
 };
 use larch_core::implement_epic::{
     answers, blocks, brief, chore, draft,
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
-        OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, parse_owner,
+        OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, compiled, parse_owner,
         record_owner,
-        v2::{OwnerHandbackV2, parse_owner_v2, record_owner_v2},
     },
     ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
@@ -57,7 +56,12 @@ pub fn draft(args: &DraftArgs) -> Verb {
                 return Ok(Outcome::with_code(lines, 1));
             }
         };
-        let check = draft::check(&table, &chores, no_skill_steps, has_state);
+        let mut check = draft::check(&table, &chores, no_skill_steps, has_state);
+        if protocol == 2 {
+            let pacing = draft::check_parallel(&body, &table);
+            check.faults.extend(pacing.faults);
+            check.warnings.extend(pacing.warnings);
+        }
         lines.extend(check.faults.iter().map(|fault| format!("fault {fault}")));
         lines.extend(
             check
@@ -75,6 +79,9 @@ pub fn draft(args: &DraftArgs) -> Verb {
         run.save_table(&table)?;
         if no_skill_steps {
             run.write("no-skill-steps", "\n")?;
+        }
+        if protocol == 2 {
+            run.write(draft::PARALLEL_TSV, &draft::render_parallel(&body))?;
         }
         lines.push(format!(
             "draft {} {}",
@@ -211,21 +218,6 @@ async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb
     Ok(Outcome::ok(lines))
 }
 
-/// Log `note` in the step's log unless a note with that text is there.
-///
-/// # Errors
-/// Names the log that could not be written.
-fn note_once(run: &Run, name: &str, note: &str) -> Result<(), String> {
-    let log = fs::read_to_string(run.step_dir(name)?.join("log.md")).unwrap_or_default();
-    if !log
-        .lines()
-        .any(|line| line.ends_with(&format!(" note: {note}")))
-    {
-        run.log(name, &waiting::log_line(&utc_now(), "note", note))?;
-    }
-    Ok(())
-}
-
 /// The child issue of a step moved `done` with no PR: its status, its
 /// comment unless posted already, and its close once every step sharing it
 /// is finished.
@@ -294,6 +286,10 @@ fn pair(text: &str) -> Result<(String, String), String> {
 /// # Errors
 /// Names the file that could not be written.
 pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, String> {
+    if run.protocol()? == 2 {
+        return super::waitlist::add_row(run, WaitingKind::Question, "", holds, why)
+            .map(|added| added.reference);
+    }
     let mut rows = run.waiting()?;
     let added = waiting::add(
         &mut rows,
@@ -356,6 +352,15 @@ pub fn next(run: &Run) -> Verb {
         }
     }
     let settings = Run::settings()?;
+    let caps = if table.protocol == 2 {
+        let (caps, warnings) = parallel_caps(run);
+        for warning in warnings {
+            eprintln!("{warning}");
+        }
+        caps
+    } else {
+        BTreeMap::new()
+    };
     let lines = scheduler::next(scheduler::Inputs {
         table: &table,
         waiting: &waiting,
@@ -365,8 +370,20 @@ pub fn next(run: &Run) -> Verb {
         no_skill_steps: run.exists("no-skill-steps"),
         handed_back: &handed_back,
         scripted: &scripted,
+        caps: &caps,
     })?;
     Ok(Outcome::ok(lines))
+}
+
+/// The caps protocol 2's `next` reads from the saved `Parallel:` lines, and
+/// the stderr lines it prints for their faults.
+pub fn parallel_caps(run: &Run) -> (BTreeMap<String, usize>, Vec<String>) {
+    let (caps, warnings) = draft::read_parallel(&run.read(draft::PARALLEL_TSV));
+    let warnings = warnings
+        .into_iter()
+        .map(|warning| format!("next: warning: {warning}"))
+        .collect();
+    (caps, warnings)
 }
 
 /// The step-directory marker of a recorded hand-back (protocol 2): `record`
@@ -376,7 +393,7 @@ pub fn next(run: &Run) -> Verb {
 pub const HANDBACK_RECORDED: &str = "handback-recorded";
 
 /// Mark the step's agent as handed back, under protocol 2.
-fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
+pub(super) fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
     if run.protocol()? == 2 {
         super::write_atomic(&dir.join(HANDBACK_RECORDED), &format!("{}\n", utc_now()))?;
     }
@@ -455,7 +472,7 @@ fn land_line(run: &Run, step: &Step) -> String {
     )
 }
 
-fn dashed(items: &[String]) -> String {
+pub(super) fn dashed(items: &[String]) -> String {
     if items.is_empty() {
         "-".to_owned()
     } else {
@@ -789,11 +806,7 @@ pub fn panel(args: &PanelArgs) -> Verb {
     // Read only: a step with no log has no risk; any other read failure is
     // an error, not an absent risk.
     let path = run.dir.join("steps").join(&args.step).join("log.md");
-    let log = match fs::read_to_string(&path) {
-        Ok(log) => log,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
+    let log = read_optional_file(&path)?;
     let level = risk::last_risk(&log)
         .ok_or_else(|| risk::no_risk(&args.step))?
         .level;
@@ -817,20 +830,18 @@ pub fn deadline(args: &DeadlineArgs) -> Verb {
 }
 
 /// `record`: the owner's hand-back in the form of the run's protocol, checked
-/// whole before anything changes.
+/// whole before anything changes. Under protocol 2 it is recorded once, or
+/// with a clear remainder ([`super::recording`]).
 pub fn record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let dir = run.step_dir(&args.step)?;
-    let text = read_file(&dir.join("handback.md"))?;
-    let (handback, v2) = if run.protocol()? == 2 {
-        let v2 = parse_owner_v2(&text, &args.step)?;
-        (v2.owner.clone(), Some(v2))
-    } else {
-        (parse_owner(&text, &args.step)?, None)
-    };
+    if run.protocol()? == 2 {
+        return super::recording::record(&run, &args.step, &dir);
+    }
+    let handback = parse_owner(&read_file(&dir.join("handback.md"))?, &args.step)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        record_handback(forge, &run, &handback, v2.as_ref(), &dir).await
+        record_handback(forge, &run, &handback, &dir).await
     })
 }
 
@@ -838,7 +849,6 @@ async fn record_handback(
     forge: &dyn RunForge,
     run: &Run,
     handback: &OwnerHandback,
-    v2: Option<&OwnerHandbackV2>,
     dir: &Path,
 ) -> Verb {
     let mut table = run.table()?;
@@ -856,13 +866,7 @@ async fn record_handback(
             return Err(format!("{pr} is not merged"));
         }
     }
-    let recorded = match v2 {
-        Some(v2) => record_owner_v2(&mut table, &mut lists, v2, &utc_now())?,
-        None => record_owner(&mut table, &mut lists, handback, &utc_now())?,
-    };
-    if let Some((why, _)) = &recorded.done {
-        note_once(run, &handback.step, &format!("done with no PR: {why}"))?;
-    }
+    let recorded = record_owner(&mut table, &mut lists, handback, &utc_now())?;
     if let Some(row) = &recorded.approval {
         let added = waiting::add(
             &mut rows,
@@ -881,21 +885,7 @@ async fn record_handback(
     mark_handed_back(run, dir)?;
     let _ = fs::remove_file(dir.join("deadline"));
     let _ = fs::remove_file(dir.join("fix-round"));
-    if let Some(v2) = v2 {
-        keep_next_phase(dir, handback.verdict, v2.next.as_ref())?;
-        if let (Verdict::More, Some(left)) = (handback.verdict, &v2.left) {
-            note_once(
-                run,
-                &handback.step,
-                &format!("left ignored on a more, its next carrying the work left: {left}"),
-            )?;
-        }
-    }
     let mut lines = recorded.lines;
-    if let Some((why, effect)) = recorded.done {
-        let child = done_child(forge, &handback.step, &why, effect).await?;
-        lines.splice(0..0, child);
-    }
     if let (Some(pr), Some(issue)) = (&recorded.already_done, &issue) {
         let change = forge
             .read_change(pr)
@@ -925,8 +915,15 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
 
 /// `check-worker`: version 58's count check under protocol 1; under
 /// protocol 2 `answers` is checked by its grammar, against `--findings` and
-/// `--decisions` (#9182).
+/// `--decisions` (#9182), and `--kind compiled` checks a round's compiled
+/// list against the tally (#9187).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
+    let Some(file) = &args.file else {
+        let (Some(dir), Some(round)) = (&args.dir, args.round) else {
+            unreachable!("clap requires --file unless --dir and --round are given");
+        };
+        return check_compiled(dir, round, &args.kind);
+    };
     let protocol = match &args.run {
         Some(run) => Run::open(run)?.protocol()?,
         None => 1,
@@ -936,17 +933,17 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
         || args.later.is_some()
         || args.findings.is_some();
     if protocol == 2 && args.kind == "answers" {
-        return check_answers(args);
+        return check_answers(args, file);
     }
     if answers_args {
         return Err(
             "--fixed, --disputed, --later and --findings are protocol 2's answers'".to_owned(),
         );
     }
-    let text = if args.file.exists() {
-        read_file(&args.file)?
+    let text = if file.exists() {
+        read_file(file)?
     } else {
-        return Err(format!("{} does not exist", args.file.display()));
+        return Err(format!("{} does not exist", file.display()));
     };
     let counts: Vec<usize> = args
         .counts
@@ -970,15 +967,73 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
             disputed: *disputed,
             later: *later,
         },
-        _ => return Err("findings takes 2 counts and answers 3".to_owned()),
+        _ => return Err(KINDS.to_owned()),
     };
     check_counts(&text, claim)?;
     Ok(Outcome::ok(vec!["ok".to_owned()]))
 }
 
+/// The refusal of a kind protocol 1 does not know, as version 58 words it.
+const KINDS: &str = "findings takes 2 counts and answers 3";
+
+/// `check-worker --kind compiled --dir <step dir> --round <n>` (protocol 2):
+/// check `findings-<n>.md` against the tally of `settle`, then append the
+/// round's records to the step's log, each once. The run is the step
+/// directory's `<run>/steps/<step>`.
+fn check_compiled(dir: &Path, round: u32, kind: &str) -> Verb {
+    let no_step = || format!("{} is no step directory of a run", dir.display());
+    let step = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(no_step)?;
+    let run = dir
+        .parent()
+        .filter(|steps| steps.file_name().is_some_and(|name| name == "steps"))
+        .and_then(Path::parent)
+        .ok_or_else(no_step)?;
+    let run = Run::open(run).map_err(|_| no_step())?;
+    if run.protocol()? != 2 || kind != "compiled" {
+        return Err(KINDS.to_owned());
+    }
+    let compiled =
+        compiled::check(round, &settle_files(dir)?).map_err(|faults| faults.join("; "))?;
+    for note in &compiled.notes {
+        note_once(&run, step, note)?;
+    }
+    Ok(Outcome::ok(vec![format!(
+        "findings-{round}.md: {} blocking, {} not blocking",
+        compiled.blocking, compiled.not_blocking
+    )]))
+}
+
+/// Append `text` to the step's log as a `note`, unless a note of that text
+/// is there already: a round's records (`findings`, `panel`, `checked`) are
+/// written once.
+///
+/// # Errors
+/// Refuses a text that breaks its note form, and names a log that cannot be
+/// read or written.
+pub(super) fn note_once(run: &Run, step: &str, text: &str) -> Result<(), String> {
+    timeline::check(2, "note", text)?;
+    let path = run.step_dir(step)?.join("log.md");
+    let log = match fs::read_to_string(&path) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let (entries, _) = timeline::parse_timeline(&format!("### step\n{log}"));
+    if entries
+        .iter()
+        .any(|entry| entry.phase == "note" && entry.text == text)
+    {
+        return Ok(());
+    }
+    run.log(step, &waiting::log_line(&utc_now(), "note", text))
+}
+
 /// Protocol 2's `check-worker --kind answers`: every fault on its own line,
 /// exit 1; nothing is recorded or posted.
-fn check_answers(args: &CheckWorkerArgs) -> Verb {
+fn check_answers(args: &CheckWorkerArgs, file: &Path) -> Verb {
     if args.counts.is_some() {
         return Err(
             "protocol 2's answers take --fixed, --disputed and --later, not --counts".to_owned(),
@@ -990,17 +1045,17 @@ fn check_answers(args: &CheckWorkerArgs) -> Verb {
     if let (Some(run), Some(step)) = (&args.run, &args.step) {
         Run::open(run)?.step_dir(step)?;
     }
-    let name = args.file.file_name().map_or_else(
-        || args.file.display().to_string(),
+    let name = file.file_name().map_or_else(
+        || file.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    if !args.file.exists() {
+    if !file.exists() {
         return Ok(Outcome::with_code(
-            vec![format!("{} does not exist", args.file.display())],
+            vec![format!("{} does not exist", file.display())],
             1,
         ));
     }
-    let text = read_file(&args.file)?;
+    let text = read_file(file)?;
     let findings = args.findings.as_deref().map(read_file).transpose()?;
     let decisions = args.decisions.as_deref().map(read_file).transpose()?;
     let claim = answers::Counts {
@@ -1029,20 +1084,23 @@ pub fn round(dir: &Path) -> Verb {
     ]))
 }
 
-/// `settle` (#9185): read the round's triage, findings and vote files in
-/// one scan of the step directory, then tally them.
-pub fn settle(args: &SettleArgs) -> Verb {
+/// The files `settle` reads, by name, in one scan of the step directory.
+fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
-    for entry in
-        fs::read_dir(&args.dir).map_err(|error| format!("{}: {error}", args.dir.display()))?
-    {
-        let entry = entry.map_err(|error| format!("{}: {error}", args.dir.display()))?;
+    for entry in fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
+        let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if tally::reads(&name) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
             files.insert(name, read_file(&entry.path())?);
         }
     }
-    tally::settle(args.round, &files)
+    Ok(files)
+}
+
+/// `settle` (#9185): read the round's triage, findings and vote files in
+/// one scan of the step directory, then tally them.
+pub fn settle(args: &SettleArgs) -> Verb {
+    tally::settle(args.round, &settle_files(&args.dir)?)
         .map(Outcome::ok)
         .map_err(|faults| faults.join("; "))
 }
@@ -1345,17 +1403,23 @@ async fn file_found(
     Ok(Outcome::ok(lines))
 }
 
-fn questions_given(run: &Run) -> u32 {
+pub(super) fn questions_given(run: &Run) -> u32 {
     run.read("questions").trim().parse().unwrap_or(0)
 }
 
-fn note_question(run: &Run, added: &waiting::Added) -> Result<(), String> {
-    if let Some(number) = waiting::question_number(&added.reference) {
+/// Raise the run's question counter to a question ref's number.
+pub(super) fn keep_count(run: &Run, reference: &str) -> Result<(), String> {
+    if let Some(number) = waiting::question_number(reference) {
         run.write(
             "questions",
             &format!("{}\n", number.max(questions_given(run))),
         )?;
     }
+    Ok(())
+}
+
+fn note_question(run: &Run, added: &waiting::Added) -> Result<(), String> {
+    keep_count(run, &added.reference)?;
     write_logs(run, &added.logs)
 }
 
@@ -1447,8 +1511,8 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
     let kind = WaitingKind::parse(&args.kind)
         .filter(|kind| protocol == 2 || *kind != WaitingKind::Author)
         .ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
-    if kind == WaitingKind::Author {
-        check_author(&run, &args.reference, &list(&args.holds))?;
+    if protocol == 2 {
+        return super::waitlist::waiting_add(&run, kind, args);
     }
     let mut rows = run.waiting()?;
     let added = waiting::add(
@@ -1471,18 +1535,13 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
 
 /// Check an `author` row (protocol 2): its ref is a PR in the epic's forge's
 /// form and no issue the run knows (on GitHub an issue has a PR's form), and
-/// it holds steps of the table.
-fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), String> {
+/// it holds a step.
+pub(super) fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), String> {
+    const NOT_A_PR: &str = "waiting-add refused: an author's ref is its PR";
     let epic = run.epic();
-    let (separator, form) = if is_gitlab(&epic) {
-        ('!', "`<group>/<project>!<n>`")
-    } else {
-        ('#', "`<owner>/<repo>#<n>`")
-    };
+    let separator = if is_gitlab(&epic) { '!' } else { '#' };
     let Some(parts) = reference_parts(reference, separator) else {
-        return Err(format!(
-            "an author row's ref is a PR reference, {form}: not `{reference}`"
-        ));
+        return Err(NOT_A_PR.to_owned());
     };
     let table = run.table()?;
     let found = run.found()?;
@@ -1492,15 +1551,10 @@ fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), Stri
         .chain(found.iter().map(|row| row.issue.as_str()))
         .chain(moved.iter().map(|row| row.issue.as_str()));
     if issues.any(|issue| reference_parts(issue, separator) == Some(parts)) {
-        return Err(format!(
-            "an author row's ref is a PR reference, {form}: `{reference}` is an issue of the run"
-        ));
+        return Err(NOT_A_PR.to_owned());
     }
     if holds.is_empty() {
         return Err("an author row holds the agreed steps whose PR it is".to_owned());
-    }
-    if let Some(missing) = holds.iter().find(|step| table.get(step).is_none()) {
-        return Err(format!("no step `{missing}`"));
     }
     Ok(())
 }
@@ -1529,6 +1583,7 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
 /// lock that can't be taken.
 pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) -> Verb {
     let mut rows = run.waiting()?;
+    let table = run.table()?;
     let row = rows
         .iter()
         .find(|row| row.reference == reference)
@@ -1536,8 +1591,10 @@ pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) 
         .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
     let now = utc_now();
     let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
-        let (row, logs) = waiting::settle_recorded(&mut rows, reference, answer, &now)?;
+        let has = |step: &str| table.get(step).is_some();
+        let (row, logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
         run.save_waiting(&rows)?;
+        keep_count(run, reference)?;
         write_logs(run, &logs)?;
         Ok(row)
     };

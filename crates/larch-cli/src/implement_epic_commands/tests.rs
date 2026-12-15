@@ -5,6 +5,7 @@ mod answers_check;
 mod child_issues;
 mod cleanup;
 mod clone;
+mod compiled;
 mod context_tiers;
 mod dry_run;
 mod epic_homes;
@@ -14,6 +15,7 @@ mod found_v2;
 mod gating;
 mod handback_v2;
 mod landing_rules;
+mod loop_driver;
 mod loop_ledger;
 mod merge_in;
 mod operator_rules;
@@ -21,6 +23,7 @@ mod overflow_parts;
 mod own_closes;
 mod prices;
 mod protocol;
+mod record_once;
 mod record_session;
 mod resume;
 mod risk;
@@ -35,6 +38,7 @@ mod tables_v2;
 mod timeline;
 mod transcripts;
 mod v58_fixtures;
+mod waitlist_v2;
 
 use super::{
     Outcome, Run,

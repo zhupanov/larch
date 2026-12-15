@@ -158,6 +158,10 @@ pub struct FakeState {
     pub statuses: BTreeMap<String, VecDeque<(Mergeability, bool)>>,
     /// Scripted approvals per change: each read pops one, the last repeats.
     pub approvals: BTreeMap<String, VecDeque<Approvals>>,
+    /// Whether a person's approval is still owed, per change; a change not
+    /// listed owes none. `approval_owed` reads it, and fails as any read
+    /// named in `failing` or `fail_times` does.
+    pub owed: BTreeMap<String, bool>,
     /// Source projects per change; absent means the target project.
     pub sources: BTreeMap<String, SourceClone>,
     /// The diff each head makes against its target, by head SHA.
@@ -213,6 +217,19 @@ pub struct FakeState {
     /// `watched`, as `read <bool>` or `write <bool>`.
     pub watch: Option<std::path::PathBuf>,
     pub watched: Vec<String>,
+    /// One-shot hooks by operation name, each run as that operation starts,
+    /// before its checks and with the state unlocked: another process acting
+    /// while the call is under way.
+    pub before: BTreeMap<String, CallHook>,
+}
+
+/// A hook [`FakeState::before`] runs once.
+pub struct CallHook(pub Box<dyn FnOnce() + Send>);
+
+impl std::fmt::Debug for CallHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CallHook")
+    }
 }
 
 /// The fake forge.
@@ -348,6 +365,10 @@ impl FakeRunForge {
     }
 
     fn check(&self, operation: &str) -> Result<(), Failure> {
+        let hook = self.state().before.remove(operation);
+        if let Some(CallHook(hook)) = hook {
+            hook();
+        }
         let (denied, failing) = {
             let mut state = self.state();
             if let Some(refusal) = state
@@ -966,6 +987,9 @@ impl RunForge for FakeRunForge {
     }
 
     fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
+        if let Err(failure) = self.check("comments") {
+            return boxed(Err(failure));
+        }
         let mut state = self.state();
         boxed(
             Self::comments_of(&mut state, target)
@@ -1385,6 +1409,13 @@ impl RunForge for FakeRunForge {
         boxed(Ok(
             Self::next_scripted(state.approvals.get_mut(change)).unwrap_or_default()
         ))
+    }
+
+    fn approval_owed<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool> {
+        if let Err(failure) = self.check("approval_owed") {
+            return boxed(Err(failure));
+        }
+        boxed(Ok(self.state().owed.get(change).copied().unwrap_or(false)))
     }
 
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone> {
