@@ -1166,7 +1166,8 @@ mod tests {
         match builder.build() {
             Ok(repository) => Some(repository),
             Err(GitFixtureError::Skip(skip)) => {
-                eprintln!("explicit capability skip: {skip}");
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "explicit capability skip: {skip}");
                 None
             }
             Err(error) => panic!("fixture failed: {error}"),

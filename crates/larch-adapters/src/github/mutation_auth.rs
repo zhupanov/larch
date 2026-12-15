@@ -365,24 +365,47 @@ mod tests {
     /// A correctly named, existing session root outside every allowlisted root
     /// is still refused, so containment is proven independently of the name rule.
     ///
-    /// The fixture lives in the workspace build directory, which no allowlisted
-    /// root contains. A checkout that itself sits inside one cannot express
-    /// "outside", so the case says so instead of asserting what it did not test.
+    /// The fixture lives in a fresh directory under the workspace build
+    /// directory or, when the checkout itself sits inside an allowlisted root
+    /// (as every clone under the temp folder does), under `$HOME`. When no
+    /// candidate can express "outside", the case says so on stderr instead of
+    /// asserting what it did not test.
     #[test]
     fn refuses_a_canonically_named_root_outside_the_allowlist() {
-        let outside = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/mutation-auth-outside/claude-implement-outside");
-        std::fs::create_dir_all(&outside).expect("outside session root");
-        let outside = outside.canonicalize().expect("canonical outside root");
+        let allowlisted = super::allowlisted_roots();
+        let mut candidates = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target")];
+        candidates.extend(
+            std::env::var_os("HOME")
+                .filter(|home| !home.is_empty())
+                .map(PathBuf::from),
+        );
+        let scratch = candidates.iter().find_map(|base| {
+            std::fs::create_dir_all(base).ok()?;
+            let scratch = tempfile::Builder::new()
+                .prefix(".larch-mutation-auth-outside-")
+                .tempdir_in(base)
+                .ok()?;
+            let resolved = scratch.path().canonicalize().ok()?;
+            (!allowlisted.iter().any(|root| resolved.starts_with(root)))
+                .then_some((scratch, resolved))
+        });
+        let Some((_scratch, resolved)) = scratch else {
+            // Written straight to stderr, not through `eprintln!`, because
+            // libtest captures `eprintln!` and drops it when the test passes.
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "refuses_a_canonically_named_root_outside_the_allowlist: skipped, no candidate \
+                 directory {candidates:?} is writable outside the allowlisted session roots \
+                 {allowlisted:?}, so the case cannot run"
+            );
+            return;
+        };
+        let outside = resolved.join("claude-implement-outside");
+        std::fs::create_dir(&outside).expect("outside session root");
         let context = outside.join("source-env.sh");
         std::fs::write(&context, "LARCH_LIVE_MUTATION_OK=true\nLARCH_RUN_ID=run1\n")
             .expect("outside context file");
-        assert!(
-            !super::allowlisted_roots()
-                .iter()
-                .any(|root| outside.starts_with(root)),
-            "this checkout sits inside an allowlisted session root, so the case cannot run"
-        );
 
         assert_eq!(
             check_live_mutation_auth(&request(Some(&context), Some(&outside), "run1")),
