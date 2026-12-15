@@ -10,6 +10,7 @@ use super::{
     bindings::{bindings_dir, state_dir, write_binding},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     looping::{loop_dir, take_answers},
+    operator_answers::hold_ledger,
     read_file, write_atomic,
 };
 use larch_core::implement_epic::{
@@ -22,7 +23,10 @@ use larch_core::implement_epic::{
         BROKEN, LedgerRow, broke_before, ledger_running, loop_key, loop_name, next_start,
         parse_last_start, parse_ledger, render_ledger, session_id, state_name, v58_running,
     },
-    looping::{SessionHandback, SessionVerdict, parse_session},
+    looping::{SessionHandback, SessionVerdict, parse_session, tab_question_line},
+    operator_answers::{
+        ANSWERED, ASKED, asked_rows, carried_entries, parse_answered, render_asked,
+    },
     panel_pins::{Cli, ReviewerProbe},
     settings::{parse_protocol, protocol_setting},
     table::{WaitingKind, WaitingRow, one_line, parse_waiting_for},
@@ -562,6 +566,9 @@ pub fn start_session(
         unstart(dir, &answers, &issued.id, &brief_path);
         return Err(why);
     }
+    // The session is issued: the last end's questions are its to settle now.
+    // A file that can't be removed is no reason to refuse an issued session.
+    let _ = remove_asked(dir);
     let mut lines = vec![
         "protocol\t2".to_owned(),
         format!("loop\t{}", dir.display()),
@@ -644,19 +651,19 @@ fn read_handback(dir: &Path, n: u32) -> Result<SessionHandback, String> {
     Ok(handback)
 }
 
-/// The run whose questions `ask` reads: the hand-back's run when its
-/// `run.tsv` names `epic`, session `n` and its id `id`, else the newest run
-/// directory beside the loop's that does.
-fn question_run(
+/// Session `n`'s run, whose questions `loop-end` keeps and `loop-answer`
+/// answers: `own`, the hand-back's run, when its `run.tsv` names `epic`,
+/// session `n` and its id `id`, else the newest run directory beside the
+/// loop's that does. Never another session's run.
+pub fn session_run(
     dir: &Path,
-    handback: &SessionHandback,
+    own: Option<&Path>,
     epic: &str,
     n: u32,
     id: &str,
 ) -> Option<PathBuf> {
-    let own = PathBuf::from(&handback.run);
-    if run_is(&own, epic, n, id) {
-        return Some(own);
+    if let Some(own) = own.filter(|own| run_is(own, epic, n, id)) {
+        return Some(own.to_path_buf());
     }
     let beside = dir.parent()?;
     fs::read_dir(beside)
@@ -672,7 +679,8 @@ fn question_run(
         })
 }
 
-fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
+/// The question rows of `run`'s waiting list.
+pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
     run.map_or_default(|run| {
         let protocol = parse_protocol(&read(run, "protocol")).unwrap_or(1);
         parse_waiting_for(&read(run, "waiting.tsv"), protocol)
@@ -684,17 +692,25 @@ fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 }
 
 /// `loop-end` under protocol 2: read the last session's hand-back, record
-/// its verdict in the ledger, and print the loop's next move.
+/// its verdict in the ledger, and print the loop's next move. It first
+/// removes the last end's `asked.tsv`; at every end but `done` it keeps the
+/// session's question rows there for the operator's answers (#9159), and
+/// only `ask` prints them. It adds to `answers.md` each open answer
+/// recorded mid-session to a question it keeps, all under the loop's
+/// ledger lock.
 /// `body_now` reads the epic's description, needed only to test whether a
 /// stopped session's continuation reached the epic.
 ///
 /// # Errors
-/// Fails on a malformed ledger, an empty ledger, or a file error.
+/// Fails on a ledger lock that can't be taken, a malformed or empty
+/// ledger, a malformed `answered.tsv`, or a file error.
 pub fn conclude(
     dir: &Path,
     body_now: &dyn Fn(&str) -> Result<String, String>,
+    pace: &Pace,
 ) -> Result<Vec<String>, String> {
     let epic = read(dir, "epic").trim().to_owned();
+    let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing ended"))?;
     let mut rows = ledger(dir)?;
     let at = rows
         .len()
@@ -703,9 +719,26 @@ pub fn conclude(
     let n = rows[at].session;
     let id = rows[at].id.clone();
     let previous_broken = broke_before(&rows, at);
+    remove_asked(dir)?;
+    let keep = |own: Option<&Path>| -> Result<Vec<WaitingRow>, String> {
+        let run = session_run(dir, own, &epic, n, &id);
+        let asked = questions(run.as_deref());
+        if let (Some(run), false) = (&run, asked.is_empty()) {
+            let kept = asked_rows(&asked, &run.display().to_string());
+            write_atomic(&dir.join(ASKED), &render_asked(&kept))?;
+            let answers = read(dir, "answers.md");
+            let answered = parse_answered(&read(dir, ANSWERED))?;
+            let carried = carried_entries(&answered, &kept, &answers);
+            if !carried.is_empty() {
+                write_atomic(&dir.join("answers.md"), &format!("{answers}{carried}"))?;
+            }
+        }
+        Ok(asked)
+    };
     let resume = format!("resume\t/implement-epic {epic}");
     let (lines, verdict, why, continuation) = match read_handback(dir, n) {
         Err(why) => {
+            keep(None)?;
             let why = one_line(&why);
             let lines = if previous_broken {
                 vec![format!("stop\tbroken\t{why}"), resume]
@@ -736,6 +769,7 @@ pub fn conclude(
             let mut lines = Vec::new();
             match handback.verdict {
                 SessionVerdict::Next => {
+                    keep(Some(Path::new(&handback.run)))?;
                     lines.push(format!("start\t{}", file.clone().unwrap_or_default()));
                 }
                 SessionVerdict::Done => {
@@ -744,28 +778,17 @@ pub fn conclude(
                     lines.extend(summary.lines().map(str::to_owned));
                 }
                 SessionVerdict::Blocked => {
-                    let run = question_run(dir, &handback, &epic, n, &id);
-                    let asked = questions(run.as_deref());
+                    let asked = keep(Some(Path::new(&handback.run)))?;
                     if asked.is_empty() {
                         lines.push(format!("stop\tblocked\t{why}"));
                     } else {
                         lines.push(format!("ask\tblocked\t{why}"));
-                        let mut kept = String::new();
-                        for row in &asked {
-                            let _ = writeln!(
-                                kept,
-                                "{}\t{}\t{}",
-                                row.reference,
-                                row.holds.join(","),
-                                row.why
-                            );
-                            lines.push(tab_question(row));
-                        }
-                        write_atomic(&dir.join("asked.tsv"), &kept)?;
+                        lines.extend(asked.iter().map(tab_question_line));
                     }
                     resume_with(&mut lines)?;
                 }
                 verdict => {
+                    keep(Some(Path::new(&handback.run)))?;
                     lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
                     resume_with(&mut lines)?;
                 }
@@ -783,18 +806,18 @@ pub fn conclude(
     Ok(lines)
 }
 
-/// `question\t<ref>\t<holds>\t<question>`.
-fn tab_question(row: &WaitingRow) -> String {
-    let holds = if row.holds.is_empty() {
-        "-".to_owned()
-    } else {
-        row.holds.join(",")
-    };
-    format!(
-        "question\t{}\t{holds}\t{}",
-        row.reference,
-        one_line(&row.why)
-    )
+/// Remove the last end's `asked.tsv`, answered or not.
+///
+/// # Errors
+/// Names the file when it is there and can't be removed.
+pub fn remove_asked(dir: &Path) -> Result<(), String> {
+    let path = dir.join(ASKED);
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {error}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `loop-end`'s reader of the epic's description.

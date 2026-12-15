@@ -15,13 +15,12 @@ use larch_core::implement_epic::{
     handback::{
         OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, compiled, parse_owner,
         record_owner,
-        v2::{OwnerHandbackV2, parse_owner_v2, record_owner_v2},
     },
     ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
     table::{
-        FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
-        project_of, reference_parts, reference_step,
+        FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
+        one_line, project_of, reference_parts, reference_step,
     },
     timeline, utc_now, waiting, watch,
 };
@@ -361,7 +360,7 @@ pub fn next(run: &Run) -> Verb {
 pub const HANDBACK_RECORDED: &str = "handback-recorded";
 
 /// Mark the step's agent as handed back, under protocol 2.
-fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
+pub(super) fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
     if run.protocol()? == 2 {
         super::write_atomic(&dir.join(HANDBACK_RECORDED), &format!("{}\n", utc_now()))?;
     }
@@ -802,20 +801,18 @@ pub fn deadline(args: &DeadlineArgs) -> Verb {
 }
 
 /// `record`: the owner's hand-back in the form of the run's protocol, checked
-/// whole before anything changes.
+/// whole before anything changes. Under protocol 2 it is recorded once, or
+/// with a clear remainder ([`super::recording`]).
 pub fn record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let dir = run.step_dir(&args.step)?;
-    let text = read_file(&dir.join("handback.md"))?;
-    let (handback, v2) = if run.protocol()? == 2 {
-        let v2 = parse_owner_v2(&text, &args.step)?;
-        (v2.owner.clone(), Some(v2))
-    } else {
-        (parse_owner(&text, &args.step)?, None)
-    };
+    if run.protocol()? == 2 {
+        return super::recording::record(&run, &args.step, &dir);
+    }
+    let handback = parse_owner(&read_file(&dir.join("handback.md"))?, &args.step)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        record_handback(forge, &run, &handback, v2.as_ref(), &dir).await
+        record_handback(forge, &run, &handback, &dir).await
     })
 }
 
@@ -823,7 +820,6 @@ async fn record_handback(
     forge: &dyn RunForge,
     run: &Run,
     handback: &OwnerHandback,
-    v2: Option<&OwnerHandbackV2>,
     dir: &Path,
 ) -> Verb {
     let mut table = run.table()?;
@@ -841,13 +837,7 @@ async fn record_handback(
             return Err(format!("{pr} is not merged"));
         }
     }
-    let recorded = match v2 {
-        Some(v2) => record_owner_v2(&mut table, &mut lists, v2, &utc_now())?,
-        None => record_owner(&mut table, &mut lists, handback, &utc_now())?,
-    };
-    if let Some((why, _)) = &recorded.done {
-        note_once(run, &handback.step, &format!("done with no PR: {why}"))?;
-    }
+    let recorded = record_owner(&mut table, &mut lists, handback, &utc_now())?;
     if let Some(row) = &recorded.approval {
         let added = waiting::add(
             &mut rows,
@@ -866,21 +856,7 @@ async fn record_handback(
     mark_handed_back(run, dir)?;
     let _ = fs::remove_file(dir.join("deadline"));
     let _ = fs::remove_file(dir.join("fix-round"));
-    if let Some(v2) = v2 {
-        keep_next_phase(dir, handback.verdict, v2.next.as_ref())?;
-        if let (Verdict::More, Some(left)) = (handback.verdict, &v2.left) {
-            note_once(
-                run,
-                &handback.step,
-                &format!("left ignored on a more, its next carrying the work left: {left}"),
-            )?;
-        }
-    }
     let mut lines = recorded.lines;
-    if let Some((why, effect)) = recorded.done {
-        let child = done_child(forge, &handback.step, &why, effect).await?;
-        lines.splice(0..0, child);
-    }
     if let (Some(pr), Some(issue)) = (&recorded.already_done, &issue) {
         let change = forge
             .read_change(pr)
@@ -1560,12 +1536,54 @@ fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), Stri
 
 pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if run.protocol()? == 2 {
+        return settle_two(&run, &args.reference, args.answer.as_deref(), &Pace::real());
+    }
     let mut rows = run.waiting()?;
-    let (row, logs) = waiting::settle(&mut rows, &args.reference, &args.answer, &utc_now())?;
+    let answer = args.answer.as_deref().unwrap_or("-");
+    let (row, logs) = waiting::settle(&mut rows, &args.reference, answer, &utc_now())?;
     run.save_waiting(&rows)?;
     write_logs(&run, &logs)?;
     park(&run, &row.holds)?;
     Ok(Outcome::ok(vec![format!("settled {}", row.reference)]))
+}
+
+/// Protocol 2's `waiting-settle` (#9159): a question row's answer is the
+/// operator's words `loop-answer` recorded in the loop's `answered.tsv`,
+/// taken and marked used under the loop's ledger lock; `--answer` is
+/// refused for it.
+///
+/// # Errors
+/// Refuses a ref not listed, `--answer` for a question row, or a ledger
+/// lock that can't be taken.
+pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) -> Verb {
+    let mut rows = run.waiting()?;
+    let row = rows
+        .iter()
+        .find(|row| row.reference == reference)
+        .cloned()
+        .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
+    let now = utc_now();
+    let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
+        let (row, logs) = waiting::settle_recorded(&mut rows, reference, answer, &now)?;
+        run.save_waiting(&rows)?;
+        write_logs(run, &logs)?;
+        Ok(row)
+    };
+    let settled = if row.kind == WaitingKind::Question {
+        if given.is_some() {
+            return Err(
+                "--answer: a question's answer is the operator's recorded words".to_owned(),
+            );
+        }
+        let pairs = super::ledger::read_pairs(&run.dir.join(super::ledger::RUN_TSV));
+        let dir = pairs.get("loop").map(Path::new);
+        super::operator_answers::settle_question(pace, dir, reference, &row.why, &now, settle)?
+    } else {
+        settle(None)?
+    };
+    park(run, &settled.holds)?;
+    Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
 
 /// Record steps released from the waiting list that need a fresh agent.

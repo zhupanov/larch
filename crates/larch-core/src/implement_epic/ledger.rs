@@ -181,7 +181,8 @@ pub fn render_ledger(rows: &[LedgerRow]) -> String {
 }
 
 /// One cell: tabs and line breaks as spaces, `-` when empty.
-fn cell_text(text: &str) -> String {
+#[must_use]
+pub fn cell_text(text: &str) -> String {
     let flat = text.replace(['\t', '\n', '\r'], " ");
     if flat.trim().is_empty() {
         "-".to_owned()

@@ -4,8 +4,8 @@
 //! A hand-back is untrusted text in a fixed `key: value` form. It is checked
 //! whole before anything changes; any fault changes nothing.
 
-use super::ops::{Effect, Op, RunLists, apply, remove};
-use super::table::{Review, StateTable, WaitingKind, WaitingRow, is_change_ref, is_sha};
+use super::ops::{Op, RunLists, apply, remove};
+use super::table::{Review, StateTable, Step, WaitingKind, WaitingRow, is_change_ref, is_sha};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod compiled;
@@ -303,9 +303,6 @@ pub struct Recorded {
     pub already_done: Option<String>,
     /// A waiting row to add for a review-required landing.
     pub approval: Option<WaitingRow>,
-    /// Protocol 2: an already-done step's why, done with no PR, and what its
-    /// move asks of the child issue.
-    pub done: Option<(String, Effect)>,
 }
 
 /// Record a validated owner hand-back in one operation.
@@ -322,51 +319,28 @@ pub fn record_owner(
     handback: &OwnerHandback,
     since: &str,
 ) -> Result<Recorded, String> {
-    record_with(table, lists, handback, since, None, |_| Ok(()))
-}
-
-/// [`record_owner`], with protocol 2's two additions: an already-done step's
-/// why, which moves it `done` with no PR, and `extra` fields set on the copy.
-///
-/// # Errors
-/// Refuses a move the step's state does not allow.
-fn record_with(
-    table: &mut StateTable,
-    lists: &mut RunLists,
-    handback: &OwnerHandback,
-    since: &str,
-    done_why: Option<&str>,
-    extra: impl FnOnce(&mut StateTable) -> Result<(), String>,
-) -> Result<Recorded, String> {
     let mut copy = table.clone();
     let mut copy_lists = lists.clone();
     let name = handback.step.as_str();
     set_fields(&mut copy, handback)?;
-    extra(&mut copy)?;
     let mut recorded = Recorded {
         lines: Vec::new(),
         already_done: None,
         approval: None,
-        done: None,
     };
     match handback.verdict {
         Verdict::Agreed | Verdict::Merged | Verdict::ReviewRequired => {
             move_to_landed(&mut copy, &mut copy_lists, handback)?;
         }
         Verdict::AlreadyDone => {
-            if let Some(why) = done_why {
-                let effect = apply(&mut copy, &mut copy_lists, name, &Op::Done(why.to_owned()))?;
-                recorded.done = Some((why.to_owned(), effect));
-            } else {
-                let pr = handback.done_by.clone().unwrap_or_default();
-                apply(
-                    &mut copy,
-                    &mut copy_lists,
-                    name,
-                    &Op::AlreadyDone(pr.clone()),
-                )?;
-                recorded.already_done = Some(pr);
-            }
+            let pr = handback.done_by.clone().unwrap_or_default();
+            apply(
+                &mut copy,
+                &mut copy_lists,
+                name,
+                &Op::AlreadyDone(pr.clone()),
+            )?;
+            recorded.already_done = Some(pr);
         }
         Verdict::Escalate | Verdict::More => {
             // A review already ran: a successor resumes in review, not at the first review.
@@ -393,6 +367,21 @@ fn record_with(
 
 fn set_fields(table: &mut StateTable, handback: &OwnerHandback) -> Result<(), String> {
     let step = table.get_mut(&handback.step)?;
+    set_kept_fields(step, handback);
+    step.red_after = step.red_after.saturating_add(handback.red_after);
+    if handback
+        .escalate
+        .iter()
+        .any(|item| item.starts_with("disputed"))
+    {
+        step.review = Review::Disputed;
+    }
+    table.validate()
+}
+
+/// Set `mr` and `head` when given, and the counts never fewer than the
+/// row's; `red_after` is the caller's.
+fn set_kept_fields(step: &mut Step, handback: &OwnerHandback) {
     if !handback.mr.is_empty() {
         step.mr.clone_from(&handback.mr);
     }
@@ -403,15 +392,6 @@ fn set_fields(table: &mut StateTable, handback: &OwnerHandback) -> Result<(), St
     step.blocking = step.blocking.max(handback.blocking.unwrap_or(0));
     step.other = step.other.max(handback.other.unwrap_or(0));
     step.capped = step.capped.max(handback.capped);
-    step.red_after = step.red_after.saturating_add(handback.red_after);
-    if handback
-        .escalate
-        .iter()
-        .any(|item| item.starts_with("disputed"))
-    {
-        step.review = Review::Disputed;
-    }
-    table.validate()
 }
 
 fn move_to_landed(
@@ -559,6 +539,7 @@ fn heading_kind(rest: &str, claim: WorkerClaim) -> Option<&'static str> {
     }
 }
 
+pub mod recording;
 pub mod v2;
 
 #[cfg(test)]

@@ -6,14 +6,11 @@
 
 use super::super::{
     brief::NextPhase,
-    ops::RunLists,
     risk,
     table::{StateTable, Step, StepState, is_change_ref, is_sha},
     timeline::Risk,
 };
-use super::{
-    OwnerHandback, Recorded, Verdict, check_landing, record_with, refs, split_keys, step_verdict,
-};
+use super::{OwnerHandback, Verdict, check_landing, refs, split_keys, step_verdict};
 
 /// The escalation kinds a protocol-2 owner may raise: no review item leaves
 /// the step, so `disputed` is not one of them.
@@ -328,24 +325,17 @@ fn check(handback: &OwnerHandbackV2) -> Result<(), String> {
     }
 }
 
-/// Record a validated protocol-2 owner hand-back in one operation.
+/// Check a validated protocol-2 owner hand-back against its step's row, and
+/// give it with each head `-` replaced by the row's head of that PR.
 ///
-/// As [`super::record_owner`] does, with protocol 2's rules: `blocking: -`
-/// on a landed verdict only for a step already in `review`; a `left` only
-/// for a step with an issue; a `risk` no lower than the step's note forces;
-/// a head `-` keeping the row's head of that PR;
-/// `decided_alone` set only above the state's; and an already-done line
-/// naming no PR moving the step `done`. Nothing changes on a fault.
+/// Protocol 2's rules: `blocking: -` on a landed verdict only for a step
+/// already in `review`; a `left` only for a step with an issue; a `risk` no
+/// lower than the step's note forces; a head `-` keeping the row's head of
+/// that PR. [`super::recording`] then makes its moves.
 ///
 /// # Errors
-/// Refuses a hand-back the step's row does not allow, and a move its state
-/// does not allow.
-pub fn record_owner_v2(
-    table: &mut StateTable,
-    lists: &mut RunLists,
-    handback: &OwnerHandbackV2,
-    since: &str,
-) -> Result<Recorded, String> {
+/// Refuses a hand-back the step's row does not allow.
+pub fn prepare(table: &StateTable, handback: &OwnerHandbackV2) -> Result<OwnerHandbackV2, String> {
     let name = handback.owner.step.as_str();
     let step = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
     let landed = matches!(
@@ -365,23 +355,9 @@ pub fn record_owner_v2(
         let text = given.to_string();
         risk::check(&text, &step.note).map_err(|fault| format!("\"risk: {text}\": {fault}"))?;
     }
-    let mut owner = handback.owner.clone();
-    owner.head = kept_heads(&owner, step)?;
-    let decided = handback.decided_alone;
-    record_with(
-        table,
-        lists,
-        &owner,
-        since,
-        handback.done_why.as_deref(),
-        |table| {
-            let step = table.get_mut(name)?;
-            if decided > step.decided_alone.unwrap_or(0) {
-                step.decided_alone = Some(decided);
-            }
-            Ok(())
-        },
-    )
+    let mut prepared = handback.clone();
+    prepared.owner.head = kept_heads(&handback.owner, step)?;
+    Ok(prepared)
 }
 
 /// The hand-back's heads, each `-` replaced by the row's head of that PR:
