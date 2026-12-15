@@ -9,6 +9,7 @@ use crate::{
     argparse_compat::{parse_with_flags, usage_error},
     github_repository_resolution,
     hook_commands::DENY_EDIT_WRITE_TOKENS,
+    implement_epic_commands::version::stale_check,
     session_env_commands,
 };
 use larch_adapters::{
@@ -19,8 +20,8 @@ use larch_adapters::{
     write_confined_file, write_session_id, write_uncommitted_session_setup_marker,
 };
 use larch_core::{
-    RepositoryRead, allowed_session_roots, binary_on_path, cleanup_cache_sessions_root,
-    read_process_identity, validate_repo_root_value,
+    allowed_session_roots, binary_on_path, cleanup_cache_sessions_root,
+    implement_epic::version::Stale, read_process_identity, validate_repo_root_value,
 };
 use std::{
     collections::BTreeMap,
@@ -1326,58 +1327,15 @@ fn stale_plugin_notice() -> Vec<String> {
     let Some(root) = env::var_os("CLAUDE_PLUGIN_ROOT").map(PathBuf::from) else {
         return Vec::new();
     };
-    let installed = root.join(".claude-plugin/plugin.json");
     let Ok(cwd) = env::current_dir() else {
         return Vec::new();
     };
-    let Ok(repository) = larch_adapters::GixRepository::discover(&cwd) else {
-        return Vec::new();
-    };
-    let Some(worktree) = repository.location().work_dir else {
-        return Vec::new();
-    };
-    let worktree = PathBuf::from(String::from_utf8_lossy(worktree.as_bytes()).into_owned());
-    if !worktree.join("skills/implement/SKILL.md").is_file() {
-        return Vec::new();
-    }
-    let working = worktree.join(".claude-plugin/plugin.json");
-    let (Ok(installed), Ok(working)) = (plugin_version(&installed), plugin_version(&working))
-    else {
-        return Vec::new();
-    };
-    if version_compare(&working, &installed).is_gt() {
+    if let Stale::WorkingTreeAhead(working, installed) = stale_check(&root, &cwd) {
         return vec![format!(
             "**⚠ larch: installed plugin version ({installed}) is behind the working tree ({working}). Reinstall or refresh the plugin from this checkout before the next run to pick up the latest fixes. Continuing with the cached version.**"
         )];
     }
     Vec::new()
-}
-
-fn plugin_version(path: &Path) -> Result<String, ()> {
-    let content = fs::read_to_string(path).map_err(|_| ())?;
-    serde_json::from_str::<serde_json::Value>(&content)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("version")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        })
-        .filter(|value| !value.is_empty())
-        .ok_or(())
-}
-
-fn version_compare(left: &str, right: &str) -> std::cmp::Ordering {
-    let parse = |value: &str| {
-        value
-            .split('.')
-            .take(3)
-            .map(|part| part.parse::<i64>().unwrap_or_default())
-            .chain(std::iter::repeat(0))
-            .take(3)
-            .collect::<Vec<_>>()
-    };
-    parse(left).cmp(&parse(right))
 }
 
 fn path_binary_found(name: &str) -> String {
