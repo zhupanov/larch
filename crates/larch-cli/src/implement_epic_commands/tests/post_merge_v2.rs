@@ -218,6 +218,27 @@ mod post_merge_v2_tests {
     }
 
     #[test]
+    fn no_pipeline_is_none_after_60_s_unless_github_requires_a_check() {
+        let (world, project) = world();
+        assert!(world.forge.state().settings[&project].requires_checks);
+        script(&world, &project, Vec::new());
+        let outcome = wait(&world, &project).0.expect("post-merge");
+        assert_eq!(
+            (outcome.code, outcome.lines),
+            (0, vec!["pipeline none - -".to_owned()]),
+            "GitLab's pipeline setting is the merge request's"
+        );
+
+        let names = names(ForgeKind::GitHub);
+        let world = World::new(ForgeKind::GitHub, names.epic);
+        let project = names.lib.to_owned();
+        world.forge.add_project(&project);
+        script(&world, &project, Vec::new());
+        let outcome = wait(&world, &project).0.expect("post-merge");
+        assert_eq!((outcome.code, outcome.lines.len()), (3, 0));
+    }
+
+    #[test]
     fn a_pipeline_failed_with_no_failed_job_after_a_retry_is_waited_for() {
         let (world, project) = world();
         script(

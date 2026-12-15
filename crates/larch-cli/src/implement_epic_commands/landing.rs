@@ -1200,6 +1200,10 @@ pub async fn post_merge_v2(
     })
     .await?;
     let branch = settings.default_branch.clone();
+    // Only GitHub's required checks keep a wait with no pipeline going: on
+    // GitLab the setting is the merge request's pipeline, and the default
+    // branch may run none.
+    let requires_checks = settings.requires_checks && forge.kind() == ForgeKind::GitHub;
     let mut own: BTreeMap<String, u32> = BTreeMap::new();
     // The latest retry's new job id of each label: a later retry of the same
     // job replaces it, since the forge lists only the latest jobs.
@@ -1225,7 +1229,7 @@ pub async fn post_merge_v2(
             read.status == "failed",
             after_retry,
             elapsed,
-            settings.requires_checks,
+            requires_checks,
         );
         let unsettled = match look {
             ci::Look::Final(verdict) => break (verdict, read, retries),
