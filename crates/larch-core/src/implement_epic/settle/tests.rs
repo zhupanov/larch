@@ -977,6 +977,29 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_none_counts_only_first_after_heads_and_alone() {
+        let mut files = world(&THREE);
+        put(
+            &mut files,
+            1,
+            "codex",
+            "none: down\nkeep\nseverity: blocking\n",
+        );
+        refused(
+            &files,
+            1,
+            "vote-1-1-codex.md holds `none:` beside other lines",
+        );
+        let mut files = world(&THREE);
+        put(&mut files, 1, "codex", "heads: a\nkeep\nnone: down\n");
+        refused(&files, 1, "vote-1-1-codex.md has no ballot for open item 1");
+        let mut files = world(&THREE);
+        put(&mut files, 1, "codex", "heads: a\n\nnone: down\n");
+        cast(&mut files, 1, &[("owner", "keep"), ("cursor", "keep")]);
+        assert_eq!(item(&files, 1), "item\t1\tfix\t1a\tblocking\tagreed 1");
+    }
+
+    #[test]
     fn refuses_a_none_for_the_owner() {
         let mut files = world(&THREE);
         put(&mut files, 1, "owner", "none: tired\n");

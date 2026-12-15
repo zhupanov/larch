@@ -409,10 +409,21 @@ struct Section<'a> {
     lines: Vec<&'a str>,
 }
 
-/// A vote file's `none:` reason, if it has one before its first heading, and
-/// its sections.
-fn split_vote(text: &str) -> (Option<&str>, Vec<Section<'_>>) {
-    let mut none = None;
+/// A vote file's `none:` reason, when its first non-blank line after an
+/// optional `heads:` line is `none:` (as [`rounds::is_marker_vote`] reads
+/// it), and whether any non-blank line follows it.
+fn none_of(text: &str) -> Option<(&str, bool)> {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let mut first = lines.next();
+    if first.is_some_and(|line| line.starts_with("heads:")) {
+        first = lines.next();
+    }
+    let why = first?.strip_prefix("none:")?.trim();
+    Some((why, lines.next().is_some()))
+}
+
+/// A vote file's sections.
+fn split_vote(text: &str) -> Vec<Section<'_>> {
     let mut sections: Vec<Section<'_>> = Vec::new();
     for line in text.lines() {
         if line.starts_with("## ") {
@@ -422,13 +433,9 @@ fn split_vote(text: &str) -> (Option<&str>, Vec<Section<'_>>) {
             });
         } else if let Some(section) = sections.last_mut() {
             section.lines.push(line);
-        } else if let Some(why) = line.strip_prefix("none:")
-            && none.is_none()
-        {
-            none = Some(why.trim());
         }
     }
-    (none, sections)
+    sections
 }
 
 /// What one discussion round checks a vote against.
@@ -446,8 +453,8 @@ fn parse_vote(
     ground: &Ground<'_>,
     faults: &mut Vec<String>,
 ) -> Vote {
-    let (none, sections) = split_vote(text);
-    if let Some(why) = none {
+    let sections = split_vote(text);
+    if let Some((why, more)) = none_of(text) {
         if party == OWNER {
             faults.push(format!(
                 "{file} is `none:`, but the owner makes no call that can fail"
@@ -458,6 +465,8 @@ fn parse_vote(
         }
         if !sections.is_empty() {
             faults.push(format!("{file} holds `none:` beside ballots"));
+        } else if more {
+            faults.push(format!("{file} holds `none:` beside other lines"));
         }
         return Vote {
             none: true,
@@ -713,7 +722,7 @@ impl Tally<'_> {
         let outage = reviewers.iter().all(|reviewer| {
             files
                 .get(reviewer.as_str())
-                .is_some_and(|text| split_vote(text).0.is_some())
+                .is_some_and(|text| none_of(text).is_some())
         });
         let votes = self.read_votes(k, open, frozen, files, outage, faults);
         if open.is_empty() {
