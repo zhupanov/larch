@@ -391,8 +391,9 @@ impl Form for Pipeline {
     }
 }
 
-/// A step's risk level.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A step's risk level, in order: `risky` is above `hard`, above
+/// `moderate`, above `easy`.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Level {
     Easy,
     Moderate,

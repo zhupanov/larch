@@ -161,6 +161,20 @@ pub enum ImplementEpicCommand {
     Rows(RowsArgs),
     /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
     Reviewers(ReviewersArgs),
+    /// Print a step's review panel from the last risk line of its log (#9171).
+    Panel(PanelArgs),
+}
+
+#[derive(Args)]
+pub struct PanelArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// A reviewer a run's rule adds to every review of the step, whatever its
+    /// risk (`fable`); repeatable, each printed once.
+    #[arg(long = "add")]
+    add: Vec<String>,
 }
 
 #[derive(Args)]
@@ -702,6 +716,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopAnswer(args) => looping::answer(&args),
         C::Rows(args) => rows::rows(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
+        C::Panel(args) => steps::panel(&args),
     }
 }
 
