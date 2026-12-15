@@ -6,7 +6,7 @@ use super::{
     LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SettleArgs,
     SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
-    finding, read_file,
+    finding, read_file, read_optional_file,
 };
 use larch_core::implement_epic::{
     answers, blocks, brief, chore, draft,
@@ -806,11 +806,7 @@ pub fn panel(args: &PanelArgs) -> Verb {
     // Read only: a step with no log has no risk; any other read failure is
     // an error, not an absent risk.
     let path = run.dir.join("steps").join(&args.step).join("log.md");
-    let log = match fs::read_to_string(&path) {
-        Ok(log) => log,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
+    let log = read_optional_file(&path)?;
     let level = risk::last_risk(&log)
         .ok_or_else(|| risk::no_risk(&args.step))?
         .level;

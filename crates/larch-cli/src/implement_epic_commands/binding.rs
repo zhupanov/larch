@@ -53,6 +53,15 @@ impl Pace {
         )
     }
 
+    /// Unix milliseconds now; the fake clock's seconds as whole ones.
+    #[must_use]
+    pub fn now_millis(&self) -> i64 {
+        self.fake.as_ref().map_or_else(
+            || jiff::Timestamp::now().as_millisecond(),
+            |clock| clock.load(Ordering::SeqCst).saturating_mul(1000),
+        )
+    }
+
     /// Sleep `seconds`, or advance the fake clock.
     pub async fn sleep(&self, seconds: u64) {
         match &self.fake {
