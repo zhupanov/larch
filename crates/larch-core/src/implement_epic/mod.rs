@@ -21,6 +21,7 @@
 //! * [`watch`]: foreground waits and deadlines (section 13).
 //! * [`found`]: what a run files (section 14).
 //! * [`cost`]: context measurement, pricing, and the tripwire (sections 15 and 16).
+//! * [`panel_pins`]: protocol 2's reviewer pins and the reviewer probe's results (#9176).
 //! * [`bindings`]: protocol 2's session-to-transcript bindings and session numbers (#9150).
 //! * [`blocks`]: the epic's blocks and per-session comments (sections 4.1, 4.3, 17).
 //! * [`sync`]: child issue sync (section 18).
@@ -49,6 +50,7 @@ pub mod identity;
 pub mod landing;
 pub mod looping;
 pub mod ops;
+pub mod panel_pins;
 pub mod reformat;
 pub mod rounds;
 pub mod rows;

@@ -89,7 +89,8 @@ pub use session_lifecycle::{
     write_uncommitted_session_setup_marker,
 };
 pub use vendor_reviewers::{
-    CheckReviewersContext, check_reviewers, prepare_codex_home, run_cursor_model_list,
+    CheckReviewersContext, PanelProbeContext, check_reviewers, prepare_codex_home, probe_panel,
+    run_cursor_model_list,
 };
 
 /// Return metadata compiled into the adapter layer.

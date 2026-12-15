@@ -3,7 +3,7 @@
 //! the default, and a malformed value is refused rather than guessed.
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 14] = [
+pub const SETTINGS: [(&str, &str); 17] = [
     ("AGENTS", "12"),
     ("TRIPWIRE", "20"),
     ("TRIPWIRE_STEPS", "3"),
@@ -18,6 +18,9 @@ pub const SETTINGS: [(&str, &str); 14] = [
     ("SKILL_BUGS_REPO", "-"),
     ("PROTOCOL", "1"),
     ("PRICES", "-"),
+    ("REVIEWERS", "-"),
+    ("PROBE_SECONDS", "30"),
+    ("GRACE_SECONDS", "2"),
 ];
 
 /// The environment prefix of every setting.
@@ -207,6 +210,69 @@ pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, S
         })
 }
 
+/// A reviewers file in place of the shipped `reviewers.tsv`: `REVIEWERS`,
+/// unset or blank keeping the shipped one.
+///
+/// Kept apart from [`Settings`], like the probe limits, because only the
+/// reviewer probe reads it.
+#[must_use]
+pub fn reviewers_setting(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    lookup(&format!("{ENV_PREFIX}REVIEWERS"))
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+/// A number of seconds above 0 as a setting gave it, fractions allowed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Seconds {
+    pub duration: std::time::Duration,
+    /// The value as written, for messages (`timed out after 0.2s`).
+    pub text: String,
+}
+
+/// Parse `30` or `0.5` as seconds above 0.
+#[must_use]
+pub fn parse_seconds(text: &str) -> Option<Seconds> {
+    let text = text.trim();
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    let value: f64 = text.parse().ok()?;
+    let duration = std::time::Duration::try_from_secs_f64(value).ok()?;
+    (!duration.is_zero()).then(|| Seconds {
+        duration,
+        text: text.to_owned(),
+    })
+}
+
+/// The reviewer probe's limits: each probe command's watchdog, and the grace
+/// between its TERM and its KILL.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProbeLimits {
+    pub probe: Seconds,
+    pub grace: Seconds,
+}
+
+/// Read `PROBE_SECONDS` (default 30) and `GRACE_SECONDS` (default 2).
+///
+/// # Errors
+/// Refuses a value that is not a number of seconds above 0.
+pub fn probe_limits(lookup: impl Fn(&str) -> Option<String>) -> Result<ProbeLimits, String> {
+    let read = |name: &str, default: &str| {
+        let text = lookup(&format!("{ENV_PREFIX}{name}"))
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| default.to_owned());
+        parse_seconds(&text)
+            .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a number of seconds above 0"))
+    };
+    Ok(ProbeLimits {
+        probe: read("PROBE_SECONDS", "30")?,
+        grace: read("GRACE_SECONDS", "2")?,
+    })
+}
+
 /// Parse `12`, `12.5`, or `$12.50` into cents.
 #[must_use]
 pub fn parse_dollars(text: &str) -> Option<u64> {
@@ -262,7 +328,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 14);
+        assert_eq!(SETTINGS.len(), 17);
     }
 
     #[test]
@@ -316,6 +382,50 @@ mod tests {
         // The other settings never read it, so a malformed value fails no other verb.
         assert_eq!(
             Settings::from_lookup(lookup(&[("PROTOCOL", "3")])),
+            Ok(Settings::default())
+        );
+    }
+
+    #[test]
+    fn reviewer_settings_read_apart_from_the_others() {
+        assert_eq!(reviewers_setting(lookup(&[])), None);
+        assert_eq!(reviewers_setting(lookup(&[("REVIEWERS", " ")])), None);
+        assert_eq!(
+            reviewers_setting(lookup(&[("REVIEWERS", "/x/reviewers.tsv")])).as_deref(),
+            Some("/x/reviewers.tsv")
+        );
+        let limits = probe_limits(lookup(&[])).expect("defaults");
+        assert_eq!(limits.probe.duration, std::time::Duration::from_secs(30));
+        assert_eq!(limits.grace.duration, std::time::Duration::from_secs(2));
+        let limits = probe_limits(lookup(&[
+            ("PROBE_SECONDS", "0.2"),
+            ("GRACE_SECONDS", "0.5"),
+        ]))
+        .expect("fractions");
+        assert_eq!(limits.probe.duration, std::time::Duration::from_millis(200));
+        assert_eq!(limits.probe.text, "0.2");
+        assert_eq!(limits.grace.duration, std::time::Duration::from_millis(500));
+        for (name, value) in [
+            ("PROBE_SECONDS", "0"),
+            ("PROBE_SECONDS", "0.0"),
+            ("PROBE_SECONDS", "abc"),
+            ("PROBE_SECONDS", "-1"),
+            ("PROBE_SECONDS", ".5"),
+            ("PROBE_SECONDS", "1."),
+            ("GRACE_SECONDS", "inf"),
+            ("GRACE_SECONDS", "1e3"),
+        ] {
+            assert_eq!(
+                probe_limits(lookup(&[(name, value)])),
+                Err(format!(
+                    "{ENV_PREFIX}{name} must be a number of seconds above 0"
+                )),
+                "{name}={value}"
+            );
+        }
+        // No other verb reads them, so a malformed value fails no other verb.
+        assert_eq!(
+            Settings::from_lookup(lookup(&[("PROBE_SECONDS", "abc")])),
             Ok(Settings::default())
         );
     }

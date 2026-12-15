@@ -14,6 +14,7 @@ mod cleaning;
 mod clone;
 mod landing;
 mod looping;
+mod reviewers;
 mod rows;
 mod scripted;
 mod steps;
@@ -147,6 +148,15 @@ pub enum ImplementEpicCommand {
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
     Rows(RowsArgs),
+    /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
+    Reviewers(ReviewersArgs),
+}
+
+#[derive(Args)]
+pub struct ReviewersArgs {
+    /// Also append each line to `<run>/reviewers.log` with its UTC time.
+    #[arg(long)]
+    run: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -638,6 +648,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
         C::Rows(args) => rows::rows(&args),
+        C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
     }
 }
 
