@@ -649,8 +649,9 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
     }
 
     /// Acceptance 5: a stack after a fix of its lower PR merged into the
-    /// upper diffs from the lower's staged head; with the lower PR in a
-    /// fork, from the forge's merge base.
+    /// upper diffs from the lower's staged head; after a lower fix not yet
+    /// merged into the upper, from the two heads' merge base; with the lower
+    /// PR in a fork, from the forge's merge base.
     #[test]
     fn a_stack_after_a_lower_fix_diffs_from_the_lower_head() {
         for kind in KINDS {
@@ -671,6 +672,21 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
             let up = read(&dir, "diff-2.patch");
             assert!(up.contains("up.txt") && !up.contains("low-fix.txt"), "{up}");
             assert_eq!(in_clone(&clone, &["rev-parse", "HEAD"]), setup.head("up"));
+            git(&setup.source, &["checkout", "--quiet", "low"]);
+            commit(&setup.source, &["low-late.txt"]);
+            git(&setup.source, &["checkout", "--quiet", "main"]);
+            setup.push(0, "low");
+            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            setup
+                .call(&setup.args(&clone, "review", "2"))
+                .expect("review");
+            let dir = stage(&clone, "review-review-2-codex-1");
+            let up = read(&dir, "diff-2.patch");
+            assert!(
+                up.contains("up.txt") && !up.contains("low-late.txt"),
+                "the lower fix the upper lacks is not shown reversed: {up}"
+            );
+            assert!(read(&dir, "diff-1.patch").contains("low-late.txt"));
             setup.change(0, |change| {
                 change.source_project = Some("fork/app".to_owned());
             });

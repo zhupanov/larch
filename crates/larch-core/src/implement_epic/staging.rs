@@ -293,7 +293,8 @@ pub fn heads_text(heads: &[Option<String>]) -> String {
     text
 }
 
-/// The PR whose staged head is the base of PR `index`'s diff.
+/// The PR whose staged head, through its merge base with `index`'s, is the
+/// base of PR `index`'s diff.
 ///
 /// It is the nearest earlier open PR whose branch is `index`'s target in
 /// `index`'s own project. `None` means the forge's merge base: a PR on its

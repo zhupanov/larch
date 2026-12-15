@@ -338,6 +338,7 @@ async fn stage(run: &Run, request: &Request, read: &StepRead) -> Result<Staged, 
     let bases = diff_bases(changes, &heads)?;
     let clone = ReviewClone::new(&request.clone);
     clone.check(changes, &heads, &bases, request.before.as_deref())?;
+    let bases = clone.stacked_bases(changes, &heads, bases)?;
     let mut files = vec![
         (
             "issue.md".to_owned(),
@@ -489,8 +490,9 @@ fn staged_heads(changes: &[ChangeRequest]) -> Result<Vec<Option<String>>, String
     Ok(heads)
 }
 
-/// Each open PR's diff base: its lower PR's staged head in a stack, else
-/// the forge's merge base for its staged head.
+/// Each open PR's diff base: its lower PR's staged head in a stack, which
+/// [`ReviewClone::stacked_bases`] narrows to a merge base, else the forge's
+/// merge base for its staged head.
 ///
 /// # Errors
 /// Refuses no merge base, and one the forge reports for another head.
@@ -630,6 +632,37 @@ impl ReviewClone {
             ));
         }
         Ok(())
+    }
+
+    /// Each stacked PR's diff base: the merge base of its lower PR's staged
+    /// head and its own, as the forge's three-dot view of a stack. It is the
+    /// lower head itself once the upper holds it; a lower fix not yet merged
+    /// into the upper then shows in neither diff as reversed.
+    fn stacked_bases(
+        &self,
+        changes: &[ChangeRequest],
+        heads: &[Option<String>],
+        mut bases: Vec<Option<String>>,
+    ) -> Result<Vec<Option<String>>, String> {
+        let repository = self.repository()?;
+        let id = |name: &str| {
+            repository
+                .resolve_revision(&Revision::new(name))
+                .map_err(|error| format!("cannot read {name} in the clone: {error}"))
+        };
+        for (index, head) in heads.iter().enumerate() {
+            let (Some(head), Some(lower)) = (head, stacked_on(changes, index)) else {
+                continue;
+            };
+            let Some(lower_head) = &heads[lower] else {
+                continue;
+            };
+            let base = repository
+                .merge_base(&id(lower_head)?, &id(head)?)
+                .map_err(|error| format!("no merge base of {lower_head} and {head}: {error}"))?;
+            bases[index] = Some(base.to_hex());
+        }
+        Ok(bases)
     }
 
     /// Refuse an ignored file of the clone where `head` tracks a file of
