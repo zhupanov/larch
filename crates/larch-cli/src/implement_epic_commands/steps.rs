@@ -332,9 +332,40 @@ pub fn add(args: &AddArgs) -> Verb {
     if kind == StepKind::Skill && run.exists("no-skill-steps") {
         return Err("the run is marked as having no skill steps".to_owned());
     }
+    if run.protocol()? == 2
+        && let Some(issue) = args.issue.as_deref()
+    {
+        chore_guard(&run, &args.step, kind, issue)?;
+    }
     add_step(&mut table, step, args.first)?;
     run.save_table(&table)?;
     Ok(Outcome::ok(vec![format!("added {}", args.step)]))
+}
+
+/// Protocol 2's chore guard on `add --issue`: read the issue and refuse a
+/// non-chore step on a chore-marked issue, a chore step on an unmarked one,
+/// and an issue it can't read.
+///
+/// # Errors
+/// Names the refusal.
+fn chore_guard(run: &Run, name: &str, kind: StepKind, issue: &str) -> Result<(), String> {
+    let body = with_forge(&run.epic(), async |forge, _| {
+        forge
+            .read_issue(issue)
+            .await
+            .map(|read| read.body)
+            .map_err(|error| error.to_string())
+    })
+    .map_err(|why| format!("add refused: can't read {issue}: {why}"))?;
+    match (kind == StepKind::Chore, chore::is_chore(&body)) {
+        (false, true) => Err(format!(
+            "add refused: step {name} is no chore, and its issue {issue} is marked one: add it as --kind chore"
+        )),
+        (true, false) => Err(format!(
+            "add refused: step {name} is a chore, and its issue {issue} is not marked one"
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub fn next(run: &Run) -> Verb {

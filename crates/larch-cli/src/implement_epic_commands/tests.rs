@@ -1,6 +1,7 @@
 //! Tests of the `implement-epic` verbs against the in-memory forge, on both
 //! forge bindings.
 
+mod add_guard;
 mod answers_check;
 mod child_issues;
 mod cleanup;
