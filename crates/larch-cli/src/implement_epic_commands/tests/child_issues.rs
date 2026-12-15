@@ -238,6 +238,14 @@ mod child_issues_tests {
         assert!(reopen(&args(None)).is_err());
         assert!(world.run.read("waiting.tsv").contains("question"));
         assert!(reopen(&args(Some("s8"))).is_err(), "a merged step's issue");
+
+        // A refused reopen: an error, the issue still closed, the question
+        // still listed; the retry posts no second comment.
+        world.forge.state().denied.insert("set_status".to_owned());
+        assert!(reopen(&args(Some("s4"))).is_err(), "a refused reopen");
+        assert!(!world.forge.state().issues[&s4].open);
+        assert_eq!(world.run.waiting().expect("waiting").len(), 1);
+        world.forge.state().denied.clear();
         assert_eq!(
             lines(reopen(&args(Some("s4")))),
             [

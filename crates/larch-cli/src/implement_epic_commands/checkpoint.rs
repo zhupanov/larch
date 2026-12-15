@@ -6,7 +6,7 @@ use super::{
     binding::{normalize_epic, with_forge},
     bindings::record_agents,
     read_file,
-    steps::{add_question, epic_and_children, park, step_op, write_status},
+    steps::{add_question, epic_and_children, park, step_op},
     watching::{
         EXIT_TRIPWIRE, EXIT_UNPRICED, driver_transcript, pricing, run_transcript, session_costs,
         trip_inputs,
@@ -692,11 +692,23 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         "Reopened on the operator's word: step {step} of the epic is {}; it was closed by {login}.",
         row.state
     );
+    let posted = forge
+        .comments(&issue)
+        .await
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|comment| comment.body == text);
+    if !posted {
+        forge
+            .post_comment(&issue, &text)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    let wanted = shared_status(&table, &issue);
     forge
-        .post_comment(&issue, &text)
+        .set_status(&issue, wanted)
         .await
         .map_err(|error| error.to_string())?;
-    let status = write_status(forge, &issue, shared_status(&table, &issue)).await;
     let mut rows = run.waiting()?;
     let asked = rows
         .iter()
@@ -715,7 +727,7 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
     }
     Ok(Outcome::ok(vec![
         format!("reopened {issue} {login}"),
-        status,
+        format!("status {issue} {}", wanted.as_str()),
     ]))
 }
 
