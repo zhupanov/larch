@@ -1059,6 +1059,47 @@ mod loop_ledger_tests {
         }
     }
 
+    /// A mid-session answer to a question the session's `tripwire` end
+    /// keeps reaches the next start's answers file, and is not taken again.
+    #[test]
+    fn a_mid_session_answer_reaches_the_next_start() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(1, &id);
+            waiting(
+                &run,
+                &[("question", "q3", MERGE), ("question", "q4", "Wait?")],
+            );
+            assert_eq!(
+                answer(&looped, "q3", "Go ahead: merge it first."),
+                Ok(vec!["answered\tq3".to_owned()])
+            );
+            assert!(!looped.dir().join("answers.md").exists());
+            let continuation = run.join("continue.md");
+            fs::write(&continuation, CONTINUATION).expect("continuation");
+            looped.hand_back(
+                1,
+                "tripwire",
+                &run,
+                &continuation.display().to_string(),
+                "none",
+            );
+            assert_eq!(looped.end()[0], "stop\ttripwire\ta reason");
+            assert_eq!(
+                answer(&looped, "q3", "again"),
+                Err("q3 is answered already".to_owned())
+            );
+            let printed = looped.start();
+            let answers = looped.dir().join("answers-2.md");
+            assert_eq!(value(&printed, "answers"), answers.display().to_string());
+            assert_eq!(
+                fs::read_to_string(&answers).expect("moved"),
+                format!("#### q3\n\nQuestion: {MERGE}\n\nAnswer: Go ahead: merge it first.\n\n")
+            );
+        }
+    }
+
     fn settle(run: &Path, reference: &str, given: Option<&str>) -> Result<Vec<String>, String> {
         let run = Run::open(run)?;
         settle_two(&run, reference, given, &Pace::fake(0)).map(|outcome| outcome.lines)

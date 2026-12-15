@@ -7,6 +7,7 @@
 //! Every function here is pure; the CLI owns the files and the ledger lock.
 
 use super::ledger::cell_text;
+use super::looping::recorded_entry;
 use super::table::{WaitingKind, WaitingRow};
 use std::fmt::Write as _;
 
@@ -189,6 +190,26 @@ pub fn in_answers_md(text: &str, reference: &str) -> bool {
     text.lines().any(|line| line.trim_end() == heading)
 }
 
+/// The `answers.md` entries a `loop-end` adds for the questions it keeps.
+///
+/// One per open answer recorded mid-session to a kept question of the run
+/// that asked it, when `answers` (the text of `answers.md`) has no
+/// `#### <ref>` entry for it yet. The next start then names the
+/// operator's words.
+#[must_use]
+pub fn carried_entries(rows: &[Answered], kept: &[Asked], answers: &str) -> String {
+    let mut carried = String::new();
+    for row in rows.iter().filter(|row| row.open()) {
+        let is_kept = kept
+            .iter()
+            .any(|asked| asked.run == row.run && asked.reference == row.reference);
+        if is_kept && !in_answers_md(&format!("{answers}{carried}"), &row.reference) {
+            carried.push_str(&recorded_entry(&row.reference, &row.question, &row.answer));
+        }
+    }
+    carried
+}
+
 fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> String {
     let mut text = format!("{header}\n");
     for row in rows {
@@ -278,6 +299,30 @@ mod tests {
         rows.push(Answered::new("/r/3", "q3", "newest", "Merge it?"));
         assert_eq!(answer_for(&rows, "q3", "Merge it?"), Some(3));
         assert!(parse_answered("run\n").is_err());
+    }
+
+    #[test]
+    fn a_kept_questions_open_answer_is_carried_once() {
+        let kept = asked_rows(
+            &[
+                row(WaitingKind::Question, "q3", &[], "Merge it?"),
+                row(WaitingKind::Question, "q4", &[], "Wait?"),
+            ],
+            "/r/1",
+        );
+        let mut rows = vec![
+            Answered::new("/r/1", "q3", "Go ahead.", "Merge it?"),
+            Answered::new("/r/1", "q4", "Hold.", "Wait?"),
+            Answered::new("/r/0", "q5", "Old.", "Other?"),
+        ];
+        rows[1].used = "t".to_owned();
+        let carried = carried_entries(&rows, &kept, "");
+        assert_eq!(
+            carried,
+            "#### q3\n\nQuestion: Merge it?\n\nAnswer: Go ahead.\n\n"
+        );
+        assert_eq!(carried_entries(&rows, &kept, &carried), "");
+        assert_eq!(carried_entries(&rows, &asked_rows(&[], "/r/1"), ""), "");
     }
 
     #[test]

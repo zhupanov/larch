@@ -10,6 +10,7 @@ use super::{
     bindings::{bindings_dir, state_dir, write_binding},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     looping::{loop_dir, take_answers},
+    operator_answers::hold_ledger,
     read_file, write_atomic,
 };
 use larch_core::implement_epic::{
@@ -23,7 +24,9 @@ use larch_core::implement_epic::{
         parse_last_start, parse_ledger, render_ledger, session_id, state_name, v58_running,
     },
     looping::{SessionHandback, SessionVerdict, parse_session, tab_question_line},
-    operator_answers::{ASKED, asked_rows, render_asked},
+    operator_answers::{
+        ANSWERED, ASKED, asked_rows, carried_entries, parse_answered, render_asked,
+    },
     panel_pins::{Cli, ReviewerProbe},
     settings::{parse_protocol, protocol_setting},
     table::{WaitingKind, WaitingRow, one_line, parse_waiting_for},
@@ -692,17 +695,22 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 /// its verdict in the ledger, and print the loop's next move. It first
 /// removes the last end's `asked.tsv`; at every end but `done` it keeps the
 /// session's question rows there for the operator's answers (#9159), and
-/// only `ask` prints them.
+/// only `ask` prints them. It adds to `answers.md` each open answer
+/// recorded mid-session to a question it keeps, all under the loop's
+/// ledger lock.
 /// `body_now` reads the epic's description, needed only to test whether a
 /// stopped session's continuation reached the epic.
 ///
 /// # Errors
-/// Fails on a malformed ledger, an empty ledger, or a file error.
+/// Fails on a ledger lock that can't be taken, a malformed or empty
+/// ledger, a malformed `answered.tsv`, or a file error.
 pub fn conclude(
     dir: &Path,
     body_now: &dyn Fn(&str) -> Result<String, String>,
+    pace: &Pace,
 ) -> Result<Vec<String>, String> {
     let epic = read(dir, "epic").trim().to_owned();
+    let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing ended"))?;
     let mut rows = ledger(dir)?;
     let at = rows
         .len()
@@ -716,10 +724,14 @@ pub fn conclude(
         let run = session_run(dir, own, &epic, n, &id);
         let asked = questions(run.as_deref());
         if let (Some(run), false) = (&run, asked.is_empty()) {
-            write_atomic(
-                &dir.join(ASKED),
-                &render_asked(&asked_rows(&asked, &run.display().to_string())),
-            )?;
+            let kept = asked_rows(&asked, &run.display().to_string());
+            write_atomic(&dir.join(ASKED), &render_asked(&kept))?;
+            let answers = read(dir, "answers.md");
+            let answered = parse_answered(&read(dir, ANSWERED))?;
+            let carried = carried_entries(&answered, &kept, &answers);
+            if !carried.is_empty() {
+                write_atomic(&dir.join("answers.md"), &format!("{answers}{carried}"))?;
+            }
         }
         Ok(asked)
     };

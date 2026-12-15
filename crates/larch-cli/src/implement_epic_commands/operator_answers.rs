@@ -141,8 +141,8 @@ pub fn record(
     if answer.trim().is_empty() {
         return Err(format!("an answer to {reference} needs words"));
     }
-    let found = find_question(dir, reference)?;
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing recorded"))?;
+    let found = find_question(dir, reference)?;
     let before = read(dir, ANSWERED);
     let mut rows = parse_answered(&before)?;
     let answers = read(dir, "answers.md");
