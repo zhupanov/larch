@@ -925,11 +925,6 @@ pub fn land_verb(args: &StepOnlyArgs) -> Verb {
     })
 }
 
-/// Record a landing's output (section 9.3): write each PR's last head when it
-/// makes the same change, then act on the last line.
-///
-/// # Errors
-/// Refuses a landing output without a last line.
 /// Put `pr` on the waiting list as an approval row holding `name`. Under
 /// protocol 2 a listed row gains the step, so a step owed the approval again
 /// is held once more; under protocol 1 a listed row is kept.
@@ -944,6 +939,11 @@ fn hold_for_approval(run: &Run, name: &str, pr: &str, why: &str) -> Result<(), S
     run.save_waiting(&rows)
 }
 
+/// Record a landing's output (section 9.3): write each PR's last head when it
+/// makes the same change, then act on the last line.
+///
+/// # Errors
+/// Refuses a landing output without a last line.
 pub async fn record_landing(
     forge: &dyn RunForge,
     run: &Run,
