@@ -119,6 +119,38 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
         lines.extend(replay_remainder(run, step, dir, &bytes)?);
         return Ok(Outcome::ok(lines));
     }
+    let recorded = record_anew(run, step, dir, bytes, &resolved, digest);
+    // The owner has handed back, refused or not: no job it left running may
+    // outlive it.
+    let stopped = stop_step_jobs(run, &[(step.to_owned(), dir.to_path_buf())]);
+    match (recorded, stopped) {
+        (Ok(mut outcome), Ok(lines)) => {
+            outcome.lines.extend(lines);
+            Ok(outcome)
+        }
+        (Ok(_), Err(why)) => Err(why),
+        (Err(why), Ok(lines)) => {
+            // The refusal goes to stderr: the jobs stopped go to stdout first.
+            let mut stdout = std::io::stdout().lock();
+            for line in &lines {
+                let _ = writeln!(stdout, "{line}");
+            }
+            Err(why)
+        }
+        (Err(why), Err(also)) => Err(format!("{why}; {also}")),
+    }
+}
+
+/// A hand-back that is no replay: checked, its moves made, and recorded.
+fn record_anew(
+    run: &Run,
+    step: &str,
+    dir: &Path,
+    bytes: Vec<u8>,
+    resolved: &Path,
+    digest: String,
+) -> Verb {
+    let file = dir.join("handback.md");
     let text =
         String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", file.display()))?;
     let table = run.table()?;
@@ -145,7 +177,7 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
             .map_err(|error| error.to_string())?
             .block_on(walk.all(None, &moves))
     };
-    let mut outcome = match stopped {
+    match stopped {
         Ok(()) => {
             let verdict = walk.handback.owner.verdict.as_str().to_owned();
             walk.finish(&RecordLine {
@@ -153,19 +185,11 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
                 path: resolved.display().to_string(),
                 verdict,
                 when: jiff::Timestamp::now(),
-            })?
+            })
         }
-        Err((Stop::Refused(why), _)) => return Err(why),
-        Err((Stop::Failed(failure), at)) => {
-            walk.unrecorded(&moves[..at], &moves[at..], &failure)?
-        }
-    };
-    // The owner has handed back: no job it left running may outlive it.
-    outcome.lines.extend(stop_step_jobs(
-        run,
-        &[(step.to_owned(), dir.to_path_buf())],
-    )?);
-    Ok(outcome)
+        Err((Stop::Refused(why), _)) => Err(why),
+        Err((Stop::Failed(failure), at)) => walk.unrecorded(&moves[..at], &moves[at..], &failure),
+    }
 }
 
 /// The `left` of a `merged`, `review-required` or `agreed` hand-back.

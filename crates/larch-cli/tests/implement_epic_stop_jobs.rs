@@ -2,7 +2,7 @@
 //! `bgjob` jobs: each job left running in the step directory is stopped by
 //! its registry entry, one that ignores TERM is killed after the grace, one
 //! that ended is left with no line, and another step's job is untouched
-//! until the sweep.
+//! until the sweep. A refused hand-back stops them too.
 #![cfg(unix)]
 
 use assert_cmd::Command as AssertCommand;
@@ -118,6 +118,25 @@ impl Sandbox {
             .collect()
     }
 
+    /// A verb that exits 1: its stdout lines and its stderr.
+    fn refused(&self, arguments: &[&str]) -> (Vec<String>, String) {
+        let output = self
+            .larch()
+            .args(["implement-epic"])
+            .args(arguments)
+            .arg("--run")
+            .arg(self.run())
+            .assert()
+            .code(1)
+            .get_output()
+            .clone();
+        let stdout = String::from_utf8(output.stdout).expect("utf8");
+        (
+            stdout.lines().map(str::to_owned).collect(),
+            String::from_utf8(output.stderr).expect("utf8"),
+        )
+    }
+
     fn step_log(&self, step: &str) -> String {
         fs::read_to_string(self.run().join("steps").join(step).join("log.md")).unwrap_or_default()
     }
@@ -187,4 +206,26 @@ fn jobs_left_running_are_stopped_at_the_record_and_by_the_sweep() {
     wait_until("the other job's end", || !group_alive(other));
     assert_eq!(sandbox.verb(&["stop-jobs"]), Vec::<String>::new());
     assert_eq!(sandbox.verb(&["stop-jobs", "--step", "s4"]), Vec::<String>::new());
+}
+
+/// A refused hand-back still means the owner has returned: its jobs are
+/// stopped, their lines on stdout before the refusal on stderr.
+#[test]
+fn jobs_left_running_are_stopped_at_a_refused_record() {
+    let sandbox = Sandbox::new();
+    let sleeper = sandbox.start("s5", "sleeper", &["/bin/sleep", "120"]);
+    let handback = format!(
+        "step: s5\nverdict: agreed\nmr: a/app#52\nhead: {HEAD}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: moderate the parser\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
+    );
+    fs::write(sandbox.run().join("steps/s5/handback.md"), handback).expect("handback");
+    let (stopped, refusal) = sandbox.refused(&["record", "--step", "s5"]);
+    assert_eq!(stopped, ["stopped s5 sleeper"]);
+    assert_eq!(refusal.trim(), "refused `s5` cannot review from todo");
+    wait_until("the sleeper's end", || !group_alive(sleeper));
+    assert!(
+        sandbox
+            .step_log("s5")
+            .contains(" note: stopped sleeper: left running at the hand-back")
+    );
+    assert_eq!(sandbox.verb(&["stop-jobs"]), Vec::<String>::new());
 }
