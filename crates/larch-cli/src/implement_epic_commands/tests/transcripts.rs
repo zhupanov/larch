@@ -72,6 +72,8 @@ mod transcript_tests {
             number: 1,
             transcript: transcript.display().to_string(),
             transcript_id: ID.to_owned(),
+            loop_id: None,
+            launched: None,
             agents: Vec::new(),
         }
     }
@@ -155,6 +157,8 @@ mod transcript_tests {
             session: 1,
             protocol: 2,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         });
         assert_eq!(refused, Err(NONE.to_owned()));
         assert!(!world.scratch().join("two").exists());
@@ -218,6 +222,8 @@ mod transcript_tests {
             session: 1,
             protocol: 2,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         }));
         let run = PathBuf::from(started[0].strip_prefix("run ").expect("run"));
         let written = fs::read_to_string(run.join("transcript")).expect("transcript file");

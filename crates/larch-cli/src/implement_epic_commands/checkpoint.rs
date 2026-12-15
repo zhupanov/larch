@@ -5,6 +5,7 @@ use super::{
     CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
+    ledger::{RUN_TSV, render_pairs},
     locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
     looping::loop_skill,
     read_file,
@@ -26,6 +27,7 @@ use larch_core::implement_epic::{
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
     landing::lock_pid,
+    ledger,
     ops::{Op, shared_status},
     scheduler::waiting_line,
     settings::{Settings, limits},
@@ -69,12 +71,21 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         } else {
             None
         };
-        let key = compact(&utc_now());
         let slug = epic.replace(['/', '#', '&', '!'], "-");
-        let dir = args
-            .scratch
-            .join("implement-epic")
-            .join(format!("{slug}-{key}"));
+        let parent = args.scratch.join("implement-epic");
+        let (key, dir) = if let Some(id) = &args.session_id {
+            if args.protocol != 2 || !ledger::is_session_id(id) {
+                return Err(format!(
+                    "--session-id `{id}` needs protocol 2 and the form YYYYMMDDTHHMMSSZ-<4 hex>"
+                ));
+            }
+            (id.clone(), claim_run_dir(&parent, &format!("{slug}-{id}"))?)
+        } else {
+            let key = compact(&utc_now());
+            let dir = parent.join(format!("{slug}-{key}"));
+            std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            (key, dir)
+        };
         std::fs::create_dir_all(dir.join("steps"))
             .map_err(|error| format!("{}: {error}", dir.display()))?;
         let run = Run { dir: dir.clone() };
@@ -83,6 +94,9 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         run.write("protocol", &format!("{}\n", args.protocol))?;
         if let Some(path) = &transcript {
             run.write("transcript", &format!("{}\n", path.display()))?;
+        }
+        if args.loop_dir.is_some() {
+            run.write("epic.md", &view.body)?;
         }
         let mut lines = vec![
             format!("run {}", dir.display()),
@@ -107,8 +121,55 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             }
             None => lines.push("continuation none".to_owned()),
         }
+        // Written whole and last: a directory with no `run.tsv` is no run.
+        if let Some(loop_dir) = &args.loop_dir {
+            let loop_id = std::fs::read_to_string(loop_dir.join("loop")).unwrap_or_default();
+            run.write(
+                RUN_TSV,
+                &render_pairs(&[
+                    ("epic", epic.clone()),
+                    ("session", args.session.to_string()),
+                    ("id", key),
+                    ("loop", loop_dir.display().to_string()),
+                    ("loop_id", or_dash(loop_id.trim())),
+                    ("protocol", args.protocol.to_string()),
+                    ("agent", format!("session {}", args.session)),
+                    ("started", utc_now()),
+                ]),
+            )?;
+        }
         Ok(Outcome::ok(lines))
     })
+}
+
+fn or_dash(text: &str) -> String {
+    if text.is_empty() {
+        "-".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Claim `<parent>/<name>` with an exclusive create, else the first free of
+/// `<name>-2`, `<name>-3`, and so on.
+///
+/// # Errors
+/// Fails on a file error other than the name being taken.
+pub fn claim_run_dir(parent: &std::path::Path, name: &str) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    for n in 1_u32.. {
+        let dir = if n == 1 {
+            parent.join(name)
+        } else {
+            parent.join(format!("{name}-{n}"))
+        };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+    Err(format!("no free run directory for {name}"))
 }
 
 fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
@@ -610,10 +671,14 @@ async fn write_tries(
             compose_body(forge, run, &before, epic_closed || !open, Some(writer)).await?;
         check_cap(&body)?;
         if body == before {
+            keep_body(run, &body)?;
             return Ok((changes, notes));
         }
         match forge.write_epic_body(epic, &before, &body).await {
-            Ok(()) => return Ok((changes, notes)),
+            Ok(()) => {
+                keep_body(run, &body)?;
+                return Ok((changes, notes));
+            }
             Err(failure) if failure.kind == FailureKind::Conflict => {
                 (before, open) = read().await?;
             }
@@ -622,6 +687,7 @@ async fn write_tries(
                 // through; otherwise the try is made again on what is there.
                 let (now, now_open) = read().await?;
                 if now == body {
+                    keep_body(run, &body)?;
                     return Ok((changes, notes));
                 }
                 (before, open) = (now, now_open);
@@ -630,6 +696,15 @@ async fn write_tries(
         }
     }
     Err(CHANGED_FIVE_TIMES.to_owned())
+}
+
+/// A protocol-2 run's `epic.md`: the description its last confirmed body
+/// write left (#9157). A run with no `run.tsv` keeps none.
+fn keep_body(run: &Run, body: &str) -> Result<(), String> {
+    if run.exists(RUN_TSV) {
+        run.write("epic.md", body)?;
+    }
+    Ok(())
 }
 
 /// Run one checkpoint (section 17) on the wall clock, as version 58's tests

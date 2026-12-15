@@ -252,6 +252,8 @@ mod record_session_tests {
                 number: 1,
                 transcript: transcript.display().to_string(),
                 transcript_id: ID.to_owned(),
+                loop_id: None,
+                launched: None,
                 agents: Vec::new(),
             })
             .expect("binding");

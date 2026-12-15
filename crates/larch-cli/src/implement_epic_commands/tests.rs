@@ -10,6 +10,7 @@ mod epic_locks;
 mod forge_rules;
 mod gating;
 mod landing_rules;
+mod loop_ledger;
 mod merge_in;
 mod own_closes;
 mod prices;
@@ -180,6 +181,23 @@ impl Drop for World {
         super::locks::set_test_locks(None);
         set_test_env(None);
     }
+}
+
+/// The panel probe's results with the CLIs in `down` unavailable.
+pub fn panel(down: &[&str]) -> Vec<larch_core::implement_epic::panel_pins::ReviewerProbe> {
+    use larch_core::implement_epic::panel_pins::{Cli, ReviewerProbe};
+    Cli::ALL
+        .into_iter()
+        .map(|cli| ReviewerProbe {
+            cli,
+            models: vec!["m".to_owned()],
+            unavailable: down
+                .contains(&cli.as_str())
+                .then(|| format!("{} is down", cli.as_str())),
+            billing: cli.billing(false),
+            newer: Vec::new(),
+        })
+        .collect()
 }
 
 /// The lines of a successful outcome.

@@ -533,6 +533,8 @@ mod dry_run_tests {
             session: 2,
             protocol: 1,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         }));
         assert!(loaded.contains(&"state loaded".to_owned()), "{loaded:?}");
         let restarted = prepare(

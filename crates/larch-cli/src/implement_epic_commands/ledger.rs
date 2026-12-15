@@ -1,0 +1,760 @@
+//! Protocol 2's loop ledger (#9157): which loop directory a `loop-start`
+//! takes, the session's id, start time and binding, `sessions.tsv`, the
+//! continuation, and `loop-end`'s reading of a hand-back.
+//!
+//! Protocol 1 never comes here: its loop keeps version 58's directory,
+//! `sessions` file and lines (see `looping.rs`).
+
+use super::{
+    binding::{Pace, with_forge},
+    bindings::{state_dir, write_binding},
+    locks::{EpicLocks, hold_blocking, unlock, write_line},
+    looping::{loop_dir, take_answers},
+    read_file, write_atomic,
+};
+use larch_core::implement_epic::{
+    audit::{gather, parse_costs, to_cents},
+    bindings::{Binding, next_session, transcript_id},
+    blocks,
+    cost::parse_dollars4,
+    forge::Comment,
+    ledger::{
+        BROKEN, LedgerRow, ledger_running, loop_key, loop_name, next_start, parse_last_start,
+        parse_ledger, render_ledger, session_id, state_name, v58_running,
+    },
+    looping::{SessionHandback, SessionVerdict, parse_session},
+    panel_pins::{Cli, ReviewerProbe},
+    settings::{parse_protocol, protocol_setting},
+    table::{WaitingKind, WaitingRow, one_line, parse_waiting_for},
+    utc_seconds,
+};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// The run's record of itself, written whole and last by `start-run`.
+pub const RUN_TSV: &str = "run.tsv";
+/// The protocol-2 ledger file.
+pub const LEDGER: &str = "sessions.tsv";
+
+fn read(dir: &Path, name: &str) -> String {
+    fs::read_to_string(dir.join(name)).unwrap_or_default()
+}
+
+/// A key-tab-value file's pairs; lines of another form are skipped.
+#[must_use]
+pub fn read_pairs(path: &Path) -> BTreeMap<String, String> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+/// Render key-tab-value lines, each value on one line.
+#[must_use]
+pub fn render_pairs(pairs: &[(&str, String)]) -> String {
+    pairs.iter().fold(String::new(), |mut text, (key, value)| {
+        let _ = writeln!(text, "{key}\t{}", one_line(value));
+        text
+    })
+}
+
+/// Whether the run directory `run` is session `n`'s run of `epic`: its
+/// `run.tsv` names both.
+#[must_use]
+pub fn run_is(run: &Path, epic: &str, n: u32) -> bool {
+    let pairs = read_pairs(&run.join(RUN_TSV));
+    pairs.get("epic").map(String::as_str) == Some(epic)
+        && pairs.get("session").map(String::as_str) == Some(n.to_string().as_str())
+}
+
+/// The protocol-2 loop directory of `epic` on `host` under `scratch`.
+#[must_use]
+pub fn v2_loop_dir(scratch: &Path, host: &str, epic: &str) -> PathBuf {
+    scratch
+        .join("implement-epic")
+        .join(loop_name(&loop_key(host, epic)))
+}
+
+/// Which loop a `loop-start` belongs to.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Located {
+    /// A protocol-1 loop in version 58's directory.
+    One(PathBuf),
+    /// A protocol-2 loop; `new_loop` when this start begins a new loop.
+    Two { dir: PathBuf, new_loop: bool },
+}
+
+/// A loop directory's `protocol` pin: none without the file.
+fn pin_of(dir: &Path) -> Result<Option<u8>, String> {
+    let path = dir.join("protocol");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = read(dir, "protocol");
+    parse_protocol(text.strip_suffix('\n').unwrap_or(&text))
+        .map(Some)
+        .ok_or_else(|| {
+            format!(
+                "{}: `{}` is not a protocol (1 or 2)",
+                path.display(),
+                text.trim_end()
+            )
+        })
+}
+
+fn answered(dir: &Path) -> bool {
+    !read(dir, "answers.md").trim().is_empty()
+}
+
+/// Whether version 58's loop in `dir` is still running.
+fn v58_dir_running(dir: &Path) -> bool {
+    let newest = read(dir, "sessions")
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .max();
+    let handback =
+        newest.and_then(|n| fs::read_to_string(dir.join(format!("session-{n}.md"))).ok());
+    v58_running(
+        newest,
+        handback.as_deref(),
+        dir.join("broken").exists(),
+        answered(dir),
+    )
+}
+
+/// The ledger of the loop directory `dir`.
+///
+/// # Errors
+/// Refuses a malformed `sessions.tsv`.
+pub fn ledger(dir: &Path) -> Result<Vec<LedgerRow>, String> {
+    parse_ledger(&read(dir, LEDGER)).map_err(|why| format!("{}: {why}", dir.display()))
+}
+
+/// Find the loop of `epic`, whose forge is on `host`, under `scratch`, from
+/// the epic `body` and the setting: version 58's directory while its loop
+/// still runs, else the protocol-2 directory, else a new loop pinned by
+/// the state block's protocol or the setting.
+///
+/// # Errors
+/// Refuses a malformed pin, ledger or setting, and a protocol-2 directory
+/// of another epic.
+pub fn locate(
+    scratch: &Path,
+    host: &str,
+    epic: &str,
+    body: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<Located, String> {
+    let old = loop_dir(scratch, epic);
+    if old.is_dir()
+        && read(&old, "epic").trim() == epic
+        && pin_of(&old)? != Some(2)
+        && v58_dir_running(&old)
+    {
+        return Ok(Located::One(old));
+    }
+    let dir = v2_loop_dir(scratch, host, epic);
+    if dir.exists() {
+        let named = read(&dir, "epic").trim().to_owned();
+        if !named.is_empty() && named != epic {
+            return Err(format!(
+                "{} is the loop directory of {named}: end that loop, or use another scratch directory",
+                dir.display()
+            ));
+        }
+        if pin_of(&dir)? == Some(2) && ledger_running(&ledger(&dir)?, answered(&dir)) {
+            return Ok(Located::Two {
+                dir,
+                new_loop: false,
+            });
+        }
+    }
+    let recorded = blocks::read_block(body, "state")
+        .map(|content| blocks::state_protocol(&content))
+        .transpose()?;
+    let protocol = if recorded == Some(2) {
+        2
+    } else {
+        protocol_setting(lookup)?
+    };
+    if protocol == 2 {
+        return Ok(Located::Two {
+            dir,
+            new_loop: true,
+        });
+    }
+    if pin_of(&old)? == Some(2) {
+        return Err(format!(
+            "{} holds an ended protocol-2 trial loop of {epic}: start protocol 2 with LARCH_IMPLEMENT_EPIC_PROTOCOL=2, or use another scratch directory",
+            old.display()
+        ));
+    }
+    Ok(Located::One(old))
+}
+
+/// Issue session start time for `epic`, whose key is `key`, under the
+/// epic's write lock: `now`, or one second past the last one issued when
+/// that is not earlier. The last one is kept in larch's state directory.
+///
+/// # Errors
+/// Fails when the lock can't be had or the state file can't be written.
+pub fn issue_start(
+    pace: &Pace,
+    locks: &EpicLocks,
+    epic: &str,
+    key: &str,
+    now: i64,
+) -> Result<i64, String> {
+    let line = write_line("loop-start", epic, "-");
+    hold_blocking(pace, &locks.write, &line)?;
+    let issued = (|| {
+        let dir = state_dir()?.join(state_name(key));
+        fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let path = dir.join("last-start");
+        let last = parse_last_start(&fs::read_to_string(&path).unwrap_or_default());
+        let next = next_start(now, last);
+        write_atomic(&path, &format!("{next}\n"))?;
+        Ok(next)
+    })();
+    unlock(&locks.write, &line);
+    issued
+}
+
+/// Four hex digits from the system's random source.
+fn suffix() -> u16 {
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    u16::from_be_bytes([bytes[0], bytes[1]])
+}
+
+/// The current time to the millisecond: `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+#[must_use]
+pub fn now_millis() -> String {
+    let now = jiff::Timestamp::now();
+    let seconds = utc_seconds(now.as_second());
+    format!(
+        "{}.{:03}Z",
+        seconds.trim_end_matches('Z'),
+        now.as_millisecond().rem_euclid(1000)
+    )
+}
+
+/// `spend`, from the trusted costs comments: the sum of each session's own
+/// row's `total`, to two places, then the newest such row's averages.
+#[must_use]
+pub fn spend_line(comments: &[Comment]) -> String {
+    let gathered = gather(comments);
+    let mut total: u64 = 0;
+    let mut newest = None;
+    for (key, named) in &gathered.sessions {
+        let Some(joined) = named.get("costs") else {
+            continue;
+        };
+        let Ok((costs, _)) = parse_costs(&joined.text) else {
+            continue;
+        };
+        let Some(row) = costs.session_row(key) else {
+            continue;
+        };
+        let Some(cost) = row.get("total").and_then(|cell| parse_dollars4(cell)) else {
+            continue;
+        };
+        total = total.saturating_add(cost);
+        newest = Some(row.clone());
+    }
+    let Some(row) = newest else {
+        return "spend\tnone".to_owned();
+    };
+    let cell = |name: &str| row.get(name).cloned().unwrap_or_else(|| "-".to_owned());
+    let cents = to_cents(total);
+    format!(
+        "spend\t{}.{:02}\t{}\t{}",
+        cents / 100,
+        cents % 100,
+        cell("average_finished"),
+        cell("average_started")
+    )
+}
+
+/// Whether session `n`'s continuation `file` of `epic` was never written to
+/// the epic by its own run's last checkpoint: the file sits in that run,
+/// the run's `epic.md` holds no continuation block with the file's text,
+/// and the epic's continuation block now is the one `epic.md` holds.
+#[must_use]
+pub fn unwritten(run: &Path, epic: &str, n: u32, file: &Path, body_now: &str) -> bool {
+    if !run_is(run, epic, n) {
+        return false;
+    }
+    let (Ok(run_real), Ok(file_real)) = (fs::canonicalize(run), fs::canonicalize(file)) else {
+        return false;
+    };
+    if !file_real.starts_with(&run_real) {
+        return false;
+    }
+    let text = read(Path::new(""), &file.display().to_string());
+    let held = blocks::read_block(&read(run, "epic.md"), "continuation");
+    held.as_deref().map(str::trim) != Some(text.trim())
+        && blocks::read_block(body_now, "continuation") == held
+}
+
+/// The last session's run directory, from its hand-back, if it parses.
+fn handback_run(dir: &Path, n: u32) -> Option<PathBuf> {
+    let text = fs::read_to_string(dir.join(format!("session-{n}.md"))).ok()?;
+    parse_session(&text, n)
+        .ok()
+        .map(|handback| PathBuf::from(handback.run))
+}
+
+/// The continuation of the next session (rule 12): the file given, else the
+/// last session's when it handed back `next` or an answered `blocked`, or
+/// when a `blocked`, `tripwire` or `denied` session's last checkpoint never
+/// wrote it; else `epic`.
+///
+/// # Errors
+/// Refuses a given file that can't be read or fails the continuation check.
+pub fn choose_continuation(
+    dir: &Path,
+    epic: &str,
+    given: Option<&Path>,
+    rows: &[LedgerRow],
+    body: &str,
+) -> Result<String, String> {
+    if let Some(path) = given {
+        let text = read_file(path)?;
+        blocks::check_continuation(&text).map_err(|why| format!("{}: {why}", path.display()))?;
+        return Ok(path.display().to_string());
+    }
+    let Some(last) = rows.last() else {
+        return Ok("epic".to_owned());
+    };
+    if matches!(last.continuation.as_str(), "-" | "epic") {
+        return Ok("epic".to_owned());
+    }
+    let file = last.continuation.clone();
+    let taken = match last.verdict.as_str() {
+        "next" => true,
+        "blocked" if answered(dir) => true,
+        "blocked" | "tripwire" | "denied" => handback_run(dir, last.session)
+            .is_some_and(|run| unwritten(&run, epic, last.session, Path::new(&file), body)),
+        _ => false,
+    };
+    Ok(if taken { file } else { "epic".to_owned() })
+}
+
+/// What the panel probe says for `loop-start`: the `panel` lines of the
+/// Codex and Cursor that are down, and the brief's `{{panel}}` value.
+///
+/// # Errors
+/// At a `new_loop`, refuses when neither Codex nor Cursor can review.
+pub fn admit(probes: &[ReviewerProbe], new_loop: bool) -> Result<(Vec<String>, String), String> {
+    let why = |cli: Cli| {
+        probes.iter().find(|probe| probe.cli == cli).map_or_else(
+            || Some("not probed".to_owned()),
+            |probe| probe.unavailable.clone(),
+        )
+    };
+    let down: Vec<(Cli, String)> = [Cli::Codex, Cli::Cursor]
+        .into_iter()
+        .filter_map(|cli| why(cli).map(|why| (cli, why)))
+        .collect();
+    if new_loop && down.len() == 2 {
+        return Err(format!(
+            "neither Codex nor Cursor can review: codex {}; cursor {}",
+            down[0].1, down[1].1
+        ));
+    }
+    let lines = down
+        .iter()
+        .map(|(cli, why)| format!("panel\t{}\tunavailable\t{}", cli.as_str(), one_line(why)))
+        .collect();
+    let value = if down.is_empty() {
+        "none".to_owned()
+    } else {
+        down.iter()
+            .map(|(cli, why)| format!("{} unavailable: {}", cli.as_str(), one_line(why)))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    Ok((lines, value))
+}
+
+/// A `loop-start` line of words as a tab-separated one: the first word,
+/// then the rest split at each space (`steps`, the counts).
+fn tabbed(line: &str) -> String {
+    line.replace(' ', "\t")
+}
+
+/// `skill <version>[ <note>]` as `skill\t<version>[\t<note>]`.
+#[must_use]
+pub fn skill_tabbed(line: &str) -> String {
+    let rest = line.strip_prefix("skill ").unwrap_or(line);
+    match rest.split_once(' ') {
+        Some((version, note)) => format!("skill\t{version}\t{note}"),
+        None => format!("skill\t{rest}"),
+    }
+}
+
+/// Everything a protocol-2 session's start needs once its loop is located
+/// and its lock is held.
+pub struct SessionStart<'a> {
+    pub dir: &'a Path,
+    pub epic: &'a str,
+    pub key: &'a str,
+    pub new_loop: bool,
+    pub scratch: &'a Path,
+    pub body: &'a str,
+    pub comments: &'a [Comment],
+    pub given: Option<&'a Path>,
+    pub transcript: &'a Path,
+    pub template: &'a str,
+    pub panel: (Vec<String>, String),
+    pub skill: &'a dyn Fn(bool) -> Result<String, String>,
+}
+
+/// The session's number, id and loop id, issued under the write lock.
+struct Issued {
+    session: u32,
+    id: String,
+    loop_id: String,
+}
+
+fn issue(
+    start: &SessionStart,
+    rows: &[LedgerRow],
+    pace: &Pace,
+    locks: &EpicLocks,
+) -> Result<Issued, String> {
+    let last = rows.iter().map(|row| row.session).max().unwrap_or(0);
+    let descriptions =
+        super::watching::agent_descriptions(&super::watching::session_dir_of(start.transcript));
+    let session = next_session(last, descriptions.iter().map(String::as_str));
+    let second = issue_start(
+        pace,
+        locks,
+        start.epic,
+        start.key,
+        jiff::Timestamp::now().as_second(),
+    )?;
+    let id = session_id(second, suffix());
+    if start.new_loop {
+        write_atomic(&start.dir.join("loop"), &format!("{id}\n"))?;
+    }
+    let loop_id = read(start.dir, "loop").trim().to_owned();
+    if loop_id.is_empty() {
+        return Err(format!("{} has no loop id", start.dir.display()));
+    }
+    Ok(Issued {
+        session,
+        id,
+        loop_id,
+    })
+}
+
+/// Start the next protocol-2 session in `start.dir`: issue it, bind it,
+/// record it, and print its lines.
+///
+/// # Errors
+/// Fails on a file error, a malformed ledger, a refused continuation, or a
+/// brief that does not fill.
+pub fn start_session(
+    start: &SessionStart,
+    pace: &Pace,
+    locks: &EpicLocks,
+) -> Result<Vec<String>, String> {
+    let dir = start.dir;
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    if !dir.join("epic").exists() {
+        write_atomic(&dir.join("epic"), &format!("{}\n", start.epic))?;
+    }
+    if !dir.join("protocol").exists() {
+        write_atomic(&dir.join("protocol"), "2\n")?;
+    }
+    let mut rows = ledger(dir)?;
+    let continuation = choose_continuation(dir, start.epic, start.given, &rows, start.body)?;
+    let issued = issue(start, &rows, pace, locks)?;
+    let session = issued.session;
+    let answers = take_answers(dir, session)?;
+    let launched = now_millis();
+    let transcript = start.transcript.display().to_string();
+    write_binding(&Binding {
+        epic: start.epic.to_owned(),
+        loop_dir: dir.display().to_string(),
+        session: issued.id.clone(),
+        number: session,
+        transcript: transcript.clone(),
+        transcript_id: start
+            .transcript
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(transcript_id)
+            .ok_or_else(|| format!("{transcript} is no `<id>.jsonl` transcript"))?
+            .to_owned(),
+        loop_id: Some(issued.loop_id.clone()),
+        launched: Some(launched.clone()),
+        agents: Vec::new(),
+    })?;
+    let handback = dir.join(format!("session-{session}.md"));
+    let values: BTreeMap<String, String> = [
+        ("epic", start.epic.to_owned()),
+        ("session", session.to_string()),
+        ("id", issued.id.clone()),
+        ("loop_id", issued.loop_id.clone()),
+        ("loop", dir.display().to_string()),
+        ("scratch", start.scratch.display().to_string()),
+        ("continuation", continuation.clone()),
+        ("answers", answers.clone()),
+        ("handback", handback.display().to_string()),
+        ("protocol", "2".to_owned()),
+        ("transcript", transcript),
+        ("limit", "none".to_owned()),
+        ("tripwire", "none".to_owned()),
+        ("panel", start.panel.1.clone()),
+    ]
+    .into_iter()
+    .filter(|(key, _)| start.template.contains(&format!("{{{{{key}}}}}")))
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect();
+    let filled = larch_core::implement_epic::brief::fill(start.template, &values, &[])?;
+    let brief_path = dir.join(format!("session-{session}-brief.md"));
+    write_atomic(&brief_path, &filled)?;
+    rows.push(LedgerRow {
+        session,
+        id: issued.id.clone(),
+        loop_id: issued.loop_id,
+        launched,
+        continuation: continuation.clone(),
+        verdict: "-".to_owned(),
+        why: "-".to_owned(),
+    });
+    write_atomic(&dir.join(LEDGER), &render_ledger(&rows))?;
+    let steps = blocks::read_state(start.body, 2)?.map_or_else(
+        || "steps\tnone".to_owned(),
+        |read| tabbed(&blocks::steps_line(&read.state.table)),
+    );
+    let mut lines = vec![
+        "protocol\t2".to_owned(),
+        format!("loop\t{}", dir.display()),
+        format!("session\t{session}"),
+        format!("id\t{}", issued.id),
+        format!("continuation\t{continuation}"),
+        format!("answers\t{answers}"),
+        steps,
+        spend_line(start.comments),
+        "limit\tnone".to_owned(),
+        "tripwire\tnone".to_owned(),
+        skill_tabbed(&(start.skill)(start.new_loop)?),
+    ];
+    lines.extend(start.panel.0.iter().cloned());
+    lines.push(format!("description\tsession {session}"));
+    lines.push(format!(
+        "prompt\t{}",
+        larch_core::implement_epic::brief::prompt_line(&brief_path.display().to_string())
+    ));
+    Ok(lines)
+}
+
+/// The hand-back's files checked (rule 14): a continuation that is there
+/// and passes the check; a `done` run with `run.tsv` and a non-empty
+/// summary.
+fn check_files(handback: &SessionHandback, n: u32) -> Result<(), String> {
+    if handback.verdict == SessionVerdict::Done {
+        let summary = handback.summary.clone().unwrap_or_default();
+        if read(Path::new(""), &summary).trim().is_empty() {
+            return Err(format!("done, with no summary file: summary: {summary}"));
+        }
+        let run = Path::new(&handback.run);
+        if !run.join(RUN_TSV).is_file() {
+            return Err(format!("done, but run {} has no run.tsv", run.display()));
+        }
+        return Ok(());
+    }
+    let file = handback.continuation.clone().unwrap_or_default();
+    let path = Path::new(&file);
+    if !path.is_file() {
+        return Err(format!("session {n} handed back no {file}"));
+    }
+    blocks::check_continuation(&read_file(path)?).map_err(|why| format!("{file}: {why}"))
+}
+
+/// Read session `n`'s hand-back in `dir`: version 58's key check, then its
+/// files.
+fn read_handback(dir: &Path, n: u32) -> Result<SessionHandback, String> {
+    let path = dir.join(format!("session-{n}.md"));
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    if text.trim().is_empty() {
+        return Err(format!("session {n} handed back no {}", path.display()));
+    }
+    let handback = parse_session(&text, n).map_err(|why| {
+        if why == "done needs a summary" {
+            "done, with no summary file: summary: none".to_owned()
+        } else {
+            why
+        }
+    })?;
+    check_files(&handback, n)?;
+    Ok(handback)
+}
+
+/// The run whose questions `ask` reads: the hand-back's run when its
+/// `run.tsv` names `epic` and session `n`, else the newest run directory
+/// beside the loop's that does.
+fn question_run(dir: &Path, handback: &SessionHandback, epic: &str, n: u32) -> Option<PathBuf> {
+    let own = PathBuf::from(&handback.run);
+    if run_is(&own, epic, n) {
+        return Some(own);
+    }
+    let beside = dir.parent()?;
+    fs::read_dir(beside)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && run_is(path, epic, n))
+        .max_by_key(|path| {
+            read_pairs(&path.join(RUN_TSV))
+                .get("started")
+                .cloned()
+                .unwrap_or_default()
+        })
+}
+
+fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
+    run.map_or_default(|run| {
+        let protocol = parse_protocol(&read(run, "protocol")).unwrap_or(1);
+        parse_waiting_for(&read(run, "waiting.tsv"), protocol)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row.kind == WaitingKind::Question)
+            .collect()
+    })
+}
+
+/// `loop-end` under protocol 2: read the last session's hand-back, record
+/// its verdict in the ledger, and print the loop's next move.
+/// `body_now` reads the epic's description, needed only to test whether a
+/// stopped session's continuation reached the epic.
+///
+/// # Errors
+/// Fails on a malformed ledger, an empty ledger, or a file error.
+pub fn conclude(
+    dir: &Path,
+    body_now: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<Vec<String>, String> {
+    let epic = read(dir, "epic").trim().to_owned();
+    let mut rows = ledger(dir)?;
+    let at = rows
+        .len()
+        .checked_sub(1)
+        .ok_or_else(|| format!("{}: no session to end", dir.join(LEDGER).display()))?;
+    let n = rows[at].session;
+    let previous_broken = at > 0 && rows[at - 1].verdict == BROKEN;
+    let resume = format!("resume\t/implement-epic {epic}");
+    let (lines, verdict, why, continuation) = match read_handback(dir, n) {
+        Err(why) => {
+            let why = one_line(&why);
+            let lines = if previous_broken {
+                vec![format!("stop\tbroken\t{why}"), resume]
+            } else {
+                vec![format!("start\tbroken\t{why}")]
+            };
+            (lines, BROKEN.to_owned(), why, None)
+        }
+        Ok(handback) => {
+            let why = one_line(&handback.why);
+            let file = handback.continuation.clone();
+            let resume_with = |lines: &mut Vec<String>| -> Result<(), String> {
+                let left = match &file {
+                    Some(file) => unwritten(
+                        Path::new(&handback.run),
+                        &epic,
+                        n,
+                        Path::new(file),
+                        &body_now(&epic)?,
+                    )
+                    .then(|| format!(" {file}")),
+                    None => None,
+                };
+                lines.push(format!("{resume}{}", left.unwrap_or_default()));
+                Ok(())
+            };
+            let mut lines = Vec::new();
+            match handback.verdict {
+                SessionVerdict::Next => {
+                    lines.push(format!("start\t{}", file.clone().unwrap_or_default()));
+                }
+                SessionVerdict::Done => {
+                    lines.push("done".to_owned());
+                    let summary = read(Path::new(""), handback.summary.as_deref().unwrap_or(""));
+                    lines.extend(summary.lines().map(str::to_owned));
+                }
+                SessionVerdict::Blocked => {
+                    let run = question_run(dir, &handback, &epic, n);
+                    let asked = questions(run.as_deref());
+                    if asked.is_empty() {
+                        lines.push(format!("stop\tblocked\t{why}"));
+                    } else {
+                        lines.push(format!("ask\tblocked\t{why}"));
+                        let mut kept = String::new();
+                        for row in &asked {
+                            let _ = writeln!(
+                                kept,
+                                "{}\t{}\t{}",
+                                row.reference,
+                                row.holds.join(","),
+                                row.why
+                            );
+                            lines.push(tab_question(row));
+                        }
+                        write_atomic(&dir.join("asked.tsv"), &kept)?;
+                    }
+                    resume_with(&mut lines)?;
+                }
+                verdict => {
+                    lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
+                    resume_with(&mut lines)?;
+                }
+            }
+            (lines, handback.verdict.as_str().to_owned(), why, file)
+        }
+    };
+    let row = &mut rows[at];
+    row.verdict = verdict;
+    row.why = why;
+    if let Some(file) = continuation {
+        row.continuation = file;
+    }
+    write_atomic(&dir.join(LEDGER), &render_ledger(&rows))?;
+    Ok(lines)
+}
+
+/// `question\t<ref>\t<holds>\t<question>`.
+fn tab_question(row: &WaitingRow) -> String {
+    let holds = if row.holds.is_empty() {
+        "-".to_owned()
+    } else {
+        row.holds.join(",")
+    };
+    format!(
+        "question\t{}\t{holds}\t{}",
+        row.reference,
+        one_line(&row.why)
+    )
+}
+
+/// `loop-end`'s reader of the epic's description.
+///
+/// # Errors
+/// Fails with the forge's error.
+pub fn read_body(epic: &str) -> Result<String, String> {
+    with_forge(epic, async |forge, _| {
+        forge
+            .read_epic(epic)
+            .await
+            .map(|view| view.body)
+            .map_err(|error| error.to_string())
+    })
+}
