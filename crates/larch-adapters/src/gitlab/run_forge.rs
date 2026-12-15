@@ -23,7 +23,8 @@ use larch_core::{
         GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
         GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
         GitLabPipeline, GitLabProjectPath, GitLabReference, GitLabSquashOption, GitLabState,
-        GitLabStateEventInput, GitLabWorkItemUpdate, classify_failure_reason,
+        GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemUpdate,
+        classify_failure_reason,
     },
     implement_epic::{
         ci::{
@@ -33,8 +34,8 @@ use larch_core::{
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
             Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
+            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, Review,
+            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -120,6 +121,58 @@ pub const fn lifecycle_status(lifecycle: GitLabLifecycle) -> Option<ChildStatus>
         GitLabLifecycle::Implementing => Some(ChildStatus::InProgress),
         GitLabLifecycle::Done => None,
     }
+}
+
+/// What a GitLab issue came to, from its work item: with the status widget,
+/// Done is completed, Won't do not planned, Duplicate a duplicate, and any
+/// other status other; without it, the Done lifecycle label is completed and
+/// the In progress one other. A closed issue with no status or label is
+/// completed; an open one counts only a Done status or label.
+#[must_use]
+pub fn work_item_resolution(
+    item: &GitLabWorkItem,
+    lifecycle: &GitLabLifecycleConfig,
+    open: bool,
+) -> Option<Resolution> {
+    let read = if item.has_status_widget {
+        let name = item.status.as_ref().map_or_else(String::new, |status| {
+            status.name.trim().replace('\u{2019}', "'")
+        });
+        if name.is_empty() {
+            None
+        } else if name.eq_ignore_ascii_case(lifecycle.status(GitLabLifecycle::Done)) {
+            Some(Resolution::Completed)
+        } else if name.eq_ignore_ascii_case("won't do") {
+            Some(Resolution::NotPlanned)
+        } else if name.eq_ignore_ascii_case("duplicate") {
+            Some(Resolution::Duplicate)
+        } else {
+            Some(Resolution::Other)
+        }
+    } else {
+        match lifecycle.lifecycle_of(item) {
+            Ok(GitLabLifecycle::Done) => Some(Resolution::Completed),
+            Ok(GitLabLifecycle::Open) => None,
+            Ok(GitLabLifecycle::Implementing) | Err(_) => Some(Resolution::Other),
+        }
+    };
+    if open {
+        read.filter(|resolution| *resolution == Resolution::Completed)
+    } else {
+        Some(read.unwrap_or(Resolution::Completed))
+    }
+}
+
+/// The username of the last close's actor, from state events oldest first.
+#[must_use]
+pub fn closer_username(events: &[GitLabStateEvent]) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .find(|event| event.closer().is_some())
+        .and_then(|event| event.user.as_ref())
+        .map(|user| user.username.clone())
+        .filter(|username| !username.is_empty())
 }
 
 /// An account from a GitLab user.
@@ -419,6 +472,17 @@ impl<'a> GitLabRunForge<'a> {
             Ok((_, editor)) => self.trusted(&project, editor).await,
             Err(_) => false,
         };
+        // An open issue To do or In progress came to nothing yet; any other
+        // is read for how it ended. A failed read describes nothing.
+        let resolution = if open && status.is_some() {
+            None
+        } else {
+            self.client
+                .work_item(&namespace(&project)?, iid, self.cancellation)
+                .await
+                .ok()
+                .and_then(|item| work_item_resolution(&item, &self.lifecycle, open))
+        };
         Ok(Issue {
             reference: reference.to_owned(),
             title: item.title,
@@ -430,6 +494,7 @@ impl<'a> GitLabRunForge<'a> {
             author_trusted,
             editor_trusted,
             author: item.author.as_ref().map(account),
+            resolution,
         })
     }
 
@@ -1124,10 +1189,27 @@ impl GitLabRunForge<'_> {
     async fn closed_by(&self, issue: &str) -> Result<Option<Closer>, Failure> {
         let (project, iid) = issue_parts(issue)?;
         let closer = GitLabEpicForge::new(self.client)
-            .closed_by(&EpicChildRef::GitLab { project, iid }, self.cancellation)
+            .closed_by(
+                &EpicChildRef::GitLab {
+                    project: project.clone(),
+                    iid,
+                },
+                self.cancellation,
+            )
             .await
             .map_err(other)?;
-        Ok(closer.map(Closer::from))
+        match closer.map(Closer::from) {
+            Some(Closer::Other(_)) => {
+                let login = self
+                    .client
+                    .issue_state_events(&project, iid, self.cancellation)
+                    .await
+                    .ok()
+                    .and_then(|events| closer_username(&events));
+                Ok(Some(Closer::Other(login)))
+            }
+            other => Ok(other),
+        }
     }
 
     async fn create_issue(

@@ -29,6 +29,7 @@ use super::cost::{
 };
 use super::forge::Comment;
 use super::table::one_line;
+pub use super::timeline::{Entry, parse_timeline};
 use std::collections::BTreeMap;
 
 /// Whether `text` is a session key: the compact UTC time its run started,
@@ -195,59 +196,6 @@ pub fn gather(comments: &[Comment]) -> Gathered {
         }
     }
     gathered
-}
-
-/// One timeline line: `- <UTC time> <phase>: <text>` under a `### <label>`
-/// heading (`run`, or a step name).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Entry {
-    pub label: String,
-    /// Unix seconds.
-    pub time: i64,
-    pub phase: String,
-    pub text: String,
-}
-
-impl Entry {
-    /// The owner number of an `own <n>: <reason>` line.
-    #[must_use]
-    pub fn owner(&self) -> Option<u32> {
-        self.phase.strip_prefix("own ")?.parse().ok()
-    }
-}
-
-/// Parse a joined timeline. Returns the entries and the lines no writer
-/// produces.
-#[must_use]
-pub fn parse_timeline(text: &str) -> (Vec<Entry>, Vec<String>) {
-    let mut entries = Vec::new();
-    let mut bad = Vec::new();
-    let mut label: Option<String> = None;
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(heading) = line.strip_prefix("### ") {
-            label = Some(heading.trim().to_owned());
-            continue;
-        }
-        let parsed = label.as_ref().and_then(|label| {
-            let rest = line.strip_prefix("- ")?;
-            let (time, rest) = rest.split_once(' ')?;
-            let (phase, text) = rest.split_once(": ")?;
-            Some(Entry {
-                label: label.clone(),
-                time: super::parse_utc(time)?,
-                phase: phase.to_owned(),
-                text: text.to_owned(),
-            })
-        });
-        match parsed {
-            Some(entry) => entries.push(entry),
-            None => bad.push(line.to_owned()),
-        }
-    }
-    (entries, bad)
 }
 
 /// One `anomalies.md` entry.

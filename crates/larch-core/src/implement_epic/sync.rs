@@ -1,6 +1,7 @@
 //! Child issue sync (section 18): the pure plan of what to repair, adopt,
 //! and report. The CLI carries it out through the forge.
 
+use super::forge::{Issue, Resolution};
 use super::ops::{ChildStatus, shared_status};
 use super::table::{FoundRow, MovedRow, StateTable, StepState};
 use std::collections::BTreeSet;
@@ -13,6 +14,75 @@ pub struct Child {
     /// The child's status: To do, In progress, or closed; `None` is any other
     /// open status (such as an open `[DONE]` title).
     pub status: Option<ChildStatus>,
+    /// How it was closed, or `Completed` while open with a Done status.
+    pub resolution: Option<Resolution>,
+}
+
+impl From<&Issue> for Child {
+    fn from(issue: &Issue) -> Self {
+        Self {
+            issue: issue.reference.clone(),
+            open: issue.open,
+            status: issue.status,
+            resolution: issue.resolution,
+        }
+    }
+}
+
+/// The question a sync asks about `issue`, which a person or a push closed
+/// while `step` was in `state`.
+#[must_use]
+pub fn closed_early_question(issue: &str, step: &str, state: StepState) -> String {
+    format!(
+        "{issue} was closed by a person or a push while step {step} is {state}: reopen it, close the step, or drop it?"
+    )
+}
+
+/// Whether `why` is the question [`closed_early_question`] asks about
+/// `issue` and `step`, in any state.
+#[must_use]
+pub fn is_closed_early_question(why: &str, issue: &str, step: &str) -> bool {
+    why.strip_prefix(&format!(
+        "{issue} was closed by a person or a push while step {step} is "
+    ))
+    .and_then(|rest| rest.strip_suffix(": reopen it, close the step, or drop it?"))
+    .is_some_and(|state| StepState::parse(state).is_some())
+}
+
+/// The comment a sync posts once on the epic for a found issue the forge
+/// refused as a child for its limit of children; the marker line comes first.
+#[must_use]
+pub fn unadopted_comment(issue: &str) -> String {
+    format!(
+        "{}\nFiled during this run and not a child: the epic is at the forge's limit of children. {issue}",
+        unadopted_marker(issue)
+    )
+}
+
+/// The hidden marker line of [`unadopted_comment`].
+#[must_use]
+pub fn unadopted_marker(issue: &str) -> String {
+    format!("<!-- implement-epic:unadopted:{issue} -->")
+}
+
+impl Child {
+    /// Done for protocol 2's count: closed as completed (or with no close
+    /// described), or open with a Done status.
+    #[must_use]
+    pub fn is_done(&self) -> bool {
+        self.resolution
+            .map_or(!self.open, |resolution| resolution == Resolution::Completed)
+    }
+
+    /// An open child's status word: `done`, `todo`, `in-progress`, or `other`.
+    #[must_use]
+    pub fn open_word(&self) -> &'static str {
+        if self.is_done() {
+            "done"
+        } else {
+            word(self.status, self.open)
+        }
+    }
 }
 
 /// What the sync should do and report.
@@ -24,6 +94,9 @@ pub struct Plan {
     pub closed_early: Vec<(String, String, StepState)>,
     /// Plan and found issues that are no child yet.
     pub adopt: Vec<String>,
+    /// Found issues the forge refused as children for its child limit, which
+    /// are not tried again.
+    pub unadopted: Vec<String>,
     /// Open children no step works, with their status word.
     pub nostep: Vec<(String, String)>,
     pub children: Counts,
@@ -58,7 +131,8 @@ const fn word(status: Option<ChildStatus>, open: bool) -> &'static str {
     }
 }
 
-/// Plan the sync.
+/// Plan the sync. A protocol-2 table counts each child by its status and
+/// how it was closed, and counts closed children no step works.
 #[must_use]
 pub fn plan(
     table: &StateTable,
@@ -70,7 +144,11 @@ pub fn plan(
     let moved: BTreeSet<&str> = moved.iter().map(|row| row.issue.as_str()).collect();
     for child in children {
         let steps = table.sharing(&child.issue);
-        tally(&mut plan.children, child, steps.is_empty());
+        if table.protocol == 2 {
+            tally_v2(&mut plan.children, child, steps.is_empty());
+        } else {
+            tally(&mut plan.children, child, steps.is_empty());
+        }
         let Some(first) = steps.first() else {
             if child.open && !moved.contains(child.issue.as_str()) {
                 plan.nostep.push((
@@ -97,7 +175,13 @@ pub fn plan(
         .iter()
         .filter_map(|step| step.issue.as_deref())
         .collect();
-    wanted.extend(found.iter().map(|row| row.issue.as_str()));
+    for row in found {
+        if !row.child_limit {
+            wanted.push(&row.issue);
+        } else if !known.contains(row.issue.as_str()) && !moved.contains(row.issue.as_str()) {
+            plan.unadopted.push(row.issue.clone());
+        }
+    }
     for issue in wanted {
         if !known.contains(issue)
             && !moved.contains(issue)
@@ -122,6 +206,19 @@ const fn tally(counts: &mut Counts, child: &Child, no_step: bool) {
     }
 }
 
+fn tally_v2(counts: &mut Counts, child: &Child, no_step: bool) {
+    counts.count += 1;
+    match (child.is_done(), child.open, child.status) {
+        (true, ..) => counts.done += 1,
+        (false, true, Some(ChildStatus::InProgress)) => counts.in_progress += 1,
+        (false, true, Some(ChildStatus::ToDo)) => counts.to_do += 1,
+        _ => counts.other += 1,
+    }
+    if no_step {
+        counts.no_step += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,7 +229,75 @@ mod tests {
             issue: issue.to_owned(),
             open,
             status,
+            resolution: None,
         }
+    }
+
+    fn closed(issue: &str, resolution: Resolution) -> Child {
+        Child {
+            resolution: Some(resolution),
+            ..child(issue, false, None)
+        }
+    }
+
+    #[test]
+    fn protocol_two_counts_each_child_by_its_status_and_close() {
+        let mut steps = Vec::new();
+        for (name, number, state) in [
+            ("1", 1, StepState::Merged),
+            ("2", 2, StepState::Dropped),
+            ("3", 3, StepState::Dropped),
+            ("4", 4, StepState::Doing),
+            ("5", 5, StepState::Todo),
+        ] {
+            let mut step = Step::new(name, StepKind::Issue, Some(&format!("o/r#{number}")));
+            step.state = state;
+            steps.push(step);
+        }
+        let children = vec![
+            closed("o/r#1", Resolution::Completed),
+            closed("o/r#2", Resolution::NotPlanned),
+            closed("o/r#3", Resolution::Duplicate),
+            child("o/r#4", true, Some(ChildStatus::InProgress)),
+            child("o/r#5", true, Some(ChildStatus::ToDo)),
+            closed("o/r#6", Resolution::Completed),
+        ];
+        let mut table = StateTable::new(steps);
+        assert_eq!(
+            plan(&table, &children, &[], &[]).children.line(),
+            "children 6 4 1 1 0 0",
+            "protocol 1 counts every closed child done and no closed no-step child"
+        );
+        table.protocol = 2;
+        assert_eq!(
+            plan(&table, &children, &[], &[]).children.line(),
+            "children 6 2 1 1 2 1"
+        );
+        let open_done = Child {
+            resolution: Some(Resolution::Completed),
+            ..child("o/r#7", true, None)
+        };
+        assert_eq!(open_done.open_word(), "done");
+        let unknown = child("o/r#8", false, None);
+        assert!(unknown.is_done(), "a closed child with no close described");
+        assert_eq!(
+            plan(&table, &[open_done, unknown], &[], &[])
+                .children
+                .line(),
+            "children 2 2 0 0 0 2"
+        );
+    }
+
+    #[test]
+    fn a_found_issue_at_the_child_limit_is_not_retried() {
+        let mut table = StateTable::new(vec![Step::new("1", StepKind::Issue, Some("o/r#1"))]);
+        table.protocol = 2;
+        let mut limited = FoundRow::new("o/r#7", "1", None);
+        limited.child_limit = true;
+        let found = vec![limited, FoundRow::new("o/r#8", "1", None)];
+        let plan = plan(&table, &[], &found, &[]);
+        assert_eq!(plan.adopt, ["o/r#1", "o/r#8"]);
+        assert_eq!(plan.unadopted, ["o/r#7"]);
     }
 
     #[test]
