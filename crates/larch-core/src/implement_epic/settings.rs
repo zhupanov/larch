@@ -452,7 +452,7 @@ mod tests {
             Some("/x/reviewers.tsv")
         );
         let calls = cli_limits(lookup(&[])).expect("defaults");
-        assert_eq!(calls.probe.duration, std::time::Duration::from_secs(900));
+        assert_eq!(calls.probe.duration, std::time::Duration::from_mins(15));
         assert_eq!(calls.grace.duration, std::time::Duration::from_secs(2));
         let calls = cli_limits(lookup(&[("CLI_SECONDS", "0.5"), ("GRACE_SECONDS", "0.2")]))
             .expect("fractions");

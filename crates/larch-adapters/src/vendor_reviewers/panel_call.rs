@@ -220,12 +220,17 @@ fn read_output(
     }
 }
 
+/// Classify a `create-chat` that gave no chat id. One that exited 0 reported
+/// no session (rule 3), not a failure of status 1.
 fn end_without_answer(call: &PanelCall<'_>, ran: &Ran, resumed: bool) -> Outcome {
     if ran.stopped {
         return Outcome::Stopped;
     }
+    if ran.status == Some(0) && !ran.timed_out && ran.failed.is_none() {
+        return Outcome::NoSession;
+    }
     let error_text = ran.failed.clone().unwrap_or_else(|| ran.stderr.clone());
-    let outcome = classify(&CallEnd {
+    classify(&CallEnd {
         status: ran.status.filter(|code| *code != 0).or(Some(1)),
         timed_out: ran.timed_out,
         seconds: &call.limits.probe.text,
@@ -234,12 +239,7 @@ fn end_without_answer(call: &PanelCall<'_>, ran: &Ran, resumed: bool) -> Outcome
         answer: "",
         usage: PanelUsage::default(),
         error_text: &error_text,
-    });
-    if outcome == Outcome::Answered {
-        Outcome::NoSession
-    } else {
-        outcome
-    }
+    })
 }
 
 fn build_argv(

@@ -353,6 +353,22 @@ fn every_class_from_a_scripted_output() {
         }
     );
     assert_eq!(classify(&ended(1, true, "", "")), Outcome::SessionLost);
+    let empty_answer = CallEnd {
+        usage: PanelUsage {
+            input: 888,
+            output: 83,
+            ..PanelUsage::default()
+        },
+        ..ended(0, true, "", "")
+    };
+    assert_eq!(
+        classify(&empty_answer),
+        Outcome::Failed {
+            status: Some(0),
+            detail: NO_ANSWER_TEXT.to_owned(),
+        }
+    );
+    assert!(!classify(&empty_answer).starts_new_session());
     let long = "x".repeat(300);
     let Outcome::Failed { detail, .. } = classify(&ended(1, false, "", &long)) else {
         panic!("failed expected");

@@ -12,6 +12,9 @@ use std::sync::LazyLock;
 /// Most characters of a failed call's first error line kept in its reason.
 pub const FAILED_DETAIL_CHARS: usize = 200;
 
+/// The failed detail of a call that ended well but gave no answer text.
+pub const NO_ANSWER_TEXT: &str = "no answer text";
+
 /// Why a request is refused before anything runs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RequestError {
@@ -345,6 +348,9 @@ pub struct CallEnd<'a> {
 /// Classify a call that ran to its end or its time limit: timeout, then the
 /// named errors, then a lost session, then failed. A successful call still
 /// owes its session checks ([`check_session`]).
+///
+/// A call that ended well with no answer text and no error text fails with
+/// [`NO_ANSWER_TEXT`]: it never counts as answered.
 #[must_use]
 pub fn classify(end: &CallEnd<'_>) -> Outcome {
     if end.timed_out {
@@ -378,7 +384,7 @@ pub fn classify(end: &CallEnd<'_>) -> Outcome {
     let first_line = text
         .lines()
         .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
+        .unwrap_or(if failed { "" } else { NO_ANSWER_TEXT });
     Outcome::Failed {
         status: end.status,
         detail: first_line

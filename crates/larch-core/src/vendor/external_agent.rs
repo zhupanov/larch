@@ -12,6 +12,11 @@ pub const CODEX_POLICY_REJECTION_TAIL_BYTES: usize = 32 * 1024;
 /// Maximum redacted policy-rejection excerpt published to a diagnostic sidecar.
 pub const CODEX_POLICY_REJECTION_EXCERPT_BYTES: usize = 2 * 1024;
 
+/// A bare chat id line from Cursor's `create-chat`: one UUID.
+static CURSOR_BARE_CHAT_ID_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        .expect("static chat id regex must compile")
+});
 static CODEX_EXEC_COMMAND_FAILED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i-u)\bexec_command\s+failed\b").expect("static policy regex must compile")
 });
@@ -286,6 +291,10 @@ impl Error for CursorCreateChatParseError {}
 
 /// Return one validated Cursor chat id declared by a create-chat record, if any.
 fn cursor_create_chat_id_in(line: &str) -> Result<Option<String>, CursorCreateChatParseError> {
+    // Current clients print the bare chat id, a UUID, as the whole line.
+    if CURSOR_BARE_CHAT_ID_RE.is_match(line.trim()) {
+        return Ok(Some(line.trim().to_owned()));
+    }
     let value: Value =
         serde_json::from_str(line).map_err(|_error| CursorCreateChatParseError::MalformedRecord)?;
     let Value::Object(object) = value else {
@@ -309,12 +318,12 @@ fn cursor_create_chat_id_in(line: &str) -> Result<Option<String>, CursorCreateCh
     Ok(Some(handle.session_id().to_owned()))
 }
 
-/// Parse exactly one validated Cursor chat id from create-chat JSON output.
+/// Parse exactly one validated Cursor chat id from create-chat output.
 ///
-/// Cursor documents this command as a structured record, not prose. Accepts its
-/// two field spellings (`chatId`/`chat_id`) used by released clients, but never
+/// Current clients print the bare chat id as a whole line; older ones print a
+/// structured record with `chatId` or `chat_id`. Accepts those, but never
 /// substring-scans stdout or accepts a duplicate record: both would make a
-/// resumed debate session ambiguous.
+/// resumed session ambiguous.
 ///
 /// # Errors
 ///
@@ -519,9 +528,10 @@ fn write_python_json(value: &OrderedJson, rendered: &mut String) -> Result<(), s
 #[cfg(test)]
 mod tests {
     use super::{
-        CODEX_POLICY_REJECTION_TAIL_BYTES, CodexSessionParseError, ExternalAuthVerdict,
-        codex_policy_rejection_excerpt, external_auth_verdict, parse_codex_session_id,
-        sanitize_codex_events_for_policy_scan, sanitize_tool_label, strip_codex_config,
+        CODEX_POLICY_REJECTION_TAIL_BYTES, CodexSessionParseError, CursorCreateChatParseError,
+        ExternalAuthVerdict, codex_policy_rejection_excerpt, external_auth_verdict,
+        parse_codex_session_id, parse_cursor_create_chat_id, sanitize_codex_events_for_policy_scan,
+        sanitize_tool_label, strip_codex_config,
     };
 
     #[test]
@@ -575,6 +585,35 @@ mod tests {
             parse_codex_session_id(r#"{"type":"thread.started","thread_id":"nope"}"#)
                 .expect_err("invalid id"),
             CodexSessionParseError::InvalidThreadId
+        );
+    }
+
+    #[test]
+    fn create_chat_parser_takes_one_bare_or_structured_chat_id() {
+        let id = "62455177-16ee-4324-b2cf-32e9af7a640a";
+        assert_eq!(
+            parse_cursor_create_chat_id(&format!("{id}\n")),
+            Ok(id.to_owned())
+        );
+        assert_eq!(
+            parse_cursor_create_chat_id(&format!(r#"{{"chatId":"{id}"}}"#)),
+            Ok(id.to_owned())
+        );
+        assert_eq!(
+            parse_cursor_create_chat_id(&format!("{id}\n{id}\n")),
+            Err(CursorCreateChatParseError::DuplicateRecord)
+        );
+        assert_eq!(
+            parse_cursor_create_chat_id(&format!("chat {id}\n")),
+            Err(CursorCreateChatParseError::MalformedRecord)
+        );
+        assert_eq!(
+            parse_cursor_create_chat_id("Loading\n"),
+            Err(CursorCreateChatParseError::MalformedRecord)
+        );
+        assert_eq!(
+            parse_cursor_create_chat_id(""),
+            Err(CursorCreateChatParseError::MissingRecord)
         );
     }
 
