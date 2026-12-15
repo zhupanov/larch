@@ -28,7 +28,7 @@ Keep these in {{step_dir}}:
 
 ## Reports
 
-Each sub-agent's report is a file in `{{step_dir}}/reports/`. Its first line is `target: <name>`, where `<name>` is one token: a repository path, or the skill's own name for the target. The rest is the sub-agent's last message, as it came. Write it whole to `<name>.md.tmp`, then rename it to a name ending in `.md`. A skill that lets its sub-agents write a file gets `{{step_dir}}/reports/` as that file's directory.
+Each sub-agent's report is a file in `{{step_dir}}/reports/`. Its first line is `target: <name>`, where `<name>` is one token: a repository path, or the skill's own name for the target. The rest is the sub-agent's last message, as it came. Name the file `<file>.md`, where `<file>` is `<name>` with each `/` written `%2F` (`o/lib` is `o%2Flib.md`): the helper reads only files directly in `reports/`. Write it whole to `<file>.md.tmp`, then rename it to `<file>.md`. A skill that lets its sub-agents write a file gets `{{step_dir}}/reports/` as that file's directory, with the file named the same way.
 
 A report may carry these lines anywhere after its first:
 

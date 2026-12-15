@@ -104,9 +104,10 @@ mod skill_reports_tests {
         let temp = tempfile::tempdir().expect("tmp");
         let dir = temp.path();
         report(dir, "a", "target: a\nA done.\n## Summary\nfix: no\n");
+        // A `/` target is named with each `/` as `%2F`, as the brief says.
         report(
             dir,
-            "lib",
+            "o%2Flib",
             "target: o/lib\nB done.\nfix: yes\nfollow-up: o/lib#9 flaky-test\n",
         );
         assert_eq!(gather(dir), ["gathered\ta", "gathered\to/lib", "reported"]);
@@ -567,6 +568,10 @@ mod skill_reports_tests {
             );
             assert!(
                 brief.contains("\"/tmp/larch/scripts/larch.sh\" implement-epic reports"),
+                "{brief}"
+            );
+            assert!(
+                brief.contains("`<name>` with each `/` written `%2F`"),
                 "{brief}"
             );
             assert!(!brief.contains("{{"), "{brief}");
