@@ -1589,13 +1589,18 @@ pub fn continuation(args: &FileArgs) -> Verb {
 
 /// Check a continuation as the run's protocol says: protocol 1's form, or
 /// protocol 2's form and step paths under this machine's run root, and,
-/// when `held`, rule 4's hold on the run (#9168).
+/// when `held`, rule 4's hold on the run (#9168). Gives the step paths it
+/// names (none under protocol 1).
 ///
 /// # Errors
 /// Names the first fault.
-pub fn check_continuation_for(run: &Run, text: &str, held: bool) -> Result<(), String> {
+pub fn check_continuation_for(
+    run: &Run,
+    text: &str,
+    held: bool,
+) -> Result<Vec<larch_core::implement_epic::continuation::Named>, String> {
     if run.protocol()? != 2 {
-        return blocks::check_continuation(text);
+        return blocks::check_continuation(text).map(|()| Vec::new());
     }
     let root = run
         .dir
@@ -1613,10 +1618,9 @@ pub fn check_continuation_for(run: &Run, text: &str, held: bool) -> Result<(), S
         .collect();
     let named = larch_core::implement_epic::continuation::check(text, &roots, &steps)?;
     if held {
-        held_to_run(run, &named)
-    } else {
-        Ok(())
+        held_to_run(run, &named)?;
     }
+    Ok(named)
 }
 
 /// Protocol 2's rule 4: a continuation written in its run names every step

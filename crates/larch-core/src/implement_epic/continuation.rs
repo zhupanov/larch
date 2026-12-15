@@ -190,6 +190,38 @@ pub fn check(text: &str, roots: &[String], steps: &[String]) -> Result<Vec<Named
     check_paths(text, roots, steps)
 }
 
+/// Whether `continuation-read` never carries a file of this name (rule 6):
+/// a dot file, a lock, the run's process-control files, a lift, binding or
+/// grant file, or a pid file.
+#[must_use]
+pub fn never_carried(name: &str) -> bool {
+    name.starts_with('.')
+        || std::path::Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lock") || ext.eq_ignore_ascii_case("pid"))
+        || matches!(
+            name,
+            "deadline" | "stopped" | "carried" | "cli-usage.tsv" | "pid"
+        )
+        || ["lift", "binding", "grant"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// A replay record (`recorded.tsv`) trimmed to the lines recorded before
+/// `before`, the time of the epic copy of the run that wrote it (rule 6).
+/// `None` when no line is that old, so nothing is carried.
+#[must_use]
+pub fn trim_recorded(text: &str, before: jiff::Timestamp) -> Option<String> {
+    let kept: String = text
+        .lines()
+        .filter_map(super::handback::recording::RecordLine::parse)
+        .filter(|line| line.when < before)
+        .map(|line| line.render())
+        .collect();
+    (!kept.is_empty()).then_some(kept)
+}
+
 #[cfg(test)]
 #[path = "continuation/tests.rs"]
 mod tests;

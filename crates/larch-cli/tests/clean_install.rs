@@ -1736,6 +1736,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "continuation",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-continuation-read",
+        "implement-epic",
+        "continuation-read",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-finish",
         "implement-epic",
         "finish",

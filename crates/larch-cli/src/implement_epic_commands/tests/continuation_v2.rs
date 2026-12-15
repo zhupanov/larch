@@ -93,7 +93,7 @@ mod continuation_v2_tests {
         fs::write(&outside, text).expect("outside");
         assert!(
             steps::continuation(&FileArgs {
-                run: run.dir.clone(),
+                run: run.dir,
                 file: outside,
             })
             .is_ok()

@@ -9,6 +9,7 @@
 
 pub mod binding;
 mod bindings;
+mod carrying;
 mod checkpoint;
 mod cleaning;
 mod clone;
@@ -182,6 +183,10 @@ pub enum ImplementEpicCommand {
     WaitingSettle(WaitingSettleArgs),
     /// Check a continuation's form and keep it (section 20).
     Continuation(FileArgs),
+    /// Carry the step files a protocol-2 continuation names and print
+    /// `ahead` hand-backs (section 20).
+    #[command(name = "continuation-read")]
+    ContinuationRead(ContinuationReadArgs),
     /// Close the epic when everything is done and write the summary (section 20).
     Finish(FileArgs),
     /// Start the next session of the loop (section 19).
@@ -262,6 +267,14 @@ pub struct FileArgs {
     run: PathBuf,
     #[arg(long)]
     file: PathBuf,
+}
+
+#[derive(Args)]
+pub struct ContinuationReadArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -890,6 +903,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
         C::WaitingSettle(args) => steps::waiting_settle(&args),
         C::Continuation(args) => steps::continuation(&args),
+        C::ContinuationRead(args) => carrying::read(&args.run, args.file.as_deref()),
         C::Finish(args) => checkpoint::finish(&args),
         C::LoopStart(args) => looping::start(&args),
         C::LoopEnd(args) => looping::end(&args),

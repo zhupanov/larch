@@ -94,3 +94,42 @@ fn step_files_are_named_by_their_whole_path() {
     }
     assert_eq!(paths("an epic.patch-free line, a patch."), Ok(Vec::new()));
 }
+
+#[test]
+fn some_files_are_never_carried() {
+    for name in [
+        ".tmp",
+        "landing.lock",
+        "deadline",
+        "stopped",
+        "carried",
+        "cli-usage.tsv",
+        "lift-123",
+        "binding",
+        "grant.tsv",
+        "pid",
+        "owner.pid",
+    ] {
+        assert!(never_carried(name), "{name}");
+    }
+    for name in ["handback.md", "fix.patch", "log.md", "recorded.tsv"] {
+        assert!(!never_carried(name), "{name}");
+    }
+}
+
+#[test]
+fn the_replay_record_is_trimmed_to_the_epic_copy() {
+    let line = |when: &str| format!("abc/3\t/x/handback.md\tagreed\t{when}\n");
+    let text = format!(
+        "{}{}",
+        line("2026-12-15T09:00:00.000000000Z"),
+        line("2026-12-15T10:00:00.000000000Z")
+    );
+    let before: jiff::Timestamp = "2026-12-15T09:30:00Z".parse().expect("time");
+    assert_eq!(
+        trim_recorded(&text, before),
+        Some(line("2026-12-15T09:00:00.000000000Z"))
+    );
+    let early: jiff::Timestamp = "2026-12-15T08:00:00Z".parse().expect("time");
+    assert_eq!(trim_recorded(&text, early), None);
+}
