@@ -3,6 +3,8 @@ mod handback_v2_tests {
     use super::super::*;
     use crate::implement_epic::{
         brief::{Phase, RoundWork},
+        handback::recording::{self, Move},
+        ops::RunLists,
         table::{Step, StepKind},
         timeline::Level,
     };
@@ -92,6 +94,24 @@ mod handback_v2_tests {
         }
     }
 
+    /// Record `parsed` as `record` does with every forge call made: its
+    /// moves in order, then what adds. Nothing changes on a fault.
+    fn record(
+        table: &mut StateTable,
+        lists: &mut RunLists,
+        parsed: &OwnerHandbackV2,
+    ) -> Result<Vec<String>, String> {
+        let prepared = prepare(table, parsed)?;
+        let (mut copy, mut copy_lists) = (table.clone(), lists.clone());
+        for next in recording::moves(&prepared) {
+            recording::make(&mut copy, &mut copy_lists, &prepared, &next)?;
+        }
+        let lines = recording::finish(&mut copy, &mut copy_lists, &prepared)?;
+        *table = copy;
+        *lists = copy_lists;
+        Ok(lines)
+    }
+
     fn refused(text: &str) -> String {
         parse_owner_v2(text, "7b").expect_err("refused")
     }
@@ -124,8 +144,8 @@ mod handback_v2_tests {
         );
         let mut table = table(StepState::Doing, Some("o/r#1"));
         let mut lists = lists();
-        let recorded = record_owner_v2(&mut table, &mut lists, &parsed, "t").expect("record");
-        assert_eq!(recorded.lines, ["next agreed"]);
+        let recorded = record(&mut table, &mut lists, &parsed).expect("record");
+        assert_eq!(recorded, ["next agreed"]);
         let step = table.get("7b").expect("step");
         assert_eq!(step.state, StepState::Agreed);
         assert_eq!(
@@ -145,7 +165,7 @@ mod handback_v2_tests {
         for (state, wanted) in [(None, None), (Some(2), Some(2))] {
             let mut table = table(StepState::Doing, Some("o/r#1"));
             table.get_mut("7b").expect("step").decided_alone = state;
-            record_owner_v2(&mut table, &mut lists(), &parsed, "t").expect("record");
+            record(&mut table, &mut lists(), &parsed).expect("record");
             assert_eq!(table.get("7b").expect("step").decided_alone, wanted);
         }
     }
@@ -234,22 +254,22 @@ mod handback_v2_tests {
         };
         for (mr, kept) in [("o/r#10,o/r#11", OTHER_HEAD), ("o/r#11,o/r#10", THIRD_HEAD)] {
             let mut table = row(&["o/r#10", "o/r#11"], &[OTHER_HEAD, THIRD_HEAD]);
-            record_owner_v2(&mut table, &mut lists(), &staged(mr), "t").expect("record");
+            record(&mut table, &mut lists(), &staged(mr)).expect("record");
             assert_eq!(table.get("7b").expect("step").head, [kept, HEAD], "{mr}");
         }
         // A stacked PR added since the last record, the first merged.
         let mut table = row(&["o/r#10"], &[OTHER_HEAD]);
-        record_owner_v2(&mut table, &mut lists(), &parsed, "t").expect("record");
+        record(&mut table, &mut lists(), &parsed).expect("record");
         assert_eq!(table.get("7b").expect("step").head, [OTHER_HEAD, HEAD]);
         // Another PR's head is never kept.
         let mut table = row(&["o/r#10", "o/r#11"], &[OTHER_HEAD, THIRD_HEAD]);
         assert_eq!(
-            record_owner_v2(&mut table, &mut lists(), &staged("o/r#12,o/r#11"), "t"),
+            record(&mut table, &mut lists(), &staged("o/r#12,o/r#11")),
             Err("head - for o/r#12: the step's row has no head of it to keep".to_owned())
         );
         let mut bare = self::table(StepState::Doing, Some("o/r#1"));
         assert_eq!(
-            record_owner_v2(&mut bare, &mut lists(), &parsed, "t"),
+            record(&mut bare, &mut lists(), &parsed),
             Err("head - for o/r#10: the step's row has no head of it to keep".to_owned())
         );
     }
@@ -295,11 +315,11 @@ mod handback_v2_tests {
         let parsed =
             parse_owner_v2(&handback("agreed", &[("blocking", "-")]), "7b").expect("valid");
         let mut review = table(StepState::Review, Some("o/r#1"));
-        record_owner_v2(&mut review, &mut lists(), &parsed, "t").expect("record");
+        record(&mut review, &mut lists(), &parsed).expect("record");
         assert_eq!(review.get("7b").expect("step").state, StepState::Agreed);
         let mut doing = table(StepState::Doing, Some("o/r#1"));
         let before = doing.clone();
-        let fault = record_owner_v2(&mut doing, &mut lists(), &parsed, "t").expect_err("refused");
+        let fault = record(&mut doing, &mut lists(), &parsed).expect_err("refused");
         assert!(
             fault.starts_with("blocking - is for a step already in review"),
             "{fault}"
@@ -381,16 +401,20 @@ mod handback_v2_tests {
             "7b",
         )
         .expect("valid");
-        let mut table = table(StepState::Doing, Some("o/r#1"));
-        let recorded = record_owner_v2(&mut table, &mut lists(), &parsed, "t").expect("record");
-        assert_eq!(table.get("7b").expect("step").state, StepState::Done);
-        let (why, effect) = recorded.done.expect("done");
-        assert_eq!(why, "nothing to change");
+        let why = "nothing to change".to_owned();
         assert_eq!(
-            effect.child.map(|(issue, _)| issue).as_deref(),
-            Some("o/r#1")
+            recording::moves(&parsed),
+            [
+                Move::Fields,
+                Move::LogWhy(why.clone()),
+                Move::Note,
+                Move::Status,
+                Move::Done(why),
+            ]
         );
-        assert_eq!(recorded.already_done, None);
+        let mut table = table(StepState::Doing, Some("o/r#1"));
+        record(&mut table, &mut lists(), &parsed).expect("record");
+        assert_eq!(table.get("7b").expect("step").state, StepState::Done);
     }
 
     #[test]
@@ -413,7 +437,7 @@ mod handback_v2_tests {
         assert_eq!(parsed.left.as_deref(), Some("the docs part"));
         let mut table = table(StepState::Doing, None);
         assert_eq!(
-            record_owner_v2(&mut table, &mut lists(), &parsed, "t"),
+            record(&mut table, &mut lists(), &parsed),
             Err("`7b` has no issue: give `left: none`".to_owned())
         );
         assert!(
@@ -432,13 +456,13 @@ mod handback_v2_tests {
         table.get_mut("7b").expect("step").note = "Risk: hard, the parser".to_owned();
         let before = table.clone();
         assert_eq!(
-            record_owner_v2(&mut table, &mut lists(), &easy, "t"),
+            record(&mut table, &mut lists(), &easy),
             Err("\"risk: easy one line\": the step's note `Risk: hard, the parser` says `Risk: hard`: log `hard` or higher, not `easy`".to_owned())
         );
         assert_eq!(table, before);
         let hard = parse_owner_v2(&handback("agreed", &[("risk", "hard the parser")]), "7b")
             .expect("valid");
-        record_owner_v2(&mut table, &mut lists(), &hard, "t").expect("record");
+        record(&mut table, &mut lists(), &hard).expect("record");
     }
 
     #[test]

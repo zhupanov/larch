@@ -27,6 +27,7 @@ use larch_core::implement_epic::{
         measure, prices_read_line, render_agents, render_checkpoints, render_drains, render_rows,
         render_session, thin, transcript_line, tripwire,
     },
+    draft,
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
     landing::lock_pid,
@@ -102,10 +103,7 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         let run = Run { dir: dir.clone() };
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
-        run.write("protocol", &format!("{}\n", args.protocol))?;
-        if let Some(path) = &transcript {
-            run.write("transcript", &format!("{}\n", path.display()))?;
-        }
+        write_protocol(&run, args.protocol, transcript.as_deref(), &body)?;
         if args.loop_dir.is_some() {
             run.write("epic.md", &view.body)?;
         }
@@ -181,6 +179,24 @@ pub fn claim_run_dir(parent: &std::path::Path, name: &str) -> Result<std::path::
         }
     }
     Err(format!("no free run directory for {name}"))
+}
+
+/// The run's protocol and, under protocol 2, the epic body's `Parallel:`
+/// lines and the loop driver's transcript.
+fn write_protocol(
+    run: &Run,
+    protocol: u8,
+    transcript: Option<&std::path::Path>,
+    body: &str,
+) -> Result<(), String> {
+    run.write("protocol", &format!("{protocol}\n"))?;
+    if protocol == 2 {
+        run.write(draft::PARALLEL_TSV, &draft::render_parallel(body))?;
+    }
+    if let Some(path) = transcript {
+        run.write("transcript", &format!("{}\n", path.display()))?;
+    }
+    Ok(())
 }
 
 fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
@@ -1006,6 +1022,7 @@ pub async fn checkpoint_with(
     );
     if run.protocol()? == 2 {
         lines.push(waiting::waitlist_line(&run.waiting()?));
+        lines.extend(super::recording::unrecorded_lines(run, &run.table()?));
     } else {
         lines.extend(run.waiting()?.iter().map(waiting_line));
     }
@@ -1202,6 +1219,22 @@ fn under_way(run: &Run, step: &str) -> Result<bool, String> {
     }))
 }
 
+/// Whether a comment of the run's account on `target` carries `marker` as
+/// one of its lines.
+///
+/// # Errors
+/// Fails on a forge error reading the account or the comments.
+pub(super) async fn marked_by_run(
+    forge: &dyn RunForge,
+    target: &str,
+    marker: &str,
+) -> Result<bool, larch_core::implement_epic::forge::Failure> {
+    let account = forge.current_user().await?;
+    Ok(forge.comments(target).await?.iter().any(|comment| {
+        comment.author == account.login && comment.body.lines().any(|line| line == marker)
+    }))
+}
+
 /// Record that the forge refused found `issue` as a child for its limit of
 /// children, and say so once on the epic. The comment goes first, so a sync
 /// that fails to post it tries the add, and the comment, again.
@@ -1211,19 +1244,9 @@ pub(super) async fn unadopt(
     epic: &str,
     issue: &str,
 ) -> Result<(), String> {
-    let account = forge
-        .current_user()
+    let posted = marked_by_run(forge, epic, &sync::unadopted_marker(issue))
         .await
         .map_err(|error| error.to_string())?;
-    let marker = sync::unadopted_marker(issue);
-    let posted = forge
-        .comments(epic)
-        .await
-        .map_err(|error| error.to_string())?
-        .iter()
-        .any(|comment| {
-            comment.author == account.login && comment.body.lines().any(|line| line == marker)
-        });
     if !posted {
         forge
             .post_comment(epic, &sync::unadopted_comment(issue))

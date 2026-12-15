@@ -560,6 +560,47 @@ mod audit_tests {
     }
 
     #[test]
+    fn a_timeline_with_round_records_reads_without_fault() {
+        let records: &[(&str, &str)] = &[
+            ("own 1", "new"),
+            (
+                "note",
+                "findings 1: 1 codex,cursor fix blocking accepted; 2 cursor drop - agreed-1",
+            ),
+            ("note", "findings 2: none codex,cursor"),
+            ("note", "panel 4: 3 fix not-blocking tie"),
+            (
+                "note",
+                "checked 3: 1 fixed settled; 2 - open; 5 new cursor blocking",
+            ),
+        ];
+        let mut comments = Vec::new();
+        post(&mut comments, K1, &blocks(K1, 1, &[("s1", records)], &[]));
+        let sessions = parse_sessions(&gather(&comments));
+        assert!(sessions[0].faults.is_empty(), "{:?}", sessions[0].faults);
+        let timeline = sessions[0].timeline.as_ref().expect("timeline");
+        for entry in timeline {
+            assert!(entry.form().is_ok(), "{entry:?}");
+        }
+        assert_eq!(
+            timeline
+                .iter()
+                .filter(|entry| matches!(
+                    entry.form(),
+                    Ok(Some(
+                        crate::implement_epic::timeline::Text::Findings(_)
+                            | crate::implement_epic::timeline::Text::Panel(_)
+                            | crate::implement_epic::timeline::Text::Checked(_)
+                    ))
+                ))
+                .count(),
+            4
+        );
+        let report = render(&comments, &facts(true));
+        assert!(report.contains("Faults: 0."), "{report}");
+    }
+
+    #[test]
     fn endings_follow_the_evidence() {
         let gathered = gather(&three_sessions());
         let sessions = parse_sessions(&gathered);
