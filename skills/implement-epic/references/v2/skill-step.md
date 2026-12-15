@@ -48,7 +48,7 @@ The helper, `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic reports --s
 
 ## If you are the step's first agent
 
-Run the skill to its final step. Gather after each sub-agent ends, and with `--wait` for the targets still working before you hand back. If you are ended early, hand back `finished: no` and `waiting for: <what>`.
+Run the skill to its final step. Gather after each sub-agent ends, and with `--wait` for the targets still working before you hand back.
 
 ## If you are a finish agent
 
@@ -75,3 +75,5 @@ issues: <issues | none>
 ```
 
 You may add `targets: <n>` and `follow-ups: <issue>=<kind>[,<issue>=<kind>...] | none`. Any other key, or a malformed value, is refused. `skill-record` reads each PR's state from the forge, so a PR you call merged that is still open waits.
+
+If you are ended early, hand back `finished: no` and `waiting for: <what>`.

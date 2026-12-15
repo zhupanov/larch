@@ -574,6 +574,10 @@ mod skill_reports_tests {
                 brief.contains("`<name>` with each `/` written `%2F`"),
                 "{brief}"
             );
+            assert!(
+                brief.contains("If you are ended early, hand back `finished: no`"),
+                "{brief}"
+            );
             assert!(!brief.contains("{{"), "{brief}");
         }
     }
