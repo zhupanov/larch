@@ -120,6 +120,50 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn default_branch_runs_and_jobs_follow_the_stricter_rule() {
+        let pushed = json!({"head_branch": "main", "event": "push", "run_attempt": 3});
+        assert!(default_branch_run(&pushed, "main"));
+        assert!(!default_branch_run(&pushed, "trunk"));
+        assert!(!default_branch_run(
+            &json!({"head_branch": "main", "event": "pull_request"}),
+            "main"
+        ));
+        assert!(!default_branch_run(
+            &json!({"head_branch": "v1", "event": "push"}),
+            "main"
+        ));
+        assert_eq!(run_retries(&pushed), 2);
+        assert_eq!(run_retries(&json!({"run_attempt": 1})), 0);
+        assert_eq!(run_retries(&json!({})), 0);
+        let setup = json!({"id": 4, "name": "build", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            default_job_check("ci", &setup, &[]).infra.as_deref(),
+            Some("system-failure")
+        );
+        let code = json!({"id": 1, "name": "t", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run tests", "conclusion": "failure"}
+        ]});
+        let lost = ["The runner has received a shutdown signal.".to_owned()];
+        assert_eq!(
+            job_check("ci", &code, &lost).infra.as_deref(),
+            Some("runner-lost")
+        );
+        assert_eq!(default_job_check("ci", &code, &lost).infra, None);
+        let unacquired = ["The job was not acquired by Runner of type hosted".to_owned()];
+        assert_eq!(
+            default_job_check("ci", &code, &unacquired).infra.as_deref(),
+            Some("system-failure")
+        );
+        let timed_out = json!({"id": 2, "name": "t", "status": "completed", "conclusion": "timed_out", "steps": [
+            {"name": "Set up job", "conclusion": "failure"}
+        ]});
+        assert_eq!(default_job_check("ci", &timed_out, &unacquired).infra, None);
+    }
+
+    #[test]
     fn actions_jobs_classify_infrastructure_narrowly() {
         let job = json!({
             "id": 9,

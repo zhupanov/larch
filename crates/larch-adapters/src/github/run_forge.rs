@@ -15,7 +15,7 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::EpicChildRef,
     implement_epic::{
-        ci::{Check, CheckState, Conclusion, github_infra, wall_seconds},
+        ci::{Check, CheckState, Conclusion, github_default_infra, github_infra, wall_seconds},
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
             Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
@@ -461,6 +461,34 @@ pub fn source_clone(pull: &Value) -> Result<SourceClone, Failure> {
 /// Map one Actions job to a check, classifying an infrastructure failure.
 #[must_use]
 pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
+    job_check_by(workflow, job, messages, false)
+}
+
+/// Map one job of the default branch's own run to a check (protocol 2's
+/// `post-merge`, rule 3): a failure is infrastructure only by
+/// [`github_default_infra`], so a lost runner or a `timed_out` job is not.
+#[must_use]
+pub fn default_job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
+    job_check_by(workflow, job, messages, true)
+}
+
+/// Whether a workflow run is the default branch's own (protocol 2's
+/// `post-merge`, rule 2): pushed to `branch`, never a pull request's run.
+#[must_use]
+pub fn default_branch_run(run: &Value, branch: &str) -> bool {
+    text(run, "head_branch") == branch && text(run, "event") == "push"
+}
+
+/// The retries a workflow run already lists: its `run_attempt` less one.
+#[must_use]
+pub fn run_retries(run: &Value) -> u32 {
+    run.get("run_attempt")
+        .and_then(Value::as_u64)
+        .and_then(|attempt| u32::try_from(attempt.saturating_sub(1)).ok())
+        .unwrap_or(0)
+}
+
+fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch: bool) -> Check {
     let conclusion = job
         .get("conclusion")
         .and_then(Value::as_str)
@@ -489,7 +517,18 @@ pub fn job_check(workflow: &str, job: &Value, messages: &[String]) -> Check {
         })
     });
     let infra = matches!(state, CheckState::Done(conclusion) if !conclusion.passed())
-        .then(|| github_infra(failed_name.as_deref(), ran_before, messages))
+        .then(|| {
+            if default_branch {
+                github_default_infra(
+                    failed_name.as_deref(),
+                    ran_before,
+                    messages,
+                    conclusion == Some(Conclusion::TimedOut),
+                )
+            } else {
+                github_infra(failed_name.as_deref(), ran_before, messages)
+            }
+        })
         .flatten()
         .map(str::to_owned);
     Check {
@@ -877,8 +916,34 @@ impl<'a> GitHubRunForge<'a> {
     }
 
     async fn all_checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
+        Ok(self.checks_on(project, sha, false).await?.0)
+    }
+
+    /// The default branch's own CI on `sha` (protocol 2's `post-merge`,
+    /// rule 2): the jobs of the commit's runs pushed to the default branch,
+    /// classified by the default-branch rule, plus the commit's statuses;
+    /// and each job label's retries the runs already list.
+    ///
+    /// # Errors
+    /// A failed read.
+    pub async fn default_branch_checks(
+        &self,
+        project: &str,
+        sha: &str,
+    ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
+        self.checks_on(project, sha, true).await
+    }
+
+    async fn checks_on(
+        &self,
+        project: &str,
+        sha: &str,
+        default_branch: bool,
+    ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
         let (repository, value) = self.repo(project).await?;
+        let base = text(&value, "default_branch");
         let mut checks = Vec::new();
+        let mut retries = BTreeMap::new();
         for run in self
             .pages(
                 &route(&repository, &format!("actions/runs?head_sha={sha}")),
@@ -886,6 +951,9 @@ impl<'a> GitHubRunForge<'a> {
             )
             .await?
         {
+            if default_branch && !default_branch_run(&run, &base) {
+                continue;
+            }
             let workflow = text(&run, "name");
             let id = run.get("id").and_then(Value::as_u64).unwrap_or(0);
             if text(&run, "status") == "waiting" {
@@ -916,7 +984,15 @@ impl<'a> GitHubRunForge<'a> {
                 } else {
                     Vec::new()
                 };
-                checks.push(job_check(&workflow, &job, &messages));
+                let check = if default_branch {
+                    let check = default_job_check(&workflow, &job, &messages);
+                    let entry = retries.entry(check.label()).or_insert(0);
+                    *entry = (*entry).max(run_retries(&run));
+                    check
+                } else {
+                    job_check(&workflow, &job, &messages)
+                };
+                checks.push(check);
             }
         }
         for status in self
@@ -929,10 +1005,9 @@ impl<'a> GitHubRunForge<'a> {
         {
             checks.push(status_check(status));
         }
-        let base = text(&value, "default_branch");
         let required = self.required_checks(&repository, &base).await;
         mark_required(&mut checks, &required);
-        Ok(checks)
+        Ok((checks, retries))
     }
 
     async fn durations(
