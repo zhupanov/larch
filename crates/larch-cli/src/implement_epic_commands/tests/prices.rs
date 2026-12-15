@@ -211,6 +211,37 @@ mod prices_tests {
         }
     }
 
+    /// Protocol 2: a drain record's line survives later checkpoints
+    /// unchanged; an empty record gives no drain line.
+    #[test]
+    fn protocol_two_drain_line_is_kept_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, Some(2));
+            let dir = transcripts(&world, "claude-haiku-5-5");
+            world.run.write("draining", "\n").expect("empty record");
+            assert_eq!(noted(&world, &dir, false, None), Ok(0));
+            let costs = costs_comment(&world, n.epic).expect("costs comment");
+            assert!(!costs.contains("table drains"), "{costs}");
+            world
+                .run
+                .write("draining", "2026-01-01T00:02:00Z\t210000\n")
+                .expect("record");
+            for _ in 0..3 {
+                assert_eq!(noted(&world, &dir, false, None), Ok(0));
+                let costs = costs_comment(&world, n.epic).expect("costs comment");
+                assert!(
+                    costs.contains("\ntable drains\nsession\ttime\tcontext\n"),
+                    "{costs}"
+                );
+                assert!(
+                    costs.contains(".1\t2026-01-01T00:02:00Z\t210000\n"),
+                    "{costs}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn protocol_one_prices_as_version_58() {
         for (kind, protocol) in [(ForgeKind::GitHub, None), (ForgeKind::GitLab, Some(1))] {
