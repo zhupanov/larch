@@ -15,12 +15,12 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::EpicChildRef,
     implement_epic::{
-        ci::{Check, CheckState, Conclusion, github_infra},
+        ci::{Check, CheckState, Conclusion, github_infra, wall_seconds},
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-            Comment, EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
-            RebaseResult, RebaseWait, RepoSettings, Review, ReviewKind, SourceClone, SquashPolicy,
-            UpdateResult, cached_account,
+            Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
+            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Review, ReviewKind,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -1066,13 +1066,12 @@ impl GitHubRunForge<'_> {
             }
             Err(error) => return Err(failure(FailureKind::Other, error.to_string())),
         };
-        match owner
-            .apply(self.cancellation, &AUTHORIZATION, &request)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) => Err(failure(FailureKind::Rejected, error.to_string())),
-        }
+        larch_core::implement_epic::forge::body_write_outcome(owner.apply(
+            self.cancellation,
+            &AUTHORIZATION,
+            &request,
+        ))
+        .await
     }
 
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {
@@ -1467,6 +1466,57 @@ impl GitHubRunForge<'_> {
 
     async fn checks(&self, project: &str, sha: &str) -> Result<Vec<Check>, Failure> {
         self.all_checks(project, sha).await
+    }
+
+    /// The gating CI is the check runs and statuses on the head; GitHub
+    /// never answers `NotYet`.
+    async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
+        let (project, _) = reference_parts(change, '#').ok_or_else(|| {
+            failure(
+                FailureKind::Rejected,
+                format!("`{change}` is no GitHub reference"),
+            )
+        })?;
+        let checks = self.all_checks(project, head).await?;
+        if checks.is_empty() {
+            return Ok(Gate::Absent);
+        }
+        let seconds = Some(wall_seconds(&checks));
+        Ok(Gate::Ours {
+            checks,
+            url: None,
+            seconds,
+            project: None,
+        })
+    }
+
+    /// GitHub's `none` rule reads no configuration.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn ci_configured(
+        &self,
+        _project: &str,
+        _sha: &str,
+    ) -> impl Future<Output = Result<bool, Failure>> + use<> {
+        std::future::ready(Ok(true))
+    }
+
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn ci_pipelines(
+        &self,
+        _change: &str,
+    ) -> impl Future<Output = Result<Vec<Pipeline>, Failure>> + use<> {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// GitHub has no call that runs a PR's checks in general:
+    /// `workflow_dispatch` works only for workflows that declare it, and a
+    /// rerun needs an earlier run.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls each operation as a method.
+    fn start_ci(
+        &self,
+        _change: &str,
+    ) -> impl Future<Output = Result<StartResult, Failure>> + use<> {
+        std::future::ready(Ok(StartResult::Unsupported))
     }
 
     async fn retry_job(&self, project: &str, job: &str) -> Result<(), Failure> {

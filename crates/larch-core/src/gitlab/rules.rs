@@ -481,6 +481,9 @@ mod tests {
             git_ref: Some(git_ref.to_owned()),
             status: GitLabCiStatus::Success,
             created_at: created_at.map(str::to_owned),
+            project_id: None,
+            duration: None,
+            web_url: None,
         }
     }
 

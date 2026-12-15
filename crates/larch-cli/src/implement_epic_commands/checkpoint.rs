@@ -3,8 +3,9 @@
 
 use super::{
     CheckpointArgs, FileArgs, Outcome, Run, RunArgs, StartRunArgs, Verb,
-    binding::{normalize_epic, with_forge},
+    binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
+    locks::{EpicLocks, hold, lock_dir, unlock, write_line},
     read_file,
     steps::{add_question, epic_and_children, park, step_op},
     watching::{
@@ -18,7 +19,7 @@ use larch_core::implement_epic::{
     cost::{
         Pricing, context_line, measure, prices_read_line, render_rows, transcript_line, tripwire,
     },
-    forge::{ChangeState, Closer, ForgeKind, Mergeability, RunForge},
+    forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
     ops::Op,
     scheduler::waiting_line,
@@ -131,6 +132,7 @@ async fn compose_body(
     run: &Run,
     body: &str,
     epic_closed: bool,
+    writer: Option<&str>,
 ) -> Result<(String, Vec<String>, String), String> {
     let state = durable(run)?;
     let protocol = run.protocol()?;
@@ -172,11 +174,11 @@ async fn compose_body(
         changes.insert(0, "first checkpoint".to_owned());
     }
     let mut updated = blocks::write_block(&base, "plan", Some(&blocks::render_plan(&rows)))?;
-    updated = blocks::write_block(
-        &updated,
-        "state",
-        Some(&blocks::render_state_for(&state, protocol)),
-    )?;
+    let mut content = blocks::render_state_for(&state, protocol);
+    if let Some(line) = writer {
+        content = format!("{line}\n{content}");
+    }
+    updated = blocks::write_block(&updated, "state", Some(&content))?;
     let continuation = run.read("continue.md");
     let continuation_line = if epic_closed {
         updated = blocks::write_block(&updated, "continuation", None)?;
@@ -403,13 +405,151 @@ fn protocol_two_costs(
         .map(|why| format!("binding refused {why}"))
 }
 
-/// Run one checkpoint (section 17).
+fn check_cap(body: &str) -> Result<(), String> {
+    if body.chars().count() > limits::BODY_CAP {
+        return Err(format!(
+            "the body would pass {} characters",
+            limits::BODY_CAP
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a checkpoint behind a later session (protocol 2, rule 6): the
+/// state block's writer line, or a trusted per-session comment, names a
+/// session other than this one that started later.
+async fn guard(
+    forge: &dyn RunForge,
+    epic: &str,
+    body: &str,
+    key: &str,
+    started: &str,
+) -> Result<(), String> {
+    let writer =
+        blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content));
+    let keys: Vec<String> = forge
+        .comments(epic)
+        .await
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|comment| comment.trusted)
+        .filter_map(|comment| {
+            let first = comment.body.lines().next()?;
+            blocks::COMMENT_NAMES
+                .iter()
+                .find_map(|name| blocks::parse_marker(name, first))
+                .map(|(key, _)| key)
+        })
+        .collect();
+    match blocks::later_session(key, started, writer, &keys) {
+        Some((later, time)) => Err(format!(
+            "later session {later} started {time}: this session's state is behind it, so the epic is left as it is; end this session"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The refusal after five reads that each found the body changed.
+pub const CHANGED_FIVE_TIMES: &str = "the epic's description changed between the read and the write, 5 times: the epic is left as it is; run it again";
+
+/// Write the epic body under protocol 2 (rules 3 to 6): under the epic's
+/// write lock, each try reads the epic, runs the later-session guard,
+/// composes the body from that read, and writes it with the
+/// compare-before-write. A body changed since the read is made again on a
+/// new read, at most 5 reads; a write whose answer was lost is read back.
+async fn write_locked(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    settings: &larch_core::implement_epic::settings::Settings,
+    epic_closed: bool,
+) -> Result<(Vec<String>, String), String> {
+    let epic = run.epic();
+    let (_, key) = run.session();
+    let started = blocks::key_started(&key)
+        .ok_or_else(|| format!("the session key `{key}` does not begin with its start time"))?;
+    let locks = EpicLocks::new(
+        &lock_dir(settings, &run.dir),
+        forge.kind(),
+        &epic_host(&epic)?,
+        &epic,
+    );
+    let line = write_line("checkpoint", &epic, &key);
+    hold(pace, &locks.write, &line).await?;
+    let writer = blocks::writer_line(&key, &started);
+    let result = write_tries(forge, run, &epic, epic_closed, &key, &started, &writer).await;
+    unlock(&locks.write, &line);
+    result
+}
+
+async fn write_tries(
+    forge: &dyn RunForge,
+    run: &Run,
+    epic: &str,
+    epic_closed: bool,
+    key: &str,
+    started: &str,
+    writer: &str,
+) -> Result<(Vec<String>, String), String> {
+    let read = async || {
+        forge
+            .read_epic(epic)
+            .await
+            .map(|view| view.body)
+            .map_err(|error| error.to_string())
+    };
+    let mut before = read().await?;
+    for _ in 0..limits::EPIC_WRITE_TRIES {
+        guard(forge, epic, &before, key, started).await?;
+        let (body, changes, notes) =
+            compose_body(forge, run, &before, epic_closed, Some(writer)).await?;
+        check_cap(&body)?;
+        if body == before {
+            return Ok((changes, notes));
+        }
+        match forge.write_epic_body(epic, &before, &body).await {
+            Ok(()) => return Ok((changes, notes)),
+            Err(failure) if failure.kind == FailureKind::Conflict => before = read().await?,
+            Err(failure) if matches!(failure.kind, FailureKind::Timeout | FailureKind::Other) => {
+                // The answer was lost: the body tells whether the write went
+                // through; otherwise the try is made again on what is there.
+                let now = read().await?;
+                if now == body {
+                    return Ok((changes, notes));
+                }
+                before = now;
+            }
+            Err(failure) => return Err(failure.to_string()),
+        }
+    }
+    Err(CHANGED_FIVE_TIMES.to_owned())
+}
+
+/// Run one checkpoint (section 17) on the wall clock, as version 58's tests
+/// call it.
+///
+/// # Errors
+/// As [`checkpoint_with`].
+#[cfg(test)]
+pub async fn checkpoint(
+    forge: &dyn RunForge,
+    run: &Run,
+    transcripts: Option<&std::path::Path>,
+    late: bool,
+    epic_closed: bool,
+) -> Result<Outcome, String> {
+    checkpoint_with(forge, &Pace::real(), run, transcripts, late, epic_closed).await
+}
+
+/// Run one checkpoint (section 17), waiting for the epic's write lock on
+/// `pace` under protocol 2.
 ///
 /// # Errors
 /// Fails with nothing written when the epic cannot be read or the body
 /// cannot be written.
-pub async fn checkpoint(
+pub async fn checkpoint_with(
     forge: &dyn RunForge,
+    pace: &Pace,
     run: &Run,
     transcripts: Option<&std::path::Path>,
     late: bool,
@@ -419,23 +559,24 @@ pub async fn checkpoint(
     let epic = run.epic();
     let (_, key) = run.session();
     let (costs_text, price_lines, mut exit) = costs(run, &settings, transcripts, late);
-    let view = forge
-        .read_epic(&epic)
-        .await
-        .map_err(|error| error.to_string())?;
-    let (body, changes, notes) = compose_body(forge, run, &view.body, epic_closed).await?;
-    if body.chars().count() > limits::BODY_CAP {
-        return Err(format!(
-            "the body would pass {} characters",
-            limits::BODY_CAP
-        ));
-    }
-    if body != view.body {
-        forge
-            .write_epic_body(&epic, &view.body, &body)
+    let (changes, notes) = if run.protocol()? == 2 {
+        write_locked(forge, pace, run, &settings, epic_closed).await?
+    } else {
+        let view = forge
+            .read_epic(&epic)
             .await
             .map_err(|error| error.to_string())?;
-    }
+        let (body, changes, notes) =
+            compose_body(forge, run, &view.body, epic_closed, None).await?;
+        check_cap(&body)?;
+        if body != view.body {
+            forge
+                .write_epic_body(&epic, &view.body, &body)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        (changes, notes)
+    };
     let mut lines = vec![
         format!("checkpoint {} {epic}", utc_now()),
         blocks::steps_line(&run.table()?),
@@ -527,9 +668,10 @@ async fn plan_note(
 
 pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    with_forge(&run.epic(), async |forge, _| {
-        checkpoint(
+    with_forge(&run.epic(), async |forge, pace| {
+        checkpoint_with(
             forge,
+            pace,
             &run,
             args.transcripts.as_deref(),
             args.late,

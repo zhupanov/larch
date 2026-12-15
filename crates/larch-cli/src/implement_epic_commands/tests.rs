@@ -5,7 +5,9 @@ mod cleanup;
 mod clone;
 mod dry_run;
 mod epic_homes;
+mod epic_locks;
 mod forge_rules;
+mod gating;
 mod landing_rules;
 mod merge_in;
 mod prices;
@@ -127,6 +129,7 @@ impl World {
         ));
         let dir = scratch.path().join("run");
         std::fs::create_dir_all(dir.join("steps")).expect("run dir");
+        super::locks::set_test_locks(Some(scratch.path().join("locks")));
         let run = Run { dir };
         run.write("epic", &format!("{epic}\n")).expect("epic");
         run.write("session", "1 20260101T000000Z\n")
@@ -165,6 +168,7 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         set_test_forge(None);
+        super::locks::set_test_locks(None);
         set_test_env(None);
     }
 }

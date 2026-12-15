@@ -212,6 +212,75 @@ pub fn render_state_for(state: &DurableState, protocol: u8) -> String {
     }
 }
 
+/// The state block's hidden writer line under protocol 2: the session that
+/// wrote the block, and when its run started (`YYYY-MM-DDTHH:MM:SSZ`).
+#[must_use]
+pub fn writer_line(key: &str, started: &str) -> String {
+    format!("<!-- implement-epic:writer {key} {started} -->")
+}
+
+/// The session key and start a `state` block's writer line names, if its
+/// first line is one.
+#[must_use]
+pub fn read_writer(content: &str) -> Option<(String, String)> {
+    let first = content
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let inner = first
+        .strip_prefix("<!-- implement-epic:writer ")?
+        .strip_suffix(" -->")?;
+    let (key, started) = inner.split_once(' ')?;
+    let compact = started.replace(['-', ':'], "");
+    (!key.is_empty() && started.len() == 20 && key_started(&compact).as_deref() == Some(started))
+        .then(|| (key.to_owned(), started.to_owned()))
+}
+
+/// When the session of `key` started, if the key begins with its start time
+/// (`YYYYMMDDTHHMMSSZ`): as `YYYY-MM-DDTHH:MM:SSZ`.
+#[must_use]
+pub fn key_started(key: &str) -> Option<String> {
+    let stamp = key.get(..16)?.as_bytes();
+    let digits = |range: std::ops::Range<usize>| stamp[range].iter().all(u8::is_ascii_digit);
+    if !(digits(0..8) && stamp[8] == b'T' && digits(9..15) && stamp[15] == b'Z') {
+        return None;
+    }
+    let text = |range: std::ops::Range<usize>| String::from_utf8_lossy(&stamp[range]).into_owned();
+    Some(format!(
+        "{}-{}-{}T{}:{}:{}Z",
+        text(0..4),
+        text(4..6),
+        text(6..8),
+        text(9..11),
+        text(11..13),
+        text(13..15)
+    ))
+}
+
+/// The later-session guard (protocol 2): the latest later session.
+///
+/// It is the session other than the session of `key` whose start is
+/// strictly later than `started`, among the state block's writer line and
+/// the session keys of trusted per-session comments. Comment keys that
+/// don't begin with a start time are ignored.
+#[must_use]
+pub fn later_session(
+    key: &str,
+    started: &str,
+    writer: Option<(String, String)>,
+    comment_keys: &[String],
+) -> Option<(String, String)> {
+    writer
+        .into_iter()
+        .chain(
+            comment_keys
+                .iter()
+                .filter_map(|other| key_started(other).map(|time| (other.clone(), time))),
+        )
+        .filter(|(other, time)| other != key && time.as_str() > started)
+        .max_by(|left, right| left.1.cmp(&right.1))
+}
+
 /// The protocol a `state` block's records were written under: its first line
 /// past any hidden marker line, `Protocol: <n>`, or 1 without one.
 ///

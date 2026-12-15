@@ -427,12 +427,50 @@ pub struct GitLabLinkedIssue {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct GitLabPipeline {
     pub id: u64,
+    /// Empty when GitLab gives no SHA.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub sha: String,
     #[serde(rename = "ref", default)]
     pub git_ref: Option<String>,
     pub status: GitLabCiStatus,
     #[serde(default)]
     pub created_at: Option<String>,
+    /// The project the pipeline runs in, when GitLab names one.
+    #[serde(default)]
+    pub project_id: Option<u64>,
+    /// The jobs' running time in whole seconds, the queue left out.
+    #[serde(default, deserialize_with = "whole_seconds")]
+    pub duration: Option<u64>,
+    #[serde(default)]
+    pub web_url: Option<String>,
+}
+
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Seconds GitLab may give as an integer or a fraction; a negative or
+/// non-finite value is none.
+fn whole_seconds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    let Some(number) = Option::<serde_json::Number>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    Ok(number.as_u64().or_else(|| {
+        let seconds = number.as_f64()?.trunc();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // Checked finite, non-negative and within u64 just before.
+        (seconds.is_finite() && (0.0..1.8e19).contains(&seconds)).then_some(seconds as u64)
+    }))
+}
+
+/// `GET projects/:id/repository/commits/:sha`: the parents GitLab lists.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct GitLabCommit {
+    pub id: String,
+    #[serde(default)]
+    pub parent_ids: Option<Vec<String>>,
 }
 
 /// A merge request's `diff_refs`.
