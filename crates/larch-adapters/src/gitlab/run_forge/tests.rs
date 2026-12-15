@@ -37,6 +37,13 @@ mod gitlab_run_forge_tests {
         );
         assert_eq!(default_job_infra(&system, Some(&began)), None);
         assert_eq!(default_job_infra(&system, None), None);
+        assert_eq!(default_job_infra(&system, Some("")), None);
+        let unknown = format!(
+            "{}{}ERROR: Job failed: exit code 1\n",
+            section("start", "custom_setup"),
+            section("end", "custom_setup"),
+        );
+        assert_eq!(default_job_infra(&system, Some(&unknown)), None);
         let timeout = job("failed", Some("stuck_or_timeout_failure"), false);
         assert_eq!(default_job_infra(&timeout, Some(&stopped)), None);
         let script = job("failed", Some("script_failure"), false);

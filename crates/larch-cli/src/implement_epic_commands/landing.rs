@@ -13,8 +13,8 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
-        Approvals, ChangeRequest, ChangeState, FailureKind, ForgeKind, MergeResult, Mergeability,
-        RunForge, RunFuture, UpdateResult,
+        Approvals, ChangeRequest, ChangeState, DefaultCi, FailureKind, ForgeKind, MergeResult,
+        Mergeability, RunForge, RunFuture, UpdateResult,
     },
     landing::{
         Outcome as Landing, SETTLE_POLL_SECONDS, Settle, lock_line, lock_name, merge_methods,
@@ -1202,7 +1202,7 @@ pub async fn post_merge_v2(
     let branch = settings.default_branch.clone();
     let mut own: BTreeMap<String, u32> = BTreeMap::new();
     let mut new_jobs: Vec<String> = Vec::new();
-    let (verdict, read) = loop {
+    let (verdict, read, retries) = loop {
         let read = patient(pace, limit_at, "default-branch CI", &mut notes, || {
             forge.default_ci(project, commit, &branch)
         })
@@ -1225,7 +1225,7 @@ pub async fn post_merge_v2(
             settings.requires_checks,
         );
         let unsettled = match look {
-            ci::Look::Final(verdict) => break (verdict, read),
+            ci::Look::Final(verdict) => break (verdict, read, retries),
             ci::Look::Wait(why) => why,
             ci::Look::Retry(jobs) => {
                 let mut refused = false;
@@ -1250,7 +1250,7 @@ pub async fn post_merge_v2(
                     }
                 }
                 if refused {
-                    break (CiVerdict::Red, read);
+                    break (CiVerdict::Red, read, retries);
                 }
                 ci::Unsettled::RetriedOpen
             }
@@ -1261,6 +1261,33 @@ pub async fn post_merge_v2(
         }
         pace.sleep(limits::CI_POLL_SECONDS).await;
     };
+    let (status, url) = status_and_url(verdict, &read);
+    let fetches: Vec<&ci::Check> = read
+        .checks
+        .iter()
+        .filter(|check| verdict == CiVerdict::Red && ci::diagnosable(check, &retries))
+        .collect();
+    let diagnosed = diagnosed(
+        forge,
+        pace,
+        limit_at,
+        &mut notes,
+        (project, commit, &branch),
+        &fetches,
+    )
+    .await?;
+    let mut lines = ci::post_merge_lines(verdict, status, url, &read.checks, &diagnosed);
+    let tags = patient(pace, limit_at, "tags", &mut notes, || {
+        forge.commit_tags(project, commit)
+    })
+    .await?;
+    lines.extend(tags.into_iter().map(|tag| format!("tag {tag}")));
+    Ok(Outcome::ok(lines))
+}
+
+/// The `pipeline` line's status and page: the pipeline's own (GitLab), else
+/// the verdict's word and the first check's page (GitHub).
+fn status_and_url(verdict: CiVerdict, read: &DefaultCi) -> (&str, &str) {
     let status = if read.status.is_empty() {
         match verdict {
             CiVerdict::Green => "success",
@@ -1276,13 +1303,41 @@ pub async fn post_merge_v2(
     } else {
         read.url.as_str()
     };
-    let mut lines = ci::post_merge_lines(verdict, status, url, &read.checks, &[]);
-    let tags = patient(pace, limit_at, "tags", &mut notes, || {
-        forge.commit_tags(project, commit)
+    (status, url)
+}
+
+/// Rule 6's `diagnosed` lines of a red default branch, as `(job id, what)`:
+/// for each failed repository fetch in `fetches`, what the landed change's
+/// files and the job's checkout error say most likely caused it. The files
+/// are read once, and only when there is a fetch to diagnose.
+async fn diagnosed(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    limit_at: i64,
+    notes: &mut Vec<String>,
+    (project, commit, branch): (&str, &str, &str),
+    fetches: &[&ci::Check],
+) -> Result<Vec<(String, String)>, String> {
+    if fetches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files = patient(pace, limit_at, "landed files", notes, || {
+        forge.landed_files(project, commit, branch)
     })
     .await?;
-    lines.extend(tags.into_iter().map(|tag| format!("tag {tag}")));
-    Ok(Outcome::ok(lines))
+    let gitlab = forge.kind() == ForgeKind::GitLab;
+    let mut lines = Vec::new();
+    for check in fetches {
+        let error = patient(pace, limit_at, "checkout error", notes, || {
+            forge.checkout_error(project, &check.job)
+        })
+        .await?;
+        lines.push((
+            check.job.clone(),
+            ci::diagnose(&files, error.as_deref(), gitlab),
+        ));
+    }
+    Ok(lines)
 }
 
 pub fn post_merge_verb(args: &PostMergeArgs) -> Verb {

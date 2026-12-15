@@ -4,9 +4,12 @@
 #[cfg(test)]
 mod post_merge_v2_tests {
     use super::super::{World, block_on, check, names};
-    use crate::implement_epic_commands::{Outcome, landing::post_merge_v2};
+    use crate::implement_epic_commands::{
+        Outcome, PostMergeArgs,
+        landing::{post_merge_v2, post_merge_verb},
+    };
     use larch_core::implement_epic::{
-        ci::{Check, CheckState, Conclusion},
+        ci::{ChangedFile, Check, CheckState, Conclusion},
         forge::{DefaultCi, ForgeKind},
     };
     use std::collections::{BTreeMap, VecDeque};
@@ -230,5 +233,190 @@ mod post_merge_v2_tests {
             .fail_times
             .insert("default_ci".to_owned(), 5);
         assert!(wait(&world, &project).0.is_err());
+    }
+
+    fn exhausted_fetch(world: &World, project: &str) {
+        script(
+            world,
+            project,
+            vec![read(
+                "failed",
+                vec![infra("build", "get_sources_failure")],
+                &[("ci/build", 2)],
+            )],
+        );
+    }
+
+    fn diagnosed(world: &World, project: &str) -> Vec<String> {
+        let outcome = wait(world, project).0.expect("post-merge");
+        assert_eq!(outcome.lines[0], format!("pipeline red failed {URL}"));
+        outcome
+            .lines
+            .into_iter()
+            .filter(|line| line.starts_with("diagnosed "))
+            .collect()
+    }
+
+    #[test]
+    fn a_fetch_failure_whose_retries_ran_out_is_diagnosed() {
+        let (world, project) = world();
+        exhausted_fetch(&world, &project);
+        world.forge.state().landed_files.insert(
+            format!("{project}@{COMMIT}"),
+            vec![ChangedFile {
+                path: ".gitmodules".to_owned(),
+                patch: Some("@@ -1 +1 @@\n-a\n+b\n".to_owned()),
+                ..ChangedFile::default()
+            }],
+        );
+        assert_eq!(
+            diagnosed(&world, &project),
+            ["diagnosed build-1 ci/build the merge changes .gitmodules: the code's, likely"]
+        );
+
+        let (world, project) = self::world();
+        exhausted_fetch(&world, &project);
+        world.forge.state().checkout_errors.insert(
+            format!("{project}#build-1"),
+            "fatal: unable to access 'https://h/p.git/': Could not resolve host: h".to_owned(),
+        );
+        let lines = diagnosed(&world, &project);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("diagnosed build-1 ci/build the merge changes neither")
+                && lines[0].ends_with("Could not resolve host: h): the runner's"),
+            "{lines:?}"
+        );
+
+        let (world, project) = self::world();
+        exhausted_fetch(&world, &project);
+        let lines = diagnosed(&world, &project);
+        assert!(
+            lines[0].ends_with("the checkout error (none in its trace) tells neither the runner's nor the code's: undetermined"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_fetch_failure_out_of_retries_is_diagnosed() {
+        let (world, project) = world();
+        script(
+            &world,
+            &project,
+            vec![read(
+                "failed",
+                vec![
+                    infra("build", "get_sources_failure"),
+                    check("test", Conclusion::Failure),
+                ],
+                &[],
+            )],
+        );
+        assert_eq!(diagnosed(&world, &project), Vec::<String>::new());
+        let calls = world.forge.state().calls.clone();
+        assert!(
+            !calls.iter().any(|call| call.starts_with("retry")),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_bridge_beside_an_infrastructure_failure_blocks_the_retry() {
+        let (world, project) = world();
+        let bridge = Check {
+            workflow: "ship".to_owned(),
+            ..check("deploy", Conclusion::Failure)
+        };
+        script(
+            &world,
+            &project,
+            vec![read(
+                "failed",
+                vec![infra("build", "runner_system_failure"), bridge],
+                &[],
+            )],
+        );
+        let (result, emitted) = wait(&world, &project);
+        assert!(emitted.is_empty(), "{emitted:?}");
+        let outcome = result.expect("post-merge");
+        assert_eq!(
+            outcome.lines[1..],
+            [
+                "failed build-1 ci/build runner_system_failure https://ci/build",
+                "failed deploy-1 ship/deploy failure https://ci/deploy",
+            ]
+        );
+    }
+
+    fn verb(world: &World, project: &str, commit: &str) -> Result<Outcome, String> {
+        post_merge_verb(&PostMergeArgs {
+            run: world.run.dir.clone(),
+            project: project.to_owned(),
+            commit: commit.to_owned(),
+        })
+    }
+
+    #[test]
+    fn protocol_one_through_the_verb_waits_as_version_58_did() {
+        let (world, project) = world();
+        // The default branch's own pipeline is scripted too: protocol 1
+        // never reads it.
+        script(
+            &world,
+            &project,
+            vec![read(
+                "failed",
+                vec![infra("build", "runner_system_failure")],
+                &[],
+            )],
+        );
+        world.forge.script_checks(
+            &project,
+            COMMIT,
+            vec![vec![infra("build", "runner_system_failure")]],
+        );
+        let outcome = verb(&world, &project, COMMIT).expect("post-merge");
+        assert_eq!(
+            (outcome.code, outcome.lines),
+            (0, vec!["pipeline red failed https://ci/build".to_owned()])
+        );
+        let calls = world.forge.state().calls.clone();
+        assert!(
+            !calls.iter().any(|call| call.starts_with("retry")),
+            "{calls:?}"
+        );
+
+        let (world, project) = self::world();
+        let running = Check {
+            state: CheckState::Running,
+            ..check("build", Conclusion::Success)
+        };
+        world
+            .forge
+            .script_checks(&project, "abc1234", vec![vec![running]]);
+        let outcome = verb(&world, &project, "abc1234").expect("post-merge");
+        assert_eq!(
+            (outcome.code, outcome.lines),
+            (0, vec!["pipeline timeout - abc1234".to_owned()]),
+            "protocol 1 takes a short commit and reads a timeout as a line"
+        );
+    }
+
+    #[test]
+    fn protocol_two_through_the_verb_wants_a_full_commit() {
+        let (world, project) = world();
+        world.run.write("protocol", "2\n").expect("protocol");
+        script(
+            &world,
+            &project,
+            vec![read(
+                "success",
+                vec![check("build", Conclusion::Success)],
+                &[],
+            )],
+        );
+        assert!(verb(&world, &project, "abc1234").is_err());
+        let outcome = verb(&world, &project, COMMIT).expect("post-merge");
+        assert_eq!(outcome.lines, [format!("pipeline green success {URL}")]);
     }
 }

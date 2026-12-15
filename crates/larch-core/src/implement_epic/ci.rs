@@ -732,8 +732,9 @@ fn hides_context(patch: &str) -> bool {
 ///
 /// The first `fatal:`,
 /// `error:` or `ERROR:` line of the fetch section, else any `fatal:` line,
-/// at most 200 characters. `section` is the fetch section's text when the
-/// caller found one (GitLab `get_sources`, GitHub the checkout step).
+/// any secret in it redacted, at most 200 characters. `section` is the fetch
+/// section's text when the caller found one (GitLab `get_sources`, GitHub the
+/// checkout step).
 #[must_use]
 pub fn checkout_error(section: Option<&str>, whole: &str) -> Option<String> {
     let first = |text: &str, starts: &[&str]| {
@@ -744,7 +745,13 @@ pub fn checkout_error(section: Option<&str>, whole: &str) -> Option<String> {
     section
         .and_then(|text| first(text, &["fatal:", "error:", "ERROR:"]))
         .or_else(|| first(whole, &["fatal:"]))
-        .map(|line| line.chars().take(200).collect())
+        .map(|line| {
+            crate::redact_secrets_only(&line)
+                .trim_end()
+                .chars()
+                .take(200)
+                .collect()
+        })
 }
 
 /// The text of the `name` section of a GitLab trace, between its start and
@@ -958,6 +965,19 @@ pub fn diagnose(files: &[ChangedFile], error: Option<&str>, gitlab: bool) -> Str
             line.unwrap_or("none in its trace")
         ),
     }
+}
+
+/// Whether a failed job of a red pipeline gets a `diagnosed` line (rule 6):
+/// its failure is a repository fetch (GitLab `get_sources_failure`, GitHub's
+/// checkout failure `source-fetch`) and its retries ran out.
+#[must_use]
+pub fn diagnosable(check: &Check, retries: &BTreeMap<String, u32>) -> bool {
+    check.failed()
+        && matches!(
+            check.infra.as_deref(),
+            Some("get_sources_failure" | "source-fetch")
+        )
+        && retries.get(&check.label()).copied().unwrap_or(0) >= limits::CI_INFRA_RETRIES
 }
 
 /// Why a protocol-2 `post-merge` wait is not yet settled (rule 7): what its
