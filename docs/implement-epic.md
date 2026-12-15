@@ -305,6 +305,44 @@ A part list has one line per comment, in the block the part came from:
 
 The comments a confirmed body lists are never edited or deleted before the next body is confirmed, so after any failure the epic reads as the last checkpoint left it. **Keep the part comments**: deleting or editing a listed one by hand makes the state unreadable. The forge calls behind this are `read_comment` (one comment of the epic by id, with its author) and `delete_comment` (GitHub's issue comment, GitLab's group epic note).
 
+### The operator's rules
+
+A rule the operator gives in conversation reaches only the session agent that runs, so `rule` (#9160) writes it into the epic's description, where the next session finds it. It is a new command, the same under both protocols; only protocol 2's session brief says when to use it.
+
+`larch implement-epic rule --epic <ref> --scope <scope> --question <q or -> [--date <YYYY-MM-DD>] [--file <path>]` takes the rule's text from `--file`, else from standard input. `--date` is today in UTC by default. It refuses, exit 1 with the epic unchanged: a date that is not `YYYY-MM-DD` with month `01` to `12` and day `01` to `31`; a scope that is blank, more than one line, or holds a tab or `|`; a question that is neither `-` nor one word of ASCII letters, digits, `_` and `-`; a rule with no line but blank ones; a file it can't read.
+
+**The entry.** The date, the scope and the question, then the rule's lines, each after `> ` (an empty line `>`), so that taking the quote off gives the rule back. Blank lines before the rule's first line and after its last are dropped.
+
+```text
+(2026-01-02, step s4, answering q3):
+
+> merge acme/widgets#12 by hand
+```
+
+With `--question -` the first line is `(2026-01-02, step s4):`.
+
+**Where it goes.** Under one `### The operator's rules` heading, outside every block larch writes (each `implement-epic` block and `/epic`'s record) and outside fenced code. A fenced line is never read as a heading or a block mark, and a fence the description ends inside runs to its end. When the section is there, the entry goes at its end, after one blank line: the section ends before the next heading of any level or the next block mark. When it is not, a new section goes before the first larch block other than `plan`, else before a fence the description ends inside, else at the end:
+
+```markdown
+### The operator's rules
+
+The operator's rules for this run, each in their words, quoted, with its date, its scope and the question it answered, if any (`larch implement-epic rule`).
+
+(2026-01-02, step s4, answering q3):
+
+> merge acme/widgets#12 by hand
+```
+
+Every other byte of the description is kept, a last line with no line end included.
+
+**Written once.** When the section already holds the entry whole (its lines in a row, and no quoted line right after them), nothing is written and `rule` prints `rule there <ref>`, tab-separated. A shorter rule that begins a longer one is no match, and a copy elsewhere in the description is none.
+
+**The write.** Under the epic's write lock (see [One writer machine per epic](#one-writer-machine-per-epic)), with the lock line `<pid> rule of <epic> -`. Each try reads the description, puts the entry into the unfolded copy, folds it as a checkpoint does (see [Size and overflow parts](#size-and-overflow-parts)), with the entry counted in the whole body, and writes it with the compare-before-write and the shared description check. A body changed since the read is made again on a new read; after 5 tries the refusal is `the epic's description changed between the read and the write, 5 times: the epic is left as it is; run rule again`. A write whose answer was lost is told by the next read. A body over the limit even folded is refused with the epic unchanged. An epic whose state block is protocol 1 is never folded: a body over the limit is refused.
+
+**Read back.** After the write, `rule` reads the epic again and checks the entry is whole in the section, then prints `rule written <ref>` (tab-separated), followed by any `part <id> left: <why>` line of the part cleanup. Otherwise it refuses: `the rule isn't read back from <ref>: run rule again, which writes it where it isn't there`. A hand edit is never the fix, since a checkpoint could lose it.
+
+**Both forges.** The description is the GitHub epic issue's body or the GitLab group epic's description, read and written through `RunForge`. Neither forge offers a conditional write, so the compare-before-write and the 5 tries narrow the window between two machines but don't close it. The size limits are the checkpoint's.
+
 ### Tables
 
 `state.tsv` columns: `step kind issue blocked_by merge_after state mr head review rounds blocking other capped red_after note`, tab-separated with a header and `-` for empty. Kinds are `issue`, `skill`, `person`, `chore`, `reformat`; states `todo`, `doing`, `review`, `agreed`, `merged`, `done`, `dropped`. Every change is validated (every blocker a step, no cycle over `blocked_by` and `merge_after`) and a refused change leaves the table as it was. `waiting.tsv` is `kind ref holds since why` with kinds `approval`, `decision`, `person`, `question` (`q1`, `q2`, ...). `found.tsv` is `issue step bug_of`; `moved.tsv` is `issue to`.
@@ -649,7 +687,7 @@ Then it records in one operation, as version 58 does: `mr` and `head` set (a hea
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 
