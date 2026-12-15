@@ -289,7 +289,10 @@ impl RoundLock {
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         );
-        let deadline = Instant::now() + Duration::from_secs_f64(seconds);
+        // A wait too long for a `Duration` or an `Instant` has no deadline.
+        let deadline = Duration::try_from_secs_f64(seconds)
+            .ok()
+            .and_then(|wait| Instant::now().checked_add(wait));
         loop {
             if create(&path, &line)? {
                 return Ok(Self { path, line });
@@ -299,8 +302,10 @@ impl RoundLock {
             {
                 continue;
             }
-            let now = Instant::now();
-            if now >= deadline {
+            let left = deadline.map_or(Duration::MAX, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            });
+            if left.is_zero() {
                 let holder = fs::read_to_string(&path).unwrap_or_else(|_| "no lock".to_owned());
                 return Err(format!(
                     "the round lock {} is held by {}: nothing was counted",
@@ -308,7 +313,7 @@ impl RoundLock {
                     holder.trim()
                 ));
             }
-            std::thread::sleep((deadline - now).min(Duration::from_millis(50)));
+            std::thread::sleep(left.min(Duration::from_millis(50)));
         }
     }
 }

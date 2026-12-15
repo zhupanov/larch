@@ -236,7 +236,7 @@ pub fn round_lock_seconds_setting(lookup: impl Fn(&str) -> Option<String>) -> Re
         .map_or(Ok(60.0), |text| {
             text.parse::<f64>()
                 .ok()
-                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0 && *seconds <= 86_400.0)
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
                 .ok_or_else(|| {
                     format!("{ENV_PREFIX}ROUND_LOCK_SECONDS must be a number of seconds, 0 or more")
                 })
@@ -408,6 +408,10 @@ mod tests {
         assert_eq!(
             round_lock_seconds_setting(lookup(&[("ROUND_LOCK_SECONDS", "0")])),
             Ok(0.0)
+        );
+        assert_eq!(
+            round_lock_seconds_setting(lookup(&[("ROUND_LOCK_SECONDS", "100000")])),
+            Ok(100_000.0)
         );
         for value in ["x", "-1", "inf", "NaN"] {
             assert!(
