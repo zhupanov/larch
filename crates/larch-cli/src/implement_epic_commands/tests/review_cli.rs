@@ -38,6 +38,8 @@ mod review_cli_tests {
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+    const GITLAB_PROJECT: &str = "/api/v4/projects/g%2Fapp"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
+    const GITLAB_GRAPHQL: &str = "/api/graphql"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
 
     fn git(repository: &GitRepository, arguments: &[&str]) -> String {
         let output = repository.git(arguments).expect("run git");
@@ -769,10 +771,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
                 .split_once('?')
                 .unwrap_or((request.path.as_str(), ""));
             let has = |pair: &str| query.split('&').any(|given| given == pair);
-            match path
-                .strip_prefix("/api/v4/projects/g%2Fapp")
-                .unwrap_or(path)
-            {
+            match path.strip_prefix(GITLAB_PROJECT).unwrap_or(path) {
                 "" => json_answer(
                     &json!({"id": 42, "path_with_namespace": "g/app", "merge_method": "ff"}),
                     None,
@@ -878,8 +877,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
         assert!(
             requests.iter().all(|request| {
                 request.headers.contains_key("authorization")
-                    && (request.path.starts_with("/api/v4/projects/g%2Fapp")
-                        || request.path == "/api/graphql")
+                    && (request.path.starts_with(GITLAB_PROJECT) || request.path == GITLAB_GRAPHQL)
             }),
             "every request went to the run's origin project: {:?}",
             requests
