@@ -1,0 +1,555 @@
+//! The fixer past the limit (#9175): `brief --role fixer` under protocol 2
+//! (the fixer limit, the decisions file, two fixers a round), `await-file`,
+//! and `fixer-check`; protocol 1's fixer unchanged. On both forges.
+#[cfg(test)]
+mod fixer_limit_tests {
+    use super::super::{World, block_on, lines, names};
+    use crate::implement_epic_commands::{
+        AwaitFileArgs, BriefArgs, CheckWorkerArgs, FixerCheckArgs, Outcome, Run,
+        fixing::{await_file_paced, fixer_check},
+        steps,
+    };
+    use larch_core::implement_epic::{
+        forge::ForgeKind,
+        settings::Settings,
+        table::{StateTable, Step, StepKind, StepState},
+    };
+    use serde_json::json;
+    use std::fmt::Write as _;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const OTHER: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const FINDINGS: &str = "## 1. blocking: a\nsettled: blocking\n## 2. not blocking: b\nsettled: not blocking\n## 3. not blocking: c\nsettled: not blocking\n## 4. blocking: d\nsettled: blocking\n";
+    const TEMPLATE: &str = "Fix {{step}} round {{round}}: {{prs}}.\n";
+    const ROOT: &str = "/tmp/x/larch/58.1.0";
+
+    /// A protocol-`protocol` world with step `s4` in review on two PRs.
+    fn world(kind: ForgeKind, protocol: u8) -> World {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        world
+            .run
+            .write("protocol", &format!("{protocol}\n"))
+            .expect("protocol");
+        let mut step = Step::new("s4", StepKind::Issue, Some(&format!("{}#5", n.app)));
+        step.state = StepState::Review;
+        step.mr = vec![
+            format!("{}{}9", n.app, n.change),
+            format!("{}{}10", n.lib, n.change),
+        ];
+        step.head = vec![HEAD.to_owned(), OTHER.to_owned()];
+        world
+            .run
+            .save_table(&StateTable::new(vec![step]))
+            .expect("table");
+        world
+    }
+
+    fn dir(world: &World) -> PathBuf {
+        world.run.step_dir("s4").expect("step dir")
+    }
+
+    fn put(world: &World, name: &str, text: &str) -> PathBuf {
+        let path = dir(world).join(name);
+        fs::write(&path, text).expect(name);
+        path
+    }
+
+    fn log_line(world: &World, text: &str) {
+        let path = dir(world).join("log.md");
+        let mut log = fs::read_to_string(&path).unwrap_or_default();
+        let _ = writeln!(log, "- 2026-01-02T00:00:00Z {text}");
+        fs::write(path, log).expect("log");
+    }
+
+    fn log(world: &World) -> String {
+        fs::read_to_string(dir(world).join("log.md")).unwrap_or_default()
+    }
+
+    fn fixer_brief(world: &World, number: Option<u32>) -> Result<Outcome, String> {
+        let template = world.scratch().join("fix.md");
+        fs::write(&template, TEMPLATE).expect("template");
+        steps::brief_at(
+            &BriefArgs {
+                run: world.run.dir.clone(),
+                step: "s4".to_owned(),
+                role: "fixer".to_owned(),
+                template,
+                why: None,
+                number,
+                context_file: None,
+                findings_file: None,
+                values: Vec::new(),
+                size: None,
+            },
+            Some(ROOT),
+        )
+    }
+
+    // Acceptance 1 and 3: only past the fixer limit, at most two a round.
+    fn the_limit_and_two_fixers_a_round(kind: ForgeKind) {
+        let world = world(kind, 2);
+        put(&world, "findings-3.md", FINDINGS);
+        put(&world, "decisions-3.md", "");
+        let refused = fixer_brief(&world, Some(3)).expect_err("no reading");
+        assert!(refused.contains("no context reading"), "{refused}");
+        log_line(&world, "note: context go-on 1000 1: s4 own");
+        let refused = fixer_brief(&world, Some(3)).expect_err("go-on");
+        assert!(refused.contains("says go-on"), "{refused}");
+        assert!(!dir(&world).join("brief-fix-3.md").exists());
+
+        log_line(&world, "note: context fixer 150000 2: s4 own");
+        let first = lines(fixer_brief(&world, Some(3)));
+        assert_eq!(
+            first[0],
+            format!("brief {}", dir(&world).join("brief-fix-3.md").display())
+        );
+        assert_eq!(first[1], "description s4 fix 3");
+        let n = names(kind);
+        assert_eq!(
+            fs::read_to_string(dir(&world).join("brief-fix-3.md")).expect("brief"),
+            format!(
+                "Fix s4 round 3: {}{}9,{}{}10.\n",
+                n.app, n.change, n.lib, n.change
+            )
+        );
+        assert!(fixer_brief(&world, None).is_err(), "no --number");
+
+        let second = lines(fixer_brief(&world, Some(3)));
+        assert_eq!(
+            second[0],
+            format!("brief {}", dir(&world).join("brief-fix-3-2.md").display())
+        );
+        assert_eq!(second[1], "description s4 fix 3");
+        let third = fixer_brief(&world, Some(3)).expect_err("third");
+        assert!(third.contains("no third fixer"), "{third}");
+
+        // A new owner's own line: its predecessor's reading no longer counts;
+        // a hand-back reading of its own does.
+        log_line(&world, "note: own 2: more");
+        put(&world, "findings-4.md", FINDINGS);
+        put(&world, "decisions-4.md", "");
+        assert!(fixer_brief(&world, Some(4)).is_err());
+        log_line(&world, "note: context hand-back 260000 3: s4 own 2");
+        assert_eq!(
+            lines(fixer_brief(&world, Some(4)))[1],
+            "description s4 fix 4"
+        );
+    }
+
+    #[test]
+    fn a_fixer_starts_only_past_the_limit_twice_a_round_on_github() {
+        the_limit_and_two_fixers_a_round(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_fixer_starts_only_past_the_limit_twice_a_round_on_gitlab() {
+        the_limit_and_two_fixers_a_round(ForgeKind::GitLab);
+    }
+
+    // Acceptance 2: the decisions file.
+    fn the_decisions_file(kind: ForgeKind) {
+        let world = world(kind, 2);
+        put(&world, "findings-3.md", FINDINGS);
+        log_line(&world, "note: context fixer 150000 2: s4 own");
+        let missing = fixer_brief(&world, Some(3)).expect_err("missing");
+        assert!(missing.contains("decisions-3.md is missing"), "{missing}");
+        for (decisions, fault) in [
+            ("## 9. later: elsewhere\n", "decision 9 decides no finding"),
+            (
+                "## 1. later: elsewhere\n",
+                "decision 1 is `later` on a blocking finding",
+            ),
+            ("## 2. later:\n", "gives no why"),
+            ("## 2. later: x\n## 2. later: y\n", "answered twice"),
+            ("## 2. maybe: x\n", "has no kind"),
+            (
+                "## 2. disputed: not a bug\n",
+                "`disputed` on a settled finding",
+            ),
+        ] {
+            put(&world, "decisions-3.md", decisions);
+            let refused = fixer_brief(&world, Some(3)).expect_err(decisions);
+            assert!(refused.contains(fault), "{decisions}: {refused}");
+            assert!(!dir(&world).join("brief-fix-3.md").exists());
+        }
+        put(&world, "decisions-3.md", "");
+        lines(fixer_brief(&world, Some(3)));
+        put(&world, "decisions-3.md", "## 2. later: a separate issue\n");
+        lines(fixer_brief(&world, Some(3)));
+    }
+
+    #[test]
+    fn the_decisions_file_binds_the_fixer_on_github() {
+        the_decisions_file(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn the_decisions_file_binds_the_fixer_on_gitlab() {
+        the_decisions_file(ForgeKind::GitLab);
+    }
+
+    /// A transcripts directory with one owner of `s4` at 160,000 tokens.
+    fn transcripts(world: &World) -> PathBuf {
+        let subagents = world.scratch().join("t/subagents");
+        fs::create_dir_all(&subagents).expect("subagents");
+        let request = json!({
+            "type": "assistant",
+            "timestamp": "2026-01-02T00:00:00Z",
+            "message": {
+                "id": "m-o1",
+                "model": "claude-opus-5-5",
+                "content": [],
+                "usage": {"input_tokens": 160_000, "output_tokens": 10},
+            },
+        });
+        fs::write(subagents.join("agent-o1.jsonl"), format!("{request}\n")).expect("agent");
+        fs::write(
+            subagents.join("agent-o1.meta.json"),
+            json!({ "description": "s4 own" }).to_string(),
+        )
+        .expect("meta");
+        world.scratch().join("t")
+    }
+
+    fn await_args(world: &World, file: &Path, ended: bool) -> AwaitFileArgs {
+        AwaitFileArgs {
+            run: world.run.dir.clone(),
+            step: "s4".to_owned(),
+            file: file.to_path_buf(),
+            ended,
+            transcripts: Some(transcripts(world)),
+        }
+    }
+
+    fn await_with(world: &World, args: &AwaitFileArgs, tick: impl FnMut()) -> Outcome {
+        block_on(await_file_paced(
+            args,
+            &world.pace,
+            &Settings::default(),
+            tick,
+        ))
+        .expect("await-file")
+    }
+
+    /// Every file of the step directory with its contents and time.
+    fn snapshot(world: &World) -> Vec<(String, String, std::time::SystemTime)> {
+        let mut files: Vec<_> = fs::read_dir(dir(world))
+            .expect("dir")
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    fs::read_to_string(entry.path()).unwrap_or_default(),
+                    entry
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .expect("time"),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    const FIXER_FILE: &str = "round: 3\nhead: HEADS\nanswers: CANDIDATE fixed 2 disputed 0 later 2\nchanged: fixed 1 and 4\nchecks: cargo test: ok\n";
+
+    fn fixer_file(world: &World, round: &str, heads: &str) -> String {
+        let candidate = dir(world).join("candidate-answers-3.md");
+        FIXER_FILE
+            .replace("round: 3", &format!("round: {round}"))
+            .replace("HEADS", heads)
+            .replace("CANDIDATE", &candidate.display().to_string())
+    }
+
+    // Acceptance 4 and 5: waiting for the file.
+    fn waiting_for_the_file(kind: ForgeKind) {
+        let world = world(kind, 2);
+        let file = dir(&world).join("fixer-3.md");
+        let first = await_with(&world, &await_args(&world, &file, false), || {});
+        assert_eq!(first.code, 0);
+        assert_eq!(
+            first.lines,
+            vec!["context fixer 160000 1 s4 own", "await: running"]
+        );
+        assert!(dir(&world).join("fixer-3.md.context").exists());
+
+        let before = snapshot(&world);
+        let again = await_with(&world, &await_args(&world, &file, false), || {});
+        assert_eq!(again.lines, vec!["await: running"]);
+        assert_eq!(
+            snapshot(&world),
+            before,
+            "the wait touched the step directory"
+        );
+
+        // The fixer writes under its clone, then moves the file onto its name.
+        let text = fixer_file(&world, "3", &format!("{HEAD},{OTHER}"));
+        let staged = world.scratch().join("fixer-3.md.part");
+        fs::write(&staged, &text).expect("staged");
+        let mut ticks = 0;
+        let moved = await_with(&world, &await_args(&world, &file, false), || {
+            ticks += 1;
+            if ticks == 2 {
+                fs::rename(&staged, &file).expect("move");
+            }
+        });
+        let mut expected: Vec<String> = text.lines().map(str::to_owned).collect();
+        expected.push("await: exit 0".to_owned());
+        assert_eq!(moved.lines, expected);
+        assert_eq!(moved.code, 0);
+
+        let ended = await_with(&world, &await_args(&world, &file, true), || {});
+        assert_eq!(ended.lines, expected, "--ended with the file prints it");
+
+        let missing = dir(&world).join("fixer-4.md");
+        let failed = await_with(&world, &await_args(&world, &missing, true), || {
+            panic!("--ended looks once");
+        });
+        assert_eq!(failed.code, 1);
+        assert_eq!(
+            failed.lines.last().map(String::as_str),
+            Some("await: fix 4: ended with no file")
+        );
+        assert!(
+            log(&world).contains(" handback: fix 4: ended with no file\n"),
+            "{}",
+            log(&world)
+        );
+
+        for refused in [
+            world.scratch().join("fixer-3.md"),
+            dir(&world).join("answers-3.md"),
+            dir(&world).join("fixer-x.md"),
+        ] {
+            assert!(
+                block_on(await_file_paced(
+                    &await_args(&world, &refused, false),
+                    &world.pace,
+                    &Settings::default(),
+                    || {},
+                ))
+                .is_err(),
+                "{}",
+                refused.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_owner_waits_for_the_fixers_file_on_github() {
+        waiting_for_the_file(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn the_owner_waits_for_the_fixers_file_on_gitlab() {
+        waiting_for_the_file(ForgeKind::GitLab);
+    }
+
+    fn check(world: &World) -> Outcome {
+        fixer_check(&FixerCheckArgs {
+            run: world.run.dir.clone(),
+            step: "s4".to_owned(),
+            round: 3,
+        })
+        .expect("fixer-check")
+    }
+
+    // Acceptance 6 and 7: checking the fixer's files.
+    fn checking_the_fixer(kind: ForgeKind) {
+        let world = world(kind, 2);
+        put(&world, "findings-3.md", FINDINGS);
+        put(&world, "decisions-3.md", "## 3. later: a separate issue\n");
+        let candidate = dir(&world).join("candidate-answers-3.md");
+        let answers = dir(&world).join("answers-3.md");
+
+        // Swapped: finding 2 `later` and 3 `fixed`, the decisions the reverse.
+        put(
+            &world,
+            "fixer-3.md",
+            &fixer_file(&world, "3", &format!("{HEAD},{OTHER}"))
+                .replace("fixed 2 disputed 0 later 2", "fixed 3 disputed 0 later 1"),
+        );
+        put(
+            &world,
+            "candidate-answers-3.md",
+            "## 1. fixed in abc1234\n## 2. later\n## 3. fixed in abc1234\n## 4. fixed in abc1234\n",
+        );
+        let swapped = check(&world);
+        assert_eq!(swapped.code, 1, "{:?}", swapped.lines);
+        assert!(
+            swapped
+                .lines
+                .iter()
+                .any(|line| line == "answer 3 is fixed, the owner decided later"),
+            "{:?}",
+            swapped.lines
+        );
+        assert!(candidate.exists() && !answers.exists());
+        assert!(!log(&world).contains("handback:"));
+
+        // Out of form: a short head, another round, a head per PR.
+        for (round, heads, fault) in [
+            ("3", format!("{HEAD},0123456"), "neither 40 hex digits"),
+            ("4", format!("{HEAD},{OTHER}"), "its round is 4, not 3"),
+            ("3", HEAD.to_owned(), "1 heads for the step's 2 PRs"),
+        ] {
+            put(&world, "fixer-3.md", &fixer_file(&world, round, &heads));
+            let refused = check(&world);
+            assert_eq!(refused.code, 1);
+            assert!(refused.lines[0].contains(fault), "{:?}", refused.lines);
+            assert!(candidate.exists() && !answers.exists());
+        }
+
+        // A good file.
+        let good = "## 1. fixed in abc1234\n## 2. later: a separate issue\n## 3. later\n## 4. fixed in abc1234\n";
+        put(&world, "candidate-answers-3.md", good);
+        put(
+            &world,
+            "fixer-3.md",
+            &fixer_file(&world, "3", &format!("{HEAD},-")),
+        );
+        put(&world, "decisions-3.md", "## 2. later: x\n## 3. later: y\n");
+        let passed = check(&world);
+        assert_eq!(
+            passed.lines,
+            vec![
+                format!("answers {}", answers.display()),
+                format!("heads {HEAD},-"),
+            ]
+        );
+        assert_eq!(passed.code, 0);
+        assert!(!candidate.exists());
+        assert_eq!(fs::read_to_string(&answers).expect("answers"), good);
+        let logged = format!(" handback: fix 3 {HEAD},- fixed 2 disputed 0 later 2\n");
+        assert_eq!(log(&world).matches(&logged).count(), 1, "{}", log(&world));
+
+        // Run again: the same answers, logged once.
+        assert_eq!(check(&world).lines, passed.lines);
+        assert_eq!(log(&world).matches(&logged).count(), 1);
+
+        // A candidate that differs from answers already there: refused.
+        put(
+            &world,
+            "candidate-answers-3.md",
+            &good.replace("## 1. fixed in abc1234", "## 1. fixed in def5678"),
+        );
+        let other = check(&world);
+        assert_eq!(other.code, 1);
+        assert!(
+            other.lines[0].contains("other content"),
+            "{:?}",
+            other.lines
+        );
+        assert!(candidate.exists());
+        assert_eq!(fs::read_to_string(&answers).expect("answers"), good);
+    }
+
+    #[test]
+    fn fixer_check_holds_the_fixer_to_the_decisions_on_github() {
+        checking_the_fixer(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn fixer_check_holds_the_fixer_to_the_decisions_on_gitlab() {
+        checking_the_fixer(ForgeKind::GitLab);
+    }
+
+    // Acceptance 8: protocol 1 on the resumed version-58 fixture.
+    fn protocol_one(kind: ForgeKind) {
+        use super::super::v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58};
+        let n = names(kind);
+        let world = load(kind, &fixture_dir(kind, "live"));
+        let started = crate::implement_epic_commands::checkpoint::start_run(&start_run_v58(
+            &world.scratch().join("s2"),
+            n.epic,
+            2,
+            &[],
+        ))
+        .expect("start-run");
+        let run = Run {
+            dir: PathBuf::from(started.lines[0].strip_prefix("run ").expect("run line")),
+        };
+        assert_eq!(run.protocol(), Ok(1));
+        let step = run.table().expect("table").steps[0].name.clone();
+        let step_dir = run.step_dir(&step).expect("step dir");
+        let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references/fixer.md");
+        let findings = world.scratch().join("findings.md");
+        fs::write(&findings, "## 1. blocking: a\n").expect("findings");
+        // No context reading, no decisions file: a fixer brief every round.
+        for (round, file) in [
+            (1, "brief-fix.md"),
+            (2, "brief-fix-2.md"),
+            (2, "brief-fix-2.md"),
+        ] {
+            let brief = lines(steps::brief(&BriefArgs {
+                run: run.dir.clone(),
+                step: step.clone(),
+                role: "fixer".to_owned(),
+                template: template.clone(),
+                why: None,
+                number: Some(round),
+                context_file: None,
+                findings_file: Some(findings.clone()),
+                values: vec!["heads=-".to_owned()],
+                size: None,
+            }));
+            assert_eq!(brief[0], format!("brief {}", step_dir.join(file).display()));
+        }
+        // Answers by counts, as version 58 checks them.
+        let answers = step_dir.join("answers-2.md");
+        fs::write(&answers, "## 1. disputed\n## 2. fixed in abc1234\n").expect("answers");
+        let checked = steps::check_worker(&CheckWorkerArgs {
+            file: Some(answers),
+            kind: "answers".to_owned(),
+            counts: Some("1,1,0".to_owned()),
+            dir: None,
+            round: None,
+            run: Some(run.dir.clone()),
+            step: Some(step.clone()),
+            fixed: None,
+            disputed: None,
+            later: None,
+            findings: None,
+            decisions: None,
+        });
+        assert_eq!(lines(checked), vec!["ok"]);
+        for refused in [
+            fixer_check(&FixerCheckArgs {
+                run: run.dir.clone(),
+                step: step.clone(),
+                round: 2,
+            }),
+            block_on(await_file_paced(
+                &AwaitFileArgs {
+                    run: run.dir,
+                    step,
+                    file: step_dir.join("fixer-2.md"),
+                    ended: true,
+                    transcripts: None,
+                },
+                &world.pace,
+                &Settings::default(),
+                || {},
+            )),
+        ] {
+            assert!(refused.is_err());
+        }
+    }
+
+    #[test]
+    fn protocol_one_keeps_version_58s_fixer_on_github() {
+        protocol_one(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn protocol_one_keeps_version_58s_fixer_on_gitlab() {
+        protocol_one(ForgeKind::GitLab);
+    }
+}

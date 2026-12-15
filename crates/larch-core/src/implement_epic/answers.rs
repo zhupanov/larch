@@ -96,12 +96,18 @@ fn parse(text: &str, decision: bool) -> (BTreeMap<u32, Kind>, Vec<String>) {
         };
         let (number, rest) = heading;
         let kind = if decision {
-            if rest.starts_with("later: ") {
-                Some(Kind::Later)
-            } else if rest.starts_with("disputed: ") {
-                Some(Kind::Disputed)
-            } else {
-                None
+            let decided = [Kind::Later, Kind::Disputed].into_iter().find_map(|kind| {
+                rest.strip_prefix(kind.as_str())?
+                    .strip_prefix(':')
+                    .map(|why| (kind, why))
+            });
+            match decided {
+                Some((_, why)) if why.trim().is_empty() => {
+                    faults.push(format!("heading `{line}` gives no why"));
+                    continue;
+                }
+                Some((kind, why)) if why.starts_with(' ') => Some(kind),
+                _ => None,
             }
         } else {
             answer_kind(rest)
@@ -182,6 +188,24 @@ fn rule_faults(number: u32, kind: Kind, finding: &Finding, what: &str) -> Option
     }
 }
 
+/// The faults of decisions against the findings they decide: a decision of
+/// no finding, and a `later` or `disputed` the rules refuse.
+fn decided_faults(
+    decisions: &BTreeMap<u32, Kind>,
+    findings: &BTreeMap<u32, Finding>,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    for (number, kind) in decisions {
+        match findings.get(number) {
+            None => faults.push(format!(
+                "decision {number} decides no finding: the findings file has no finding {number}"
+            )),
+            Some(finding) => faults.extend(rule_faults(*number, *kind, finding, "decision")),
+        }
+    }
+    faults
+}
+
 /// Check an answers file under protocol 2: its grammar and counts, and with
 /// `findings`, against them, and with `decisions`, against the owner's
 /// decisions. Every fault is listed.
@@ -238,15 +262,8 @@ pub fn check(
                     .into_iter()
                     .map(|fault| format!("decisions: {fault}")),
             );
+            faults.extend(decided_faults(&decisions, &findings));
             for (number, kind) in &decisions {
-                match findings.get(number) {
-                    None => faults.push(format!(
-                        "decision {number} decides no finding: the findings file has no finding {number}"
-                    )),
-                    Some(finding) => {
-                        faults.extend(rule_faults(*number, *kind, finding, "decision"));
-                    }
-                }
                 match answers.get(number) {
                     Some(answer) if answer == kind => {}
                     answer => faults.push(format!(
@@ -272,6 +289,24 @@ pub fn check(
     }
     if faults.is_empty() {
         Ok(found)
+    } else {
+        Err(faults)
+    }
+}
+
+/// Check an owner's decisions file (#9175) against the findings it decides.
+///
+/// Each heading is `## <m>. later: <why>` or `## <m>. disputed: <why>`, its
+/// why not blank, naming a finding of `findings_text` once, under the `later`
+/// and `disputed` rules. An empty file decides nothing and passes.
+///
+/// # Errors
+/// Every fault, one per entry.
+pub fn check_decisions(decisions_text: &str, findings_text: &str) -> Result<(), Vec<String>> {
+    let (decisions, mut faults) = parse(decisions_text, true);
+    faults.extend(decided_faults(&decisions, &findings(findings_text)));
+    if faults.is_empty() {
+        Ok(())
     } else {
         Err(faults)
     }

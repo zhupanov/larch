@@ -231,6 +231,32 @@ pub fn owners_seen(log: &str, briefs: &[u32]) -> u32 {
     owners_logged(log).max(noted).max(briefed)
 }
 
+/// Protocol 2 (#9175): the tier of a step's newest `context` reading logged
+/// after its newest `own <k>:` line (version 58's line or protocol 2's note),
+/// or `None` when no reading follows it.
+#[must_use]
+pub fn reading_since_owner(log: &str) -> Option<super::timeline::Tier> {
+    let mut tier = None;
+    for line in log.lines() {
+        let Some((_, rest)) = line
+            .strip_prefix("- ")
+            .and_then(|rest| rest.split_once(' '))
+        else {
+            continue;
+        };
+        if rest.starts_with("own ") {
+            tier = None;
+        } else if let Some(text) = rest.strip_prefix("note: ") {
+            match super::timeline::parse("note", text) {
+                Ok(Some(super::timeline::Text::Own(_))) => tier = None,
+                Ok(Some(super::timeline::Text::Context(reading))) => tier = Some(reading.tier),
+                _ => {}
+            }
+        }
+    }
+    tier
+}
+
 /// Protocol 2's `--why`: `<word>[ <free words>]`, the word one of
 /// [`OWNER_REASONS`]. The reason, whole and made one line, or `None` when
 /// none is given and none is needed.
@@ -699,6 +725,29 @@ mod tests {
         assert_eq!(owners_seen(log, &[]), 4);
         assert_eq!(owners_seen("", &[1, 2]), 2);
         assert_eq!(owners_seen("- t note: own x: more\n", &[]), 0);
+        // #9175: the newest reading since the newest owner's line.
+        assert_eq!(reading_since_owner(""), None);
+        let fixer =
+            "- t note: context go-on 1 1: s4 own\n- t note: context fixer 150000 1: s4 own\n";
+        assert_eq!(
+            reading_since_owner(fixer),
+            Some(super::super::timeline::Tier::Fixer)
+        );
+        assert_eq!(
+            reading_since_owner(&format!("{fixer}- t note: own 2: more\n")),
+            None
+        );
+        assert_eq!(
+            reading_since_owner(&format!("{fixer}- t own 2: more\n")),
+            None,
+            "version 58's own line"
+        );
+        assert_eq!(
+            reading_since_owner(&format!(
+                "{fixer}- t note: own 2: more\n- t note: context go-on 9 1: s4 own 2\n"
+            )),
+            Some(super::super::timeline::Tier::GoOn)
+        );
         assert!(!logged_work(""));
         assert!(!logged_work(
             "- t ask: q1 holds s4: why?\n- t answer: q1 holds s4: yes\n"
@@ -914,6 +963,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #9175: every protocol-2 brief shipped under `references/v2/` is linted
+    /// by the role its name gives (`fix.md` a fixer, a level-4 worker), so a
+    /// worker's brief there that asks for an agent fails.
+    #[test]
+    fn every_shipped_protocol_two_brief_passes_its_roles_lint() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references/v2");
+        for entry in std::fs::read_dir(&dir).expect("v2 briefs") {
+            let path = entry.expect("entry").path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let Some(stem) = name.strip_suffix(".md") else {
+                continue;
+            };
+            let role = Role::parse(stem).unwrap_or_else(|| panic!("v2/{name} names no role"));
+            let text = std::fs::read_to_string(&path).expect("brief");
+            assert_eq!(lint(role, &text), Vec::<String>::new(), "v2/{name}");
+            if role.is_worker() {
+                let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
+                assert_eq!(
+                    lint(role, &spawning).len(),
+                    1,
+                    "v2/{name} must fail when it spawns"
+                );
+            }
+        }
+        assert_eq!(lint(Role::Fixer, "Then start an agent.").len(), 5);
     }
 
     #[test]

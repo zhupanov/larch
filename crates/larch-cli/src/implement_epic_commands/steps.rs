@@ -7,7 +7,7 @@ use super::{
     SettleArgs, SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     checkpoint::{durable, session_start},
-    finding, read_file, read_optional_file,
+    finding, named_step, read_file, read_optional_file,
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -641,9 +641,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         None => template,
     };
     let table = run.table()?;
-    let step = table
-        .get(&args.step)
-        .ok_or_else(|| format!("no step `{}`", args.step))?;
+    let step = named_step(&table, &args.step)?;
     let dir = run.step_dir(&args.step)?;
     let mut values: BTreeMap<String, String> = BTreeMap::new();
     for text in &args.values {
@@ -667,6 +665,11 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     } else {
         (args.number.unwrap_or(1), None)
     };
+    // Protocol 2's fixer starts only past the fixer limit, bound by the
+    // owner's decisions, at most twice a round (#9175).
+    let fixer_path = (protocol == 2 && role == brief::Role::Fixer)
+        .then(|| super::fixing::fixer_brief(&dir, &names, args.number))
+        .transpose()?;
     let description = brief::description(&args.step, role, number);
     let next = rounds::next_round(names.iter().map(String::as_str));
     let round = if role.is_worker() {
@@ -706,7 +709,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     } else {
         String::new()
     };
-    let path = dir.join(format!("brief-{}{suffix}.md", role.word()));
+    let path = fixer_path.unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
     super::write_atomic(&path, &filled)?;
     if let Some(line) = own_line {
         run.log(&args.step, &line)?;

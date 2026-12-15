@@ -883,6 +883,16 @@ mod dry_run_tests {
         let findings = run.dir.join("findings.md");
         let finding = "owner.md:27 passes `--template ${CLAUDE_PLUGIN_ROOT}/x` unquoted\n";
         std::fs::write(&findings, finding).expect("findings");
+        // A protocol-2 fixer starts past the fixer limit, bound by the
+        // owner's decisions for its round (#9175).
+        let step_dir = run.step_dir("s1").expect("step dir");
+        std::fs::write(
+            step_dir.join("log.md"),
+            "- 2026-01-02T00:00:00Z note: context fixer 150000 1: s1 own\n",
+        )
+        .expect("log");
+        std::fs::write(step_dir.join("findings-2.md"), "").expect("round findings");
+        std::fs::write(step_dir.join("decisions-2.md"), "").expect("decisions");
         let mut args = brief_args(&fixture, "fixer", &template, None);
         args.findings_file = Some(findings);
         args.values = vec!["extra=see ${CLAUDE_PLUGIN_ROOT}".to_owned()];

@@ -6633,6 +6633,24 @@ clean_install_test = "clean-install-implement-epic-wait"
 
 [[commands]]
 domain = "implement-epic"
+verb = "await-file"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9175
+migration_issue = 9175
+clean_install_test = "clean-install-implement-epic-await-file"
+
+[[commands]]
+domain = "implement-epic"
+verb = "fixer-check"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9175
+migration_issue = 9175
+clean_install_test = "clean-install-implement-epic-fixer-check"
+
+[[commands]]
+domain = "implement-epic"
 verb = "price"
 machine_stdout = false
 owner = "rust"

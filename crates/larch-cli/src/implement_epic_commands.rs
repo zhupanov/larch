@@ -14,6 +14,7 @@ mod checkpoint;
 mod cleaning;
 mod clone;
 mod finding;
+mod fixing;
 mod gating;
 mod landing;
 mod ledger;
@@ -46,8 +47,9 @@ use larch_core::implement_epic::{
     ops::RunLists,
     settings::Settings,
     table::{
-        FoundRow, MovedRow, StateTable, WaitingRow, parse_found_for, parse_list, parse_moved_for,
-        parse_waiting_for, render_found_for, render_list, render_moved, render_waiting,
+        FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
+        parse_moved_for, parse_waiting_for, render_found_for, render_list, render_moved,
+        render_waiting,
     },
 };
 use std::{
@@ -187,6 +189,26 @@ pub enum ImplementEpicCommand {
     /// Protocol 2: an owner's foreground `bgjob` wait, with its context
     /// reading at a job's first wait (#9170).
     Wait(JobWaitArgs),
+    /// Protocol 2: the owner's foreground wait for its fixer's hand-back
+    /// file `<step dir>/fixer-<n>.md` (#9175).
+    ///
+    /// Looks at once, then every `AWAIT_POLL` seconds for at most
+    /// `AWAIT_SECONDS`, touching nothing in the step directory. Present: the
+    /// file whole, then `await: exit 0`. Absent: `await: running`. At its
+    /// first call for a file it first prints the owner's context line, kept
+    /// in `<file>.context`. `--ended` looks once, and with no file logs
+    /// `handback: fix <n>: ended with no file` and exits 1.
+    #[command(name = "await-file")]
+    AwaitFile(AwaitFileArgs),
+    /// Protocol 2: check a fixer's hand-back file `fixer-<n>.md` and its
+    /// answers against `findings-<n>.md` and `decisions-<n>.md` (#9175).
+    ///
+    /// On success logs `handback: fix <n> <heads> fixed <n> disputed <n>
+    /// later <n>`, renames `candidate-answers-<n>.md` to `answers-<n>.md`,
+    /// and prints `answers <path>` and `heads <heads>`. On a refusal prints
+    /// every fault, exits 1, and renames nothing.
+    #[command(name = "fixer-check")]
+    FixerCheck(FixerCheckArgs),
     /// Price the session and check the tripwire (section 16).
     Price(PriceArgs),
     /// Protocol 2: set the run's tripwire limit, kept for its loop, or read
@@ -816,6 +838,34 @@ pub struct JobWaitArgs {
 }
 
 #[derive(Args)]
+pub struct AwaitFileArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The step whose owner waits.
+    #[arg(long)]
+    step: String,
+    /// The fixer's hand-back file: `<step dir>/fixer-<n>.md`.
+    #[arg(long)]
+    file: PathBuf,
+    /// The fixer's call has ended: look once, and fail with no file.
+    #[arg(long)]
+    ended: bool,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct FixerCheckArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The round of `findings-<n>.md` the fixer answers.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    round: u32,
+}
+
+#[derive(Args)]
 pub struct PriceArgs {
     #[arg(long, required_unless_present = "date")]
     run: Option<PathBuf>,
@@ -1029,6 +1079,8 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Anomaly(args) => steps::anomaly(&args),
         C::Context(args) => watching::context(&args),
         C::Wait(args) => watching::job_wait(&args),
+        C::AwaitFile(args) => fixing::await_file(&args),
+        C::FixerCheck(args) => fixing::fixer_check(&args),
         C::Price(args) => watching::price(&args),
         C::Tripwire(args) => watching::tripwire_verb(&args),
         C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
@@ -1280,6 +1332,14 @@ pub fn file_names(dir: &Path) -> Vec<String> {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect()
     })
+}
+
+/// The step `name` of `table`.
+///
+/// # Errors
+/// Refuses a name the table has no step for.
+pub fn named_step<'a>(table: &'a StateTable, name: &str) -> Result<&'a Step, String> {
+    table.get(name).ok_or_else(|| format!("no step `{name}`"))
 }
 
 /// Read a file a caller named.

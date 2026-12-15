@@ -157,4 +157,34 @@ mod answers_tests {
         assert!(!answers_in_form("## 1. maybe\n"));
         assert!(!answers_in_form("## 1. later\n## 1. later\n"));
     }
+
+    /// #9175: the owner's decisions file, checked before a fixer starts.
+    #[test]
+    fn a_decisions_file_is_checked_against_its_findings() {
+        assert_eq!(check_decisions("", THREE), Ok(()));
+        assert_eq!(
+            check_decisions("## 2. later: a separate issue\n", THREE),
+            Ok(())
+        );
+        for (decisions, fault) in [
+            ("## 9. later: x\n", "decision 9 decides no finding"),
+            (
+                "## 1. later: x\n",
+                "decision 1 is `later` on a blocking finding",
+            ),
+            ("## 2. later:\n", "gives no why"),
+            ("## 2. later:   \n", "gives no why"),
+            ("## 2. later\n", "has no kind"),
+            (
+                "## 2. later: x\n## 2. later: y\n",
+                "finding 2 is answered twice",
+            ),
+        ] {
+            let faults = check_decisions(decisions, THREE).expect_err(decisions);
+            assert!(
+                faults.iter().any(|line| line.contains(fault)),
+                "{decisions}: {faults:?}"
+            );
+        }
+    }
 }
