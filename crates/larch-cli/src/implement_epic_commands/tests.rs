@@ -38,6 +38,7 @@ mod skill_version;
 mod tables_v2;
 mod timeline;
 mod transcripts;
+mod tripwire_v2;
 mod v58_fixtures;
 mod waitlist_v2;
 
