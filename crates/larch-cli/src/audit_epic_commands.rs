@@ -3155,7 +3155,8 @@ mod tests {
         let repository = match GitRepository::builder(GitFixture::Refs).build() {
             Ok(repository) => repository,
             Err(GitFixtureError::Skip(skip)) => {
-                eprintln!("explicit capability skip: {skip}");
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "explicit capability skip: {skip}");
                 return;
             }
             Err(error) => panic!("git fixture failed: {error}"),
