@@ -378,6 +378,13 @@ pub fn plan(
         .skip(1)
         .map(|part| part_step(name, part.number))
         .collect();
+    if step.note.contains(&note_mark(&issue)) && noted_parts(&step.note).as_ref() != Some(&names) {
+        return Err(format!(
+            "step {name}'s note names parts {}, but split.md gives parts {}",
+            noted_parts(&step.note).unwrap_or_default().join(","),
+            names.join(",")
+        ));
+    }
     for (part, part_name) in parts.iter().skip(1).zip(&names) {
         if !is_token(part_name) {
             return Err(format!(

@@ -152,6 +152,42 @@ mod split_tests {
     }
 
     #[test]
+    fn a_rerun_whose_parts_differ_from_the_note_is_refused() {
+        let mut table = table();
+        let parts = parse(SPLIT).expect("split");
+        let issues = [
+            Some("acme/widgets#20".to_owned()),
+            Some("acme/widgets#21".to_owned()),
+        ];
+        change_table(&mut table, "s4", &parts, &issues).expect("changed");
+        let rows = [
+            Row {
+                part: 2,
+                issue: "acme/widgets#20".to_owned(),
+                step: "s4-p2".to_owned(),
+            },
+            Row {
+                part: 3,
+                issue: "acme/widgets#21".to_owned(),
+                step: "s4-p3".to_owned(),
+            },
+        ];
+        // The same split again is checked as before.
+        assert!(plan(&table, "s4", &parts, &bodies(), &rows).is_ok());
+        // A part 4 added after the full run is refused: the note would not name it.
+        let more = format!("{SPLIT}\n## 4. The tests\nneeds: 3\n- it is tested\n");
+        let parts = parse(&more).expect("four parts");
+        let bodies = [Some(body(2)), Some(body(3)), Some(body(4))];
+        assert_eq!(
+            plan(&table, "s4", &parts, &bodies, &rows),
+            Err(
+                "step s4's note names parts s4-p2,s4-p3, but split.md gives parts s4-p2,s4-p3,s4-p4"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
     fn a_note_keeps_what_it_held() {
         let parts = ["a-p2".to_owned()];
         assert_eq!(
