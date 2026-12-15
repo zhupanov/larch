@@ -198,16 +198,19 @@ pub fn fill(
 /// The variable the shipped briefs write their `larch.sh` commands with.
 pub const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
 
-/// Refuse a plugin root that would break a brief's `"<root>/scripts/larch.sh"`
-/// command out of one shell word: one holding `"`, `$`, a backtick, a
-/// backslash, or a line break.
+/// Refuse a plugin root that would break a brief's `<root>/scripts/larch.sh`
+/// command out of one shell word, quoted or not: one holding anything but
+/// ASCII letters, digits, and `/._-+@~:`.
 ///
 /// # Errors
 /// Names the root.
 pub fn check_root(root: &str) -> Result<(), String> {
-    if root.contains(['"', '$', '`', '\\', '\n', '\r']) {
+    if !root
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+@~:".contains(c))
+    {
         return Err(format!(
-            "the plugin root `{root}` holds a quote, `$`, a backtick, a backslash, or a line break: a brief cannot quote it"
+            "the plugin root `{root}` holds a character other than ASCII letters, digits, and `/._-+@~:`: a brief cannot use it as one shell word"
         ));
     }
     Ok(())
@@ -433,6 +436,8 @@ mod tests {
             "/tmp/x\\y",
             "/tmp/x\ny",
             "/tmp/x\ry",
+            "/tmp/x y",
+            "/tmp/x'y",
         ] {
             let error = fill_root(PLUGIN_ROOT, bad).expect_err(bad);
             assert!(error.contains(bad), "{error}");
