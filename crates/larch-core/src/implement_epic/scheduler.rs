@@ -656,6 +656,12 @@ mod tests {
     }
 
     #[test]
+    fn a_person_line_is_an_act() {
+        let table = v2(vec![step("p", StepKind::Person, StepState::Todo, "-")]);
+        assert_eq!(run(&table, &[], &[], 12), ["person p", "go"]);
+    }
+
+    #[test]
     fn a_skill_step_left_doing_is_closed_not_started_again() {
         let mut table = v2(vec![step("k1", StepKind::Skill, StepState::Doing, "-")]);
         assert_eq!(run(&table, &[], &[], 12), ["close k1", "go"]);
