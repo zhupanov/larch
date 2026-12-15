@@ -538,6 +538,8 @@ fn heading_kind(rest: &str, claim: WorkerClaim) -> Option<&'static str> {
 }
 
 pub mod recording;
+pub mod remainder;
+pub mod reply;
 pub mod v2;
 
 #[cfg(test)]

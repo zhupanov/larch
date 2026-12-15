@@ -1116,7 +1116,7 @@ pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
     })
 }
 
-fn log_anomaly(
+pub(super) fn log_anomaly(
     run: &Run,
     what: &str,
     place: &str,

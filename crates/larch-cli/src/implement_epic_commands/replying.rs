@@ -1,0 +1,223 @@
+//! Protocol 2's owner reply with no hand-back file, and the jobs an owner
+//! left running (#9174).
+//!
+//! `record --reply` handles the result of the step's newest owner's Agent
+//! call when it came with no hand-back recorded: a newer `handback.md` is
+//! recorded as any hand-back; else a reply in the hand-back's form is written
+//! as `handback.md` and recorded; else nothing is recorded, and the owner's
+//! fixers decide between a successor now and the late-owner path.
+//! `stop-jobs` stops the `bgjob` jobs left running in step directories, by
+//! their registry entries alone.
+
+use super::{
+    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, file_names, read_file, steps,
+    write_atomic,
+};
+use crate::bgjob_commands::{JobStop, stop_jobs_under};
+use larch_core::implement_epic::{
+    brief::{Role, description},
+    handback::reply,
+    is_token,
+    table::one_line,
+    utc_now, waiting,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+/// The seconds between a job's TERM and the KILL of what is left of it.
+const STOP_GRACE_S: f64 = 60.0;
+/// A test's shorter grace.
+const ENV_TEST_STOP_GRACE_S: &str = "LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S";
+/// Why a job is stopped, in its note and its kill log.
+const STOP_REASON: &str = "left running at the hand-back";
+
+/// `record`, with protocol 2's `--reply` and `--check`.
+///
+/// # Errors
+/// Refuses `--reply` and `--check` under protocol 1, a reply out of form
+/// under `--check`, and whatever `record` refuses.
+pub fn record(args: &RecordArgs) -> Verb {
+    let step_args = StepOnlyArgs {
+        run: args.run.clone(),
+        step: args.step.clone(),
+    };
+    let Some(reply_path) = &args.reply else {
+        return steps::record(&step_args);
+    };
+    let run = Run::open(&args.run)?;
+    if run.protocol()? != 2 {
+        return Err(
+            "--reply and --check are protocol 2's: under protocol 1 record reads handback.md alone"
+                .to_owned(),
+        );
+    }
+    let step = args.step.as_str();
+    let dir = run.step_dir(step)?;
+    let text = read_file(reply_path)?;
+    if args.check {
+        let handback = reply::check(&run.table()?, &text, step)?;
+        return Ok(Outcome::ok(vec![form_line(step, &handback)]));
+    }
+    let (owner, brief) = newest_owner(&dir, step)?;
+    let file = dir.join("handback.md");
+    if modified(&file).is_some_and(|written| written > brief) {
+        return steps::record(&step_args);
+    }
+    match reply::check(&run.table()?, &text, step) {
+        Ok(handback) => {
+            write_atomic(&file, &text)?;
+            let recorded = steps::record(&step_args)?;
+            let mut lines = vec![form_line(step, &handback)];
+            lines.extend(recorded.lines);
+            Ok(Outcome::with_code(lines, recorded.code))
+        }
+        Err(why) => no_handback(&run, step, &dir, &owner, &one_line(&why)),
+    }
+}
+
+fn form_line(
+    step: &str,
+    handback: &larch_core::implement_epic::handback::v2::OwnerHandbackV2,
+) -> String {
+    format!("form {step} {}", handback.owner.verdict.as_str())
+}
+
+/// When a file was last written, if it exists.
+fn modified(file: &Path) -> Option<SystemTime> {
+    fs::metadata(file).and_then(|meta| meta.modified()).ok()
+}
+
+/// The newest owner brief in the step directory (`brief-own.md` is owner 1,
+/// `brief-own-<n>.md` owner `n`): its owner's description and its time.
+fn newest_owner(dir: &Path, step: &str) -> Result<(String, SystemTime), String> {
+    let (number, name) = file_names(dir)
+        .into_iter()
+        .filter_map(|name| {
+            let rest = name.strip_prefix("brief-own")?.strip_suffix(".md")?;
+            let number = match rest {
+                "" => 1,
+                _ => rest.strip_prefix('-')?.parse::<u32>().ok()?,
+            };
+            Some((number, name))
+        })
+        .max()
+        .ok_or_else(|| {
+            format!(
+                "{} holds no owner brief: no owner's reply to record",
+                dir.display()
+            )
+        })?;
+    let path = dir.join(&name);
+    let time = modified(&path).ok_or_else(|| format!("{}: no time", path.display()))?;
+    Ok((description(step, Role::Owner, number), time))
+}
+
+/// A reply out of form: the fixers that may still run, or else the owner's
+/// jobs stopped, the deadline off, the anomaly, and a successor now.
+fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Verb {
+    let mut lines = vec![format!("no-handback {step}: {why}")];
+    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    let fixers = reply::running_fixers(&log, step, |number| {
+        dir.join(format!("fixer-{number}.md")).exists()
+    });
+    if !fixers.is_empty() {
+        lines.extend(
+            fixers
+                .iter()
+                .map(|number| format!("fixer {step} fix {number} may run")),
+        );
+        return Ok(Outcome::ok(lines));
+    }
+    lines.extend(stop_step_jobs(
+        run,
+        &[(step.to_owned(), dir.to_path_buf())],
+    )?);
+    let _ = fs::remove_file(dir.join("deadline"));
+    steps::log_anomaly(
+        run,
+        &format!("owner {owner} returned with no hand-back: {why}"),
+        &dir.display().to_string(),
+        "record --reply stopped the owner's jobs, took the deadline off and started a successor at once (why stale)",
+        "-",
+    )?;
+    lines.push(format!("successor {step} why=stale"));
+    Ok(Outcome::ok(lines))
+}
+
+/// `stop-jobs`: the jobs left running in one step directory, or in every
+/// step directory of the run.
+///
+/// # Errors
+/// Refuses an unsafe step name and a malformed grace override.
+pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let names = args.step.as_ref().map_or_else(
+        || {
+            let mut names: Vec<String> = file_names(&run.dir.join("steps"))
+                .into_iter()
+                .filter(|name| is_token(name) && run.dir.join("steps").join(name).is_dir())
+                .collect();
+            names.sort();
+            names
+        },
+        |step| vec![step.clone()],
+    );
+    let mut dirs = Vec::new();
+    for name in names {
+        let dir = run.step_dir(&name)?;
+        dirs.push((name, dir));
+    }
+    Ok(Outcome::ok(stop_step_jobs(&run, &dirs)?))
+}
+
+/// Stop the jobs left running in each step directory, side by side: print
+/// `stopped <step> <job>` and log the note `stopped <job>: left running at
+/// the hand-back` for each job stopped, and `unanswered <step> <job> <pid>`
+/// for each that outlived its KILL.
+///
+/// # Errors
+/// Refuses a malformed grace override; names a log that could not be written.
+pub(super) fn stop_step_jobs(
+    run: &Run,
+    steps: &[(String, PathBuf)],
+) -> Result<Vec<String>, String> {
+    let grace = larch_core::timing_override_or_default(
+        ENV_TEST_STOP_GRACE_S,
+        STOP_GRACE_S,
+        "implement-epic stop grace",
+    )
+    .map_err(|error| error.to_string())?;
+    let grace = Duration::from_secs_f64(grace);
+    // Every step's stop is started before any is waited on, so the whole
+    // sweep waits one grace, however many steps it stops.
+    let outcomes: Vec<Vec<(String, JobStop)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = steps
+            .iter()
+            .map(|(_, dir)| {
+                scope.spawn(move || stop_jobs_under(dir, grace, "implement-epic", STOP_REASON))
+            })
+            .collect();
+        let mut outcomes = Vec::new();
+        for handle in handles {
+            outcomes.push(handle.join().unwrap_or_default());
+        }
+        outcomes
+    });
+    let mut lines = Vec::new();
+    for ((step, _), jobs) in steps.iter().zip(outcomes) {
+        for (job, stop) in jobs {
+            match stop {
+                JobStop::Stopped => {
+                    let note = format!("stopped {job}: {STOP_REASON}");
+                    run.log(step, &waiting::log_line(&utc_now(), "note", &note))?;
+                    lines.push(format!("stopped {step} {job}"));
+                }
+                JobStop::Unanswered(pid) => lines.push(format!("unanswered {step} {job} {pid}")),
+            }
+        }
+    }
+    Ok(lines)
+}
