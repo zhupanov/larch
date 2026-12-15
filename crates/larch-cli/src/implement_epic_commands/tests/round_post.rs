@@ -73,7 +73,8 @@ mod round_post_tests {
                     run: world.run.dir.clone(),
                     step: "s1".to_owned(),
                     file: "findings-1.md".to_owned(),
-                    what: "findings".to_owned(),
+                    what: Some("findings".to_owned()),
+                    pr: None,
                 })
             },
         );

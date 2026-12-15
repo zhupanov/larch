@@ -2,23 +2,28 @@
 //! with the tripwire (section 16), all read from Claude Code transcripts.
 
 use super::{
-    ContextArgs, Outcome, PriceArgs, Run, Verb, WatchArgs,
+    ContextArgs, JobWaitArgs, Outcome, PriceArgs, Run, Verb, WatchArgs,
     binding::Pace,
     bindings::{env as env_var, read_binding},
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
     cost::{
-        AgentFile, AgentRow, Pricing, TripInputs, measure, price_agents, prices::PriceTable,
-        session_rows, tripwire,
+        AgentFile, AgentRow, Pricing, TripInputs, agent_id, measure, measure_tiered, owner_reading,
+        price_agents, prices::PriceTable, session_root, session_rows, tripwire,
     },
-    settings::Settings,
-    table::{StepKind, parse_list},
+    is_token,
+    settings::{Settings, context_tiers},
+    table::{StepKind, one_line, parse_list},
+    timeline::{self, Context},
+    utc_now,
     watch::{Event, Owner, look},
 };
 use serde_json::Value;
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -407,15 +412,37 @@ pub fn price(args: &PriceArgs) -> Verb {
 pub fn context(args: &ContextArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let settings = Run::settings()?;
+    let protocol = run.protocol()?;
+    if let Some(step) = &args.step {
+        if protocol != 2 {
+            return Err("context --step is protocol 2's; pass --description".to_owned());
+        }
+        let reading = owner_context(&run, step, args.transcripts.as_deref())?;
+        return Ok(Outcome::ok(vec![format!(
+            "{} {} {} {}",
+            reading.tier.as_str(),
+            reading.tokens,
+            reading.requests,
+            reading.description
+        )]));
+    }
+    let description = args
+        .description
+        .as_deref()
+        .ok_or("--description or --step is required")?;
     let limit = if args.driver {
         settings.driver_context
     } else {
         settings.context
     };
-    let dir = find_transcripts(&run, args.transcripts.as_deref(), &args.description)?;
+    let dir = find_transcripts(&run, args.transcripts.as_deref(), description)?;
     let rows = price_agents(&agent_files(&dir), &pricing(&run, &settings)?)?;
-    let line = measure(&rows, &args.description, limit)
-        .ok_or_else(|| format!("no agent described `{}`", args.description))?;
+    let line = if protocol == 2 && !args.driver {
+        measure_tiered(&rows, description, context_tiers(env_var)?, limit)
+    } else {
+        measure(&rows, description, limit)
+    }
+    .ok_or_else(|| format!("no agent described `{description}`"))?;
     if args.driver && line.starts_with("hand-back") {
         if run.protocol()? == 2 {
             // Protocol 2 keeps the first drain's time and context, once.
@@ -431,6 +458,78 @@ pub fn context(args: &ContextArgs) -> Verb {
         }
     }
     Ok(Outcome::ok(vec![line]))
+}
+
+/// Protocol 2: read `step`'s owner's context and log the reading as the
+/// step's `context` note.
+///
+/// # Errors
+/// Fails with no owner of the step in this session, malformed limits, or
+/// transcripts that cannot be read or priced.
+pub fn owner_context(run: &Run, step: &str, transcripts: Option<&Path>) -> Result<Context, String> {
+    if !is_token(step) {
+        return Err(format!("`{step}` is not a step name"));
+    }
+    let tiers = context_tiers(env_var)?;
+    let settings = Run::settings()?;
+    let dir = find_transcripts(run, transcripts, &format!("{step} own"))?;
+    let rows = price_agents(&agent_files(&dir), &pricing(run, &settings)?)?;
+    // The run's own session agent, as `checkpoint` finds it: only the
+    // owners it started count.
+    let starter = session_root(&rows, run.session().0).map(|row| agent_id(&row.id));
+    let reading = owner_reading(&rows, step, starter, tiers)
+        .ok_or_else(|| format!("no owner of step {step} in this session"))?;
+    run.log(
+        step,
+        &timeline::line(&utc_now(), "note", &reading.to_string()),
+    )?;
+    Ok(reading)
+}
+
+/// Protocol 2's owner wait: at a job's first wait, the owner's context line
+/// (kept as `<job>.context` in the step directory), then one `bgjob wait`
+/// of at most `AWAIT_SECONDS` with the step directory as its tmpdir, its
+/// output unchanged.
+pub fn job_wait(args: &JobWaitArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    if run.protocol()? != 2 {
+        return Err("wait is protocol 2's; wait with bgjob wait".to_owned());
+    }
+    if !is_token(&args.job) {
+        return Err(format!("`{}` is no job name", args.job));
+    }
+    let settings = Run::settings()?;
+    let dir = run.step_dir(&args.step)?;
+    let mut lines = Vec::new();
+    let kept = dir.join(format!("{}.context", args.job));
+    if !kept.exists() {
+        let line = match owner_context(&run, &args.step, args.transcripts.as_deref()) {
+            Ok(reading) => format!(
+                "context {} {} {} {}",
+                reading.tier.as_str(),
+                reading.tokens,
+                reading.requests,
+                reading.description
+            ),
+            Err(why) => format!("context unread: {}", one_line(&why)),
+        };
+        super::write_atomic(&kept, &format!("{line}\n"))?;
+        lines.push(line);
+    }
+    let arguments: Vec<OsString> = [
+        "--step".to_owned(),
+        args.job.clone(),
+        "--tmpdir".to_owned(),
+        dir.display().to_string(),
+        "--max-wait-s".to_owned(),
+        settings.await_seconds.to_string(),
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    let (output, code) = crate::bgjob_commands::wait_output(&arguments);
+    lines.extend(output.lines().map(str::to_owned));
+    Ok(Outcome::with_code(lines, code))
 }
 
 /// The newest time of any file in a step directory or one level below it

@@ -6390,6 +6390,33 @@ clean_install_test = "clean-install-implement-epic-round-fetch"
 
 [[commands]]
 domain = "implement-epic"
+verb = "round-adopt"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9178
+migration_issue = 9178
+clean_install_test = "clean-install-implement-epic-round-adopt"
+
+[[commands]]
+domain = "implement-epic"
+verb = "round-review"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9178
+migration_issue = 9178
+clean_install_test = "clean-install-implement-epic-round-review"
+
+[[commands]]
+domain = "implement-epic"
+verb = "round-count"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9178
+migration_issue = 9178
+clean_install_test = "clean-install-implement-epic-round-count"
+
+[[commands]]
+domain = "implement-epic"
 verb = "clone"
 machine_stdout = false
 owner = "rust"
@@ -6549,6 +6576,15 @@ owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-context"
+
+[[commands]]
+domain = "implement-epic"
+verb = "wait"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9170
+migration_issue = 9170
+clean_install_test = "clean-install-implement-epic-wait"
 
 [[commands]]
 domain = "implement-epic"
