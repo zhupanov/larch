@@ -581,7 +581,8 @@ pub struct RoundPostArgs {
     /// What the file is; protocol 1 needs it, protocol 2 says it from the name.
     #[arg(long)]
     what: Option<String>,
-    /// Protocol 2: the PR to post on.
+    /// The PR to post on. Protocol 2 needs it; protocol 1 takes the step's
+    /// first PR, before the state records it or as recorded.
     #[arg(long)]
     pr: Option<String>,
 }

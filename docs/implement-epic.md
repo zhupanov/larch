@@ -375,7 +375,7 @@ Protocol 2's tables record more. Protocol 1's tables, their validation, and ever
 
 ### Round files on a PR
 
-Under protocol 1, as in version 58: a final findings or answers file is posted on the step's first PR as a comment whose first line is `<!-- implement-epic:<step>:<file> -->`, then one line saying what it is, then the file in a fence. `round` prints one more than the largest `findings-<n>.md` or `answers-<n>.md` number. `round-fetch` restores only comments by accounts with write access (GitHub author association `OWNER`, `MEMBER`, or `COLLABORATOR`; GitLab Developer or above), the latest of each name, and never overwrites a file.
+Under protocol 1, as in version 58: a final findings or answers file is posted on the step's first PR as a comment whose first line is `<!-- implement-epic:<step>:<file> -->`, then one line saying what it is, then the file in a fence. A step's owner opens that PR long before the session records it from the hand-back, so `round-post --pr <pr>` (#9317) posts on `<pr>` while the state lists no PR for the step or lists `<pr>` first, refuses any other PR, and writes no table; without `--pr` it posts on the state's first PR, as version 58 does. `round` prints one more than the largest `findings-<n>.md` or `answers-<n>.md` number. `round-fetch` restores only comments by accounts with write access (GitHub author association `OWNER`, `MEMBER`, or `COLLABORATOR`; GitLab Developer or above), the latest of each name, and never overwrites a file.
 
 Under protocol 2 (#9178), every file of a step's review is posted on a PR of the step as soon as it is checked, and the next owner reads it back from every PR of the step, in any session, on any machine.
 
