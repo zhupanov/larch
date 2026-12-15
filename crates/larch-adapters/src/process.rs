@@ -536,6 +536,9 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
 /// The working directory of every other process this account can see, read
 /// from `/proc` where it exists and from `lsof -d cwd` otherwise. `None` when
 /// they cannot be read, so a caller that deletes fails closed.
+///
+/// A failed lsof scan is tried once more, because a loaded host can make one
+/// scan fail.
 pub async fn probe_working_directories<R: ExternalProcessRunner>(
     runner: &R,
     working_directory: &Path,
@@ -553,8 +556,25 @@ pub async fn probe_working_directories<R: ExternalProcessRunner>(
         NonZeroUsize::new(16 * 1024 * 1024).unwrap_or(NonZeroUsize::MIN),
     )
     .ok()?;
-    let output = runner.run(request, cancellation).await.ok()?;
-    if output.stdout_truncated() || !output.status().success() {
+    for _ in 0..2 {
+        if cancellation.is_cancelled() {
+            return None;
+        }
+        if let Ok(output) = runner.run(request.clone(), cancellation).await
+            && let Some(paths) = lsof_output_working_directories(&output)
+        {
+            return Some(paths);
+        }
+    }
+    None
+}
+
+/// The working directories in one finished lsof scan. macOS lsof can exit
+/// non-zero after a complete listing, for example when a process exits
+/// mid-scan, so an exit code counts only when no record parses. A scan killed
+/// by a signal or cut short by the capture limit never counts.
+fn lsof_output_working_directories(output: &ProcessOutput) -> Option<Vec<std::path::PathBuf>> {
+    if output.stdout_truncated() || output.status().code().is_none() {
         return None;
     }
     parse_lsof_working_directories(output.stdout(), std::process::id())
@@ -1213,11 +1233,42 @@ mod tests {
             Ok(ProcessOutputBuilder::failure(1)
                 .stdout(b"p10\nn/a/clone\n".to_vec())
                 .build()),
+            Ok(ProcessOutputBuilder::failure(1)
+                .stderr(b"lsof: can't read process table".to_vec())
+                .build()),
+            Ok(ProcessOutputBuilder::success()
+                .stdout(b"p10\nn/b\n".to_vec())
+                .build()),
+            Ok(ProcessOutputBuilder::failure(1).build()),
+            Err(ProcessError::new(
+                ProcessErrorKind::TimedOut,
+                "lsof timed out",
+                None,
+            )),
+            Ok(ProcessOutput::new(
+                ProcessStatus::new(false, None),
+                b"p10\nn/a/clone\n".to_vec(),
+                Vec::new(),
+                false,
+                false,
+            )),
+            Ok(ProcessOutputBuilder::success()
+                .stdout(b"p10\nn/a/clone\n".to_vec())
+                .truncated(true, false)
+                .build()),
         ]);
-        let read = runtime.block_on(probe_working_directories(&runner, &cwd, &NeverCancelled));
-        assert_eq!(read, Some(vec!["/a/clone".into()]));
-        let failed = runtime.block_on(probe_working_directories(&runner, &cwd, &NeverCancelled));
-        assert_eq!(failed, None);
+        let probe =
+            || runtime.block_on(probe_working_directories(&runner, &cwd, &NeverCancelled));
+        assert_eq!(probe(), Some(vec!["/a/clone".into()]));
+        assert_eq!(
+            probe(),
+            Some(vec!["/a/clone".into()]),
+            "non-zero exit, full list"
+        );
+        assert_eq!(probe(), Some(vec!["/b".into()]), "retried after no records");
+        assert_eq!(probe(), None, "no records twice");
+        assert_eq!(probe(), None, "killed by a signal, then truncated");
+        assert_eq!(runner.requests().len(), 8);
         assert_eq!(
             runner.requests()[0].program().operation(),
             "host.open-file-probe"
