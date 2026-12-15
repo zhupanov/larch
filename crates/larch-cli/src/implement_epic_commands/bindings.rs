@@ -51,6 +51,18 @@ pub fn env(name: &str) -> Option<String> {
         .unwrap_or_else(|| std::env::var(name).ok())
 }
 
+/// [`env`] for a value that need not be UTF-8.
+#[must_use]
+pub fn env_os(name: &str) -> Option<std::ffi::OsString> {
+    TEST_ENV
+        .with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|values| values.get(name).map(std::ffi::OsString::from))
+        })
+        .unwrap_or_else(|| std::env::var_os(name))
+}
+
 /// larch's `implement-epic` state directory on this machine:
 /// `$XDG_STATE_HOME/larch/implement-epic` when `XDG_STATE_HOME` is set and
 /// absolute, else `$HOME/.local/state/larch/implement-epic`.

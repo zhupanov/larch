@@ -39,7 +39,6 @@ use larch_core::{
     reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
 };
 use std::{
-    env,
     ffi::OsString,
     fs,
     num::NonZeroUsize,
@@ -99,10 +98,10 @@ fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
         (ChildEnvironment::CursorApiKey, "CURSOR_API_KEY"),
     ]
     .into_iter()
-    .filter_map(|(key, name)| env::var_os(name).map(|value| (key, value)))
+    .filter_map(|(key, name)| bindings::env_os(name).map(|value| (key, value)))
     .collect();
     environment.push((ChildEnvironment::NoOpenBrowser, OsString::from("1")));
-    let key = env::var("OPENAI_API_KEY").ok();
+    let key = bindings::env("OPENAI_API_KEY");
     let codex_env_key = codex_env_auth_from_key(key.as_deref()) == CodexEnvAuth::Include;
     (environment, codex_env_key)
 }

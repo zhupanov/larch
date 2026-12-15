@@ -3,14 +3,20 @@
 #[cfg(test)]
 mod review_cli_tests {
     use super::super::{World, block_on, names};
-    use crate::implement_epic_commands::{
-        ReviewCliArgs, Run,
-        bindings::set_test_var,
-        clone::clone_step,
-        review_cli::{CallSetup, review_cli, review_cli_verb},
+    use crate::{
+        gitlab_service::with_test_gitlab,
+        implement_epic_commands::{
+            ReviewCliArgs, Run,
+            binding::set_test_forge,
+            bindings::set_test_var,
+            clone::clone_step,
+            review_cli::{CallSetup, review_cli, review_cli_verb},
+        },
     };
+    use larch_adapters::forge::GitLabOrigin;
     use larch_core::{
         ChildEnvironment,
+        gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
             forge::{ChangeState, Comment, FailureKind, ForgeKind},
             panel_pins::PanelPins,
@@ -19,7 +25,10 @@ mod review_cli_tests {
             table::{StateTable, Step, StepKind},
         },
     };
-    use larch_test_support::{GitFixture, GitRepository};
+    use larch_test_support::{
+        GitFixture, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub, StubRequest,
+    };
+    use serde_json::{Value, json};
     use std::{
         ffi::OsString,
         fs,
@@ -689,6 +698,179 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
             let dir = stage(&clone, "review-discuss-1-2-codex-1");
             assert_eq!(read(&dir, "thread.md"), "## 1. accepted: x\n");
         }
+    }
+
+    fn json_answer(body: &Value, next_page: Option<&str>) -> HttpResponse {
+        let mut answer = HttpResponseBuilder::new(200)
+            .header("content-type", "application/json")
+            .expect("content type");
+        if let Some(page) = next_page {
+            answer = answer.header("x-next-page", page).expect("next page");
+        }
+        answer.body(body.to_string()).build().expect("response")
+    }
+
+    /// GitLab as it holds step `s1` of `setup`: project `g/app`, issue 5
+    /// with its notes over two pages (oldest first only when asked for, a
+    /// system note on the first page and the note that changes the
+    /// requirement on the second), and both MRs with their diff refs.
+    fn gitlab_answer(setup: &Setup) -> impl FnMut(&StubRequest) -> HttpResponse + Send + 'static {
+        let low = setup.head("low");
+        let up = setup.head("up");
+        let main_base = git(&setup.source, &["merge-base", "main", "low"]);
+        let note = |id: u64, author: &str, at: &str, body: &str, system: bool| {
+            json!({"id": id, "body": body, "author": {"id": 10 + id, "username": author},
+                "system": system, "created_at": at})
+        };
+        let notes = [
+            note(1, "ann", "2026-12-01T10:00:00Z", "Looks right.", false),
+            note(
+                2,
+                "ann",
+                "2026-12-01T11:00:00Z",
+                "changed the description",
+                true,
+            ),
+            note(
+                3,
+                "bob",
+                "2026-12-02T09:00:00Z",
+                "Make Y instead of X.",
+                false,
+            ),
+        ];
+        let change = |iid: u64, branch: &str, target: &str, head: &str, base: &str| {
+            json!({"id": 100 + iid, "iid": iid, "project_id": 42, "source_project_id": 42,
+                "title": format!("PR {iid}"), "description": format!("Does part {iid}."),
+                "state": "opened", "source_branch": branch, "target_branch": target,
+                "sha": head, "diff_refs": {"base_sha": base, "head_sha": head, "start_sha": base},
+                "detailed_merge_status": "mergeable",
+                "web_url": format!("https://gitlab.example.com/g/app/-/merge_requests/{iid}")})
+        };
+        move |request| {
+            let (path, query) = request
+                .path
+                .split_once('?')
+                .unwrap_or((request.path.as_str(), ""));
+            let has = |pair: &str| query.split('&').any(|given| given == pair);
+            match path
+                .strip_prefix("/api/v4/projects/g%2Fapp")
+                .unwrap_or(path)
+            {
+                "" => json_answer(
+                    &json!({"id": 42, "path_with_namespace": "g/app", "merge_method": "ff"}),
+                    None,
+                ),
+                "/issues/5" => json_answer(
+                    &json!({"id": 1005, "iid": 5, "project_id": 42, "title": "Do it",
+                        "description": "Make X.", "state": "opened", "labels": [],
+                        "author": {"id": 11, "username": "ann"},
+                        "web_url": "https://gitlab.example.com/g/app/-/issues/5"}),
+                    None,
+                ),
+                "/issues/5/notes" => {
+                    // GitLab's own order is newest first.
+                    let mut order = notes.to_vec();
+                    if !has("sort=asc") {
+                        order.reverse();
+                    }
+                    if has("page=2") {
+                        json_answer(&json!(order[2..]), None)
+                    } else {
+                        json_answer(&json!(order[..2]), Some("2"))
+                    }
+                }
+                "/merge_requests/1" => {
+                    json_answer(&change(1, "low", "main", &low, &main_base), None)
+                }
+                "/merge_requests/2" => json_answer(&change(2, "up", "low", &up, &low), None),
+                _ => HttpResponseBuilder::new(404)
+                    .header("content-type", "application/json")
+                    .expect("content type")
+                    .body(r#"{"message":"404 Not found"}"#.to_owned())
+                    .build()
+                    .expect("response"),
+            }
+        }
+    }
+
+    /// Acceptance 9, and acceptance 1 on GitLab's binding: through the verb
+    /// and no fake forge, the step is read from the run's GitLab origin,
+    /// the issue's notes over both pages, oldest first, the system note
+    /// left out.
+    #[test]
+    fn a_gitlab_step_is_read_from_the_runs_origin() {
+        let setup = setup(ForgeKind::GitLab);
+        let clone = setup.clone();
+        let stub =
+            IssueServiceStub::start_with_handler(gitlab_answer(&setup)).expect("GitLab stub");
+        set_test_forge(None);
+        set_test_var("PATH", &format!("{}:/usr/bin:/bin", setup.bin.display()));
+        let origin = GitLabOrigin {
+            host: GitLabHost::parse("gitlab.example.com").expect("host"),
+            project: GitLabProjectPath::parse("g/app").expect("project"),
+        };
+        let outcome = with_test_gitlab(origin, stub.base_url(), || {
+            review_cli_verb(&setup.args(&clone, "review", "1"))
+        })
+        .expect("review");
+        assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+        let dir = stage(&clone, "review-review-1-codex-1");
+        let issue = read(&dir, "issue.md");
+        assert!(
+            issue.starts_with("https://gitlab.example.com/g/app/-/issues/5\n"),
+            "{issue}"
+        );
+        let first = issue.find("Looks right.").expect("first note");
+        let last = issue
+            .find("Make Y instead of X.")
+            .expect("the second page's note");
+        assert!(first < last, "oldest first: {issue}");
+        assert!(issue.contains("## Comment by bob at 2026-12-02T09:00:00Z"));
+        assert!(!issue.contains("changed the description"), "{issue}");
+        assert_eq!(
+            read(&dir, "heads"),
+            format!("{}\n{}\n", setup.head("low"), setup.head("up"))
+        );
+        let up = read(&dir, "diff-2.patch");
+        assert!(up.contains("up.txt") && !up.contains("low.txt"), "{up}");
+        assert_eq!(in_clone(&clone, &["rev-parse", "HEAD"]), setup.head("up"));
+        let requests = stub.finish().expect("stub");
+        for wanted in [
+            "/issues/5?",
+            "/issues/5/notes?",
+            "/merge_requests/1?",
+            "/merge_requests/2?",
+        ] {
+            assert!(
+                requests
+                    .iter()
+                    .any(|request| format!("{}?", request.path).contains(wanted)),
+                "{wanted}"
+            );
+        }
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path.contains("/issues/5/notes?"))
+                .count(),
+            2,
+            "both pages of notes"
+        );
+        // The stub stands in for the origin's host; the client authenticates
+        // with the credential glab gives for that host.
+        assert!(
+            requests.iter().all(|request| {
+                request.headers.contains_key("authorization")
+                    && (request.path.starts_with("/api/v4/projects/g%2Fapp")
+                        || request.path == "/api/graphql")
+            }),
+            "every request went to the run's origin project: {:?}",
+            requests
+                .iter()
+                .map(|request| request.path.as_str())
+                .collect::<Vec<_>>()
+        );
     }
 
     /// Set one option of `args` by its name; an empty `value` clears it.
