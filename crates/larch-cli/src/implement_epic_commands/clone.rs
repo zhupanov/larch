@@ -1,15 +1,16 @@
 //! `clone`: a fresh clone of a step for one agent (#9169).
 //!
-//! The clone goes to `<run>/clones/<step>-<n>`, a directory claimed by
-//! creating it exclusively, and is never reused or removed here. It is checked
-//! out at the step's last unmerged PR's branch. Each unmerged PR's branch is
+//! The clone goes to `<run>/steps/<step>/clones/<step>-<n>`, a directory
+//! claimed by creating it exclusively, and is never reused or removed here;
+//! `clean` deletes it once the step merges. It is checked out at the step's
+//! last unmerged PR's branch. Each unmerged PR's branch is
 //! read from its source project, the fork for a fork PR; one with none, as
 //! for a deleted fork, is refused before anything is cloned. Every other
 //! unmerged PR's branch is a local branch: tracking `origin` when its source
 //! is the cloned project, else fetched untracked from a remote `project-<n>`,
 //! `n` counting the other projects in order of appearance.
 
-use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge};
+use super::{CloneArgs, Outcome, Run, Verb, binding::with_forge, cleaning::CLONES};
 use larch_adapters::{
     BranchMutationRequest, CheckoutRequest, CloneRequest, FetchMode, FetchRequest, GitCli,
     GitCliError, GitCliPolicy, GitPath, GitRef, GitRefspec, GitRemote, GitUrl, GixRepository,
@@ -88,7 +89,7 @@ pub async fn clone_step(
         .await
         .map_err(|error| format!("cannot read {}'s settings: {error}", plan.project))?;
     let checkout = plan.checkout.unwrap_or(settings.default_branch);
-    let clones = std::path::absolute(run.dir.join("clones"))
+    let clones = std::path::absolute(run.dir.join("steps").join(name).join(CLONES))
         .map_err(|error| format!("{}: {error}", run.dir.display()))?;
     let (dir, directory) = claim(&clones, name)?;
     let git = Git::new(&clones);

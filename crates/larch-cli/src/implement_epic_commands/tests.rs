@@ -1,10 +1,12 @@
 //! Tests of the `implement-epic` verbs against the in-memory forge, on both
 //! forge bindings.
 
+mod cleanup;
 mod clone;
 mod dry_run;
 mod epic_homes;
 mod forge_rules;
+mod gating;
 mod landing_rules;
 mod merge_in;
 mod prices;
@@ -12,11 +14,13 @@ mod protocol;
 mod resume;
 mod rows;
 mod tables_v2;
+mod transcripts;
 mod v58_fixtures;
 
 use super::{
     Outcome, Run,
     binding::{Pace, set_test_forge},
+    bindings::{set_test_env, set_test_var},
     scripted::{Formatted, LocalFuture, MergedTarget, Workspace},
 };
 use larch_core::implement_epic::{
@@ -25,7 +29,10 @@ use larch_core::implement_epic::{
     reformat::Command,
 };
 use larch_test_support::FakeRunForge;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// A workspace whose results the test chooses.
 #[derive(Default)]
@@ -112,6 +119,13 @@ impl World {
         let forge = Arc::new(FakeRunForge::new(kind));
         set_test_forge(Some(forge.clone() as Arc<dyn RunForge>));
         let scratch = tempfile::tempdir().expect("scratch"); // lint-tempfile-dir: ok a disposable run directory per test
+        set_test_env(Some(
+            [(
+                "HOME".to_owned(),
+                scratch.path().join("home").display().to_string(),
+            )]
+            .into(),
+        ));
         let dir = scratch.path().join("run");
         std::fs::create_dir_all(dir.join("steps")).expect("run dir");
         let run = Run { dir };
@@ -133,11 +147,26 @@ impl World {
     pub fn scratch(&self) -> &Path {
         self.scratch_dir.path()
     }
+
+    /// A Claude Code configuration directory under the scratch directory,
+    /// named by `CLAUDE_CONFIG_DIR`, holding the loop driver's transcript
+    /// `projects/-work/<id>.jsonl` that `CLAUDE_CODE_SESSION_ID` names.
+    pub fn claude_session(&self, id: &str) -> PathBuf {
+        let config = self.scratch().join("claude");
+        let transcript = config.join("projects/-work").join(format!("{id}.jsonl"));
+        std::fs::create_dir_all(config.join("projects/-work").join(id).join("subagents"))
+            .expect("transcripts");
+        std::fs::write(&transcript, "").expect("transcript");
+        set_test_var("CLAUDE_CONFIG_DIR", &config.display().to_string());
+        set_test_var("CLAUDE_CODE_SESSION_ID", id);
+        std::fs::canonicalize(transcript).expect("transcript")
+    }
 }
 
 impl Drop for World {
     fn drop(&mut self) {
         set_test_forge(None);
+        set_test_env(None);
     }
 }
 
@@ -208,7 +237,16 @@ mod protocol_tests {
         let root = plugin_root(true);
         let (protocol, path) = pin_protocol(dir, root.path(), lookup(setting))?;
         let template = fs::read_to_string(path).expect("template");
-        prepare(dir, protocol, "o/r#1", None, "steps none", &template, dir)
+        prepare(
+            dir,
+            protocol,
+            "o/r#1",
+            None,
+            None,
+            "steps none",
+            &template,
+            dir,
+        )
     }
 
     #[test]

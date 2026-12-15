@@ -166,7 +166,7 @@ mod clone_tests {
         }
 
         fn clones(&self) -> PathBuf {
-            std::path::absolute(self.run.dir.join("clones")).expect("absolute")
+            std::path::absolute(self.run.dir.join("steps/s1/clones")).expect("absolute")
         }
     }
 

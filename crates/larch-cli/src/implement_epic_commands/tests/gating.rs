@@ -1,0 +1,609 @@
+//! The protocol-2 CI wait (#9146) on both fake forges: the gating CI, CI
+//! started once, patient reads, and full SHAs; protocol 1 kept as it was.
+#[cfg(test)]
+mod gating_tests {
+    use super::super::{FakeWorkspace, World, block_on, check, names};
+    use crate::implement_epic_commands::{
+        CiWaitArgs,
+        gating::gated_wait,
+        landing::{CiResult, ci_wait_for, ci_wait_verb, land, patient},
+    };
+    use larch_core::implement_epic::{
+        ci::{CiVerdict, Conclusion},
+        forge::{ChangeState, Failure, FailureKind, ForgeKind},
+        table::{StateTable, Step, StepKind, StepState},
+    };
+    use larch_test_support::{FakePipeline, FakeStart};
+
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const MERGE: &str = "feedfacefeedfacefeedfacefeedfacefeedface";
+    const TIP: &str = "1111111111111111111111111111111111111111";
+    const START: i64 = 1_000_000;
+
+    /// A world with one open PR at `HEAD`; returns it and its project.
+    fn world(kind: ForgeKind) -> (World, String, String) {
+        let names = names(kind);
+        let world = World::new(kind, names.epic);
+        let project = names.lib.to_owned();
+        let pr = format!("{project}{}7", names.change);
+        world.forge.add_project(&project);
+        world.forge.add_change(&pr, "feature", HEAD);
+        (world, pr, project)
+    }
+
+    fn wait(
+        world: &World,
+        pr: &str,
+        head: &str,
+        start: bool,
+    ) -> (Result<CiResult, String>, Vec<String>) {
+        let mut notes = Vec::new();
+        let result = block_on(gated_wait(
+            world.dyn_forge(),
+            &world.pace,
+            pr,
+            head,
+            start,
+            &mut notes,
+        ));
+        (result, notes)
+    }
+
+    fn waited(world: &World) -> i64 {
+        world.pace.now() - START
+    }
+
+    fn starts(world: &World) -> usize {
+        world
+            .forge
+            .state()
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("start-ci "))
+            .count()
+    }
+
+    fn merged_results(world: &World, pr: &str, project: &str, parents: Option<[&str; 2]>) {
+        world.forge.set_head_pipeline(
+            pr,
+            "50",
+            FakePipeline {
+                change: pr.to_owned(),
+                project: project.to_owned(),
+                sha: Some(MERGE.to_owned()),
+                git_ref: "refs/merge-requests/7/merge".to_owned(),
+                seconds: Some(42),
+                ..FakePipeline::default()
+            },
+        );
+        if let Some(parents) = parents {
+            world.forge.state().parents.insert(
+                format!("{project}@{MERGE}"),
+                parents.iter().map(|sha| (*sha).to_owned()).collect(),
+            );
+        }
+        world.forge.script_checks(
+            project,
+            MERGE,
+            vec![vec![check("build", Conclusion::Failure)]],
+        );
+    }
+
+    fn configure(world: &World, project: &str) {
+        world.forge.state().contents.insert(
+            format!("{project}:{HEAD}:.gitlab-ci.yml"),
+            b"test: {}".to_vec(),
+        );
+    }
+
+    fn timed_out(result: Result<CiResult, String>) -> String {
+        let error = result.expect_err("the wait runs to its limit");
+        assert!(error.contains("did not finish within 7200 s"), "{error}");
+        error
+    }
+
+    #[test]
+    fn a_merged_results_pipeline_is_the_heads_only_by_its_second_parent() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        merged_results(&world, &pr, &project, Some([TIP, HEAD]));
+        let (result, _) = wait(&world, &pr, HEAD, false);
+        let result = result.expect("red");
+        assert_eq!(result.verdict, CiVerdict::Red);
+        assert_eq!(
+            result.lines[0],
+            format!("red failed https://forge.test/{project}/-/pipelines/50 42")
+        );
+
+        // A commit whose first parent is the head is not the head's.
+        let (world, pr, project) = self::world(ForgeKind::GitLab);
+        merged_results(&world, &pr, &project, Some([HEAD, TIP]));
+        timed_out(wait(&world, &pr, HEAD, true).0);
+        assert_eq!(starts(&world), 0, "NotYet never starts a pipeline");
+
+        // An unreadable commit (a 404) is not yet the head's: no `none`.
+        let (world, pr, project) = self::world(ForgeKind::GitLab);
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(&project)
+            .expect("settings")
+            .requires_checks = false;
+        merged_results(&world, &pr, &project, None);
+        timed_out(wait(&world, &pr, HEAD, true).0);
+        assert_eq!(waited(&world), 7_200);
+    }
+
+    #[test]
+    fn a_head_pipeline_with_no_sha_waits_until_its_read_succeeds() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        world.forge.set_head_pipeline(
+            &pr,
+            "60",
+            FakePipeline {
+                change: pr.clone(),
+                project: project.clone(),
+                read_sha: Some(HEAD.to_owned()),
+                git_ref: "feature".to_owned(),
+                ..FakePipeline::default()
+            },
+        );
+        world
+            .forge
+            .state()
+            .fail_times
+            .insert("pipeline".to_owned(), 2);
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![vec![check("build", Conclusion::Success)]],
+        );
+        let (result, notes) = wait(&world, &pr, HEAD, false);
+        let result = result.expect("green");
+        assert_eq!(
+            result.lines,
+            [format!(
+                "green success https://forge.test/{project}/-/pipelines/60 -"
+            )]
+        );
+        assert_eq!(waited(&world), 60, "two polls saw NotYet");
+        assert!(
+            notes.is_empty(),
+            "a failed pipeline read is NotYet: {notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_retargeted_stack_starts_its_pipeline_once_at_120_seconds() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        configure(&world, &project);
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![vec![check("build", Conclusion::Success)]],
+        );
+        let (result, _) = wait(&world, &pr, HEAD, true);
+        let result = result.expect("green");
+        assert_eq!(result.verdict, CiVerdict::Green);
+        assert_eq!(starts(&world), 1);
+        let started = result.lines.last().expect("started line");
+        assert!(
+            started.starts_with("started ")
+                && started.contains(&format!("https://forge.test/{project}/-/pipelines/")),
+            "{:?}",
+            result.lines
+        );
+        assert_eq!(
+            waited(&world),
+            150,
+            "started at 120 s, green at the next poll"
+        );
+
+        // Without --start the wait never starts one.
+        let (world, pr, project) = self::world(ForgeKind::GitLab);
+        configure(&world, &project);
+        timed_out(wait(&world, &pr, HEAD, false).0);
+        assert_eq!(starts(&world), 0);
+    }
+
+    #[test]
+    fn a_lost_start_answer_is_adopted_and_refusals_fail() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        configure(&world, &project);
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![vec![check("build", Conclusion::Success)]],
+        );
+        world.forge.state().starts.insert(
+            pr.clone(),
+            [FakeStart::Lost {
+                created: START + 120,
+            }]
+            .into(),
+        );
+        let (result, notes) = wait(&world, &pr, HEAD, true);
+        let result = result.expect("green");
+        assert_eq!(starts(&world), 1, "the pipeline found is not started twice");
+        assert!(
+            result
+                .lines
+                .last()
+                .is_some_and(|line| line.starts_with("started "))
+        );
+        assert!(
+            notes[0].starts_with(&format!("POST {pr} pipeline failed (1 of 5)")),
+            "{notes:?}"
+        );
+
+        let (world, pr, project) = self::world(ForgeKind::GitLab);
+        configure(&world, &project);
+        world
+            .forge
+            .state()
+            .starts
+            .insert(pr.clone(), vec![FakeStart::Fail; 5].into());
+        let error = wait(&world, &pr, HEAD, true).0.expect_err("five 502s");
+        assert_eq!(
+            error,
+            format!("starting CI on {pr} failed 5 times: failed: start_ci returned 502")
+        );
+        assert_eq!(starts(&world), 5);
+
+        let (world, pr, project) = self::world(ForgeKind::GitLab);
+        configure(&world, &project);
+        world.forge.state().starts.insert(
+            pr.clone(),
+            [FakeStart::Refused(
+                "No stages / jobs for this pipeline.".to_owned(),
+            )]
+            .into(),
+        );
+        let error = wait(&world, &pr, HEAD, true).0.expect_err("a 400");
+        assert!(
+            error.ends_with("No stages / jobs for this pipeline."),
+            "{error}"
+        );
+        assert_eq!(starts(&world), 1);
+        assert_eq!(waited(&world), 120, "a refusal fails at once");
+    }
+
+    #[test]
+    fn no_configuration_is_none_and_another_projects_waits_on() {
+        let (world, pr, _) = world(ForgeKind::GitLab);
+        let (result, _) = wait(&world, &pr, HEAD, true);
+        assert_eq!(result.expect("none").lines, ["none - - -"]);
+        assert_eq!(waited(&world), 60);
+        assert_eq!(starts(&world), 0);
+
+        let (world, pr, project) = self::world(ForgeKind::GitLab);
+        world
+            .forge
+            .state()
+            .ci_config_paths
+            .insert(project, "other/group@ci.yml".to_owned());
+        timed_out(wait(&world, &pr, HEAD, false).0);
+    }
+
+    #[test]
+    fn github_gates_on_the_heads_checks_and_cannot_start() {
+        let (world, pr, project) = world(ForgeKind::GitHub);
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(&project)
+            .expect("settings")
+            .requires_checks = false;
+        let (result, notes) = wait(&world, &pr, HEAD, true);
+        assert_eq!(result.expect("none").lines, ["none - - -"]);
+        assert_eq!(waited(&world), 60);
+        assert!(notes.is_empty(), "{notes:?}");
+
+        let (world, pr, _) = self::world(ForgeKind::GitHub);
+        let (result, notes) = wait(&world, &pr, HEAD, true);
+        timed_out(result);
+        assert_eq!(
+            notes,
+            [format!(
+                "github has no call that starts {pr}'s CI: waiting as without --start"
+            )],
+            "the typed refusal is noted once"
+        );
+        assert_eq!(starts(&world), 0);
+
+        let (world, pr, project) = self::world(ForgeKind::GitHub);
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![vec![check("build", Conclusion::Success)]],
+        );
+        let (result, _) = wait(&world, &pr, HEAD, true);
+        assert_eq!(
+            result.expect("green").lines,
+            [format!("green success https://forge.test/{pr} 60")]
+        );
+    }
+
+    fn patient_reads(kind: ForgeKind) {
+        let (world, pr, project) = world(kind);
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![vec![check("build", Conclusion::Success)]],
+        );
+        if kind == ForgeKind::GitLab {
+            world.forge.set_head_pipeline(
+                &pr,
+                "70",
+                FakePipeline {
+                    change: pr.clone(),
+                    project,
+                    sha: Some(HEAD.to_owned()),
+                    git_ref: "feature".to_owned(),
+                    seconds: Some(9),
+                    ..FakePipeline::default()
+                },
+            );
+        }
+        world
+            .forge
+            .state()
+            .fail_times
+            .insert("read_change".to_owned(), 2);
+        let (result, notes) = wait(&world, &pr, HEAD, false);
+        assert_eq!(result.expect("green").verdict, CiVerdict::Green);
+        assert_eq!(
+            notes,
+            [1, 2].map(|try_| format!(
+                "GET {pr} failed, asked again in 30s ({try_} of 5): failed: read_change returned 502"
+            ))
+        );
+        assert_eq!(waited(&world), 60, "each pause counts against the limit");
+
+        let (world, pr, _) = self::world(kind);
+        world
+            .forge
+            .state()
+            .fail_times
+            .insert("gating_ci".to_owned(), 5);
+        let error = wait(&world, &pr, HEAD, false).0.expect_err("five in a row");
+        assert_eq!(error, "failed: gating_ci returned 502");
+        assert_eq!(waited(&world), 120);
+    }
+
+    #[test]
+    fn failed_reads_are_asked_again_on_github() {
+        patient_reads(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn failed_reads_are_asked_again_on_gitlab() {
+        patient_reads(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_pause_is_cut_to_what_is_left_of_the_limit() {
+        let (world, _, _) = world(ForgeKind::GitLab);
+        let mut notes = Vec::new();
+        let error = block_on(patient(&world.pace, START + 45, "x", &mut notes, || {
+            Box::pin(std::future::ready(Err::<(), _>(Failure::new(
+                FailureKind::Denied,
+                "403",
+            ))))
+        }))
+        .expect_err("no time left");
+        assert_eq!(error, "denied: 403");
+        assert_eq!(waited(&world), 45, "30 s, then the 15 s left");
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes[1].contains("asked again in 15s (2 of 5)"),
+            "{notes:?}"
+        );
+        let error = block_on(patient(&world.pace, START + 7_200, "x", &mut notes, || {
+            Box::pin(std::future::ready(Err::<(), _>(Failure::new(
+                FailureKind::NotFound,
+                "gone",
+            ))))
+        }))
+        .expect_err("not found");
+        assert_eq!(error, "not found: gone");
+        assert_eq!(waited(&world), 45, "not-found is never asked again");
+    }
+
+    #[test]
+    fn heads_are_full_shas_under_protocol_two() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        world.forge.set_head_pipeline(
+            &pr,
+            "80",
+            FakePipeline {
+                change: pr.clone(),
+                project: project.clone(),
+                sha: Some(HEAD.to_owned()),
+                git_ref: "feature".to_owned(),
+                ..FakePipeline::default()
+            },
+        );
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![vec![check("build", Conclusion::Success)]],
+        );
+        assert_eq!(
+            wait(&world, &pr, &HEAD[..12], false)
+                .0
+                .expect_err("abbreviated"),
+            format!(
+                "{} is an abbreviated SHA, a prefix of {pr}'s head {HEAD}: give the full SHA of the commit reviewed",
+                &HEAD[..12]
+            )
+        );
+        assert_eq!(
+            wait(&world, &pr, "xyz", false).0.expect_err("refused"),
+            "`xyz` is no full SHA: give the 40 hexadecimal digits of the commit"
+        );
+        let (result, _) = wait(&world, &pr, &HEAD.to_ascii_uppercase(), false);
+        assert_eq!(result.expect("green").verdict, CiVerdict::Green);
+
+        // A merged change has no open head to compare: a prefix is still refused.
+        let before = world.pace.now();
+        world
+            .forge
+            .state()
+            .changes
+            .get_mut(&pr)
+            .expect("change")
+            .state = ChangeState::Merged;
+        assert_eq!(
+            wait(&world, &pr, &HEAD[..12], false)
+                .0
+                .expect_err("abbreviated"),
+            format!(
+                "{} is an abbreviated SHA, a prefix of {pr}'s head {HEAD}: give the full SHA of the commit reviewed",
+                &HEAD[..12]
+            )
+        );
+        assert_eq!(
+            wait(&world, &pr, "abc", false).0.expect_err("refused"),
+            "`abc` is no full SHA: give the 40 hexadecimal digits of the commit"
+        );
+        assert_eq!(world.pace.now(), before, "a short head is refused at once");
+    }
+
+    #[test]
+    fn a_merged_change_at_another_head_is_never_started() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        configure(&world, &project);
+        if let Some(change) = world.forge.state().changes.get_mut(&pr) {
+            change.state = ChangeState::Merged;
+            TIP.clone_into(&mut change.head);
+        }
+        timed_out(wait(&world, &pr, HEAD, true).0);
+        assert_eq!(starts(&world), 0, "a merged change is never started");
+    }
+
+    #[test]
+    fn a_fork_pipelines_infrastructure_failure_is_retried_in_the_fork() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        let fork = format!("fork/{project}");
+        world.forge.set_head_pipeline(
+            &pr,
+            "90",
+            FakePipeline {
+                change: pr.clone(),
+                project: fork.clone(),
+                sha: Some(HEAD.to_owned()),
+                git_ref: "feature".to_owned(),
+                ..FakePipeline::default()
+            },
+        );
+        let mut infra = check("build", Conclusion::Failure);
+        infra.infra = Some("runner_system_failure".to_owned());
+        world.forge.script_checks(
+            &fork,
+            HEAD,
+            vec![vec![infra], vec![check("build", Conclusion::Success)]],
+        );
+        let (result, _) = wait(&world, &pr, HEAD, false);
+        assert_eq!(result.expect("green").verdict, CiVerdict::Green);
+        let retries: Vec<String> = world
+            .forge
+            .state()
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("retry "))
+            .cloned()
+            .collect();
+        assert_eq!(retries, [format!("retry {fork} build-1")]);
+    }
+
+    #[test]
+    fn protocol_one_waits_as_version_58_did() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(&project)
+            .expect("settings")
+            .requires_checks = false;
+        merged_results(&world, &pr, &project, Some([TIP, HEAD]));
+        let result = block_on(ci_wait_for(
+            world.dyn_forge(),
+            &world.pace,
+            1,
+            &pr,
+            HEAD,
+            false,
+        ));
+        assert_eq!(
+            result.expect("none").lines,
+            ["none - - -"],
+            "protocol 1 reads pipelines by SHA and never sees a merged-results one"
+        );
+
+        let (world, pr, project) = self::world(ForgeKind::GitLab);
+        world.forge.add_change(&pr, "feature", "abcdef1");
+        world.forge.script_checks(
+            &project,
+            "abcdef1",
+            vec![vec![check("build", Conclusion::Success)]],
+        );
+        let result = block_on(ci_wait_for(
+            world.dyn_forge(),
+            &world.pace,
+            1,
+            &pr,
+            "abcdef1",
+            false,
+        ));
+        assert_eq!(result.expect("a short SHA").verdict, CiVerdict::Green);
+
+        let refused = ci_wait_verb(&CiWaitArgs {
+            run: world.run.dir.clone(),
+            pr,
+            head: "abcdef1".to_owned(),
+            start: true,
+        });
+        assert_eq!(
+            refused.err(),
+            Some("--start needs a protocol-2 run; this run is protocol 1".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_protocol_two_landing_starts_the_ci_a_retargeted_head_lacks() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        world.run.write("protocol", "2\n").expect("protocol");
+        configure(&world, &project);
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![vec![check("build", Conclusion::Success)]],
+        );
+        world.forge.add_issue(&format!("{project}#2"), "Do it", "");
+        let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{project}#2")));
+        step.state = StepState::Agreed;
+        step.mr = vec![pr];
+        step.head = vec![HEAD.to_owned()];
+        world
+            .run
+            .save_table(&StateTable::new(vec![step]))
+            .expect("table");
+        let lines = block_on(land(
+            world.dyn_forge(),
+            &world.pace,
+            &world.run,
+            &FakeWorkspace::default(),
+            "s1",
+        ))
+        .expect("land");
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("merged s1"),
+            "{lines:?}"
+        );
+        assert_eq!(starts(&world), 1);
+    }
+}

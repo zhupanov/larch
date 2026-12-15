@@ -8,8 +8,11 @@
 //! grammars. Only the session agent writes the state tables.
 
 pub mod binding;
+mod bindings;
 mod checkpoint;
+mod cleaning;
 mod clone;
+mod gating;
 mod landing;
 mod looping;
 mod rows;
@@ -85,6 +88,8 @@ pub enum ImplementEpicCommand {
     /// Record a landing's outcome (section 9.3).
     #[command(name = "land-record")]
     LandRecord(LandRecordArgs),
+    /// Delete a merged step's clones and their build output.
+    Clean(StepOnlyArgs),
     /// Wait for the default branch's CI on a merge commit (section 9.4).
     #[command(name = "post-merge")]
     PostMerge(PostMergeArgs),
@@ -179,6 +184,10 @@ pub struct StartRunArgs {
     /// The run's protocol; version 58's brief never passes it.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
     protocol: u8,
+    /// Protocol 2: the loop driver's transcript (`<id>.jsonl`), as
+    /// `loop-start` resolved it; else found by `CLAUDE_CODE_SESSION_ID`.
+    #[arg(long)]
+    transcript: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -355,8 +364,13 @@ pub struct CiWaitArgs {
     run: PathBuf,
     #[arg(long)]
     pr: String,
+    /// The head commit; under protocol 2 its full 40-digit SHA.
     #[arg(long)]
     head: String,
+    /// Start the PR's CI once when its head has a CI configuration and no
+    /// pipeline (protocol 2 only).
+    #[arg(long)]
+    start: bool,
 }
 
 #[derive(Args)]
@@ -520,6 +534,10 @@ pub struct LoopStartArgs {
     /// A continuation file for the first pass.
     #[arg(long)]
     continuation: Option<PathBuf>,
+    /// Protocol 2: the loop driver's transcript (`<id>.jsonl`); else found
+    /// by `CLAUDE_CODE_SESSION_ID`.
+    #[arg(long)]
+    transcript: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -602,6 +620,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),
+        C::Clean(args) => cleaning::clean(&args),
         C::PostMerge(args) => landing::post_merge_verb(&args),
         C::ReformatDo(args) => scripted::reformat_do(&args),
         C::ReformatCheck(args) => scripted::reformat_check(&args),

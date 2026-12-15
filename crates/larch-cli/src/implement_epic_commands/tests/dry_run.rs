@@ -508,6 +508,7 @@ mod dry_run_tests {
             1,
             n.epic,
             None,
+            None,
             "steps none",
             SESSION_TEMPLATE,
             fixture.world.scratch(),
@@ -531,12 +532,14 @@ mod dry_run_tests {
             epic: n.epic.to_owned(),
             session: 2,
             protocol: 1,
+            transcript: None,
         }));
         assert!(loaded.contains(&"state loaded".to_owned()), "{loaded:?}");
         let restarted = prepare(
             &loop_dir,
             1,
             n.epic,
+            None,
             None,
             "steps 1",
             SESSION_TEMPLATE,
@@ -596,6 +599,7 @@ mod dry_run_tests {
             loop_dir,
             1,
             n.epic,
+            None,
             None,
             "steps 1",
             SESSION_TEMPLATE,
