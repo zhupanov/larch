@@ -145,17 +145,32 @@ fn is_quoted(text: &str) -> bool {
     text.trim_start().starts_with('>')
 }
 
-/// Whether `text` opens a list item: `-`, `+` or `*`, or up to nine digits
-/// and `.` or `)`, then a space or a tab.
-fn is_list_item(text: &str) -> bool {
+/// The list item `text` opens, if any: `-`, `+` or `*`, or up to nine
+/// digits and `.` or `)`, then a space or a tab. Gives the digits (none for
+/// a bullet) and the text after that space or tab.
+fn list_item(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_start();
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let marker = match rest.as_bytes().get(digits) {
         Some(b'-' | b'+' | b'*') if digits == 0 => 1,
         Some(b'.' | b')') if (1..=9).contains(&digits) => digits + 1,
-        _ => return false,
+        _ => return None,
     };
     matches!(rest.as_bytes().get(marker), Some(b' ' | b'\t'))
+        .then(|| (&rest[..digits], &rest[marker + 1..]))
+}
+
+/// Whether `text` opens a list item.
+fn is_list_item(text: &str) -> bool {
+    list_item(text).is_some()
+}
+
+/// Whether `text` opens a list item that can interrupt a paragraph: a
+/// bullet, or an ordered item numbered 1, with some text after its marker.
+fn interrupts_paragraph(text: &str) -> bool {
+    list_item(text).is_some_and(|(digits, after)| {
+        (digits.is_empty() || digits.parse::<u32>() == Ok(1)) && !after.trim().is_empty()
+    })
 }
 
 /// Whether `text` is indented four columns or more, as indented code is.
@@ -233,15 +248,21 @@ impl<'a> Layout<'a> {
         self.lines[index].len() != self.texts[index].len()
     }
 
-    /// Whether line `index` is a visible line of a paragraph: not blank, not
-    /// quoted, no ATX heading, no list item.
+    /// Whether line `index` can start a paragraph: it can carry one on, and
+    /// opens no list item.
     fn in_paragraph(&self, index: usize) -> bool {
+        self.continues(index) && !is_list_item(self.texts[index])
+    }
+
+    /// Whether line `index` can carry a paragraph on: visible, not blank, not
+    /// quoted, no ATX heading, no list item that can interrupt a paragraph.
+    fn continues(&self, index: usize) -> bool {
         let text = self.texts[index];
         self.visible(index)
             && !text.trim().is_empty()
             && !is_quoted(text)
             && !is_heading(text)
-            && !is_list_item(text)
+            && !interrupts_paragraph(text)
     }
 
     /// Whether a setext heading begins at line `index`: a paragraph starts
@@ -259,7 +280,7 @@ impl<'a> Layout<'a> {
             if self.visible(next) && is_underline(self.texts[next]) {
                 return true;
             }
-            if !self.in_paragraph(next) {
+            if !self.continues(next) {
                 return false;
             }
         }
