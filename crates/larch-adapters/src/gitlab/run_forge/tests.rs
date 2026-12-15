@@ -470,4 +470,89 @@ mod gitlab_run_forge_tests {
                 .expect("events");
         assert_eq!(closer_username(&anonymous), None);
     }
+
+    #[tokio::test]
+    async fn a_person_close_whose_name_read_fails_has_no_closer_name() {
+        use crate::gitlab::GlabCredentialSource;
+        use larch_core::{
+            ExternalProcessRunner,
+            gitlab::{GitLabHost, GitLabTransportPolicy},
+        };
+        use larch_test_support::{
+            FakeProcessRunner, HttpResponse, HttpResponseBuilder, IssueServiceStub,
+            ProcessOutputBuilder,
+        };
+        use serde_json::json;
+        use std::sync::Arc;
+        fn answer(status: u16, body: &Value) -> HttpResponse {
+            HttpResponseBuilder::new(status)
+                .header("content-type", "application/json")
+                .expect("content type")
+                .body(body.to_string())
+                .build()
+                .expect("response")
+        }
+        // The issue is closed by a person. The epic forge's own state-events
+        // read sees that; the second read, for the closer's name, fails.
+        let mut event_reads = 0;
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            let path = request.path.split('?').next().unwrap_or_default();
+            match path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path) {
+                "" => answer(
+                    200,
+                    &json!({"id": 42, "path_with_namespace": "g/p", "merge_method": "merge",
+                        "namespace": {"id": 3, "full_path": "g", "kind": "group"}}),
+                ),
+                "/issues/7" => answer(
+                    200,
+                    &json!({"id": 1007, "iid": 7, "project_id": 42, "title": "Fix",
+                        "description": null, "state": "closed", "labels": [],
+                        "web_url": "https://gitlab.example.com/g/p/-/issues/7"}),
+                ),
+                "/issues/7/resource_state_events" => {
+                    event_reads += 1;
+                    if event_reads == 1 {
+                        answer(
+                            200,
+                            &json!([{"id": 1, "state": "closed",
+                                "user": {"id": 4, "username": "alice"}}]),
+                        )
+                    } else {
+                        answer(403, &json!({"message": "403 Forbidden"}))
+                    }
+                }
+                _ => answer(404, &json!({"message": "404 Not found"})),
+            }
+        })
+        .expect("GitLab stub");
+        let host = GitLabHost::parse("gitlab.example.com").expect("host");
+        let runner: Arc<dyn ExternalProcessRunner> = Arc::new(FakeProcessRunner::new([Ok(
+            ProcessOutputBuilder::success()
+                .stdout(b"glpat-closer\n".to_vec())
+                .build(),
+        )]));
+        let cwd = std::env::current_dir().expect("cwd");
+        let client = GitLabClient::for_test(
+            stub.base_url(),
+            Box::new(GlabCredentialSource::new(runner, &cwd, host.clone())),
+            GitLabTransportPolicy::for_host(host),
+        )
+        .await
+        .expect("client");
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        assert_eq!(
+            forge.closed_by("g/p#7").await.expect("best-effort name"),
+            Some(Closer::Other(None))
+        );
+        let requests = stub.finish().expect("stub");
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path.contains("/resource_state_events"))
+                .count(),
+            2,
+            "the name read was tried"
+        );
+    }
 }

@@ -1046,6 +1046,52 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_person_close_whose_events_read_fails_has_no_closer_name() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(closer_without_events());
+    }
+
+    async fn closer_without_events() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let mut closed = epic_issue();
+        closed["state"] = json!("closed");
+        // No pull request closed the issue, and its events read fails: the
+        // closer is a person or a push with no name, and no error.
+        let (service, log) = scripted(vec![
+            ("GET", "/repos/o/r/issues/7", 200, closed),
+            (
+                "POST",
+                "/graphql",
+                200,
+                json!({"data": {"repository": {"issues": {
+                    "nodes": [{"number": 7, "closedByPullRequestsReferences": {
+                        "nodes": [], "pageInfo": {"hasNextPage": false}}}],
+                    "pageInfo": {"hasNextPage": false, "endCursor": null}
+                }}}}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/7/events",
+                403,
+                json!({"message": "Resource not accessible by integration"}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(
+            forge.closed_by("o/r#7").await.expect("best-effort name"),
+            Some(Closer::Other(None))
+        );
+        assert!(
+            log.lock()
+                .expect("log")
+                .iter()
+                .any(|request| request.starts_with("GET /repos/o/r/issues/7/events")),
+            "the events read was tried"
+        );
+    }
+
+    #[test]
     fn the_gating_ci_is_the_heads_checks_and_no_start_is_sent() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
