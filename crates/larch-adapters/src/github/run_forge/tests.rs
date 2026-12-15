@@ -1242,7 +1242,10 @@ mod github_run_forge_tests {
             "in the forge's order, oldest first"
         );
         assert_eq!(
-            (comments[100].author.as_str(), comments[100].created_at.as_str()),
+            (
+                comments[100].author.as_str(),
+                comments[100].created_at.as_str()
+            ),
             ("ann", "2026-12-01T10:00:41Z")
         );
     }
