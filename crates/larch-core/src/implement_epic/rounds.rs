@@ -248,12 +248,23 @@ fn preamble(text: &str) -> impl Iterator<Item = &str> {
 
 /// `## <i>. blocking: …` or `## <i>. not blocking: …`: its number.
 fn numbered_heading(line: &str) -> Option<u32> {
+    finding_heading(line).map(|(number, _)| number)
+}
+
+/// `## <i>. blocking: …` or `## <i>. not blocking: …`: its number, and
+/// whether the finding is blocking.
+#[must_use]
+pub fn finding_heading(line: &str) -> Option<(u32, bool)> {
     let rest = line.strip_prefix("## ")?;
     let (number, rest) = rest.split_once(". ")?;
-    if !(rest.starts_with("blocking: ") || rest.starts_with("not blocking: ")) {
+    let blocking = if rest.starts_with("blocking: ") {
+        true
+    } else if rest.starts_with("not blocking: ") {
+        false
+    } else {
         return None;
-    }
-    number.parse().ok()
+    };
+    Some((number.parse().ok()?, blocking))
 }
 
 /// Whether a findings file is in its form.
