@@ -1,0 +1,434 @@
+#[cfg(test)]
+mod panel_tests {
+    use super::super::*;
+    use crate::vendor::{
+        CodexEnvAuth, VendorLaunchRequest, build_claude_panel_argv, build_codex_resume_argv,
+        build_codex_session_argv, build_cursor_ask_resume_argv, build_cursor_create_chat_argv,
+    };
+
+    const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+    const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+
+    fn request(auth: CodexEnvAuth) -> VendorLaunchRequest {
+        VendorLaunchRequest {
+            model_args: vec![
+                "-m".to_owned(),
+                "gpt-6.3-astra".to_owned(),
+                "-c".to_owned(),
+                "model_reasoning_effort=high".to_owned(),
+            ],
+            prompt_via_stdin: true,
+            codex_env_auth: auth,
+            ..VendorLaunchRequest::new("/w", "/o/last.txt", "review it")
+        }
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    fn no_fast(argv: &[String]) {
+        for token in argv {
+            let lower = token.to_lowercase();
+            assert!(
+                !lower.contains("fast")
+                    && !lower.contains("priority")
+                    && !lower.contains("service_tier"),
+                "{token}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_first_call_and_resume_argv_are_exact() {
+        let first = build_codex_session_argv(&request(CodexEnvAuth::Omit)).expect("argv");
+        assert_eq!(
+            first.arguments(),
+            strings(&[
+                "exec",
+                "--sandbox",
+                "read-only",
+                "-C",
+                "/w",
+                "-m",
+                "gpt-6.3-astra",
+                "-c",
+                "model_reasoning_effort=high",
+                "-c",
+                "projects.\"/w\".trust_level=\"trusted\"",
+                "--output-last-message",
+                "/o/last.txt",
+                "--json",
+                "--",
+                "-",
+            ])
+        );
+        no_fast(first.arguments());
+        let keyed = build_codex_session_argv(&request(CodexEnvAuth::Include)).expect("argv");
+        assert!(
+            keyed
+                .arguments()
+                .iter()
+                .any(|t| t == "model_provider=\"openai-larch-env\"")
+        );
+        no_fast(keyed.arguments());
+        let handle = VendorSessionHandle::create("codex", THREAD).expect("handle");
+        let resume = build_codex_resume_argv(&handle, &request(CodexEnvAuth::Omit)).expect("argv");
+        assert_eq!(
+            resume.arguments(),
+            strings(&[
+                "exec",
+                "resume",
+                THREAD,
+                "-m",
+                "gpt-6.3-astra",
+                "-c",
+                "model_reasoning_effort=high",
+                "-c",
+                "projects.\"/w\".trust_level=\"trusted\"",
+                "-c",
+                "sandbox_mode=\"read-only\"",
+                "--output-last-message",
+                "/o/last.txt",
+                "--json",
+                "-",
+            ])
+        );
+        assert!(
+            !resume
+                .arguments()
+                .iter()
+                .any(|t| t == "--last" || t == "-C" || t == "--sandbox")
+        );
+    }
+
+    #[test]
+    fn cursor_create_chat_and_ask_resume_argv_are_exact() {
+        assert_eq!(
+            build_cursor_create_chat_argv().arguments(),
+            strings(&["agent", "create-chat"])
+        );
+        let handle = VendorSessionHandle::create("cursor", "chat-123").expect("handle");
+        let request = VendorLaunchRequest {
+            model_args: strings(&["--model", "composer-2.5"]),
+            ..VendorLaunchRequest::new("/w", "", "review it")
+        };
+        let argv = build_cursor_ask_resume_argv(&handle, &request).expect("argv");
+        assert_eq!(
+            argv.arguments(),
+            strings(&[
+                "agent",
+                "-p",
+                "--resume",
+                "chat-123",
+                "--mode",
+                "ask",
+                "--trust",
+                "--output-format",
+                "json",
+                "--model",
+                "composer-2.5",
+                "--workspace",
+                "/w",
+                "review it",
+            ])
+        );
+        no_fast(argv.arguments());
+    }
+
+    #[test]
+    fn claude_panel_argv_is_exact_and_resumes() {
+        let first = build_claude_panel_argv("claude-opus-5-5", "high", "/w", None).expect("argv");
+        let base = [
+            "-p",
+            "--output-format",
+            "json",
+            "--model",
+            "claude-opus-5-5",
+            "--effort",
+            "high",
+            "--restricted",
+            "--strict-mcp-config",
+            "--tools",
+            "Read,Grep,Glob",
+            "--permission-mode",
+            "dontAsk",
+            "--add-dir",
+            "/w",
+        ];
+        assert_eq!(first.arguments(), strings(&base));
+        no_fast(first.arguments());
+        let handle = VendorSessionHandle::create("claude", CLAUDE_SESSION).expect("handle");
+        let resume =
+            build_claude_panel_argv("claude-opus-5-5", "high", "/w", Some(&handle)).expect("argv");
+        let mut expected = strings(&base);
+        expected.extend(strings(&["--resume", CLAUDE_SESSION]));
+        assert_eq!(resume.arguments(), expected);
+        let no_effort = build_claude_panel_argv("claude-opus-5-5", "-", "/w", None).expect("argv");
+        assert!(!no_effort.arguments().iter().any(|t| t == "--effort"));
+        let cursor = VendorSessionHandle::create("cursor", "chat-1").expect("handle");
+        assert!(build_claude_panel_argv("m", "-", "/w", Some(&cursor)).is_err());
+    }
+
+    #[test]
+    fn claude_handles_are_uuids() {
+        assert!(VendorSessionHandle::create("claude", CLAUDE_SESSION).is_ok());
+        assert!(VendorSessionHandle::create("claude", "chat-1").is_err());
+    }
+
+    #[test]
+    fn a_fast_model_and_a_foreign_session_are_refused() {
+        assert_eq!(
+            check_request(Cli::Cursor, "composer-2.5-fast", None),
+            Err(RequestError::FastModel("composer-2.5-fast".to_owned()))
+        );
+        let codex = VendorSessionHandle::create("codex", THREAD).expect("handle");
+        assert_eq!(
+            check_request(Cli::Opus, "claude-opus-5-5", Some(&codex)),
+            Err(RequestError::WrongSession)
+        );
+        assert!(check_request(Cli::Codex, "gpt-6.3-astra", Some(&codex)).is_ok());
+    }
+
+    #[test]
+    fn billing_follows_the_cli() {
+        assert_eq!(billing(Cli::Codex, true), Billing::Metered);
+        assert_eq!(billing(Cli::Codex, false), Billing::Subscription);
+        assert_eq!(billing(Cli::Cursor, true), Billing::Subscription);
+        assert_eq!(billing(Cli::Fable, false), Billing::Metered);
+    }
+
+    #[test]
+    fn codex_usage_sums_turns_with_input_less_cached() {
+        let stream = format!(
+            "{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}\n\
+             not json\n\
+             {{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":100,\"cached_input_tokens\":40,\"output_tokens\":30,\"reasoning_output_tokens\":10,\"cache_write_input_tokens\":5}}}}\n\
+             {{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":50,\"output_tokens\":7}}}}\n"
+        );
+        assert_eq!(
+            codex_usage(&stream),
+            PanelUsage {
+                input: 110,
+                cache_read: 40,
+                cache_write: 5,
+                cache_write_1h: 0,
+                output: 37,
+                reasoning: 10,
+            }
+        );
+        assert_eq!(codex_thread_id(&stream).as_deref(), Some(THREAD));
+        let twice = format!(
+            "{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}\n\
+             {{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}\n"
+        );
+        assert_eq!(codex_thread_id(&twice), None);
+        assert_eq!(codex_thread_id(""), None);
+    }
+
+    #[test]
+    fn cursor_and_claude_usage() {
+        let cursor = parse_json_result(
+            Cli::Cursor,
+            r#"{"type":"result","subtype":"success","result":"ok","session_id":"chat-1","usage":{"inputTokens":9,"cacheReadTokens":8,"cacheWriteTokens":7,"outputTokens":6,"reasoningTokens":2}}"#,
+        )
+        .expect("result");
+        assert_eq!(
+            cursor.usage,
+            PanelUsage {
+                input: 9,
+                cache_read: 8,
+                cache_write: 7,
+                cache_write_1h: 0,
+                output: 6,
+                reasoning: 2,
+            }
+        );
+        assert!(!cursor.is_error);
+        let claude = parse_json_result(
+            Cli::Opus,
+            r#"{"subtype":"success","is_error":false,"result":"ok","session_id":"s","usage":{"input_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":5,"output_tokens":6,"cache_creation":{"ephemeral_1h_input_tokens":9}}}"#,
+        )
+        .expect("result");
+        assert_eq!(claude.usage.cache_write, 5);
+        assert_eq!(claude.usage.cache_write_1h, 5);
+        assert_eq!(claude.usage.reasoning, 0);
+        let bare = parse_json_result(Cli::Fable, r#"{"result":"x"}"#).expect("result");
+        assert_eq!(bare.usage, PanelUsage::default());
+        assert!(parse_json_result(Cli::Opus, "[1]").is_none());
+        assert!(parse_json_result(Cli::Opus, "oops").is_none());
+        assert!(
+            parse_json_result(Cli::Opus, r#"{"is_error":true}"#)
+                .expect("r")
+                .is_error
+        );
+        assert!(
+            parse_json_result(Cli::Opus, r#"{"subtype":"error_max_turns"}"#)
+                .expect("r")
+                .is_error
+        );
+    }
+
+    #[test]
+    fn a_resumed_codex_thread_counts_its_own_tokens() {
+        let first = PanelUsage {
+            input: 25_810,
+            output: 5,
+            ..PanelUsage::default()
+        };
+        let second = PanelUsage {
+            input: 51_638,
+            output: 10,
+            ..PanelUsage::default()
+        };
+        let own = second.less_baseline(&first);
+        assert_eq!(own.input, 25_828);
+        assert_eq!(own.output, 5);
+        let above = PanelUsage {
+            output: 99,
+            ..first
+        };
+        assert_eq!(second.less_baseline(&above).output, 10);
+    }
+
+    #[test]
+    fn codex_error_text_reads_error_and_turn_failed_events() {
+        let stream = [
+            r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#,
+            r#"{"type":"item.completed","item":{"type":"error","message":"a config warning"}}"#,
+            r#"{"type":"error","message":"HTTP 429 Too Many Requests"}"#,
+            "not json",
+            r#"{"type":"turn.failed","error":{"message":"exceeded retry limit"}}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            codex_error_text(&stream),
+            "HTTP 429 Too Many Requests\nexceeded retry limit\n"
+        );
+        assert_eq!(
+            codex_error_text(r#"{"type":"turn.completed","usage":{"input_tokens":1}}"#),
+            ""
+        );
+    }
+
+    #[test]
+    fn session_checks() {
+        assert_eq!(check_session(None, None), Some(Outcome::NoSession));
+        assert_eq!(check_session(None, Some("a")), None);
+        assert_eq!(
+            check_session(Some("a"), Some("b")),
+            Some(Outcome::OtherSession)
+        );
+        assert_eq!(check_session(Some("a"), Some("a")), None);
+    }
+
+    fn ended<'a>(status: i32, resumed: bool, answer: &'a str, error_text: &'a str) -> CallEnd<'a> {
+        CallEnd {
+            status: Some(status),
+            resumed,
+            answer,
+            error_text,
+            seconds: "0.5",
+            ..CallEnd::default()
+        }
+    }
+
+    #[test]
+    fn every_class_from_a_scripted_output() {
+        assert_eq!(classify(&ended(0, false, "fine", "")), Outcome::Answered);
+        let timed = CallEnd {
+            timed_out: true,
+            ..ended(1, true, "", "HTTP 429")
+        };
+        assert_eq!(classify(&timed).reason(), "timed out after 0.5s");
+        assert_eq!(
+            classify(&ended(1, false, "", "Error: Not logged in")),
+            Outcome::NotLoggedIn
+        );
+        let limited = classify(&ended(1, true, "", "HTTP 429 Too Many Requests"));
+        assert_eq!(limited, Outcome::RateLimited);
+        assert!(!limited.starts_new_session());
+        let lost = classify(&ended(
+            1,
+            true,
+            "",
+            "No conversation found with session ID: 4f1c2a3b",
+        ));
+        assert_eq!(lost, Outcome::SessionLost);
+        assert!(lost.starts_new_session());
+        assert_eq!(
+            classify(&ended(1, true, "", "No session slots available")),
+            Outcome::Capacity
+        );
+        let with_tokens = CallEnd {
+            usage: PanelUsage {
+                input: 3,
+                ..PanelUsage::default()
+            },
+            ..ended(2, true, "", "boom\nmore")
+        };
+        assert_eq!(
+            classify(&with_tokens),
+            Outcome::Failed {
+                status: Some(2),
+                detail: "boom".to_owned(),
+            }
+        );
+        assert_eq!(classify(&ended(1, true, "", "")), Outcome::SessionLost);
+        let empty_answer = CallEnd {
+            usage: PanelUsage {
+                input: 888,
+                output: 83,
+                ..PanelUsage::default()
+            },
+            ..ended(0, true, "", "")
+        };
+        assert_eq!(
+            classify(&empty_answer),
+            Outcome::Failed {
+                status: Some(0),
+                detail: NO_ANSWER_TEXT.to_owned(),
+            }
+        );
+        assert!(!classify(&empty_answer).starts_new_session());
+        let long = "x".repeat(300);
+        let Outcome::Failed { detail, .. } = classify(&ended(1, false, "", &long)) else {
+            panic!("failed expected");
+        };
+        assert_eq!(detail.len(), FAILED_DETAIL_CHARS);
+        let error_result = CallEnd {
+            error_result: true,
+            ..ended(0, false, "partial", "")
+        };
+        assert!(matches!(classify(&error_result), Outcome::Failed { .. }));
+        assert!(Outcome::NoSession.earns_retry());
+        assert!(!Outcome::Stopped.earns_retry());
+        assert!(!Outcome::Answered.earns_retry());
+    }
+
+    #[test]
+    fn a_runner_error_is_failed_and_never_session_lost() {
+        let not_run = CallEnd {
+            status: None,
+            runner_error: Some("cannot spawn external process: No such file or directory"),
+            ..ended(0, true, "", "")
+        };
+        let outcome = classify(&not_run);
+        assert_eq!(
+            outcome,
+            Outcome::RunnerError {
+                detail: "cannot spawn external process: No such file or directory".to_owned(),
+            }
+        );
+        assert_eq!(outcome.as_str(), "failed");
+        assert!(!outcome.reason().contains("signal"), "{}", outcome.reason());
+        assert!(outcome.earns_retry());
+        assert!(!outcome.starts_new_session());
+        // A named error the CLI printed before the runner failed still wins.
+        let limited = CallEnd {
+            runner_error: Some("cannot wait for external process"),
+            ..ended(1, true, "", "HTTP 429")
+        };
+        assert_eq!(classify(&limited), Outcome::RateLimited);
+    }
+}

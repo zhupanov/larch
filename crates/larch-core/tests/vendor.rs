@@ -518,6 +518,12 @@ fn session_handles_and_wrong_vendor_are_rejected() {
     );
     assert_eq!(
         VendorSessionHandle::create("claude", "x")
+            .expect_err("uuid")
+            .kind(),
+        VendorSessionErrorKind::InvalidSessionId
+    );
+    assert_eq!(
+        VendorSessionHandle::create("gemini", "x")
             .expect_err("vendor")
             .kind(),
         VendorSessionErrorKind::UnsupportedVendor

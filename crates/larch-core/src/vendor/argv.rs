@@ -269,26 +269,53 @@ pub fn build_cursor_resume_argv(
     handle: &VendorSessionHandle,
     request: &VendorLaunchRequest,
 ) -> Result<VendorArgv, VendorArgvError> {
-    if handle.vendor() != VendorSessionVendor::Cursor {
+    cursor_resume_argv(handle, request, "plan")
+}
+
+/// Build the panel's `cursor agent -p --resume <chatId>` argv in ask mode:
+/// a reviewer answers and writes nothing.
+///
+/// # Errors
+/// Rejects non-Cursor handles and revalidates the session id.
+pub fn build_cursor_ask_resume_argv(
+    handle: &VendorSessionHandle,
+    request: &VendorLaunchRequest,
+) -> Result<VendorArgv, VendorArgvError> {
+    cursor_resume_argv(handle, request, "ask")
+}
+
+fn revalidate(
+    handle: &VendorSessionHandle,
+    vendor: VendorSessionVendor,
+) -> Result<VendorSessionHandle, VendorArgvError> {
+    if handle.vendor() != vendor {
         return Err(VendorArgvError::new(
             VendorArgvErrorKind::WrongVendor,
             format!(
-                "wrong vendor for cursor resume: {}",
+                "wrong vendor for {} resume: {}",
+                vendor.as_str(),
                 handle.vendor().as_str()
             ),
         ));
     }
-    let validated = VendorSessionHandle::create(handle.vendor().as_str(), handle.session_id())
-        .map_err(|error| {
-            VendorArgvError::new(VendorArgvErrorKind::InvalidSession, error.to_string())
-        })?;
+    VendorSessionHandle::create(handle.vendor().as_str(), handle.session_id()).map_err(|error| {
+        VendorArgvError::new(VendorArgvErrorKind::InvalidSession, error.to_string())
+    })
+}
+
+fn cursor_resume_argv(
+    handle: &VendorSessionHandle,
+    request: &VendorLaunchRequest,
+    mode: &str,
+) -> Result<VendorArgv, VendorArgvError> {
+    let validated = revalidate(handle, VendorSessionVendor::Cursor)?;
     let mut arguments = vec![
         "agent".to_owned(),
         "-p".to_owned(),
         "--resume".to_owned(),
         validated.session_id().to_owned(),
         "--mode".to_owned(),
-        "plan".to_owned(),
+        mode.to_owned(),
         "--trust".to_owned(),
         "--output-format".to_owned(),
         "json".to_owned(),
@@ -433,6 +460,55 @@ pub fn build_claude_argv(
             ));
         }
     };
+    Ok(VendorArgv::new(VendorProgram::Claude, arguments))
+}
+
+/// Build the review panel's read-only Claude argv.
+///
+/// File-reading tools only, `dontAsk` refusals, settings files ignored, no MCP
+/// servers, and an optional explicit resume. The prompt goes on standard
+/// input. An effort of `-` omits `--effort`.
+///
+/// # Errors
+/// Rejects an empty model and a resume handle that is not a valid Claude one.
+pub fn build_claude_panel_argv(
+    model: &str,
+    effort: &str,
+    workdir: &str,
+    resume: Option<&VendorSessionHandle>,
+) -> Result<VendorArgv, VendorArgvError> {
+    if model.is_empty() || workdir.is_empty() {
+        return Err(VendorArgvError::new(
+            VendorArgvErrorKind::MissingField,
+            "Claude panel argv requires a model and a workdir",
+        ));
+    }
+    let mut arguments = vec![
+        "-p".to_owned(),
+        "--output-format".to_owned(),
+        "json".to_owned(),
+        "--model".to_owned(),
+        model.to_owned(),
+    ];
+    if effort != "-" {
+        arguments.push("--effort".to_owned());
+        arguments.push(effort.to_owned());
+    }
+    arguments.extend([
+        "--restricted".to_owned(),
+        "--strict-mcp-config".to_owned(),
+        "--tools".to_owned(),
+        "Read,Grep,Glob".to_owned(),
+        "--permission-mode".to_owned(),
+        "dontAsk".to_owned(),
+        "--add-dir".to_owned(),
+        workdir.to_owned(),
+    ]);
+    if let Some(handle) = resume {
+        let validated = revalidate(handle, VendorSessionVendor::Claude)?;
+        arguments.push("--resume".to_owned());
+        arguments.push(validated.session_id().to_owned());
+    }
     Ok(VendorArgv::new(VendorProgram::Claude, arguments))
 }
 

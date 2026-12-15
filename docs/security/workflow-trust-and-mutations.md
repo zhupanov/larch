@@ -152,6 +152,18 @@ it does not prevent all writes during execution. Some Claude review and voter
 subprocesses have no mechanical read-only CLI sandbox. Their read-only behavior
 is prompt-enforced, with path validation and later tree or publication checks.
 
+The `/implement-epic` review panel transport (`run_panel_call`) gives its
+Claude reviewers a mechanical posture: `--tools Read,Grep,Glob` leaves only the
+file-reading tools, `--permission-mode dontAsk` refuses anything else instead
+of prompting, `--restricted` ignores the user, project and local settings files
+so their allow lists cannot widen the tools, and `--strict-mcp-config` loads no
+MCP server. It resumes Cursor chats in `--mode ask` and Codex threads with
+`sandbox_mode="read-only"`. When a panel CLI exits normally, the runner sends
+TERM, then KILL after the grace, to whatever it left in its process group. Each
+call's raw standard output and error go to the caller's session-local output
+directory. They are untrusted vendor output, and the transport publishes none
+of it.
+
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
 use a workspace-write sandbox with explicit repository and output-directory
 grants. Cursor implementers run with `--trust` and can reach any path allowed to

@@ -431,6 +431,13 @@ impl OwnedProcessTree {
         first_error.map_or(Ok(()), Err)
     }
 
+    /// Whether the directly owned group still has a member. An unreadable
+    /// answer counts as yes.
+    #[must_use]
+    pub fn root_group_exists(&self) -> bool {
+        process_group_exists(self.root_group).unwrap_or(true)
+    }
+
     fn refresh_descendant_groups(&mut self) -> io::Result<()> {
         let (groups, capture_error) =
             capture_descendant_process_groups(self.root_process, self.root_group);

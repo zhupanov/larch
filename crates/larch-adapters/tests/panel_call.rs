@@ -1,0 +1,704 @@
+//! Fake-CLI coverage for one review panel call (#9177, acceptance 7 to 9),
+//! and the installed Cursor's ask-mode resume (acceptance 10).
+
+use larch_adapters::{
+    process::TokioProcessRunner,
+    runtime::{Cancellation, LarchRuntime},
+    vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
+};
+use larch_core::{
+    ChildEnvironment, VendorSessionHandle, cursor_child_environment,
+    implement_epic::{
+        panel_pins::Cli,
+        settings::{ProbeLimits, cli_limits},
+    },
+    reviewer_panel::{NO_ANSWER_TEXT, Outcome, PanelUsage},
+};
+use std::{
+    ffi::OsString,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const TURN: &str = r#"{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}"#;
+const CHAT: &str = "62455177-16ee-4324-b2cf-32e9af7a640a";
+const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+
+fn fake(bin: &Path, name: &str, body: &str) {
+    fs::create_dir_all(bin).expect("bin");
+    let path = bin.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+fn limits(seconds: &str, grace: &str) -> ProbeLimits {
+    cli_limits(|key| match key {
+        "LARCH_IMPLEMENT_EPIC_CLI_SECONDS" => Some(seconds.to_owned()),
+        "LARCH_IMPLEMENT_EPIC_GRACE_SECONDS" => Some(grace.to_owned()),
+        _ => None,
+    })
+    .expect("limits")
+}
+
+fn alive(pid_file: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(pid_file) else {
+        return false;
+    };
+    let pid: i32 = text.trim().parse().expect("pid");
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
+}
+
+/// One call of the fake `cli` in `dir/bin`, with a decoy of it behind.
+fn call(
+    dir: &Path,
+    cli: Cli,
+    limits: &ProbeLimits,
+    cancellation: &Cancellation,
+) -> (PanelCallResult, Duration) {
+    call_with(dir, cli, None, None, limits, cancellation)
+}
+
+/// [`call`] with the effort (the pinned one when `None`) and the session to
+/// resume.
+fn call_with(
+    dir: &Path,
+    cli: Cli,
+    effort: Option<&str>,
+    session: Option<&VendorSessionHandle>,
+    limits: &ProbeLimits,
+    cancellation: &Cancellation,
+) -> (PanelCallResult, Duration) {
+    let (name, model, pinned) = match cli {
+        Cli::Codex => ("codex", "gpt-5.5", "high"),
+        Cli::Cursor => ("cursor", "composer-2.5", "-"),
+        _ => ("claude", "claude-opus-4-7", "high"),
+    };
+    let bin = dir.join("bin");
+    let decoy = dir.join("decoy");
+    fake(&decoy, name, "echo decoy reached >&2; exit 9");
+    let out = dir.join("out");
+    fs::create_dir_all(&out).expect("out");
+    let path = format!("{}:{}:/usr/bin:/bin", bin.display(), decoy.display());
+    let environment = [(ChildEnvironment::Path, OsString::from(path))];
+    let request = PanelCall {
+        cli,
+        model,
+        effort: effort.unwrap_or(pinned),
+        workdir: dir,
+        prompt: "review",
+        session,
+        limits,
+        output_dir: &out,
+        environment: &environment,
+        codex_env_key: false,
+        codex_baseline: PanelUsage::default(),
+    };
+    run(&request, cancellation)
+}
+
+fn run(request: &PanelCall<'_>, cancellation: &Cancellation) -> (PanelCallResult, Duration) {
+    let runtime = LarchRuntime::current_thread().expect("runtime");
+    let runner = TokioProcessRunner::default();
+    let started = Instant::now();
+    let result = runtime
+        .block_on(run_panel_call(&runner, request, cancellation))
+        .expect("call runs");
+    (result, started.elapsed())
+}
+
+/// The lines a fake wrote to `file`.
+fn lines(file: &Path) -> Vec<String> {
+    fs::read_to_string(file)
+        .expect("recorded")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn wait_gone(pid_file: &Path) -> bool {
+    for _ in 0..50 {
+        if !alive(pid_file) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// A fake Cursor: `create-chat` prints `created`; a resume of the chat in
+/// ask mode prints `result`.
+fn fake_cursor(dir: &Path, created: &str, result: &str) {
+    let body = format!(
+        r#"if [ "$2" = create-chat ]; then echo '{created}'; exit 0; fi
+case " $* " in *" --resume {CHAT} --mode ask "*) ;; *) echo "bad argv: $*" >&2; exit 3;; esac
+echo '{result}'"#
+    );
+    fake(&dir.join("bin"), "cursor", &body);
+}
+
+#[test]
+fn answered_call_ends_with_its_cli() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let body = format!(
+        r#"while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+cat >/dev/null
+printf 'the answer\n' > "$out"
+echo '{{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}}'
+echo '{TURN}'
+echo '{TURN}'"#
+    );
+    fake(&dir.join("bin"), "codex", &body);
+    let (result, elapsed) = call(&dir, Cli::Codex, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(result.outcome, Outcome::Answered);
+    assert_eq!(result.answer, "the answer");
+    assert_eq!(
+        result.session_id.as_deref(),
+        Some("0199a213-81c0-7800-8aa1-bbab2a035a53")
+    );
+    assert_eq!(
+        (
+            result.usage.input,
+            result.usage.cache_read,
+            result.usage.output
+        ),
+        (12, 8, 6)
+    );
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    assert!(dir.join("out/call.stdout").is_file());
+    assert!(!result.stdout_truncated);
+}
+
+#[test]
+fn a_codex_stream_past_the_bound_says_its_usage_may_be_short() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    // Command output in item events passes the 4 MiB bound before the
+    // turn.completed event.
+    let body = format!(
+        r#"while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+cat >/dev/null
+printf 'the answer\n' > "$out"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+head -c 5000000 /dev/zero | tr '\0' x
+echo
+echo '{TURN}'"#
+    );
+    fake(&dir.join("bin"), "codex", &body);
+    let (result, _elapsed) = call(&dir, Cli::Codex, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert!(result.stdout_truncated);
+    assert!(result.usage.is_zero());
+}
+
+#[test]
+fn cursor_call_resumes_the_bare_chat_id_create_chat_prints() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let result = format!(
+        r#"{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{CHAT}","usage":{{"inputTokens":9,"outputTokens":2}}}}"#
+    );
+    fake_cursor(&dir, CHAT, &result);
+    let (result, _elapsed) = call(&dir, Cli::Cursor, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert_eq!(result.answer, "the answer");
+    assert_eq!(result.session_id.as_deref(), Some(CHAT));
+    assert_eq!((result.usage.input, result.usage.output), (9, 2));
+}
+
+#[test]
+fn answered_call_ends_what_its_cli_left_behind() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    // Like Cursor's worker-server: a child that ignores TERM, outlives the
+    // CLI's exit 0 and holds none of its pipes.
+    let body = format!(
+        r#"if [ "$2" = create-chat ]; then echo '{CHAT}'; exit 0; fi
+sh -c 'trap "" TERM; sleep 30' </dev/null >/dev/null 2>&1 &
+echo $! > {left}
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{CHAT}"}}'"#,
+        left = dir.join("left.pid").display(),
+    );
+    fake(&dir.join("bin"), "cursor", &body);
+    let (result, elapsed) = call(&dir, Cli::Cursor, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    assert!(wait_gone(&dir.join("left.pid")), "the left-behind child lives");
+}
+
+#[test]
+fn a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    // A TERM-deaf child that keeps the CLI's standard output and error open.
+    let body = format!(
+        r#"if [ "$2" = create-chat ]; then echo '{CHAT}'; exit 0; fi
+sh -c 'trap "" TERM; sleep 30' </dev/null &
+echo $! > {left}
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{CHAT}"}}'"#,
+        left = dir.join("left.pid").display(),
+    );
+    fake(&dir.join("bin"), "cursor", &body);
+    let (result, elapsed) = call(&dir, Cli::Cursor, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert_eq!(result.answer, "the answer");
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    assert!(wait_gone(&dir.join("left.pid")), "the left-behind child lives");
+}
+
+#[test]
+fn cursor_create_chat_that_prints_no_id_is_no_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_cursor(&dir, "Loading", "unreached");
+    let (result, _elapsed) = call(&dir, Cli::Cursor, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(result.outcome, Outcome::NoSession, "{result:?}");
+    assert!(!dir.join("out/call.stdout").exists(), "the chat was resumed");
+}
+
+#[test]
+fn an_empty_successful_answer_is_not_answered() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    // Seen from the installed Cursor: subtype success, tokens spent, no text.
+    let result = format!(
+        r#"{{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"{CHAT}","usage":{{"inputTokens":888,"outputTokens":83}}}}"#
+    );
+    fake_cursor(&dir, CHAT, &result);
+    let (result, _elapsed) = call(&dir, Cli::Cursor, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(
+        result.outcome,
+        Outcome::Failed {
+            status: Some(0),
+            detail: NO_ANSWER_TEXT.to_owned(),
+        }
+    );
+    assert!(result.outcome.earns_retry());
+    assert!(!result.outcome.starts_new_session());
+    assert_eq!(result.session_id.as_deref(), Some(CHAT));
+    assert_eq!((result.usage.input, result.usage.output), (888, 83));
+}
+
+#[test]
+fn timed_out_call_kills_its_tree() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let body = format!(
+        "trap '' TERM\nsh -c 'trap \"\" TERM; sleep 30' &\necho $! > {child}\necho $$ > {parent}\nsleep 30",
+        child = dir.join("child.pid").display(),
+        parent = dir.join("parent.pid").display(),
+    );
+    fake(&dir.join("bin"), "codex", &body);
+    let (result, elapsed) = call(&dir, Cli::Codex, &limits("0.5", "0.2"), &Cancellation::new());
+    assert_eq!(result.outcome.reason(), "timed out after 0.5s");
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    assert!(wait_gone(&dir.join("parent.pid")), "the CLI lives");
+    assert!(wait_gone(&dir.join("child.pid")), "its child lives");
+}
+
+#[test]
+fn stopped_call_counts_reported_turns_and_kills_its_tree() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let reported = dir.join("reported");
+    let body = format!(
+        "trap 'sleep 30 & echo $! > {late}' TERM\nsleep 30 &\necho $! > {child}\necho $$ > {parent}\necho '{TURN}'\n: > {reported}\nwhile :; do sleep 1; done",
+        late = dir.join("late.pid").display(),
+        child = dir.join("child.pid").display(),
+        parent = dir.join("parent.pid").display(),
+        reported = reported.display(),
+    );
+    fake(&dir.join("bin"), "codex", &body);
+    let cancellation = Cancellation::new();
+    let stopper = cancellation.clone();
+    // Stop once the fake has reported its turn, not after a fixed sleep.
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        while !reported.exists() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stopper.cancel();
+    });
+    let (result, _elapsed) = call(&dir, Cli::Codex, &limits("30", "0.5"), &cancellation);
+    assert_eq!(result.outcome, Outcome::Stopped);
+    assert_eq!((result.usage.input, result.usage.output), (6, 3));
+    for pid in ["parent.pid", "child.pid", "late.pid"] {
+        assert!(wait_gone(&dir.join(pid)), "{pid} lives");
+    }
+}
+
+#[test]
+fn an_earlier_calls_last_message_is_never_this_calls_answer() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fs::create_dir_all(dir.join("out")).expect("out");
+    fs::write(dir.join("out/last-message.txt"), "a stale answer").expect("stale");
+    // Ends well but writes no last message.
+    let body = format!(
+        r#"cat >/dev/null
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{TURN}'"#
+    );
+    fake(&dir.join("bin"), "codex", &body);
+    let (result, _elapsed) = call(&dir, Cli::Codex, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(
+        result.outcome,
+        Outcome::Failed {
+            status: Some(0),
+            detail: NO_ANSWER_TEXT.to_owned(),
+        }
+    );
+    assert_eq!(result.answer, "");
+}
+
+/// A fake Codex that answers and reports thread `thread`.
+fn fake_codex_answer(dir: &Path, thread: &str) {
+    let body = format!(
+        r#"while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+cat >/dev/null
+printf 'the answer\n' > "$out"
+echo '{{"type":"thread.started","thread_id":"{thread}"}}'
+echo '{TURN}'"#
+    );
+    fake(&dir.join("bin"), "codex", &body);
+}
+
+#[test]
+fn a_codex_resume_that_reports_another_thread_is_other_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_codex_answer(&dir, "0199a213-81c0-7800-8aa1-000000000000");
+    let thread = VendorSessionHandle::create("codex", THREAD).expect("thread");
+    let resume = |dir: &Path| {
+        call_with(
+            dir,
+            Cli::Codex,
+            None,
+            Some(&thread),
+            &limits("30", "0.2"),
+            &Cancellation::new(),
+        )
+        .0
+    };
+    assert_eq!(resume(&dir).outcome, Outcome::OtherSession);
+    // A resume that reports its own thread is answered.
+    fake_codex_answer(&dir, THREAD);
+    let same = resume(&dir);
+    assert_eq!(same.outcome, Outcome::Answered, "{same:?}");
+    assert_eq!(same.session_id.as_deref(), Some(THREAD));
+}
+
+/// A fake Codex that fails its turn the way `--json` mode does: the error on
+/// standard output, nothing on standard error, exit 1.
+fn fake_codex_turn_failed(dir: &Path, message: &str) {
+    let body = format!(
+        r#"cat >/dev/null
+echo '{{"type":"item.completed","item":{{"id":"item_0","type":"error","message":"a config warning"}}}}'
+echo '{{"type":"error","message":"{message}"}}'
+echo '{{"type":"turn.failed","error":{{"message":"{message}"}}}}'
+exit 1"#
+    );
+    fake(&dir.join("bin"), "codex", &body);
+}
+
+#[test]
+fn a_codex_resume_that_hits_a_rate_limit_keeps_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_codex_turn_failed(&dir, "exceeded retry limit, last status: 429 Too Many Requests");
+    let thread = VendorSessionHandle::create("codex", THREAD).expect("thread");
+    let (result, _elapsed) = call_with(
+        &dir,
+        Cli::Codex,
+        None,
+        Some(&thread),
+        &limits("30", "0.2"),
+        &Cancellation::new(),
+    );
+    assert_eq!(result.outcome, Outcome::RateLimited, "{result:?}");
+    assert!(!result.outcome.starts_new_session());
+}
+
+#[test]
+fn a_failed_codex_first_call_says_why() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_codex_turn_failed(&dir, "The model gpt-5.5 does not exist or you do not have access");
+    let (result, _elapsed) = call(&dir, Cli::Codex, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(
+        result.outcome,
+        Outcome::Failed {
+            status: Some(1),
+            detail: "The model gpt-5.5 does not exist or you do not have access".to_owned(),
+        }
+    );
+}
+
+const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+
+/// A fake `claude` that records its argv, standard input and working
+/// directory, then runs `then`.
+fn fake_claude(dir: &Path, then: &str) {
+    let body = format!(
+        "printf '%s\\n' \"$@\" > {argv}\ncat > {stdin}\npwd -P > {cwd}\n{then}",
+        argv = dir.join("argv").display(),
+        stdin = dir.join("stdin").display(),
+        cwd = dir.join("cwd").display(),
+    );
+    fake(&dir.join("bin"), "claude", &body);
+}
+
+fn claude_result(session: &str) -> String {
+    format!(
+        r#"echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{session}","usage":{{"input_tokens":5,"cache_read_input_tokens":7,"cache_creation_input_tokens":4,"cache_creation":{{"ephemeral_1h_input_tokens":3}},"output_tokens":2}}}}'"#
+    )
+}
+
+fn claude_call(dir: &Path, session: Option<&VendorSessionHandle>) -> PanelCallResult {
+    call_with(
+        dir,
+        Cli::Opus,
+        None,
+        session,
+        &limits("30", "0.2"),
+        &Cancellation::new(),
+    )
+    .0
+}
+
+#[test]
+fn an_opus_first_call_reads_its_prompt_and_reports_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_claude(&dir, &claude_result(CLAUDE_SESSION));
+    let result = claude_call(&dir, None);
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert_eq!(result.answer, "the answer");
+    assert_eq!(result.session_id.as_deref(), Some(CLAUDE_SESSION));
+    assert_eq!(
+        result.usage,
+        PanelUsage {
+            input: 5,
+            cache_read: 7,
+            cache_write: 4,
+            cache_write_1h: 3,
+            output: 2,
+            reasoning: 0,
+        }
+    );
+    let workdir = dir.display().to_string();
+    assert_eq!(
+        lines(&dir.join("argv")),
+        [
+            "-p",
+            "--output-format",
+            "json",
+            "--model",
+            "claude-opus-4-7",
+            "--effort",
+            "high",
+            "--restricted",
+            "--strict-mcp-config",
+            "--tools",
+            "Read,Grep,Glob",
+            "--permission-mode",
+            "dontAsk",
+            "--add-dir",
+            &workdir,
+        ]
+    );
+    assert_eq!(fs::read_to_string(dir.join("stdin")).expect("stdin"), "review");
+    assert_eq!(lines(&dir.join("cwd")), [workdir]);
+}
+
+#[test]
+fn an_opus_resume_that_reports_another_session_is_other_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_claude(&dir, &claude_result("5f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b"));
+    let session = VendorSessionHandle::create("claude", CLAUDE_SESSION).expect("session");
+    let result = claude_call(&dir, Some(&session));
+    assert_eq!(result.outcome, Outcome::OtherSession, "{result:?}");
+    assert_eq!(lines(&dir.join("argv"))[15..], ["--resume", CLAUDE_SESSION]);
+}
+
+#[test]
+fn an_opus_resume_of_a_missing_conversation_is_session_lost() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_claude(
+        &dir,
+        &format!("echo 'No conversation found with session ID: {CLAUDE_SESSION}' >&2\nexit 1"),
+    );
+    let session = VendorSessionHandle::create("claude", CLAUDE_SESSION).expect("session");
+    let result = claude_call(&dir, Some(&session));
+    assert_eq!(result.outcome, Outcome::SessionLost, "{result:?}");
+    assert!(result.outcome.starts_new_session());
+}
+
+#[test]
+fn an_opus_call_that_reports_no_usable_session_is_no_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_claude(&dir, &claude_result("not-a-uuid"));
+    let first = claude_call(&dir, None);
+    assert_eq!(first.outcome, Outcome::NoSession, "{first:?}");
+    let session = VendorSessionHandle::create("claude", CLAUDE_SESSION).expect("session");
+    let resumed = claude_call(&dir, Some(&session));
+    assert_eq!(resumed.outcome, Outcome::NoSession, "{resumed:?}");
+}
+
+#[test]
+fn a_codex_call_with_no_effort_passes_no_effort_flag() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_codex_answer(&dir, THREAD);
+    let body = fs::read_to_string(dir.join("bin/codex")).expect("fake");
+    let recorded = body.replacen(
+        "#!/bin/sh\n",
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", dir.join("argv").display()),
+        1,
+    );
+    fs::write(dir.join("bin/codex"), recorded).expect("record argv");
+    let (result, _elapsed) = call_with(
+        &dir,
+        Cli::Codex,
+        Some("-"),
+        None,
+        &limits("30", "0.2"),
+        &Cancellation::new(),
+    );
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    let workdir = dir.display().to_string();
+    let trust = format!("projects.\"{workdir}\".trust_level=\"trusted\"");
+    let last = dir.join("out/last-message.txt").display().to_string();
+    assert_eq!(
+        lines(&dir.join("argv")),
+        [
+            "exec",
+            "--sandbox",
+            "read-only",
+            "-C",
+            &workdir,
+            "-m",
+            "gpt-5.5",
+            "-c",
+            &trust,
+            "--output-last-message",
+            &last,
+            "--json",
+            "--",
+            "-",
+        ]
+    );
+}
+
+#[test]
+fn a_cli_that_cannot_start_fails_and_keeps_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    let out = dir.join("out");
+    fs::create_dir_all(&out).expect("out");
+    // No `codex` anywhere on `PATH`, so the runner cannot spawn it.
+    let environment = [(ChildEnvironment::Path, dir.join("empty").into_os_string())];
+    let thread = VendorSessionHandle::create("codex", THREAD).expect("thread");
+    let limits = limits("30", "0.2");
+    let request = PanelCall {
+        cli: Cli::Codex,
+        model: "gpt-5.5",
+        effort: "high",
+        workdir: &dir,
+        prompt: "review",
+        session: Some(&thread),
+        limits: &limits,
+        output_dir: &out,
+        environment: &environment,
+        codex_env_key: false,
+        codex_baseline: PanelUsage::default(),
+    };
+    let (result, _elapsed) = run(&request, &Cancellation::new());
+    assert_eq!(result.outcome.as_str(), "failed", "{result:?}");
+    assert!(!result.outcome.starts_new_session());
+    let reason = result.outcome.reason();
+    assert!(reason.contains("spawn") && !reason.contains("signal"), "{reason}");
+}
+
+/// Acceptance 10: a resumed ask-mode chat keeps its history. Runs against
+/// the installed Cursor under the operator's own login, and is skipped,
+/// saying so, where Cursor or its login is missing.
+#[test]
+fn installed_cursor_ask_mode_resume_keeps_history() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if !std::env::split_paths(&path).any(|dir| dir.join("cursor").is_file()) {
+        eprintln!("skipped: cursor is not installed");
+        return;
+    }
+    let Some(home) = std::env::var_os("HOME") else {
+        eprintln!("skipped: HOME is not set");
+        return;
+    };
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    // The operator's own Cursor login and configuration: under a private
+    // `CURSOR_CONFIG_DIR`, `create-chat` prints its id and never exits.
+    let mut environment = cursor_child_environment(None);
+    environment.push((ChildEnvironment::Path, path));
+    environment.push((ChildEnvironment::Home, home));
+    let limits = limits("300", "2");
+    let runtime = LarchRuntime::current_thread().expect("runtime");
+    let runner = TokioProcessRunner::default();
+    let ask = |prompt: &str, chat: Option<&VendorSessionHandle>, out: &str| {
+        let out = dir.join(out);
+        fs::create_dir_all(&out).expect("out");
+        let request = PanelCall {
+            cli: Cli::Cursor,
+            model: "composer-2.5",
+            effort: "-",
+            workdir: &dir,
+            prompt,
+            session: chat,
+            limits: &limits,
+            output_dir: &out,
+            environment: &environment,
+            codex_env_key: false,
+            codex_baseline: PanelUsage::default(),
+        };
+        let once = || {
+            runtime
+                .block_on(run_panel_call(&runner, &request, &Cancellation::new()))
+                .expect("call runs")
+        };
+        // The callers' one retry (rule 9): the installed Cursor sometimes
+        // answers a resume with no text, and attempt 2 resumes the same chat.
+        let result = once();
+        if result.outcome.earns_retry() && !result.outcome.starts_new_session() {
+            eprintln!("retrying once after {:?}", result.outcome);
+            return once();
+        }
+        result
+    };
+    let first = ask(
+        "Remember the word marigold. Reply with only the word OK.",
+        None,
+        "first",
+    );
+    if first.outcome == Outcome::NotLoggedIn {
+        eprintln!("skipped: cursor is not logged in");
+        return;
+    }
+    assert_eq!(first.outcome, Outcome::Answered, "{first:?}");
+    let chat = VendorSessionHandle::create("cursor", first.session_id.as_deref().expect("chat"))
+        .expect("chat handle");
+    let second = ask(
+        "Which word did I ask you to remember? Answer in one word.",
+        Some(&chat),
+        "second",
+    );
+    assert_eq!(second.outcome, Outcome::Answered, "{second:?}");
+    assert!(
+        second.answer.to_lowercase().contains("marigold"),
+        "{second:?}"
+    );
+}
