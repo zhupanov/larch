@@ -1,0 +1,213 @@
+//! Prices as a dated data file, by billing mode (#9149): a protocol-2
+//! checkpoint prices from `prices.tsv` and records its date, an unpriced
+//! model stops the pricing, and protocol 1 prices as version 58 did. On both
+//! forges.
+#[cfg(test)]
+mod prices_tests {
+    use super::super::{World, block_on, lines, names};
+    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use crate::implement_epic_commands::{
+        PriceArgs,
+        checkpoint::checkpoint,
+        watching::{EXIT_UNPRICED, price, price_table},
+    };
+    use larch_core::implement_epic::{
+        blocks,
+        cost::prices::Billing,
+        forge::ForgeKind,
+        settings::Settings,
+        table::{StateTable, Step, StepKind},
+    };
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    const UNPRICED: &str = "unpriced model claude-mystery-1 (metered): add its row to prices.tsv";
+
+    fn world(kind: ForgeKind, protocol: Option<u8>) -> World {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        world.forge.add_project(n.app);
+        world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+        if let Some(protocol) = protocol {
+            world
+                .run
+                .write("protocol", &format!("{protocol}\n"))
+                .expect("protocol");
+        }
+        let table = StateTable::new(vec![Step::new(
+            "s1",
+            StepKind::Issue,
+            Some(&format!("{}#2", n.app)),
+        )]);
+        world.run.save_table(&table).expect("table");
+        world
+    }
+
+    /// A session agent's transcript with one request of `model`: a context of
+    /// 100,001 tokens and a million output tokens.
+    fn transcripts(world: &World, model: &str) -> PathBuf {
+        let dir = world.scratch().join("transcripts");
+        std::fs::create_dir_all(dir.join("subagents")).expect("transcripts");
+        let request = json!({
+            "type": "assistant",
+            "timestamp": "2026-01-01T00:01:00Z",
+            "message": {
+                "id": "m1",
+                "model": model,
+                "content": [],
+                "usage": {"input_tokens": 100_001, "output_tokens": 1_000_000},
+            },
+        });
+        std::fs::write(dir.join("subagents/a1.jsonl"), format!("{request}\n")).expect("jsonl");
+        std::fs::write(
+            dir.join("subagents/a1.meta.json"),
+            json!({"description": "session 1"}).to_string(),
+        )
+        .expect("meta");
+        dir
+    }
+
+    fn run_checkpoint(world: &World, dir: &Path) -> (Vec<String>, u8) {
+        let outcome = block_on(checkpoint(
+            world.dyn_forge(),
+            &world.run,
+            Some(dir),
+            false,
+            false,
+        ))
+        .expect("checkpoint");
+        (outcome.lines, outcome.code)
+    }
+
+    fn costs_comment(world: &World, epic: &str) -> Option<String> {
+        world.forge.state().issues[epic]
+            .comments
+            .iter()
+            .find(|comment| comment.body.contains("implement-epic:costs:"))
+            .map(|comment| comment.body.clone())
+    }
+
+    fn the_agent_row(costs: &str) -> String {
+        costs
+            .lines()
+            .find(|line| line.ends_with("\tsession 1"))
+            .expect("the session agent's row")
+            .to_owned()
+    }
+
+    /// A protocol-2 checkpoint: the long-context Haiku request costs 5 times
+    /// its base price (0.51) in every kind, the date is recorded, and the
+    /// audit reads the comment with no malformed line.
+    fn protocol_two_costs(kind: ForgeKind) -> String {
+        let n = names(kind);
+        let world = world(kind, Some(2));
+        let dir = transcripts(&world, "claude-haiku-5-5");
+        let (written, code) = run_checkpoint(&world, &dir);
+        assert_eq!(code, 0, "{written:?}");
+        let costs = costs_comment(&world, n.epic).expect("costs comment");
+        assert!(costs.contains("\nprices read 2026-11-14\n"), "{costs}");
+        assert!(
+            the_agent_row(&costs).ends_with("\t2.55\tsession 1"),
+            "{costs}"
+        );
+        let out = world.scratch().join("audit");
+        lines(collect(&CollectArgs {
+            epic: n.epic.to_owned(),
+            out: out.clone(),
+        }));
+        let summary = std::fs::read_to_string(out.join("summary.md")).expect("summary");
+        assert!(!summary.contains("match no writer's grammar"), "{summary}");
+        costs
+    }
+
+    #[test]
+    fn protocol_two_prices_from_the_file_alike_on_both_forges() {
+        assert_eq!(
+            protocol_two_costs(ForgeKind::GitHub),
+            protocol_two_costs(ForgeKind::GitLab)
+        );
+    }
+
+    #[test]
+    fn protocol_one_prices_as_version_58() {
+        for (kind, protocol) in [(ForgeKind::GitHub, None), (ForgeKind::GitLab, Some(1))] {
+            let world = world(kind, protocol);
+            let dir = transcripts(&world, "claude-haiku-5-5");
+            let (written, code) = run_checkpoint(&world, &dir);
+            assert_eq!(code, 0, "{written:?}");
+            let costs = costs_comment(&world, names(kind).epic).expect("costs comment");
+            assert!(!costs.contains("prices read"), "{costs}");
+            // Only 1-hour writes carry the surcharge, and there are none.
+            assert!(
+                the_agent_row(&costs).ends_with("\t0.51\tsession 1"),
+                "{costs}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unpriced_model_stops_the_pricing() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, Some(2));
+            let dir = transcripts(&world, "claude-mystery-1");
+            let (written, code) = run_checkpoint(&world, &dir);
+            assert_eq!(code, EXIT_UNPRICED, "{written:?}");
+            assert!(
+                written.contains(&format!("tripwire - {UNPRICED}")),
+                "{written:?}"
+            );
+            let body = world.forge.state().issues[n.epic].body.clone();
+            assert!(
+                blocks::read_block(&body, "state").is_some(),
+                "the state is written"
+            );
+            assert_eq!(costs_comment(&world, n.epic), None, "no costs are written");
+            let priced = price(&PriceArgs {
+                run: Some(world.run.dir.clone()),
+                transcripts: Some(dir),
+                date: false,
+            })
+            .expect("price");
+            assert_eq!((priced.lines, priced.code), (vec![UNPRICED.to_owned()], 1));
+        }
+    }
+
+    #[test]
+    fn price_date_prints_the_read_date_alone() {
+        let printed = price(&PriceArgs {
+            run: None,
+            transcripts: None,
+            date: true,
+        });
+        assert_eq!(lines(printed), ["2026-11-14"]);
+    }
+
+    #[test]
+    fn the_prices_setting_names_another_file() {
+        let scratch = tempfile::tempdir().expect("scratch"); // lint-tempfile-dir: ok a disposable prices fixture
+        let path = scratch.path().join("prices.tsv");
+        let extra = format!(
+            "# Operator's corrections, read 2026-12-01.\n{}\ngpt-6.3-astra\tmetered\t1.25\t10\t0.125\t0\t0\t-\t-\n",
+            larch_core::implement_epic::cost::prices::HEADER
+        );
+        std::fs::write(&path, extra).expect("fixture");
+        let settings = Settings {
+            prices: Some(path.display().to_string()),
+            ..Settings::default()
+        };
+        let table = price_table(&settings).expect("fixture parses");
+        assert_eq!(table.read_date(), "2026-12-01");
+        let rate = table
+            .lookup("gpt-6.3-astra", Billing::Metered)
+            .expect("priced");
+        assert_eq!(rate.input, 1_250_000);
+        let missing = scratch.path().join("missing.tsv").display().to_string();
+        let refused = price_table(&Settings {
+            prices: Some(missing.clone()),
+            ..Settings::default()
+        })
+        .expect_err("missing file");
+        assert!(refused.starts_with(&format!("{missing}: ")), "{refused}");
+    }
+}

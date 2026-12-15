@@ -465,10 +465,13 @@ pub struct ContextArgs {
 
 #[derive(Args)]
 pub struct PriceArgs {
-    #[arg(long)]
-    run: PathBuf,
+    #[arg(long, required_unless_present = "date")]
+    run: Option<PathBuf>,
     #[arg(long)]
     transcripts: Option<PathBuf>,
+    /// Print the date the prices were read, and nothing else.
+    #[arg(long)]
+    date: bool,
 }
 
 #[derive(Args)]
