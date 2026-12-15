@@ -1,0 +1,134 @@
+//! A given `--context-file` or `--findings-file` is never dropped (#9321).
+//! The shipped worker briefs have no `{{context}}` and no `{{note_line}}`, so
+//! `brief` refuses a context file for them and writes no brief; it refuses a
+//! findings file for a template without `{{findings}}` the same way. The
+//! owner and skill-step briefs still carry the context in their note line.
+//! On both forges.
+#[cfg(test)]
+mod context_slots_tests {
+    use super::super::{World, names};
+    use crate::implement_epic_commands::{BriefArgs, steps};
+    use larch_core::implement_epic::{
+        forge::ForgeKind,
+        table::{StateTable, Step, StepKind},
+    };
+    use std::{fs, path::Path};
+
+    struct Files<'a> {
+        context: bool,
+        findings: bool,
+        values: &'a [String],
+    }
+
+    /// The step directory's file names, empty when it does not exist yet.
+    fn listing(world: &World) -> Vec<std::ffi::OsString> {
+        fs::read_dir(world.run.dir.join("steps/s1")).map_or_else(
+            |_| Vec::new(),
+            |entries| entries.flatten().map(|entry| entry.file_name()).collect(),
+        )
+    }
+
+    fn brief(world: &World, role: &str, template: &str, files: &Files) -> Result<String, String> {
+        let template = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../skills/implement-epic/references/{template}.md"
+        ));
+        let context = world.scratch().join("handback-1.md");
+        fs::write(&context, "state: more\nleft: the docs\n").expect("context");
+        let findings = world.scratch().join("findings-1.md");
+        fs::write(&findings, "1. a finding\n").expect("findings");
+        let before = listing(world);
+        let outcome = steps::brief_at(
+            &BriefArgs {
+                run: world.run.dir.clone(),
+                step: "s1".to_owned(),
+                role: role.to_owned(),
+                template,
+                why: None,
+                number: Some(1),
+                context_file: files.context.then_some(context),
+                findings_file: files.findings.then_some(findings),
+                values: files.values.to_vec(),
+                size: None,
+            },
+            None,
+        );
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let after = listing(world);
+                assert_eq!(before, after, "a refused brief writes nothing");
+                return Err(error);
+            }
+        };
+        let path = outcome.lines[0].strip_prefix("brief ").expect("path");
+        Ok(fs::read_to_string(path).expect("brief"))
+    }
+
+    #[test]
+    fn a_given_file_goes_into_the_brief_or_the_brief_is_refused() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            let step = Step::new("s1", StepKind::Issue, Some(&format!("{}#5", n.app)));
+            world
+                .run
+                .save_table(&StateTable::new(vec![step]))
+                .expect("table");
+            let prs = vec![format!("prs={}#11", n.app)];
+            let mut checker = prs.clone();
+            checker.push("findings_file=findings-1.md".to_owned());
+            checker.push("before=fedcba".to_owned());
+            for (role, values, findings) in [
+                ("implementer", &prs, false),
+                ("reviewer", &prs, false),
+                ("fixer", &prs, true),
+                ("checker", &checker, false),
+            ] {
+                let files = Files {
+                    context: true,
+                    findings,
+                    values,
+                };
+                assert_eq!(
+                    brief(&world, role, role, &files),
+                    Err(format!(
+                        "brief --context-file: the {role} template has no \
+                         `{{{{context}}}}` or `{{{{note_line}}}}` to hold it"
+                    )),
+                    "{kind:?}"
+                );
+                let files = Files {
+                    context: false,
+                    findings,
+                    values,
+                };
+                assert!(brief(&world, role, role, &files).is_ok(), "{kind:?} {role}");
+            }
+            let files = Files {
+                context: false,
+                findings: true,
+                values: &prs,
+            };
+            assert_eq!(
+                brief(&world, "reviewer", "reviewer", &files),
+                Err(
+                    "brief --findings-file: the reviewer template has no `{{findings}}` to hold it"
+                        .to_owned()
+                ),
+                "{kind:?}"
+            );
+            let files = Files {
+                context: true,
+                findings: false,
+                values: &[],
+            };
+            for (role, template) in [("owner", "owner"), ("skill", "skill-step")] {
+                let text = brief(&world, role, template, &files).expect(role);
+                assert!(
+                    text.contains("**Context**: state: more left: the docs"),
+                    "{kind:?} {role}: {text}"
+                );
+            }
+        }
+    }
+}

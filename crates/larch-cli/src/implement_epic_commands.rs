@@ -457,10 +457,12 @@ pub struct BriefArgs {
     /// A round number for a fixer or checker, or a successor's number.
     #[arg(long)]
     number: Option<u32>,
-    /// A file whose text fills `{{context}}`.
+    /// A file whose text fills `{{context}}`, or the context line of
+    /// `{{note_line}}`; refused for a template with neither.
     #[arg(long)]
     context_file: Option<PathBuf>,
-    /// A file whose text fills `{{findings}}`.
+    /// A file whose text fills `{{findings}}`; refused for a template
+    /// without it.
     #[arg(long)]
     findings_file: Option<PathBuf>,
     /// `key=value` fills.
