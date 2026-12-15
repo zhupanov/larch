@@ -5,6 +5,7 @@ use super::{
     CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
+    carrying,
     ledger::{RUN_TSV, render_pairs},
     locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
     loop_driver::{LoopRow, at_checkpoint},
@@ -188,7 +189,8 @@ pub fn claim_run_dir(parent: &std::path::Path, name: &str) -> Result<std::path::
 }
 
 /// The run's protocol and, under protocol 2, the epic body's `Parallel:`
-/// lines and the loop driver's transcript.
+/// lines, the start of the session that wrote its state block (rule 7's
+/// threshold, `--loop` or not), and the loop driver's transcript.
 fn write_protocol(
     run: &Run,
     protocol: u8,
@@ -198,6 +200,11 @@ fn write_protocol(
     run.write("protocol", &format!("{protocol}\n"))?;
     if protocol == 2 {
         run.write(draft::PARALLEL_TSV, &draft::render_parallel(body))?;
+        if let Some((_, started)) =
+            blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content))
+        {
+            run.write(carrying::LAST_CHECKPOINT, &format!("{started}\n"))?;
+        }
     }
     if let Some(path) = transcript {
         run.write("transcript", &format!("{}\n", path.display()))?;
@@ -295,7 +302,7 @@ async fn compose_body(
         "continuation dropped".to_owned()
     } else if continuation.is_empty() {
         "continuation none".to_owned()
-    } else if let Err(why) = blocks::check_continuation(&continuation) {
+    } else if let Err(why) = super::steps::check_continuation_for(run, &continuation, true) {
         format!("continuation refused {why}")
     } else {
         updated = blocks::write_block(&updated, "continuation", Some(&continuation))?;
@@ -948,11 +955,17 @@ async fn write_tries(
 
 /// A protocol-2 run's `epic.md`: the description its last confirmed body
 /// write left (#9157), unfolded, so `show` reads the What of rows folded
-/// into a part. A run with no `run.tsv` keeps none.
+/// into a part. A run with no `run.tsv` keeps none. The run's
+/// `checkpointed` time is written only here, after the write is confirmed
+/// (#9168).
 fn keep_body(run: &Run, body: &str) -> Result<(), String> {
     if run.exists(RUN_TSV) {
         run.write("epic.md", body)?;
     }
+    run.write(
+        "checkpointed",
+        &format!("{}\n", larch_core::implement_epic::utc_now()),
+    )?;
     Ok(())
 }
 
