@@ -178,6 +178,10 @@ mod tests {
             mergeable: Mergeability::Clean,
             queue: false,
             merge_base: None,
+            squash: None,
+            squash_on_merge: None,
+            checking: false,
+            not_ready: false,
             source_project: project_of(reference).map(str::to_owned),
         }
     }

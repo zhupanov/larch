@@ -157,6 +157,42 @@ pub enum ChangeState {
     Closed,
 }
 
+/// What kind of review a change still owes. Only [`ReviewKind::Approval`]
+/// can ever be settled by an approval; a thread or requested changes are the
+/// change's own business.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewKind {
+    /// An approval is owed.
+    Approval,
+    /// A review thread or discussion is unresolved.
+    Thread,
+    /// A reviewer requested changes.
+    Changes,
+    /// Any other blocking rule.
+    Other,
+}
+
+/// The review a change still owes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Review {
+    pub kind: ReviewKind,
+    /// The printed reason, the same text protocol 1 prints.
+    pub why: String,
+    /// GitLab's `approvals_left`, where the forge gives it.
+    pub approvals_left: Option<u32>,
+}
+
+impl Review {
+    #[must_use]
+    pub fn new(kind: ReviewKind, why: impl Into<String>) -> Self {
+        Self {
+            kind,
+            why: why.into(),
+            approvals_left: None,
+        }
+    }
+}
+
 /// Whether the forge would merge a change now.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Mergeability {
@@ -166,13 +202,14 @@ pub enum Mergeability {
     Conflict,
     /// Branch protection or rules want a review, a code owner, or resolved
     /// conversations, or changes were requested.
-    ReviewRequired(String),
+    ReviewRequired(Review),
     /// Still computing, or CI not finished.
     Pending,
 }
 
 /// A PR or MR as read.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // mirrors the forge's change flags
 pub struct ChangeRequest {
     pub reference: String,
     pub state: ChangeState,
@@ -190,6 +227,17 @@ pub struct ChangeRequest {
     pub queue: bool,
     /// The merge base of the head and its target, when the forge reports it.
     pub merge_base: Option<String>,
+    /// The change's own squash flag (GitLab `squash`); `None` on GitHub.
+    pub squash: Option<bool>,
+    /// Whether the forge would squash it on merge (GitLab
+    /// `squash_on_merge`, where the version gives it); `None` on GitHub.
+    pub squash_on_merge: Option<bool>,
+    /// The forge is still working out the merge status (GitLab `checking`,
+    /// `unchecked`, `preparing`, `approvals_syncing`).
+    pub checking: bool,
+    /// The forge's merge status still says it is a draft (GitLab
+    /// `draft_status`), which can lag a mark-ready.
+    pub not_ready: bool,
     /// The path of the project the branch lives in (`owner/repo` or
     /// `group/subgroup/project`); `None` when the forge cannot name it, as
     /// for a deleted fork.
@@ -199,12 +247,16 @@ pub struct ChangeRequest {
 /// What a merge or enqueue did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MergeResult {
-    Merged(String),
+    /// Merged as `commit`; `squash_commit` when the forge squashed it.
+    Merged {
+        commit: String,
+        squash_commit: Option<String>,
+    },
     /// The method is not allowed: try the next one.
     MethodNotAllowed,
     /// The head moved before the merge.
     HeadMoved,
-    ReviewRequired(String),
+    ReviewRequired(Review),
     Conflict(String),
     /// The PR joined the merge queue; the caller waits for its merge.
     Queued,
@@ -223,6 +275,80 @@ pub enum UpdateResult {
     Conflict,
 }
 
+/// What a GitLab rebase did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RebaseResult {
+    /// The head already contains the target's tip; nothing was sent.
+    Current(String),
+    /// The rebase moved the head here.
+    Rebased(String),
+    /// GitLab reported this merge error.
+    Failed(String),
+    /// The wait ran out; the text says how.
+    Timeout(String),
+    /// The forge offers no rebase.
+    Unavailable,
+}
+
+/// How a rebase is waited for: a read every `poll_seconds`, up to
+/// `limit_seconds`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RebaseWait {
+    pub poll_seconds: u64,
+    pub limit_seconds: u64,
+}
+
+impl RebaseWait {
+    /// Protocol 1's wait: 5 s, 24 times.
+    pub const PROTOCOL_1: Self = Self {
+        poll_seconds: 5,
+        limit_seconds: 120,
+    };
+    /// Protocol 2's wait: 10 s, up to 300 s.
+    pub const PROTOCOL_2: Self = Self {
+        poll_seconds: 10,
+        limit_seconds: 300,
+    };
+
+    /// The number of reads: at least one; a zero poll reads `limit` times.
+    #[must_use]
+    pub fn polls(self) -> u64 {
+        self.limit_seconds
+            .checked_div(self.poll_seconds)
+            .unwrap_or(self.limit_seconds)
+            .max(1)
+    }
+}
+
+/// A change's approvals, where the forge gives them. GitLab's approvals
+/// endpoint is a paid feature: without it, both are `None`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Approvals {
+    pub left: Option<u32>,
+    pub approved: Option<bool>,
+}
+
+/// Where a change's branch lives: its source project's clone URL (the fork,
+/// for a fork PR) and that project's default branch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceClone {
+    pub clone_url: String,
+    pub default_branch: String,
+}
+
+/// A repository's squash policy (GitLab `squash_option`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SquashPolicy {
+    /// Every merge is squashed.
+    Always,
+    /// Squash is on unless a change turns it off.
+    DefaultOn,
+    /// Squash is off unless a change turns it on.
+    DefaultOff,
+    /// No merge is squashed.
+    Never,
+}
+
 /// A repository's merge settings.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RepoSettings {
@@ -236,6 +362,7 @@ pub struct RepoSettings {
     pub merge_without_checks: bool,
     /// The forge's clone URL.
     pub clone_url: String,
+    pub squash: SquashPolicy,
 }
 
 /// A branch as read.
@@ -435,12 +562,34 @@ pub trait RunForge: Send + Sync {
         may_rebase: bool,
     ) -> RunFuture<'a, UpdateResult>;
     fn mark_ready<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
+    /// Merge at `head`. `squash: None` sends what protocol 1 sends. GitLab
+    /// sends a `Some` as `squash`; GitHub refuses a flag its method
+    /// contradicts and otherwise lets the method decide.
     fn merge<'a>(
         &'a self,
         change: &'a str,
         head: &'a str,
         method: MergeMethod,
+        squash: Option<bool>,
     ) -> RunFuture<'a, MergeResult>;
+    /// Turn a change's own squash flag on or off (GitLab); GitHub has none.
+    fn set_squash<'a>(&'a self, change: &'a str, on: bool) -> RunFuture<'a, ()>;
+    /// Rebase a GitLab change at `head` and wait for the result; GitHub
+    /// answers `Unavailable`.
+    fn rebase<'a>(
+        &'a self,
+        change: &'a str,
+        head: &'a str,
+        wait: RebaseWait,
+    ) -> RunFuture<'a, RebaseResult>;
+    /// Ask the forge to recompute a change's merge status; the next read
+    /// says what came of it.
+    fn recheck_mergeability<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
+    /// A change's approvals left, where the forge gives them.
+    fn approvals_state<'a>(&'a self, change: &'a str) -> RunFuture<'a, Approvals>;
+    /// The clone URL and default branch of the project a change's branch
+    /// lives in.
+    fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
     fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, MergeResult>;
     fn close_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>>;
@@ -591,8 +740,28 @@ macro_rules! impl_run_forge {
                 Box::pin(self.mark_ready(change))
             }
 
-            fn merge<'a>(&'a self, change: &'a str, head: &'a str, method: $crate::implement_epic::forge::MergeMethod,) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::MergeResult> {
-                Box::pin(self.merge(change, head, method))
+            fn merge<'a>(&'a self, change: &'a str, head: &'a str, method: $crate::implement_epic::forge::MergeMethod, squash: Option<bool>,) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::MergeResult> {
+                Box::pin(self.merge(change, head, method, squash))
+            }
+
+            fn set_squash<'a>(&'a self, change: &'a str, on: bool) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.set_squash(change, on))
+            }
+
+            fn rebase<'a>(&'a self, change: &'a str, head: &'a str, wait: $crate::implement_epic::forge::RebaseWait,) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::RebaseResult> {
+                Box::pin(self.rebase(change, head, wait))
+            }
+
+            fn recheck_mergeability<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.recheck_mergeability(change))
+            }
+
+            fn approvals_state<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Approvals> {
+                Box::pin(self.approvals_state(change))
+            }
+
+            fn source_clone<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::SourceClone> {
+                Box::pin(self.source_clone(change))
             }
 
             fn enqueue<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::MergeResult> {
