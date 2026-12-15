@@ -603,6 +603,19 @@ Under protocol 2 (#9170) a step owner's context is read against two limits. Unde
   Then, after a space, `Its advice: <advice>` where there is advice. Without a `next-phase` file the start line comes from the step's state, as under protocol 1, except that an agreed step that went red or into conflict names its round's fix rather than a fixer.
 - **Reasons.** `--why` is `<word>[ <free words>]`, the word one of `more stale stuck answered conflict red session other`; a word followed by a colon is refused with `write the word alone: --why <word> <rest>`. A reason is required when the owner has a predecessor: a step past `todo`, another owner's brief in the step directory, or a log line other than the operator's `ask` and `answer`. It is logged whole as the note `own <n>: <reason>`. A first owner with no reason logs no `own` note. The owner's number is one more than the highest that the step's `own` lines, its `own` notes, and its owner briefs (`brief-own.md` is 1, `brief-own-<n>.md` is `n`) record.
 
+## Plan drafting under protocol 2
+
+Under protocol 2 (#9164) drafting and adding steps follow these rules. Under protocol 1, `draft`, `add`, and `brief` behave as version 58's.
+
+- **Finished steps and chores.** `draft` still lists `chore-child <issue>` for each child marked as a chore, and still faults a non-chore step on a marked issue and a chore step on an unmarked one. A step that is `done` or `dropped` is exempt from both faults, because an epic worked by hand before the run may have finished such a step under another kind.
+- **Chores guarded mid-run.** `add --issue <issue>` reads that one issue from the forge and refuses, with the table unchanged and exit 1, a non-chore step on a chore-marked issue (`add refused: step <step> is no chore, and its issue <issue> is marked one: add it as --kind chore`), a chore step on an unmarked issue (`add refused: step <step> is a chore, and its issue <issue> is not marked one`), and an issue it can't read (`add refused: can't read <issue>: <why>`). `add` without `--issue` makes no forge call.
+- **The size, into the brief.** `brief --size '<words>'` puts the line `size: <words>` first in the text filled into `{{context}}`. `<words>` are the epic's plan's own words for the size of its steps or of this step, such as `400 changed lines`: one line, with no tab and no `|`, or `brief` is refused and writes no brief. The session agent passes it to every owner brief of a step whose plan states a size, successors included. Without `--size` no `size:` line is written, and the owner splits nothing. A step whose note already says `split: part <i> of ...` is one part of a split and is not split again; `brief` doesn't check this. Under protocol 1, `brief` refuses `--size`.
+- **A reformat with other work is two steps.** A step that needs a reformat and other work is drafted as two steps: the `reformat` step first, and the other step `blocked_by` it.
+- **A part of an issue names the rest.** A step whose note or context names only part of its issue names, in that note, the step that holds the rest. That step is drafted with it on the same issue. When the owner hands back, its `left:` line names what it leaves, and that step takes it.
+- **One repository per step.** A step's issue lies in one repository. An issue whose Done-when spans repositories gets one step per repository, through `split`.
+
+`draft` can't see whether a step needs a reformat as well, or takes only part of its issue, so the last three rules aren't checked. Writing them down is the only guard.
+
 ## The owner's hand-back
 
 Under protocol 2 (#9172), `record` reads the owner's `<step dir>/handback.md` in the form below. Under protocol 1 it reads version 58's 14 keys ([section 8.1](#81-owner-hand-back-20-lines-also-written-to-handbackmd)), accepts `disputed` and short SHAs, and records as before.

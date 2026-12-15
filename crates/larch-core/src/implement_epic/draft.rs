@@ -40,6 +40,7 @@ pub fn references_in(text: &str) -> Vec<String> {
 }
 
 /// Validate a draft. `chore_issues` are the epic's children marked as chores.
+///
 /// Under protocol 2 a done or dropped step is exempt from the chore faults:
 /// an epic worked by hand may have finished it under another kind.
 #[must_use]

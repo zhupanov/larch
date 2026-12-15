@@ -583,16 +583,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         values.insert(key, value);
     }
     let context = args.context_file.as_deref().map(read_file).transpose()?;
-    let context = match args.size.as_deref() {
-        None => context,
-        Some(_) if run.protocol()? != 2 => {
-            return Err("brief --size is protocol 2's".to_owned());
-        }
-        Some(words) => {
-            let line = brief::size_line(words)?;
-            Some(context.map_or_else(|| format!("{line}\n"), |text| format!("{line}\n{text}")))
-        }
-    };
+    let context = sized_context(&run, args.size.as_deref(), context)?;
     let findings = args.findings_file.as_deref().map(read_file).transpose()?;
     for (key, text) in [("context", &context), ("findings", &findings)] {
         if let Some(text) = text {
@@ -661,6 +652,29 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         "model opus".to_owned(),
         format!("prompt {}", brief::prompt_line(&path.display().to_string())),
     ]))
+}
+
+/// The context text with protocol 2's `size: <words>` line first when
+/// `--size` is given.
+///
+/// # Errors
+/// Refuses `--size` under protocol 1, and a size `brief::size_line` refuses.
+fn sized_context(
+    run: &Run,
+    size: Option<&str>,
+    context: Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(words) = size else {
+        return Ok(context);
+    };
+    if run.protocol()? != 2 {
+        return Err("brief --size is protocol 2's".to_owned());
+    }
+    let line = brief::size_line(words)?;
+    Ok(Some(context.map_or_else(
+        || format!("{line}\n"),
+        |text| format!("{line}\n{text}"),
+    )))
 }
 
 /// A new owner's number and its `own` log line, by the run's protocol.
