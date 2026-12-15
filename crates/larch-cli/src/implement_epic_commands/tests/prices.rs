@@ -179,9 +179,13 @@ mod prices_tests {
                 costs.contains(&format!("\ntable session\n{SESSION_HEADER}\n")),
                 "{costs}"
             );
+            // The session table's row keyed `<key><key_end>`.
             let row = |costs: &str, key_end: &str| {
                 costs
+                    .split("table session\n")
+                    .nth(1)?
                     .lines()
+                    .take_while(|line| !line.is_empty())
                     .find(|line| {
                         line.split('\t')
                             .next()
