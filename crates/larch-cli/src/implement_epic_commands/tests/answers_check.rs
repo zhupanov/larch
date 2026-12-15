@@ -3,8 +3,13 @@
 //! count check unchanged.
 #[cfg(test)]
 mod answers_check_tests {
-    use super::super::{World, lines, names};
-    use crate::implement_epic_commands::{CheckWorkerArgs, steps::check_worker};
+    use super::super::{
+        World, lines, names,
+        v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58},
+    };
+    use crate::implement_epic_commands::{
+        CheckWorkerArgs, Run, checkpoint::start_run, steps::check_worker,
+    };
     use larch_core::implement_epic::forge::ForgeKind;
     use std::path::PathBuf;
 
@@ -91,21 +96,35 @@ mod answers_check_tests {
         );
     }
 
-    // Acceptance 9: protocol 1 is version 58's count check, disputes allowed.
-    #[test]
-    fn protocol_one_is_version_58s_count_check() {
+    // Acceptance 9: a run started from the v58 fixture is protocol 1, and its
+    // check is version 58's count check, disputes allowed.
+    fn protocol_one_is_version_58s_count_check(kind: ForgeKind) {
+        let n = names(kind);
+        let world = load(kind, &fixture_dir(kind, "live"));
+        let started = lines(start_run(&start_run_v58(
+            &world.scratch().join("s2"),
+            n.epic,
+            2,
+            &[],
+        )));
+        let run = Run {
+            dir: PathBuf::from(started[0].strip_prefix("run ").expect("run line")),
+        };
+        assert_eq!(run.protocol(), Ok(1));
+        let step = run.table().expect("table").steps[0].name.clone();
+        let step_dir = run.step_dir(&step).expect("step dir");
+        let write = |name: &str, text: &str| {
+            let path = step_dir.join(name);
+            std::fs::write(&path, text).expect("file");
+            path
+        };
         for with_run in [false, true] {
-            let world = world(1);
             let v58 = CheckWorkerArgs {
-                file: file(
-                    &world,
-                    "answers-2.md",
-                    "## 1. disputed\n## 2. fixed in abc1234\n",
-                ),
+                file: write("answers-2.md", "## 1. disputed\n## 2. fixed in abc1234\n"),
                 kind: "answers".to_owned(),
                 counts: Some("1,1,0".to_owned()),
-                run: with_run.then(|| world.run.dir.clone()),
-                step: with_run.then(|| "s1".to_owned()),
+                run: with_run.then(|| run.dir.clone()),
+                step: with_run.then(|| step.clone()),
                 fixed: None,
                 disputed: None,
                 later: None,
@@ -113,10 +132,29 @@ mod answers_check_tests {
                 decisions: None,
             };
             assert_eq!(lines(check_worker(&v58)), vec!["ok"]);
-            let mut protocol_two_form = args(&world, "## 1. disputed\n", [0, 1, 0]);
-            protocol_two_form.run = with_run.then(|| world.run.dir.clone());
-            protocol_two_form.step = with_run.then(|| "s1".to_owned());
+            let protocol_two_form = CheckWorkerArgs {
+                file: write("answers-2.md", "## 1. disputed\n"),
+                kind: "answers".to_owned(),
+                counts: None,
+                run: with_run.then(|| run.dir.clone()),
+                step: with_run.then(|| step.clone()),
+                fixed: Some(0),
+                disputed: Some(1),
+                later: Some(0),
+                findings: Some(write("findings-2.md", FINDINGS)),
+                decisions: None,
+            };
             assert!(check_worker(&protocol_two_form).is_err());
         }
+    }
+
+    #[test]
+    fn protocol_one_is_version_58s_count_check_on_github() {
+        protocol_one_is_version_58s_count_check(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn protocol_one_is_version_58s_count_check_on_gitlab() {
+        protocol_one_is_version_58s_count_check(ForgeKind::GitLab);
     }
 }
