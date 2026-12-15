@@ -648,7 +648,7 @@ Under protocol 2 (#9173), `record` records a hand-back once, whole, or leaves a 
 
 `larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
 
-Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
+Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left, or, under protocol 2, `record` stopped by a forge failure (its `unrecorded` line; run it again); 4 the session cannot be priced; 5 an owner is late.
 
 ### Table rows in a conflict
 
