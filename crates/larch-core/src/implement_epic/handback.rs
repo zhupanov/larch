@@ -82,11 +82,11 @@ const SINGLE_KEYS: [&str; 12] = [
     "capped",
 ];
 
-/// Split `key: value` lines: single keys once each, `escalate` and `found`
-/// any number of times. Blank lines are skipped.
 /// Single keys, escalations, and found lines.
 type Fields = (BTreeMap<String, String>, Vec<String>, Vec<String>);
 
+/// Split `key: value` lines: single keys once each, `escalate` and `found`
+/// any number of times. Blank lines are skipped.
 fn key_values(text: &str) -> Result<Fields, String> {
     let (single, mut repeated) = split_keys(text, &SINGLE_KEYS, &["escalate", "found"])?;
     let escalate = repeated.remove("escalate").unwrap_or_default();
