@@ -1143,6 +1143,46 @@ pub fn parse_rows_by_name(text: &str, declared: &[Column]) -> Result<Vec<Vec<Str
         .collect()
 }
 
+/// The rows of a data file the skill ships (`prices.tsv`, `reviewers.tsv`).
+///
+/// Lines starting with `#` are comments, each passed to `comment`; blank lines
+/// are skipped; the first other line must be exactly `header`. Each row comes
+/// with its line number and without a trailing `\r`; the faults name a wrong
+/// or missing header.
+pub fn data_file_rows<'a>(
+    text: &'a str,
+    header: &str,
+    mut comment: impl FnMut(&'a str),
+) -> (Vec<(usize, &'a str)>, Vec<String>) {
+    let shown = header.replace('\t', " ");
+    let mut faults = Vec::new();
+    let mut seen = false;
+    let mut rows = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let number = index + 1;
+        let line = line.trim_end_matches('\r');
+        if line.starts_with('#') {
+            comment(line);
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if seen {
+            rows.push((number, line));
+            continue;
+        }
+        seen = true;
+        if line != header {
+            faults.push(format!("line {number}: the header is not `{shown}`"));
+        }
+    }
+    if !seen {
+        faults.push(format!("no header: the file needs `{shown}`"));
+    }
+    (rows, faults)
+}
+
 fn render_rows(columns: &[&str], rows: impl Iterator<Item = Vec<String>>) -> String {
     let mut text = columns.join("\t");
     text.push('\n');

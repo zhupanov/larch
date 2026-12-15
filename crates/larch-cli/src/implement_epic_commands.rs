@@ -16,6 +16,7 @@ mod gating;
 mod landing;
 mod locks;
 mod looping;
+mod reviewers;
 mod rows;
 mod scripted;
 mod steps;
@@ -124,6 +125,9 @@ pub enum ImplementEpicCommand {
     Checkpoint(CheckpointArgs),
     /// Sync the epic's child issues (section 18).
     Sync(RunArgs),
+    /// Reopen an issue a person or a push closed while its step was
+    /// unfinished, on the operator's word.
+    Reopen(ReopenArgs),
     /// Add a waiting row (section 21).
     #[command(name = "waiting-add")]
     WaitingAdd(WaitingAddArgs),
@@ -149,6 +153,15 @@ pub enum ImplementEpicCommand {
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
     Rows(RowsArgs),
+    /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
+    Reviewers(ReviewersArgs),
+}
+
+#[derive(Args)]
+pub struct ReviewersArgs {
+    /// Also append each line to `<run>/reviewers.log` with its UTC time.
+    #[arg(long)]
+    run: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -220,10 +233,11 @@ pub struct SplitArgs {
 pub struct StepArgs {
     #[arg(long)]
     run: PathBuf,
-    /// start, review, agreed, merged, close, already-done, give-up, or drop.
+    /// start, review, agreed, merged, close, already-done, give-up, or drop;
+    /// under protocol 2 also done.
     operation: String,
     step: String,
-    /// The PR of `already-done`.
+    /// The PR of `already-done`, or the one-line why of `done`.
     argument: Option<String>,
 }
 
@@ -501,6 +515,15 @@ pub struct CheckpointArgs {
 }
 
 #[derive(Args)]
+pub struct ReopenArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The step whose issue a person closed; required, as the operator's word.
+    #[arg(long)]
+    person: Option<String>,
+}
+
+#[derive(Args)]
 pub struct WaitingAddArgs {
     #[arg(long)]
     run: PathBuf,
@@ -636,6 +659,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Price(args) => watching::price(&args),
         C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
         C::Sync(args) => checkpoint::sync_verb(&args),
+        C::Reopen(args) => checkpoint::reopen(&args),
         C::WaitingAdd(args) => steps::waiting_add(&args),
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
         C::WaitingSettle(args) => steps::waiting_settle(&args),
@@ -645,6 +669,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
         C::Rows(args) => rows::rows(&args),
+        C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
     }
 }
 

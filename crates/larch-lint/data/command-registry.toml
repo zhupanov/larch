@@ -6435,6 +6435,15 @@ clean_install_test = "clean-install-implement-epic-clean"
 
 [[commands]]
 domain = "implement-epic"
+verb = "reviewers"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9176
+migration_issue = 9176
+clean_install_test = "clean-install-implement-epic-reviewers"
+
+[[commands]]
+domain = "implement-epic"
 verb = "post-merge"
 machine_stdout = false
 owner = "rust"
@@ -6558,6 +6567,15 @@ owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-sync"
+
+[[commands]]
+domain = "implement-epic"
+verb = "reopen"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9167
+migration_issue = 9167
+clean_install_test = "clean-install-implement-epic-reopen"
 
 [[commands]]
 domain = "implement-epic"

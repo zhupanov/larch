@@ -367,6 +367,80 @@ mod tests {
         }
     }
 
+    /// The page the shipped briefs cite by section number.
+    const PAGE: &str = include_str!("../../../../docs/implement-epic.md");
+
+    /// The section numbers a text cites: `section 8`, `(section 5);`, and
+    /// each number of `sections 3 to 21`.
+    fn cited_sections(text: &str) -> Vec<String> {
+        let number = |word: &str| {
+            let word = word.trim_end_matches(|c: char| !c.is_ascii_digit());
+            (!word.is_empty() && word.chars().all(|c| c.is_ascii_digit() || c == '.'))
+                .then(|| word.to_owned())
+        };
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let mut cited = Vec::new();
+        for (at, word) in words.iter().enumerate() {
+            let word = word.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+            let Some(first) = words.get(at + 1).and_then(|next| number(next)) else {
+                continue;
+            };
+            if word.eq_ignore_ascii_case("section") {
+                cited.push(first);
+            } else if word.eq_ignore_ascii_case("sections") {
+                let last = (words.get(at + 2) == Some(&"to"))
+                    .then(|| words.get(at + 3).and_then(|next| number(next)))
+                    .flatten();
+                match (first.parse::<u32>(), last.map(|last| last.parse::<u32>())) {
+                    (Ok(from), Some(Ok(to))) => cited.extend((from..=to).map(|n| n.to_string())),
+                    _ => cited.push(first),
+                }
+            }
+        }
+        cited
+    }
+
+    /// Every cited section with no heading `<n>. ` or `<n> ` in the page.
+    fn missing_sections(page: &str, text: &str) -> Vec<String> {
+        let headings: Vec<&str> = page
+            .lines()
+            .filter(|line| line.starts_with('#'))
+            .map(|line| line.trim_start_matches('#').trim_start())
+            .collect();
+        cited_sections(text)
+            .into_iter()
+            .filter(|n| {
+                !headings.iter().any(|heading| {
+                    heading.starts_with(&format!("{n}. ")) || heading.starts_with(&format!("{n} "))
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_section_the_shipped_skill_and_briefs_cite_is_in_the_page() {
+        let mut cited = 0;
+        for (_, name, text) in SHIPPED {
+            cited += cited_sections(text).len();
+            assert_eq!(missing_sections(PAGE, text), Vec::<String>::new(), "{name}");
+        }
+        assert!(
+            cited >= 21,
+            "the shipped files cite sections 3 to 21, 5, 8, and 19"
+        );
+        let without_8 = PAGE.replace("### 8. The step owner", "### The step owner");
+        assert_ne!(without_8, PAGE);
+        for (_, name, text) in SHIPPED {
+            if name == "owner.md" || name == "session.md" {
+                assert_eq!(missing_sections(&without_8, text), vec!["8"], "{name}");
+            }
+        }
+        assert_eq!(
+            cited_sections("(section 5); section 4.5, sections 3 to 5 and section 19."),
+            vec!["5", "4.5", "3", "4", "5", "19"]
+        );
+    }
+
     #[test]
     fn the_lint_passes_good_briefs_and_fails_bad_ones() {
         let good = format!(
