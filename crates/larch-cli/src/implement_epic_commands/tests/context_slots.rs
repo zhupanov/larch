@@ -1,9 +1,10 @@
 //! A given `--context-file` or `--findings-file` is never dropped (#9321).
-//! The shipped worker briefs have no `{{context}}` and no `{{note_line}}`, so
-//! `brief` refuses a context file for them and writes no brief; it refuses a
-//! findings file for a template without `{{findings}}` the same way. The
-//! owner and skill-step briefs still carry the context in their note line.
-//! On both forges.
+//! The reviewer, fixer, and checker briefs have no `{{context}}`,
+//! `{{note_line}}`, or `{{context_line}}`, so `brief` refuses a context file
+//! for them and writes no brief; it refuses a findings file for a template
+//! without `{{findings}}` the same way. The implementer brief carries the
+//! context in its context line, and the owner and skill-step briefs in their
+//! note line. On both forges.
 #[cfg(test)]
 mod context_slots_tests {
     use super::super::{World, names};
@@ -79,7 +80,6 @@ mod context_slots_tests {
             checker.push("findings_file=findings-1.md".to_owned());
             checker.push("before=fedcba".to_owned());
             for (role, values, findings) in [
-                ("implementer", &prs, false),
                 ("reviewer", &prs, false),
                 ("fixer", &prs, true),
                 ("checker", &checker, false),
@@ -93,7 +93,8 @@ mod context_slots_tests {
                     brief(&world, role, role, &files),
                     Err(format!(
                         "brief --context-file: the {role} template has no \
-                         `{{{{context}}}}` or `{{{{note_line}}}}` to hold it"
+                         `{{{{context}}}}`, `{{{{note_line}}}}`, or \
+                         `{{{{context_line}}}}` to hold it"
                     )),
                     "{kind:?}"
                 );
@@ -116,6 +117,26 @@ mod context_slots_tests {
                         .to_owned()
                 ),
                 "{kind:?}"
+            );
+            let files = Files {
+                context: false,
+                findings: false,
+                values: &prs,
+            };
+            let text = brief(&world, "implementer", "implementer", &files).expect("implementer");
+            assert!(
+                text.contains("override this brief.\n\n1. Read the issue"),
+                "{kind:?}: {text}"
+            );
+            let files = Files {
+                context: true,
+                findings: false,
+                values: &prs,
+            };
+            let text = brief(&world, "implementer", "implementer", &files).expect("implementer");
+            assert!(
+                text.contains("override this brief.\n**Context**: state: more left: the docs\n"),
+                "{kind:?}: {text}"
             );
             let files = Files {
                 context: true,

@@ -458,7 +458,8 @@ pub struct BriefArgs {
     #[arg(long)]
     number: Option<u32>,
     /// A file whose text fills `{{context}}`, or the context line of
-    /// `{{note_line}}`; refused for a template with neither.
+    /// `{{note_line}}` or `{{context_line}}`; refused for a template with
+    /// none of them.
     #[arg(long)]
     context_file: Option<PathBuf>,
     /// A file whose text fills `{{findings}}`; refused for a template
