@@ -324,10 +324,11 @@ pub struct CiLine {
     pub verdict: CiVerdict,
     pub status: String,
     pub url: String,
-    pub seconds: u64,
+    /// `None`, written `-`, when the forge reports no duration.
+    pub seconds: Option<u64>,
 }
 
-/// `pipeline`: `<verdict> <status> <url> <seconds> <head>`, or
+/// `pipeline`: `<verdict> <status> <url> <seconds or -> <head>`, or
 /// `none - - - <head>`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Pipeline {
@@ -345,7 +346,8 @@ impl fmt::Display for Pipeline {
                 ci.verdict.as_str(),
                 ci.status,
                 ci.url,
-                ci.seconds,
+                ci.seconds
+                    .map_or_else(|| "-".to_owned(), |seconds| seconds.to_string()),
                 self.head
             ),
             None => write!(out, "none - - - {}", self.head),
@@ -355,7 +357,7 @@ impl fmt::Display for Pipeline {
 
 impl Form for Pipeline {
     const FORM: &'static str =
-        "<green|red|manual> <status> <url> <seconds> <head> or none - - - <head>";
+        "<green|red|manual> <status> <url> <seconds or -> <head> or none - - - <head>";
 
     fn parse(text: &str) -> Option<Self> {
         let words: Vec<&str> = text.split(' ').collect();
@@ -378,7 +380,11 @@ impl Form for Pipeline {
                 verdict,
                 status: word(status)?,
                 url: word(url)?,
-                seconds: number(seconds)?,
+                seconds: if *seconds == "-" {
+                    None
+                } else {
+                    Some(number(seconds)?)
+                },
             }),
             head,
         })

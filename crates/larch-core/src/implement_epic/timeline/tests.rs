@@ -112,6 +112,25 @@ mod timeline_tests {
         }
     }
 
+    /// `ci-wait` prints `-` seconds when the forge reports no duration, and a
+    /// `pipeline` line copies that first line.
+    #[test]
+    fn a_pipeline_without_seconds_round_trips() {
+        for verdict in ["green success", "manual manual"] {
+            let text = format!("{verdict} https://ci/run/1 - {HEAD}");
+            let value = round_trip("pipeline", &text);
+            let Text::Pipeline(pipeline) = &value else {
+                panic!("{text}: not a pipeline");
+            };
+            assert_eq!(
+                pipeline.ci.as_ref().map(|ci| ci.seconds),
+                Some(None),
+                "{text}"
+            );
+            assert_eq!(check(2, "pipeline", &text), Ok(Some(value)));
+        }
+    }
+
     #[test]
     fn broken_phase_texts_name_their_form() {
         refused(

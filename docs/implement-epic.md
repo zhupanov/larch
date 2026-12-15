@@ -176,7 +176,7 @@ A step's `log.md` (and the run's own) is the only record of what happened inside
 |---|---|
 | `start` | the agent's description, `<step> <role>[ <n>]` (`s4 own 2`) |
 | `wait` | `<PR> <head>`: a CI wait starting on that head, whoever waits |
-| `pipeline` | the CI wait's first line as `ci-wait` prints it, then the head it ran on: `<verdict> <status> <url> <seconds> <head>`, or `none - - - <head>` |
+| `pipeline` | the CI wait's first line as `ci-wait` prints it, then the head it ran on: `<verdict> <status> <url> <seconds or -> <head>`, the seconds `-` when the forge reports none, or `none - - - <head>` |
 | `risk` | `<easy\|moderate\|hard\|risky> <reason>` |
 | `review` | `<round> ran <clis> failed <clis or ->`, the CLIs comma-separated (`codex`, `cursor`, `opus`, `fable`), a stand-in written `<stand-in> for <cli>` (`opus for codex`) |
 | `triage` | `<round> accepted <n> contested <n>` |
