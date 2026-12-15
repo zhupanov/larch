@@ -40,10 +40,13 @@ mod recording_tests {
                 field.1 = value;
             }
         }
-        let text: String = fields
-            .iter()
-            .map(|(key, value)| format!("{key}: {value}\n"))
-            .collect();
+        let mut text = String::new();
+        for (key, value) in &fields {
+            text.push_str(key);
+            text.push_str(": ");
+            text.push_str(value);
+            text.push('\n');
+        }
         parse_owner_v2(&text, "7b").expect("valid")
     }
 
@@ -123,10 +126,7 @@ mod recording_tests {
             assert_eq!(moves(&handback), want);
         }
         assert!(Move::Note.calls_forge() && !Move::Agreed.calls_forge());
-        assert_eq!(
-            Move::ReadMerged(pr.clone()).describe(),
-            "the read of o/r#12"
-        );
+        assert_eq!(Move::ReadMerged(pr).describe(), "the read of o/r#12");
     }
 
     #[test]
@@ -166,7 +166,7 @@ mod recording_tests {
         let lines = finish(&mut table, &mut lists, &merged).expect("finished");
         assert_eq!(lines, ["landed o/r c0ffee1", "next merged"]);
         assert_eq!(table.get("7b").expect("step").red_after, 3);
-        assert!(lists.running.is_empty());
+        assert_eq!(lists.running, Vec::<String>::new());
         let blocked = parsed("agreed", &[("landing", "blocked tries 5")]);
         let lines = finish(&mut table, &mut lists, &blocked).expect("finished");
         assert_eq!(lines, ["landing blocked tries 5", "next agreed"]);
@@ -191,7 +191,7 @@ mod recording_tests {
             Some("o/r#1")
         );
         assert_eq!(table.get("7b").expect("step").state, StepState::Doing);
-        let mut with_pr = table.clone();
+        let mut with_pr = table;
         with_pr.get_mut("7b").expect("step").mr = vec!["o/r#10".to_owned()];
         assert!(closing_effect(&with_pr, &lists(), &done).is_err());
     }
