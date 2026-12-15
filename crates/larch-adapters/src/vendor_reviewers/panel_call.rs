@@ -18,7 +18,7 @@ use larch_core::{
         codex_error_text, codex_thread_id, codex_usage, parse_json_result,
     },
 };
-use std::{ffi::OsString, fs, num::NonZeroUsize, path::Path};
+use std::{ffi::OsString, fs, io, num::NonZeroUsize, path::Path};
 
 /// Most bytes of a call's standard output or error kept.
 const CALL_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
@@ -77,8 +77,9 @@ struct Ran {
 /// Run one reviewer call and classify it.
 ///
 /// # Errors
-/// Refuses a `-fast` model, a session of another CLI or an unbuildable
-/// command line before any process starts.
+/// Refuses a `-fast` model, a session of another CLI, an unbuildable
+/// command line or a Codex `last-message.txt` left in the output directory
+/// that cannot be removed, before any process starts.
 pub async fn run_panel_call<R: ExternalProcessRunner>(
     runner: &R,
     call: &PanelCall<'_>,
@@ -88,6 +89,18 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         .map_err(|error| PanelCallRefused(error.to_string()))?;
     let workdir = call.workdir.to_string_lossy().into_owned();
     let last_message = call.output_dir.join("last-message.txt");
+    // An earlier call's answer must never read as this one's.
+    if call.cli == Cli::Codex {
+        match fs::remove_file(&last_message) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(PanelCallRefused(format!(
+                    "cannot clear {}: {error}",
+                    last_message.display()
+                )));
+            }
+            _ => {}
+        }
+    }
     let mut result = PanelCallResult {
         outcome: Outcome::Answered,
         answer: String::new(),

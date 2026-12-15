@@ -277,6 +277,30 @@ fn stopped_call_counts_reported_turns_and_kills_its_tree() {
     }
 }
 
+#[test]
+fn an_earlier_calls_last_message_is_never_this_calls_answer() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fs::create_dir_all(dir.join("out")).expect("out");
+    fs::write(dir.join("out/last-message.txt"), "a stale answer").expect("stale");
+    // Ends well but writes no last message.
+    let body = format!(
+        r#"cat >/dev/null
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{TURN}'"#
+    );
+    fake(&dir.join("bin"), "codex", &body);
+    let (result, _elapsed) = call(&dir, Cli::Codex, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(
+        result.outcome,
+        Outcome::Failed {
+            status: Some(0),
+            detail: NO_ANSWER_TEXT.to_owned(),
+        }
+    );
+    assert_eq!(result.answer, "");
+}
+
 /// A fake Codex that fails its turn the way `--json` mode does: the error on
 /// standard output, nothing on standard error, exit 1.
 fn fake_codex_turn_failed(dir: &Path, message: &str) {
