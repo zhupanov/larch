@@ -497,6 +497,7 @@ fn row(file: &AgentFile, transcript: &Transcript, pricing: &Pricing) -> Result<A
         notices: transcript.notices,
         ..AgentRow::default()
     };
+    let two = matches!(pricing, Pricing::Table(_));
     let mut previous: Option<u64> = None;
     for request in &transcript.requests {
         let context = request.context();
@@ -521,12 +522,16 @@ fn row(file: &AgentFile, transcript: &Transcript, pricing: &Pricing) -> Result<A
         }
         previous = Some(context);
         row.cost += request.priced(pricing)?;
-        if row.first.is_empty() {
+        // Protocol 1 keeps the first timed request's time.
+        if !two && row.first.is_empty() {
             row.first.clone_from(&request.time);
         }
         if row.opening.is_none() {
             row.opening = Some(context);
             row.first_id.clone_from(&request.id);
+            if two {
+                row.first.clone_from(&request.time);
+            }
         }
         if !request.model.is_empty() {
             row.models.insert(request.model.clone());

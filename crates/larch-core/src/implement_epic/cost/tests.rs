@@ -496,6 +496,19 @@ mod agent_rows_tests {
         );
     }
 
+    #[test]
+    fn first_is_the_first_requests_time_even_when_it_has_none() {
+        let mut untimed: Value =
+            serde_json::from_str(&line(&json!({"id": "a"}), "claude-opus-5-5", &context(1)))
+                .expect("json");
+        untimed.as_object_mut().expect("object").remove("timestamp");
+        let timed = line(&json!({"id": "b"}), "claude-opus-5-5", &context(2));
+        let row = agent(&[untimed.to_string(), timed]);
+        let cells = cells_of(&render_agents("K", 1, &[row], None));
+        assert_eq!(cells["first"], "-");
+        assert_eq!(cells["last"], "2026-01-02T03:04:05Z");
+    }
+
     /// The first row of a rendered agents table by column name.
     fn cells_of(rendered: &str) -> BTreeMap<String, String> {
         let mut lines = rendered.lines();
