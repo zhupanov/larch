@@ -105,7 +105,10 @@ mod real_paths_tests {
             assert_real(Path::new(brief));
             let filled = fs::read_to_string(brief).expect("brief");
             for line in filled.lines() {
-                let (_, path) = line.split_once('=').expect("key=path");
+                let path = line
+                    .strip_prefix("run=")
+                    .or_else(|| line.strip_prefix("step_dir="))
+                    .expect("run= or step_dir= line");
                 assert_real(Path::new(path));
             }
             assert!(filled.contains(&format!("step_dir={}", earlier.display())));
