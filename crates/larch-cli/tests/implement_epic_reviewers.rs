@@ -383,6 +383,28 @@ fn a_probe_past_its_limit_is_killed_with_what_it_started() {
 }
 
 #[test]
+fn a_probe_whose_helper_keeps_its_output_open_is_cut_off() {
+    // The status exits at once, but the helper it leaves behind holds its
+    // stdout: the limit covers the wait for the pipes too.
+    let panel = Panel::new();
+    panel.codex(
+        &format!("sleep 30 & echo $! > \"$HOME/child\"; {CODEX_OK}"),
+        CODEX_MODELS,
+    );
+    panel.warm();
+    let started = Instant::now();
+    let (code, lines, _) = panel.run(&[("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", "1")]);
+    let line = "reviewer codex unavailable codex login status timed out after 1s";
+    assert_eq!((code, lines), (0, with(&ALL_OK, 0, line)));
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_killed(&panel, false);
+}
+
+#[test]
 fn read_through_a_pipe_it_ends_when_its_probes_end() {
     // assert_cmd reads stdout and stderr through pipes.
     let panel = Panel::new();
