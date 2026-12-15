@@ -1199,12 +1199,13 @@ impl GitLabRunForge<'_> {
             .map_err(other)?;
         match closer.map(Closer::from) {
             Some(Closer::Other(_)) => {
-                let events = self
+                let login = self
                     .client
                     .issue_state_events(&project, iid, self.cancellation)
                     .await
-                    .map_err(|error| failure(&error))?;
-                Ok(Some(Closer::Other(closer_username(&events))))
+                    .ok()
+                    .and_then(|events| closer_username(&events));
+                Ok(Some(Closer::Other(login)))
             }
             other => Ok(other),
         }

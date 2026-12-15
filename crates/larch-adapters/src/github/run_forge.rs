@@ -1216,13 +1216,15 @@ impl GitHubRunForge<'_> {
             .map_err(|error| failure(FailureKind::Other, error.to_string()))?;
         match closer.map(Closer::from) {
             Some(Closer::Other(_)) => {
-                let events = self
+                let login = self
                     .pages(
                         &route(&repository, &format!("issues/{number}/events")),
                         None,
                     )
-                    .await?;
-                Ok(Some(Closer::Other(closer_login(&events))))
+                    .await
+                    .ok()
+                    .and_then(|events| closer_login(&events));
+                Ok(Some(Closer::Other(login)))
             }
             other => Ok(other),
         }
