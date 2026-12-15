@@ -1681,6 +1681,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "context",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-wait",
+        "implement-epic",
+        "wait",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-price",
         "implement-epic",
         "price",
