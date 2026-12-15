@@ -563,7 +563,7 @@ mod loop_driver_tests {
 
     /// A loop's last session recorded late, after another loop ran in the
     /// same transcript, counts up to just before that loop's beginning, not
-    /// up to now.
+    /// up to now, and leaves out the later loop's requests with no time.
     #[test]
     fn a_late_record_stops_before_a_later_loop_on_both_forges() {
         for kind in KINDS {
@@ -581,6 +581,10 @@ mod loop_driver_tests {
             let mut driver = driver_lines(&[2]);
             driver.push(prompt("/implement-epic again", "2026-01-01T01:00:59.000Z"));
             driver.push(request("e2", HAIKU, "2026-01-01T01:02:30Z"));
+            let mut untimed: serde_json::Value =
+                serde_json::from_str(&request("u2", HAIKU, "")).expect("json");
+            untimed.as_object_mut().expect("object").remove("timestamp");
+            driver.push(untimed.to_string());
             fixture.write_driver(&driver);
             fixture.checkpointed(1, "2026-01-01T01:05:00Z");
             let row = recorded_late(

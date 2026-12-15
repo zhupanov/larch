@@ -201,9 +201,15 @@ fn same_file(one: &Path, other: &Path) -> bool {
 
 /// Just before the beginning of the first other loop in the transcript at
 /// `transcript` (its `text`) that launched after `after`, Unix
-/// milliseconds: another loop's session whose binding names the same
-/// transcript. None when there is none.
-fn next_loop_start(transcript: &Path, text: &str, loop_id: &str, after: i64) -> Option<i64> {
+/// milliseconds, and the index of that beginning's line when found: another
+/// loop's session whose binding names the same transcript. None when there
+/// is none.
+fn next_loop_start(
+    transcript: &Path,
+    text: &str,
+    loop_id: &str,
+    after: i64,
+) -> Option<(i64, Option<usize>)> {
     let launched = fs::read_dir(bindings_dir().ok()?)
         .ok()?
         .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
@@ -215,8 +221,11 @@ fn next_loop_start(transcript: &Path, text: &str, loop_id: &str, after: i64) -> 
         .filter_map(|binding| millis(binding.launched.as_deref()?))
         .filter(|&launched| launched > after)
         .min()?;
-    let begun = driver::beginning(text, launched).map_or(launched, |(_, time)| time);
-    Some(begun - 1)
+    Some(
+        driver::beginning(text, launched).map_or((launched - 1, None), |(index, time)| {
+            (time - 1, Some(index))
+        }),
+    )
 }
 
 /// A late record's loop driver row: from the last cut to the last request
@@ -271,13 +280,24 @@ pub fn recorded_late(
         );
     }
     let text = read_transcript(transcript)?;
-    let to = later.first().map_or_else(
+    let (to, end) = later.first().map_or_else(
         || {
             millis(&ours[at].launched)
                 .and_then(|launched| next_loop_start(transcript, &text, &place.loop_id, launched))
-                .map_or(now, |start| start.min(now))
+                .map_or((now, None), |(start, end)| (start.min(now), end))
         },
-        |row| millis(&row.launched).map_or(now, |launched| launched - 1),
+        |row| {
+            (
+                millis(&row.launched).map_or(now, |launched| launched - 1),
+                None,
+            )
+        },
     );
+    // A request with no time is bounded by its place: only the lines before
+    // the later loop's beginning, whose own rows count the rest.
+    let text = match end {
+        Some(end) => text.lines().take(end).collect::<Vec<_>>().join("\n"),
+        None => text,
+    };
     price(&text, &place, number, key, to, pricing)
 }
