@@ -7,6 +7,7 @@ use super::{
     Run,
     bindings::read_binding,
     ledger::{RUN_TSV, ledger, read_pairs},
+    read_optional_file,
     watching::check_transcript,
     write_atomic,
 };
@@ -108,12 +109,7 @@ fn loop_of(run: Option<&Run>, binding: Option<&Binding>) -> Option<Loop> {
 }
 
 fn read_cuts(dir: &Path) -> Result<Vec<Cut>, String> {
-    let path = dir.join(DRIVER_TSV);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
+    let text = read_optional_file(&dir.join(DRIVER_TSV))?;
     parse_cuts(&text).map_err(|why| format!("{}: {why}", dir.display()))
 }
 
