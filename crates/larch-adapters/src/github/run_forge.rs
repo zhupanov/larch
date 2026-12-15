@@ -1753,12 +1753,14 @@ impl GitHubRunForge<'_> {
         self.all_checks(project, sha).await
     }
 
-    /// GitHub reads the repository's own default branch, not `branch`.
+    /// GitHub reads the repository's own default branch, not `branch`, and
+    /// has no pipeline id to follow.
     async fn default_ci(
         &self,
         project: &str,
         commit: &str,
         _branch: &str,
+        _pipeline: Option<&str>,
     ) -> Result<Option<DefaultCi>, Failure> {
         let (checks, retries) = self.default_branch_checks(project, commit).await?;
         Ok((!checks.is_empty()).then(|| DefaultCi {

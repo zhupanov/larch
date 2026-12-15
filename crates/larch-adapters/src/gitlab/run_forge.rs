@@ -1643,21 +1643,39 @@ impl GitLabRunForge<'_> {
         async move { self.pipeline_checks(&project(project_path)?, sha).await }.await
     }
 
+    /// A pipeline id an earlier read gave is read again by its id, so a
+    /// newer pipeline on the same commit and branch is never read in its
+    /// place.
     async fn default_ci(
         &self,
         project_path: &str,
         commit: &str,
         branch: &str,
+        pipeline: Option<&str>,
     ) -> Result<Option<DefaultCi>, Failure> {
         let project = project(project_path)?;
-        let Some(pipeline) = self
-            .default_branch_pipeline(&project, commit, branch)
-            .await?
-        else {
+        let chosen = match pipeline {
+            Some(id) => Some(
+                self.client
+                    .pipeline(
+                        &project,
+                        id.parse::<u64>().map_err(other)?,
+                        self.cancellation,
+                    )
+                    .await
+                    .map_err(|error| failure(&error))?,
+            ),
+            None => {
+                self.default_branch_pipeline(&project, commit, branch)
+                    .await?
+            }
+        };
+        let Some(pipeline) = chosen else {
             return Ok(None);
         };
         let (checks, retries) = self.default_branch_checks(&project, pipeline.id).await?;
         Ok(Some(DefaultCi {
+            pipeline: pipeline.id.to_string(),
             status: pipeline.status.as_wire().to_owned(),
             url: self.pipeline_url(&project, &pipeline),
             checks,

@@ -27,6 +27,7 @@ mod post_merge_v2_tests {
 
     fn read(status: &str, checks: Vec<Check>, listed: &[(&str, u32)]) -> DefaultCi {
         DefaultCi {
+            pipeline: "1".to_owned(),
             status: status.to_owned(),
             url: URL.to_owned(),
             checks,
@@ -86,6 +87,22 @@ mod post_merge_v2_tests {
         let outcome = result.expect("post-merge");
         assert_eq!(outcome.code, 0);
         assert_eq!(outcome.lines, [format!("pipeline green success {URL}")]);
+        let reads: Vec<String> = world
+            .forge
+            .state()
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("default-ci "))
+            .cloned()
+            .collect();
+        assert_eq!(
+            reads,
+            [
+                format!("default-ci {project} {COMMIT} -"),
+                format!("default-ci {project} {COMMIT} 1"),
+            ],
+            "after a retry the retried pipeline is read by its id"
+        );
     }
 
     #[test]

@@ -1208,9 +1208,11 @@ pub async fn post_merge_v2(
     // The latest retry's new job id of each label: a later retry of the same
     // job replaces it, since the forge lists only the latest jobs.
     let mut new_jobs: BTreeMap<String, String> = BTreeMap::new();
+    // After a retry the wait follows the retried pipeline by its id (rule 2).
+    let mut followed: Option<String> = None;
     let (verdict, read, retries) = loop {
         let read = patient(pace, limit_at, "default-branch CI", &mut notes, || {
-            forge.default_ci(project, commit, &branch)
+            forge.default_ci(project, commit, &branch, followed.as_deref())
         })
         .await?
         .unwrap_or_default();
@@ -1239,14 +1241,15 @@ pub async fn post_merge_v2(
                 for job in jobs {
                     match forge.retry_job(project, &job.job).await {
                         Ok(new_job) => {
-                            let new_job = new_job.unwrap_or_else(|| "-".to_owned());
-                            emit(&ci::retried_line(&job, &new_job));
+                            emit(&ci::retried_line(&job, new_job.as_deref().unwrap_or("-")));
                             *own.entry(job.label()).or_default() += 1;
-                            if new_job == "-" {
-                                new_jobs.remove(&job.label());
-                            } else {
-                                new_jobs.insert(job.label(), new_job);
+                            if followed.is_none() && !read.pipeline.is_empty() {
+                                followed = Some(read.pipeline.clone());
                             }
+                            match new_job {
+                                Some(id) => new_jobs.insert(job.label(), id),
+                                None => new_jobs.remove(&job.label()),
+                            };
                         }
                         Err(error) => {
                             eprintln!(

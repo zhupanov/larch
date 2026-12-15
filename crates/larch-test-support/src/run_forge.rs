@@ -1235,12 +1235,18 @@ impl RunForge for FakeRunForge {
         )
     }
 
+    /// Logged as `default-ci <project> <commit> <pipeline id or ->`.
     fn default_ci<'a>(
         &'a self,
         project: &'a str,
         commit: &'a str,
         _branch: &'a str,
+        pipeline: Option<&'a str>,
     ) -> RunFuture<'a, Option<DefaultCi>> {
+        self.log(format!(
+            "default-ci {project} {commit} {}",
+            pipeline.unwrap_or("-")
+        ));
         boxed(self.check("default_ci").map(|()| {
             let mut state = self.state();
             let queue = state

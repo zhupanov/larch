@@ -393,6 +393,9 @@ pub struct RepoSettings {
 /// rule 2).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DefaultCi {
+    /// The pipeline's id (GitLab), which the wait follows after a retry;
+    /// empty on GitHub.
+    pub pipeline: String,
     /// The pipeline's own status, such as `failed` (GitLab); empty on GitHub.
     pub status: String,
     /// The pipeline's page (GitLab); empty on GitHub.
@@ -690,11 +693,14 @@ pub trait RunForge: Send + Sync {
     /// on GitLab the pipeline on `branch`, no tag's or merge request's; on
     /// GitHub the check runs of the runs pushed to the repository's default
     /// branch, and the commit's statuses. `None` when there is none.
+    /// `pipeline`, the id an earlier read gave, reads that pipeline again by
+    /// its id (GitLab, after a retry); GitHub has no such id and ignores it.
     fn default_ci<'a>(
         &'a self,
         project: &'a str,
         commit: &'a str,
         branch: &'a str,
+        pipeline: Option<&'a str>,
     ) -> RunFuture<'a, Option<DefaultCi>>;
     /// The files the change that landed `commit` on `branch` changed
     /// (protocol 2's `post-merge`, rule 6): the merged change into `branch`
@@ -921,8 +927,8 @@ macro_rules! impl_run_forge {
                 Box::pin(self.retry_job(project, job))
             }
 
-            fn default_ci<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::DefaultCi>> {
-                Box::pin(self.default_ci(project, commit, branch))
+            fn default_ci<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str, pipeline: Option<&'a str>) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::DefaultCi>> {
+                Box::pin(self.default_ci(project, commit, branch, pipeline))
             }
 
             fn landed_files<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::ChangedFile>> {
