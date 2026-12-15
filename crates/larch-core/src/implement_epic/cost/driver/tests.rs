@@ -193,7 +193,7 @@ mod driver_tests {
         )
         .expect("second");
         assert_eq!(second.row.requests, 0);
-        assert!(second.untimed.is_empty());
+        assert_eq!(second.untimed, Vec::<String>::new());
         // The session's own line does not hide its own requests.
         let again = interval(
             &text,

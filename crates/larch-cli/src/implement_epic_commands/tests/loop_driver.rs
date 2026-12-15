@@ -234,8 +234,10 @@ mod loop_driver_tests {
                         .body
                         .contains(&format!("implement-epic:costs:{key} "))
                 })
-                .map(|comment| comment.body.clone())
-                .unwrap_or_else(|| panic!("no costs comment of {key}"))
+                .map_or_else(
+                    || panic!("no costs comment of {key}"),
+                    |comment| comment.body.clone(),
+                )
         }
 
         fn cuts(&self) -> String {
@@ -331,7 +333,7 @@ mod loop_driver_tests {
             assert_eq!(parse_cuts(&fixture.cuts()).expect("cuts").len(), 1);
             let out = fixture.world.scratch().join("audit");
             lines(collect(&CollectArgs {
-                epic: fixture.epic.clone(),
+                epic: fixture.epic,
                 out: out.clone(),
             }));
             let summary = fs::read_to_string(out.join("summary.md")).expect("summary");
