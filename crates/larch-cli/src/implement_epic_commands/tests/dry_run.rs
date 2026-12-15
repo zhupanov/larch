@@ -10,6 +10,7 @@ mod dry_run_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names};
     use crate::implement_epic_commands::{
         DraftArgs, FoundArgs, RunArgs, StepArgs, StepOnlyArgs, WaitingAddArgs,
+        binding::Pace,
         checkpoint::{check_waiting, checkpoint, finish_epic, start_run},
         landing::{ci_wait, land, record_landing},
         looping::{conclude, prepare, record_answer},
@@ -591,10 +592,10 @@ mod dry_run_tests {
         );
         let reference = asked[1].split(' ').nth(1).expect("ref").to_owned();
         assert_eq!(
-            record_answer(loop_dir, &reference, "Use v2.").expect("answer"),
+            record_answer(loop_dir, &reference, "Use v2.", &Pace::fake(0)).expect("answer"),
             [format!("answered {reference}")]
         );
-        assert!(record_answer(loop_dir, "q99", "x").is_err());
+        assert!(record_answer(loop_dir, "q99", "x", &Pace::fake(0)).is_err());
         let third = prepare(
             loop_dir,
             n.epic,
