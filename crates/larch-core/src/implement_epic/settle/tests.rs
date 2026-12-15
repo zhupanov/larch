@@ -772,6 +772,39 @@ mod settle_tests {
         refused(&files, 4, "no contested item 2");
     }
 
+    /// Three review rounds, then round 4's check after agreement in check
+    /// form, marked by `mark`'s files, and round 5's panel over `items`.
+    fn after_agreement(mark: &[(&str, &str)], items: &str) -> Files {
+        let mut files = panel(3, items);
+        let triage = files.remove("triage-4.md").unwrap_or_default();
+        files.insert("triage-5.md".to_owned(), triage);
+        for (name, text) in mark {
+            files.insert((*name).to_owned(), (*text).to_owned());
+        }
+        files
+    }
+
+    const AFTER_CHECK: &str = "settled: 1\nlater: none\n## 1. not blocking: style\n";
+
+    #[test]
+    fn a_panel_skips_the_check_after_agreement_in_either_form() {
+        let items = format!("{PANEL_ONE}{PANEL_TWO}");
+        let by_line = format!("after: 3\n{AFTER_CHECK}");
+        let forms: [&[(&str, &str)]; 2] = [
+            &[("findings-4.md", by_line.as_str())],
+            &[("findings-4.md", AFTER_CHECK), ("after-4.md", "after: 3\n")],
+        ];
+        for mark in forms {
+            let files = after_agreement(mark, &items);
+            assert!(settle(5, &files).is_ok(), "{mark:?}");
+            refused(
+                &after_agreement(mark, PANEL_ONE),
+                5,
+                "has no contested item 2 raised by `check-2` alone",
+            );
+        }
+    }
+
     // Acceptance 13: every refusal of rule 15.
 
     #[test]
