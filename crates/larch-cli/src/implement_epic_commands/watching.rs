@@ -417,7 +417,18 @@ pub fn context(args: &ContextArgs) -> Verb {
     let line = measure(&rows, &args.description, limit)
         .ok_or_else(|| format!("no agent described `{}`", args.description))?;
     if args.driver && line.starts_with("hand-back") {
-        run.write("draining", "\n")?;
+        if run.protocol()? == 2 {
+            // Protocol 2 keeps the first drain's time and context, once.
+            if !run.exists("draining") {
+                let context = line.split(' ').nth(1).unwrap_or("0");
+                run.write(
+                    "draining",
+                    &format!("{}\t{context}\n", larch_core::implement_epic::utc_now()),
+                )?;
+            }
+        } else {
+            run.write("draining", "\n")?;
+        }
     }
     Ok(Outcome::ok(vec![line]))
 }

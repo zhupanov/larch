@@ -151,6 +151,32 @@ Under protocol 1 the costs comment, its row header, and its counts are exactly v
 - **Sums.** The tripwire's averages, the session's spend, and the price lines use the exact costs, so rounding a row never moves a trip.
 - **The audit.** `/audit-implement-epic` reads both forms by column name. A version-58 row's new columns read `-`, its cost the cents as written. An agents table lacking a column the audit reads is malformed.
 
+## The session row, checkpoints and drains
+
+Under protocol 2 (#9152) the costs comment also holds three tables after `table agents`. Under protocol 1 the comment and `checkpoint --late` are version 58's.
+
+- **`table session`.** Columns `session`, `first`, `last`, `skill`, `requests`, `over_200k`, `written_again`, `driver`, `agents`, `total`, `steps_finished`, `average_finished`, `steps_started`, `average_started`, `targets_counted`, `average_skills`, `note`. There are two rows: the session's, keyed `<key>.<n>`, and the loop driver's, keyed `<key>` with the note `loop driver` and `-` in its six step and average cells.
+  - `first` and `last` are the earliest `first` and latest `last` over the row's agents. `requests`, `over_200k`, and `written_again` (the agents' `rewrites`) are sums.
+  - `driver` is the session agent's cost on the session's row and the loop driver's cost on its own row. `total` is the row's sum, and `agents` is `total` less `driver`. All three are dollars with 4 decimals.
+  - The six step and average cells are the tripwire's `finished`, `started`, and `skills` figures at this checkpoint. Each is `-` where the tripwire prints `-`.
+  - `skill` is `-` for now.
+- **`table checkpoints`.** Columns `session`, `time`, `requests`, `context`, `dollars`, `finished`. Each checkpoint adds a line: the session agent's last request time (or the checkpoint's own time if it has none), its requests and last context, its cost so far, and the steps finished. The lines are thinned by their own `time`, not by when they were written. Two lines from the same second keep the later one. From the first line, a line is kept when it is 600 seconds or more after the last kept line, and the last line is always kept. These lines replace version 58's `driver` lines.
+- **`table drains`.** Columns `session`, `time`, `context`. The first checkpoint (or `context --driver`) that finds the session agent's context at or over `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT` writes the run's `draining` record as `<time>\t<context>`, once. Later checkpoints leave it as it is. The drain line comes from that record and is never thinned. An empty record, as an older checkpoint wrote, gives no drain line.
+- **`checkpoint --note <text>`.** A note is one line with no tab and no `|`. Any other note is refused with exit 1, and nothing is written. The note becomes the session row's `note`, and a checkpoint without `--note` writes `-`. At done the session passes `--note 'epic closed'`.
+- **`checkpoint --late`.** Under protocol 2 it exits 1 and names `record-session`.
+- **The audit.** `/audit-implement-epic` reads the three tables by name. It reports a session's summary row, its drain, and a late record, and a drains row shows the session drained.
+
+### A session recorded late
+
+`larch implement-epic record-session --epic <ref> --session <n> (--run <run directory> | --key <session key>) [--transcript <.jsonl>] --note <text>` records a session that ended without its last checkpoint (killed, out of context, the machine slept). It runs outside any session and writes the session's comments only, never the body, so it takes no lock.
+
+- **Transcripts.** The loop driver's transcript is the run's `transcript` record, else the session's binding, else `--transcript`. It prices the agent described `session <n>`, its agents, and the loop driver as a checkpoint would.
+- **What it writes.** The session's costs comment, by its key, edited in place among the trusted comments. A comment with the key's marker by an untrusted account is left alone, and a new one is written beside it. Every other session's comments stay as they are.
+- **What it keeps.** From the session's earlier row: `skill` and the six step and average cells, or `-` in each for a session never recorded. Its checkpoint lines, drain, `context` line, and `tripwire` line stay. It adds no checkpoint line, since its context is unknown. It adds the line `recorded-late <UTC time>`.
+- **With `--run`.** The key and number come from the run. Its `anomalies.md`, when present and not blank, replaces the session's anomalies comment. Its `draining` record, when it holds a line, is the drain line.
+- **Output.** `recorded <key> <dollars> <epic>`: the session's rows without the loop driver's, 2 decimals.
+- **Refusals.** Exit 1 with the epic unchanged: an unpriced session (`unpriced <why>`, as `price` prints it), an `anomalies.md` it can't read (before any forge read), a `--key` that is no session key, a note that breaks the note's rule, or an epic or comments it can't read or write.
+
 ## Blocks in the epic
 
 Only bounded blocks live in the epic body. A checkpoint rewrites only these blocks, keeps every other byte, and proves the write keeps the shared description contract with `/epic`'s proposal block (`check_shared_description_write`, writer `ImplementEpic`).
@@ -310,7 +336,7 @@ These calls and rules exist for protocol 2's landing (#9138), which wires them i
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 

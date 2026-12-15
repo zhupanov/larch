@@ -1,0 +1,329 @@
+//! `record-session` (#9152): a session that ended without its last
+//! checkpoint, recorded from its transcripts on both forges.
+#[cfg(test)]
+mod record_session_tests {
+    use super::super::{World, block_on, lines, names};
+    use crate::audit_implement_epic_commands::{CollectArgs, collect};
+    use crate::implement_epic_commands::{
+        RecordSessionArgs, bindings::write_binding, record_session::record_session,
+    };
+    use larch_core::implement_epic::{
+        bindings::Binding,
+        blocks::{comment_marker, compose_comments},
+        cost::{
+            CheckpointLine, SESSION_HEADER, StepFigures, render_agents, render_checkpoints,
+            render_session,
+        },
+        forge::{Comment, ForgeKind},
+    };
+    use serde_json::json;
+    use std::{fs, path::PathBuf};
+
+    const ID: &str = "0b6fd1c2";
+    const KEY: &str = "20260101T000000Z";
+
+    /// A protocol-2 world whose loop driver's transcript (one request of
+    /// $1.00) holds `session 1` with two requests of $0.50 each, the second
+    /// after the session's last checkpoint. The transcript's path.
+    fn world(kind: ForgeKind, model: &str) -> (World, PathBuf) {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        world.forge.add_project(n.app);
+        world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+        world.run.write("protocol", "2\n").expect("protocol");
+        let transcript = world.claude_session(ID);
+        let request = |id: &str, at: &str, output: u64| {
+            json!({
+                "type": "assistant",
+                "timestamp": at,
+                "message": {
+                    "id": id,
+                    "model": model,
+                    "content": [],
+                    "usage": {"input_tokens": 0, "output_tokens": output},
+                },
+            })
+            .to_string()
+                + "\n"
+        };
+        fs::write(
+            &transcript,
+            request("d1", "2026-01-01T00:00:30Z", 2_000_000),
+        )
+        .expect("driver");
+        let subagents = transcript.with_extension("").join("subagents");
+        fs::write(
+            subagents.join("agent-a1.jsonl"),
+            request("m1", "2026-01-01T00:01:00Z", 1_000_000)
+                + &request("m2", "2026-01-01T00:20:00Z", 1_000_000),
+        )
+        .expect("agent");
+        fs::write(
+            subagents.join("agent-a1.meta.json"),
+            json!({"description": "session 1"}).to_string(),
+        )
+        .expect("meta");
+        (world, transcript)
+    }
+
+    fn args(epic: &str, run: Option<PathBuf>, key: Option<&str>) -> RecordSessionArgs {
+        RecordSessionArgs {
+            epic: epic.to_owned(),
+            session: 1,
+            run,
+            key: key.map(str::to_owned),
+            transcript: None,
+            note: "recorded late".to_owned(),
+        }
+    }
+
+    fn post(world: &World, epic: &str, body: &str) {
+        block_on(world.dyn_forge().post_comment(epic, body)).expect("comment");
+    }
+
+    /// What the session's last checkpoint recorded: its row (skill and step
+    /// figures), one checkpoint line, its context and tripwire lines.
+    fn earlier_costs(world: &World, epic: &str) {
+        let figures = StepFigures(["2", "1.5000", "3", "1.0000", "0", "-"].map(str::to_owned));
+        let text = [
+            render_agents(KEY, 1, &[], None),
+            render_session(KEY, 1, &[], None, "session 1", "skill-v1", &figures, "old"),
+            render_checkpoints(
+                &format!("{KEY}.1"),
+                &[CheckpointLine {
+                    time: "2026-01-01T00:01:00Z".to_owned(),
+                    requests: 1,
+                    context: 1000,
+                    dollars: "0.5000".to_owned(),
+                    finished: 2,
+                }],
+            ),
+            "context 1000 ok\n".to_owned(),
+            "tripwire 20.00 ok\n".to_owned(),
+        ]
+        .join("\n");
+        for part in compose_comments("costs", KEY, &text) {
+            post(world, epic, &part);
+        }
+    }
+
+    fn comments(world: &World, epic: &str) -> Vec<Comment> {
+        world.forge.state().issues[epic].comments.clone()
+    }
+
+    fn marked(world: &World, epic: &str, name: &str, key: &str) -> Vec<Comment> {
+        let marker = comment_marker(name, key, 1);
+        comments(world, epic)
+            .into_iter()
+            .filter(|comment| comment.body.lines().next() == Some(marker.as_str()))
+            .collect()
+    }
+
+    /// The session table's row keyed `<key>.1`.
+    fn session_row(costs: &str, key: &str) -> String {
+        costs
+            .split(&format!("table session\n{SESSION_HEADER}\n"))
+            .nth(1)
+            .and_then(|rest| {
+                rest.lines()
+                    .find(|line| line.starts_with(&format!("{key}.1\t")))
+            })
+            .expect("the session row")
+            .to_owned()
+    }
+
+    /// Acceptance 5: the later spend, the earlier row's skill and figures,
+    /// its checkpoint line, context and tripwire kept, the run's anomalies
+    /// and drain, and the output line.
+    #[test]
+    fn a_run_records_its_missed_spend_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let epic = names(kind).epic;
+            let (world, transcript) = world(kind, "claude-haiku-5-5");
+            world
+                .run
+                .write("transcript", &format!("{}\n", transcript.display()))
+                .expect("record");
+            world
+                .run
+                .write("draining", "2026-01-01T00:15:00Z\t210000\n")
+                .expect("drain");
+            world
+                .run
+                .write(
+                    "anomalies.md",
+                    "A1. the session died\nWhere: run\nInstead: a checkpoint\nFiled as: -\n",
+                )
+                .expect("anomalies");
+            earlier_costs(&world, epic);
+            for part in compose_comments("anomalies", KEY, "A1. stale\n") {
+                post(&world, epic, &part);
+            }
+            let printed = lines(record_session(&args(
+                epic,
+                Some(world.run.dir.clone()),
+                None,
+            )));
+            assert_eq!(printed, [format!("recorded {KEY} 1.00 {epic}")]);
+            let costs = marked(&world, epic, "costs", KEY);
+            assert_eq!(costs.len(), 1, "edited in place");
+            let costs = &costs[0].body;
+            assert_eq!(
+                session_row(costs, KEY),
+                format!(
+                    "{KEY}.1\t2026-01-01T00:01:00Z\t2026-01-01T00:20:00Z\tskill-v1\t2\t0\t0\t1.0000\t0.0000\t1.0000\t2\t1.5000\t3\t1.0000\t0\t-\trecorded late"
+                )
+            );
+            assert!(
+                costs.contains(&format!(
+                    "\n{KEY}.1\t2026-01-01T00:01:00Z\t1\t1000\t0.5000\t2\n"
+                )),
+                "{costs}"
+            );
+            assert!(
+                costs.contains(&format!(
+                    "\ntable drains\nsession\ttime\tcontext\n{KEY}.1\t2026-01-01T00:15:00Z\t210000\n"
+                )),
+                "{costs}"
+            );
+            for line in [
+                "\ncontext 1000 ok\n",
+                "\ntripwire 20.00 ok\n",
+                "\nrecorded-late 20",
+            ] {
+                assert!(costs.contains(line), "{line} in {costs}");
+            }
+            let anomalies = marked(&world, epic, "anomalies", KEY);
+            assert_eq!(anomalies.len(), 1);
+            assert!(
+                anomalies[0].body.contains("A1. the session died\n")
+                    && !anomalies[0].body.contains("stale"),
+                "{}",
+                anomalies[0].body
+            );
+            let out = world.scratch().join("audit");
+            lines(collect(&CollectArgs {
+                epic: epic.to_owned(),
+                out: out.clone(),
+            }));
+            let summary = fs::read_to_string(out.join("summary.md")).expect("summary");
+            assert!(!summary.contains("match no writer's grammar"), "{summary}");
+            assert!(summary.contains("- Recorded late: 20"), "{summary}");
+        }
+    }
+
+    /// Acceptance 6: a session the epic has no comment of, found by its
+    /// binding, gets a new comment with every step and average cell `-`.
+    #[test]
+    fn a_key_never_recorded_gets_a_new_comment_on_both_forges() {
+        const LATER: &str = "20260102T000000Z";
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let epic = names(kind).epic;
+            let (world, transcript) = world(kind, "claude-haiku-5-5");
+            write_binding(&Binding {
+                epic: epic.to_owned(),
+                loop_dir: world.scratch().join("loop").display().to_string(),
+                session: LATER.to_owned(),
+                number: 1,
+                transcript: transcript.display().to_string(),
+                transcript_id: ID.to_owned(),
+                agents: Vec::new(),
+            })
+            .expect("binding");
+            let printed = lines(record_session(&args(epic, None, Some(LATER))));
+            assert_eq!(printed, [format!("recorded {LATER} 1.00 {epic}")]);
+            let costs = marked(&world, epic, "costs", LATER);
+            assert_eq!(costs.len(), 1);
+            assert!(
+                session_row(&costs[0].body, LATER).ends_with("\t-\t-\t-\t-\t-\t-\trecorded late"),
+                "{}",
+                costs[0].body
+            );
+            assert!(session_row(&costs[0].body, LATER).contains("\t-\t2\t"));
+            assert!(!costs[0].body.contains("table drains"));
+            assert!(costs[0].body.contains(&format!("\ntranscript {ID}\n")));
+        }
+    }
+
+    /// Acceptance 7: an unpriced transcript exits 1 with `price`'s message
+    /// and leaves the epic's comments as they were.
+    #[test]
+    fn an_unpriced_session_changes_nothing_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let epic = names(kind).epic;
+            let (world, transcript) = world(kind, "claude-mystery-1");
+            earlier_costs(&world, epic);
+            let before = comments(&world, epic);
+            let mut given = args(epic, None, Some(KEY));
+            given.transcript = Some(transcript);
+            let outcome = record_session(&given).expect("an outcome");
+            assert_eq!(
+                (outcome.lines, outcome.code),
+                (
+                    vec![
+                        "unpriced model claude-mystery-1 (metered): add its row to prices.tsv"
+                            .to_owned()
+                    ],
+                    1
+                )
+            );
+            assert_eq!(comments(&world, epic), before);
+        }
+    }
+
+    /// Acceptance 8, and the refusals: an unreadable `anomalies.md` fails
+    /// before the forge is read (the epic here doesn't exist on it), as do
+    /// a bad key and a bad note.
+    #[test]
+    fn refusals_come_before_the_forge_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            world.run.write("protocol", "2\n").expect("protocol");
+            fs::create_dir_all(world.run.dir.join("anomalies.md")).expect("a directory");
+            let refused = record_session(&args(n.epic, Some(world.run.dir.clone()), None))
+                .expect_err("unreadable anomalies");
+            assert!(refused.contains("anomalies.md"), "{refused}");
+            let refused =
+                record_session(&args(n.epic, None, Some("later"))).expect_err("not a key");
+            assert!(refused.contains("no session key"), "{refused}");
+            for bad in ["a|b", "a\tb", "a\nb"] {
+                let mut given = args(n.epic, None, Some(KEY));
+                given.note = bad.to_owned();
+                assert!(record_session(&given).is_err(), "{bad:?}");
+            }
+            assert!(!world.forge.state().issues.contains_key(n.epic));
+        }
+    }
+
+    /// Acceptance 10: a comment with the session's marker by an untrusted
+    /// account is left alone, and a new comment is written beside it.
+    #[test]
+    fn an_untrusted_marker_is_left_alone_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let epic = names(kind).epic;
+            let (world, transcript) = world(kind, "claude-haiku-5-5");
+            let forged = Comment {
+                id: "c-forged".to_owned(),
+                author: "someone".to_owned(),
+                trusted: false,
+                body: format!("{}\n```text\nrow\n```\n", comment_marker("costs", KEY, 1)),
+            };
+            world
+                .forge
+                .state()
+                .issues
+                .get_mut(epic)
+                .expect("epic")
+                .comments
+                .push(forged.clone());
+            let mut given = args(epic, None, Some(KEY));
+            given.transcript = Some(transcript);
+            lines(record_session(&given));
+            let costs = marked(&world, epic, "costs", KEY);
+            assert_eq!(costs.len(), 2, "a new comment beside it");
+            assert_eq!(costs[0], forged);
+            assert!(costs[1].trusted && costs[1].body.contains("table session"));
+        }
+    }
+}

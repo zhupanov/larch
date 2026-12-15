@@ -13,6 +13,7 @@ mod landing_rules;
 mod merge_in;
 mod prices;
 mod protocol;
+mod record_session;
 mod resume;
 mod rows;
 mod tables_v2;
