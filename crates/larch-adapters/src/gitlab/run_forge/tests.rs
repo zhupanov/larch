@@ -670,4 +670,143 @@ mod gitlab_run_forge_tests {
             "the name read was tried"
         );
     }
+
+    const SHA: &str = "feedfacefeedfacefeedfacefeedfacefeedface";
+
+    fn json_answer(status: u16, body: &Value) -> larch_test_support::HttpResponse {
+        larch_test_support::HttpResponseBuilder::new(status)
+            .header("content-type", "application/json")
+            .expect("content type")
+            .body(body.to_string())
+            .build()
+            .expect("response")
+    }
+
+    /// The GitLab answers of the default-branch reads: a tag's pipeline and
+    /// the branch's on one commit, the merge requests that hold it, diffs,
+    /// and a job trace.
+    fn default_branch_answer(
+        request: &larch_test_support::StubRequest,
+    ) -> larch_test_support::HttpResponse {
+        use serde_json::json;
+        let answer = json_answer;
+        let trace = "section_start:1:get_sources\r\x1b[0Kfatal: unable to access: \
+            Could not resolve host: h\nsection_end:1:get_sources\r\x1b[0K\nERROR: Job failed\n";
+        let path = request.path.split('?').next().unwrap_or_default();
+        let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
+        match rest {
+            // A tag named like the branch has a pipeline of its own on the
+            // commit, newer than the branch's.
+            "/pipelines" => answer(
+                200,
+                &json!([
+                    {"id": 9, "sha": SHA, "ref": "main", "status": "failed", "source": "push"},
+                    {"id": 7, "sha": SHA, "ref": "main", "status": "success", "source": "push"}
+                ]),
+            ),
+            "/pipelines/9" => answer(
+                200,
+                &json!({"id": 9, "sha": SHA, "ref": "main", "status": "failed", "tag": true}),
+            ),
+            "/pipelines/7" => answer(
+                200,
+                &json!({"id": 7, "sha": SHA, "ref": "main", "status": "success", "tag": false}),
+            ),
+            "/repository/commits/feedfacefeedfacefeedfacefeedfacefeedface/merge_requests" => {
+                answer(
+                    200,
+                    &json!([
+                        {"iid": 3, "state": "merged", "target_branch": "other", "merge_commit_sha": SHA},
+                        {"iid": 4, "state": "merged", "target_branch": "main", "sha": "0"},
+                        {"iid": 5, "state": "merged", "target_branch": "main", "squash_commit_sha": SHA}
+                    ]),
+                )
+            }
+            "/merge_requests/5/diffs" => answer(
+                200,
+                &json!([{"old_path": ".gitmodules", "new_path": ".gitmodules",
+                    "a_mode": "100644", "b_mode": "100644", "diff": "@@ -1 +1 @@\n-a\n+b\n"}]),
+            ),
+            "/repository/commits/0123/merge_requests" => answer(200, &json!([])),
+            "/repository/commits/0123/diff" => answer(
+                200,
+                &json!([{"old_path": "big.yml", "new_path": "big.yml", "too_large": true}]),
+            ),
+            "/jobs/11/trace" => larch_test_support::HttpResponseBuilder::new(200)
+                .header("content-type", "text/plain")
+                .expect("content type")
+                .body(trace.to_owned())
+                .build()
+                .expect("response"),
+            _ => answer(404, &json!({"message": "404 Not found"})),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_default_branch_reads_skip_a_tag_and_find_the_landed_change() {
+        use crate::gitlab::GlabCredentialSource;
+        use larch_core::{
+            ExternalProcessRunner,
+            gitlab::{GitLabHost, GitLabTransportPolicy},
+        };
+        use larch_test_support::{FakeProcessRunner, IssueServiceStub, ProcessOutputBuilder};
+        use std::sync::Arc;
+        let stub =
+            IssueServiceStub::start_with_handler(default_branch_answer).expect("GitLab stub");
+        let host = GitLabHost::parse("gitlab.example.com").expect("host");
+        let runner: Arc<dyn ExternalProcessRunner> = Arc::new(FakeProcessRunner::new([Ok(
+            ProcessOutputBuilder::success()
+                .stdout(b"glpat-default\n".to_vec())
+                .build(),
+        )]));
+        let cwd = std::env::current_dir().expect("cwd");
+        let client = GitLabClient::for_test(
+            stub.base_url(),
+            Box::new(GlabCredentialSource::new(runner, &cwd, host.clone())),
+            GitLabTransportPolicy::for_host(host),
+        )
+        .await
+        .expect("client");
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        let project = GitLabProjectPath::parse("g/p").expect("project");
+        let pipeline = forge
+            .default_branch_pipeline(&project, SHA, "main")
+            .await
+            .expect("read")
+            .expect("the branch's pipeline");
+        assert_eq!(
+            pipeline.id, 7,
+            "the tag's pipeline is never read for the verdict"
+        );
+        let files = forge.landed_files("g/p", SHA, "main").await.expect("files");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, ".gitmodules");
+        assert_eq!(files[0].patch.as_deref(), Some("@@ -1 +1 @@\n-a\n+b\n"));
+        let own = forge
+            .landed_files("g/p", "0123", "main")
+            .await
+            .expect("files");
+        assert_eq!(own.len(), 1);
+        assert_eq!(
+            (own[0].path.as_str(), own[0].patch.as_deref()),
+            ("big.yml", None)
+        );
+        assert_eq!(
+            forge
+                .checkout_error("g/p", "11")
+                .await
+                .expect("trace")
+                .as_deref(),
+            Some("fatal: unable to access: Could not resolve host: h")
+        );
+        let requests = stub.finish().expect("stub");
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.path.contains("/merge_requests/3/")
+                    || request.path.contains("/merge_requests/4/")),
+            "only the change that landed the commit is read"
+        );
+    }
 }

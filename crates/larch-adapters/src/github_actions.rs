@@ -660,13 +660,51 @@ impl OctocrabGitHubService {
             "{}/actions/runs/{run_id}/logs",
             repository_route(repository)
         );
+        self.download(&route, &["application/zip", "application/octet-stream"])
+            .await
+            .map(WorkflowLogArchive::new)
+    }
+
+    /// One Actions job's plain-text log, its redirect followed only to an
+    /// approved log host, within the workflow log's byte and time limits.
+    pub(crate) async fn download_job_log(
+        &self,
+        repository: &GitHubRepositoryRef,
+        job_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<String, GitHubActionsError> {
+        self.with_cancellation(cancellation, async move {
+            require_positive_id(job_id)?;
+            let route = format!(
+                "{}/actions/jobs/{job_id}/logs",
+                repository_route(repository)
+            );
+            let bytes = tokio::time::timeout(
+                LOG_TIMEOUT,
+                self.download(&route, &["text/plain", "application/octet-stream"]),
+            )
+            .await
+            .map_err(|_| {
+                self.error(
+                    GitHubActionsErrorKind::DeadlineExceeded,
+                    "GitHub job log download exceeded its time limit",
+                )
+            })??;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        })
+        .await
+    }
+
+    /// Read `route`'s body of one of the `allowed` content types, following
+    /// at most [`LOG_REDIRECTS`] redirects to approved log hosts.
+    async fn download(&self, route: &str, allowed: &[&str]) -> Result<Vec<u8>, GitHubActionsError> {
         let mut response =
-            self.client()._get(&route).await.map_err(|error| {
+            self.client()._get(route).await.map_err(|error| {
                 self.error(GitHubActionsErrorKind::Transport, error.to_string())
             })?;
         let mut current = self
             .api_base
-            .join(&route)
+            .join(route)
             .expect("repository route is a valid API URL");
         let mut visited = BTreeSet::from([current.as_str().to_owned()]);
         for redirects in 0..=LOG_REDIRECTS {
@@ -674,11 +712,7 @@ impl OctocrabGitHubService {
                 if !response.status().is_success() {
                     return Err(self.status_error(response.status(), response.headers()));
                 }
-                require_content_type(
-                    self,
-                    response.headers(),
-                    &["application/zip", "application/octet-stream"],
-                )?;
+                require_content_type(self, response.headers(), allowed)?;
                 let expected_length = content_length(response.headers())?;
                 if expected_length.is_some_and(|length| length > WorkflowLogArchive::MAX_BYTES) {
                     return Err(self.error(
@@ -698,7 +732,7 @@ impl OctocrabGitHubService {
                         "GitHub workflow log archive ended before its declared length",
                     ));
                 }
-                return Ok(WorkflowLogArchive::new(bytes));
+                return Ok(bytes);
             }
             if redirects == LOG_REDIRECTS {
                 return Err(self.error(

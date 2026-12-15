@@ -16,16 +16,16 @@ pub use host::{GitLabHost, GitLabHostError, GitLabRemote};
 pub use lifecycle::{GitLabLifecycle, GitLabLifecycleConfig, GitLabLifecycleError};
 pub use model::{
     GitLabAccessLevel, GitLabApprovals, GitLabApprover, GitLabBranch, GitLabBranchAccess,
-    GitLabBridge, GitLabCiStatus, GitLabCloser, GitLabCommit, GitLabCommitId, GitLabCommitRef,
-    GitLabCompare, GitLabDetailedMergeStatus, GitLabDiff, GitLabDiffRefs, GitLabDownstreamPipeline,
-    GitLabEpicCapabilities, GitLabFailureClass, GitLabFailureReason, GitLabIssue,
-    GitLabIssueLinkType, GitLabJob, GitLabLabel, GitLabLinkedIssue, GitLabLinkedWorkItem,
-    GitLabMember, GitLabMergeMethod, GitLabMergeRequest, GitLabMergeRequestVersion,
-    GitLabMergeStatusClass, GitLabNamespaceKind, GitLabNote, GitLabPipeline, GitLabProject,
-    GitLabProjectNamespace, GitLabProtectedBranch, GitLabRepositoryFile, GitLabResourceId,
-    GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabStatus,
-    GitLabUser, GitLabWorkItem, GitLabWorkItemChild, GitLabWorkItemState, GitLabWorkItemType,
-    GitLabWorkItemUpdate, classify_failure_reason,
+    GitLabBridge, GitLabCiStatus, GitLabCloser, GitLabCommit, GitLabCommitId,
+    GitLabCommitMergeRequest, GitLabCommitRef, GitLabCompare, GitLabDetailedMergeStatus,
+    GitLabDiff, GitLabDiffRefs, GitLabDownstreamPipeline, GitLabEpicCapabilities,
+    GitLabFailureClass, GitLabFailureReason, GitLabIssue, GitLabIssueLinkType, GitLabJob,
+    GitLabLabel, GitLabLinkedIssue, GitLabLinkedWorkItem, GitLabMember, GitLabMergeMethod,
+    GitLabMergeRequest, GitLabMergeRequestVersion, GitLabMergeStatusClass, GitLabNamespaceKind,
+    GitLabNote, GitLabPipeline, GitLabProject, GitLabProjectNamespace, GitLabProtectedBranch,
+    GitLabRepositoryFile, GitLabResourceId, GitLabSquashOption, GitLabState, GitLabStateEvent,
+    GitLabStateEventInput, GitLabStatus, GitLabUser, GitLabWorkItem, GitLabWorkItemChild,
+    GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, classify_failure_reason,
 };
 pub use reference::{
     GitLabLabelId, GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabReferenceError,

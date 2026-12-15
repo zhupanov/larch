@@ -6,12 +6,13 @@ use larch_core::{
     ProcessCancellation,
     gitlab::{
         GitLabApprovals, GitLabBranch, GitLabBridge, GitLabCiConfigSource, GitLabCommit,
-        GitLabCommitId, GitLabCommitRef, GitLabCompare, GitLabDiff, GitLabError, GitLabErrorKind,
-        GitLabHeadPipeline, GitLabIssue, GitLabIssueLinkType, GitLabJob, GitLabLinkedIssue,
-        GitLabMember, GitLabMergeRequest, GitLabMergeRequestVersion, GitLabMergeStatusClass,
-        GitLabNamespaceKind, GitLabNamespacePath, GitLabNote, GitLabPipeline, GitLabProject,
-        GitLabProjectPath, GitLabProtectedBranch, GitLabRepositoryFile, GitLabStateEvent,
-        GitLabStateEventInput, GitLabUser, match_head_pipeline, runs_on_merge_commit,
+        GitLabCommitId, GitLabCommitMergeRequest, GitLabCommitRef, GitLabCompare, GitLabDiff,
+        GitLabError, GitLabErrorKind, GitLabHeadPipeline, GitLabIssue, GitLabIssueLinkType,
+        GitLabJob, GitLabLinkedIssue, GitLabMember, GitLabMergeRequest, GitLabMergeRequestVersion,
+        GitLabMergeStatusClass, GitLabNamespaceKind, GitLabNamespacePath, GitLabNote,
+        GitLabPipeline, GitLabProject, GitLabProjectPath, GitLabProtectedBranch,
+        GitLabRepositoryFile, GitLabStateEvent, GitLabStateEventInput, GitLabUser,
+        match_head_pipeline, runs_on_merge_commit,
     },
 };
 use reqwest::{Method, StatusCode};
@@ -1307,6 +1308,57 @@ impl GitLabClient {
         self.get_paged(
             &["projects", project.as_str(), "pipelines"],
             &[("sha", sha), ("ref", git_ref)],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/repository/commits/:sha/merge_requests`: the merge
+    /// requests that hold a commit.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn commit_merge_requests(
+        &self,
+        project: &GitLabProjectPath,
+        sha: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabCommitMergeRequest>, GitLabError> {
+        self.get_paged(
+            &[
+                "projects",
+                project.as_str(),
+                "repository",
+                "commits",
+                sha,
+                "merge_requests",
+            ],
+            &[],
+            cancellation,
+        )
+        .await
+    }
+
+    /// `GET projects/:id/repository/commits/:sha/diff`, every page.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn commit_diff(
+        &self,
+        project: &GitLabProjectPath,
+        sha: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabDiff>, GitLabError> {
+        self.get_paged(
+            &[
+                "projects",
+                project.as_str(),
+                "repository",
+                "commits",
+                sha,
+                "diff",
+            ],
+            &[],
             cancellation,
         )
         .await

@@ -164,6 +164,69 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_merged_pull_into_the_branch_gives_its_commits() {
+        let pull = json!({"number": 5, "merged_at": "2026-01-01T00:00:00Z",
+            "base": {"ref": "main"}, "merge_commit_sha": "m", "head": {"sha": "h"}});
+        assert_eq!(
+            merged_pull(&pull, "main"),
+            Some((5, vec!["m".to_owned(), "h".to_owned()]))
+        );
+        assert_eq!(merged_pull(&pull, "trunk"), None);
+        let open = json!({"number": 6, "merged_at": null, "base": {"ref": "main"}});
+        assert_eq!(merged_pull(&open, "main"), None);
+        let file = changed_file(&json!({"filename": "b.yml", "status": "renamed"}));
+        assert_eq!(
+            (file.path.as_str(), file.patch, file.renamed),
+            ("b.yml", None, true)
+        );
+    }
+
+    #[test]
+    fn the_landed_files_are_the_landing_pulls_else_the_commits() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(landed_files_reads());
+    }
+
+    async fn landed_files_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let pulls = json!([
+            {"number": 4, "merged_at": "t", "base": {"ref": "main"}, "merge_commit_sha": "x", "head": {"sha": "y"}},
+            {"number": 5, "merged_at": "t", "base": {"ref": "main"}, "merge_commit_sha": "c1", "head": {"sha": "z"}}
+        ]);
+        let files = json!([{"filename": "sub", "status": "modified",
+            "patch": "@@ -1 +1 @@\n-Subproject commit a\n+Subproject commit b"}]);
+        let (service, log) = scripted(vec![
+            ("GET", "/repos/o/r/commits/c1/pulls", 200, pulls),
+            ("GET", "/repos/o/r/pulls/5/files", 200, files),
+            ("GET", "/repos/o/r/commits/c2/pulls", 200, json!([])),
+            (
+                "GET",
+                "/repos/o/r/commits/c2",
+                200,
+                json!({"files": [{"filename": ".gitmodules", "status": "modified", "patch": "@@ -1 +1 @@"}]}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let landed = forge
+            .landed_files("o/r", "c1", "main")
+            .await
+            .expect("files");
+        assert_eq!(landed.len(), 1);
+        assert_eq!(landed[0].path, "sub");
+        let own = forge
+            .landed_files("o/r", "c2", "main")
+            .await
+            .expect("files");
+        assert_eq!(own[0].path, ".gitmodules");
+        let sent = log.lock().expect("log").clone();
+        assert!(
+            !sent.iter().any(|line| line.contains("pulls/4/")),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
     fn a_rerun_job_is_the_same_name_from_a_later_attempt() {
         let old = json!({"id": 7, "name": "build", "run_attempt": 1});
         let jobs = [

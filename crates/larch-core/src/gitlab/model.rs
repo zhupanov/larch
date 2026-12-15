@@ -480,6 +480,22 @@ pub struct GitLabCommit {
     pub parent_ids: Option<Vec<String>>,
 }
 
+/// One merge request of `GET projects/:id/repository/commits/:sha/merge_requests`:
+/// the fields that tell which one landed the commit.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct GitLabCommitMergeRequest {
+    pub iid: u64,
+    pub state: GitLabState,
+    pub target_branch: String,
+    /// The head commit.
+    #[serde(default)]
+    pub sha: Option<String>,
+    #[serde(default)]
+    pub merge_commit_sha: Option<String>,
+    #[serde(default)]
+    pub squash_commit_sha: Option<String>,
+}
+
 /// A merge request's `diff_refs`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 pub struct GitLabDiffRefs {

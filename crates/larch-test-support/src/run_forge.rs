@@ -18,7 +18,7 @@
 
 use larch_core::gitlab::GitLabCiConfigSource;
 use larch_core::implement_epic::{
-    ci::{self, Check, HeadPipeline},
+    ci::{self, ChangedFile, Check, HeadPipeline},
     forge::{
         AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
         Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
@@ -146,6 +146,10 @@ pub struct FakeState {
     /// The default branch's own CI per `project@sha`: each read pops one,
     /// the last repeats; none scripted reads as `None`.
     pub default_ci: BTreeMap<String, VecDeque<Option<DefaultCi>>>,
+    /// The files the change that landed a commit changed, per `project@sha`.
+    pub landed_files: BTreeMap<String, Vec<ChangedFile>>,
+    /// A failed job's repository-fetch error, per `project#job`.
+    pub checkout_errors: BTreeMap<String, String>,
     pub settings: BTreeMap<String, RepoSettings>,
     pub branches: BTreeMap<String, Branch>,
     pub tags: BTreeMap<String, Vec<String>>,
@@ -1250,6 +1254,34 @@ impl RunForge for FakeRunForge {
             };
             drop(state);
             read
+        }))
+    }
+
+    fn landed_files<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        _branch: &'a str,
+    ) -> RunFuture<'a, Vec<ChangedFile>> {
+        boxed(self.check("landed_files").map(|()| {
+            self.state()
+                .landed_files
+                .get(&format!("{project}@{commit}"))
+                .cloned()
+                .unwrap_or_default()
+        }))
+    }
+
+    fn checkout_error<'a>(
+        &'a self,
+        project: &'a str,
+        job: &'a str,
+    ) -> RunFuture<'a, Option<String>> {
+        boxed(self.check("checkout_error").map(|()| {
+            self.state()
+                .checkout_errors
+                .get(&format!("{project}#{job}"))
+                .cloned()
         }))
     }
 

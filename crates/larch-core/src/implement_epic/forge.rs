@@ -7,7 +7,7 @@
 //! issue or PR, `group/project#iid` for a GitLab issue, `group/project!iid`
 //! for a GitLab merge request, `group&iid` for a GitLab epic.
 
-pub use super::ci::Check;
+pub use super::ci::{ChangedFile, Check};
 pub use super::identity::{Comparison, Identity};
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
@@ -695,6 +695,24 @@ pub trait RunForge: Send + Sync {
         commit: &'a str,
         branch: &'a str,
     ) -> RunFuture<'a, Option<DefaultCi>>;
+    /// The files the change that landed `commit` on `branch` changed
+    /// (protocol 2's `post-merge`, rule 6): the merged change into `branch`
+    /// whose merge, squash or head commit is `commit`, else the first such
+    /// change, else the commit's own diff.
+    fn landed_files<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, Vec<ChangedFile>>;
+    /// The repository-fetch error in a failed job's log (rule 6): GitLab's
+    /// `get_sources` section, GitHub's checkout step, else any `fatal:`
+    /// line; `None` when there is none.
+    fn checkout_error<'a>(
+        &'a self,
+        project: &'a str,
+        job: &'a str,
+    ) -> RunFuture<'a, Option<String>>;
     /// The CI that gates `head` of `change` (protocol 2): on GitLab the
     /// merge request's head pipeline, merged-results ones included; on
     /// GitHub the check runs and statuses on `head`.
@@ -903,6 +921,14 @@ macro_rules! impl_run_forge {
 
             fn default_ci<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::DefaultCi>> {
                 Box::pin(self.default_ci(project, commit, branch))
+            }
+
+            fn landed_files<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::ChangedFile>> {
+                Box::pin(self.landed_files(project, commit, branch))
+            }
+
+            fn checkout_error<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.checkout_error(project, job))
             }
 
             fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {

@@ -523,6 +523,9 @@ static QUOTED: LazyLock<Regex> =
 static URLS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z][A-Za-z0-9+.\-]*://\S*").expect("valid url regex"));
 static PATHS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\S*/\S*").expect("valid path regex"));
+static GITHUB_STAMP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\x{feff}?\d{4}-\d{2}-\d{2}T[0-9:.]+Z ?").expect("valid timestamp regex")
+});
 static SERVER_ERROR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"returned error: 5[0-9][0-9]").expect("valid status regex"));
 
@@ -760,6 +763,57 @@ pub fn gitlab_section<'a>(trace: &'a str, name: &str) -> Option<&'a str> {
         .and_then(|at| rest[..at].rfind("section_end:"))
         .unwrap_or(rest.len());
     Some(&rest[..end])
+}
+
+/// The repository-fetch error of a GitLab job's trace (rule 6): the first
+/// error line of its `get_sources` section, else any `fatal:` line.
+#[must_use]
+pub fn gitlab_checkout_error(trace: &str) -> Option<String> {
+    checkout_error(gitlab_section(trace, "get_sources"), trace)
+}
+
+/// The repository-fetch error of a GitHub Actions job's log (rule 6).
+///
+/// The first error line of its checkout step, from its `Run actions/checkout`
+/// group to the next step's or the job's cleanup, else any `fatal:` line.
+/// Each line is read with its timestamp and `##[error]` mark taken off.
+#[must_use]
+pub fn github_checkout_error(log: &str) -> Option<String> {
+    let lines: Vec<String> = log
+        .lines()
+        .map(|line| {
+            let line = GITHUB_STAMP.replace(line, "");
+            line.strip_prefix("##[error]").unwrap_or(&line).to_owned()
+        })
+        .collect();
+    let section = lines
+        .iter()
+        .position(|line| line.starts_with("##[group]Run actions/checkout"))
+        .map(|at| {
+            let rest = &lines[at + 1..];
+            let end = rest
+                .iter()
+                .position(|line| {
+                    line.starts_with("##[group]Run ") || line.starts_with("Post job cleanup.")
+                })
+                .unwrap_or(rest.len());
+            rest[..end].join("\n")
+        });
+    checkout_error(section.as_deref(), &lines.join("\n"))
+}
+
+/// The change that landed `commit` on the default branch (rule 6).
+///
+/// Of the merged changes into the branch that hold it, each given with its
+/// merge, squash and head commits: the first whose commits name `commit`,
+/// else the first.
+#[must_use]
+pub fn landed_change<T: Copy>(merged: &[(T, Vec<String>)], commit: &str) -> Option<T> {
+    merged
+        .iter()
+        .find(|(_, commits)| commits.iter().any(|sha| sha.eq_ignore_ascii_case(commit)))
+        .or_else(|| merged.first())
+        .map(|(id, _)| *id)
 }
 
 /// Checkout errors of a runner that could not reach the remote; a
@@ -1470,6 +1524,47 @@ mod tests {
         );
         // GitHub reads no get-sources hooks.
         assert!(diagnose(&[variable], None, false).ends_with("undetermined"));
+    }
+
+    #[test]
+    fn checkout_errors_are_read_from_the_fetch_step() {
+        let gitlab = format!(
+            "{}fatal: early EOF\n{}{}ERROR: Job failed: exit code 1\n",
+            section("start", "get_sources"),
+            section("end", "get_sources"),
+            section("start", "upload_artifacts_on_failure"),
+        );
+        assert_eq!(
+            gitlab_checkout_error(&gitlab).as_deref(),
+            Some("fatal: early EOF")
+        );
+        assert_eq!(gitlab_checkout_error(""), None);
+        let github = "\u{feff}2026-01-01T00:00:00.0000000Z ##[group]Run actions/checkout@v4\n\
+            2026-01-01T00:00:01.0000000Z ##[error]fatal: reference is not a tree: 0123\n\
+            2026-01-01T00:00:02.0000000Z ##[group]Run make test\n\
+            2026-01-01T00:00:03.0000000Z error: tests failed\n";
+        assert_eq!(
+            github_checkout_error(github).as_deref(),
+            Some("fatal: reference is not a tree: 0123")
+        );
+        let elsewhere = "2026-01-01T00:00:00.0000000Z ##[group]Run make\n\
+            2026-01-01T00:00:01.0000000Z fatal: could not read from remote\n";
+        assert_eq!(
+            github_checkout_error(elsewhere).as_deref(),
+            Some("fatal: could not read from remote")
+        );
+        assert_eq!(github_checkout_error("no error here"), None);
+    }
+
+    #[test]
+    fn the_landed_change_names_the_commit_or_is_the_first() {
+        let merged = [
+            (4, vec!["aa".to_owned(), "bb".to_owned()]),
+            (5, vec!["CC".to_owned()]),
+        ];
+        assert_eq!(landed_change(&merged, "cc"), Some(5));
+        assert_eq!(landed_change(&merged, "dd"), Some(4));
+        assert_eq!(landed_change::<u64>(&[], "dd"), None);
     }
 
     #[test]

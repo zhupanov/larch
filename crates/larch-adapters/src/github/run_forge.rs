@@ -15,7 +15,10 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::EpicChildRef,
     implement_epic::{
-        ci::{Check, CheckState, Conclusion, github_default_infra, github_infra, wall_seconds},
+        ci::{
+            ChangedFile, Check, CheckState, Conclusion, github_checkout_error,
+            github_default_infra, github_infra, landed_change, wall_seconds,
+        },
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
             Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
@@ -489,6 +492,38 @@ pub fn rerun_job(old: &Value, jobs: &[Value]) -> Option<String> {
         .find(|job| text(job, "name") == text(old, "name") && attempt(job) > attempt(old))
         .and_then(|job| job.get("id").and_then(Value::as_u64))
         .map(|id| id.to_string())
+}
+
+/// A merged pull request into `branch` with the commits that may be the
+/// one it landed: its merge (or squash) commit and its head.
+#[must_use]
+pub fn merged_pull(pull: &Value, branch: &str) -> Option<(u64, Vec<String>)> {
+    let merged = pull.get("merged_at").is_some_and(|at| !at.is_null());
+    let base = pull.pointer("/base/ref").and_then(Value::as_str) == Some(branch);
+    let number = pull.get("number").and_then(Value::as_u64)?;
+    (merged && base).then(|| {
+        let commits = [pull.get("merge_commit_sha"), pull.pointer("/head/sha")]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        (number, commits)
+    })
+}
+
+/// One file of a pull request's or a commit's file list as a changed file
+/// (protocol 2's `post-merge`, rule 6). GitHub gives no file modes, and no
+/// patch for a binary or too large file.
+#[must_use]
+pub fn changed_file(file: &Value) -> ChangedFile {
+    ChangedFile {
+        path: text(file, "filename"),
+        old_mode: None,
+        new_mode: None,
+        patch: file.get("patch").and_then(Value::as_str).map(str::to_owned),
+        renamed: text(file, "status") == "renamed",
+    }
 }
 
 /// The retries a workflow run already lists: its `run_attempt` less one.
@@ -1707,6 +1742,47 @@ impl GitHubRunForge<'_> {
             retries,
             ..DefaultCi::default()
         }))
+    }
+
+    async fn landed_files(
+        &self,
+        project: &str,
+        commit: &str,
+        branch: &str,
+    ) -> Result<Vec<ChangedFile>, Failure> {
+        let pulls = self
+            .pages(&format!("/repos/{project}/commits/{commit}/pulls"), None)
+            .await?;
+        let merged: Vec<(u64, Vec<String>)> = pulls
+            .iter()
+            .filter_map(|pull| merged_pull(pull, branch))
+            .collect();
+        let files = match landed_change(&merged, commit) {
+            Some(number) => {
+                self.pages(&format!("/repos/{project}/pulls/{number}/files"), None)
+                    .await?
+            }
+            None => self
+                .get(&format!("/repos/{project}/commits/{commit}"))
+                .await?
+                .get("files")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        Ok(files.iter().map(changed_file).collect())
+    }
+
+    async fn checkout_error(&self, project: &str, job: &str) -> Result<Option<String>, Failure> {
+        let id = job
+            .parse::<u64>()
+            .map_err(|error| failure(FailureKind::Rejected, error.to_string()))?;
+        let log = self
+            .service
+            .download_job_log(&repository(project)?, id, self.cancellation)
+            .await
+            .map_err(|error| failure(FailureKind::Other, error.to_string()))?;
+        Ok(github_checkout_error(&log))
     }
 
     /// The gating CI is the check runs and statuses on the head; GitHub

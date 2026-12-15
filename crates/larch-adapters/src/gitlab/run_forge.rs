@@ -20,8 +20,8 @@ use larch_core::{
     forge::{EpicChildRef, EpicRef},
     gitlab::{
         GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus,
-        GitLabError, GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob,
-        GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
+        GitLabDiff, GitLabError, GitLabErrorKind, GitLabFailureClass, GitLabFailureReason,
+        GitLabJob, GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
         GitLabNamespacePath, GitLabPipeline, GitLabProjectPath, GitLabReference,
         GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem,
         GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
@@ -29,9 +29,9 @@ use larch_core::{
     implement_epic::{
         blocks::parts::comment_number,
         ci::{
-            Check, CheckState, Conclusion, HeadPipeline, gitlab_default_reason,
-            gitlab_default_retryable, gitlab_fetch_failed, head_pipeline, listed_retries,
-            merge_commit_of,
+            ChangedFile, Check, CheckState, Conclusion, HeadPipeline, gitlab_checkout_error,
+            gitlab_default_reason, gitlab_default_retryable, gitlab_fetch_failed, head_pipeline,
+            landed_change, listed_retries, merge_commit_of,
         },
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
@@ -425,6 +425,19 @@ pub fn default_job_infra(job: &GitLabJob, trace: Option<&str>) -> Option<String>
         .as_ref()
         .map_or("", GitLabFailureReason::as_wire);
     gitlab_default_retryable(reason, trace).then(|| gitlab_default_reason(reason, trace).to_owned())
+}
+
+/// One file diff as a changed file (protocol 2's `post-merge`, rule 6): no
+/// patch when GitLab sent none for a file too large or collapsed.
+#[must_use]
+pub fn changed_file(diff: GitLabDiff) -> ChangedFile {
+    ChangedFile {
+        patch: (!diff.too_large && !diff.collapsed).then_some(diff.diff),
+        path: diff.new_path,
+        old_mode: diff.a_mode,
+        new_mode: diff.b_mode,
+        renamed: diff.renamed_file,
+    }
 }
 
 /// A failed bridge not allowed to fail, as a failed check never retried
@@ -1607,6 +1620,62 @@ impl GitLabRunForge<'_> {
             checks,
             retries,
         }))
+    }
+
+    async fn landed_files(
+        &self,
+        project_path: &str,
+        commit: &str,
+        branch: &str,
+    ) -> Result<Vec<ChangedFile>, Failure> {
+        let project = project(project_path)?;
+        let requests = self
+            .client
+            .commit_merge_requests(&project, commit, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let merged: Vec<(u64, Vec<String>)> = requests
+            .into_iter()
+            .filter(|request| {
+                request.state == GitLabState::Merged && request.target_branch == branch
+            })
+            .map(|request| {
+                let commits = [
+                    request.merge_commit_sha,
+                    request.squash_commit_sha,
+                    request.sha,
+                ];
+                (request.iid, commits.into_iter().flatten().collect())
+            })
+            .collect();
+        let diffs = match landed_change(&merged, commit) {
+            Some(iid) => {
+                self.client
+                    .merge_request_diffs(&project, iid, self.cancellation)
+                    .await
+            }
+            None => {
+                self.client
+                    .commit_diff(&project, commit, self.cancellation)
+                    .await
+            }
+        }
+        .map_err(|error| failure(&error))?;
+        Ok(diffs.into_iter().map(changed_file).collect())
+    }
+
+    async fn checkout_error(
+        &self,
+        project_path: &str,
+        job: &str,
+    ) -> Result<Option<String>, Failure> {
+        let job = job.parse::<u64>().map_err(other)?;
+        let trace = self
+            .client
+            .job_trace(&project(project_path)?, job, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(gitlab_checkout_error(&trace))
     }
 
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
