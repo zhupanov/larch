@@ -28,6 +28,7 @@ mod round_files;
 mod rows;
 mod rule;
 mod scripted;
+mod splitting;
 mod steps;
 pub mod version;
 mod waitlist;
@@ -72,6 +73,16 @@ pub enum ImplementEpicCommand {
     Show(RunArgs),
     /// File one part of a cross-repo step as its own sub-issue (section 6).
     Split(SplitArgs),
+    /// Protocol 2: record an owner's split of its step at the start (#9165).
+    ///
+    /// Reads `split.md` and each `part-<i>.md` from the step's directory and
+    /// checks them all first: a fault prints `split refused <why>` and exits
+    /// 1 with nothing posted, filed or changed. Then posts the split on the
+    /// step's issue once, files parts 2 up once each as children of the
+    /// epic, adds their steps first, adds them to every dependent of the
+    /// step, and notes the split on the step. Safe to run again.
+    #[command(name = "split-start")]
+    SplitStart(StepOnlyArgs),
     /// Move a step through one transition and sync its child issue (section 5.1).
     Step(StepArgs),
     /// Set columns of a step (section 4.2).
@@ -919,6 +930,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Draft(args) => steps::draft(&args),
         C::Show(args) => steps::show(&args),
         C::Split(args) => steps::split(&args),
+        C::SplitStart(args) => splitting::split_start(&args),
         C::Step(args) => steps::step(&args),
         C::Set(args) => steps::set(&args),
         C::Add(args) => steps::add(&args),
