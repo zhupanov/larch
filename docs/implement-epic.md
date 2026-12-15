@@ -570,7 +570,7 @@ Under protocol 2 (#9170) a step owner's context is read against two limits. Unde
 - **`wait --run <run> --step <step> --job <name>`** is the owner's foreground wait. It runs one `bgjob wait --step <name>` with the step directory as its tmpdir and `AWAIT_SECONDS` as its limit, and prints its output and exit code unchanged. At the job's first wait it first prints `context <verdict> <tokens> <requests> <description>`, logged as `context --step` logs it, and keeps it in `<step dir>/<name>.context`, so no later wait of that job prints it again. A reading that fails prints `context unread: <why>`, and the wait goes on. Under protocol 1 it is refused.
 - **When the owner reads.** It calls `context --step` after each commit it pushes while implementing, before it logs the risk, before each triage, and before each round's fix, and it reads the free line at each wait, acting on it once the call or wait in hand has finished. At `hand-back` it finishes the call or fix in hand (files written and posted, commits pushed, the PR's **What is left** current) and hands back `more` with `next:`. The `context hand-back` note is the record of why; the owner logs no other note whose text starts with the word `context`.
 - **The next phase.** A `more` hand-back names the phase its successor starts at: `implement <the part of the implementation left>`, `first review`, `round <n> triage`, `round <n> fix` or `round <n> check`. Each but `implement` may carry advice after a space, `(<advice>)`, or after a colon, `: <advice>`: the phase ends at whichever separator comes first, the advice is not blank, and the parenthesis must close. `implement`'s text is taken whole. A round is digits above 0 once leading zeros are dropped, kept without them (`round 03 fix` is `round 3 fix`). Anything else is no phase.
-- **The `next-phase` file.** When a hand-back is recorded (its `next:` key comes with #9172), a `more` with a phase writes `<step dir>/next-phase`, the phase on line 1 and the advice, if any, on line 2; any other hand-back removes it.
+- **The `next-phase` file.** When a hand-back is recorded (its `next:` key, [below](#the-owners-hand-back)), a `more` with a phase writes `<step dir>/next-phase`, the phase on line 1 and the advice, if any, on line 2; any other hand-back removes it.
 - **The successor's start line.** `brief --role owner --why more` with a `next-phase` file writes `{{start_line}}` from it, and refuses a `--set start_line`. With `--why stale` the file counts only when it is newer than every other owner's brief in the step directory. `<PRs>` and `<heads>` are the step's row's, `<dir>` its step directory:
   - `implement`: `Your predecessor handed back more while implementing, with this left: <text>. Go on from its work: in a clone at the branches of PR <PRs> (clone --prs), its description's What is left and git log read first; implement what is left.` With no PR recorded, the second sentence is `Go on from its work: look on the forge for an open PR of the issue and its branch, and go on at that branch, its What is left and git log read first; with none, as for a new step.`
   - `first review`: `Your predecessor handed back more with the implementation done, before the first review: PR <PRs> at <heads> is ready. Wait for its CI where your log has no green CI line for that head, set its risk where your log has no risk line, then the first review.`
@@ -580,6 +580,50 @@ Under protocol 2 (#9170) a step owner's context is read against two limits. Unde
 
   Then, after a space, `Its advice: <advice>` where there is advice. Without a `next-phase` file the start line comes from the step's state, as under protocol 1, except that an agreed step that went red or into conflict names its round's fix rather than a fixer.
 - **Reasons.** `--why` is `<word>[ <free words>]`, the word one of `more stale stuck answered conflict red session other`; a word followed by a colon is refused with `write the word alone: --why <word> <rest>`. A reason is required when the owner has a predecessor: a step past `todo`, another owner's brief in the step directory, or a log line other than the operator's `ask` and `answer`. It is logged whole as the note `own <n>: <reason>`. A first owner with no reason logs no `own` note. The owner's number is one more than the highest that the step's `own` lines, its `own` notes, and its owner briefs (`brief-own.md` is 1, `brief-own-<n>.md` is `n`) record.
+
+## The owner's hand-back
+
+Under protocol 2 (#9172), `record` reads the owner's `<step dir>/handback.md` in the form below. Under protocol 1 it reads version 58's 14 keys ([section 8.1](#81-owner-hand-back-20-lines-also-written-to-handbackmd)), accepts `disputed` and short SHAs, and records as before.
+
+```text
+step: <step>
+verdict: merged | review-required | agreed | escalate | more | already-done
+mr: <the step's PRs, comma-separated in order, or ->
+head: <each PR's head, 40 hex digits, or - for a PR of the step merged already; or - alone>
+merged: <each PR's merge commit, for merged; else ->
+landing: <the landing's last line, for merged, review-required and an agreed it ended blocked; else ->
+approvals: <an approvals line of the landing, its tabs as |; one line each, or none>
+done_by: <the merged PR, or a line naming no PR, for already-done; else ->
+red_after: <n>
+risk: <easy|moderate|hard|risky> <reason>, or -
+reviewers: <who reviewed, failed and substituted in each review and check>, or -
+contested: <n>
+settled: accepted <n> agreed <n> majority <n> tie <n> dropped <n>, or -
+rounds: <n>
+blocking: <n> or -
+other: <n> or -
+capped: <n>
+decided_alone: <n>
+escalate: <kind> <text>; one line each, or none
+found: <text>; one line each, or none
+next: <phase, for more>; else -
+left: <what of the issue's Done-when the PRs leave undone>, or none
+```
+
+Lines are `<key>: <value>`; blank lines are skipped. Every single key is required. `approvals`, `escalate` and `found` may repeat, `none` meaning no line. `record` does not count lines. It checks the whole file first and changes nothing (state, lists, log, `next-phase` file, forge) on any of these:
+
+- a line that is not `key: value`, an unknown key, a single key given twice, a missing key, or another step's hand-back;
+- a count that is not a bare whole number: `red_after`, `rounds`, `capped`, `decided_alone` and `contested` on every verdict, `blocking` and `other` a number or `-` alone (a review the owner did not run). The refusal names the line and the form it wants, as in `"rounds: 0 (count failed)" is no number: want a bare number, 0 for none, and any explanation on an escalate line`. An annotation copied from the form, three spaces then `(`, is stripped first;
+- a head that is not 40 lower-case hex digits or `-`: `want each PR's head as its 40 hex digits (git rev-parse of its branch), or - for one merged already`; heads not one per PR; a merge commit that is no SHA;
+- an escalation of kind `disputed` (`a review item is never escalated: the step's panel decides it, then its owner`) or of any kind but `question`, `infra` and `stuck` (`stuck no-reviewer <why>` and `stuck split <file>` among them);
+- `merged`, `review-required` or `agreed` without a PR, a head or a level of risk, or with an escalation; `blocking: -` on one of them for a step not already in `review`; `merged` without one merge commit per PR, none `-`; a `review-required` landing line that is not `review-required <one of the step's PRs> <why>`; an `agreed` landing line neither `-` nor starting `blocked`;
+- an `escalate` with no escalation line;
+- a `more` with `next: -` or a `next` that is no phase ([Context tiers and the next phase](#context-tiers-and-the-next-phase)), and any other verdict with `next` other than `-` (`next is a more hand-back's alone`);
+- an `already-done` with no `done_by`, or with a PR, a head, a review, or an escalation; a `done_by` on any other verdict; a `done_by` that holds a PR's page (`/pull/<n>`, `/merge_requests/<n>`) or a `!<n>` without being a PR reference (`done_by is the merged PR alone, or a line naming no PR`); a `done_by` PR that is not merged;
+- a `left` on `escalate` or `already-done`, or on a step with no issue;
+- a `settled` that is not `-` or exactly the five pairs in that order; a `risk` that is not `-` or a level and a reason, or one below the level the step's note forces (`risk: hard` or `risk: risky`), as `log` refuses it; a blank `reviewers` or `left`.
+
+Then it records in one operation, as version 58 does: `mr` and `head` set (a head `-` keeps the row's head of that PR), `rounds`, `blocking`, `other` and `capped` never fewer than the row's, `decided_alone` set only above the row's (`-` read as 0), `red_after` added; the step moved as the verdict says. An `already-done` whose `done_by` is a PR moves the step `already-done` and notes and closes the issue as before. Any other `done_by` line is a Done-when that holds with no PR: the step moves `done` with that line as its why, exactly as `step done` does ([Child issues and the epic's end](#child-issues-and-the-epics-end)). A `more` writes the `next-phase` file and any other verdict removes it. A `left` on a `more` is ignored, since `next` carries the work left; the step's log gets the note `left ignored on a more, its next carrying the work left: <text>` once. `risk`, `reviewers`, `contested`, `settled`, `approvals` and `left` are not state columns: they stay in the hand-back file.
 
 ## Commands
 

@@ -204,8 +204,9 @@ mod own_closes_tests {
         std::fs::write(
             dir.join("handback.md"),
             format!(
-                "step: s3\nverdict: merged\nmr: {}\nhead: abc1234\nmerged: {COMMIT}\nlanding: merged s3\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n",
-                pr(kind, 51)
+                "step: s3\nverdict: merged\nmr: {}\nhead: {}\nmerged: {COMMIT}\nlanding: merged s3\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n",
+                pr(kind, 51),
+                "abc1234abc1234abc1234abc1234abc1234abc12"
             ),
         )
         .expect("handback");
