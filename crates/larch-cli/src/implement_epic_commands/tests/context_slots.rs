@@ -152,4 +152,52 @@ mod context_slots_tests {
             }
         }
     }
+
+    // #9302: a findings file's `read:` line names every file the review
+    // read, so a path that holds a rewrite word does not refuse the fixer's
+    // brief; a finding that asks for a rewrite still does.
+    #[test]
+    fn a_read_path_with_a_rewrite_word_does_not_refuse_the_fixer() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            let step = Step::new("s1", StepKind::Issue, Some(&format!("{}#5", n.app)));
+            world
+                .run
+                .save_table(&StateTable::new(vec![step]))
+                .expect("table");
+            let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../skills/implement-epic/references/fixer.md");
+            let findings = world.scratch().join("findings-1.md");
+            let brief = |text: &str| {
+                fs::write(&findings, text).expect("findings");
+                steps::brief_at(
+                    &BriefArgs {
+                        run: world.run.dir.clone(),
+                        step: "s1".to_owned(),
+                        role: "fixer".to_owned(),
+                        template: template.clone(),
+                        why: None,
+                        number: Some(2),
+                        context_file: None,
+                        findings_file: Some(findings.clone()),
+                        values: vec![format!("prs={}#11", n.app)],
+                        size: None,
+                    },
+                    None,
+                )
+            };
+            let read = "heads: abcdef1\n\
+                read: crates/larch-cli/src/push_rebase.rs \
+                skills/implement/references/rebase-checkpoint-routing.md\n\n\
+                ## 1. blocking: a gap\ncrates/larch-cli/src/push_rebase.rs:12\n";
+            assert!(brief(read).is_ok(), "{kind:?}");
+            let asks = format!("{read}Please rebase the branch.\n");
+            assert_eq!(
+                brief(&asks).map(|_| ()),
+                Err("findings: the text asks for a history rewrite (`rebas`)".to_owned()),
+                "{kind:?}"
+            );
+        }
+    }
 }

@@ -14,7 +14,7 @@ Write every report file with a shell heredoc, because the Write tool refuses sub
 
 Read the issue, the repo's rules, and each PR's diff against its target, by range. Judge against the Done-when, each rule the diff touches, every case the code can meet (failing ones included), whether the tests would fail if the change were wrong, whether the docs moved with the change, and whether it stays inside the issue. Run nothing CI runs; at most one small probe for a claim you doubt. A `slow` job is a blocking finding unless the PR description justifies it. A finding blocks when the PR must not merge with it; leave taste aside, since each finding costs a round.
 
-Write `{{step_dir}}/findings-{{round}}.md` (empty when there is nothing), each finding as:
+Write `{{step_dir}}/findings-{{round}}.md`. It opens with two lines even when there is no finding, because they are the evidence of your review and the owner's check refuses a file without them: `heads: <sha> ...`, the head of each PR you read, and `read: <path> ...`, every changed file you read in full. Then each finding as:
 
 ```text
 ## <n>. <blocking|not blocking>: <what>

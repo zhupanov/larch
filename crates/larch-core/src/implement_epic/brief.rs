@@ -105,12 +105,22 @@ const EXEMPT: [&str; 3] = ["need_rebase", "rebase_merge", "rebase-merge"];
 /// Words that ask for a history rewrite.
 const FORBIDDEN: [&str; 5] = ["rebas", "force-push", "force push", "push -f", "--force"];
 
-/// Refuse text that asks for a rebase or a force-push, in any case.
+/// Refuse text that asks for a rebase or a force-push, in any case. A word
+/// that names a file path (`is_path`) is not judged (#9302).
 ///
 /// # Errors
 /// Names the word found.
 pub fn refuse_rewrite(text: &str) -> Result<(), String> {
-    let mut lower = text.to_ascii_lowercase();
+    let judged: Vec<String> = text
+        .lines()
+        .map(|line| {
+            line.split_whitespace()
+                .filter(|word| !is_path(word))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let mut lower = judged.join("\n").to_ascii_lowercase();
     for exempt in EXEMPT {
         lower = lower.replace(exempt, " ");
     }
@@ -120,6 +130,48 @@ pub fn refuse_rewrite(text: &str) -> Result<(), String> {
         .map_or(Ok(()), |word| {
             Err(format!("the text asks for a history rewrite (`{word}`)"))
         })
+}
+
+/// Whether `word` names a file, such as `crates/x/push_rebase.rs:12`.
+///
+/// After trimming, it holds only path characters (ASCII letters, digits,
+/// `/`, `.`, `_`, `-`, `:`), a `/` whose last part holds a `.`, and no
+/// leading `-`. So `rebase/force-push`, `--force-with-lease=origin/v1.2` and
+/// a word joined to a path such as `[rebase](docs/x.md)` are still judged.
+fn is_path(word: &str) -> bool {
+    let word = word
+        .trim_start_matches(['`', '(', '[', '"', '\'', '<', '*'])
+        .trim_end_matches(['`', ')', ']', '"', '\'', '>', '*', ',', '.', ':', ';']);
+    !word.starts_with('-')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':'))
+        && word
+            .rsplit_once('/')
+            .is_some_and(|(_, name)| name.contains('.'))
+}
+
+/// [`refuse_rewrite`] for the value filled in as `key`.
+///
+/// A findings file's `heads:` and `read:` lines before its first `## ` heading list the commits
+/// and files a review read, not a request, so they are not judged (#9302).
+///
+/// # Errors
+/// Names the key and the word found.
+pub fn refuse_rewrite_in(key: &str, text: &str) -> Result<(), String> {
+    let judged = if key == "findings" {
+        let mut preamble = true;
+        text.lines()
+            .filter(|line| {
+                preamble &= !line.starts_with("## ");
+                !(preamble && (line.starts_with("heads:") || line.starts_with("read:")))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        text.to_owned()
+    };
+    refuse_rewrite(&judged).map_err(|error| format!("{key}: {error}"))
 }
 
 /// The `size: <words>` line `brief --size` puts first in `{{context}}`:
@@ -498,7 +550,7 @@ pub fn fill(
 ) -> Result<String, String> {
     for key in checked {
         if let Some(value) = values.get(*key) {
-            refuse_rewrite(value).map_err(|error| format!("{key}: {error}"))?;
+            refuse_rewrite_in(key, value)?;
         }
     }
     let mut output = String::with_capacity(template.len());
@@ -659,6 +711,47 @@ mod tests {
             fill("{{x}}", &values(&[("x", "rebase")]), &[]).as_deref(),
             Ok("rebase")
         );
+    }
+
+    // #9302: a findings file lists every file its review read, so a file
+    // path that holds a rewrite word must not refuse the fixer's brief.
+    #[test]
+    fn paths_and_review_lines_are_not_rewrite_requests() {
+        let findings = "heads: abcdef1,1234567\n\
+            read: crates/larch-cli/src/push_rebase.rs REBASE.md\n\n\
+            ## 1. blocking: a gap\n\
+            `skills/implement/references/rebase-checkpoint-routing.md:12` (see crates/a/push_rebase.rs).\n";
+        assert_eq!(refuse_rewrite_in("findings", findings), Ok(()));
+        let filled = fill(
+            "{{findings}}",
+            &values(&[("findings", findings)]),
+            &["findings"],
+        );
+        assert!(filled.is_ok(), "{filled:?}");
+        // The `read:` line is exempt only in a findings file's preamble, and
+        // a bare file name is no path.
+        assert!(refuse_rewrite_in("context", "read: REBASE.md").is_err());
+        assert!(refuse_rewrite_in("findings", "## 1. blocking: a\nread: REBASE.md\n").is_err());
+        let error = refuse_rewrite_in(
+            "findings",
+            "heads: abcdef1\nread: a.rs\nPlease rebase it.\n",
+        );
+        assert_eq!(
+            error,
+            Err("findings: the text asks for a history rewrite (`rebas`)".to_owned())
+        );
+        for text in [
+            "do a rebase/force-push",
+            "rebase onto origin/main",
+            "git push --force-with-lease=origin/v1.2",
+            "git push -f origin/v1.2",
+            "see https://example.com/rebase",
+            "Please [rebase](docs/workflow.md) the branch.",
+            "Fix: rebase(origin/v1.2) first.",
+            "Then rebase,origin/v1.2 and push.",
+        ] {
+            assert!(refuse_rewrite(text).is_err(), "{text}");
+        }
     }
 
     #[test]

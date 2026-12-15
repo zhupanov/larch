@@ -405,7 +405,7 @@ Under protocol 2 (#9182), a fix round's `answers-<n>.md` has one numbered headin
 - **What may be answered how.** A settled finding is answered `fixed`, or `later` when it was settled not blocking. `later` is never given on a finding headed `## <m>. blocking: …`. `disputed` is given only on a checker's new finding (its heading ends `(new)`) or on a red pipeline's failed job (its heading exactly `## <m>. blocking: the job <name> failed`), and never on a finding with a `settled:` line under it. The one fixing the round disputes a failed job when the job's log shows it failed for the infrastructure.
 - **The owner's decisions.** When a fixer makes the round's fixes, the owner first writes and posts `decisions-<n>.md`, one heading per finding it decided not to fix: `## <m>. later: <why>` or `## <m>. disputed: <why>`, empty for none. Each answer other than `fixed` must be that finding's decision, and each decision must be answered as decided, so a fixer that swaps two answers with the counts unchanged is refused. A failed job's `disputed` is the fixer's own and needs no decision. The decisions file is checked against the findings by the same `later` and `disputed` rules.
 - **`check-worker --kind answers --run <run> --step <step> --file <answers> --fixed <n> --disputed <n> --later <n> [--findings <file> [--decisions <file>]]`** prints `<file>: <f> fixed, <d> disputed, <l> later` and exits 0. On a refusal it prints every fault on its own line and exits 1: a missing file, a count that differs from the headings of its kind, a numbered heading of no kind, a number given twice; with `--findings` also an answer for no finding, a finding with no answer, and a `later` or `disputed` the rules above refuse; with `--decisions` an answer that is not as decided. The owner checks its own answers before posting them. A fixer's answers are written as `candidate-answers-<n>.md`, checked with `--decisions` by `fixer-check` ([The fixer past the limit](#the-fixer-past-the-limit)), and renamed to `answers-<n>.md` only once they pass. Only a passed file is posted, and only a passed file counts as a round's answers.
-- **Protocol 1.** The `--file` form with no `--run`, or with a protocol-1 run, is version 58's: `--file --kind findings|answers --counts`, counts against headings, and any finding may be disputed. The protocol-2 arguments are refused there. Without `--dir`, `--file` is required, as in version 58. `--dir --round` is protocol 2's compiled form, which reads its run from the directory ([The compiled list](#the-compiled-list)). Under protocol 2 `findings` keeps its `--counts` form.
+- **Protocol 1.** The `--file` form with no `--run`, or with a protocol-1 run, is version 58's: `--file --kind findings|answers --counts`, counts against headings, and any finding may be disputed. A `findings` file must also show its review (#9302), as §8.2 says. The protocol-2 arguments are refused there. Without `--dir`, `--file` is required, as in version 58. `--dir --round` is protocol 2's compiled form, which reads its run from the directory ([The compiled list](#the-compiled-list)). Under protocol 2 `findings` keeps its `--counts` form.
 
 ### Reformat and chore blocks
 
@@ -1128,7 +1128,7 @@ Inputs (filled into the brief): issue, step, epic, repo, run and step directory,
   - agreed at a head, then red or in conflict: a fixer at round n with those findings.
 - The **land line** is either "you land this step" (with the landing command, plus the keep-commits flag when the note says `never rebased` or `commits kept`), or "the driver lands this step (why)". The driver lands when the step has a `merge_after` or a check around the merge, or, under protocol 1, when the step is not yet `agreed` (see [Protocols](#protocols)).
 
-The brief-filling helper **refuses** any context or findings text that asks for a rebase or a force-push (the words rebase, rebased, rebasing, force-push, force push, `push -f`, `--force`, in any case). The landing helpers' own names for rebasing are exempt. An owner's brief needs `why=<reason>` whenever the step has a predecessor in this run: `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other`. The reason is logged as `own <n>: <reason>`.
+The brief-filling helper **refuses** any context or findings text that asks for a rebase or a force-push (the words rebase, rebased, rebasing, force-push, force push, `push -f`, `--force`, in any case). The landing helpers' own names for rebasing are exempt. So are words that name a file path (#9302): after trimming quotes, brackets and end punctuation, a word that holds only path characters (ASCII letters, digits, `/`, `.`, `_`, `-`, `:`), holds a `/` whose last part holds a `.`, and does not start with `-`. So `rebase/force-push`, `--force-with-lease=origin/v1.2`, and a word joined to a path inside a Markdown link, such as `[rebase](docs/x.md)`, are still judged. A findings file's `heads:` and `read:` lines before its first finding are not judged either, since they list what the review read. An owner's brief needs `why=<reason>` whenever the step has a predecessor in this run: `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other`. The reason is logged as `own <n>: <reason>`.
 
 Owner procedure:
 
@@ -1197,7 +1197,7 @@ Then it:
 
 #### 8.2 Worker hand-back validation
 
-Each reviewer's and checker's hand-back is checked against its file before anything of it is recorded: `findings <file> <blocking> <not-blocking>`. Each fixer's is checked the same way: `answers <file> <fixed> <disputed> <later>`. The file must exist (empty is valid) and its numbered headings `## <n>. …` must match the counts kind by kind, with no duplicates and no unknown kinds. On a mismatch, record nothing: log an anomaly and start a new agent of the same role at the same head. A successor fixer starts from the pushed branch and answers every finding.
+Each reviewer's and checker's hand-back is checked against its file before anything of it is recorded: `findings <file> <blocking> <not-blocking>`. Each fixer's is checked the same way: `answers <file> <fixed> <disputed> <later>`. The file must exist and its numbered headings `## <n>. …` must match the counts kind by kind, with no duplicates and no unknown kinds. An answers file may be empty. A findings file may not (#9302): before its first numbered heading it needs a `heads:` line naming one or more commit SHAs the worker read and a `read:` line listing one or more files it read, each list separated by spaces or commas, even with no finding, so a worker that read nothing cannot pass as one that found nothing. A refused findings file is not a review. On a mismatch or a refusal, record nothing: log an anomaly and start a new agent of the same role at the same head. A successor fixer starts from the pushed branch and answers every finding.
 
 #### 8.3 Worker briefs
 
@@ -1231,6 +1231,7 @@ All workers:
   - whether it stays inside the issue.
 - **Run nothing CI runs.** At most one small probe for a claim it doubts.
 - A `slow` job is a blocking finding unless the PR description justifies it.
+- The findings file opens with `heads: <sha> ...`, the head of each PR read, and `read: <path> ...`, every changed file read in full, even when there is no finding.
 - Each finding is written as:
 
   ```text
@@ -1257,7 +1258,7 @@ All workers:
 - Read the findings, the answers, and only the fix's commits (the diff from `before` to the head).
 - For each finding: is a `fixed` one fixed in every named case? Is a `disputed` one's evidence right? If not, it is withdrawn. Is a `later` one really non-blocking?
 - Only problems the fix introduced count as new findings, each with the next free number. A `slow` job on the fix's head is a new blocking finding unless the PR description justifies it.
-- Write what is still open to `findings-<next>.md`, each finding keeping its number with `(open after round <r>)`.
+- Write what is still open to `findings-<next>.md`, opening with its `heads:` and `read:` lines (the files read: the findings and answers files by file name only, since the file is posted on the PR, and each file of the fix's diff, so the line is never empty when the fix pushed no commit), each finding keeping its number with `(open after round <r>)`.
 
 ### 9. CI, landing, post-merge
 
