@@ -520,17 +520,25 @@ fn start_line(step: &Step, round: u32, fix_round: Option<u32>, protocol: u8) -> 
     }
 }
 
-fn land_line(run: &Run, step: &Step) -> String {
+/// The owner brief's land line. Under protocol 1, `land` refuses a step that
+/// is not `agreed`, and only the session agent records an owner's `agreed`
+/// hand-back, so the driver lands such a step; an owner lands only a step
+/// already `agreed` (a successor after a red or a conflict).
+fn land_line(run: &Run, step: &Step, protocol: u8) -> String {
     let note = step.note.to_ascii_lowercase();
     let check = ["before the merge", "after the merge", "around the merge"]
         .iter()
         .any(|phrase| note.contains(phrase));
-    if !step.merge_after.is_empty() || check {
-        let why = if step.merge_after.is_empty() {
-            "a check runs around the merge"
-        } else {
-            "it merges after other steps"
-        };
+    let why = if !step.merge_after.is_empty() {
+        Some("it merges after other steps")
+    } else if check {
+        Some("a check runs around the merge")
+    } else if protocol == 1 && step.state != StepState::Agreed {
+        Some("it is not agreed yet")
+    } else {
+        None
+    };
+    if let Some(why) = why {
         return format!("The driver lands this step ({why}): hand back `agreed`.");
     }
     let keep = if step.keeps_commits() {
@@ -601,7 +609,7 @@ fn builtins(
             "start_line",
             start_line(step, next, fix_round(dir), protocol),
         ),
-        ("land_line", land_line(run, step)),
+        ("land_line", land_line(run, step, protocol)),
     ]
 }
 
@@ -1256,7 +1264,28 @@ fn first_pr(run: &Run, step: &str) -> Result<String, String> {
         .ok_or_else(|| format!("step `{step}` has no PR"))
 }
 
-/// `round-post` under protocol 1, as version 58.
+/// The PR a protocol-1 `round-post` posts on: the state's first PR, or
+/// `--pr` (#9317) while the state lists none or lists that PR first. A step's
+/// owner opens its PR long before the session records the owner's hand-back.
+fn post_pr(run: &Run, step: &str, given: Option<&str>) -> Result<String, String> {
+    let Some(given) = given else {
+        return first_pr(run, step);
+    };
+    match run
+        .table()?
+        .get(step)
+        .ok_or_else(|| format!("step `{step}` is not in the state"))?
+        .mr
+        .first()
+    {
+        Some(first) if first != given => Err(format!(
+            "--pr {given} is not step `{step}`'s first PR {first}"
+        )),
+        _ => Ok(given.to_owned()),
+    }
+}
+
+/// `round-post` under protocol 1, as version 58, plus `--pr` (#9317).
 pub fn round_post(args: &RoundPostArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if !rounds::is_round_file_name(&args.file) {
@@ -1268,7 +1297,7 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         .ok_or_else(|| "round-post needs --what under protocol 1".to_owned())?;
     let content = read_file(&run.step_dir(&args.step)?.join(&args.file))?;
     let body = rounds::compose_comment(&args.step, &args.file, what, &content)?;
-    let pr = first_pr(&run, &args.step)?;
+    let pr = post_pr(&run, &args.step, args.pr.as_deref())?;
     with_forge(&run.epic(), async |forge, _| {
         forge
             .post_comment(&pr, &body)
