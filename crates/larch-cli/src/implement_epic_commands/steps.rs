@@ -13,8 +13,8 @@ use larch_core::implement_epic::{
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
-        OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, parse_owner,
-        record_owner,
+        OwnerHandback, Verdict, WorkerClaim, check_review_evidence, check_worker as check_counts,
+        parse_owner, record_owner,
         v2::{OwnerHandbackV2, parse_owner_v2, record_owner_v2},
     },
     ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
@@ -923,9 +923,10 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
     Ok(())
 }
 
-/// `check-worker`: version 58's count check under protocol 1; under
-/// protocol 2 `answers` is checked by its grammar, against `--findings` and
-/// `--decisions` (#9182).
+/// `check-worker`: version 58's count check under protocol 1, where a
+/// `findings` file must also carry its review's `heads:` and `read:` lines
+/// (#9302); under protocol 2 `answers` is checked by its grammar, against
+/// `--findings` and `--decisions` (#9182).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     let protocol = match &args.run {
         Some(run) => Run::open(run)?.protocol()?,
@@ -973,6 +974,9 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
         _ => return Err("findings takes 2 counts and answers 3".to_owned()),
     };
     check_counts(&text, claim)?;
+    if protocol == 1 && matches!(claim, WorkerClaim::Findings { .. }) {
+        check_review_evidence(&text)?;
+    }
     Ok(Outcome::ok(vec!["ok".to_owned()]))
 }
 

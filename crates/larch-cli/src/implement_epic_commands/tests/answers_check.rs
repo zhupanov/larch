@@ -1,6 +1,7 @@
 //! `check-worker --kind answers` (#9182): protocol 2's grammar and checks
 //! against the findings and the owner's decisions, and protocol 1's version-58
-//! count check unchanged.
+//! count check, whose `findings` also need a review's `heads:` and `read:`
+//! lines (#9302).
 #[cfg(test)]
 mod answers_check_tests {
     use super::super::{
@@ -145,7 +146,49 @@ mod answers_check_tests {
                 decisions: None,
             };
             assert!(check_worker(&protocol_two_form).is_err());
+            // #9302: an empty findings file is no review; one with its
+            // `heads:` and `read:` lines and no finding is.
+            let findings = |text: &str| CheckWorkerArgs {
+                file: write("findings-1.md", text),
+                kind: "findings".to_owned(),
+                counts: Some("0,0".to_owned()),
+                run: with_run.then(|| run.dir.clone()),
+                step: with_run.then(|| step.clone()),
+                fixed: None,
+                disputed: None,
+                later: None,
+                findings: None,
+                decisions: None,
+            };
+            let empty = check_worker(&findings("")).expect_err("an empty file is refused");
+            assert!(empty.contains("no `heads:` line"), "{empty}");
+            assert!(check_worker(&findings("heads: abc1234\nread:\n")).is_err());
+            assert_eq!(
+                lines(check_worker(&findings(
+                    "heads: abc1234\nread: src/a.rs docs/b.md\n"
+                ))),
+                vec!["ok"]
+            );
         }
+    }
+
+    // #9302 leaves protocol 2's findings check as it was: counts only.
+    #[test]
+    fn protocol_two_findings_keep_their_count_check() {
+        let world = world(2);
+        let empty = CheckWorkerArgs {
+            file: file(&world, "findings-1.md", ""),
+            kind: "findings".to_owned(),
+            counts: Some("0,0".to_owned()),
+            run: Some(world.run.dir.clone()),
+            step: Some("s1".to_owned()),
+            fixed: None,
+            disputed: None,
+            later: None,
+            findings: None,
+            decisions: None,
+        };
+        assert_eq!(lines(check_worker(&empty)), vec!["ok"]);
     }
 
     #[test]
