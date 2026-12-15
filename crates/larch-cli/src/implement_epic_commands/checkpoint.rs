@@ -729,6 +729,17 @@ async fn guard(
 /// The refusal after five reads that each found the body changed.
 pub const CHANGED_FIVE_TIMES: &str = "the epic's description changed between the read and the write, 5 times: the epic is left as it is; run it again";
 
+/// The refusal after 5 tries whose writes each failed on a server error or
+/// timeout and whose reads each found the body unchanged: the forge failing,
+/// not another writer (#9322). `last` is the last try's failure.
+#[must_use]
+pub fn write_failed(last: &str) -> String {
+    format!(
+        "the epic's description could not be written: {} tries failed ({last}); the epic is left as it is; run it again",
+        limits::EPIC_WRITE_TRIES
+    )
+}
+
 /// Write the epic body under protocol 2 (rules 3 to 6): under the epic's
 /// write lock, each try reads the epic, runs the later-session guard,
 /// composes the body from that read, and writes it with the
@@ -881,6 +892,9 @@ async fn write_tries(
     };
     let (mut before, mut open) = read().await?;
     let mut posted = Vec::new();
+    // Whether any try found the body changed, and the last write failure.
+    let mut moved = false;
+    let mut failed = String::new();
     for _ in 0..limits::EPIC_WRITE_TRIES {
         guard(forge, epic, &before, key, started).await?;
         // Every checkpoint composes from the unfolded body, then folds.
@@ -905,6 +919,7 @@ async fn write_tries(
                 return Ok((changes, notes, written(body)));
             }
             Err(failure) if failure.kind == FailureKind::Conflict => {
+                moved = true;
                 (before, open) = read().await?;
             }
             Err(failure) if matches!(failure.kind, FailureKind::Timeout | FailureKind::Other) => {
@@ -915,12 +930,18 @@ async fn write_tries(
                     keep_body(run, &composed)?;
                     return Ok((changes, notes, written(body)));
                 }
+                moved |= now != before;
+                failed = failure.to_string();
                 (before, open) = (now, now_open);
             }
             Err(failure) => return Err(failure.to_string()),
         }
     }
-    Err(CHANGED_FIVE_TIMES.to_owned())
+    if moved {
+        Err(CHANGED_FIVE_TIMES.to_owned())
+    } else {
+        Err(write_failed(&failed))
+    }
 }
 
 /// A protocol-2 run's `epic.md`: the description its last confirmed body
