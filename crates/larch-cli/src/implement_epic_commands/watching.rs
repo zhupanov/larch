@@ -2,18 +2,19 @@
 //! with the tripwire (section 16), all read from Claude Code transcripts.
 
 use super::{
-    ContextArgs, JobWaitArgs, Outcome, PriceArgs, Run, Verb, WatchArgs,
+    ContextArgs, JobWaitArgs, Outcome, PriceArgs, Run, TripwireArgs, Verb, WatchArgs,
     binding::Pace,
     bindings::{env as env_var, read_binding},
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
     cost::{
-        AgentFile, AgentRow, Pricing, TripInputs, agent_id, measure, measure_tiered, owner_reading,
-        price_agents, prices::PriceTable, session_root, session_rows, tripwire,
+        AgentFile, AgentRow, Pricing, TripInputs, agent_id, kept_trip_line, measure,
+        measure_tiered, owner_reading, price_agents, prices::PriceTable, rejudge, session_root,
+        session_rows, tripwire, unpriced_trip_line,
     },
     is_token,
-    settings::{Settings, context_tiers},
+    settings::{Settings, context_tiers, dollars, parse_dollars},
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
     utc_now,
@@ -385,10 +386,125 @@ pub fn price_session(
     let trip = tripwire(
         &rows,
         &trip_inputs(run),
-        settings.tripwire_cents,
+        limit_cents(run, settings),
         settings.tripwire_steps,
     );
+    keep_lines(run, &trip.lines);
     Ok((trip.lines, trip.tripped))
+}
+
+/// The run's limit in cents: under protocol 2 the run's own `tripwire`
+/// file when it holds one, else the setting.
+#[must_use]
+pub fn limit_cents(run: &Run, settings: &Settings) -> u64 {
+    if run.protocol() == Ok(2)
+        && let Some(cents) = parse_dollars(&run.read("tripwire")).filter(|cents| *cents > 0)
+    {
+        return cents;
+    }
+    settings.tripwire_cents
+}
+
+/// Protocol 2: keep the session's last tripwire lines, for `tripwire` and
+/// `loop-end` to read without pricing.
+pub fn keep_lines(run: &Run, lines: &[String]) {
+    if run.protocol() == Ok(2) {
+        let _ = run.write("trip-lines", &(lines.join("\n") + "\n"));
+    }
+}
+
+/// Record a trip, or a session that could not be priced. Protocol 1 writes
+/// the empty `tripped` marker. Protocol 2 creates the `tripped` record
+/// exclusively with one line, so the first trip is kept whole and a later
+/// one leaves it.
+///
+/// # Errors
+/// Fails on a file error other than the record existing.
+pub fn keep_trip(run: &Run, line: &str) -> Result<(), String> {
+    if run.protocol()? != 2 {
+        return run.write("tripped", "\n");
+    }
+    let path = run.path("tripped");
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut file) => std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes())
+            .map_err(|error| format!("{}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Keep the trip of a priced or unpriced session: the verdict's line when
+/// it tripped, the reason's first line when unpriced.
+///
+/// # Errors
+/// Fails on a file error.
+pub fn keep_priced(run: &Run, priced: &Result<(Vec<String>, bool), String>) -> Result<(), String> {
+    match priced {
+        Ok((lines, true)) => {
+            let line = kept_trip_line(lines).unwrap_or_else(|| "tripped - unread".to_owned());
+            keep_trip(run, &line)
+        }
+        Ok(_) => Ok(()),
+        Err(why) => keep_trip(run, &unpriced_trip_line(why)),
+    }
+}
+
+/// Protocol 2's `tripwire`: set the run's limit (and its loop's), or read
+/// the last pricing's lines.
+pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    if run.protocol()? != 2 {
+        return Err("tripwire is protocol 2's".to_owned());
+    }
+    let last: Vec<String> = run.read("trip-lines").lines().map(str::to_owned).collect();
+    let Some(text) = &args.set else {
+        if last.is_empty() {
+            return Ok(Outcome::with_code(
+                vec!["tripwire unread: the session has not been priced yet".to_owned()],
+                1,
+            ));
+        }
+        let tripped = last
+            .iter()
+            .any(|line| line.starts_with("tripwire ") && line.contains(" tripped "));
+        return Ok(Outcome::with_code(
+            last,
+            if tripped { EXIT_TRIPWIRE } else { 0 },
+        ));
+    };
+    let Some(cents) = parse_dollars(text).filter(|cents| *cents > 0) else {
+        return Ok(Outcome::with_code(
+            vec![format!("refused: `{text}` is no positive dollar amount")],
+            1,
+        ));
+    };
+    let amount = format!("{}\n", dollars(cents));
+    run.write("tripwire", &amount)?;
+    let mut line = format!("limit {} set", dollars(cents));
+    if let Some(dir) = super::loop_driver::loop_dir_of(&run) {
+        let kept = dir.join("tripwire");
+        super::write_atomic(&kept, &amount)?;
+        line = format!("{line} {}", kept.display());
+    }
+    match fs::remove_file(run.path("tripped")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{}: {error}", run.path("tripped").display())),
+    }
+    let mut lines = vec![line];
+    let Some(trip) = rejudge(&last, cents) else {
+        return Ok(Outcome::ok(lines));
+    };
+    keep_lines(&run, &trip.lines);
+    lines.extend(trip.lines);
+    Ok(Outcome::with_code(
+        lines,
+        if trip.tripped { EXIT_TRIPWIRE } else { 0 },
+    ))
 }
 
 pub fn price(args: &PriceArgs) -> Verb {
@@ -613,9 +729,12 @@ pub async fn watch_once(
     pace: &Pace,
     settings: &Settings,
     transcripts: Option<&Path>,
+    winding_down: bool,
 ) -> Result<Outcome, String> {
     let start = pace.now();
-    let mut priced_at = start;
+    let two = run.protocol()? == 2;
+    // Protocol 2 prices at the wait's start, then every WATCH_SECONDS.
+    let mut priced_at = if two { None } else { Some(start) };
     let pricing = pricing(run, settings);
     loop {
         let now = pace.now();
@@ -639,8 +758,28 @@ pub async fn watch_once(
             }
             Event::Waiting => {}
         }
-        if now - priced_at >= i64::try_from(settings.watch_seconds).unwrap_or(60) {
-            priced_at = now;
+        let every = i64::try_from(settings.watch_seconds).unwrap_or(60);
+        if two && priced_at.is_none_or(|at| now - at >= every) {
+            priced_at = Some(now);
+            let priced = pricing
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|pricing| price_session(run, transcripts, settings, pricing));
+            keep_priced(run, &priced)?;
+            if !winding_down {
+                match priced {
+                    Ok((lines, true)) => return Ok(Outcome::with_code(lines, EXIT_TRIPWIRE)),
+                    Ok(_) => {}
+                    Err(why) => {
+                        return Ok(Outcome::with_code(
+                            vec![format!("unpriced {why}")],
+                            EXIT_UNPRICED,
+                        ));
+                    }
+                }
+            }
+        } else if !two && priced_at.is_some_and(|at| now - at >= every) {
+            priced_at = Some(now);
             if !run.exists("tripped") {
                 let priced = pricing
                     .as_ref()
@@ -670,6 +809,9 @@ pub async fn watch_once(
 
 pub fn watch(args: &WatchArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if args.tripped && run.protocol()? != 2 {
+        return Err("watch --tripped is protocol 2's".to_owned());
+    }
     let settings = Run::settings()?;
     let runtime =
         larch_adapters::runtime::LarchRuntime::new().map_err(|error| error.to_string())?;
@@ -678,5 +820,6 @@ pub fn watch(args: &WatchArgs) -> Verb {
         &Pace::real(),
         &settings,
         args.transcripts.as_deref(),
+        args.tripped,
     ))
 }

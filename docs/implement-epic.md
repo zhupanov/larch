@@ -1350,6 +1350,14 @@ tripwire <limit> ok | tripwire <limit> tripped <which> <figure>
 
 It exits 3 when it trips, and 1 (saying why) when it can't tell. Going on takes a new invocation with a higher limit, or an operator message that sets the limit for this run.
 
+**Protocol 2 (#9155).** These rules hold for a run of protocol 2; under protocol 1 `price`, `watch` and `checkpoint` behave as in version 58.
+
+- **The limit** is the run's own (its `tripwire` file) when set, else `TRIPWIRE`, else 20.
+- **`tripwire --run <dir> --set <dollars>`** writes the run's limit, writes it into the run's loop directory's `tripwire` file when the run belongs to a loop, removes the run's kept trip, and prints `limit <dollars> set` followed by `<loop directory>/tripwire` when it kept it there. When the session has been priced it then prints the tripwire's lines judged again at the new limit, from the last pricing's averages, and exits 3 when they still trip. A limit that is no positive dollar amount exits 1 with nothing changed. Without `--set` it prints the last pricing's lines, exit 3 when they trip and 1 before any pricing.
+- **The loop line.** The checkpoint prints `loop <dollars>` after `spend` when the session has a loop driver's row. It counts in no average and not in `spend`.
+- **The kept trip.** A wait or checkpoint that trips or cannot price the session creates the run's `tripped` record exclusively, holding `tripped <limit> <which> <figure>` or `tripped - unpriced: <first line of the reason>`. Later prices leave it as it is until `tripwire --set` removes it. A checkpoint exits 3 while it exists.
+- **Waits.** A `watch` wait prices at its start and then every `WATCH_SECONDS`, and keeps pricing after a trip. `watch --tripped` ends neither on a trip nor on an unpriced session, only on a hand-back, a late owner, or its time.
+
 ### 17. Checkpoints
 
 Run a checkpoint after every hand-back, every merge, every change of the waiting list, and before the session ends. In order:

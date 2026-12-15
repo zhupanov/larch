@@ -424,6 +424,12 @@ fn costs(
     let (rows, driver, dir, pricing, loop_row) = match price_all(run, settings, transcripts, now) {
         Ok((found, pricing, loop_row)) => (found.rows, found.driver, found.dir, pricing, loop_row),
         Err(why) => {
+            if two {
+                let _ = super::watching::keep_trip(
+                    run,
+                    &larch_core::implement_epic::cost::unpriced_trip_line(&why),
+                );
+            }
             return (
                 String::new(),
                 vec![
@@ -437,14 +443,23 @@ fn costs(
     };
     let mut lines = Vec::new();
     if !late {
-        let trip = tripwire(
+        let mut trip = tripwire(
             &rows,
             &trip_inputs(run),
-            settings.tripwire_cents,
+            super::watching::limit_cents(run, settings),
             settings.tripwire_steps,
         );
+        if two && let Some(row) = loop_row.as_ref().and_then(LoopRow::row) {
+            larch_core::implement_epic::cost::add_loop_line(&mut trip.lines, row.cost);
+        }
+        super::watching::keep_lines(run, &trip.lines);
         if trip.tripped {
             exit = EXIT_TRIPWIRE;
+            if two {
+                let line = larch_core::implement_epic::cost::kept_trip_line(&trip.lines)
+                    .unwrap_or_else(|| "tripped - unread".to_owned());
+                let _ = super::watching::keep_trip(run, &line);
+            }
         }
         lines.extend(trip.lines);
     }

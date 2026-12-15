@@ -114,6 +114,12 @@ fn loop_of(run: Option<&Run>, binding: Option<&Binding>) -> Option<Loop> {
     })
 }
 
+/// The run's loop directory, from `run.tsv`, when the run belongs to a loop.
+#[must_use]
+pub fn loop_dir_of(run: &Run) -> Option<PathBuf> {
+    loop_of(Some(run), None).map(|found| found.dir)
+}
+
 fn read_cuts(dir: &Path) -> Result<Vec<Cut>, String> {
     let text = read_optional_file(&dir.join(DRIVER_TSV))?;
     parse_cuts(&text).map_err(|why| format!("{}: {why}", dir.display()))
