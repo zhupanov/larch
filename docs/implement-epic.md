@@ -311,7 +311,7 @@ A rule the operator gives in conversation reaches only the session agent that ru
 
 `larch implement-epic rule --epic <ref> --scope <scope> --question <q or -> [--date <YYYY-MM-DD>] [--file <path>]` takes the rule's text from `--file`, else from standard input. `--date` is today in UTC by default. It refuses, exit 1 with the epic unchanged: a date that is not `YYYY-MM-DD` with month `01` to `12` and day `01` to `31`; a scope that is blank, more than one line, or holds a tab or `|`; a question that is neither `-` nor one word of ASCII letters, digits, `_` and `-`; a rule with no line but blank ones; a file it can't read.
 
-**The entry.** The date, the scope and the question, then the rule's lines, each after `> ` (an empty line `>`), so that taking the quote off gives the rule back. Blank lines before the rule's first line and after its last are dropped.
+**The entry.** The date, the scope and the question, then the rule's lines, each after a `>` and one space (an empty line gets `>` alone), so that taking the quote off gives the rule back. Blank lines before the rule's first line and after its last are dropped.
 
 ```text
 (2026-01-02, step s4, answering q3):
