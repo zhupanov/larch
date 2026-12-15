@@ -1358,4 +1358,34 @@ mod loop_ledger_tests {
             assert!(printed[2].starts_with("resume\t"), "{printed:?}");
         }
     }
+
+    /// Acceptance 12: a protocol-1 loop's tripwire stop prints version 58's
+    /// lines, with no `tripped` or `raise` line.
+    #[test]
+    fn protocol_one_prints_no_tripped_or_raise_line() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            v58_dir(
+                &looped,
+                Some(&v58_handback("tripwire")),
+                false,
+                false,
+                Some("1\n"),
+            );
+            let pid = std::process::id().to_string();
+            let printed = end_loop(
+                &looped.old_dir(),
+                &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
+                &Pace::fake(0),
+            )
+            .expect("loop-end");
+            assert_eq!(
+                printed,
+                [
+                    "stop tripwire w".to_owned(),
+                    format!("resume /implement-epic {}", looped.epic)
+                ]
+            );
+        }
+    }
 }
