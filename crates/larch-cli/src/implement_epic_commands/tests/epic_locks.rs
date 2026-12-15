@@ -578,18 +578,15 @@ mod epic_locks_tests {
         /// End the loop `name`'s last session with `verdict`.
         fn end(&self, name: &str, pid: u32, verdict: &str) -> Vec<String> {
             let dir = self.dir(name);
-            let session = fs::read_to_string(dir.join("sessions.tsv"))
-                .expect("sessions")
-                .lines()
-                .last()
-                .and_then(|line| line.split('\t').next())
-                .expect("session")
-                .to_owned();
+            let ledger = fs::read_to_string(dir.join("sessions.tsv")).expect("sessions");
+            let mut cells = ledger.lines().last().expect("line").split('\t');
+            let session = cells.next().expect("session").to_owned();
+            let id = cells.next().expect("id").to_owned();
             let run = self.scratch(&format!("{name}-run-{session}"));
             fs::create_dir_all(&run).expect("run");
             fs::write(
                 run.join("run.tsv"),
-                format!("epic\t{}\nsession\t{session}\n", self.epic()),
+                format!("epic\t{}\nsession\t{session}\nid\t{id}\n", self.epic()),
             )
             .expect("run.tsv");
             let continuation = run.join("continue.md");

@@ -293,6 +293,27 @@ mod loop_ledger_tests {
         }
     }
 
+    /// A protocol-1 start beside an ended protocol-2 trial loop is refused,
+    /// writing nothing.
+    #[test]
+    fn protocol_one_refuses_a_trial_loops_directory() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            v58_dir(&looped, None, false, false, Some("2\n"));
+            let before = listing(&looped.old_dir());
+            assert_eq!(
+                looped.start_in(&looped.scratch(), None, &[], None),
+                Err(format!(
+                    "{} holds an ended protocol-2 trial loop of {}: start protocol 2 with LARCH_IMPLEMENT_EPIC_PROTOCOL=2, or use another scratch directory",
+                    looped.old_dir().display(),
+                    looped.epic
+                ))
+            );
+            assert_eq!(listing(&looped.old_dir()), before);
+            assert!(!looped.dir().exists());
+        }
+    }
+
     /// Acceptance 3: two epics never share a directory; another epic's is
     /// refused and left unchanged.
     #[test]
@@ -382,6 +403,25 @@ mod loop_ledger_tests {
             assert_eq!(value(&third, "tripwire"), "none");
             assert_eq!(value(&third, "description"), "session 2");
         }
+    }
+
+    /// A session's number passes the ledger and every `session <n>` agent
+    /// of the loop driver's transcript, and no other agent.
+    #[test]
+    fn a_session_number_passes_every_session_in_the_transcript() {
+        let looped = Loop::new(ForgeKind::GitHub);
+        let subagents = looped.transcript.with_extension("").join("subagents");
+        fs::create_dir_all(&subagents).expect("subagents");
+        for (id, description) in [("a", "session 1"), ("b", "session 3"), ("c", "9150 own")] {
+            fs::write(subagents.join(format!("agent-{id}.jsonl")), "").expect("agent");
+            fs::write(
+                subagents.join(format!("agent-{id}.meta.json")),
+                format!("{{\"description\": \"{description}\"}}"),
+            )
+            .expect("meta");
+        }
+        assert_eq!(value(&looped.start(), "session"), "4");
+        assert_eq!(value(&looped.start(), "session"), "5");
     }
 
     /// The shipped protocol-2 brief fills: the session passes its id, loop
@@ -527,12 +567,13 @@ mod loop_ledger_tests {
 
     /// Rule 15: a loop stops on its own second break in a row; a new loop's
     /// first break, after the last loop's second, starts one more session.
+    /// Rule 14: a hand-back for another session names its file.
     #[test]
     fn a_new_loop_counts_only_its_own_breaks() {
         for kind in KINDS {
             let looped = Loop::new(kind);
             let mut first_loop = String::new();
-            for (n, word) in [(1, "start"), (2, "stop"), (3, "start")] {
+            for (n, word) in [(1, "start"), (2, "stop")] {
                 let printed = looped.start();
                 if n == 1 {
                     value(&printed, "id").clone_into(&mut first_loop);
@@ -543,6 +584,20 @@ mod loop_ledger_tests {
                 assert_eq!(ended[0].split('\t').next(), Some(word), "{ended:?}");
                 assert_eq!(ended[0].split('\t').nth(1), Some("broken"), "{ended:?}");
             }
+            looped.start();
+            let path = looped.dir().join("session-3.md");
+            fs::write(
+                &path,
+                "session: 9\nverdict: next\nrun: /r\ncontinuation: /c\nsummary: none\nwhy: w\n",
+            )
+            .expect("hand-back");
+            assert_eq!(
+                looped.end(),
+                [format!(
+                    "start\tbroken\t{} says session 9, not 3",
+                    path.display()
+                )]
+            );
             let loop_id = fs::read_to_string(looped.dir().join("loop")).expect("loop id");
             assert_ne!(loop_id.trim(), first_loop, "session 3 began a new loop");
         }
@@ -621,7 +676,57 @@ mod loop_ledger_tests {
         }
     }
 
-    /// Acceptance 12: `ask` reads the questions of the session's own run.
+    /// A start that fails after an answered `blocked` leaves `sessions.tsv`,
+    /// `answers.md` and the bindings as they were, so the next start takes
+    /// the blocked session's file and the answers.
+    #[test]
+    fn a_failed_start_keeps_the_ledger_and_the_answers() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(1, &id);
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "blocked", &run, &file.display().to_string(), "none");
+            looped.end();
+            fs::write(looped.dir().join("answers.md"), "## q1\ngo\n").expect("answers");
+            let before = listing(&looped.dir());
+            let bindings = bindings_dir().expect("bindings");
+            let bound = listing(&bindings);
+            let start = || looped.start_in(&looped.scratch(), Some("2"), &[], None);
+
+            // Refused before the answers move: an unpaired marker.
+            let body = looped.body();
+            looped.set_body(&format!("{body}<!-- implement-epic:plan:begin -->\n"));
+            let refused = start().expect_err("unpaired");
+            assert!(refused.contains("don't pair"), "{refused}");
+            assert_eq!(listing(&looped.dir()), before);
+            looped.set_body(&body);
+
+            // Refused after they moved: a brief that does not fill.
+            let brief = looped
+                .root
+                .path()
+                .join("skills/implement-epic/references/v2/session.md");
+            let template = fs::read_to_string(&brief).expect("template");
+            fs::write(&brief, "Session {{session}} {{nope}}.\n").expect("template");
+            assert_eq!(start(), Err("no value for `{{nope}}`".to_owned()));
+            assert_eq!(listing(&looped.dir()), before);
+            assert_eq!(listing(&bindings), bound);
+            fs::write(&brief, template).expect("template");
+
+            let printed = start().expect("start");
+            assert_eq!(value(&printed, "session"), "2");
+            assert_eq!(value(&printed, "continuation"), file.display().to_string());
+            assert_eq!(
+                value(&printed, "answers"),
+                looped.dir().join("answers-2.md").display().to_string()
+            );
+        }
+    }
+
+    /// Acceptance 12: `ask` reads the questions of the session's own run,
+    /// never a run with the same number under another scratch root.
     #[test]
     fn ask_reads_the_sessions_own_run() {
         for kind in KINDS {
@@ -649,6 +754,39 @@ mod loop_ledger_tests {
             assert_eq!(printed[0], "ask\tblocked\ta reason");
             assert_eq!(printed[1], "question\tq3\t-\tWhich way now?");
             assert_eq!(printed.len(), 3, "{printed:?}");
+
+            // Another scratch root's session 3, named by the hand-back.
+            let third = value(&looped.start(), "id").to_owned();
+            let own = looped.run(3, &third);
+            waiting(&own, "Which way now?");
+            let other = looped.world.scratch().join("t");
+            let elsewhere = lines(start_run(&StartRunArgs {
+                scratch: other.clone(),
+                epic: looped.epic.to_owned(),
+                session: 3,
+                protocol: 2,
+                transcript: Some(looped.transcript.clone()),
+                session_id: Some("20260102T030405Z-9f3a".to_owned()),
+                loop_dir: Some(v2_loop_dir(&other, HOST, looped.epic)),
+            }));
+            let elsewhere = PathBuf::from(elsewhere[0].strip_prefix("run ").expect("run line"));
+            waiting(&elsewhere, "Another loop's question?");
+            let file = elsewhere.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(
+                3,
+                "blocked",
+                &elsewhere,
+                &file.display().to_string(),
+                "none",
+            );
+            let printed = looped.end();
+            assert_eq!(printed[1], "question\tq3\t-\tWhich way now?", "{printed:?}");
+            assert_eq!(
+                printed[2],
+                format!("resume\t/implement-epic {}", looped.epic),
+                "not the other run's file"
+            );
         }
     }
 

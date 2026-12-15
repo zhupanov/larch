@@ -447,7 +447,7 @@ fn start_two(
                 .await
                 .map_err(|error| error.to_string())
         })?;
-        let lines = ledger::start_session(
+        ledger::start_session(
             &SessionStart {
                 dir: two.dir,
                 epic: site.epic,
@@ -461,16 +461,11 @@ fn start_two(
                 template: &template,
                 panel,
                 skill: &|first| skill_line(site, two.dir, two.body, first),
+                stopped: &|| stops.stopped(),
             },
             pace,
             &locks,
-        )?;
-        if stops.stopped() {
-            return Err(
-                "stopped before printing the prompt: the loop's lock is put back".to_owned(),
-            );
-        }
-        Ok(lines)
+        )
     })();
     if result.is_err() {
         taken.put_back(pace)?;
@@ -482,7 +477,6 @@ fn start_two(
 fn begin(
     site: &LoopPlace,
     dir: &Path,
-    protocol: u8,
     new: bool,
     template_path: &Path,
     given: Option<&Path>,
