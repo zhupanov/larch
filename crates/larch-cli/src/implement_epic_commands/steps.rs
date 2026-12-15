@@ -3,10 +3,12 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SettleArgs,
-    SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, RunArgs, SetArgs,
+    SettleArgs, SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
+    checkpoint::{durable, session_start},
     finding, read_file, read_optional_file,
+    version::Identity,
 };
 use larch_core::implement_epic::{
     answers, blocks, brief, chore, draft,
@@ -56,7 +58,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
                 return Ok(Outcome::with_code(lines, 1));
             }
         };
-        let mut check = draft::check(&table, &chores, no_skill_steps, has_state);
+        let mut check = draft::check(&table, &chores, no_skill_steps, has_state, protocol);
         if protocol == 2 {
             let pacing = draft::check_parallel(&body, &table);
             check.faults.extend(pacing.faults);
@@ -90,6 +92,46 @@ pub fn draft(args: &DraftArgs) -> Verb {
         ));
         Ok(Outcome::ok(lines))
     })
+}
+
+/// The stderr line of `show` when the steps wait for each other in a cycle.
+pub const SHOW_CYCLE: &str = "show: the steps wait for each other in a cycle";
+
+/// `show`: the plan table, an empty line, and the state block, exactly as
+/// the next checkpoint renders them, from the run directory alone. A row the
+/// run's `epic.md` already gives a What keeps it; any other shows its note,
+/// since the title is the checkpoint's to fetch. No forge call, no write.
+pub fn show(args: &RunArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let protocol = run.protocol()?;
+    if blocks::plan_cycle(&StateTable::parse_rows_for(
+        &run.read("state.tsv"),
+        protocol,
+    )?) {
+        eprintln!("{SHOW_CYCLE}");
+        return Ok(Outcome::with_code(Vec::new(), 1));
+    }
+    let state = durable(&run)?;
+    let writer = if protocol == 2 {
+        let (key, started) = session_start(&run)?;
+        Some(blocks::writer_line(&key, &started))
+    } else {
+        None
+    };
+    let rendered = blocks::render_blocks(
+        &state,
+        protocol,
+        &Identity::running().version,
+        writer.as_deref(),
+        &blocks::known_what(&run.read("epic.md")),
+        &BTreeMap::new(),
+    );
+    Ok(Outcome::ok(
+        format!("{}\n{}", rendered.plan, rendered.state)
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    ))
 }
 
 pub fn split(args: &SplitArgs) -> Verb {
@@ -328,9 +370,40 @@ pub fn add(args: &AddArgs) -> Verb {
     if kind == StepKind::Skill && run.exists("no-skill-steps") {
         return Err("the run is marked as having no skill steps".to_owned());
     }
+    if run.protocol()? == 2
+        && let Some(issue) = args.issue.as_deref()
+    {
+        chore_guard(&run, &args.step, kind, issue)?;
+    }
     add_step(&mut table, step, args.first)?;
     run.save_table(&table)?;
     Ok(Outcome::ok(vec![format!("added {}", args.step)]))
+}
+
+/// Protocol 2's chore guard on `add --issue`: read the issue and refuse a
+/// non-chore step on a chore-marked issue, a chore step on an unmarked one,
+/// and an issue it can't read.
+///
+/// # Errors
+/// Names the refusal.
+fn chore_guard(run: &Run, name: &str, kind: StepKind, issue: &str) -> Result<(), String> {
+    let body = with_forge(&run.epic(), async |forge, _| {
+        forge
+            .read_issue(issue)
+            .await
+            .map(|read| read.body)
+            .map_err(|error| error.to_string())
+    })
+    .map_err(|why| format!("add refused: can't read {issue}: {why}"))?;
+    match (kind == StepKind::Chore, chore::is_chore(&body)) {
+        (false, true) => Err(format!(
+            "add refused: step {name} is no chore, and its issue {issue} is marked one: add it as --kind chore"
+        )),
+        (true, false) => Err(format!(
+            "add refused: step {name} is a chore, and its issue {issue} is not marked one"
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub fn next(run: &Run) -> Verb {
@@ -569,6 +642,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         values.insert(key, value);
     }
     let context = args.context_file.as_deref().map(read_file).transpose()?;
+    let context = sized_context(&run, args.size.as_deref(), context)?;
     let findings = args.findings_file.as_deref().map(read_file).transpose()?;
     for (key, text) in [("context", &context), ("findings", &findings)] {
         if let Some(text) = text {
@@ -637,6 +711,29 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         "model opus".to_owned(),
         format!("prompt {}", brief::prompt_line(&path.display().to_string())),
     ]))
+}
+
+/// The context text with protocol 2's `size: <words>` line first when
+/// `--size` is given.
+///
+/// # Errors
+/// Refuses `--size` under protocol 1, and a size `brief::size_line` refuses.
+fn sized_context(
+    run: &Run,
+    size: Option<&str>,
+    context: Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(words) = size else {
+        return Ok(context);
+    };
+    if run.protocol()? != 2 {
+        return Err("brief --size is protocol 2's".to_owned());
+    }
+    let line = brief::size_line(words)?;
+    Ok(Some(context.map_or_else(
+        || format!("{line}\n"),
+        |text| format!("{line}\n{text}"),
+    )))
 }
 
 /// A new owner's number and its `own` log line, by the run's protocol.

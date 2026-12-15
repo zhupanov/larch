@@ -62,6 +62,14 @@ pub enum ImplementEpicCommand {
     StartRun(StartRunArgs),
     /// Validate a drafted state table and keep it (section 6).
     Draft(DraftArgs),
+    /// Print the plan table and the state block exactly as the next
+    /// checkpoint writes them, from the run directory alone (#9164).
+    ///
+    /// Reads the state, waiting, found and moved tables and the run's
+    /// `epic.md`; calls no forge and writes nothing. Prints the plan table,
+    /// an empty line, then the state block. Exits 1 with `show: the steps
+    /// wait for each other in a cycle` on stderr when they do.
+    Show(RunArgs),
     /// File one part of a cross-repo step as its own sub-issue (section 6).
     Split(SplitArgs),
     /// Move a step through one transition and sync its child issue (section 5.1).
@@ -417,6 +425,10 @@ pub struct BriefArgs {
     /// `key=value` fills.
     #[arg(long = "set")]
     values: Vec<String>,
+    /// Protocol 2: the plan's words for the step's size, written as the
+    /// `size:` line that opens `{{context}}`.
+    #[arg(long)]
+    size: Option<String>,
 }
 
 #[derive(Args)]
@@ -905,6 +917,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     match command {
         C::StartRun(args) => checkpoint::start_run(&args),
         C::Draft(args) => steps::draft(&args),
+        C::Show(args) => steps::show(&args),
         C::Split(args) => steps::split(&args),
         C::Step(args) => steps::step(&args),
         C::Set(args) => steps::set(&args),

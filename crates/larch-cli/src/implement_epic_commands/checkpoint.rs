@@ -106,7 +106,7 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         run.write("session", &format!("{} {key}\n", args.session))?;
         write_protocol(&run, args.protocol, transcript.as_deref(), &body)?;
         if args.loop_dir.is_some() {
-            run.write("epic.md", &view.body)?;
+            run.write("epic.md", &body)?;
         }
         let mut lines = vec![
             format!("run {}", dir.display()),
@@ -211,7 +211,7 @@ fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
     Ok(())
 }
 
-fn durable(run: &Run) -> Result<DurableState, String> {
+pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
     Ok(DurableState {
         table: run.table()?,
         waiting: run.waiting()?,
@@ -219,6 +219,17 @@ fn durable(run: &Run) -> Result<DurableState, String> {
         moved: run.moved()?,
         no_skill_steps: run.exists("no-skill-steps"),
     })
+}
+
+/// The run's session key and when the session started, as its key begins.
+///
+/// # Errors
+/// Refuses a key that does not begin with its start time.
+pub(super) fn session_start(run: &Run) -> Result<(String, String), String> {
+    let (_, key) = run.session();
+    let started = blocks::key_started(&key)
+        .ok_or_else(|| format!("the session key `{key}` does not begin with its start time"))?;
+    Ok((key, started))
 }
 
 /// The new body: the three blocks rewritten, everything else kept.
@@ -237,18 +248,13 @@ async fn compose_body(
     }
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
-    let (base, previous, what) = if first {
-        let what = blocks::plan_table(body).map_or_default(|(_, rows)| rows);
-        (blocks::take_plan_table(body), Vec::new(), what)
+    let what = blocks::known_what(body);
+    let (base, previous) = if first {
+        (blocks::take_plan_table(body), Vec::new())
     } else {
         let previous =
             blocks::read_block(body, "plan").map_or_default(|text| blocks::parse_plan(&text));
-        let what = previous
-            .iter()
-            .filter(|row| !row.what.ends_with("(the note: no title yet)"))
-            .map(|row| (row.step.clone(), row.what.clone()))
-            .collect();
-        (body.to_owned(), previous, what)
+        (body.to_owned(), previous)
     };
     let mut titles = BTreeMap::new();
     for step in state
@@ -263,21 +269,21 @@ async fn compose_body(
             titles.insert(issue.clone(), item.title);
         }
     }
-    let rows = blocks::plan_rows(&state.table, &what, &titles);
+    let rendered = blocks::render_blocks(
+        &state,
+        protocol,
+        &Identity::running().version,
+        writer,
+        &what,
+        &titles,
+    );
+    let rows = rendered.rows;
     let mut changes = blocks::plan_changes(&previous, &rows);
     if first {
         changes.insert(0, "first checkpoint".to_owned());
     }
-    let mut updated = blocks::write_block(&base, "plan", Some(&blocks::render_plan(&rows)))?;
-    let mut content = if protocol == 2 {
-        blocks::render_state_written(&state, &Identity::running().version)
-    } else {
-        blocks::render_state_for(&state, protocol)
-    };
-    if let Some(line) = writer {
-        content = format!("{line}\n{content}");
-    }
-    updated = blocks::write_block(&updated, "state", Some(&content))?;
+    let mut updated = blocks::write_block(&base, "plan", Some(&rendered.plan))?;
+    updated = blocks::write_block(&updated, "state", Some(&rendered.state))?;
     let continuation = run.read("continue.md");
     let continuation_line = if epic_closed {
         updated = blocks::write_block(&updated, "continuation", None)?;
@@ -731,9 +737,7 @@ async fn write_locked(
     epic_closed: bool,
 ) -> Result<(Vec<String>, String, Vec<String>), String> {
     let epic = run.epic();
-    let (_, key) = run.session();
-    let started = blocks::key_started(&key)
-        .ok_or_else(|| format!("the session key `{key}` does not begin with its start time"))?;
+    let (key, started) = session_start(run)?;
     let locks = EpicLocks::new(
         &lock_dir(settings, &run.dir),
         forge.kind(),
@@ -877,9 +881,9 @@ async fn write_tries(
         // Every checkpoint composes from the unfolded body, then folds.
         let unfolded = parts::unfold(forge, epic, &before).await?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
-        let (body, changes, notes) =
+        let (composed, changes, notes) =
             compose_body(forge, run, &unfolded, epic_closed || !open, Some(writer)).await?;
-        let plan = parts::plan_fold(&body, forge.kind())?;
+        let plan = parts::plan_fold(&composed, forge.kind())?;
         let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
         let body = plan.render(&ids)?;
         let written = |body: String| Written {
@@ -887,12 +891,12 @@ async fn write_tries(
             fold: plan.fold,
         };
         if body == before {
-            keep_body(run, &body)?;
+            keep_body(run, &composed)?;
             return Ok((changes, notes, written(body)));
         }
         match forge.write_epic_body(epic, &before, &body).await {
             Ok(()) => {
-                keep_body(run, &body)?;
+                keep_body(run, &composed)?;
                 return Ok((changes, notes, written(body)));
             }
             Err(failure) if failure.kind == FailureKind::Conflict => {
@@ -903,7 +907,7 @@ async fn write_tries(
                 // through; otherwise the try is made again on what is there.
                 let (now, now_open) = read().await?;
                 if now == body {
-                    keep_body(run, &body)?;
+                    keep_body(run, &composed)?;
                     return Ok((changes, notes, written(body)));
                 }
                 (before, open) = (now, now_open);
@@ -915,7 +919,8 @@ async fn write_tries(
 }
 
 /// A protocol-2 run's `epic.md`: the description its last confirmed body
-/// write left (#9157). A run with no `run.tsv` keeps none.
+/// write left (#9157), unfolded, so `show` reads the What of rows folded
+/// into a part. A run with no `run.tsv` keeps none.
 fn keep_body(run: &Run, body: &str) -> Result<(), String> {
     if run.exists(RUN_TSV) {
         run.write("epic.md", body)?;
