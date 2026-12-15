@@ -6730,6 +6730,15 @@ planning_issue = 9194
 migration_issue = 9194
 clean_install_test = "clean-install-implement-epic-rows"
 
+[[commands]]
+domain = "implement-epic"
+verb = "rule"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9160
+migration_issue = 9160
+clean_install_test = "clean-install-implement-epic-rule"
+
 [[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"

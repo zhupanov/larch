@@ -104,6 +104,8 @@ pub enum LostWrite {
     Applied,
     /// Nothing is applied, and a timeout is reported.
     Dropped,
+    /// Nothing is applied, and success is reported: a write the forge drops.
+    Unapplied,
 }
 
 /// One fake GitLab pipeline.
@@ -788,6 +790,9 @@ impl RunForge for FakeRunForge {
             let lost = state.lost_writes.pop_front();
             if lost == Some(LostWrite::Dropped) {
                 return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
+            }
+            if lost == Some(LostWrite::Unapplied) {
+                return Ok(());
             }
             let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
             after.clone_into(&mut issue.body);
