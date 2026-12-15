@@ -370,7 +370,7 @@ pub fn plan(
         let body = bodies
             .get(part.number as usize - 2)
             .and_then(Option::as_deref)
-            .ok_or_else(|| format!("part-{}.md is missing", part.number))?;
+            .ok_or_else(|| format!("part-{}.md is missing or empty", part.number))?;
         check_body(part.number, number, body)?;
     }
     let names: Vec<String> = parts

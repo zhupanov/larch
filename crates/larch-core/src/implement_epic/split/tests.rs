@@ -182,7 +182,7 @@ mod split_tests {
         let table = self::table();
         assert_eq!(
             plan(&table, "s4", &parts, &[Some(body(2)), None], &[]),
-            Err("part-3.md is missing".to_owned())
+            Err("part-3.md is missing or empty".to_owned())
         );
 
         // A step of that name that is no part of this split.
