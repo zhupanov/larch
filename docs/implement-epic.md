@@ -352,6 +352,25 @@ Under protocol 2 (#9167), `step`, `checkpoint`, `sync`, and `finish` change as b
 - **`finish`.** With anything open it prints, one per line, `open step <step> <state>` for each step neither `done` nor `dropped`, `open child <issue> <status>` for each open child, and `open waiting <kind> <ref> <holds>` for each waiting row, then exits 1 and closes nothing, whether or not the epic is closed already. With nothing open it prints `closed <epic>`, or `already-closed <epic>` for an epic closed already, then writes the summary.
 - **The continuation.** A checkpoint that reads the epic closed drops the continuation block and prints `continuation dropped`, with or without `--epic-closed`.
 
+## What a run finds under protocol 2
+
+Under protocol 2 (#9206), `found` takes, checks, prints and writes what follows. Under protocol 1 it takes, prints and decides what [section 14](#14-what-a-run-finds) says (`--bug-of` optional, `found.tsv` as `issue step bug_of`, a failed adoption a question row), and refuses the options below that protocol 1 lacks.
+
+```text
+found --run <run> --kind bug|work|person --step <found in | -> --project <project>
+      --title <title> --body-file <file> --against <step | none>
+      [--labels <a,b>] [--name <step>] [--blocked-by <list>] [--merge-after <list>]
+      [--issue <number>] [--holds <list>]
+```
+
+- **Arguments.** `--against` is required: the merged step this is a bug of (a finding that step's own review left for later counts too), or `none` for a bug of no merged step, work the run left, a part of a split, or what was there before the run. A step it names must be a step of the table, and so must `--step` unless it is `-`. `--bug-of` is refused. `--labels` are a new issue's labels, with `bug` added once for `--kind bug`; a comment changes no label. `--blocked-by` and `--merge-after` are comma lists of steps, each may be `<step>:agreed`. `--name` names the new step; without it the name is `b<n>`, `w<n>` or `p<n>`, with `-2`, `-3` and so on after a clash. `--issue` comments on that issue of `--project`, which must be open and titled exactly `--title`; no title search is made. `--holds` names the steps a person step holds.
+- **Checks before anything is filed.** Each refusal exits 1 and files nothing: a missing or malformed `--against`; a value with a tab, a `|` or a line break; a `--blocked-by` or `--merge-after` item that, `:agreed` removed, is no step; a new step the table would refuse (as every change is checked); and a `--name` that is already a step. The one exception is a retry: when that step's issue is in `--project`, open, and titled exactly `--title`, read from the forge, the comment goes on that issue alone, never on an older open issue with the same title.
+- **Filing.** Without `--issue` or a retry, an open issue of `--project` titled exactly `--title` gets the body as a comment; otherwise a new issue is filed with the labels.
+- **The step.** When a step already works the issue, none is added. Otherwise the new step goes first in the table: kind `issue`, or `person` for `--kind person`, state `todo`, with the given `blocked_by` and `merge_after`. A person step goes on the waiting list holding `--holds`.
+- **The found row.** The issue is listed once, as `issue found_in against filed adopt`: `found_in` is `--step`, `against` the step or `none`, `filed` the UTC date of the call (`YYYY-MM-DD`), and `adopt` `-`. A second call for the same issue adds no row.
+- **Adoption.** `found` makes the issue a child of the epic. A refusal of kind `FailureKind::ChildLimit` is handled as child sync handles it (see [Child issues and the epic's end](#child-issues-and-the-epics-end)): `adopt` becomes `no: child limit` and the epic gets its one marked comment, so child sync never tries that issue again. Such a refusal of an issue already among the epic's children counts as adoption and marks nothing, since a forge may refuse to add a child twice. Any other failure, a timeout included, leaves `adopt` at `-` and asks nothing; child sync tries again at the next checkpoint. An adoption that succeeds resets an earlier `no: child limit` to `-`. `found` never sets `adopt` from a failure's text; only the kind `ChildLimit` sets it. Both fake forges can be scripted to refuse with any kind (`FakeRunForge::script_refusal`).
+- **Output**, tab-separated and in order: `filed <issue> <URL>` or `commented <issue> <URL>` (the comment's anchor on the issue's page); `added <step>` or `already <step> <state>`; then `adopt <issue> no: child limit` or `differs <found in> <issue> not adopted: <why>` when adoption failed. The exit status is 0 once the issue is filed, even when adoption failed.
+
 ## Timeline
 
 A step's `log.md` (and the run's own) is the only record of what happened inside a step once the run directory is gone, and an audit computes phase durations, review rounds, pipeline and lock waits, conflicts and context growth from it. This section is the one place its grammar is written down; `larch-core`'s `implement_epic::timeline` module is the one place it is coded. Every larch writer formats a fixed form with that module, `log` checks with it, and readers parse with it.
