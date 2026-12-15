@@ -36,6 +36,11 @@ pub mod limits {
     pub const COMMENT_SPLIT: usize = 65_000;
     /// GitHub's cap on an issue body and on each comment.
     pub const BODY_CAP: usize = crate::epic_parts::GITHUB_DESCRIPTION_LIMIT;
+    /// Protocol 2: the whole epic body's limit on GitHub, in characters.
+    pub const GITHUB_BODY_LIMIT: usize = 65_536;
+    /// Protocol 2: the whole epic body's limit on GitLab, in UTF-8 bytes,
+    /// leaving room under its 1 MiB for a person's edits and `/epic`'s record.
+    pub const GITLAB_BODY_LIMIT: usize = 900_000;
     /// A continuation has at most this many lines.
     pub const CONTINUATION_LINES: usize = 60;
     /// Fix rounds per finding before it escalates.
