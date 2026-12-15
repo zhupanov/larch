@@ -3,8 +3,8 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SplitArgs,
-    StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SettleArgs,
+    SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     read_file,
 };
@@ -14,7 +14,7 @@ use larch_core::implement_epic::{
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
     ops::{ChildStatus, Op, add_step, apply, set_field, shared_status},
-    risk, rounds, scheduler, skill_step,
+    risk, rounds, scheduler, settle as tally, skill_step,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
         project_of, reference_parts, reference_step,
@@ -765,6 +765,24 @@ pub fn round(dir: &Path) -> Verb {
     Ok(Outcome::ok(vec![
         rounds::next_round(names.iter().map(String::as_str)).to_string(),
     ]))
+}
+
+/// `settle` (#9185): read the round's triage, findings and vote files in
+/// one scan of the step directory, then tally them.
+pub fn settle(args: &SettleArgs) -> Verb {
+    let mut files = BTreeMap::new();
+    for entry in
+        fs::read_dir(&args.dir).map_err(|error| format!("{}: {error}", args.dir.display()))?
+    {
+        let entry = entry.map_err(|error| format!("{}: {error}", args.dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if tally::reads(&name) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            files.insert(name, read_file(&entry.path())?);
+        }
+    }
+    tally::settle(args.round, &files)
+        .map(Outcome::ok)
+        .map_err(|faults| faults.join("; "))
 }
 
 fn first_pr(run: &Run, step: &str) -> Result<String, String> {
