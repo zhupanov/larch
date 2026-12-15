@@ -15,12 +15,11 @@ use super::{
     read_file,
     reviewers::{probe, read_pins},
     version::{Identity, Release, stale_check},
-    watching::{agent_descriptions, driver_transcript, session_dir_of},
+    watching::driver_transcript,
     write_atomic,
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
-    bindings::next_session,
     blocks, brief,
     forge::ForgeKind,
     ledger::loop_key,
@@ -378,7 +377,8 @@ pub fn start_loop(
     match ledger::locate(site.scratch, &host, site.epic, &body, lookup)? {
         Located::One(dir) => {
             let (protocol, template_path, new) = decide_protocol(&dir, site.root, lookup)?;
-            begin(site, &dir, protocol, new, &template_path, given, stops)
+            debug_assert_eq!(protocol, 1, "protocol 2 has its own directory");
+            begin(site, &dir, new, &template_path, given, stops)
         }
         Located::Two { dir, new_loop } => {
             if !open {
@@ -490,7 +490,7 @@ fn begin(
 ) -> Result<Vec<String>, String> {
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     if new {
-        write_atomic(&dir.join("protocol"), &format!("{protocol}\n"))?;
+        write_atomic(&dir.join("protocol"), "1\n")?;
     }
     write_atomic(&dir.join("epic"), &format!("{}\n", site.epic))?;
     let counts = with_forge(site.epic, async |forge, _| {
@@ -498,53 +498,30 @@ fn begin(
             .read_epic(site.epic)
             .await
             .map_err(|error| error.to_string())?;
-        steps_line(&view.body, protocol)
+        steps_line(&view.body, 1)
     })?;
-    let template = read_template(template_path, protocol, site.root)?;
-    let lines = prepare(
-        dir,
-        protocol,
-        site.epic,
-        None,
-        given,
-        &counts,
-        &template,
-        site.scratch,
-    )?;
+    let template = read_template(template_path, 1, site.root)?;
+    let lines = prepare(dir, site.epic, given, &counts, &template, site.scratch)?;
     if stops.stopped() {
         return Err("stopped before printing the prompt".to_owned());
     }
     Ok(lines)
 }
 
-/// Everything `start` does after reading the epic.
+/// Everything protocol 1's `start` does after reading the epic.
 ///
 /// # Errors
 /// Fails on a file error or a template that does not fill.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each input is one fill of the session brief"
-)]
 pub fn prepare(
     dir: &Path,
-    protocol: u8,
     epic: &str,
-    transcript: Option<&Path>,
     given: Option<&Path>,
     steps: &str,
     template: &str,
     scratch: &Path,
 ) -> Result<Vec<String>, String> {
-    // This loop's last session, from its own ledger: under protocol 2 the
-    // new number can jump past numbers other loops took in the transcript.
     let last = sessions(dir);
-    let session = transcript.map_or_else(
-        || last + 1,
-        |path| {
-            let descriptions = agent_descriptions(&session_dir_of(path));
-            next_session(last, descriptions.iter().map(String::as_str))
-        },
-    );
+    let session = last + 1;
     let continuation = match given {
         Some(path) if last == 0 => path.display().to_string(),
         _ => {
@@ -579,11 +556,6 @@ pub fn prepare(
         ("continuation", continuation.clone()),
         ("answers", answers.clone()),
         ("handback", handback.display().to_string()),
-        ("protocol", protocol.to_string()),
-        (
-            "transcript",
-            transcript.map_or_default(|path| path.display().to_string()),
-        ),
     ]
     .into_iter()
     .filter(|(key, _)| template.contains(&format!("{{{{{key}}}}}")))
@@ -595,25 +567,19 @@ pub fn prepare(
     let mut recorded = read(dir, "sessions");
     let _ = writeln!(recorded, "{session}");
     write_atomic(&dir.join("sessions"), &recorded)?;
-    let first = (protocol == 2).then(|| format!("protocol\t{protocol}"));
-    let transcript_line = transcript.map(|path| format!("transcript {}", path.display()));
-    Ok(first
-        .into_iter()
-        .chain([
-            format!("loop {}", dir.display()),
-            format!("session {session}"),
-            format!("continuation {continuation}"),
-            format!("answers {answers}"),
-            steps.to_owned(),
-            format!("spend {spend}"),
-            format!("description session {session}"),
-        ])
-        .chain(transcript_line)
-        .chain([format!(
+    Ok(vec![
+        format!("loop {}", dir.display()),
+        format!("session {session}"),
+        format!("continuation {continuation}"),
+        format!("answers {answers}"),
+        steps.to_owned(),
+        format!("spend {spend}"),
+        format!("description session {session}"),
+        format!(
             "prompt {}",
             brief::prompt_line(&brief_path.display().to_string())
-        )])
-        .collect())
+        ),
+    ])
 }
 
 /// Move the operator's `answers.md` to `answers-<session>.md` for the

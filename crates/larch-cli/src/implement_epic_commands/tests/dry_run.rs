@@ -505,9 +505,7 @@ mod dry_run_tests {
         std::fs::write(loop_dir.join("epic"), format!("{}\n", n.epic)).expect("epic");
         let started = prepare(
             &loop_dir,
-            1,
             n.epic,
-            None,
             None,
             "steps none",
             SESSION_TEMPLATE,
@@ -539,9 +537,7 @@ mod dry_run_tests {
         assert!(loaded.contains(&"state loaded".to_owned()), "{loaded:?}");
         let restarted = prepare(
             &loop_dir,
-            1,
             n.epic,
-            None,
             None,
             "steps 1",
             SESSION_TEMPLATE,
@@ -599,9 +595,7 @@ mod dry_run_tests {
         assert!(record_answer(loop_dir, "q99", "x").is_err());
         let third = prepare(
             loop_dir,
-            1,
             n.epic,
-            None,
             None,
             "steps 1",
             SESSION_TEMPLATE,
