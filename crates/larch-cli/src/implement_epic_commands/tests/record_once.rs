@@ -231,7 +231,7 @@ mod record_once_tests {
         write(&world, "s3", &form(kind, "s3", "agreed", &[]));
         assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
         assert_eq!(row(&world, "s3").state, StepState::Agreed);
-        assert!(world.forge.state().calls.is_empty());
+        assert_eq!(world.forge.state().calls, [] as [String; 0]);
         replays(&world, "s3", "agreed");
 
         // 2: a merged with red_after 1, then its replay.
@@ -335,11 +335,11 @@ mod record_once_tests {
             fs::read_to_string(s2_dir.join("unrecorded")).expect("unrecorded"),
             format!("{line}\n")
         );
-        assert!(recorded(&world, "s2").is_empty());
+        assert_eq!(recorded(&world, "s2"), [] as [String; 0]);
         let note = format!(
             "<!-- implement-epic:s2:done -->\nDone already by {done} (merge commit {COMMIT}); step `s2` of the epic records it."
         );
-        assert_eq!(comments(&world, &s2), [note.clone()]);
+        assert_eq!(comments(&world, &s2), std::slice::from_ref(&note));
         assert!(world.forge.state().issues[&s2].open);
 
         let transcripts = world.scratch().join("transcripts");
@@ -395,7 +395,7 @@ mod record_once_tests {
             "{:?}",
             outcome.lines
         );
-        assert!(comments(&world, &s2).is_empty());
+        assert_eq!(comments(&world, &s2), [] as [String; 0]);
         assert!(dir(&world, "s2").join("unrecorded").exists());
 
         let world = self::world(kind);
@@ -410,7 +410,7 @@ mod record_once_tests {
         assert!(s2_dir.join("deadline").exists());
         assert!(!s2_dir.join("unrecorded").exists());
         assert_eq!(row(&world, "s2").state, StepState::Doing);
-        assert!(comments(&world, &s2).is_empty());
+        assert_eq!(comments(&world, &s2), [] as [String; 0]);
     }
 
     /// Acceptance 8: a done with no PR, then its replay.
