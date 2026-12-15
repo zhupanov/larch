@@ -754,7 +754,7 @@ fn place_files(
         ("findings", findings, "--findings-file"),
     ] {
         if let Some(text) = text {
-            brief::refuse_rewrite(text).map_err(|error| format!("{key}: {error}"))?;
+            brief::refuse_rewrite_in(key, text)?;
             if template.contains(&format!("{{{{{key}}}}}")) {
                 values.insert(key.to_owned(), text.to_owned());
             } else if key == "findings"
