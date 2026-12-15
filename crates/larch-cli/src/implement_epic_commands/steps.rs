@@ -19,15 +19,9 @@ use larch_core::implement_epic::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
         project_of, reference_parts, reference_step,
     },
-    utc_now, waiting, watch,
+    timeline, utc_now, waiting, watch,
 };
 use std::{collections::BTreeMap, fs, path::Path};
-
-/// The phases an owner logs.
-const PHASES: [&str; 11] = [
-    "start", "handback", "wait", "pipeline", "escalate", "agreed", "merged", "end", "note", "ask",
-    "answer",
-];
 
 pub fn draft(args: &DraftArgs) -> Verb {
     let run = Run::open(&args.run)?;
@@ -542,9 +536,7 @@ pub fn brief(args: &BriefArgs) -> Verb {
 
 pub fn log(args: &LogArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if !PHASES.contains(&args.phase.as_str()) {
-        return Err(format!("unknown phase `{}`", args.phase));
-    }
+    timeline::check(run.protocol()?, &args.phase, &args.text)?;
     run.log(
         &args.step,
         &waiting::log_line(&utc_now(), &args.phase, &args.text),

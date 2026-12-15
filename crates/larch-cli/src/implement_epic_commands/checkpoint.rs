@@ -17,7 +17,8 @@ use larch_core::implement_epic::{
     bindings::transcript_id,
     blocks::{self, DurableState},
     cost::{
-        Pricing, context_line, measure, prices_read_line, render_rows, transcript_line, tripwire,
+        Pricing, agent_id, context_line, measure, prices_read_line, render_agents, render_rows,
+        transcript_line, tripwire,
     },
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
@@ -343,24 +344,44 @@ fn costs(
     if history.last() != Some(&driver_line) {
         history.push(driver_line);
     }
-    let mut costs_text = render_rows(&key, session, &rows, driver.as_ref());
-    costs_text.push_str(&history.join("\n"));
-    costs_text.push('\n');
     // The session agent's context and the price lines stay on the epic, so
     // `/audit-implement-epic` can tell a drain or a tripped tripwire later.
-    costs_text.push_str(&context_line(tokens, over));
-    costs_text.push('\n');
-    let binding = if run.protocol() == Ok(2) {
-        protocol_two_costs(run, &key, &rows, &pricing, &dir, &mut costs_text)
+    let mut tagged = history;
+    tagged.push(context_line(tokens, over));
+    let two = run.protocol() == Ok(2);
+    let binding = if two {
+        protocol_two_costs(run, &key, &rows, &pricing, &dir, &mut tagged)
     } else {
         None
     };
-    for line in lines.iter().skip(1) {
-        costs_text.push_str(line);
-        costs_text.push('\n');
-    }
+    tagged.extend(lines.iter().skip(1).cloned());
+    let costs_text = render_costs(two, &key, session, &rows, driver.as_ref(), tagged);
     lines.extend(binding);
     (costs_text, lines, exit)
+}
+
+/// The costs comment's text. Protocol 1: version 58's rows, then a line
+/// each. Protocol 2: parts separated by one blank line, the agents table
+/// first, then each tagged line a part of its own.
+fn render_costs(
+    two: bool,
+    key: &str,
+    session: u32,
+    rows: &[larch_core::implement_epic::cost::AgentRow],
+    driver: Option<&larch_core::implement_epic::cost::AgentRow>,
+    tagged: Vec<String>,
+) -> String {
+    if two {
+        let mut parts = vec![render_agents(key, session, rows, driver)];
+        parts.extend(tagged.into_iter().map(|line| line + "\n"));
+        return parts.join("\n");
+    }
+    let mut text = render_rows(key, session, rows, driver);
+    for line in tagged {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
 }
 
 /// Protocol 2's part of the costs: the prices' read date and the
@@ -373,11 +394,10 @@ fn protocol_two_costs(
     rows: &[larch_core::implement_epic::cost::AgentRow],
     pricing: &Pricing,
     dir: &std::path::Path,
-    costs_text: &mut String,
+    tagged: &mut Vec<String>,
 ) -> Option<String> {
     if let Pricing::Table(table) = pricing {
-        costs_text.push_str(&prices_read_line(table.read_date()));
-        costs_text.push('\n');
+        tagged.push(prices_read_line(table.read_date()));
     }
     // The id is the loop driver's transcript's: the run's checked transcript
     // when there is one, else a `--transcripts` directory's name if a token.
@@ -394,12 +414,9 @@ fn protocol_two_costs(
             .map(str::to_owned)
     });
     if let Some(id) = id {
-        costs_text.push_str(&transcript_line(&id));
-        costs_text.push('\n');
+        tagged.push(transcript_line(&id));
     }
-    let agents = rows
-        .iter()
-        .map(|row| row.id.strip_prefix("agent-").unwrap_or(&row.id));
+    let agents = rows.iter().map(|row| agent_id(&row.id));
     record_agents(key, &run.epic(), agents)
         .err()
         .map(|why| format!("binding refused {why}"))
