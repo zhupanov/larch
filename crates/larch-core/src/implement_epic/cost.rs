@@ -595,6 +595,20 @@ pub fn parse_context_line(line: &str) -> Option<(u64, bool)> {
     }
 }
 
+/// Protocol 2's costs line naming the loop driver's transcript by its id,
+/// Claude Code's session id; it names no path.
+#[must_use]
+pub fn transcript_line(id: &str) -> String {
+    format!("transcript {id}")
+}
+
+/// Read a [`transcript_line`] back: the id.
+#[must_use]
+pub fn parse_transcript_line(line: &str) -> Option<&str> {
+    line.strip_prefix("transcript ")
+        .filter(|id| super::is_token(id))
+}
+
 /// A [`tripwire`] verdict line read back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TripLine {

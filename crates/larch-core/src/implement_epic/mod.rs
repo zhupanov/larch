@@ -21,6 +21,7 @@
 //! * [`watch`]: foreground waits and deadlines (section 13).
 //! * [`found`]: what a run files (section 14).
 //! * [`cost`]: context measurement, pricing, and the tripwire (sections 15 and 16).
+//! * [`bindings`]: protocol 2's session-to-transcript bindings and session numbers (#9150).
 //! * [`blocks`]: the epic's blocks and per-session comments (sections 4.1, 4.3, 17).
 //! * [`sync`]: child issue sync (section 18).
 //! * [`looping`]: the loop driver and the session hand-back (sections 19 and 20).
@@ -33,6 +34,7 @@
 //! are parsed against fixed grammars, never executed or interpreted.
 
 pub mod audit;
+pub mod bindings;
 pub mod blocks;
 pub mod brief;
 pub mod chore;
