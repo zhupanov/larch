@@ -43,7 +43,7 @@ That process boundary is not an operating-system sandbox. Each review command se
 - **Opus and Fable**: `claude -p --output-format json --model <m> [--effort <e>] --restricted --strict-mcp-config --tools Read,Grep,Glob --permission-mode dontAsk --add-dir <workdir> [--resume <id>]`, launched in the workdir. Only the file-reading tools run, `dontAsk` refuses the rest, `--restricted` ignores the settings files and their allow lists, and `--strict-mcp-config` drops every MCP server.
 - **Watchdog**: the process runner ends the call at `LARCH_IMPLEMENT_EPIC_CLI_SECONDS` (default 900) with TERM to the CLI's process tree, then KILL after `LARCH_IMPLEMENT_EPIC_GRACE_SECONDS` (default 2). A stop does the same and returns `stopped` with the Codex turns already reported. A call that ends normally also gets TERM, then KILL after the grace, for whatever the CLI left in its process group, such as Cursor's `worker-server`.
 - **Outcome**: one of `answered`, `timed-out`, `not-logged-in`, `rate-limited`, `capacity`, `session-lost`, `failed`, `no-session`, `other-session` or `stopped`, with the call's tokens and billing mode. A call that ends well but gives no answer text is `failed` with `no answer text`, and its retry resumes the same session. The transport never retries; its callers own the one retry.
-- **Raw output**: each command's standard output and error go to the caller's output directory, bounded by the runner.
+- **Raw output**: each command's standard output and error go to the caller's output directory, bounded by the runner. A call whose standard output passed that bound says so (`stdout_truncated`): Codex's usage is read from that stream, so its tokens may then be short.
 
 ## Launching External Reviewers
 

@@ -168,6 +168,29 @@ echo '{TURN}'"#
     );
     assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
     assert!(dir.join("out/call.stdout").is_file());
+    assert!(!result.stdout_truncated);
+}
+
+#[test]
+fn a_codex_stream_past_the_bound_says_its_usage_may_be_short() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    // Command output in item events passes the 4 MiB bound before the
+    // turn.completed event.
+    let body = format!(
+        r#"while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+cat >/dev/null
+printf 'the answer\n' > "$out"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+head -c 5000000 /dev/zero | tr '\0' x
+echo
+echo '{TURN}'"#
+    );
+    fake(&dir.join("bin"), "codex", &body);
+    let (result, _elapsed) = call(&dir, Cli::Codex, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert!(result.stdout_truncated);
+    assert!(result.usage.is_zero());
 }
 
 #[test]

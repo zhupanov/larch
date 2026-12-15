@@ -58,6 +58,10 @@ pub struct PanelCallResult {
     /// A resumed Codex thread's raw running total.
     pub codex_total: Option<PanelUsage>,
     pub billing: Billing,
+    /// The call's standard output passed the runner's bound and was cut.
+    /// Codex's usage is read from it and its `turn.completed` events come
+    /// last, so its tokens may then be short or zero.
+    pub stdout_truncated: bool,
 }
 
 /// A request refused before anything ran; it earns no retry.
@@ -68,6 +72,7 @@ pub struct PanelCallRefused(pub String);
 struct Ran {
     status: Option<i32>,
     stdout: String,
+    stdout_truncated: bool,
     stderr: String,
     timed_out: bool,
     stopped: bool,
@@ -108,6 +113,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         usage: PanelUsage::default(),
         codex_total: None,
         billing: billing(call.cli, call.codex_env_key),
+        stdout_truncated: false,
     };
     let mut session = call.session.cloned();
     if call.cli == Cli::Cursor && session.is_none() {
@@ -144,6 +150,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         (read.answer, read.reported, read.usage, read.error_result);
     result.codex_total = read.codex_total;
     result.usage = usage;
+    result.stdout_truncated = ran.stdout_truncated;
     if ran.stopped {
         result.outcome = Outcome::Stopped;
         return Ok(result);
@@ -331,6 +338,7 @@ async fn run<R: ExternalProcessRunner>(
     let mut ran = Ran {
         status: None,
         stdout: String::new(),
+        stdout_truncated: false,
         stderr: String::new(),
         timed_out: false,
         stopped: false,
@@ -340,11 +348,13 @@ async fn run<R: ExternalProcessRunner>(
         Ok(output) => {
             ran.status = output.status().code();
             ran.stdout = String::from_utf8_lossy(output.stdout()).into_owned();
+            ran.stdout_truncated = output.stdout_truncated();
             ran.stderr = String::from_utf8_lossy(output.stderr()).into_owned();
         }
         Err(error) => {
             if let Some(output) = error.output() {
                 ran.stdout = String::from_utf8_lossy(output.stdout()).into_owned();
+                ran.stdout_truncated = output.stdout_truncated();
                 ran.stderr = String::from_utf8_lossy(output.stderr()).into_owned();
             }
             match error.kind() {
