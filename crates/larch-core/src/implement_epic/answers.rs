@@ -19,7 +19,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Fixed => "fixed",
             Self::Later => "later",
@@ -40,9 +40,19 @@ pub struct Counts {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Finding {
     blocking: bool,
-    new: bool,
-    failed_job: bool,
+    origin: Origin,
     settled: bool,
+}
+
+/// Where a finding comes from, for what may dispute it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Origin {
+    /// A finding the panel has seen.
+    Panel,
+    /// A checker's new finding, its heading ending `(new)`.
+    New,
+    /// A red pipeline's failed job: `## <m>. blocking: the job <name> failed`.
+    FailedJob,
 }
 
 /// `<m>. <rest>` of a numbered `## <m>. ` heading; any other line is text.
@@ -126,12 +136,18 @@ fn findings(text: &str) -> BTreeMap<u32, Finding> {
                     .strip_prefix("blocking: the job ")
                     .and_then(|tail| tail.strip_suffix(" failed"))
                     .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace));
+                let origin = if failed_job {
+                    Origin::FailedJob
+                } else if new {
+                    Origin::New
+                } else {
+                    Origin::Panel
+                };
                 out.insert(
                     number,
                     Finding {
                         blocking,
-                        new,
-                        failed_job,
+                        origin,
                         settled: false,
                     },
                 );
@@ -159,7 +175,7 @@ fn rule_faults(number: u32, kind: Kind, finding: &Finding, what: &str) -> Option
         Kind::Disputed if finding.settled => Some(format!(
             "{what} {number} is `disputed` on a settled finding: a settled finding is never disputed again"
         )),
-        Kind::Disputed if !(finding.new || finding.failed_job) => Some(format!(
+        Kind::Disputed if finding.origin == Origin::Panel => Some(format!(
             "{what} {number} is `disputed` on a finding that is neither a checker's new finding nor a failed job"
         )),
         _ => None,
@@ -242,9 +258,9 @@ pub fn check(
             }
             for (number, kind) in &answers {
                 let own_failed_job = *kind == Kind::Disputed
-                    && findings
-                        .get(number)
-                        .is_some_and(|finding| finding.failed_job && !finding.settled);
+                    && findings.get(number).is_some_and(|finding| {
+                        finding.origin == Origin::FailedJob && !finding.settled
+                    });
                 if *kind != Kind::Fixed && !decisions.contains_key(number) && !own_failed_job {
                     faults.push(format!(
                         "answer {number} is {}, which the owner did not decide",

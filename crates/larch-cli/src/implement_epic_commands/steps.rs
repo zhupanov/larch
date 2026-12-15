@@ -9,7 +9,7 @@ use super::{
     finding, read_file,
 };
 use larch_core::implement_epic::{
-    blocks, brief, chore, draft,
+    answers, blocks, brief, chore, draft,
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{Verdict, WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
@@ -867,7 +867,26 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
     Ok(())
 }
 
+/// `check-worker`: version 58's count check under protocol 1; under
+/// protocol 2 `answers` is checked by its grammar, against `--findings` and
+/// `--decisions` (#9182).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
+    let protocol = match &args.run {
+        Some(run) => Run::open(run)?.protocol()?,
+        None => 1,
+    };
+    let answers_args = args.fixed.is_some()
+        || args.disputed.is_some()
+        || args.later.is_some()
+        || args.findings.is_some();
+    if protocol == 2 && args.kind == "answers" {
+        return check_answers(args);
+    }
+    if answers_args {
+        return Err(
+            "--fixed, --disputed, --later and --findings are protocol 2's answers'".to_owned(),
+        );
+    }
     let text = if args.file.exists() {
         read_file(&args.file)?
     } else {
@@ -875,6 +894,8 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     };
     let counts: Vec<usize> = args
         .counts
+        .as_deref()
+        .ok_or_else(|| "check-worker needs --counts".to_owned())?
         .split(',')
         .map(|count| {
             count
@@ -897,6 +918,47 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     };
     check_counts(&text, claim)?;
     Ok(Outcome::ok(vec!["ok".to_owned()]))
+}
+
+/// Protocol 2's `check-worker --kind answers`: every fault on its own line,
+/// exit 1; nothing is recorded or posted.
+fn check_answers(args: &CheckWorkerArgs) -> Verb {
+    if args.counts.is_some() {
+        return Err(
+            "protocol 2's answers take --fixed, --disputed and --later, not --counts".to_owned(),
+        );
+    }
+    let (Some(fixed), Some(disputed), Some(later)) = (args.fixed, args.disputed, args.later) else {
+        return Err("protocol 2's answers need --fixed, --disputed and --later".to_owned());
+    };
+    if let (Some(run), Some(step)) = (&args.run, &args.step) {
+        Run::open(run)?.step_dir(step)?;
+    }
+    let name = args.file.file_name().map_or_else(
+        || args.file.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    if !args.file.exists() {
+        return Ok(Outcome::with_code(
+            vec![format!("{} does not exist", args.file.display())],
+            1,
+        ));
+    }
+    let text = read_file(&args.file)?;
+    let findings = args.findings.as_deref().map(read_file).transpose()?;
+    let decisions = args.decisions.as_deref().map(read_file).transpose()?;
+    let claim = answers::Counts {
+        fixed,
+        disputed,
+        later,
+    };
+    match answers::check(&text, claim, findings.as_deref(), decisions.as_deref()) {
+        Ok(counts) => Ok(Outcome::ok(vec![format!(
+            "{name}: {} fixed, {} disputed, {} later",
+            counts.fixed, counts.disputed, counts.later
+        )])),
+        Err(faults) => Ok(Outcome::with_code(faults, 1)),
+    }
 }
 
 /// `round` as version 58: the next number, reserving nothing.

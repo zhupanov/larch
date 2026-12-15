@@ -395,9 +395,29 @@ pub struct CheckWorkerArgs {
     /// findings or answers.
     #[arg(long)]
     kind: String,
-    /// The claimed counts, comma-separated.
+    /// The claimed counts, comma-separated: version 58's form, and protocol
+    /// 2's `findings`.
     #[arg(long)]
-    counts: String,
+    counts: Option<String>,
+    /// The run; its protocol says which form applies. Protocol 2's `answers`
+    /// needs it.
+    #[arg(long, requires = "step")]
+    run: Option<PathBuf>,
+    #[arg(long, requires = "run")]
+    step: Option<String>,
+    /// Protocol 2's `answers`: the claimed counts of each kind.
+    #[arg(long)]
+    fixed: Option<usize>,
+    #[arg(long)]
+    disputed: Option<usize>,
+    #[arg(long)]
+    later: Option<usize>,
+    /// Protocol 2's `answers`: the findings file they answer.
+    #[arg(long)]
+    findings: Option<PathBuf>,
+    /// Protocol 2's `answers`: the owner's decisions a fixer's answers follow.
+    #[arg(long, requires = "findings")]
+    decisions: Option<PathBuf>,
 }
 
 #[derive(Args)]
