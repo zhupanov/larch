@@ -512,13 +512,12 @@ impl<'service> IssueMutationOwner<'service> {
                 fields: redacted.fields.clone(),
             });
         }
-        if self
+        if let Err(error) = self
             .perform_write(cancellation, &redacted, &before, body.as_deref())
             .await
-            .is_err()
         {
             return self
-                .reconcile_write(cancellation, &redacted, before, body.as_deref())
+                .reconcile_write(cancellation, &redacted, before, body.as_deref(), error)
                 .await;
         }
         let after = self
@@ -589,6 +588,7 @@ impl<'service> IssueMutationOwner<'service> {
         request: &IssueMutationRequest,
         before: IssueMutationSnapshot,
         body: Option<&str>,
+        error: IssueMutationError,
     ) -> Result<VerifiedIssueMutation, IssueMutationError> {
         let after = self
             .read_snapshot(&request.repository, request.issue, cancellation)
@@ -602,7 +602,11 @@ impl<'service> IssueMutationOwner<'service> {
                 fields: request.fields.clone(),
             });
         }
-        Err(IssueMutationError::new("write-failed"))
+        Err(if error.is_denied() {
+            IssueMutationError::denied("write-failed")
+        } else {
+            IssueMutationError::new("write-failed")
+        })
     }
 }
 
@@ -615,13 +619,21 @@ pub fn authorize(authorization: &LiveMutationRequest<'_>) -> Result<(), IssueMut
 }
 
 /// Build a mutation refusal that preserves its stable reason token while
-/// carrying whether the underlying GitHub failure never reached the server.
+/// carrying whether the underlying GitHub failure never reached the server or
+/// refused the caller's rights.
 const fn mutation_error_for(
     reason: &'static str,
     error: &GitHubOperationError,
 ) -> IssueMutationError {
     if error.is_unreachable() {
         IssueMutationError::unreachable(reason)
+    } else if matches!(
+        error.kind(),
+        GitHubOperationErrorKind::Authentication
+            | GitHubOperationErrorKind::Permission
+            | GitHubOperationErrorKind::SsoRequired
+    ) {
+        IssueMutationError::denied(reason)
     } else {
         IssueMutationError::new(reason)
     }

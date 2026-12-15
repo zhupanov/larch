@@ -888,4 +888,63 @@ mod github_run_forge_tests {
         assert!(pages[0].contains(r#""c":null"#), "{}", pages[0]);
         assert!(pages[1].contains(r#""c":"c1""#), "{}", pages[1]);
     }
+
+    /// The epic issue `o/r#7` with body `B`, as GitHub's issue read answers.
+    fn epic_issue() -> Value {
+        let mut issue: Value =
+            serde_json::from_str(include_str!("../../../fixtures/github_issue.json"))
+                .expect("issue fixture");
+        issue["number"] = json!(7);
+        issue["url"] = json!("https://api.github.com/repos/o/r/issues/7");
+        issue["html_url"] = json!("https://github.com/o/r/issues/7");
+        issue["body"] = json!("B");
+        issue["updated_at"] = json!("2026-07-19T00:00:00Z");
+        issue
+    }
+
+    #[test]
+    fn a_lost_body_write_is_read_again_and_a_refused_one_is_denied() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(lost_and_refused_body_writes());
+    }
+
+    async fn lost_and_refused_body_writes() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let reads =
+            |count: usize| (0..count).map(|_| ("GET", "/repos/o/r/issues/7", 200, epic_issue()));
+        // A server error on the write: the read-back shows the body unchanged.
+        let mut answers: Vec<_> = reads(4).collect();
+        answers.push((
+            "PATCH",
+            "/repos/o/r/issues/7",
+            502,
+            json!({"message": "Bad Gateway"}),
+        ));
+        let (service, _) = scripted(answers);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let lost = forge
+            .write_epic_body("o/r#7", "B", "B2")
+            .await
+            .expect_err("the write did not land");
+        assert!(
+            matches!(lost.kind, FailureKind::Timeout | FailureKind::Other),
+            "{lost}"
+        );
+        // A permission refusal of the write is no lost answer.
+        let mut answers: Vec<_> = reads(3).collect();
+        answers.push((
+            "PATCH",
+            "/repos/o/r/issues/7",
+            403,
+            json!({"message": "Resource not accessible by integration"}),
+        ));
+        let (service, _) = scripted(answers);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let refused = forge
+            .write_epic_body("o/r#7", "B", "B2")
+            .await
+            .expect_err("the write is refused");
+        assert_eq!(refused.kind, FailureKind::Denied, "{refused}");
+    }
 }

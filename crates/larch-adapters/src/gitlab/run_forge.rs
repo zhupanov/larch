@@ -954,7 +954,7 @@ impl GitLabRunForge<'_> {
             .apply(self.cancellation, &AUTHORIZATION, &request)
             .await
             .map(|_| ())
-            .map_err(other)
+            .map_err(larch_core::implement_epic::forge::body_write_failure)
     }
 
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {

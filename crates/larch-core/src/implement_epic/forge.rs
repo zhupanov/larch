@@ -427,6 +427,37 @@ pub fn body_write<P: Clone>(
     ))
 }
 
+/// How a body write's refusal from the issue-mutation owner is reported.
+///
+/// A checkpoint can then tell a lost answer from a refusal: a refusal of the run's
+/// rights is `Denied`, an epic that moved under the write is `Conflict`, a
+/// write that never reached the forge is `Timeout`, a write whose answer was
+/// lost or could not be verified is `Other`, and a refusal of the change as
+/// it stands stays `Rejected`.
+#[must_use]
+pub fn body_write_failure(error: crate::IssueMutationError) -> Failure {
+    let reason = error.reason();
+    let kind = if error.is_denied() || reason.starts_with("unauthorized-mutation:") {
+        FailureKind::Denied
+    } else if reason == "stale-identity" {
+        FailureKind::Conflict
+    } else if error.is_unreachable() {
+        FailureKind::Timeout
+    } else if matches!(
+        reason,
+        "write-failed"
+            | "read-failed"
+            | "invalid-read-back"
+            | "non-fresh-read-back"
+            | "postcondition-failed"
+    ) {
+        FailureKind::Other
+    } else {
+        FailureKind::Rejected
+    };
+    Failure::new(kind, error.to_string())
+}
+
 impl From<crate::epic_forge::ItemCloser> for Closer {
     fn from(closer: crate::epic_forge::ItemCloser) -> Self {
         match closer {

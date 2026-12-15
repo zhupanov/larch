@@ -160,12 +160,7 @@ impl<'client> GitLabIssueMutationOwner<'client> {
             update.add_labels = add;
             update.remove_labels = remove;
         }
-        if self
-            .client
-            .update_work_item(&update, cancellation)
-            .await
-            .is_err()
-        {
+        if let Err(error) = self.client.update_work_item(&update, cancellation).await {
             let after = self
                 .read_snapshot(&redacted.repository, redacted.issue, cancellation)
                 .await?;
@@ -178,7 +173,7 @@ impl<'client> GitLabIssueMutationOwner<'client> {
                     fields: redacted.fields,
                 });
             }
-            return Err(IssueMutationError::new("write-failed"));
+            return Err(write_refusal(&error));
         }
         let after = self
             .read_snapshot(&redacted.repository, redacted.issue, cancellation)
@@ -386,6 +381,24 @@ fn refuse_github_only_title(title: &str) -> Result<(), IssueMutationError> {
         Err(IssueMutationError::new("lifecycle-title-prefix"))
     } else {
         Ok(())
+    }
+}
+
+/// The refusal of a work-item write that the read-back shows did not land,
+/// marked denied when GitLab refused the caller's rights. GitLab's GraphQL
+/// answers a write the caller may not make as "does not exist or you don't
+/// have permission", and the item was read just before.
+const fn write_refusal(error: &GitLabError) -> IssueMutationError {
+    if matches!(
+        error.kind(),
+        GitLabErrorKind::Credential
+            | GitLabErrorKind::InsufficientScope
+            | GitLabErrorKind::NoPermission
+            | GitLabErrorKind::NotFoundOrNoAccess
+    ) {
+        IssueMutationError::denied("write-failed")
+    } else {
+        IssueMutationError::new("write-failed")
     }
 }
 
