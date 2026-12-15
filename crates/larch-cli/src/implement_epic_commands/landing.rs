@@ -1176,6 +1176,9 @@ pub async fn post_merge(
 
 pub fn post_merge_verb(args: &PostMergeArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if run.protocol()? == 2 {
+        ci::full_sha(&args.commit)?;
+    }
     with_forge(&run.epic(), async |forge, pace| {
         Ok(Outcome::ok(
             post_merge(forge, pace, &args.project, &args.commit).await?,
