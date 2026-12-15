@@ -1,7 +1,7 @@
 //! Child issue sync (section 18): the pure plan of what to repair, adopt,
 //! and report. The CLI carries it out through the forge.
 
-use super::forge::{Issue, Resolution};
+use super::forge::{Closer, Issue, Resolution};
 use super::ops::{ChildStatus, shared_status};
 use super::table::{FoundRow, MovedRow, StateTable, StepState};
 use std::collections::BTreeSet;
@@ -36,6 +36,31 @@ pub fn closed_early_question(issue: &str, step: &str, state: StepState) -> Strin
     format!(
         "{issue} was closed by a person or a push while step {step} is {state}: reopen it, close the step, or drop it?"
     )
+}
+
+/// Under protocol 2, whether a closed issue is its step's own close.
+///
+/// Such an issue is left closed with no comment, status change, or
+/// question: the step is `merged`, or a merged change closed it (`closer`)
+/// and that change is one of the step's PRs (`own_change`) or the step's
+/// owner or a landing of it is under way (`under_way`). A person's or a
+/// push's close of an unmerged step is still a question.
+#[must_use]
+pub fn left_closed(
+    state: StepState,
+    closer: Option<&Closer>,
+    own_change: bool,
+    under_way: bool,
+) -> bool {
+    state == StepState::Merged
+        || (matches!(closer, Some(Closer::Change(_))) && (own_change || under_way))
+}
+
+/// The sync's line for an issue [`left_closed`] leaves closed: `closer` is
+/// the change that closed it, `-` when none did.
+#[must_use]
+pub fn left_closed_line(step: &str, issue: &str, closer: &str, state: StepState) -> String {
+    format!("differs {step} {issue} closed by {closer}, step is {state}: left closed")
 }
 
 /// Whether `why` is the question [`closed_early_question`] asks about
@@ -91,6 +116,7 @@ pub struct Plan {
     /// `(step, issue, wanted)` for open children whose status differs.
     pub repairs: Vec<(String, String, ChildStatus)>,
     /// `(step, issue, state)` for closed children whose step is not finished.
+    /// Under protocol 2 the CLI leaves those [`left_closed`] names closed.
     pub closed_early: Vec<(String, String, StepState)>,
     /// Plan and found issues that are no child yet.
     pub adopt: Vec<String>,
@@ -285,6 +311,24 @@ mod tests {
                 .children
                 .line(),
             "children 2 2 0 0 0 2"
+        );
+    }
+
+    #[test]
+    fn only_an_unmerged_steps_early_close_is_repaired() {
+        let change = Closer::Change("o/r#50".to_owned());
+        let person = Closer::Other(Some("alice".to_owned()));
+        for closer in [None, Some(&change), Some(&person)] {
+            assert!(left_closed(StepState::Merged, closer, false, false));
+        }
+        assert!(left_closed(StepState::Agreed, Some(&change), true, false));
+        assert!(left_closed(StepState::Doing, Some(&change), false, true));
+        assert!(!left_closed(StepState::Doing, Some(&change), false, false));
+        assert!(!left_closed(StepState::Doing, Some(&person), true, true));
+        assert!(!left_closed(StepState::Review, None, false, true));
+        assert_eq!(
+            left_closed_line("s1", "o/r#1", "o/r#50", StepState::Doing),
+            "differs s1 o/r#1 closed by o/r#50, step is doing: left closed"
         );
     }
 

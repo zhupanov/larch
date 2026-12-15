@@ -1014,6 +1014,7 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
             .clone()
             .or_else(|| request.squash_commit_sha.clone()),
         url: request.web_url.clone(),
+        global_id: Some(larch_core::gitlab::merge_request_global_id(request.id)),
         mergeable: mergeability(&request.detailed_merge_status),
         queue: false,
         merge_base: request.base_sha().map(str::to_owned),
