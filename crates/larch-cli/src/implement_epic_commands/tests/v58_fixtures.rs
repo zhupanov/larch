@@ -700,6 +700,12 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
                     false,
                 )),
             );
+            // #9176's probe is a new command: a protocol-1 session never runs it.
+            assert!(
+                !run.dir
+                    .join(crate::implement_epic_commands::reviewers::LOG)
+                    .exists()
+            );
         }
         let audit = world.scratch().join("audit");
         if record(

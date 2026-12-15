@@ -263,6 +263,12 @@ lanes or remove the readable credential source. See
 [Configuration and Permissions](../configuration-and-permissions.md) for the
 current launcher and authentication settings.
 
+`/implement-epic`'s reviewer probe (`larch implement-epic reviewers`) uses the
+same Codex home and Cursor credential session as `agent check-reviewers` and
+passes no `OPENAI_API_KEY` to any child. When a CLI is unavailable, its reason
+quotes at most one line of the CLI's output, with terminal codes removed and
+recognized secrets redacted, on stdout and in the run's `reviewers.log`.
+
 Rust-owned `cleanup run` removes stale session-cache and temporary entries by
 age and bounded nested-activity checks. `LARCH_CLEANUP_RETENTION_DAYS`
 controls the retention window. Before a sweep it protects directories named by
