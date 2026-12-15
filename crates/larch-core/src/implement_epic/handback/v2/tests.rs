@@ -491,6 +491,20 @@ mod handback_v2_tests {
             refused(&handback("agreed", &[("reviewers", "")])),
             "reviewers is blank: give it, or -"
         );
+        for verdict in ["agreed", "escalate"] {
+            assert_eq!(
+                refused(&handback(
+                    verdict,
+                    &[("left", ""), ("escalate", "infra ci down")]
+                )),
+                "left is blank: give it, or none",
+                "{verdict}"
+            );
+        }
+        assert_eq!(
+            refused(&handback("more", &[("left", ""), ("next", "first review")])),
+            "left is blank: give it, or none"
+        );
         assert!(
             refused(&handback("agreed", &[("step", "8")])).starts_with("the hand-back is for step")
         );

@@ -207,8 +207,10 @@ fn next(value: &str, verdict: Verdict) -> Result<Option<NextPhase>, String> {
 
 /// `left`: what of the issue the PRs leave undone; `none` or `-` for nothing.
 fn left(value: &str, verdict: Verdict) -> Result<Option<String>, String> {
-    if value == "none" || value == "-" {
-        return Ok(None);
+    match value {
+        "" => return Err("left is blank: give it, or none".to_owned()),
+        "none" | "-" => return Ok(None),
+        _ => {}
     }
     if matches!(verdict, Verdict::Escalate | Verdict::AlreadyDone) {
         return Err(format!(
