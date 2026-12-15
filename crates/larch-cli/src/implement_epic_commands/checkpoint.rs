@@ -1020,25 +1020,12 @@ pub async fn checkpoint_with(
             .unwrap_or("continuation none")
             .to_owned(),
     );
-    for (name, content) in [
+    let comments = [
         ("timeline", timeline_text),
         ("anomalies", run.read("anomalies.md")),
         ("costs", costs_text),
-    ] {
-        if content.is_empty() {
-            continue;
-        }
-        match write_comments(forge, &epic, name, &key, &content).await {
-            Err(why) => lines.push(format!("comment {name} refused {why}")),
-            // The loop driver's cut is recorded once its comment is written.
-            Ok(()) if name == "costs" => {
-                if let Some(Err(why)) = loop_row.as_ref().map(LoopRow::record) {
-                    lines.push(format!("{DRIVER_TSV} refused {why}"));
-                }
-            }
-            Ok(()) => {}
-        }
-    }
+    ];
+    lines.extend(post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await);
     lines.extend(sync_children(forge, run).await?);
     for step in run
         .table()?
@@ -1065,6 +1052,34 @@ pub async fn checkpoint_with(
         exit = EXIT_TRIPWIRE;
     }
     Ok(Outcome::with_code(lines, exit))
+}
+
+/// Write the checkpoint's comments, skipping empty ones. The loop driver's
+/// cut is recorded once the costs comment is written. Gives a line for each
+/// refusal.
+async fn post_comments(
+    forge: &dyn RunForge,
+    epic: &str,
+    key: &str,
+    comments: [(&str, String); 3],
+    loop_row: Option<&LoopRow>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (name, content) in comments {
+        if content.is_empty() {
+            continue;
+        }
+        match write_comments(forge, epic, name, key, &content).await {
+            Err(why) => lines.push(format!("comment {name} refused {why}")),
+            Ok(()) if name == "costs" => {
+                if let Some(Err(why)) = loop_row.map(LoopRow::record) {
+                    lines.push(format!("{DRIVER_TSV} refused {why}"));
+                }
+            }
+            Ok(()) => {}
+        }
+    }
+    lines
 }
 
 async fn plan_note(
