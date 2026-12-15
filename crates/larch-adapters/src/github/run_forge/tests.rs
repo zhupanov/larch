@@ -120,6 +120,42 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_job_log_github_refuses_is_none_and_any_other_failure_is_asked_again() {
+        let error = |kind, status: &str| {
+            GitHubActionsError::new(
+                kind,
+                format!("GitHub returned HTTP {status}; retry-after=none"),
+            )
+        };
+        for status in ["404 Not Found", "410 Gone"] {
+            assert!(job_log_refused(&error(
+                GitHubActionsErrorKind::Response,
+                status
+            )));
+        }
+        assert!(job_log_refused(&error(
+            GitHubActionsErrorKind::Authorization,
+            "403 Forbidden"
+        )));
+        assert!(!job_log_refused(&error(
+            GitHubActionsErrorKind::Authorization,
+            "401 Unauthorized"
+        )));
+        assert!(!job_log_refused(&error(
+            GitHubActionsErrorKind::Response,
+            "502 Bad Gateway"
+        )));
+        assert!(!job_log_refused(&error(
+            GitHubActionsErrorKind::RateLimited,
+            "403 Forbidden"
+        )));
+        assert!(!job_log_refused(&GitHubActionsError::new(
+            GitHubActionsErrorKind::Transport,
+            "offline"
+        )));
+    }
+
+    #[test]
     fn default_branch_runs_and_jobs_follow_the_stricter_rule() {
         let pushed = json!({"head_branch": "main", "event": "push", "run_attempt": 3});
         assert!(default_branch_run(&pushed, "main"));

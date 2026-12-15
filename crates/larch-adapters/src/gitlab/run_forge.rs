@@ -85,6 +85,15 @@ fn failure(error: &GitLabError) -> Failure {
     Failure::new(kind, error.to_string())
 }
 
+/// A job trace GitLab refuses to give: not found (erased or missing) or
+/// forbidden. Any other failed read is asked again.
+const fn trace_refused(error: &GitLabError) -> bool {
+    matches!(
+        error.kind(),
+        GitLabErrorKind::NotFoundOrNoAccess | GitLabErrorKind::NoPermission
+    )
+}
+
 fn other(detail: impl std::fmt::Display) -> Failure {
     Failure::new(FailureKind::Rejected, detail.to_string())
 }
@@ -788,11 +797,12 @@ impl<'a> GitLabRunForge<'a> {
 
     /// The checks of the default branch's own pipeline (protocol 2's
     /// `post-merge`, rule 3): its latest jobs, each failed one's `infra` set
-    /// by [`default_job_infra`] from its trace, then each failed bridge not
-    /// allowed to fail; and each job label's retries GitLab already lists.
+    /// by [`default_job_infra`] from its trace, then its bridges
+    /// ([`bridge_check`]); and each job label's retries GitLab already lists.
     ///
     /// # Errors
-    /// A failed read of the jobs or bridges.
+    /// A failed read of the jobs, a failed job's trace (one GitLab refuses
+    /// counts as none), or the bridges.
     pub async fn default_branch_checks(
         &self,
         project: &GitLabProjectPath,
@@ -818,11 +828,15 @@ impl<'a> GitLabRunForge<'a> {
         for job in &jobs {
             let mut check = job_check(job, false, &origin, project.as_str());
             if matches!(check.state, CheckState::Done(Conclusion::Failure)) {
-                let trace = self
+                let trace = match self
                     .client
                     .job_trace(project, job.id, self.cancellation)
                     .await
-                    .ok();
+                {
+                    Ok(trace) => Some(trace),
+                    Err(error) if trace_refused(&error) => None,
+                    Err(error) => return Err(failure(&error)),
+                };
                 check.infra = default_job_infra(job, trace.as_deref());
                 check.cause = if check.infra.is_some() {
                     None
@@ -1687,12 +1701,15 @@ impl GitLabRunForge<'_> {
         job: &str,
     ) -> Result<Option<String>, Failure> {
         let job = job.parse::<u64>().map_err(other)?;
-        let trace = self
+        match self
             .client
             .job_trace(&project(project_path)?, job, self.cancellation)
             .await
-            .map_err(|error| failure(&error))?;
-        Ok(gitlab_checkout_error(&trace))
+        {
+            Ok(trace) => Ok(gitlab_checkout_error(&trace)),
+            Err(error) if trace_refused(&error) => Ok(None),
+            Err(error) => Err(failure(&error)),
+        }
     }
 
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {

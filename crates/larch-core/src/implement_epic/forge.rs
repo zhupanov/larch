@@ -708,7 +708,8 @@ pub trait RunForge: Send + Sync {
     ) -> RunFuture<'a, Vec<ChangedFile>>;
     /// The repository-fetch error in a failed job's log (rule 6): GitLab's
     /// `get_sources` section, GitHub's checkout step, else any `fatal:`
-    /// line; `None` when there is none.
+    /// line; `None` when there is none, or when the forge refuses the log
+    /// (not found, gone, or forbidden).
     fn checkout_error<'a>(
         &'a self,
         project: &'a str,

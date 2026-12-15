@@ -10,8 +10,9 @@ use super::{
     collect_bounded_response,
 };
 use larch_core::{
-    DONE_PREFIX, GitHubCloseReason, GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX,
-    IssueCreateRequest, IssueMutationField, IssueMutationRequest, ProcessCancellation,
+    DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
+    GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
+    IssueMutationField, IssueMutationRequest, ProcessCancellation,
     epic_forge::EpicForge,
     forge::EpicChildRef,
     implement_epic::{
@@ -603,6 +604,18 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         infra,
         cause,
     }
+}
+
+/// A job log GitHub refuses to give: not found, gone (expired), or
+/// forbidden. Any other failed download is asked again.
+#[must_use]
+pub fn job_log_refused(error: &GitHubActionsError) -> bool {
+    matches!(
+        error.kind(),
+        GitHubActionsErrorKind::Response | GitHubActionsErrorKind::Authorization
+    ) && ["HTTP 403", "HTTP 404", "HTTP 410"]
+        .iter()
+        .any(|status| error.to_string().contains(status))
 }
 
 /// Map one commit status to a check.
@@ -1788,12 +1801,15 @@ impl GitHubRunForge<'_> {
         let id = job
             .parse::<u64>()
             .map_err(|error| failure(FailureKind::Rejected, error.to_string()))?;
-        let log = self
+        match self
             .service
             .download_job_log(&repository(project)?, id, self.cancellation)
             .await
-            .map_err(|error| failure(FailureKind::Other, error.to_string()))?;
-        Ok(github_checkout_error(&log))
+        {
+            Ok(log) => Ok(github_checkout_error(&log)),
+            Err(error) if job_log_refused(&error) => Ok(None),
+            Err(error) => Err(failure(FailureKind::Other, error.to_string())),
+        }
     }
 
     /// The gating CI is the check runs and statuses on the head; GitHub
