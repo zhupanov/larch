@@ -6,6 +6,7 @@
 //! directory gave or the list holds.
 
 use super::table::{WaitingKind, WaitingRow, one_line};
+use super::timeline::Answer;
 
 /// A timeline line to append to one step's `log.md` (`-` is the run's own log).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -140,7 +141,7 @@ pub fn settle(
 /// `: <answer>` only when the operator's answer was recorded.
 ///
 /// # Errors
-/// Names a ref that is not listed.
+/// Names a ref that is not listed, or a question's ref that is not `q<n>`.
 pub fn settle_recorded(
     rows: &mut Vec<WaitingRow>,
     reference: &str,
@@ -151,19 +152,24 @@ pub fn settle_recorded(
         .iter()
         .position(|row| row.reference == reference)
         .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
+    let question = match rows[index].kind {
+        WaitingKind::Question => Some(
+            question_number(reference)
+                .ok_or_else(|| format!("`{reference}` is not a question's `q<n>`"))?,
+        ),
+        _ => None,
+    };
     let row = rows.remove(index);
-    let logs = if row.kind == WaitingKind::Question {
-        let mut text = format!(
-            "{reference} holds {}",
-            super::operator_answers::holds_text(&row.holds)
-        );
-        if let Some(answer) = answer {
-            text.push_str(": ");
-            text.push_str(answer);
-        }
+    let logs = if let Some(question) = question {
+        let text = Answer {
+            question,
+            holds: row.holds.clone(),
+            lifts: None,
+            answer: answer.map(str::to_owned),
+        };
         vec![LogLine {
             step: row.holds.first().cloned().unwrap_or_else(|| "-".to_owned()),
-            line: log_line(now, "answer", &text),
+            line: log_line(now, "answer", &text.to_string()),
         }]
     } else {
         Vec::new()
@@ -173,6 +179,7 @@ pub fn settle_recorded(
 
 #[cfg(test)]
 mod tests {
+    use super::super::timeline::Form as _;
     use super::*;
 
     fn holds(items: &[&str]) -> Vec<String> {
@@ -274,6 +281,16 @@ mod tests {
         assert_eq!(
             logs[0].line,
             "- u answer: q2 holds s4,s5: Go ahead: merge it first."
+        );
+        let text = logs[0].line.strip_prefix("- u answer: ").expect("answer");
+        assert_eq!(
+            Answer::parse(text),
+            Some(Answer {
+                question: 2,
+                holds: holds(&["s4", "s5"]),
+                lifts: None,
+                answer: Some("Go ahead: merge it first.".to_owned()),
+            })
         );
         add(&mut rows, WaitingKind::Question, "", &[], "why?", "t", 2).expect("q");
         let (_, logs) = settle_recorded(&mut rows, "q3", None, "u").expect("q3");
