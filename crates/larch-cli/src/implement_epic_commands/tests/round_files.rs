@@ -794,7 +794,7 @@ mod round_files_tests {
                 .expect("table");
             let refused = post(&world.run, Some(&other)).expect_err("another PR");
             assert!(refused.contains(&first), "{refused}");
-            assert!(world.forge.state().changes[&other].comments.is_empty());
+            assert_eq!(world.forge.state().changes[&other].comments.len(), 0);
             for pr in [Some(first.as_str()), None] {
                 assert_eq!(
                     post(&world.run, pr).expect("posted"),
