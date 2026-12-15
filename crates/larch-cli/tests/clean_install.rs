@@ -1711,6 +1711,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "price",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-tripwire",
+        "implement-epic",
+        "tripwire",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-checkpoint",
         "implement-epic",
         "checkpoint",

@@ -691,7 +691,8 @@ pub fn end_loop(
     let own = loop_process(lookup, &SystemProcesses::new())?;
     // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
     let lines = if dir.join(ledger::LEDGER).exists() {
-        ledger::conclude(dir, &ledger::read_body, pace)?
+        let root = lookup("CLAUDE_PLUGIN_ROOT");
+        ledger::conclude(dir, &ledger::read_body, pace, root.as_deref())?
     } else {
         conclude(dir)?
     };
