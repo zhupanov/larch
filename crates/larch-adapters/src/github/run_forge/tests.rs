@@ -1187,6 +1187,45 @@ mod github_run_forge_tests {
         assert_eq!(refused.kind, FailureKind::Denied, "{refused}");
     }
 
+    fn comment_rows(first: u64, count: u64) -> Value {
+        Value::Array(
+            (first..first + count)
+                .map(|id| {
+                    json!({
+                        "id": id, "body": format!("c{id}"), "author_association": "NONE",
+                        "created_at": format!("2026-12-01T10:00:{:02}Z", id % 60),
+                        "user": {"login": "ann"},
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_comment_list_the_page_limit_would_cut_is_refused() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comments_past_the_page_limit());
+    }
+
+    /// Ten full pages: the page limit would cut the newest comments.
+    async fn comments_past_the_page_limit() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let route = "/repos/o/r/issues/5/comments";
+        let (service, log) = scripted(
+            (0..10)
+                .map(|page| ("GET", route, 200, comment_rows(page * 100 + 1, 100)))
+                .collect(),
+        );
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let refused = forge
+            .comments("o/r#5")
+            .await
+            .expect_err("a cut list is refused");
+        assert!(refused.detail.contains("more than 1000"), "{refused}");
+        assert_eq!(log.lock().expect("log").len(), 10);
+    }
+
     #[test]
     fn a_comment_is_read_and_deleted_by_id_on_the_epic_only() {
         crate::runtime::LarchRuntime::new()

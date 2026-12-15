@@ -722,8 +722,26 @@ impl<'a> GitHubRunForge<'a> {
         self.json(Method::Get, route, None).await
     }
 
-    /// Read every page of a list route (`per_page=100`).
+    /// Read every page of a list route (`per_page=100`), at most `PAGES`.
     async fn pages(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
+        Ok(self.paged(route, key).await?.0)
+    }
+
+    /// [`Self::pages`], refusing a list the page limit would cut: one whose
+    /// last page read, page `PAGES`, is full.
+    async fn pages_complete(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
+        let (items, cut) = self.paged(route, key).await?;
+        if cut {
+            return Err(failure(
+                FailureKind::Other,
+                format!("{route} holds more than {} rows", PAGES * 100),
+            ));
+        }
+        Ok(items)
+    }
+
+    /// The rows of up to `PAGES` pages, and whether the last was full.
+    async fn paged(&self, route: &str, key: Option<&str>) -> Result<(Vec<Value>, bool), Failure> {
         let separator = if route.contains('?') { '&' } else { '?' };
         let mut items = Vec::new();
         for page in 1..=PAGES {
@@ -735,10 +753,10 @@ impl<'a> GitHubRunForge<'a> {
             let full = batch.len() == 100;
             items.extend(batch);
             if !full {
-                break;
+                return Ok((items, false));
             }
         }
-        Ok(items)
+        Ok((items, true))
     }
 
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value, Failure> {
@@ -1463,8 +1481,9 @@ impl GitHubRunForge<'_> {
 
     async fn comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {
         let (repository, number) = parts(target)?;
+        // Comments come oldest first: a cut list would lose the newest.
         let comments = self
-            .pages(
+            .pages_complete(
                 &route(&repository, &format!("issues/{number}/comments")),
                 None,
             )
