@@ -7,6 +7,7 @@
 
 use super::{
     Outcome, Run, Verb,
+    cleaning::CLONES,
     ledger::{RUN_TSV, read_pairs},
     read_file,
     recording::RECORDED,
@@ -46,6 +47,17 @@ struct Source {
     dir: PathBuf,
     copies: usize,
     notes: Vec<String>,
+}
+
+/// A step's subdirectories that are never carried (rule 6): its worker
+/// clones and its bgjob process-control files.
+const NEVER_CARRIED_DIRS: [&str; 2] = [CLONES, "bgjob"];
+
+/// Whether a path in a step's directory goes through `NEVER_CARRIED_DIRS`.
+fn in_never_carried_dir(rel: &str) -> bool {
+    rel.split('/')
+        .next()
+        .is_some_and(|first| NEVER_CARRIED_DIRS.contains(&first))
 }
 
 fn refused(path: &Path, why: &str) -> String {
@@ -148,6 +160,9 @@ impl Plan<'_> {
             } else {
                 format!("{prefix}/{name}")
             };
+            if in_never_carried_dir(&rel) {
+                continue;
+            }
             let kind = fs::symlink_metadata(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?
                 .file_type();
@@ -219,7 +234,7 @@ impl Plan<'_> {
             if !recorded.contains(&path.step) {
                 return Err(refused(&step_dir, "the run records no such step"));
             }
-            if path.path.is_empty() {
+            if path.path.is_empty() || in_never_carried_dir(&path.path) {
                 continue;
             }
             let file = step_dir.join(&path.path);

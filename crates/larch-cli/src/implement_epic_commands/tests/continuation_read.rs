@@ -73,7 +73,14 @@ mod continuation_read_tests {
         for rel in ["fix.patch", "log.md", "a.txt", "sub/round-1.md", "kept.md"] {
             put(&s3, rel, rel);
         }
-        for rel in ["deadline", "landing.lock", ".tmp", "cli-usage.tsv"] {
+        for rel in [
+            "deadline",
+            "landing.lock",
+            ".tmp",
+            "cli-usage.tsv",
+            "clones/reviewer-1/src/x.rs",
+            "bgjob/ci-s3-1.daemon-status.env",
+        ] {
             put(&s3, rel, "never");
         }
         put(&r2.dir.join("steps/s3"), "kept.md", "own");
@@ -84,6 +91,7 @@ mod continuation_read_tests {
             &continuation(&[
                 format!("{}/r1/steps/s3", root.display()),
                 format!("{}/r1/steps/s3/nope.patch", root.display()),
+                format!("{}/r1/steps/s3/clones/reviewer-1/src/x.rs", root.display()),
                 format!("{}/r3/steps/s3", root.display()),
                 format!("{}/r9/steps/s3", root.display()),
             ]),
@@ -111,7 +119,14 @@ mod continuation_read_tests {
             fs::read_to_string(own.join("carried")).expect("carried"),
             "a.txt\nfix.patch\nlog.md\nsub/round-1.md\n"
         );
-        for rel in ["deadline", "landing.lock", ".tmp", "cli-usage.tsv"] {
+        for rel in [
+            "deadline",
+            "landing.lock",
+            ".tmp",
+            "cli-usage.tsv",
+            "clones",
+            "bgjob",
+        ] {
             assert!(!own.join(rel).exists(), "{rel}");
         }
         assert_eq!(
