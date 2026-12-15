@@ -948,7 +948,7 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
 pub fn reopen(args: &ReopenArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let step = args.person.as_deref().ok_or_else(|| {
-        "reopen needs --person <step>: a close by a PR's closing keyword is reopened by the checkpoint's sync, and a person's close needs the operator's word".to_owned()
+        "reopen needs --person <step>: under protocol 2 the checkpoint's sync leaves a step's own close by its PR closed and reopens any other PR's close, and a person's close needs the operator's word".to_owned()
     })?;
     with_forge(&run.epic(), async |forge, _| {
         reopen_issue(forge, &run, step).await
