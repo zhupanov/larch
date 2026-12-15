@@ -130,6 +130,20 @@ Under protocol 1 the costs comment, its row header, and its counts are exactly v
 - **Sums.** The tripwire's averages, the session's spend, and the price lines use the exact costs, so rounding a row never moves a trip.
 - **The audit.** `/audit-implement-epic` reads both forms by column name. A version-58 row's new columns read `-`, its cost the cents as written. An agents table lacking a column the audit reads is malformed.
 
+## The session row, checkpoints and drains
+
+Under protocol 2 (#9152) the costs comment also holds three tables after `table agents`. Under protocol 1 the comment and `checkpoint --late` are version 58's.
+
+- **`table session`.** Columns `session`, `first`, `last`, `skill`, `requests`, `over_200k`, `written_again`, `driver`, `agents`, `total`, `steps_finished`, `average_finished`, `steps_started`, `average_started`, `targets_counted`, `average_skills`, `note`. There are two rows: the session's, keyed `<key>.<n>`, and the loop driver's, keyed `<key>` with the note `loop driver` and `-` in its six step and average cells.
+  - `first` and `last` are the earliest `first` and latest `last` over the row's agents. `requests`, `over_200k`, and `written_again` (the agents' `rewrites`) are sums.
+  - `driver` is the session agent's cost on the session's row and the loop driver's cost on its own row. `total` is the row's sum, and `agents` is `total` less `driver`. All three are dollars with 4 decimals.
+  - The six step and average cells are the tripwire's `finished`, `started`, and `skills` figures at this checkpoint. Each is `-` where the tripwire prints `-`.
+  - `skill` is `-` for now.
+- **`table checkpoints`.** Columns `session`, `time`, `requests`, `context`, `dollars`, `finished`. Each checkpoint adds a line: the session agent's last request time (or the checkpoint's own time if it has none), its requests and last context, its cost so far, and the steps finished. The lines are thinned by their own `time`, not by when they were written. Two lines from the same second keep the later one. From the first line, a line is kept when it is 600 seconds or more after the last kept line, and the last line is always kept. These lines replace version 58's `driver` lines.
+- **`table drains`.** Columns `session`, `time`, `context`. The first checkpoint (or `context --driver`) that finds the session agent's context at or over `LARCH_IMPLEMENT_EPIC_DRIVER_CONTEXT` writes the run's `draining` record as `<time>\t<context>`, once. Later checkpoints leave it as it is. The drain line comes from that record and is never thinned. An empty record, as an older checkpoint wrote, gives no drain line.
+- **`checkpoint --note <text>`.** A note is one line with no tab and no `|`. Any other note is refused with exit 1, and nothing is written. The note becomes the session row's `note`, and a checkpoint without `--note` writes `-`. At done the session passes `--note 'epic closed'`.
+- **`checkpoint --late`.** Under protocol 2 it exits 1 and names `record-session`.
+
 ## Blocks in the epic
 
 Only bounded blocks live in the epic body. A checkpoint rewrites only these blocks, keeps every other byte, and proves the write keeps the shared description contract with `/epic`'s proposal block (`check_shared_description_write`, writer `ImplementEpic`).
