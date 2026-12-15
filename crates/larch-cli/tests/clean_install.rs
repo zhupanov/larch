@@ -1671,6 +1671,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "reopen",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-record-session",
+        "implement-epic",
+        "record-session",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-waiting-add",
         "implement-epic",
         "waiting-add",

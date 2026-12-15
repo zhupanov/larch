@@ -6570,6 +6570,15 @@ clean_install_test = "clean-install-implement-epic-reopen"
 
 [[commands]]
 domain = "implement-epic"
+verb = "record-session"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9152
+migration_issue = 9152
+clean_install_test = "clean-install-implement-epic-record-session"
+
+[[commands]]
+domain = "implement-epic"
 verb = "waiting-add"
 machine_stdout = false
 owner = "rust"
