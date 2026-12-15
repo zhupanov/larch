@@ -784,7 +784,10 @@ mod round_files_tests {
             );
             assert_eq!(fs::read(&table).expect("state"), before, "no table written");
             assert_eq!(world.forge.state().changes[&first].comments.len(), 1);
-            assert!(post(&world.run, Some("not a pr")).is_err());
+            assert_eq!(
+                post(&world.run, Some("not a pr")).expect_err("malformed"),
+                "`not a pr` is no PR reference"
+            );
             step.mr = vec![first.clone()];
             step.head = vec!["abcdef1".to_owned()];
             step.state = StepState::Review;
