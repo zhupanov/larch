@@ -110,6 +110,41 @@ mod rules_tests {
     }
 
     #[test]
+    fn a_setext_heading_ends_the_section() {
+        let first = rule("land first");
+        let second = rule("then merge");
+        for heading in ["Notes\n---", "Notes\nmore notes\n===  "] {
+            let body = format!("{}\n\n{heading}\n\n- done\n", section(&first));
+            let written = insert_entry(&body, &second).expect("insert");
+            assert_eq!(
+                written,
+                format!(
+                    "{}\n\n{}\n\n{heading}\n\n- done\n",
+                    section(&first),
+                    second.join("\n")
+                )
+            );
+            let after = format!(
+                "{}\n\n{heading}\n\n{}\n",
+                section(&first),
+                second.join("\n")
+            );
+            assert!(!holds(&after, &second).expect("after"));
+        }
+        // A rule break after a blank line or a quote is no underline.
+        for rest in ["\n---\n\nNotes\n", "---\nNotes\n"] {
+            let body = format!("{}\n{rest}", section(&first));
+            let written = insert_entry(&body, &second).expect("insert");
+            assert!(
+                written.ends_with(&format!("{}\n", second.join("\n"))),
+                "{written}"
+            );
+        }
+        assert!(is_underline("---") && is_underline("   =\t") && !is_underline("    ---"));
+        assert!(!is_underline("-=-") && !is_underline("- -") && !is_underline(""));
+    }
+
+    #[test]
     fn a_shorter_rule_that_begins_a_longer_one_is_no_match() {
         let short = rule("merge first");
         let long = rule("merge first\nthen land");
