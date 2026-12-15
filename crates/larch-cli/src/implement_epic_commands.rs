@@ -410,14 +410,21 @@ pub struct DeadlineArgs {
 
 #[derive(Args)]
 pub struct CheckWorkerArgs {
-    #[arg(long)]
-    file: PathBuf,
-    /// findings or answers.
+    /// The worker's file: findings and answers.
+    #[arg(long, conflicts_with_all = ["dir", "round"])]
+    file: Option<PathBuf>,
+    /// findings or answers; under protocol 2 also compiled.
     #[arg(long)]
     kind: String,
-    /// The claimed counts, comma-separated.
-    #[arg(long)]
-    counts: String,
+    /// The claimed counts, comma-separated: findings and answers.
+    #[arg(long, conflicts_with_all = ["dir", "round"])]
+    counts: Option<String>,
+    /// Protocol 2's compiled: the step directory, inside a run's `steps`.
+    #[arg(long, requires = "round")]
+    dir: Option<PathBuf>,
+    /// Protocol 2's compiled: the review round whose list to check.
+    #[arg(long, requires = "dir", value_parser = clap::value_parser!(u32).range(1..))]
+    round: Option<u32>,
 }
 
 #[derive(Args)]

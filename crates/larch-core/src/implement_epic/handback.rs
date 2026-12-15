@@ -8,6 +8,8 @@ use super::ops::{Op, RunLists, apply, remove};
 use super::table::{Review, StateTable, WaitingKind, WaitingRow, is_change_ref, is_sha};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod compiled;
+
 /// An owner's verdict.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Verdict {

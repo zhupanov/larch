@@ -270,21 +270,24 @@ pub fn finding_heading(line: &str) -> Option<(u32, bool)> {
 /// Whether a findings file is in its form.
 ///
 /// Its `## ` headings are numbered `## <i>. blocking: …` or
-/// `## <i>. not blocking: …` from 1 in order. A file with no heading lists
-/// nothing (an empty file, or a check's `settled:` and `later:` lines): it is
-/// in form only when each non-blank line is a `key: value` line whose key is
-/// a lowercase letter, then lowercase letters, digits, `_` or `-`, so free
-/// text never passes for a round with nothing to list.
+/// `## <i>. not blocking: …`, each number above the one before: a compiled
+/// list keeps its triage numbers and skips a dropped item's (#9187), and a
+/// check's new findings are numbered past the step's highest. A file with
+/// no heading lists nothing (an empty file, or a check's `settled:` and
+/// `later:` lines): it is in form only when each non-blank line is a
+/// `key: value` line whose key is a lowercase letter, then lowercase
+/// letters, digits, `_` or `-`, so free text never passes for a round with
+/// nothing to list.
 #[must_use]
 pub fn findings_in_form(text: &str) -> bool {
-    let mut expected = 1;
+    let mut last = 0;
     for line in text.lines().filter(|line| line.starts_with("## ")) {
-        if numbered_heading(line) != Some(expected) {
-            return false;
+        match numbered_heading(line) {
+            Some(number) if number > last => last = number,
+            _ => return false,
         }
-        expected += 1;
     }
-    expected > 1
+    last > 0
         || text
             .lines()
             .filter(|line| !line.trim().is_empty())
@@ -808,7 +811,12 @@ mod tests {
         assert!(!findings_in_form("No findings.\n"));
         assert!(!findings_in_form("Settled: 1\n"));
         assert!(!findings_in_form("note:x\n"));
-        assert!(!findings_in_form("## 2. blocking: a\n"));
+        assert!(findings_in_form(
+            "heads: abc\n## 1. blocking: a\n## 3. not blocking: c\n"
+        ));
+        assert!(!findings_in_form("## 0. blocking: a\n"));
+        assert!(!findings_in_form("## 2. blocking: a\n## 1. blocking: b\n"));
+        assert!(!findings_in_form("## 2. blocking: a\n## 2. blocking: b\n"));
         assert!(!findings_in_form("## Findings\n"));
         assert!(session_in_form("019ae1c2-session\n"));
         assert!(!session_in_form("none\n"));

@@ -12,7 +12,9 @@ use larch_core::implement_epic::{
     blocks, brief, chore, draft,
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
-    handback::{Verdict, WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
+    handback::{
+        Verdict, WorkerClaim, check_worker as check_counts, compiled, parse_owner, record_owner,
+    },
     ops::{ChildStatus, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
     table::{
@@ -867,14 +869,22 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
     Ok(())
 }
 
+/// `check-worker`: a worker's counts against its file, as version 58; under
+/// protocol 2 also `--kind compiled`, a round's compiled list against the
+/// tally (#9187).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
-    let text = if args.file.exists() {
-        read_file(&args.file)?
-    } else {
-        return Err(format!("{} does not exist", args.file.display()));
+    if let (Some(dir), Some(round)) = (&args.dir, args.round) {
+        return check_compiled(dir, round, &args.kind);
+    }
+    let (Some(file), Some(counts)) = (&args.file, &args.counts) else {
+        return Err("check-worker needs --file and --counts".to_owned());
     };
-    let counts: Vec<usize> = args
-        .counts
+    let text = if file.exists() {
+        read_file(file)?
+    } else {
+        return Err(format!("{} does not exist", file.display()));
+    };
+    let counts: Vec<usize> = counts
         .split(',')
         .map(|count| {
             count
@@ -893,10 +903,68 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
             disputed: *disputed,
             later: *later,
         },
-        _ => return Err("findings takes 2 counts and answers 3".to_owned()),
+        _ => return Err(KINDS.to_owned()),
     };
     check_counts(&text, claim)?;
     Ok(Outcome::ok(vec!["ok".to_owned()]))
+}
+
+/// The refusal of a kind protocol 1 does not know, as version 58 words it.
+const KINDS: &str = "findings takes 2 counts and answers 3";
+
+/// `check-worker --kind compiled --dir <step dir> --round <n>` (protocol 2):
+/// check `findings-<n>.md` against the tally of `settle`, then append the
+/// round's records to the step's log, each once. The run is the step
+/// directory's `<run>/steps/<step>`.
+fn check_compiled(dir: &Path, round: u32, kind: &str) -> Verb {
+    let no_step = || format!("{} is no step directory of a run", dir.display());
+    let step = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(no_step)?;
+    let run = dir
+        .parent()
+        .filter(|steps| steps.file_name().is_some_and(|name| name == "steps"))
+        .and_then(Path::parent)
+        .ok_or_else(no_step)?;
+    let run = Run::open(run).map_err(|_| no_step())?;
+    if run.protocol()? != 2 || kind != "compiled" {
+        return Err(KINDS.to_owned());
+    }
+    let compiled =
+        compiled::check(round, &settle_files(dir)?).map_err(|faults| faults.join("; "))?;
+    for note in &compiled.notes {
+        note_once(&run, step, note)?;
+    }
+    Ok(Outcome::ok(vec![format!(
+        "findings-{round}.md: {} blocking, {} not blocking",
+        compiled.blocking, compiled.not_blocking
+    )]))
+}
+
+/// Append `text` to the step's log as a `note`, unless a note of that text
+/// is there already: a round's records (`findings`, `panel`, `checked`) are
+/// written once.
+///
+/// # Errors
+/// Refuses a text that breaks its note form, and names a log that cannot be
+/// read or written.
+pub(super) fn note_once(run: &Run, step: &str, text: &str) -> Result<(), String> {
+    timeline::check(2, "note", text)?;
+    let path = run.step_dir(step)?.join("log.md");
+    let log = match fs::read_to_string(&path) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let (entries, _) = timeline::parse_timeline(&format!("### step\n{log}"));
+    if entries
+        .iter()
+        .any(|entry| entry.phase == "note" && entry.text == text)
+    {
+        return Ok(());
+    }
+    run.log(step, &waiting::log_line(&utc_now(), "note", text))
 }
 
 /// `round` as version 58: the next number, reserving nothing.
@@ -911,20 +979,23 @@ pub fn round(dir: &Path) -> Verb {
     ]))
 }
 
-/// `settle` (#9185): read the round's triage, findings and vote files in
-/// one scan of the step directory, then tally them.
-pub fn settle(args: &SettleArgs) -> Verb {
+/// The files `settle` reads, by name, in one scan of the step directory.
+fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
-    for entry in
-        fs::read_dir(&args.dir).map_err(|error| format!("{}: {error}", args.dir.display()))?
-    {
-        let entry = entry.map_err(|error| format!("{}: {error}", args.dir.display()))?;
+    for entry in fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
+        let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if tally::reads(&name) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
             files.insert(name, read_file(&entry.path())?);
         }
     }
-    tally::settle(args.round, &files)
+    Ok(files)
+}
+
+/// `settle` (#9185): read the round's triage, findings and vote files in
+/// one scan of the step directory, then tally them.
+pub fn settle(args: &SettleArgs) -> Verb {
+    tally::settle(args.round, &settle_files(&args.dir)?)
         .map(Outcome::ok)
         .map_err(|faults| faults.join("; "))
 }
