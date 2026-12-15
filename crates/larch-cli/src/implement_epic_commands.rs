@@ -425,7 +425,7 @@ const COMPILED_CONFLICTS: [&str; 9] = [
 #[derive(Args)]
 pub struct CheckWorkerArgs {
     /// The worker's file: findings and answers.
-    #[arg(long, conflicts_with_all = ["dir", "round"])]
+    #[arg(long, required_unless_present = "dir", conflicts_with_all = ["dir", "round"])]
     file: Option<PathBuf>,
     /// findings or answers; under protocol 2 also compiled.
     #[arg(long)]

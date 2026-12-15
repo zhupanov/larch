@@ -59,6 +59,14 @@ mod compiled_tests {
         }
     }
 
+    #[test]
+    fn file_is_required_without_dir_as_in_version_58() {
+        assert!(!parses(&["--kind", "findings", "--counts", "1,0"]));
+        assert!(parses(&[
+            "--kind", "findings", "--file", "f", "--counts", "1,0"
+        ]));
+    }
+
     fn write(dir: &Path, name: &str, text: &str) {
         fs::write(dir.join(name), text).expect("write");
     }

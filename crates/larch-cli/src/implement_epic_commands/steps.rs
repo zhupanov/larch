@@ -913,11 +913,11 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
 /// `--decisions` (#9182), and `--kind compiled` checks a round's compiled
 /// list against the tally (#9187).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
-    if let (Some(dir), Some(round)) = (&args.dir, args.round) {
-        return check_compiled(dir, round, &args.kind);
-    }
     let Some(file) = &args.file else {
-        return Err("check-worker needs --file".to_owned());
+        let (Some(dir), Some(round)) = (&args.dir, args.round) else {
+            unreachable!("clap requires --file unless --dir and --round are given");
+        };
+        return check_compiled(dir, round, &args.kind);
     };
     let protocol = match &args.run {
         Some(run) => Run::open(run)?.protocol()?,
