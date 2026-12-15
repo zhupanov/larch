@@ -1727,13 +1727,26 @@ pub fn park(run: &Run, steps: &[String]) -> Result<(), String> {
 pub fn continuation(args: &FileArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let text = read_file(&args.file)?;
-    let held = match (fs::canonicalize(&args.file), fs::canonicalize(&run.dir)) {
+    check_continuation_file(&run, &args.file, &text)?;
+    run.write("continue.md", &text)?;
+    Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
+}
+
+/// Check the continuation `text` of the file `file` as `continuation` does:
+/// by `run`'s protocol, held to the run when the file is in its directory.
+///
+/// # Errors
+/// Names the first fault.
+pub fn check_continuation_file(
+    run: &Run,
+    file: &Path,
+    text: &str,
+) -> Result<Vec<larch_core::implement_epic::continuation::Named>, String> {
+    let held = match (fs::canonicalize(file), fs::canonicalize(&run.dir)) {
         (Ok(file), Ok(dir)) => file.starts_with(dir),
         _ => false,
     };
-    check_continuation_for(&run, &text, held)?;
-    run.write("continue.md", &text)?;
-    Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
+    check_continuation_for(run, text, held)
 }
 
 /// Check a continuation as the run's protocol says: protocol 1's form, or

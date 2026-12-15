@@ -6,17 +6,20 @@
 //! `sessions` file and lines (see `looping.rs`).
 
 use super::{
+    Run,
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     looping::{loop_dir, take_answers},
     operator_answers::hold_ledger,
-    read_file, write_atomic,
+    read_file,
+    steps::check_continuation_file,
+    write_atomic,
 };
 use larch_core::implement_epic::{
     audit::{gather, parse_costs, to_cents},
     bindings::{Binding, next_session, transcript_id},
-    blocks,
+    blocks, continuation,
     cost::parse_dollars4,
     forge::Comment,
     ledger::{
@@ -333,7 +336,7 @@ pub fn choose_continuation(
 ) -> Result<String, String> {
     if let Some(path) = given {
         let text = read_file(path)?;
-        blocks::check_continuation(&text).map_err(|why| format!("{}: {why}", path.display()))?;
+        check_given(dir, path, &text, body).map_err(|why| format!("{}: {why}", path.display()))?;
         return Ok(path.display().to_string());
     }
     let Some(last) = rows.last() else {
@@ -352,6 +355,45 @@ pub fn choose_continuation(
         _ => false,
     };
     Ok(if taken { file } else { "epic".to_owned() })
+}
+
+/// A continuation given to the loop checked as protocol 2 checks it (#9168):
+/// one in a run directory beside the loop as `continuation` checks it in
+/// that run, by its protocol; any other by protocol 2's form and step
+/// paths, against the epic's state table.
+fn check_given(dir: &Path, path: &Path, text: &str, body: &str) -> Result<(), String> {
+    let root = dir
+        .parent()
+        .ok_or_else(|| format!("{} has no run root", dir.display()))?;
+    if let Some(run) = run_holding(dir, root, path) {
+        return check_continuation_file(&run, path, text).map(drop);
+    }
+    let mut roots = vec![root.display().to_string()];
+    if let Ok(canonical) = fs::canonicalize(root) {
+        roots.push(canonical.display().to_string());
+    }
+    let steps: Vec<String> = blocks::read_state(body, 2)?.map_or_else(Vec::new, |read| {
+        read.state
+            .table
+            .steps
+            .into_iter()
+            .map(|step| step.name)
+            .collect()
+    });
+    continuation::check(text, &roots, &steps).map(drop)
+}
+
+/// The run directory under `root`, other than the loop's `dir`, that holds
+/// `file`, if any.
+fn run_holding(dir: &Path, root: &Path, file: &Path) -> Option<Run> {
+    let root = fs::canonicalize(root).ok()?;
+    let file = fs::canonicalize(file).ok()?;
+    let first = file.strip_prefix(&root).ok()?.components().next()?;
+    let candidate = root.join(first);
+    if fs::canonicalize(dir).ok().as_ref() == Some(&candidate) || !candidate.is_dir() {
+        return None;
+    }
+    Run::open(&candidate).ok()
 }
 
 /// What the panel probe says for `loop-start`: the `panel` lines of the
@@ -623,7 +665,12 @@ fn check_files(handback: &SessionHandback, n: u32) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("session {n} handed back no {file}"));
     }
-    blocks::check_continuation(&read_file(path)?).map_err(|why| format!("{file}: {why}"))
+    let run = Run {
+        dir: PathBuf::from(&handback.run),
+    };
+    check_continuation_file(&run, path, &read_file(path)?)
+        .map(drop)
+        .map_err(|why| format!("{file}: {why}"))
 }
 
 /// Read session `n`'s hand-back in `dir`: version 58's key check, then its

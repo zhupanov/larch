@@ -649,6 +649,99 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
     }
 
+    /// Rule 2: a heading with no text under it.
+    const NO_TEXT: &str = "#### Where the run stands\n#### First\nx\n#### Instructions\nx\n";
+    /// Rule 3: a step's file not named by its whole path.
+    const BARE: &str = "#### Where the run stands\nx\n#### First\nCarry steps/s3/fix.patch.\n#### Instructions\nx\n";
+
+    /// Session 1 hands back `next` with `text` kept in its run, pinned to
+    /// `protocol`: the file and `loop-end`'s lines.
+    fn ended(kind: ForgeKind, text: &str, protocol: &str) -> (String, Vec<String>) {
+        let looped = Loop::new(kind);
+        let id = value(&looped.start(), "id").to_owned();
+        let run = looped.run(1, &id);
+        fs::write(run.join("protocol"), protocol).expect("protocol");
+        let file = run.join("continue.md");
+        fs::write(&file, text).expect("continuation");
+        looped.hand_back(1, "next", &run, &file.display().to_string(), "none");
+        (file.display().to_string(), looped.end())
+    }
+
+    /// A new loop's first start given `text`, kept in a run pinned to
+    /// `protocol`, or with none outside any run: the file and the start.
+    fn given(
+        kind: ForgeKind,
+        text: &str,
+        protocol: Option<&str>,
+    ) -> (String, Result<Vec<String>, String>) {
+        let looped = Loop::new(kind);
+        let dir = match protocol {
+            Some(protocol) => {
+                let printed = lines(start_run(&StartRunArgs {
+                    scratch: looped.scratch(),
+                    epic: looped.epic.to_owned(),
+                    session: 1,
+                    protocol: 2,
+                    transcript: Some(looped.transcript.clone()),
+                    session_id: None,
+                    loop_dir: None,
+                }));
+                let run = PathBuf::from(printed[0].strip_prefix("run ").expect("run line"));
+                fs::write(run.join("protocol"), protocol).expect("protocol");
+                run
+            }
+            None => looped.scratch(),
+        };
+        fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("given.md");
+        fs::write(&file, text).expect("given");
+        let started = looped.start_in(&looped.scratch(), Some("2"), &[], Some(&file));
+        (file.display().to_string(), started)
+    }
+
+    /// #9168: `loop-end` and a given continuation are checked as
+    /// `continuation` checks them. Protocol 2 refuses a heading with no text
+    /// and a bare step path; protocol 1 keeps version 58's check.
+    #[test]
+    fn continuations_are_checked_by_the_runs_protocol() {
+        for kind in KINDS {
+            for (text, why) in [
+                (NO_TEXT, "`#### Where the run stands` has no text under it"),
+                (BARE, "steps/s3/fix.patch"),
+            ] {
+                let (file, printed) = ended(kind, text, "2\n");
+                assert!(
+                    printed[0].starts_with(&format!("start\tbroken\t{file}: "))
+                        && printed[0].contains(why),
+                    "{printed:?}"
+                );
+                for protocol in [Some("2\n"), None] {
+                    let (file, started) = given(kind, text, protocol);
+                    let refused = started.expect_err("refused");
+                    assert!(
+                        refused.starts_with(&format!("{file}: ")) && refused.contains(why),
+                        "{refused}"
+                    );
+                }
+
+                let today = blocks::check_continuation(text);
+                let (file, printed) = ended(kind, text, "1\n");
+                assert_eq!(
+                    printed[0],
+                    match &today {
+                        Ok(()) => format!("start\t{file}"),
+                        Err(why) => format!("start\tbroken\t{file}: {why}"),
+                    }
+                );
+                let (file, started) = given(kind, text, Some("1\n"));
+                match &today {
+                    Ok(()) => assert_eq!(value(&started.expect("start"), "continuation"), file),
+                    Err(why) => assert_eq!(started, Err(format!("{file}: {why}"))),
+                }
+            }
+        }
+    }
+
     /// A blocked session whose last checkpoint failed: the epic never got
     /// its continuation.
     fn blocked_unwritten(looped: &Loop) -> PathBuf {
