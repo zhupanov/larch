@@ -242,6 +242,10 @@ pub struct ChangeRequest {
     pub draft: bool,
     pub merge_commit: Option<String>,
     pub url: String,
+    /// The forge's global id of the change, the form that names it as an
+    /// issue's closer: GitLab's `gid://gitlab/MergeRequest/<id>`; `None` on
+    /// GitHub, whose closer is the change's `url`.
+    pub global_id: Option<String>,
     pub mergeable: Mergeability,
     /// The base branch merges through a merge queue or train.
     pub queue: bool,

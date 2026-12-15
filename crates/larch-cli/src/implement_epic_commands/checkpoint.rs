@@ -5,7 +5,7 @@ use super::{
     CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
-    locks::{EpicLocks, hold, lock_dir, unlock, write_line},
+    locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
     read_file,
     steps::{add_question, epic_and_children, park, post_comment_once, step_op},
     watching::{
@@ -22,11 +22,13 @@ use larch_core::implement_epic::{
     },
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
+    landing::lock_pid,
     ops::{Op, shared_status},
     scheduler::waiting_line,
     settings::{Settings, limits},
     sync::{self, Child},
-    table::{StepState, WaitingKind, project_of},
+    table::{Step, StepState, WaitingKind, project_of},
+    timeline::Holder,
     utc_now, waiting,
 };
 use std::collections::BTreeMap;
@@ -723,13 +725,35 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
             Err(why) => lines.push(format!("differs {step} {issue} not repaired: {why}")),
         }
     }
+    let protocol = run.protocol()?;
     for (step, issue, state) in &plan.closed_early {
-        lines.push(format!("differs {step} {issue} closed, step is {state}"));
-        match forge
+        let closer = forge
             .closed_by(issue)
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        if protocol == 2
+            && let Some(row) = table.get(step)
         {
+            let change = match &closer {
+                Some(Closer::Change(pr)) => Some(pr.as_str()),
+                _ => None,
+            };
+            let own = match change {
+                Some(pr) => own_change(forge, row, pr).await,
+                None => false,
+            };
+            if sync::left_closed(*state, closer.as_ref(), own, under_way(run, step)?) {
+                lines.push(sync::left_closed_line(
+                    step,
+                    issue,
+                    change.unwrap_or("-"),
+                    *state,
+                ));
+                continue;
+            }
+        }
+        lines.push(format!("differs {step} {issue} closed, step is {state}"));
+        match closer {
             Some(Closer::Change(pr)) => {
                 let text = format!(
                     "Reopened: {pr} closed this issue through a closing keyword, but step `{step}` of the epic is {state}."
@@ -779,6 +803,47 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
     );
     lines.push(plan.children.line());
     Ok(lines)
+}
+
+/// Whether `closer`, the change that closed an issue, is one of `step`'s PRs
+/// and merged: the closer is the PR's reference, its page, or its global id.
+/// A PR the forge can't read is not the closer.
+async fn own_change(forge: &dyn RunForge, step: &Step, closer: &str) -> bool {
+    for pr in &step.mr {
+        if let Ok(change) = forge.read_change(pr).await
+            && change.state == ChangeState::Merged
+            && (change.reference == closer
+                || change.url == closer
+                || change.global_id.as_deref() == Some(closer))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `step`'s owner or a landing of it is under way: the step is on
+/// the run's `running` list, or a live process holds the step's
+/// `landing.lock` or a project's landing lock naming the step of this epic.
+fn under_way(run: &Run, step: &str) -> Result<bool, String> {
+    if run.lists().running.iter().any(|name| name == step) {
+        return Ok(true);
+    }
+    let epic = run.epic();
+    let ours = |path: &std::path::Path| {
+        let line = std::fs::read_to_string(path).unwrap_or_default();
+        Holder::of_lock_line(&line).is_some_and(|holder| holder.step == step && holder.epic == epic)
+            && lock_pid(&line).is_some_and(alive)
+    };
+    if ours(&run.dir.join("steps").join(step).join("landing.lock")) {
+        return Ok(true);
+    }
+    let dir = lock_dir(&Run::settings()?, &run.dir);
+    Ok(std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_name().to_string_lossy().ends_with(".lock") && ours(&entry.path())
+        })
+    }))
 }
 
 /// Record that the forge refused found `issue` as a child for its limit of
