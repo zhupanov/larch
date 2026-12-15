@@ -30,7 +30,7 @@ mod round_post_tests {
         json!({
             "id": 11,
             "node_id": "C_11",
-            "url": "https://api.github.com/repos/o/r/issues/comments/11",
+            "url": "https://example.test/repos/o/r/issues/comments/11",
             "html_url": URL,
             "body": body,
             "user": issue["user"],
