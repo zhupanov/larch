@@ -85,7 +85,12 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             None
         };
         let slug = epic.replace(['/', '#', '&', '!'], "-");
+        // The run's paths are real, so larch's symlinked-ancestor guards
+        // pass every path the run prints or fills into a brief.
         let parent = args.scratch.join("implement-epic");
+        std::fs::create_dir_all(&parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+        let parent = super::real_dir(&parent)?;
         let (key, dir) = if let Some(id) = &args.session_id {
             if args.protocol != 2 || !ledger::is_session_id(id) {
                 return Err(format!(

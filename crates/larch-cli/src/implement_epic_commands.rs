@@ -962,7 +962,7 @@ impl Run {
             return Err(format!("{} is no run directory", dir.display()));
         }
         Ok(Self {
-            dir: dir.to_path_buf(),
+            dir: real_dir(dir)?,
         })
     }
 
@@ -1070,7 +1070,8 @@ impl Run {
         self.write("running", &render_list(&lists.running))
     }
 
-    /// The step's directory, created on demand.
+    /// The step's directory, created on demand, as its real path: a step
+    /// directory linked in from an earlier run is the directory it names.
     ///
     /// # Errors
     /// Refuses an unsafe step name.
@@ -1080,7 +1081,7 @@ impl Run {
         }
         let dir = self.dir.join("steps").join(step);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        Ok(dir)
+        real_dir(&dir)
     }
 
     /// Append one line to a step's `log.md`, or the run's own `log.md` for `-`.
@@ -1129,6 +1130,15 @@ impl Run {
 }
 
 pub use crate::implement_commands::write_atomic;
+
+/// A directory's real path, with no symlinked ancestor: on macOS `/var` is a
+/// link to `/private/var`, and larch's path guards refuse a linked ancestor.
+///
+/// # Errors
+/// Names the directory that could not be resolved.
+pub fn real_dir(dir: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(dir).map_err(|error| format!("{}: {error}", dir.display()))
+}
 
 /// The names of the entries in `dir`, or none when it cannot be read.
 #[must_use]
