@@ -443,6 +443,13 @@ pub struct GitLabPipeline {
     pub duration: Option<u64>,
     #[serde(default)]
     pub web_url: Option<String>,
+    /// What started the pipeline, such as `push` or `merge_request_event`.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Whether the pipeline runs for a tag; GitLab gives it on a single
+    /// pipeline's read, not always in a list.
+    #[serde(default)]
+    pub tag: Option<bool>,
 }
 
 fn null_as_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {

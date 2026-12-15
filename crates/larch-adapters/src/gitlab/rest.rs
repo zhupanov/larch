@@ -1292,6 +1292,26 @@ impl GitLabClient {
         .await
     }
 
+    /// `GET projects/:id/pipelines?sha=&ref=`: a commit's pipelines on one
+    /// ref, a branch's or a tag's of the same name.
+    ///
+    /// # Errors
+    /// Returns a typed error.
+    pub async fn pipelines_for_sha_on_ref(
+        &self,
+        project: &GitLabProjectPath,
+        sha: &str,
+        git_ref: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<GitLabPipeline>, GitLabError> {
+        self.get_paged(
+            &["projects", project.as_str(), "pipelines"],
+            &[("sha", sha), ("ref", git_ref)],
+            cancellation,
+        )
+        .await
+    }
+
     /// `GET projects/:id/pipelines/:pid`.
     ///
     /// # Errors

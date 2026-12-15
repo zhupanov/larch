@@ -24,7 +24,7 @@ use larch_core::{
         GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
         GitLabPipeline, GitLabProjectPath, GitLabReference, GitLabSquashOption, GitLabState,
         GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemUpdate,
-        classify_failure_reason,
+        branch_pipeline, classify_failure_reason, default_branch_candidates,
     },
     implement_epic::{
         blocks::parts::comment_number,
@@ -694,6 +694,36 @@ impl<'a> GitLabRunForge<'a> {
             return Ok(Vec::new());
         };
         self.job_checks(project, pipeline.id).await
+    }
+
+    /// The default branch's own pipeline of `sha` (protocol 2's
+    /// `post-merge`): of the commit's pipelines on `branch`, none started by
+    /// a merge request, the newest whose own read says it is no tag's.
+    ///
+    /// # Errors
+    /// A failed read.
+    pub async fn default_branch_pipeline(
+        &self,
+        project: &GitLabProjectPath,
+        sha: &str,
+        branch: &str,
+    ) -> Result<Option<GitLabPipeline>, Failure> {
+        let listed = self
+            .client
+            .pipelines_for_sha_on_ref(project, sha, branch, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        for id in default_branch_candidates(&listed, branch) {
+            let pipeline = self
+                .client
+                .pipeline(project, id, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?;
+            if branch_pipeline(&pipeline) {
+                return Ok(Some(pipeline));
+            }
+        }
+        Ok(None)
     }
 
     /// A pipeline's jobs as checks, failures infrastructure-classified.
