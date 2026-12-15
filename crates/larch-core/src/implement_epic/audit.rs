@@ -23,8 +23,8 @@ pub mod report;
 
 use super::blocks::{COMMENT_NAMES, parse_comment, parse_marker};
 use super::cost::{
-    ROWS_HEADER, TripLine, parse_context_line, parse_prices_read_line, parse_transcript_line,
-    parse_trip_line,
+    AGENTS_HEADER, AGENTS_TABLE, ROWS_HEADER, TripLine, parse_context_line, parse_dollars4,
+    parse_prices_read_line, parse_transcript_line, parse_trip_line,
 };
 use super::forge::Comment;
 use super::table::one_line;
@@ -251,7 +251,8 @@ pub fn parse_anomalies(text: &str) -> (Vec<Anomaly>, Vec<String>) {
     (entries, bad)
 }
 
-/// One agent row of a costs block.
+/// One agent row of a costs block, from version 58's rows or protocol 2's
+/// `table agents`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CostRow {
     /// `<session key>` for the loop driver, `<session key>.<n>` for the session's agents.
@@ -261,8 +262,26 @@ pub struct CostRow {
     pub requests: u64,
     pub first: String,
     pub last: String,
-    pub cents: u64,
+    /// Ten-thousandths of a dollar: a version-58 row's cents as written, times 100.
+    pub cost: u64,
     pub description: String,
+    /// Every column of the agents table by name, as written; a column the
+    /// row's form lacks reads `-` (unknown).
+    pub columns: BTreeMap<String, String>,
+}
+
+impl CostRow {
+    /// A column by its header name; `-` when the row's form has none.
+    #[must_use]
+    pub fn column(&self, name: &str) -> &str {
+        self.columns.get(name).map_or("-", String::as_str)
+    }
+}
+
+/// Ten-thousandths of a dollar as cents, rounded half up.
+#[must_use]
+pub const fn to_cents(cost: u64) -> u64 {
+    cost.saturating_add(50) / 100
 }
 
 /// One driver line: `driver <last> <requests> <tokens> <dollars> <finished>`.
@@ -292,23 +311,71 @@ pub struct Costs {
     pub prices_read: Option<String>,
 }
 
-fn parse_row(line: &str) -> Option<CostRow> {
+/// The columns both row forms carry that the audit reads.
+const REQUIRED: [&str; 8] = [
+    "key",
+    "item",
+    "role",
+    "requests",
+    "first",
+    "last",
+    "cost",
+    "description",
+];
+
+/// Columns that hold a whole number in every row that has them.
+const NUMBERS: [&str; 16] = [
+    "requests",
+    "over_200k",
+    "peak",
+    "input",
+    "output",
+    "cache_read",
+    "write_5m",
+    "write_1h",
+    "rewrites",
+    "starts",
+    "notices",
+    "rewritten",
+    "to_150k",
+    "to_200k",
+    "to_250k",
+    "past_250k",
+];
+
+/// Read one row against `header`'s columns. Version 58's rows (`old`) carry
+/// their cost in cents; protocol 2's in dollars to 4 places.
+fn parse_row(header: &[&str], line: &str, old: bool) -> Option<CostRow> {
     let cells: Vec<&str> = line.split('\t').collect();
-    if cells.len() != ROWS_HEADER.split('\t').count() {
+    if cells.len() != header.len() {
         return None;
     }
-    for cell in &cells[3..14] {
-        cell.parse::<u64>().ok()?;
+    let mut columns: BTreeMap<String, String> = AGENTS_HEADER
+        .split('\t')
+        .map(|name| (name.to_owned(), "-".to_owned()))
+        .collect();
+    for (name, cell) in header.iter().zip(&cells) {
+        if NUMBERS.contains(name) {
+            cell.parse::<u64>().ok()?;
+        }
+        columns.insert((*name).to_owned(), (*cell).to_owned());
     }
+    let cell = |name: &str| columns.get(name).cloned().unwrap_or_default();
+    let cost = if old {
+        super::settings::parse_dollars(&cell("cost"))?.checked_mul(100)?
+    } else {
+        parse_dollars4(&cell("cost"))?
+    };
     Some(CostRow {
-        key: cells[0].to_owned(),
-        item: cells[1].to_owned(),
-        role: cells[2].to_owned(),
-        requests: cells[3].parse().ok()?,
-        first: cells[14].to_owned(),
-        last: cells[15].to_owned(),
-        cents: super::settings::parse_dollars(cells[16])?,
-        description: cells[17].to_owned(),
+        key: cell("key"),
+        item: cell("item"),
+        role: cell("role"),
+        requests: cell("requests").parse().ok()?,
+        first: cell("first"),
+        last: cell("last"),
+        cost,
+        description: cell("description"),
+        columns,
     })
 }
 
@@ -328,38 +395,89 @@ fn parse_driver(line: &str) -> Option<DriverLine> {
 /// The price lines a checkpoint writes after the tripwire line's siblings.
 const PRICE_PREFIXES: [&str; 4] = ["spend ", "finished ", "started ", "skills "];
 
-/// Parse a joined costs block.
+/// Parse a joined costs block, version 58's or protocol 2's.
+///
+/// Version 58's first line is its agent rows' header. Protocol 2's parts are
+/// separated by blank lines: a table part (`table <name>`, a header, rows) is
+/// found by name and read by column name, and every other part is one tagged
+/// line. A table or column the reader doesn't know is skipped.
 ///
 /// # Errors
-/// Refuses a block whose first line is not the agent rows' header.
+/// Refuses a block in neither form, and an agents table lacking a column
+/// the audit reads.
 pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
     let mut lines = text.lines();
-    if lines.next().map(str::trim_end) != Some(ROWS_HEADER) {
-        return Err("the first line is not the agent rows' header".to_owned());
+    let first = lines.next().map(str::trim_end);
+    if first == Some(ROWS_HEADER) {
+        let header: Vec<&str> = ROWS_HEADER.split('\t').collect();
+        let mut costs = Costs::default();
+        let mut bad = Vec::new();
+        for line in lines {
+            match parse_row(&header, line, true) {
+                Some(row) => costs.rows.push(row),
+                None => tagged_line(line, &mut costs, &mut bad),
+            }
+        }
+        return Ok((costs, bad));
     }
     let mut costs = Costs::default();
     let mut bad = Vec::new();
-    for line in lines {
-        if line.trim().is_empty() || PRICE_PREFIXES.iter().any(|p| line.starts_with(p)) {
+    let mut agents = false;
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(name) = line.trim_end().strip_prefix("table ") else {
+            tagged_line(line, &mut costs, &mut bad);
+            continue;
+        };
+        let mut part = Vec::new();
+        while let Some(next) = lines.next_if(|next| !next.trim().is_empty()) {
+            part.push(next);
+        }
+        if format!("table {name}") != AGENTS_TABLE {
             continue;
         }
-        if let Some(row) = parse_row(line) {
-            costs.rows.push(row);
-        } else if let Some(driver) = parse_driver(line) {
-            costs.driver.push(driver);
-        } else if let Some(context) = parse_context_line(line) {
-            costs.context = Some(context);
-        } else if let Some(trip) = parse_trip_line(line) {
-            costs.tripwire = Some(trip);
-        } else if let Some(id) = parse_transcript_line(line) {
-            costs.transcript = Some(id.to_owned());
-        } else if let Some(date) = parse_prices_read_line(line) {
-            costs.prices_read = Some(date);
-        } else {
-            bad.push(line.to_owned());
+        agents = true;
+        let header: Vec<&str> = part
+            .first()
+            .map_or_default(|line| line.split('\t').collect());
+        if let Some(missing) = REQUIRED.iter().find(|name| !header.contains(name)) {
+            return Err(format!("the agents table has no `{missing}` column"));
+        }
+        for row in part.iter().skip(1) {
+            match parse_row(&header, row, false) {
+                Some(row) => costs.rows.push(row),
+                None => bad.push((*row).to_owned()),
+            }
         }
     }
+    if !agents {
+        return Err(
+            "the first line is not version 58's agent rows' header, and no `table agents` part is there"
+                .to_owned(),
+        );
+    }
     Ok((costs, bad))
+}
+
+/// Read one line outside the agent rows: a driver, context, tripwire,
+/// transcript, or prices line; any other is bad.
+fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
+    if line.trim().is_empty() || PRICE_PREFIXES.iter().any(|p| line.starts_with(p)) {
+        return;
+    }
+    if let Some(driver) = parse_driver(line) {
+        costs.driver.push(driver);
+    } else if let Some(context) = parse_context_line(line) {
+        costs.context = Some(context);
+    } else if let Some(trip) = parse_trip_line(line) {
+        costs.tripwire = Some(trip);
+    } else if let Some(id) = parse_transcript_line(line) {
+        costs.transcript = Some(id.to_owned());
+    } else if let Some(date) = parse_prices_read_line(line) {
+        costs.prices_read = Some(date);
+    } else {
+        bad.push(line.to_owned());
+    }
 }
 
 /// One session's blocks, read.
