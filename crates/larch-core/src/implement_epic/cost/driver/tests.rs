@@ -205,6 +205,60 @@ mod driver_tests {
         assert_eq!(again.row.requests, 2);
     }
 
+    /// A recorded cut priced again after a later session's cut counts what
+    /// it counted: its own interval, and only the untimed requests it
+    /// recorded, not those a later session counted.
+    #[test]
+    fn a_recorded_cut_prices_again_as_it_counted() {
+        let lines = [
+            prompt("/implement-epic", "2026-01-01T00:00:00Z"),
+            request("d1", HAIKU, Some("2026-01-01T00:01:00Z")),
+            request("u1", HAIKU, None),
+            request("d5", HAIKU, Some("2026-01-01T00:05:00Z")),
+            request("u2", HAIKU, None),
+        ];
+        let launched = Some(at("2026-01-01T00:00:01Z"));
+        let first = interval(
+            &lines[..3].join("\n"),
+            launched,
+            &span(&[], "L", "S1", at("2026-01-01T00:02:00Z")),
+            &table(),
+        )
+        .expect("first");
+        let cut = |session, id: &str, from, to, untimed| Cut {
+            session,
+            id: id.to_owned(),
+            loop_id: "L".to_owned(),
+            from,
+            to: at(to),
+            untimed,
+        };
+        let own = cut(1, "S1", first.from, "2026-01-01T00:02:00Z", first.untimed);
+        let text = lines.join("\n");
+        let second = interval(
+            &text,
+            launched,
+            &span(
+                std::slice::from_ref(&own),
+                "L",
+                "S2",
+                at("2026-01-01T00:06:00Z"),
+            ),
+            &table(),
+        )
+        .expect("second");
+        assert_eq!(second.untimed, ["u2"]);
+        let cuts = [
+            own.clone(),
+            cut(2, "S2", second.from, "2026-01-01T00:06:00Z", second.untimed),
+        ];
+        let again =
+            interval(&text, launched, &recorded_span(&cuts, &own), &table()).expect("again");
+        assert_eq!(ids(&again), (2, "d1".to_owned(), "u1".to_owned()));
+        assert_eq!(again.from, own.from);
+        assert_eq!(again.untimed, ["u1"]);
+    }
+
     /// Acceptance 7: a second loop in the same transcript begins at its own
     /// first launch's prompt, and another loop's cuts are not its own.
     #[test]

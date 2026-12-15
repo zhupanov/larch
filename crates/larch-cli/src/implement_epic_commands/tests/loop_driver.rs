@@ -466,6 +466,35 @@ mod loop_driver_tests {
         }
     }
 
+    /// A session that checkpointed, recorded late after the next session's
+    /// cut, keeps what its last checkpoint counted: the two loop rows still
+    /// hold every request once, and `driver.tsv` stays as it was.
+    #[test]
+    fn a_late_record_after_its_own_cut_keeps_its_span_on_both_forges() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind, 2, &[0, 1]);
+            fixture.write_driver(&driver_lines(&[2, 11]));
+            fixture.session_agent(0, "2026-01-01T00:03:00Z");
+            fixture.checkpointed(0, "2026-01-01T00:05:00Z");
+            let checkpointed = interval(&fixture.costs(&fixture.epic, IDS[0]));
+            fixture.checkpointed(1, "2026-01-01T00:15:00Z");
+            let cuts = fixture.cuts();
+            record_late(&fixture, 0);
+            let first = fixture.costs(&fixture.epic, IDS[0]);
+            let second = fixture.costs(&fixture.epic, IDS[1]);
+            assert_eq!(requests(&first, IDS[0]), 1, "{first}");
+            assert_eq!(loop_cell(&first, IDS[0], "first_id").as_deref(), Some("d2"));
+            assert_eq!(interval(&first), checkpointed, "{first}");
+            assert!(first.contains("recorded-late "), "{first}");
+            assert_eq!(requests(&second, IDS[1]), 1, "{second}");
+            assert_eq!(
+                loop_cell(&second, IDS[1], "first_id").as_deref(),
+                Some("d11")
+            );
+            assert_eq!(fixture.cuts(), cuts);
+        }
+    }
+
     /// Acceptance 6: a checkpoint whose costs comment write fails leaves
     /// `driver.tsv` unchanged, and the next checkpoint covers both spans.
     #[test]

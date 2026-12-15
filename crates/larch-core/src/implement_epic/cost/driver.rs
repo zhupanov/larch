@@ -189,6 +189,9 @@ pub struct Span {
     pub to: i64,
     /// Untimed request ids other sessions of the loop already counted.
     pub counted: BTreeSet<String>,
+    /// When set, the only untimed request ids it counts: a recorded cut
+    /// priced again.
+    pub only: Option<BTreeSet<String>>,
 }
 
 /// The span of session `id` of loop `loop_id` up to `to`: from the latest
@@ -205,6 +208,26 @@ pub fn span(cuts: &[Cut], loop_id: &str, id: &str, to: i64) -> Span {
         counted: others()
             .flat_map(|cut| cut.untimed.iter().cloned())
             .collect(),
+        only: None,
+    }
+}
+
+/// The span of a session's recorded cut `own`, as its last checkpoint
+/// counted it.
+///
+/// It runs from the latest `to` of the loop's other cuts that end before
+/// it to its own `to`, and counts only the untimed requests it recorded.
+#[must_use]
+pub fn recorded_span(cuts: &[Cut], own: &Cut) -> Span {
+    Span {
+        after: cuts
+            .iter()
+            .filter(|cut| cut.loop_id == own.loop_id && cut.id != own.id && cut.to < own.to)
+            .map(|cut| cut.to)
+            .max(),
+        to: own.to,
+        counted: BTreeSet::new(),
+        only: Some(own.untimed.iter().cloned().collect()),
     }
 }
 
@@ -263,6 +286,13 @@ pub fn interval(
         .filter(|request| match millis(&request.time) {
             Some(time) => inside(time),
             None if span.counted.contains(&request.id) => false,
+            None if span
+                .only
+                .as_ref()
+                .is_some_and(|only| !only.contains(&request.id)) =>
+            {
+                false
+            }
             None => {
                 untimed.push(request.id.clone());
                 true

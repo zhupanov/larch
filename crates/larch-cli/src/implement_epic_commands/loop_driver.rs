@@ -16,8 +16,8 @@ use larch_core::implement_epic::{
     cost::{
         AgentRow, Driver, Pricing,
         driver::{
-            self, Cut, DRIVER_TSV, NO_LOOP, NO_TRANSCRIPT, counted_in, interval_line, millis,
-            parse_cuts, render_cuts,
+            self, Cut, DRIVER_TSV, NO_LOOP, NO_TRANSCRIPT, Span, counted_in, interval_line, millis,
+            parse_cuts, recorded_span, render_cuts,
         },
     },
 };
@@ -30,11 +30,12 @@ use std::{
 #[derive(Clone, Debug)]
 pub enum LoopRow {
     /// Priced over the session's interval: its row, its `driver-interval`
-    /// line, and the cut to record once the costs comment is written.
+    /// line, and the cut to record once the costs comment is written (none
+    /// when its recorded cut stands).
     Priced {
         row: Box<AgentRow>,
         line: String,
-        cut: Cut,
+        cut: Option<Cut>,
         dir: PathBuf,
     },
     /// Not priced here: the row's note.
@@ -70,12 +71,17 @@ impl LoopRow {
     }
 
     /// Record the session's cut in its loop's `driver.tsv`, replaced whole;
-    /// an unpriced row records nothing.
+    /// an unpriced row, or one whose recorded cut stands, records nothing.
     ///
     /// # Errors
     /// Fails on a malformed `driver.tsv` or a file error.
     pub fn record(&self) -> Result<(), String> {
-        let Self::Priced { cut, dir, .. } = self else {
+        let Self::Priced {
+            cut: Some(cut),
+            dir,
+            ..
+        } = self
+        else {
             return Ok(());
         };
         let mut cuts = read_cuts(dir)?;
@@ -123,29 +129,39 @@ fn price(
     to: i64,
     pricing: &Pricing,
 ) -> Result<LoopRow, String> {
+    let cuts = read_cuts(&place.dir)?;
+    let span = driver::span(&cuts, &place.loop_id, key, to);
+    price_span(transcript, place, &span, pricing, |from, untimed| {
+        Some(Cut {
+            session: number,
+            id: key.to_owned(),
+            loop_id: place.loop_id.clone(),
+            from,
+            to,
+            untimed,
+        })
+    })
+}
+
+/// Price `span` of `place` from `transcript`; `cut` gives the cut to
+/// record from the interval's start and untimed ids.
+fn price_span(
+    transcript: &Path,
+    place: &Loop,
+    span: &Span,
+    pricing: &Pricing,
+    cut: impl FnOnce(Option<i64>, Vec<String>) -> Option<Cut>,
+) -> Result<LoopRow, String> {
     let text = fs::read_to_string(transcript)
         .map_err(|error| format!("{}: {error}", transcript.display()))?;
     let launched = ledger(&place.dir)?
         .iter()
         .find(|row| row.loop_id == place.loop_id)
         .and_then(|row| millis(&row.launched));
-    let cuts = read_cuts(&place.dir)?;
-    let read = driver::interval(
-        &text,
-        launched,
-        &driver::span(&cuts, &place.loop_id, key, to),
-        pricing,
-    )?;
+    let read = driver::interval(&text, launched, span, pricing)?;
     Ok(LoopRow::Priced {
-        line: interval_line(&place.loop_id, read.from, to),
-        cut: Cut {
-            session: number,
-            id: key.to_owned(),
-            loop_id: place.loop_id.clone(),
-            from: read.from,
-            to,
-            untimed: read.untimed,
-        },
+        line: interval_line(&place.loop_id, read.from, span.to),
+        cut: cut(read.from, read.untimed),
         row: Box::new(read.row),
         dir: place.dir.clone(),
     })
@@ -174,8 +190,9 @@ pub fn at_checkpoint(run: &Run, pricing: &Pricing, now: i64) -> Result<LoopRow, 
 
 /// A late record's loop driver row: from the last cut to the last request
 /// before the next session's launch (`now` when none launched), only while
-/// no later session of the loop has a cut; else unpriced, naming the
-/// session whose row counts it.
+/// no later session of the loop has a cut. Once one has, a session with its
+/// own cut is priced again over that cut, which stays as it is; one with
+/// none is unpriced, naming the session whose row counts it.
 ///
 /// # Errors
 /// As [`at_checkpoint`].
@@ -202,11 +219,18 @@ pub fn recorded_late(
     };
     let later = &ours[at + 1..];
     let cuts = read_cuts(&place.dir)?;
-    if let Some(row) = later.iter().find(|row| {
+    let cut_of = |id: &str| {
         cuts.iter()
-            .any(|cut| cut.loop_id == place.loop_id && cut.id == row.id)
-    }) {
-        return Ok(LoopRow::Unpriced(counted_in(&row.id)));
+            .find(|cut| cut.loop_id == place.loop_id && cut.id == id)
+    };
+    if let Some(row) = later.iter().find(|row| cut_of(&row.id).is_some()) {
+        return cut_of(key).map_or_else(
+            || Ok(LoopRow::Unpriced(counted_in(&row.id))),
+            |own| {
+                let span = recorded_span(&cuts, own);
+                price_span(transcript, &place, &span, pricing, |_, _| None)
+            },
+        );
     }
     let to = later
         .first()
