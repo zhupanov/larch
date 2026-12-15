@@ -204,6 +204,17 @@ mod tripwire_v2_tests {
         fn last_lines(&self) -> String {
             self.run().read("trip-lines")
         }
+
+        /// The epic's latest costs comment.
+        fn costs(&self) -> String {
+            self.world.forge.state().issues[self.epic]
+                .comments
+                .iter()
+                .rev()
+                .find(|comment| comment.body.contains("implement-epic:costs:"))
+                .map(|comment| comment.body.clone())
+                .expect("costs comment")
+        }
     }
 
     fn settings(await_seconds: u64) -> Settings {
@@ -280,13 +291,7 @@ mod tripwire_v2_tests {
             let next = session.checkpoint();
             assert_eq!(next.code, 0, "{:?}", next.lines);
             assert!(has(&next, "tripwire 40.00 ok"));
-            let costs = session.world.forge.state().issues[session.epic]
-                .comments
-                .iter()
-                .rev()
-                .find(|comment| comment.body.contains("implement-epic:costs:"))
-                .map(|comment| comment.body.clone())
-                .expect("costs comment");
+            let costs = session.costs();
             assert!(costs.contains("\ntripwire 40.00 ok\n"), "{costs}");
             let lower = session.set(Some("7.50"));
             assert_eq!(lower.code, EXIT_TRIPWIRE, "{:?}", lower.lines);
@@ -386,6 +391,12 @@ mod tripwire_v2_tests {
                 "{}",
                 session.last_lines()
             );
+            assert_eq!(session.checkpoint().code, EXIT_TRIPWIRE);
+            assert!(
+                session.costs().contains("\nspend 75.00\n"),
+                "{}",
+                session.costs()
+            );
             session.owner("s1", DOLLARS_25 * 2);
             let second = session.wait(&settings(150), true);
             assert_eq!(second.code, 0, "{:?}", second.lines);
@@ -393,6 +404,12 @@ mod tripwire_v2_tests {
                 session.last_lines().starts_with("spend 100.00\n"),
                 "{}",
                 session.last_lines()
+            );
+            assert_eq!(session.checkpoint().code, EXIT_TRIPWIRE);
+            assert!(
+                session.costs().contains("\nspend 100.00\n"),
+                "{}",
+                session.costs()
             );
             assert_eq!(
                 session.kept().as_deref(),
