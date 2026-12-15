@@ -472,6 +472,18 @@ mod gating_tests {
     }
 
     #[test]
+    fn a_merged_change_at_another_head_is_never_started() {
+        let (world, pr, project) = world(ForgeKind::GitLab);
+        configure(&world, &project);
+        if let Some(change) = world.forge.state().changes.get_mut(&pr) {
+            change.state = ChangeState::Merged;
+            TIP.clone_into(&mut change.head);
+        }
+        timed_out(wait(&world, &pr, HEAD, true).0);
+        assert_eq!(starts(&world), 0, "a merged change is never started");
+    }
+
+    #[test]
     fn a_fork_pipelines_infrastructure_failure_is_retried_in_the_fork() {
         let (world, pr, project) = world(ForgeKind::GitLab);
         let fork = format!("fork/{project}");

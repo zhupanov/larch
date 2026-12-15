@@ -72,8 +72,11 @@ impl<'a> Waiter<'a> {
         if change.state == ChangeState::Open || ci::full_sha(head).is_err() {
             ci::head_check(head, pr, &change.head)?;
         }
+        // Only an open change has been checked at the reviewed head: a
+        // merged one may sit at a head nobody reviewed, so it is never started.
+        let open = change.state == ChangeState::Open;
         if self.unanswered {
-            self.adopt_or_start().await?;
+            self.adopt_or_start(open).await?;
         }
         let what = format!("{pr}'s gating CI");
         let gate = self.read(&what, move || forge.gating_ci(pr, head)).await?;
@@ -90,7 +93,7 @@ impl<'a> Waiter<'a> {
                     .await
             }
             Gate::NotYet => Ok(None),
-            Gate::Absent => self.absent(settings).await,
+            Gate::Absent => self.absent(settings, open).await,
         }
     }
 
@@ -153,10 +156,16 @@ impl<'a> Waiter<'a> {
         CiResult { verdict, lines }
     }
 
-    /// No gating pipeline on the change.
-    async fn absent(&mut self, settings: &RepoSettings) -> Result<Option<CiResult>, String> {
+    /// No gating pipeline on the change; `open` when this poll found it open
+    /// at the reviewed head, the only state a start is sent in.
+    async fn absent(
+        &mut self,
+        settings: &RepoSettings,
+        open: bool,
+    ) -> Result<Option<CiResult>, String> {
         let elapsed = self.elapsed();
-        let due = self.start && self.first_try.is_none() && elapsed >= limits::CI_START_SECONDS;
+        let due =
+            open && self.start && self.first_try.is_none() && elapsed >= limits::CI_START_SECONDS;
         if self.forge.kind() == ForgeKind::GitHub {
             if due {
                 self.try_start().await?;
@@ -232,8 +241,9 @@ impl<'a> Waiter<'a> {
         }
     }
 
-    /// After a failed start: take a pipeline it may have made, else try again.
-    async fn adopt_or_start(&mut self) -> Result<(), String> {
+    /// After a failed start: take a pipeline it may have made, else try again
+    /// while the change is `open` at the reviewed head.
+    async fn adopt_or_start(&mut self, open: bool) -> Result<(), String> {
         let (forge, pr) = (self.forge, self.pr);
         let what = format!("{pr}'s pipelines");
         let pipelines = self.read(&what, move || forge.ci_pipelines(pr)).await?;
@@ -243,6 +253,9 @@ impl<'a> Waiter<'a> {
             self.started = Some((found.id.clone(), found.url.clone()));
             let line = format!("{pr}: pipeline {} came of the failed start", found.id);
             self.say(line);
+            return Ok(());
+        }
+        if !open {
             return Ok(());
         }
         self.try_start().await
