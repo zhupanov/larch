@@ -9,8 +9,8 @@ mod gating_tests {
         landing::{CiResult, ci_wait_for, ci_wait_verb, land, patient},
     };
     use larch_core::implement_epic::{
-        ci::{CiVerdict, Conclusion},
-        forge::{ChangeState, Failure, FailureKind, ForgeKind},
+        ci::{CheckState, CiVerdict, Conclusion},
+        forge::{ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{FakePipeline, FakeStart};
@@ -569,6 +569,188 @@ mod gating_tests {
         assert_eq!(
             refused.err(),
             Some("--start needs a protocol-2 run; this run is protocol 1".to_owned())
+        );
+    }
+
+    /// Script the PR's mergeability reads: each read takes one, the last repeats.
+    fn reads(world: &World, pr: &str, statuses: &[Mergeability]) {
+        world.forge.state().statuses.insert(
+            pr.to_owned(),
+            statuses
+                .iter()
+                .map(|status| (status.clone(), false))
+                .collect(),
+        );
+    }
+
+    fn running(name: &str) -> larch_core::implement_epic::ci::Check {
+        let mut check = check(name, Conclusion::Success);
+        check.state = CheckState::Running;
+        check.completed = None;
+        check
+    }
+
+    /// A head pipeline at `HEAD` on GitLab; GitHub reads the head's checks.
+    fn head_pipeline(world: &World, kind: ForgeKind, pr: &str, project: &str) {
+        if kind == ForgeKind::GitLab {
+            world.forge.set_head_pipeline(
+                pr,
+                "95",
+                FakePipeline {
+                    change: pr.to_owned(),
+                    project: project.to_owned(),
+                    sha: Some(HEAD.to_owned()),
+                    git_ref: "feature".to_owned(),
+                    ..FakePipeline::default()
+                },
+            );
+        }
+    }
+
+    fn a_conflict_with_no_checks_ends_the_wait(kind: ForgeKind) {
+        let (world, pr, project) = world(kind);
+        configure(&world, &project);
+        reads(&world, &pr, &[Mergeability::Conflict]);
+        let (result, notes) = wait(&world, &pr, HEAD, true);
+        let result = result.expect("conflict");
+        assert_eq!(result.verdict, CiVerdict::Conflict);
+        assert_eq!(result.lines, [format!("conflict https://forge.test/{pr}")]);
+        assert_eq!(waited(&world), 30, "two polls, well before 7200 s");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(starts(&world), 0);
+    }
+
+    fn a_conflict_while_a_check_runs_waits_on_the_check(kind: ForgeKind) {
+        let (world, pr, project) = world(kind);
+        reads(&world, &pr, &[Mergeability::Conflict]);
+        head_pipeline(&world, kind, &pr, &project);
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![
+                vec![running("build")],
+                vec![running("build")],
+                vec![running("build")],
+                vec![check("build", Conclusion::Failure)],
+            ],
+        );
+        let (result, _) = wait(&world, &pr, HEAD, false);
+        assert_eq!(result.expect("red").verdict, CiVerdict::Red);
+        assert_eq!(waited(&world), 90, "decided on the check");
+    }
+
+    #[test]
+    fn a_github_conflict_with_no_checks_ends_conflict() {
+        a_conflict_with_no_checks_ends_the_wait(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_gitlab_conflict_with_no_pipeline_ends_conflict() {
+        a_conflict_with_no_checks_ends_the_wait(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn a_github_conflict_while_a_check_runs_waits_on_it() {
+        a_conflict_while_a_check_runs_waits_on_the_check(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_gitlab_conflict_while_a_pipeline_runs_waits_on_it() {
+        a_conflict_while_a_check_runs_waits_on_the_check(ForgeKind::GitLab);
+    }
+
+    #[test]
+    fn one_conflicting_read_then_clean_and_green_is_green() {
+        let (world, pr, project) = world(ForgeKind::GitHub);
+        reads(&world, &pr, &[Mergeability::Conflict, Mergeability::Clean]);
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![vec![], vec![check("build", Conclusion::Success)]],
+        );
+        let (result, _) = wait(&world, &pr, HEAD, false);
+        assert_eq!(result.expect("green").verdict, CiVerdict::Green);
+        assert_eq!(waited(&world), 30);
+
+        // A clean read between two conflicting ones starts the count again.
+        let (world, pr, project) = self::world(ForgeKind::GitHub);
+        reads(
+            &world,
+            &pr,
+            &[
+                Mergeability::Conflict,
+                Mergeability::Clean,
+                Mergeability::Conflict,
+                Mergeability::Clean,
+            ],
+        );
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![
+                vec![],
+                vec![],
+                vec![],
+                vec![check("build", Conclusion::Success)],
+            ],
+        );
+        let (result, _) = wait(&world, &pr, HEAD, false);
+        assert_eq!(result.expect("green").verdict, CiVerdict::Green);
+        assert_eq!(waited(&world), 90);
+    }
+
+    #[test]
+    fn protocol_one_waits_out_a_conflict_as_before() {
+        let (world, pr, _) = world(ForgeKind::GitHub);
+        reads(&world, &pr, &[Mergeability::Conflict]);
+        let result = block_on(ci_wait_for(
+            world.dyn_forge(),
+            &world.pace,
+            1,
+            &pr,
+            HEAD,
+            false,
+        ));
+        timed_out(result);
+        assert_eq!(waited(&world), 7_200);
+    }
+
+    #[test]
+    fn a_landing_whose_ci_wait_meets_a_conflict_ends_conflict() {
+        let (world, pr, project) = world(ForgeKind::GitHub);
+        world.run.write("protocol", "2\n").expect("protocol");
+        world.forge.add_issue(&format!("{project}#2"), "Do it", "");
+        let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{project}#2")));
+        step.state = StepState::Agreed;
+        step.mr = vec![pr.clone()];
+        step.head = vec![HEAD.to_owned()];
+        world
+            .run
+            .save_table(&StateTable::new(vec![step]))
+            .expect("table");
+        // The landing reads the PR clean twice, then its CI wait reads a
+        // conflict.
+        reads(
+            &world,
+            &pr,
+            &[
+                Mergeability::Clean,
+                Mergeability::Clean,
+                Mergeability::Conflict,
+            ],
+        );
+        let lines = block_on(land(
+            world.dyn_forge(),
+            &world.pace,
+            &world.run,
+            &FakeWorkspace::default(),
+            "s1",
+        ))
+        .expect("land");
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some(format!("conflict {pr} the forge reports a conflict during the CI wait").as_str()),
+            "{lines:?}"
         );
     }
 

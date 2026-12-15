@@ -483,6 +483,7 @@ mod tests {
             draft: false,
             merge_commit: None,
             url: "u".into(),
+            global_id: None,
             mergeable: Mergeability::Clean,
             queue: false,
             merge_base: None,
