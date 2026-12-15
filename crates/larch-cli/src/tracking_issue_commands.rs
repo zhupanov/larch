@@ -339,6 +339,9 @@ fn comment_anchor(url: &str) -> Option<(String, String)> {
 }
 
 /// Prove that one comment URL names the exact issue and response identity.
+///
+/// GitHub serves an issue's comments under `/issues/<n>` and a pull
+/// request's under `/pull/<n>`; both name the same issue-comment resource.
 fn verified_comment_anchor(
     comment: &TrackingComment,
     repository: &str,
@@ -347,11 +350,12 @@ fn verified_comment_anchor(
     let canonical_issue = issue.parse::<u64>().ok()?.to_string();
     let expected_id = comment.id.to_string();
     let (id, url) = comment_anchor(&comment.url)?;
-    let expected_url = format!(
-        "https://github.com/{repository}/issues/{canonical_issue}#issuecomment-{expected_id}"
-    );
-    (comment.id != 0 && id == expected_id && url.eq_ignore_ascii_case(&expected_url))
-        .then_some((id, url))
+    let url_matches = ["issues", "pull"].iter().any(|kind| {
+        url.eq_ignore_ascii_case(&format!(
+            "https://github.com/{repository}/{kind}/{canonical_issue}#issuecomment-{expected_id}"
+        ))
+    });
+    (comment.id != 0 && id == expected_id && url_matches).then_some((id, url))
 }
 
 /// Trim `text` to `cap` characters on a line boundary, announcing the cut.
@@ -2661,7 +2665,7 @@ mod tests {
         create_issue_with, first_kv, initial_lease_mutation, is_machine_comment, kv_safe,
         mark_false_positive_with, marker_run_id, post_issue_with, read_sentinel, read_with,
         rename_with, sha256_text, snap_truncate, truncate_with_prefix, upsert_summary_with,
-        validate_lifecycle_marker, validate_marker_shape,
+        validate_lifecycle_marker, validate_marker_shape, verified_comment_anchor,
     };
     use larch_core::{
         DONE_PREFIX, IMPLEMENTING_PREFIX, ImplementationLease, LIFECYCLE_PREFIXES,
@@ -3105,6 +3109,39 @@ mod tests {
             append_comment_with(&effects, "7", "/nonexistent", None, None),
             Err(Refusal::usage("body file not found: /nonexistent"))
         );
+    }
+
+    #[test]
+    fn verified_comment_anchor_accepts_issue_and_pull_urls_only_for_the_exact_comment() {
+        let anchor = |url: &str| {
+            verified_comment_anchor(
+                &TrackingComment {
+                    id: 44,
+                    body: String::new(),
+                    url: url.to_owned(),
+                },
+                "owner/repo",
+                "7",
+            )
+        };
+        for url in [
+            "https://github.com/owner/repo/issues/7#issuecomment-44",
+            "https://github.com/owner/repo/pull/7#issuecomment-44",
+        ] {
+            assert_eq!(anchor(url), Some(("44".to_owned(), url.to_owned())));
+        }
+        for url in [
+            "https://github.com/other/repo/pull/7#issuecomment-44",
+            "https://github.com/owner/other/pull/7#issuecomment-44",
+            "https://github.com/owner/repo/pull/8#issuecomment-44",
+            "https://github.com/owner/repo/pull/7#issuecomment-45",
+            "https://github.com/owner/repo/pull/7#discussion_r44",
+            "https://github.com/owner/repo/pulls/7#issuecomment-44",
+            "https://github.com/owner/repo/discussions/7#issuecomment-44",
+            "https://github.com/owner/repo/pull/7/files#issuecomment-44",
+        ] {
+            assert_eq!(anchor(url), None, "{url}");
+        }
     }
 
     #[test]
