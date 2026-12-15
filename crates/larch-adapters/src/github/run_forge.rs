@@ -386,6 +386,14 @@ pub fn mergeability(state: &str, review_decision: &str, open_thread: bool) -> Me
     }
 }
 
+/// Whether a PR's review decision still owes a person's review: none
+/// (no review is required) or `APPROVED` owes nothing; `REVIEW_REQUIRED`,
+/// `CHANGES_REQUESTED` and any other decision do.
+#[must_use]
+pub fn review_owed(decision: Option<&str>) -> bool {
+    !matches!(decision, None | Some("APPROVED"))
+}
+
 /// Whether a PR's GraphQL answer has an unresolved review thread.
 #[must_use]
 pub fn open_thread(data: &Value) -> bool {
@@ -1737,6 +1745,21 @@ impl GitHubRunForge<'_> {
     #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
     fn approvals_state(&self, _change: &str) -> Ready<Result<Approvals, Failure>> {
         ready(Ok(Approvals::default()))
+    }
+
+    /// Whether a review is still owed: the PR's review decision.
+    async fn approval_owed(&self, change: &str) -> Result<bool, Failure> {
+        let (repository, number) = parts(change)?;
+        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewDecision}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
+        let data = self.graphql(query, variables).await?;
+        let pull = data
+            .pointer("/repository/pullRequest")
+            .filter(|pull| pull.is_object())
+            .ok_or_else(|| failure(FailureKind::NotFound, format!("{change} is no PR")))?;
+        Ok(review_owed(
+            pull.get("reviewDecision").and_then(Value::as_str),
+        ))
     }
 
     async fn source_clone(&self, change: &str) -> Result<SourceClone, Failure> {

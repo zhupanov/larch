@@ -253,6 +253,30 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn an_approval_is_owed_by_the_review_decision() {
+        assert!(review_owed(Some("CHANGES_REQUESTED")));
+        assert!(review_owed(Some("REVIEW_REQUIRED")));
+        assert!(!review_owed(Some("APPROVED")));
+        assert!(!review_owed(None), "no review is required");
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(async {
+                let cancellation = crate::runtime::Cancellation::new();
+                for (answer, owed) in [
+                    (r#"{"data":{"repository":{"pullRequest":{"reviewDecision":"CHANGES_REQUESTED"}}}}"#, Some(true)),
+                    (r#"{"data":{"repository":{"pullRequest":{"reviewDecision":"APPROVED"}}}}"#, Some(false)),
+                    (r#"{"data":{"repository":{"pullRequest":{"reviewDecision":null}}}}"#, Some(false)),
+                    (r#"{"data":{"repository":{"pullRequest":null}}}"#, None),
+                    (r#"{"errors":[{"message":"no access"}]}"#, None),
+                ] {
+                    let service = routed(answer);
+                    let forge = GitHubRunForge::new(&service, &cancellation);
+                    assert_eq!(forge.approval_owed("o/r#7").await.ok(), owed, "{answer}");
+                }
+            });
+    }
+
+    #[test]
     fn trust_fails_closed_a_stale_base_is_behind_and_a_denied_merge_is_denied() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

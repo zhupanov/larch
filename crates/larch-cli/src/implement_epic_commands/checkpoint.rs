@@ -1049,9 +1049,11 @@ pub async fn checkpoint_with(
             .into_iter()
             .filter(|line| !line.starts_with("driver ")),
     );
-    lines.extend(run.waiting()?.iter().map(waiting_line));
     if run.protocol()? == 2 {
+        lines.push(waiting::waitlist_line(&run.waiting()?));
         lines.extend(super::recording::unrecorded_lines(run, &run.table()?));
+    } else {
+        lines.extend(run.waiting()?.iter().map(waiting_line));
     }
     if exit == 0 && run.exists("tripped") {
         exit = EXIT_TRIPWIRE;
@@ -1371,7 +1373,12 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         })
         .map(|row| row.reference.clone());
     if let Some(reference) = asked {
-        let (row, logs) = waiting::settle(&mut rows, &reference, "reopened", &utc_now())?;
+        let has = |step: &str| table.get(step).is_some();
+        let (row, logs) = if run.protocol()? == 2 {
+            waiting::settle_recorded(&mut rows, &reference, Some("reopened"), &utc_now(), &has)?
+        } else {
+            waiting::settle(&mut rows, &reference, "reopened", &utc_now())?
+        };
         run.save_waiting(&rows)?;
         for log in &logs {
             run.log(&log.step, &log.line)?;
@@ -1418,6 +1425,9 @@ pub fn sync_verb(args: &RunArgs) -> Verb {
 /// # Errors
 /// Fails on a forge error.
 pub async fn check_waiting(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, String> {
+    if run.protocol()? == 2 {
+        return super::waitlist::check(forge, run).await;
+    }
     let mut rows = run.waiting()?;
     let table = run.table()?;
     let mut lines = Vec::new();

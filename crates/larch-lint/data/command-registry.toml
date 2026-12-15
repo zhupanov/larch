@@ -6687,6 +6687,15 @@ clean_install_test = "clean-install-implement-epic-waiting-settle"
 
 [[commands]]
 domain = "implement-epic"
+verb = "waiting-show"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-waiting-show"
+
+[[commands]]
+domain = "implement-epic"
 verb = "continuation"
 machine_stdout = false
 owner = "rust"
