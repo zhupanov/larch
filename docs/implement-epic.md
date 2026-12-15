@@ -194,7 +194,7 @@ Under protocol 2 each issue step has a risk (#9171), which picks the reviewers o
 
 ## Agent cost rows
 
-Under protocol 1 the costs comment, its row header, and its counts are exactly version 58's. Under protocol 2 (#9151) each agent's row says more, and the comment is read by name.
+Under protocol 1 the costs comment, its row header, and its counts are exactly version 58's, except that a `<synthetic>` line is no request under both protocols (#9335). Under protocol 2 (#9151) each agent's row says more, and the comment is read by name.
 
 - **The comment's shape.** Its text is parts separated by one blank line. A table part is a line `table <name>`, then a tab-separated header, then its rows. Every other part is one tagged line whose first word says what it is: `driver`, `driver-interval`, `context`, `prices read`, `transcript`, and the price lines. A reader finds a table by its name and a column by its header name, and skips a table or column it doesn't know. A comment whose first line is version 58's row header is read as version 58's.
 - **`table agents`.** One row per agent, with columns `key`, `agent`, `item`, `role`, `model`, `requests`, `over_200k`, `peak`, `input`, `output`, `cache_read`, `write_5m`, `write_1h`, `rewrites`, `rewritten`, `starts`, `notices`, `first`, `last`, `cost`, `description`, `to_150k`, `to_200k`, `to_250k`, `past_250k`, `opening`, `written_at`, `first_id`, `last_id`.
