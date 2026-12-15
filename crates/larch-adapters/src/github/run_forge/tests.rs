@@ -1308,11 +1308,12 @@ mod github_run_forge_tests {
         assert_eq!(checks[0].label(), "ci/build");
         assert_eq!(checks[0].infra.as_deref(), Some("system-failure"));
         assert_eq!(retries.get("ci/build"), Some(&2));
-        let log = log.lock().expect("log");
+        let sent = log.lock().expect("log").clone();
         assert!(
-            !log.iter()
+            !sent
+                .iter()
                 .any(|line| line.contains("runs/2/") || line.contains("runs/3/")),
-            "{log:?}"
+            "{sent:?}"
         );
     }
 
