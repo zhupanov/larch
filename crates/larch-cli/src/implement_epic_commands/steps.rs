@@ -57,7 +57,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
                 return Ok(Outcome::with_code(lines, 1));
             }
         };
-        let check = draft::check(&table, &chores, no_skill_steps, has_state);
+        let check = draft::check(&table, &chores, no_skill_steps, has_state, protocol);
         lines.extend(check.faults.iter().map(|fault| format!("fault {fault}")));
         lines.extend(
             check
