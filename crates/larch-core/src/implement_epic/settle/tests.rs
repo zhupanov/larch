@@ -825,6 +825,58 @@ mod settle_tests {
     }
 
     #[test]
+    fn refuses_a_reviewer_named_twice_or_named_owner() {
+        for reviewers in ["codex cursor codex", "codex cursor owner"] {
+            let mut files = world(&THREE);
+            let triage = files["triage-1.md"].replace(
+                "reviewers: codex cursor",
+                &format!("reviewers: {reviewers}"),
+            );
+            files.insert("triage-1.md".to_owned(), triage);
+            let name = reviewers.rsplit(' ').next().unwrap_or_default();
+            refused(
+                &files,
+                1,
+                &format!(
+                    "triage-1.md's `reviewers:` line names `{name}`, which is no reviewer's name or is named twice"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_raised_id_that_is_no_finding_of_the_round() {
+        let mut files = world(&THREE);
+        let triage = files["triage-1.md"].replace("raised: codex-1", "raised: codex-2, codex-1");
+        files.insert("triage-1.md".to_owned(), triage);
+        refused(
+            &files,
+            1,
+            "item 1 raises `codex-2`, which is no finding of round 1",
+        );
+    }
+
+    #[test]
+    fn refuses_a_fix_id_given_twice() {
+        let mut files = world(&THREE);
+        let triage = files["triage-1.md"].replace("fix 1b", "fix 1a");
+        files.insert("triage-1.md".to_owned(), triage);
+        refused(&files, 1, "item 1 has fix 1a twice");
+    }
+
+    #[test]
+    fn refuses_a_heading_that_is_no_item_heading() {
+        let mut files = world(&THREE);
+        let triage = files["triage-1.md"].clone();
+        files.insert("triage-1.md".to_owned(), format!("{triage}## Notes\n"));
+        refused(
+            &files,
+            1,
+            "`## Notes` is no item heading: want `## <m>. accepted|contested: <one line>`",
+        );
+    }
+
+    #[test]
     fn refuses_a_findings_file_of_an_unnamed_reviewer() {
         let mut files = world(&THREE);
         files.insert(
