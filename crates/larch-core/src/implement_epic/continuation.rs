@@ -3,9 +3,8 @@
 //! The form, and the step files a continuation names by their whole path
 //! under this machine's run root. Under protocol 1, [`super::blocks::check_continuation`] stays as it was.
 
-use super::blocks::CONTINUATION_HEADINGS;
+use super::blocks::{CONTINUATION_HEADINGS, continuation_lines};
 use super::is_token;
-use super::settings::limits;
 
 /// One step file or directory a continuation names.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,14 +21,7 @@ pub struct Named {
 /// # Errors
 /// Names the first fault.
 pub fn check_form(text: &str) -> Result<(), String> {
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.len() > limits::CONTINUATION_LINES {
-        return Err(format!(
-            "{} lines, more than {}",
-            lines.len(),
-            limits::CONTINUATION_LINES
-        ));
-    }
+    let lines = continuation_lines(text)?;
     for marker in ["<!-- implement-epic:", "<!-- larch:"] {
         if text.contains(marker) {
             return Err(format!("it carries a `{marker}` block marker"));

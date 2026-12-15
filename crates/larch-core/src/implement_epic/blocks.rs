@@ -712,12 +712,11 @@ pub const CONTINUATION_HEADINGS: [&str; 3] = [
     "#### Instructions",
 ];
 
-/// Check a `continue.md`: exactly the three headings in order, no level 1 to
-/// 3 heading, no block markers, at most 60 lines.
+/// A continuation's lines, at most the continuation line limit.
 ///
 /// # Errors
-/// Names the first fault.
-pub fn check_continuation(text: &str) -> Result<(), String> {
+/// Names the line count when it is over the limit.
+pub(super) fn continuation_lines(text: &str) -> Result<Vec<&str>, String> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() > limits::CONTINUATION_LINES {
         return Err(format!(
@@ -726,6 +725,16 @@ pub fn check_continuation(text: &str) -> Result<(), String> {
             limits::CONTINUATION_LINES
         ));
     }
+    Ok(lines)
+}
+
+/// Check a `continue.md`: exactly the three headings in order, no level 1 to
+/// 3 heading, no block markers, at most 60 lines.
+///
+/// # Errors
+/// Names the first fault.
+pub fn check_continuation(text: &str) -> Result<(), String> {
+    let lines = continuation_lines(text)?;
     if text.contains("<!-- implement-epic:") || text.contains("<!-- larch:") {
         return Err("it carries block markers".to_owned());
     }
