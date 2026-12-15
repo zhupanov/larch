@@ -198,6 +198,9 @@ repos:
         entry: bash -c 'set -euo pipefail; root="$(git rev-parse --show-toplevel)"; cd "$root"; if [ -z "${LARCH_BINARY:-}" ]; then make --silent rust-clippy-binary; export LARCH_BINARY="$root/target/debug/larch"; fi; CLAUDE_PLUGIN_ROOT="$root" "$root/scripts/larch.sh" checks rust-clippy --repo-root "$root" "$@"' --
         language: system
         pass_filenames: true
+        # One process gets the whole path list. Parallel batches would race
+        # on the shared target/ directory and can corrupt build outputs.
+        require_serial: true
         verbose: true
         files: ^(Cargo\.(toml|lock)|deny\.toml|rust-toolchain\.toml|\.cargo/.*|crates/.*(Cargo\.toml|\.rs))$
 
