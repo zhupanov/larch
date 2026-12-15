@@ -12,6 +12,11 @@ pub const NO_DECISION_SENTENCE: &str = "Messages that carry no decision get no t
 pub const HEREDOC_SENTENCE: &str = "Write every report file with a shell heredoc, because the Write tool refuses subagent report files.";
 /// The sentence every brief whose agent runs local commands carries.
 pub const TIMEOUT_SENTENCE: &str = "Run each local command in the foreground with the Bash tool's `timeout` parameter set to 170000; there is no `timeout` command on macOS.";
+/// The sentence every level-4 brief carries, since each worker works in a clone.
+///
+/// An Agent-tool agent's Bash calls each start in the session's directory, the
+/// operator's own checkout, so a build there writes and tests the wrong tree.
+pub const CLONE_CALL_SENTENCE: &str = "Each Bash call starts in the session's directory, not the clone, so start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd {{clone}} &&` and never run one where a call starts; build output stays in the clone, with `CARGO_TARGET_DIR` unset or set to `{{clone}}/target`.";
 
 /// The reasons an owner with a predecessor may be started for.
 pub const OWNER_REASONS: [&str; 8] = [
@@ -117,6 +122,21 @@ pub fn refuse_rewrite(text: &str) -> Result<(), String> {
         })
 }
 
+/// The `size: <words>` line `brief --size` puts first in `{{context}}`:
+/// the plan's own words, one line with no tab and no `|`.
+///
+/// # Errors
+/// Refuses empty words, more than one line, a tab, or a `|`.
+pub fn size_line(words: &str) -> Result<String, String> {
+    let words = words.trim();
+    if words.is_empty() || words.contains(['\n', '\r', '\t', '|']) {
+        return Err(format!(
+            "--size must be one non-empty line with no tab and no `|`: {words:?}"
+        ));
+    }
+    Ok(format!("size: {words}"))
+}
+
 /// Count the owners a step's `log.md` records (`own <n>:` lines).
 #[must_use]
 pub fn owners_logged(log: &str) -> u32 {
@@ -153,6 +173,316 @@ pub fn owner_reason(
         None => "new",
     };
     Ok((number, format!("- {now} own {number}: {reason}")))
+}
+
+// ---- protocol 2: reasons, the next phase, and start lines -------------
+
+/// The number of an owner's brief file: `brief-own.md` is 1,
+/// `brief-own-<n>.md` is `n`.
+#[must_use]
+pub fn owner_brief_number(name: &str) -> Option<u32> {
+    if name == "brief-own.md" {
+        return Some(1);
+    }
+    let digits = name.strip_prefix("brief-own-")?.strip_suffix(".md")?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// Whether a step's `log.md` holds a line other than the operator's
+/// questions and answers (`ask` and `answer`).
+#[must_use]
+pub fn logged_work(log: &str) -> bool {
+    log.lines()
+        .filter(|line| !line.trim().is_empty())
+        .any(|line| {
+            let phase = line
+                .strip_prefix("- ")
+                .and_then(|rest| rest.split_once(' '))
+                .and_then(|(_, rest)| rest.split_once(": "))
+                .map(|(phase, _)| phase);
+            !matches!(phase, Some("ask" | "answer"))
+        })
+}
+
+/// The highest owner number a step's log and its owner briefs record:
+/// version 58's `own <n>:` lines, protocol 2's `note: own <n>:` lines, and
+/// the briefs' own numbers.
+#[must_use]
+pub fn owners_seen(log: &str, briefs: &[u32]) -> u32 {
+    let noted = log
+        .lines()
+        .filter_map(|line| {
+            let text = line
+                .strip_prefix("- ")?
+                .split_once(' ')?
+                .1
+                .strip_prefix("note: ")?;
+            super::timeline::parse("note", text).ok()?
+        })
+        .filter_map(|text| match text {
+            super::timeline::Text::Own(own) => Some(own.number),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let briefed = briefs.iter().copied().max().unwrap_or(0);
+    owners_logged(log).max(noted).max(briefed)
+}
+
+/// Protocol 2 (#9175): the tier of a step's newest `context` reading logged
+/// after its newest `own <k>:` line (version 58's line or protocol 2's note),
+/// or `None` when no reading follows it.
+#[must_use]
+pub fn reading_since_owner(log: &str) -> Option<super::timeline::Tier> {
+    let mut tier = None;
+    for line in log.lines() {
+        let Some((_, rest)) = line
+            .strip_prefix("- ")
+            .and_then(|rest| rest.split_once(' '))
+        else {
+            continue;
+        };
+        if rest.starts_with("own ") {
+            tier = None;
+        } else if let Some(text) = rest.strip_prefix("note: ") {
+            match super::timeline::parse("note", text) {
+                Ok(Some(super::timeline::Text::Own(_))) => tier = None,
+                Ok(Some(super::timeline::Text::Context(reading))) => tier = Some(reading.tier),
+                _ => {}
+            }
+        }
+    }
+    tier
+}
+
+/// Protocol 2's `--why`: `<word>[ <free words>]`, the word one of
+/// [`OWNER_REASONS`]. The reason, whole and made one line, or `None` when
+/// none is given and none is needed.
+///
+/// # Errors
+/// Refuses a word followed by a colon (naming the form to write), an
+/// unknown word, and no reason for an owner with a predecessor.
+pub fn owner_reason_v2(why: Option<&str>, predecessor: bool) -> Result<Option<String>, String> {
+    let Some(why) = why else {
+        return if predecessor {
+            Err("this step has a predecessor: pass --why <reason>".to_owned())
+        } else {
+            Ok(None)
+        };
+    };
+    let why = super::table::one_line(why);
+    let why = why.trim();
+    let end = why.find([' ', ':']).unwrap_or(why.len());
+    let (word, rest) = why.split_at(end);
+    if !OWNER_REASONS.contains(&word) {
+        return Err(format!(
+            "unknown owner reason `{word}`: the reasons are {}",
+            OWNER_REASONS.join(" ")
+        ));
+    }
+    if let Some(after) = rest.strip_prefix(':') {
+        let after = after.trim();
+        let rest = if after.is_empty() {
+            String::new()
+        } else {
+            format!(" {after}")
+        };
+        return Err(format!("write the word alone: --why {word}{rest}"));
+    }
+    Ok(Some(why.to_owned()))
+}
+
+/// What a round in review does next.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RoundWork {
+    Triage,
+    Fix,
+    Check,
+}
+
+impl RoundWork {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Triage => "triage",
+            Self::Fix => "fix",
+            Self::Check => "check",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        [Self::Triage, Self::Fix, Self::Check]
+            .into_iter()
+            .find(|work| work.as_str() == text)
+    }
+}
+
+/// The phase a successor starts at, as its predecessor names it in `next:`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Phase {
+    /// `implement <the part of the implementation left>`.
+    Implement(String),
+    /// `first review`.
+    FirstReview,
+    /// `round <n> <triage|fix|check>`.
+    Round(u32, RoundWork),
+}
+
+impl std::fmt::Display for Phase {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Implement(left) => write!(out, "implement {left}"),
+            Self::FirstReview => write!(out, "first review"),
+            Self::Round(round, work) => write!(out, "round {round} {}", work.as_str()),
+        }
+    }
+}
+
+impl Phase {
+    /// A phase with no advice: `first review` or `round <n> <work>`, the
+    /// round digits above 0 once leading zeros are dropped.
+    fn parse_bare(text: &str) -> Option<Self> {
+        match text.split(' ').collect::<Vec<_>>().as_slice() {
+            ["first", "review"] => Some(Self::FirstReview),
+            ["round", digits, work] => {
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let round = digits.trim_start_matches('0');
+                let round = if round.is_empty() {
+                    0
+                } else {
+                    round.parse().ok()?
+                };
+                (round > 0)
+                    .then(|| RoundWork::parse(work).map(|work| Self::Round(round, work)))
+                    .flatten()
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A `next:` value: the phase and its advice.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NextPhase {
+    pub phase: Phase,
+    pub advice: Option<String>,
+}
+
+impl NextPhase {
+    /// Parse a `next:` value. `implement`'s text is taken whole. Any other
+    /// phase may carry advice, ` (<advice>)` or `: <advice>`: the phase ends
+    /// at whichever separator comes first, the advice is not blank, and the
+    /// parenthesis must close.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if let Some(left) = text.strip_prefix("implement ") {
+            let left = left.trim();
+            return (!left.is_empty()).then(|| Self {
+                phase: Phase::Implement(left.to_owned()),
+                advice: None,
+            });
+        }
+        let cut = [" (", ": "]
+            .into_iter()
+            .filter_map(|separator| text.find(separator).map(|at| (at, separator)))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, separator)) = cut else {
+            return Phase::parse_bare(text).map(|phase| Self {
+                phase,
+                advice: None,
+            });
+        };
+        let phase = Phase::parse_bare(&text[..at])?;
+        let rest = &text[at + separator.len()..];
+        let advice = if separator == " (" {
+            rest.strip_suffix(')')?
+        } else {
+            rest
+        };
+        let advice = advice.trim();
+        (!advice.is_empty()).then(|| Self {
+            phase,
+            advice: Some(advice.to_owned()),
+        })
+    }
+
+    /// The `next-phase` file: the phase on line 1, the advice, if any, on line 2.
+    #[must_use]
+    pub fn render_file(&self) -> String {
+        self.advice.as_ref().map_or_else(
+            || format!("{}\n", self.phase),
+            |advice| format!("{}\n{advice}\n", self.phase),
+        )
+    }
+
+    /// Read a `next-phase` file back.
+    ///
+    /// # Errors
+    /// Names a line 1 that is no phase, a phase line that carries its own
+    /// advice, and a third line.
+    pub fn parse_file(text: &str) -> Result<Self, String> {
+        let mut lines = text.lines();
+        let first = lines.next().unwrap_or_default();
+        let advice = lines.next().map(str::trim).filter(|line| !line.is_empty());
+        if lines.any(|line| !line.trim().is_empty()) {
+            return Err("next-phase holds more than two lines".to_owned());
+        }
+        let parsed = Self::parse(first)
+            .filter(|parsed| parsed.advice.is_none())
+            .ok_or_else(|| format!("next-phase: `{first}` is no phase"))?;
+        Ok(Self {
+            phase: parsed.phase,
+            advice: advice.map(str::to_owned),
+        })
+    }
+
+    /// The successor's start line: `prs` and `heads` are the step's row's,
+    /// `dir` its step directory.
+    #[must_use]
+    pub fn start_line(&self, dir: &str, prs: &[String], heads: &[String]) -> String {
+        let joined = |items: &[String]| {
+            if items.is_empty() {
+                "-".to_owned()
+            } else {
+                items.join(",")
+            }
+        };
+        let (pr, head) = (joined(prs), joined(heads));
+        let line = match &self.phase {
+            Phase::Implement(left) if prs.is_empty() => format!(
+                "Your predecessor handed back more while implementing, with this left: {left}. Go on from its work: look on the forge for an open PR of the issue and its branch, and go on at that branch, its What is left and git log read first; with none, as for a new step."
+            ),
+            Phase::Implement(left) => format!(
+                "Your predecessor handed back more while implementing, with this left: {left}. Go on from its work: in a clone at the branches of PR {pr} (clone --prs), its description's What is left and git log read first; implement what is left."
+            ),
+            Phase::FirstReview => format!(
+                "Your predecessor handed back more with the implementation done, before the first review: PR {pr} at {head} is ready. Wait for its CI where your log has no green CI line for that head, set its risk where your log has no risk line, then the first review."
+            ),
+            Phase::Round(round, work) => {
+                let next = match work {
+                    RoundWork::Triage => "its triage next, from its first missing file: a missing reviewer's findings first (only the missing reviewers' calls)".to_owned(),
+                    RoundWork::Fix => format!(
+                        "its fix next, on {dir}/findings-{round}.md: a fix pushed with no answers file is answered from the branch's commits; then its answers and its CI, then the check still due: this round's for a review's or a check's findings; for a red CI round, which has no check of its own, the last other round's, or with none the first review; after agreement, a red CI's or a conflict's round gets its one check"
+                    ),
+                    RoundWork::Check => format!(
+                        "its check next, of the fixes answered in {dir}/answers-{round}.md: its CI at that head where your log has no green CI line for it, then the check"
+                    ),
+                };
+                format!(
+                    "The step is in review, at round {round}, {next}: your predecessor handed back more there. Its files are in {dir}, PR {pr} at {head}."
+                )
+            }
+        };
+        match &self.advice {
+            Some(advice) => format!("{line} Its advice: {advice}"),
+            None => line,
+        }
+    }
 }
 
 /// Fill every `{{key}}` placeholder of `template`. Every placeholder must have
@@ -267,6 +597,9 @@ pub fn lint(role: Role, text: &str) -> Vec<String> {
         problems.push("missing the Bash timeout sentence".to_owned());
     }
     if role.is_worker() {
+        if !flat.contains(CLONE_CALL_SENTENCE) {
+            problems.push("missing the clone-call sentence".to_owned());
+        }
         let lower = flat.to_ascii_lowercase();
         let lower = lower.replace("you have no agent tool", " ");
         problems.extend(
@@ -344,8 +677,214 @@ mod tests {
         assert!(prompt_line("/x/brief.md").contains("/x/brief.md"));
     }
 
+    #[test]
+    fn protocol_two_reasons_take_a_word_then_free_words() {
+        assert_eq!(
+            owner_reason_v2(Some("more context 251000"), true),
+            Ok(Some("more context 251000".to_owned()))
+        );
+        assert_eq!(
+            owner_reason_v2(Some("stale"), false),
+            Ok(Some("stale".to_owned()))
+        );
+        assert_eq!(owner_reason_v2(None, false), Ok(None));
+        assert_eq!(
+            owner_reason_v2(None, true),
+            Err("this step has a predecessor: pass --why <reason>".to_owned())
+        );
+        assert_eq!(
+            owner_reason_v2(Some("other: x"), true),
+            Err("write the word alone: --why other x".to_owned())
+        );
+        assert_eq!(
+            owner_reason_v2(Some("more:"), true),
+            Err("write the word alone: --why more".to_owned())
+        );
+        for bad in ["bored", "", "More", "morex"] {
+            assert!(
+                owner_reason_v2(Some(bad), true)
+                    .is_err_and(|why| why.starts_with("unknown owner reason")),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn owners_are_counted_from_the_log_and_the_briefs() {
+        assert_eq!(owner_brief_number("brief-own.md"), Some(1));
+        assert_eq!(owner_brief_number("brief-own-3.md"), Some(3));
+        for other in [
+            "brief-own-.md",
+            "brief-own-x.md",
+            "brief-implement.md",
+            "brief-own-2.md.tmp",
+        ] {
+            assert_eq!(owner_brief_number(other), None, "{other}");
+        }
+        let log = "- t own 1: new\n- t note: own 4: more context 251000\n";
+        assert_eq!(owners_seen(log, &[]), 4);
+        assert_eq!(owners_seen("", &[1, 2]), 2);
+        assert_eq!(owners_seen("- t note: own x: more\n", &[]), 0);
+        // #9175: the newest reading since the newest owner's line.
+        assert_eq!(reading_since_owner(""), None);
+        let fixer =
+            "- t note: context go-on 1 1: s4 own\n- t note: context fixer 150000 1: s4 own\n";
+        assert_eq!(
+            reading_since_owner(fixer),
+            Some(super::super::timeline::Tier::Fixer)
+        );
+        assert_eq!(
+            reading_since_owner(&format!("{fixer}- t note: own 2: more\n")),
+            None
+        );
+        assert_eq!(
+            reading_since_owner(&format!("{fixer}- t own 2: more\n")),
+            None,
+            "version 58's own line"
+        );
+        assert_eq!(
+            reading_since_owner(&format!(
+                "{fixer}- t note: own 2: more\n- t note: context go-on 9 1: s4 own 2\n"
+            )),
+            Some(super::super::timeline::Tier::GoOn)
+        );
+        assert!(!logged_work(""));
+        assert!(!logged_work(
+            "- t ask: q1 holds s4: why?\n- t answer: q1 holds s4: yes\n"
+        ));
+        assert!(logged_work(
+            "- t ask: q1 holds s4: why?\n- t start: s4 own\n"
+        ));
+    }
+
+    fn next(text: &str) -> Option<String> {
+        NextPhase::parse(text).map(|next| next.render_file())
+    }
+
+    #[test]
+    fn every_next_phase_form_parses_with_each_advice_form() {
+        assert_eq!(next("first review").as_deref(), Some("first review\n"));
+        assert_eq!(
+            next("first review (CI was green)").as_deref(),
+            Some("first review\nCI was green\n")
+        );
+        assert_eq!(
+            next("first review: CI was green").as_deref(),
+            Some("first review\nCI was green\n")
+        );
+        for work in ["triage", "fix", "check"] {
+            assert_eq!(
+                next(&format!("round 2 {work}")),
+                Some(format!("round 2 {work}\n"))
+            );
+            assert_eq!(
+                next(&format!("round 2 {work} (start at finding 2)")),
+                Some(format!("round 2 {work}\nstart at finding 2\n"))
+            );
+            assert_eq!(
+                next(&format!("round 2 {work}: start at finding 2")),
+                Some(format!("round 2 {work}\nstart at finding 2\n"))
+            );
+        }
+        // The first separator ends the phase.
+        assert_eq!(
+            next("round 1 fix: see (b)").as_deref(),
+            Some("round 1 fix\nsee (b)\n")
+        );
+        assert_eq!(
+            next("round 1 fix (a: b)").as_deref(),
+            Some("round 1 fix\na: b\n")
+        );
+        assert_eq!(next("round 03 fix").as_deref(), Some("round 3 fix\n"));
+        assert_eq!(
+            NextPhase::parse("implement the parser (and its tests): then docs"),
+            Some(NextPhase {
+                phase: Phase::Implement("the parser (and its tests): then docs".to_owned()),
+                advice: None
+            })
+        );
+        for refused in [
+            "round 0 fix",
+            "round 00 fix",
+            "round x check",
+            "round -1 fix",
+            "round 1 review",
+            "review",
+            "first review (unclosed",
+            "first review (a) b",
+            "first review ( )",
+            "first review: ",
+            "first review:x",
+            "implement",
+            "implement   ",
+            "",
+            "-",
+        ] {
+            assert_eq!(NextPhase::parse(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_next_phase_file_round_trips() {
+        for text in [
+            "round 3 fix (start at finding 2)",
+            "implement the docs",
+            "first review",
+        ] {
+            let parsed = NextPhase::parse(text).expect("phase");
+            assert_eq!(NextPhase::parse_file(&parsed.render_file()), Ok(parsed));
+        }
+        assert!(NextPhase::parse_file("round 3 fix (x)\n").is_err());
+        assert!(NextPhase::parse_file("round 3 fix\nx\ny\n").is_err());
+        assert!(NextPhase::parse_file("").is_err());
+    }
+
+    #[test]
+    fn each_phase_has_its_start_line() {
+        let prs = ["o/r#5".to_owned()];
+        let heads = ["a".repeat(40)];
+        let line = |text: &str, prs: &[String]| {
+            NextPhase::parse(text)
+                .expect("phase")
+                .start_line("/d", prs, &heads)
+        };
+        assert_eq!(
+            line("implement the docs", &prs),
+            "Your predecessor handed back more while implementing, with this left: the docs. Go on from its work: in a clone at the branches of PR o/r#5 (clone --prs), its description's What is left and git log read first; implement what is left."
+        );
+        assert!(
+            line("implement the docs", &[])
+                .ends_with("Go on from its work: look on the forge for an open PR of the issue and its branch, and go on at that branch, its What is left and git log read first; with none, as for a new step.")
+        );
+        assert_eq!(
+            line("first review: CI is slow", &prs),
+            format!(
+                "Your predecessor handed back more with the implementation done, before the first review: PR o/r#5 at {} is ready. Wait for its CI where your log has no green CI line for that head, set its risk where your log has no risk line, then the first review. Its advice: CI is slow",
+                heads[0]
+            )
+        );
+        let triage = line("round 2 triage", &prs);
+        assert!(
+            triage.starts_with("The step is in review, at round 2, its triage next, from its first missing file: a missing reviewer's findings first (only the missing reviewers' calls): your predecessor handed back more there."),
+            "{triage}"
+        );
+        assert!(triage.ends_with(&format!("Its files are in /d, PR o/r#5 at {}.", heads[0])));
+        let fix = line("round 2 fix (start at finding 2)", &prs);
+        assert!(
+            fix.starts_with("The step is in review, at round 2, its fix next, on /d/findings-2.md: a fix pushed with no answers file is answered from the branch's commits;"),
+            "{fix}"
+        );
+        assert!(fix.contains("after agreement, a red CI's or a conflict's round gets its one check: your predecessor handed back more there."));
+        assert!(fix.ends_with(" Its advice: start at finding 2"));
+        let check = line("round 2 check", &prs);
+        assert!(
+            check.starts_with("The step is in review, at round 2, its check next, of the fixes answered in /d/answers-2.md: its CI at that head where your log has no green CI line for it, then the check: your predecessor"),
+            "{check}"
+        );
+    }
+
     /// The shipped skill and briefs, with the role each is linted as.
-    const SHIPPED: [(Role, &str, &str); 8] = [
+    const SHIPPED: [(Role, &str, &str); 10] = [
         (
             Role::Session,
             "SKILL.md",
@@ -355,6 +894,11 @@ mod tests {
             Role::Session,
             "session.md",
             include_str!("../../../../skills/implement-epic/references/session.md"),
+        ),
+        (
+            Role::Session,
+            "v2/session.md",
+            include_str!("../../../../skills/implement-epic/references/v2/session.md"),
         ),
         (
             Role::Owner,
@@ -386,6 +930,11 @@ mod tests {
             "skill-step.md",
             include_str!("../../../../skills/implement-epic/references/skill-step.md"),
         ),
+        (
+            Role::Skill,
+            "v2/skill-step.md",
+            include_str!("../../../../skills/implement-epic/references/v2/skill-step.md"),
+        ),
     ];
 
     #[test]
@@ -405,7 +954,46 @@ mod tests {
                 lint(role, &stripped).len() == 1,
                 "{name} must fail without the sentence"
             );
+            if role.is_worker() {
+                let stripped = text.replace(CLONE_CALL_SENTENCE, "");
+                assert_eq!(
+                    lint(role, &stripped),
+                    vec!["missing the clone-call sentence".to_owned()],
+                    "{name} must fail without the clone-call sentence"
+                );
+            }
         }
+    }
+
+    /// #9175: every protocol-2 brief shipped under `references/v2/` is linted
+    /// by the role its name gives (`fix.md` a fixer, a level-4 worker), so a
+    /// worker's brief there that asks for an agent fails.
+    #[test]
+    fn every_shipped_protocol_two_brief_passes_its_roles_lint() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references/v2");
+        for entry in std::fs::read_dir(&dir).expect("v2 briefs") {
+            let path = entry.expect("entry").path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let Some(stem) = name.strip_suffix(".md") else {
+                continue;
+            };
+            let role = Role::parse(stem).unwrap_or_else(|| panic!("v2/{name} names no role"));
+            let text = std::fs::read_to_string(&path).expect("brief");
+            assert_eq!(lint(role, &text), Vec::<String>::new(), "v2/{name}");
+            if role.is_worker() {
+                let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
+                assert_eq!(
+                    lint(role, &spawning).len(),
+                    1,
+                    "v2/{name} must fail when it spawns"
+                );
+            }
+        }
+        assert_eq!(lint(Role::Fixer, "Then start an agent.").len(), 5);
     }
 
     #[test]
@@ -420,7 +1008,10 @@ mod tests {
             let filled = fill_root(text, root).expect("fill");
             assert_eq!(lint_filled(&filled), Vec::<String>::new(), "{name}");
         }
-        assert!(literal >= 2, "owner.md and session.md hold the literal");
+        assert!(
+            literal >= 3,
+            "owner.md, session.md and v2/skill-step.md hold the literal"
+        );
         assert_eq!(
             fill_root(
                 "`\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic land`",
@@ -521,11 +1112,11 @@ mod tests {
     #[test]
     fn the_lint_passes_good_briefs_and_fails_bad_ones() {
         let good = format!(
-            "{NO_DECISION_SENTENCE}\n{HEREDOC_SENTENCE}\n{TIMEOUT_SENTENCE}\nYou have no Agent tool."
+            "{NO_DECISION_SENTENCE}\n{HEREDOC_SENTENCE}\n{TIMEOUT_SENTENCE}\n{CLONE_CALL_SENTENCE}\nYou have no Agent tool."
         );
         assert_eq!(lint(Role::Implementer, &good).len(), 0);
         assert_eq!(lint(Role::Owner, &good).len(), 0);
-        assert_eq!(lint(Role::Reviewer, "nothing").len(), 2);
+        assert_eq!(lint(Role::Reviewer, "nothing").len(), 3);
         assert_eq!(lint(Role::Session, "nothing").len(), 2);
         let spawning = format!("{good}\nThen spawn an agent to check it, using the Agent tool.");
         assert_eq!(lint(Role::Checker, &spawning).len(), 2);

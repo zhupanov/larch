@@ -1133,6 +1133,30 @@ impl GitLabClient {
             .await?;
         mutation_payload(data, "updateNote").map(drop)
     }
+
+    /// `destroyNote`: delete one note.
+    ///
+    /// # Errors
+    /// Refuses a non-global id; returns `Rejected` when the payload reports
+    /// errors.
+    pub async fn destroy_work_item_note(
+        &self,
+        note: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<(), GitLabError> {
+        if !note.starts_with("gid://gitlab/") {
+            return Err(malformed("a note id is a GitLab global id"));
+        }
+        let data = self
+            .graphql(
+                DESTROY_NOTE,
+                json!({ "input": { "id": note } }),
+                Idempotency::Write,
+                cancellation,
+            )
+            .await?;
+        mutation_payload(data, "destroyNote").map(drop)
+    }
 }
 
 /// One work item note: its global id, author, and body.
@@ -1172,3 +1196,5 @@ const CREATE_NOTE: &str = "mutation($input: CreateNoteInput!) { createNote(input
      note { id } errors } }";
 const UPDATE_NOTE: &str = "mutation($input: UpdateNoteInput!) { updateNote(input: $input) { \
      note { id } errors } }";
+const DESTROY_NOTE: &str =
+    "mutation($input: DestroyNoteInput!) { destroyNote(input: $input) { errors } }";

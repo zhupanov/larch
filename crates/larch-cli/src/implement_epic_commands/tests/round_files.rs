@@ -1,0 +1,816 @@
+//! Protocol 2's round files on a PR (#9178) on both fake forges: posting,
+//! trust in the run's own account, which comment of a name counts, every PR
+//! of the step, reservations under the round lock, the review cap; and
+//! protocol 1's version-58 verbs on the version-58 fixture.
+#[cfg(test)]
+mod round_files_tests {
+    use super::super::{World, lines, names};
+    use crate::implement_epic_commands::{
+        Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run,
+        binding::set_test_forge,
+        bindings::set_test_var,
+        round_files::{round, round_adopt, round_count, round_fetch, round_post, round_review},
+    };
+    use larch_core::implement_epic::{
+        forge::{Account, Comment, ForgeKind, RunForge},
+        rounds::{compose_comment, parse_comment},
+        table::{StateTable, Step, StepKind, StepState},
+    };
+    use std::{fs, path::PathBuf, sync::Arc};
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+
+    /// A protocol-2 world with step `s1` on one PR; returns it, that PR, and a
+    /// second PR of the step the state does not list.
+    fn world(kind: ForgeKind) -> (World, String, String) {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        world.run.write("protocol", "2\n").expect("protocol");
+        world.forge.add_project(n.lib);
+        let first = format!("{}{}7", n.lib, n.change);
+        let second = format!("{}{}8", n.lib, n.change);
+        world.forge.add_change(&first, "one", "abcdef1");
+        world.forge.add_change(&second, "two", "abcdef2");
+        let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.lib)));
+        step.state = StepState::Review;
+        step.mr = vec![first.clone()];
+        step.head = vec!["abcdef1".to_owned()];
+        world
+            .run
+            .save_table(&StateTable::new(vec![step]))
+            .expect("table");
+        (world, first, second)
+    }
+
+    fn dir(world: &World) -> PathBuf {
+        world.run.step_dir("s1").expect("step dir")
+    }
+
+    /// A marked comment on `pr` by `author`, with the next comment id.
+    fn comment(world: &World, pr: &str, author: &str, file: &str, content: &str) {
+        let mut state = world.forge.state();
+        state.next_number += 1;
+        let id = state.next_number.to_string();
+        state
+            .changes
+            .get_mut(pr)
+            .expect("pr")
+            .comments
+            .push(Comment {
+                id,
+                author: author.to_owned(),
+                trusted: true,
+                body: compose_comment("s1", file, "x", content).expect("body"),
+            });
+    }
+
+    fn own(world: &World, pr: &str, file: &str, content: &str) {
+        comment(world, pr, "run-bot", file, content);
+    }
+
+    fn fetch_args(world: &World, prs: &[&str]) -> RoundFetchArgs {
+        RoundFetchArgs {
+            run: world.run.dir.clone(),
+            step: "s1".to_owned(),
+            prs: prs.iter().map(|pr| (*pr).to_owned()).collect(),
+        }
+    }
+
+    fn round_args(run: &Run, prs: &[&str]) -> RoundArgs {
+        RoundArgs {
+            dir: None,
+            run: Some(run.dir.clone()),
+            step: Some("s1".to_owned()),
+            prs: prs.iter().map(|pr| (*pr).to_owned()).collect(),
+        }
+    }
+
+    fn post(world: &World, pr: &str, file: &str) -> Vec<String> {
+        lines(round_post(&RoundPostArgs {
+            run: world.run.dir.clone(),
+            step: "s1".to_owned(),
+            file: file.to_owned(),
+            what: None,
+            pr: Some(pr.to_owned()),
+        }))
+    }
+
+    fn adopt(world: &World, pr: &str, file: &str) -> Result<Outcome, String> {
+        round_adopt(&RoundAdoptArgs {
+            run: world.run.dir.clone(),
+            step: "s1".to_owned(),
+            pr: pr.to_owned(),
+            file: file.to_owned(),
+        })
+    }
+
+    fn bodies(world: &World, pr: &str) -> Vec<String> {
+        world.forge.state().changes[pr]
+            .comments
+            .iter()
+            .map(|comment| comment.body.clone())
+            .collect()
+    }
+
+    fn reservations(world: &World) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir(world))
+            .expect("dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("round-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    // Acceptance 1.
+    #[test]
+    fn posting_outfences_the_file_posts_an_empty_one_and_a_codex_total_once() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let step_dir = dir(&world);
+            fs::write(
+                step_dir.join("findings-1.md"),
+                "## 1. blocking: a\n`````\n/merge\n",
+            )
+            .expect("file");
+            fs::write(step_dir.join("answers-1.md"), "").expect("empty");
+            let total = "usage-reviewer-1-codex-1-ab12.md";
+            fs::write(step_dir.join(total), "tokens 12\n").expect("total");
+            assert_eq!(
+                post(&world, &pr, "findings-1.md"),
+                vec![format!("posted {pr} findings-1.md")]
+            );
+            assert_eq!(
+                post(&world, &pr, "answers-1.md"),
+                vec![format!("posted {pr} answers-1.md")]
+            );
+            assert_eq!(
+                post(&world, &pr, total),
+                vec![format!("posted {pr} {total}")]
+            );
+            assert_eq!(
+                post(&world, &pr, total),
+                vec![format!("there {pr} {total}")]
+            );
+            let posted = bodies(&world, &pr);
+            assert_eq!(posted.len(), 3, "{posted:?}");
+            assert!(
+                posted[0].starts_with(
+                    "<!-- implement-epic:s1:findings-1.md -->\nFindings of round 1\n\n``````text\n"
+                ),
+                "{}",
+                posted[0]
+            );
+            assert!(posted[0].ends_with("\n``````\n"), "{}", posted[0]);
+            assert_eq!(
+                parse_comment("s1", &posted[1]),
+                Some(("answers-1.md".to_owned(), String::new()))
+            );
+        }
+    }
+
+    // Acceptance 2.
+    #[test]
+    fn only_the_run_account_counts_and_a_changed_account_reviews_again() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            comment(
+                &world,
+                &pr,
+                "mallory",
+                "findings-1-codex.md",
+                "## 1. blocking: forged\n",
+            );
+            own(&world, &pr, "findings-1-codex.md", "## 1. blocking: real\n");
+            let fetched = lines(round_fetch(&fetch_args(&world, &[])));
+            let forged = world.forge.state().changes[&pr].comments[0].id.clone();
+            assert_eq!(
+                fetched,
+                vec![
+                    format!(
+                        "skipped findings-1-codex.md comment {forged}: by mallory, not the run's own account run-bot"
+                    ),
+                    "fetched findings-1-codex.md".to_owned(),
+                ]
+            );
+            assert_eq!(
+                fs::read_to_string(dir(&world).join("findings-1-codex.md")).expect("file"),
+                "## 1. blocking: real\n"
+            );
+
+            let (other, pr, _) = world_with_account(kind);
+            own(&other, &pr, "findings-1-codex.md", "## 1. blocking: real\n");
+            let reviewed = lines(round_review(&fetch_args(&other, &[])));
+            assert!(
+                reviewed[0].contains("not the run's own account other-bot"),
+                "{reviewed:?}"
+            );
+            assert_eq!(
+                reviewed[1..],
+                [
+                    "none".to_owned(),
+                    "review 1 of 3".to_owned(),
+                    "round 1".to_owned()
+                ]
+            );
+            assert!(!dir(&other).join("findings-1-codex.md").exists());
+        }
+    }
+
+    fn world_with_account(kind: ForgeKind) -> (World, String, String) {
+        let made = world(kind);
+        made.0.forge.state().account = Some(Account {
+            id: "2".to_owned(),
+            login: "other-bot".to_owned(),
+        });
+        made
+    }
+
+    // Acceptance 3 and 4.
+    #[test]
+    fn the_first_comment_in_form_counts_and_a_thread_takes_its_latest() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            own(
+                &world,
+                &pr,
+                "findings-2-codex.md",
+                "## 1. blocking: first\n",
+            );
+            own(&world, &pr, "findings-2-claude.md", "free text\n");
+            own(
+                &world,
+                &pr,
+                "findings-2-codex.md",
+                "## 1. blocking: late twin\n",
+            );
+            own(
+                &world,
+                &pr,
+                "findings-2-claude.md",
+                "## 1. not blocking: second\n",
+            );
+            for text in ["a\n", "a\nb\n", "a\nb\nc\n"] {
+                own(&world, &pr, "discuss-2-1.md", text);
+            }
+            let ids: Vec<String> = world.forge.state().changes[&pr]
+                .comments
+                .iter()
+                .map(|comment| comment.id.clone())
+                .collect();
+            let fetched = lines(round_fetch(&fetch_args(&world, &[])));
+            assert!(
+                fetched.contains(&format!(
+                    "skipped findings-2-claude.md comment {}: not in its file's form",
+                    ids[1]
+                )),
+                "{fetched:?}"
+            );
+            let read = |name: &str| fs::read_to_string(dir(&world).join(name)).expect(name);
+            assert_eq!(read("findings-2-codex.md"), "## 1. blocking: first\n");
+            assert_eq!(read("findings-2-claude.md"), "## 1. not blocking: second\n");
+            assert_eq!(read("discuss-2-1.md"), "a\nb\nc\n");
+        }
+    }
+
+    // #9182 acceptance 8: an answers comment out of its form is skipped.
+    #[test]
+    fn the_first_answers_comment_in_form_counts() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            own(&world, &pr, "answers-2.md", "## 1. maybe\n");
+            own(&world, &pr, "answers-2.md", "## 1. fixed in abc1234\n");
+            let fetched = lines(round_fetch(&fetch_args(&world, &[])));
+            assert!(
+                fetched
+                    .iter()
+                    .any(|line| line.starts_with("skipped answers-2.md comment ")
+                        && line.ends_with(": not in its file's form")),
+                "{fetched:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(dir(&world).join("answers-2.md")).expect("answers"),
+                "## 1. fixed in abc1234\n"
+            );
+        }
+    }
+
+    // Acceptance 5.
+    #[test]
+    fn a_vote_takes_its_marker_and_never_a_ballot_after_the_count() {
+        let marker = "none: codex timed out\n";
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            own(&world, &pr, "vote-3-1-codex.md", "1 yes\n");
+            own(&world, &pr, "vote-3-1-codex.md", marker);
+            own(&world, &pr, "vote-3-1-claude.md", marker);
+            own(&world, &pr, "vote-3-1-claude.md", "1 no\n");
+            own(&world, &pr, "vote-4-1-codex.md", "1 yes\n");
+            own(&world, &pr, "findings-4.md", "## 1. blocking: a\n");
+            own(&world, &pr, "vote-4-1-codex.md", "1 no\n");
+            lines(round_fetch(&fetch_args(&world, &[])));
+            let read = |name: &str| fs::read_to_string(dir(&world).join(name)).expect(name);
+            assert_eq!(read("vote-3-1-codex.md"), marker);
+            assert_eq!(read("vote-3-1-claude.md"), marker);
+            assert_eq!(read("vote-4-1-codex.md"), "1 yes\n");
+        }
+    }
+
+    // Acceptance 6.
+    #[test]
+    fn fetch_reads_every_pr_and_keeps_local_files_but_not_carried_copies() {
+        for kind in KINDS {
+            let (world, first, second) = world(kind);
+            let step_dir = dir(&world);
+            own(&world, &second, "triage-1.md", "triage\n");
+            own(
+                &world,
+                &first,
+                "findings-1-codex.md",
+                "## 1. blocking: pr\n",
+            );
+            own(
+                &world,
+                &first,
+                "findings-1-claude.md",
+                "## 1. blocking: pr\n",
+            );
+            own(&world, &first, "vote-1-1-codex.md", "1 yes\n");
+            fs::write(
+                step_dir.join("findings-1-codex.md"),
+                "## 1. blocking: local\n",
+            )
+            .expect("local");
+            fs::write(
+                step_dir.join("findings-1-claude.md"),
+                "## 1. blocking: carried\n",
+            )
+            .expect("carried");
+            fs::write(step_dir.join("vote-1-1-codex.md"), "none: codex failed\n").expect("marker");
+            fs::write(
+                step_dir.join("carried"),
+                "findings-1-claude.md\nvote-1-1-codex.md\n",
+            )
+            .expect("carried list");
+            let fetched = lines(round_fetch(&fetch_args(&world, &[&second])));
+            assert_eq!(
+                fetched,
+                vec![
+                    "fetched findings-1-claude.md over its carried copy".to_owned(),
+                    "kept findings-1-codex.md".to_owned(),
+                    "fetched triage-1.md".to_owned(),
+                    "kept vote-1-1-codex.md".to_owned(),
+                ]
+            );
+            let read = |name: &str| fs::read_to_string(step_dir.join(name)).expect(name);
+            assert_eq!(read("findings-1-claude.md"), "## 1. blocking: pr\n");
+            assert_eq!(read("findings-1-codex.md"), "## 1. blocking: local\n");
+            assert_eq!(read("vote-1-1-codex.md"), "none: codex failed\n");
+            assert_eq!(read("carried"), "vote-1-1-codex.md\n");
+            assert_eq!(read("triage-1.md"), "triage\n");
+        }
+    }
+
+    #[test]
+    fn adopt_settles_one_answer_whichever_call_posted_first() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let step_dir = dir(&world);
+            own(
+                &world,
+                &pr,
+                "findings-2-codex.md",
+                "## 1. blocking: first\n",
+            );
+            fs::write(
+                step_dir.join("findings-2-codex.md"),
+                "## 1. blocking: twin\n",
+            )
+            .expect("local");
+            let adopted = lines(adopt(&world, &pr, "findings-2-codex.md"));
+            assert_eq!(adopted, vec!["adopted findings-2-codex.md".to_owned()]);
+            assert_eq!(
+                fs::read_to_string(step_dir.join("findings-2-codex.md")).expect("file"),
+                "## 1. blocking: first\n"
+            );
+            assert_eq!(
+                lines(adopt(&world, &pr, "findings-2-codex.md")),
+                vec!["same findings-2-codex.md".to_owned()]
+            );
+            fs::write(step_dir.join("session-codex.md"), "019ae1c2-session\n").expect("session");
+            assert_eq!(
+                lines(adopt(&world, &pr, "session-codex.md")),
+                vec!["none session-codex.md".to_owned()]
+            );
+            fs::write(step_dir.join("vote-2-1-codex.md"), "none: codex failed\n").expect("marker");
+            own(&world, &pr, "vote-2-1-codex.md", "1 yes\n");
+            assert_eq!(
+                lines(adopt(&world, &pr, "vote-2-1-codex.md")),
+                vec!["kept vote-2-1-codex.md".to_owned()]
+            );
+            // A late call: a successor reserved round 3 past this call's round 2.
+            fs::write(
+                step_dir.join("findings-2-claude.md"),
+                "## 1. blocking: late\n",
+            )
+            .expect("late");
+            own(
+                &world,
+                &pr,
+                "findings-2-claude.md",
+                "## 1. blocking: counted\n",
+            );
+            fs::write(step_dir.join("round-3"), "").expect("reservation");
+            assert_eq!(
+                lines(adopt(&world, &pr, "findings-2-claude.md")),
+                vec!["late findings-2-claude.md".to_owned()]
+            );
+            assert_eq!(
+                fs::read_to_string(step_dir.join("findings-2-claude.md")).expect("file"),
+                "## 1. blocking: late\n"
+            );
+            assert!(adopt(&world, &pr, "findings-2.md").is_err());
+            assert!(adopt(&world, &pr, "findings-9-codex.md").is_err());
+        }
+    }
+
+    // Acceptance 7.
+    #[test]
+    fn rounds_are_never_given_twice() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let forge: Arc<dyn RunForge> = world.forge.clone();
+            let run = world.run.clone();
+            let barrier = std::sync::Barrier::new(2);
+            let mut numbers: Vec<String> = std::thread::scope(|scope| {
+                let calls: Vec<_> = (0..2)
+                    .map(|_| {
+                        let (forge, run, barrier) = (forge.clone(), run.clone(), &barrier);
+                        scope.spawn(move || {
+                            set_test_forge(Some(forge));
+                            barrier.wait();
+                            let lines = lines(round(&round_args(&run, &[])));
+                            set_test_forge(None);
+                            lines.last().cloned().expect("round line")
+                        })
+                    })
+                    .collect();
+                calls
+                    .into_iter()
+                    .map(|call| call.join().expect("call"))
+                    .collect()
+            });
+            numbers.sort();
+            assert_eq!(numbers, ["round 1", "round 2"]);
+
+            own(&world, &pr, "vote-4-1-codex.md", "1 yes\n");
+            fs::write(dir(&world).join("round-5"), "").expect("reservation");
+            assert_eq!(
+                lines(round(&round_args(&world.run, &[]))),
+                vec!["fetched vote-4-1-codex.md".to_owned(), "round 6".to_owned()]
+            );
+            assert_eq!(
+                reservations(&world),
+                ["round-1", "round-2", "round-5", "round-6"]
+            );
+        }
+    }
+
+    // Acceptance 8 and 9.
+    #[test]
+    fn the_review_cap_counts_reviews_and_checks_but_not_the_after_check() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let step_dir = dir(&world);
+            for (name, text) in [
+                ("round-1", ""),
+                ("findings-1-codex.md", "## 1. blocking: a\n"),
+                ("findings-1.md", "## 1. blocking: a\n"),
+                ("round-2", ""),
+                ("findings-2.md", "settled: 1\nlater: none\n"),
+                ("round-3", ""),
+                ("after-3.md", "after: 2\n"),
+                ("findings-3.md", "after: 2\n"),
+            ] {
+                fs::write(step_dir.join(name), text).expect(name);
+            }
+            assert_eq!(
+                lines(round_count(&fetch_args(&world, &[]))),
+                vec!["none".to_owned(), "reviews 2 of 3: 1,2".to_owned()]
+            );
+            assert_eq!(
+                lines(round_review(&fetch_args(&world, &[]))),
+                vec![
+                    "none".to_owned(),
+                    "review 3 of 3".to_owned(),
+                    "round 4".to_owned()
+                ]
+            );
+            // Round 4's reservation wrote nothing yet: not counted.
+            assert_eq!(
+                lines(round_count(&fetch_args(&world, &[]))),
+                vec!["none".to_owned(), "reviews 2 of 3: 1,2".to_owned()]
+            );
+            own(&world, &pr, "findings-4-codex.md", "## 1. blocking: b\n");
+            let capped = round_review(&fetch_args(&world, &[])).expect("capped");
+            assert_eq!(capped.code, 3);
+            assert_eq!(
+                capped.lines,
+                vec![
+                    "fetched findings-4-codex.md".to_owned(),
+                    "capped 3: review rounds 1,2,4".to_owned()
+                ]
+            );
+            assert_eq!(
+                reservations(&world),
+                ["round-1", "round-2", "round-3", "round-4"]
+            );
+        }
+    }
+
+    // Acceptance 10.
+    #[test]
+    fn the_round_lock_waits_reclaims_and_never_takes_what_is_no_lock() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let step_dir = dir(&world);
+            let lock = step_dir.join(".round.lock");
+
+            set_test_var("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS", "x");
+            own(&world, &pr, "triage-1.md", "triage\n");
+            let refused = round(&round_args(&world.run, &[])).map(|outcome| outcome.lines);
+            assert_eq!(
+                refused,
+                Err("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS must be a number of seconds, 0 or more"
+                    .to_owned())
+            );
+            assert!(
+                !step_dir.join("triage-1.md").exists(),
+                "refused before the fetch"
+            );
+
+            set_test_var("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS", "0.2");
+            fs::write(&lock, format!("{} round of s1 other\n", std::process::id()))
+                .expect("live lock");
+            let started = std::time::Instant::now();
+            let held = round_review(&fetch_args(&world, &[]));
+            assert!(
+                held.as_ref().is_err_and(|why| why.contains("is held by")),
+                "{held:?}"
+            );
+            assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+            assert!(reservations(&world).is_empty(), "nothing counted");
+
+            // No system gives a process pid i32::MAX: kill(2) finds none.
+            let dead = i32::MAX;
+            fs::write(&lock, format!("{dead} round of s1 gone\n")).expect("dead lock");
+            assert_eq!(
+                lines(round(&round_args(&world.run, &[])))
+                    .last()
+                    .map(String::as_str),
+                Some("round 2")
+            );
+            assert!(!lock.exists(), "released");
+            assert!(!step_dir.join(".round.lock.reclaim").exists());
+
+            set_test_var("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS", "0");
+            fs::create_dir(&lock).expect("directory");
+            assert!(round(&round_args(&world.run, &[])).is_err());
+            assert!(lock.is_dir(), "never taken");
+            assert_eq!(reservations(&world), ["round-2"]);
+        }
+    }
+
+    #[test]
+    fn failures_write_nothing() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            own(&world, &pr, "triage-1.md", "triage\n");
+            world
+                .forge
+                .state()
+                .failing
+                .insert("current_user".to_owned());
+            assert!(round_fetch(&fetch_args(&world, &[])).is_err());
+            assert!(!dir(&world).join("triage-1.md").exists());
+            assert!(round_fetch(&fetch_args(&world, &["not a pr"])).is_err());
+            let mut other = fetch_args(&world, &[]);
+            other.step = "s9".to_owned();
+            assert!(round_fetch(&other).is_err());
+            assert!(
+                round_post(&RoundPostArgs {
+                    run: world.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    file: "../x.md".to_owned(),
+                    what: None,
+                    pr: Some(pr.clone()),
+                })
+                .is_err()
+            );
+            assert!(
+                round_post(&RoundPostArgs {
+                    run: world.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    file: "missing-1.md".to_owned(),
+                    what: None,
+                    pr: Some(pr),
+                })
+                .is_err()
+            );
+        }
+    }
+
+    // Acceptance 11.
+    mod protocol_one {
+        use super::super::super::{
+            World, lines, names,
+            v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58},
+        };
+        use crate::implement_epic_commands::{
+            RoundArgs, RoundFetchArgs, RoundPostArgs, Run,
+            checkpoint::start_run,
+            round_files::{round, round_fetch, round_post},
+        };
+        use larch_core::implement_epic::{
+            forge::{Comment, ForgeKind},
+            rounds::compose_comment,
+            table::{StateTable, Step, StepKind, StepState},
+        };
+        use std::{fs, path::PathBuf};
+
+        fn session(world: &World, epic: &str, name: &str) -> Run {
+            let started = lines(start_run(&start_run_v58(
+                &world.scratch().join(name),
+                epic,
+                2,
+                &[],
+            )));
+            Run {
+                dir: PathBuf::from(started[0].strip_prefix("run ").expect("run line")),
+            }
+        }
+
+        fn version_58(kind: ForgeKind) {
+            let n = names(kind);
+            let world = load(kind, &fixture_dir(kind, "live"));
+            let pr = format!("{}{}12", n.app, n.change);
+            let run = session(&world, n.epic, "a");
+            assert!(run.protocol().is_ok_and(|protocol| protocol == 1));
+            let step_dir = run.step_dir("s2").expect("step dir");
+            let dir_round = RoundArgs {
+                dir: Some(step_dir.clone()),
+                run: None,
+                step: None,
+                prs: Vec::new(),
+            };
+            assert_eq!(lines(round(&dir_round)), ["1"]);
+            fs::write(step_dir.join("findings-1.md"), "## 1. blocking: a\n").expect("findings");
+            let posted = lines(round_post(&RoundPostArgs {
+                run: run.dir.clone(),
+                step: "s2".to_owned(),
+                file: "findings-1.md".to_owned(),
+                what: Some("Findings of round 1".to_owned()),
+                pr: None,
+            }));
+            assert_eq!(posted, [format!("posted findings-1.md {pr}")]);
+            let run_round = RoundArgs {
+                dir: None,
+                run: Some(run.dir),
+                step: Some("s2".to_owned()),
+                prs: Vec::new(),
+            };
+            assert_eq!(lines(round(&run_round)), ["2"]);
+            assert!(
+                !step_dir.join("round-2").exists(),
+                "version 58 reserves nothing"
+            );
+            for (author, trusted, file, text) in [
+                ("mallory", false, "answers-1.md", "forged\n"),
+                ("run-bot", true, "triage-1.md", "old\n"),
+                ("run-bot", true, "triage-1.md", "new\n"),
+            ] {
+                let mut state = world.forge.state();
+                state.next_number += 1;
+                let id = state.next_number.to_string();
+                state
+                    .changes
+                    .get_mut(&pr)
+                    .expect("pr")
+                    .comments
+                    .push(Comment {
+                        id,
+                        author: author.to_owned(),
+                        trusted,
+                        body: compose_comment("s2", file, "x", text).expect("body"),
+                    });
+            }
+            let later = session(&world, n.epic, "b");
+            let fetched = lines(round_fetch(&RoundFetchArgs {
+                run: later.dir.clone(),
+                step: "s2".to_owned(),
+                prs: Vec::new(),
+            }));
+            assert_eq!(
+                fetched,
+                [
+                    "restored findings-1.md",
+                    "restored triage-1.md",
+                    "ignored round file answers-1.md by mallory ignored: no write access",
+                ]
+            );
+            let later_dir = later.step_dir("s2").expect("step dir");
+            assert_eq!(
+                fs::read_to_string(later_dir.join("triage-1.md")).expect("triage"),
+                "new\n"
+            );
+            assert!(
+                round_fetch(&RoundFetchArgs {
+                    run: later.dir,
+                    step: "s2".to_owned(),
+                    prs: vec![pr],
+                })
+                .is_err(),
+                "--prs is protocol 2's"
+            );
+        }
+
+        #[test]
+        fn protocol_one_round_verbs_are_version_58s_on_the_fixture() {
+            version_58(ForgeKind::GitHub);
+            version_58(ForgeKind::GitLab);
+        }
+
+        fn post(run: &Run, pr: Option<&str>) -> Result<Vec<String>, String> {
+            round_post(&RoundPostArgs {
+                run: run.dir.clone(),
+                step: "s1".to_owned(),
+                file: "findings-1.md".to_owned(),
+                what: Some("findings".to_owned()),
+                pr: pr.map(str::to_owned),
+            })
+            .map(|outcome| outcome.lines)
+        }
+
+        /// #9317: a step's owner posts on its PR before the session records
+        /// the PR, and the state stays as it was.
+        fn first_pr_before_the_state_has_it(kind: ForgeKind) {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            world.forge.add_project(n.lib);
+            let first = format!("{}{}7", n.lib, n.change);
+            let other = format!("{}{}8", n.lib, n.change);
+            world.forge.add_change(&first, "one", "abcdef1");
+            world.forge.add_change(&other, "two", "abcdef2");
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.lib)));
+            step.state = StepState::Doing;
+            world
+                .run
+                .save_table(&StateTable::new(vec![step.clone()]))
+                .expect("table");
+            assert!(world.run.protocol().is_ok_and(|protocol| protocol == 1));
+            fs::write(
+                world.run.step_dir("s1").expect("dir").join("findings-1.md"),
+                "## 1. blocking: a\n",
+            )
+            .expect("findings");
+            let table = world.run.dir.join("state.tsv");
+            let before = fs::read(&table).expect("state");
+            let no_pr = post(&world.run, None).expect_err("no PR yet");
+            assert_eq!(no_pr, "step `s1` has no PR");
+            assert_eq!(
+                post(&world.run, Some(&first)).expect("posted"),
+                [format!("posted findings-1.md {first}")]
+            );
+            assert_eq!(fs::read(&table).expect("state"), before, "no table written");
+            assert_eq!(world.forge.state().changes[&first].comments.len(), 1);
+            assert_eq!(
+                post(&world.run, Some("not a pr")).expect_err("malformed"),
+                "`not a pr` is no PR reference"
+            );
+            step.mr = vec![first.clone()];
+            step.head = vec!["abcdef1".to_owned()];
+            step.state = StepState::Review;
+            world
+                .run
+                .save_table(&StateTable::new(vec![step]))
+                .expect("table");
+            let refused = post(&world.run, Some(&other)).expect_err("another PR");
+            assert!(refused.contains(&first), "{refused}");
+            assert_eq!(world.forge.state().changes[&other].comments.len(), 0);
+            for pr in [Some(first.as_str()), None] {
+                assert_eq!(
+                    post(&world.run, pr).expect("posted"),
+                    [format!("posted findings-1.md {first}")]
+                );
+            }
+            assert_eq!(world.forge.state().changes[&first].comments.len(), 3);
+        }
+
+        #[test]
+        fn protocol_one_round_post_takes_the_first_pr_before_the_state_has_it() {
+            first_pr_before_the_state_has_it(ForgeKind::GitHub);
+            first_pr_before_the_state_has_it(ForgeKind::GitLab);
+        }
+    }
+}

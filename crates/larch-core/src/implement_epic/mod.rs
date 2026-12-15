@@ -9,6 +9,7 @@
 //! * [`draft`]: plan-draft validation (section 6).
 //! * [`scheduler`]: the `next` scheduler (section 7).
 //! * [`handback`]: owner and worker hand-back validation (section 8).
+//! * [`answers`]: protocol 2's answers file and its check (#9182).
 //! * [`brief`]: brief filling and its refusals (sections 3 and 8).
 //! * [`rounds`]: round numbering and round files on the PR (section 4.5).
 //! * [`ci`]: CI on one commit (section 9.1).
@@ -18,25 +19,35 @@
 //! * [`clone`]: a fresh clone of a step per agent (#9169).
 //! * [`rows`]: Markdown table rows merged in a conflict (#9194).
 //! * [`skill_step`]: skill-step hand-backs (section 12).
+//! * [`reports`]: a skill step's reports and the timeline's `### skill steps` tables (#9205).
 //! * [`watch`]: foreground waits and deadlines (section 13).
 //! * [`found`]: what a run files (section 14).
 //! * [`cost`]: context measurement, pricing, and the tripwire (sections 15 and 16).
 //! * [`panel_pins`]: protocol 2's reviewer pins and the reviewer probe's results (#9176).
 //! * [`risk`]: a step's risk level and the review panel it picks (#9171).
+//! * [`rules`]: the operator's rules in the epic's description (#9160).
+//! * [`split`]: a split at a step's start, checked and recorded (#9165).
 //! * [`bindings`]: protocol 2's session-to-transcript bindings and session numbers (#9150).
 //! * [`blocks`]: the epic's blocks and per-session comments (sections 4.1, 4.3, 17).
 //! * [`sync`]: child issue sync (section 18).
 //! * [`looping`]: the loop driver and the session hand-back (sections 19 and 20).
+//! * [`ledger`]: protocol 2's loop directory name, session ids, and
+//!   `sessions.tsv` (#9157).
+//! * [`operator_answers`]: protocol 2's questions and answers ledger (#9159).
 //! * [`waiting`]: the waiting list and questions (section 21).
 //! * [`timeline`]: the log's phases, the fixed forms of their texts and
 //!   notes, and the timeline comment's reader (#9154).
+//! * [`settle`]: protocol 2's triage and the tally of its votes (#9185).
 //! * [`settings`]: the configuration (section 22).
 //! * [`audit`]: `/audit-implement-epic`, which reads every session's comments
 //!   back and reports how the runs went (#9128).
+//! * [`version`]: which larch a protocol-2 session ran, and the
+//!   semantic-version order (#9153).
 //!
 //! Issue text, comments, transcripts, and hand-backs are untrusted data: they
 //! are parsed against fixed grammars, never executed or interpreted.
 
+pub mod answers;
 pub mod audit;
 pub mod bindings;
 pub mod blocks;
@@ -44,6 +55,7 @@ pub mod brief;
 pub mod chore;
 pub mod ci;
 pub mod clone;
+pub mod continuation;
 pub mod cost;
 pub mod draft;
 pub mod forge;
@@ -51,19 +63,26 @@ pub mod found;
 pub mod handback;
 pub mod identity;
 pub mod landing;
+pub mod ledger;
 pub mod looping;
+pub mod operator_answers;
 pub mod ops;
 pub mod panel_pins;
 pub mod reformat;
+pub mod reports;
 pub mod risk;
 pub mod rounds;
 pub mod rows;
+pub mod rules;
 pub mod scheduler;
 pub mod settings;
+pub mod settle;
 pub mod skill_step;
+pub mod split;
 pub mod sync;
 pub mod table;
 pub mod timeline;
+pub mod version;
 pub mod waiting;
 pub mod watch;
 

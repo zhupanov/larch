@@ -16,16 +16,16 @@ pub use host::{GitLabHost, GitLabHostError, GitLabRemote};
 pub use lifecycle::{GitLabLifecycle, GitLabLifecycleConfig, GitLabLifecycleError};
 pub use model::{
     GitLabAccessLevel, GitLabApprovals, GitLabApprover, GitLabBranch, GitLabBranchAccess,
-    GitLabBridge, GitLabCiStatus, GitLabCloser, GitLabCommit, GitLabCommitId, GitLabCommitRef,
-    GitLabCompare, GitLabDetailedMergeStatus, GitLabDiff, GitLabDiffRefs, GitLabDownstreamPipeline,
-    GitLabEpicCapabilities, GitLabFailureClass, GitLabFailureReason, GitLabIssue,
-    GitLabIssueLinkType, GitLabJob, GitLabLabel, GitLabLinkedIssue, GitLabLinkedWorkItem,
-    GitLabMember, GitLabMergeMethod, GitLabMergeRequest, GitLabMergeRequestVersion,
-    GitLabMergeStatusClass, GitLabNamespaceKind, GitLabNote, GitLabPipeline, GitLabProject,
-    GitLabProjectNamespace, GitLabProtectedBranch, GitLabRepositoryFile, GitLabResourceId,
-    GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabStatus,
-    GitLabUser, GitLabWorkItem, GitLabWorkItemChild, GitLabWorkItemState, GitLabWorkItemType,
-    GitLabWorkItemUpdate, classify_failure_reason,
+    GitLabBridge, GitLabCiStatus, GitLabCloser, GitLabCommit, GitLabCommitId,
+    GitLabCommitMergeRequest, GitLabCommitRef, GitLabCompare, GitLabDetailedMergeStatus,
+    GitLabDiff, GitLabDiffRefs, GitLabDownstreamPipeline, GitLabEpicCapabilities,
+    GitLabFailureClass, GitLabFailureReason, GitLabIssue, GitLabIssueLinkType, GitLabJob,
+    GitLabLabel, GitLabLinkedIssue, GitLabLinkedWorkItem, GitLabMember, GitLabMergeMethod,
+    GitLabMergeRequest, GitLabMergeRequestVersion, GitLabMergeStatusClass, GitLabNamespaceKind,
+    GitLabNote, GitLabPipeline, GitLabProject, GitLabProjectNamespace, GitLabProtectedBranch,
+    GitLabRepositoryFile, GitLabResourceId, GitLabSquashOption, GitLabState, GitLabStateEvent,
+    GitLabStateEventInput, GitLabStatus, GitLabUser, GitLabWorkItem, GitLabWorkItemChild,
+    GitLabWorkItemState, GitLabWorkItemType, GitLabWorkItemUpdate, classify_failure_reason,
 };
 pub use reference::{
     GitLabLabelId, GitLabNamespacePath, GitLabProjectPath, GitLabReference, GitLabReferenceError,
@@ -33,8 +33,9 @@ pub use reference::{
 };
 pub use rules::{
     GitLabCiConfigSource, GitLabHeadPipeline, GitLabStatusNotFound, GitLabVersion,
-    MINIMUM_GITLAB_VERSION, escape_quick_actions, fence_untrusted, match_head_pipeline,
-    runs_on_merge_commit, select_status, unfenced_quick_action_line,
+    MINIMUM_GITLAB_VERSION, branch_pipeline, default_branch_candidates, escape_quick_actions,
+    fence_untrusted, match_head_pipeline, runs_on_merge_commit, select_status,
+    unfenced_quick_action_line,
 };
 
 use crate::SafeText;

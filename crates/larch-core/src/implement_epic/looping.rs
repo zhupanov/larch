@@ -191,6 +191,18 @@ pub fn question_line(row: &WaitingRow) -> String {
     format!("question {} {holds} {}", row.reference, row.why)
 }
 
+/// Protocol 2's `question\t<ref>\t<holds>\t<question>` line, the question
+/// whole and unchanged, with any choices it names.
+#[must_use]
+pub fn tab_question_line(row: &WaitingRow) -> String {
+    format!(
+        "question\t{}\t{}\t{}",
+        row.reference,
+        super::operator_answers::holds_text(&row.holds),
+        row.why
+    )
+}
+
 /// Render `end`'s output lines.
 #[must_use]
 pub fn end_lines(end: &End, epic: &str, summary: Option<&str>) -> Vec<String> {
@@ -222,6 +234,76 @@ pub fn answer_entry(reference: &str, answer: &str) -> String {
         entry.push('\n');
     }
     entry
+}
+
+/// Protocol 2's `answers.md` entry: the ref as a heading, the question as
+/// the row asked it, and the answer verbatim.
+#[must_use]
+pub fn recorded_entry(reference: &str, question: &str, answer: &str) -> String {
+    let mut entry = format!("#### {reference}\n\nQuestion: {question}\n\nAnswer: {answer}");
+    if !entry.ends_with('\n') {
+        entry.push('\n');
+    }
+    entry.push('\n');
+    entry
+}
+
+/// `loop-end`'s `tripped` line after a tripwire stop (#9155).
+///
+/// Tab-separated: the run's kept trip, `tripped <limit> <which> <figure>` or
+/// `tripped - unpriced: <reason>`; with none kept, read from the run's last
+/// tripwire lines `last`, pricing nothing.
+#[must_use]
+pub fn tripped_line(kept: &str, last: &str) -> String {
+    let kept = kept.lines().next().unwrap_or("").trim();
+    if let Some(rest) = kept.strip_prefix("tripped ") {
+        let (limit, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+        let rest = if rest.contains(':') {
+            rest.to_owned()
+        } else {
+            rest.replace(' ', "\t")
+        };
+        return format!("tripped\t{limit}\t{rest}");
+    }
+    let verdict = last
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("tripwire "))
+        .map(|line| line.split(' ').collect::<Vec<_>>());
+    match verdict.as_deref() {
+        Some(["tripwire", limit, "tripped", which, figure]) => {
+            format!("tripped\t{limit}\t{which}\t{figure}")
+        }
+        Some(["tripwire", limit, "ok"]) => {
+            format!("tripped\t{limit}\tunread: its averages are under the limit, as last priced")
+        }
+        Some(words) => format!("tripped\t-\tunread: {}", words[1..].join(" ")),
+        None => "tripped\t-\tunread: the session's tripwire lines were never kept".to_owned(),
+    }
+}
+
+/// `loop-end`'s `tripped` line when no run of session `n` is found.
+#[must_use]
+pub fn no_run_line(n: u32) -> String {
+    format!("tripped\t-\tunread: no run of session {n}")
+}
+
+/// `loop-end`'s `raise` line: the command that sets a new limit for `run`.
+///
+/// The script under the plugin `root` and the run are single-quoted, and
+/// `<dollars>` is left for the operator. With no root known the shell
+/// expands `CLAUDE_PLUGIN_ROOT`.
+#[must_use]
+pub fn raise_line(root: Option<&str>, run: &str) -> String {
+    let quote = |text: &str| format!("'{}'", text.replace('\'', "'\"'\"'"));
+    let script = root.map_or_else(
+        || "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\"".to_owned(),
+        |root| quote(&format!("{root}/scripts/larch.sh")),
+    );
+    format!(
+        "raise\t{script} implement-epic tripwire --run {} --set <dollars>",
+        quote(run)
+    )
 }
 
 #[cfg(test)]
@@ -306,6 +388,54 @@ mod tests {
         );
         assert_eq!(end_lines(&End::StopBroken, "e", None).len(), 2);
         assert_eq!(answer_entry("q1", "go ahead"), "## q1\ngo ahead\n");
+        assert_eq!(
+            recorded_entry(
+                "q3",
+                "Merge acme/widgets#12 before s5? go ahead or hold",
+                "Go ahead: merge it first."
+            ),
+            "#### q3\n\nQuestion: Merge acme/widgets#12 before s5? go ahead or hold\n\nAnswer: Go ahead: merge it first.\n\n"
+        );
+        assert_eq!(
+            recorded_entry("q1", "x", "a\nb\n"),
+            "#### q1\n\nQuestion: x\n\nAnswer: a\nb\n\n"
+        );
+        let mut asked = question();
+        asked.why = "Pick  one: a, b or c?".to_owned();
+        assert_eq!(
+            tab_question_line(&asked),
+            "question\tq1\t4\tPick  one: a, b or c?"
+        );
         assert_eq!(SessionVerdict::Denied.as_str(), "denied");
+    }
+
+    #[test]
+    fn the_tripped_line_reads_the_kept_trip_else_the_last_lines() {
+        assert_eq!(
+            tripped_line("tripped 20.00 finished 25.00\n", ""),
+            "tripped\t20.00\tfinished\t25.00"
+        );
+        assert_eq!(
+            tripped_line("tripped - unpriced: no price for x y\n", ""),
+            "tripped\t-\tunpriced: no price for x y"
+        );
+        assert_eq!(
+            tripped_line("", "spend 1.00\ntripwire 20.00 tripped started 30.00\n"),
+            "tripped\t20.00\tstarted\t30.00"
+        );
+        assert_eq!(
+            tripped_line("\n", "spend 1.00\ntripwire 20.00 ok\n"),
+            "tripped\t20.00\tunread: its averages are under the limit, as last priced"
+        );
+        assert!(tripped_line("", "").starts_with("tripped\t-\tunread: "));
+        assert_eq!(no_run_line(3), "tripped\t-\tunread: no run of session 3");
+        assert_eq!(
+            raise_line(Some("/p"), "/s/run it's"),
+            "raise\t'/p/scripts/larch.sh' implement-epic tripwire --run '/s/run it'\"'\"'s' --set <dollars>"
+        );
+        assert!(
+            raise_line(None, "/r")
+                .starts_with("raise\t\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" ")
+        );
     }
 }

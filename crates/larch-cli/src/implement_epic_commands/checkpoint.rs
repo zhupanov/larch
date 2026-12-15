@@ -5,26 +5,39 @@ use super::{
     CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
+    carrying,
+    ledger::{RUN_TSV, render_pairs},
     locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
+    loop_driver::{LoopRow, at_checkpoint},
+    looping::loop_skill,
     read_file,
     steps::{add_question, epic_and_children, park, post_comment_once, step_op},
+    version::Identity,
     watching::{
         EXIT_TRIPWIRE, EXIT_UNPRICED, SessionCosts, driver_transcript, pricing, run_transcript,
-        session_costs, trip_inputs,
+        session_costs,
     },
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
-    blocks::{self, DurableState},
-    cost::{
-        CheckpointLine, Pricing, StepFigures, agent_id, check_note, context_line, dollars4,
-        measure, prices_read_line, render_agents, render_checkpoints, render_drains, render_rows,
-        render_session, thin, transcript_line, tripwire,
+    blocks::{
+        self, DurableState,
+        parts::{self, FoldPlan, Listing},
     },
+    cost::{
+        CheckpointLine, Pricing, Skills, StepFigures, agent_id, check_note, context_line, dollars4,
+        driver::DRIVER_TSV, measure, prices_read_line, render_agents, render_checkpoints,
+        render_drains, render_rows, render_session, thin, transcript_line,
+    },
+    draft,
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
     landing::lock_pid,
+    ledger,
     ops::{Op, shared_status},
+    reports::{
+        HANDBACK_COLUMNS, HANDBACK_LEDGER, REPORT_COLUMNS, REPORT_LEDGER, SkillSteps, parse_ledger,
+    },
     scheduler::waiting_line,
     settings::{Settings, limits},
     sync::{self, Child},
@@ -49,7 +62,12 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         if !view.open {
             return Err(format!("{epic} is closed"));
         }
-        let loaded = blocks::read_state(&view.body, args.protocol)?;
+        let body = if args.protocol == 2 {
+            parts::unfold(forge, &epic, &view.body).await?
+        } else {
+            view.body.clone()
+        };
+        let loaded = blocks::read_state(&body, args.protocol)?;
         match (args.protocol, loaded.as_ref().map(|read| read.protocol)) {
             (1, Some(2)) => {
                 return Err(
@@ -67,20 +85,34 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         } else {
             None
         };
-        let key = compact(&utc_now());
         let slug = epic.replace(['/', '#', '&', '!'], "-");
-        let dir = args
-            .scratch
-            .join("implement-epic")
-            .join(format!("{slug}-{key}"));
+        // The run's paths are real, so larch's symlinked-ancestor guards
+        // pass every path the run prints or fills into a brief.
+        let parent = args.scratch.join("implement-epic");
+        std::fs::create_dir_all(&parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+        let parent = super::real_dir(&parent)?;
+        let (key, dir) = if let Some(id) = &args.session_id {
+            if args.protocol != 2 || !ledger::is_session_id(id) {
+                return Err(format!(
+                    "--session-id `{id}` needs protocol 2 and the form YYYYMMDDTHHMMSSZ-<4 hex>"
+                ));
+            }
+            (id.clone(), claim_run_dir(&parent, &format!("{slug}-{id}"))?)
+        } else {
+            let key = compact(&utc_now());
+            let dir = parent.join(format!("{slug}-{key}"));
+            std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            (key, dir)
+        };
         std::fs::create_dir_all(dir.join("steps"))
             .map_err(|error| format!("{}: {error}", dir.display()))?;
         let run = Run { dir: dir.clone() };
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
-        run.write("protocol", &format!("{}\n", args.protocol))?;
-        if let Some(path) = &transcript {
-            run.write("transcript", &format!("{}\n", path.display()))?;
+        write_protocol(&run, args.protocol, transcript.as_deref(), &body)?;
+        if args.loop_dir.is_some() {
+            run.write("epic.md", &body)?;
         }
         let mut lines = vec![
             format!("run {}", dir.display()),
@@ -105,8 +137,79 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             }
             None => lines.push("continuation none".to_owned()),
         }
+        // Written whole and last: a directory with no `run.tsv` is no run.
+        if let Some(loop_dir) = &args.loop_dir {
+            let loop_id = std::fs::read_to_string(loop_dir.join("loop")).unwrap_or_default();
+            run.write(
+                RUN_TSV,
+                &render_pairs(&[
+                    ("epic", epic.clone()),
+                    ("session", args.session.to_string()),
+                    ("id", key),
+                    ("loop", loop_dir.display().to_string()),
+                    ("loop_id", or_dash(loop_id.trim())),
+                    ("protocol", args.protocol.to_string()),
+                    ("agent", format!("session {}", args.session)),
+                    ("started", utc_now()),
+                ]),
+            )?;
+        }
         Ok(Outcome::ok(lines))
     })
+}
+
+fn or_dash(text: &str) -> String {
+    if text.is_empty() {
+        "-".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Claim `<parent>/<name>` with an exclusive create, else the first free of
+/// `<name>-2`, `<name>-3`, and so on.
+///
+/// # Errors
+/// Fails on a file error other than the name being taken.
+pub fn claim_run_dir(parent: &std::path::Path, name: &str) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    for n in 1_u32.. {
+        let dir = if n == 1 {
+            parent.join(name)
+        } else {
+            parent.join(format!("{name}-{n}"))
+        };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+    Err(format!("no free run directory for {name}"))
+}
+
+/// The run's protocol and, under protocol 2, the epic body's `Parallel:`
+/// lines, the start of the session that wrote its state block (rule 7's
+/// threshold, `--loop` or not), and the loop driver's transcript.
+fn write_protocol(
+    run: &Run,
+    protocol: u8,
+    transcript: Option<&std::path::Path>,
+    body: &str,
+) -> Result<(), String> {
+    run.write("protocol", &format!("{protocol}\n"))?;
+    if protocol == 2 {
+        run.write(draft::PARALLEL_TSV, &draft::render_parallel(body))?;
+        if let Some((_, started)) =
+            blocks::read_block(body, "state").and_then(|content| blocks::read_writer(&content))
+        {
+            run.write(carrying::LAST_CHECKPOINT, &format!("{started}\n"))?;
+        }
+    }
+    if let Some(path) = transcript {
+        run.write("transcript", &format!("{}\n", path.display()))?;
+    }
+    Ok(())
 }
 
 fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
@@ -120,7 +223,7 @@ fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
     Ok(())
 }
 
-fn durable(run: &Run) -> Result<DurableState, String> {
+pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
     Ok(DurableState {
         table: run.table()?,
         waiting: run.waiting()?,
@@ -128,6 +231,17 @@ fn durable(run: &Run) -> Result<DurableState, String> {
         moved: run.moved()?,
         no_skill_steps: run.exists("no-skill-steps"),
     })
+}
+
+/// The run's session key and when the session started, as its key begins.
+///
+/// # Errors
+/// Refuses a key that does not begin with its start time.
+pub(super) fn session_start(run: &Run) -> Result<(String, String), String> {
+    let (_, key) = run.session();
+    let started = blocks::key_started(&key)
+        .ok_or_else(|| format!("the session key `{key}` does not begin with its start time"))?;
+    Ok((key, started))
 }
 
 /// The new body: the three blocks rewritten, everything else kept.
@@ -146,18 +260,13 @@ async fn compose_body(
     }
     let first =
         blocks::read_block(body, "plan").is_none() && blocks::read_block(body, "state").is_none();
-    let (base, previous, what) = if first {
-        let what = blocks::plan_table(body).map_or_default(|(_, rows)| rows);
-        (blocks::take_plan_table(body), Vec::new(), what)
+    let what = blocks::known_what(body);
+    let (base, previous) = if first {
+        (blocks::take_plan_table(body), Vec::new())
     } else {
         let previous =
             blocks::read_block(body, "plan").map_or_default(|text| blocks::parse_plan(&text));
-        let what = previous
-            .iter()
-            .filter(|row| !row.what.ends_with("(the note: no title yet)"))
-            .map(|row| (row.step.clone(), row.what.clone()))
-            .collect();
-        (body.to_owned(), previous, what)
+        (body.to_owned(), previous)
     };
     let mut titles = BTreeMap::new();
     for step in state
@@ -172,24 +281,28 @@ async fn compose_body(
             titles.insert(issue.clone(), item.title);
         }
     }
-    let rows = blocks::plan_rows(&state.table, &what, &titles);
+    let rendered = blocks::render_blocks(
+        &state,
+        protocol,
+        &Identity::running().version,
+        writer,
+        &what,
+        &titles,
+    );
+    let rows = rendered.rows;
     let mut changes = blocks::plan_changes(&previous, &rows);
     if first {
         changes.insert(0, "first checkpoint".to_owned());
     }
-    let mut updated = blocks::write_block(&base, "plan", Some(&blocks::render_plan(&rows)))?;
-    let mut content = blocks::render_state_for(&state, protocol);
-    if let Some(line) = writer {
-        content = format!("{line}\n{content}");
-    }
-    updated = blocks::write_block(&updated, "state", Some(&content))?;
+    let mut updated = blocks::write_block(&base, "plan", Some(&rendered.plan))?;
+    updated = blocks::write_block(&updated, "state", Some(&rendered.state))?;
     let continuation = run.read("continue.md");
     let continuation_line = if epic_closed {
         updated = blocks::write_block(&updated, "continuation", None)?;
         "continuation dropped".to_owned()
     } else if continuation.is_empty() {
         "continuation none".to_owned()
-    } else if let Err(why) = blocks::check_continuation(&continuation) {
+    } else if let Err(why) = super::steps::check_continuation_for(run, &continuation, true) {
         format!("continuation refused {why}")
     } else {
         updated = blocks::write_block(&updated, "continuation", Some(&continuation))?;
@@ -231,7 +344,52 @@ pub(super) async fn write_comments(
     Ok(())
 }
 
-fn timeline(run: &Run) -> String {
+/// The timeline comment: the run's log and each step's, then under
+/// protocol 2 the `### skill steps` tables of what this session's skill
+/// steps handed back and gathered.
+fn timeline(run: &Run) -> Result<String, String> {
+    let mut text = step_logs(run);
+    if run.protocol()? == 2 {
+        let tables = skill_steps(run)?;
+        if !tables.is_empty() {
+            text.push_str(&tables.render());
+        }
+    }
+    Ok(text)
+}
+
+/// Each skill step's ledgers in this session's run directory, each row led
+/// by its step.
+fn skill_steps(run: &Run) -> Result<SkillSteps, String> {
+    let mut tables = SkillSteps::default();
+    let mut names = super::file_names(&run.dir.join("steps"));
+    names.sort();
+    for name in names {
+        let dir = run.dir.join("steps").join(&name);
+        for (ledger, columns, rows) in [
+            (
+                HANDBACK_LEDGER,
+                &HANDBACK_COLUMNS[..],
+                &mut tables.handbacks,
+            ),
+            (REPORT_LEDGER, &REPORT_COLUMNS[..], &mut tables.reports),
+        ] {
+            let Ok(text) = std::fs::read_to_string(dir.join(ledger)) else {
+                continue;
+            };
+            let read = parse_ledger(&text, columns)
+                .map_err(|why| format!("steps/{name}/{ledger}: {why}"))?;
+            rows.extend(read.into_iter().map(|row| {
+                let mut cells = vec![name.clone()];
+                cells.extend(row);
+                cells
+            }));
+        }
+    }
+    Ok(tables)
+}
+
+fn step_logs(run: &Run) -> String {
     let mut text = String::new();
     let mut add = |label: &str, path: std::path::PathBuf| {
         if let Ok(log) = std::fs::read_to_string(path)
@@ -257,23 +415,30 @@ fn timeline(run: &Run) -> String {
     text
 }
 
-/// The costs comment: the session's rows, then the driver lines.
+/// What the costs comment's text gives: the text, the price lines, the
+/// exit code, and protocol 2's loop driver row (#9158).
+type CostsText = (String, Vec<String>, u8, Option<LoopRow>);
+
+/// The costs comment: the session's rows, then the driver lines. Protocol
+/// 2 prices the loop driver over the session's interval, up to `now` (Unix
+/// milliseconds).
 fn costs(
     run: &Run,
     settings: &Settings,
     transcripts: Option<&std::path::Path>,
     late: bool,
     note: Option<&str>,
-) -> (String, Vec<String>, u8) {
+    now: i64,
+) -> CostsText {
     let (session, key) = run.session();
     let two = run.protocol() == Ok(2);
     let mut exit = 0;
-    let priced = pricing(run, settings).and_then(|pricing| {
-        session_costs(run, transcripts, &pricing).map(|found| (found, pricing))
-    });
-    let (rows, driver, dir, pricing) = match priced {
-        Ok((found, pricing)) => (found.rows, found.driver, found.dir, pricing),
+    let (rows, driver, dir, pricing, loop_row) = match price_all(run, settings, transcripts, now) {
+        Ok((found, pricing, loop_row)) => (found.rows, found.driver, found.dir, pricing, loop_row),
         Err(why) => {
+            if two {
+                let _ = super::watching::keep_priced(run, &Err(why.clone()));
+            }
             return (
                 String::new(),
                 vec![
@@ -281,19 +446,19 @@ fn costs(
                     "driver - -".to_owned(),
                 ],
                 EXIT_UNPRICED,
+                None,
             );
         }
     };
     let mut lines = Vec::new();
     if !late {
-        let trip = tripwire(
-            &rows,
-            &trip_inputs(run),
-            settings.tripwire_cents,
-            settings.tripwire_steps,
-        );
+        let loop_cost = loop_row.as_ref().and_then(LoopRow::row).map(|row| row.cost);
+        let trip = super::watching::judge(run, settings, &rows, loop_cost);
         if trip.tripped {
             exit = EXIT_TRIPWIRE;
+            if two {
+                let _ = super::watching::keep_verdict(run, &trip.lines);
+            }
         }
         lines.extend(trip.lines);
     }
@@ -322,12 +487,13 @@ fn costs(
         .max()
         .unwrap_or_default();
     let finished = larch_core::implement_epic::table::parse_list(&run.read("finished")).len();
-    if two {
+    if let Some(loop_row) = loop_row {
         let point = checkpoint_point(&last, requests, tokens, spent, finished);
         let found = SessionCosts { rows, driver, dir };
-        let (text, binding) = protocol_two_text(run, &found, &pricing, point, over, &lines, note);
+        let (text, binding) =
+            protocol_two_text(run, &found, &loop_row, &pricing, point, over, &lines, note);
         lines.extend(binding);
-        return (text, lines, exit);
+        return (text, lines, exit, Some(loop_row));
     }
     let driver_line = format!(
         "driver {last} {requests} {tokens} {} {finished}",
@@ -360,7 +526,25 @@ fn costs(
     tagged.push(context_line(tokens, over));
     tagged.extend(lines.iter().skip(1).cloned());
     let costs_text = render_rows_text(&key, session, &rows, driver.as_ref(), tagged);
-    (costs_text, lines, exit)
+    (costs_text, lines, exit, None)
+}
+
+/// Price the session's agents and, under protocol 2, the loop driver's
+/// interval up to `now`.
+fn price_all(
+    run: &Run,
+    settings: &Settings,
+    transcripts: Option<&std::path::Path>,
+    now: i64,
+) -> Result<(SessionCosts, Pricing, Option<LoopRow>), String> {
+    let pricing = pricing(run, settings)?;
+    let found = session_costs(run, transcripts, &pricing)?;
+    let loop_row = if run.protocol()? == 2 {
+        Some(at_checkpoint(run, &pricing, now)?)
+    } else {
+        None
+    };
+    Ok((found, pricing, loop_row))
 }
 
 /// The checkpoint's line: at the session agent's last request (now with
@@ -396,12 +580,15 @@ fn record_drain(run: &Run, two: bool, tokens: &str, over: bool) {
 }
 
 /// Protocol 2's costs comment: the agents, session, checkpoints and drains
-/// tables, then each tagged line a part of its own, parts separated by one
-/// blank line. The checkpoint's line is added to the run's thinned lines.
-/// Also gives the binding's refusal line, if any.
+/// tables, then each tagged line a part of its own (the loop driver's
+/// `driver-interval` line first), parts separated by one blank line. The
+/// checkpoint's line is added to the run's thinned lines. Also gives the
+/// binding's refusal line, if any.
+#[allow(clippy::too_many_arguments)] // the comment's sources
 fn protocol_two_text(
     run: &Run,
     found: &SessionCosts,
+    loop_row: &LoopRow,
     pricing: &Pricing,
     point: CheckpointLine,
     over: bool,
@@ -410,7 +597,12 @@ fn protocol_two_text(
 ) -> (String, Option<String>) {
     let (session, key) = run.session();
     let rows = &found.rows;
-    let mut tagged = vec![context_line(&point.context.to_string(), over)];
+    let identity = Identity::running();
+    let mut tagged: Vec<String> = loop_row.line().map(str::to_owned).into_iter().collect();
+    tagged.extend([
+        context_line(&point.context.to_string(), over),
+        identity.line(),
+    ]);
     let binding = protocol_two_costs(run, &key, rows, pricing, &found.dir, &mut tagged);
     tagged.extend(lines.iter().skip(1).cloned());
     let mut points: Vec<CheckpointLine> = run
@@ -424,14 +616,17 @@ fn protocol_two_text(
     let _ = run.write("checkpoint-lines", &stored);
     let named = format!("{key}.{session}");
     let mut parts = vec![
-        render_agents(&key, session, rows, found.driver.as_ref()),
+        render_agents(&key, session, rows, loop_row.row()),
         render_session(
             &key,
             session,
             rows,
-            found.driver.as_ref(),
+            loop_row.driver(),
             &format!("session {session}"),
-            "-",
+            Skills {
+                session: &identity.version,
+                loop_driver: &loop_skill(&run.dir, &run.epic()),
+            },
             &StepFigures::from_trip(lines),
             note.unwrap_or("-"),
         ),
@@ -540,8 +735,19 @@ async fn guard(
     }
 }
 
-/// The refusal after five reads that each found the body changed.
+/// The refusal after 5 tries of which at least one found the body changed.
 pub const CHANGED_FIVE_TIMES: &str = "the epic's description changed between the read and the write, 5 times: the epic is left as it is; run it again";
+
+/// The refusal after 5 tries whose writes each failed on a server error or
+/// timeout and whose reads each found the body unchanged: the forge failing,
+/// not another writer (#9322). `last` is the last try's failure.
+#[must_use]
+pub fn write_failed(last: &str) -> String {
+    format!(
+        "the epic's description could not be written: {} tries failed ({last}); the epic is left as it is; run it again",
+        limits::EPIC_WRITE_TRIES
+    )
+}
 
 /// Write the epic body under protocol 2 (rules 3 to 6): under the epic's
 /// write lock, each try reads the epic, runs the later-session guard,
@@ -554,11 +760,9 @@ async fn write_locked(
     run: &Run,
     settings: &larch_core::implement_epic::settings::Settings,
     epic_closed: bool,
-) -> Result<(Vec<String>, String), String> {
+) -> Result<(Vec<String>, String, Vec<String>), String> {
     let epic = run.epic();
-    let (_, key) = run.session();
-    let started = blocks::key_started(&key)
-        .ok_or_else(|| format!("the session key `{key}` does not begin with its start time"))?;
+    let (key, started) = session_start(run)?;
     let locks = EpicLocks::new(
         &lock_dir(settings, &run.dir),
         forge.kind(),
@@ -568,9 +772,115 @@ async fn write_locked(
     let line = write_line("checkpoint", &epic, &key);
     hold(pace, &locks.write, &line).await?;
     let writer = blocks::writer_line(&key, &started);
-    let result = write_tries(forge, run, &epic, epic_closed, &key, &started, &writer).await;
+    let result = match write_tries(forge, run, &epic, epic_closed, &key, &started, &writer).await {
+        Ok((changes, notes, written)) => {
+            let mut lines = vec![written.line(forge.kind())];
+            lines.extend(clean_parts(forge, &epic, &written.body).await);
+            Ok((changes, notes, lines))
+        }
+        Err(why) => Err(why),
+    };
     unlock(&locks.write, &line);
     result
+}
+
+/// The body a protocol-2 checkpoint confirmed, and how far it is folded.
+struct Written {
+    body: String,
+    fold: parts::Fold,
+}
+
+impl Written {
+    /// `body <size>/<limit> <characters|bytes> fold <none|state|state+plan>`.
+    fn line(&self, kind: larch_core::implement_epic::forge::ForgeKind) -> String {
+        let (limit, unit) = parts::limit(kind);
+        format!(
+            "body {}/{limit} {unit} fold {}",
+            parts::size(&self.body, kind),
+            self.fold.as_str()
+        )
+    }
+}
+
+/// Give each part of `plan` its comment (rule 7, step 2): a listing of the
+/// confirmed body `previous` (or one this checkpoint already posted) with
+/// the same name, numbers and hash is kept; any other part is posted, then
+/// read back by id and its hash checked. A failure leaves the body as it is
+/// and what was posted unlisted, for the cleanup.
+pub(super) async fn post_parts(
+    forge: &dyn RunForge,
+    epic: &str,
+    plan: &FoldPlan,
+    previous: &[Listing],
+    posted: &mut Vec<Listing>,
+) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
+    for part in plan.parts() {
+        let same = |listing: &&Listing| {
+            listing.name == part.name
+                && listing.k == part.k
+                && listing.n == part.n
+                && listing.hash == part.hash
+        };
+        if let Some(kept) = previous.iter().chain(posted.iter()).find(same) {
+            ids.push(kept.id.clone());
+            continue;
+        }
+        let what = format!("part {} {}/{}", part.name, part.k, part.n);
+        let id = forge.post_comment(epic, &part.text).await.map_err(|why| {
+            format!("{what} could not be posted: {why}: the epic is left as it is")
+        })?;
+        let id = parts::comment_number(&id).ok_or_else(|| {
+            format!("{what} was posted as `{id}`, no comment id: the epic is left as it is")
+        })?;
+        let back = forge
+            .read_comment(epic, &id)
+            .await
+            .map_err(|why| format!("{what} in comment {id} could not be read back: {why}: the epic is left as it is"))?
+            .and_then(|comment| parts::read_part(&comment.body));
+        if back.is_none_or(|(name, k, n, payload)| {
+            name != part.name
+                || k != part.k
+                || n != part.n
+                || parts::payload_hash(&payload) != part.hash
+        }) {
+            return Err(format!(
+                "{what} in comment {id} did not read back as posted: the epic is left as it is"
+            ));
+        }
+        posted.push(part.listing(&id));
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// Delete the part comments the confirmed `body` does not list (rule 8):
+/// those that begin with a part first line and pass the per-session
+/// comments' trust rule. A deletion that fails is a `part <id> left: <why>`
+/// line, and the next checkpoint tries again.
+pub(super) async fn clean_parts(forge: &dyn RunForge, epic: &str, body: &str) -> Vec<String> {
+    let listed: Vec<String> = match parts::listings(body) {
+        Ok(listed) => listed.into_iter().map(|listing| listing.id).collect(),
+        Err(why) => return vec![format!("parts left: {why}")],
+    };
+    let comments = match forge.comments(epic).await {
+        Ok(comments) => comments,
+        Err(why) => return vec![format!("parts left: {why}")],
+    };
+    let mut lines = Vec::new();
+    for comment in comments
+        .iter()
+        .filter(|comment| comment.trusted && parts::is_part(&comment.body))
+    {
+        let number = parts::comment_number(&comment.id).unwrap_or_else(|| comment.id.clone());
+        if listed.contains(&number) {
+            continue;
+        }
+        if let Err(why) = forge.delete_comment(epic, &comment.id).await {
+            lines.push(format!("part {number} left: {why}"));
+        }
+    }
+    lines
 }
 
 async fn write_tries(
@@ -581,7 +891,7 @@ async fn write_tries(
     key: &str,
     started: &str,
     writer: &str,
-) -> Result<(Vec<String>, String), String> {
+) -> Result<(Vec<String>, String, Written), String> {
     let read = async || {
         forge
             .read_epic(epic)
@@ -590,18 +900,35 @@ async fn write_tries(
             .map_err(|error| error.to_string())
     };
     let (mut before, mut open) = read().await?;
+    let mut posted = Vec::new();
+    // Whether any try found the body changed, and the last write failure.
+    let mut moved = false;
+    let mut failed = String::new();
     for _ in 0..limits::EPIC_WRITE_TRIES {
         guard(forge, epic, &before, key, started).await?;
+        // Every checkpoint composes from the unfolded body, then folds.
+        let unfolded = parts::unfold(forge, epic, &before).await?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
-        let (body, changes, notes) =
-            compose_body(forge, run, &before, epic_closed || !open, Some(writer)).await?;
-        check_cap(&body)?;
+        let (composed, changes, notes) =
+            compose_body(forge, run, &unfolded, epic_closed || !open, Some(writer)).await?;
+        let plan = parts::plan_fold(&composed, forge.kind())?;
+        let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
+        let body = plan.render(&ids)?;
+        let written = |body: String| Written {
+            body,
+            fold: plan.fold,
+        };
         if body == before {
-            return Ok((changes, notes));
+            keep_body(run, &composed)?;
+            return Ok((changes, notes, written(body)));
         }
         match forge.write_epic_body(epic, &before, &body).await {
-            Ok(()) => return Ok((changes, notes)),
+            Ok(()) => {
+                keep_body(run, &composed)?;
+                return Ok((changes, notes, written(body)));
+            }
             Err(failure) if failure.kind == FailureKind::Conflict => {
+                moved = true;
                 (before, open) = read().await?;
             }
             Err(failure) if matches!(failure.kind, FailureKind::Timeout | FailureKind::Other) => {
@@ -609,14 +936,37 @@ async fn write_tries(
                 // through; otherwise the try is made again on what is there.
                 let (now, now_open) = read().await?;
                 if now == body {
-                    return Ok((changes, notes));
+                    keep_body(run, &composed)?;
+                    return Ok((changes, notes, written(body)));
                 }
+                moved |= now != before;
+                failed = failure.to_string();
                 (before, open) = (now, now_open);
             }
             Err(failure) => return Err(failure.to_string()),
         }
     }
-    Err(CHANGED_FIVE_TIMES.to_owned())
+    if moved {
+        Err(CHANGED_FIVE_TIMES.to_owned())
+    } else {
+        Err(write_failed(&failed))
+    }
+}
+
+/// A protocol-2 run's `epic.md`: the description its last confirmed body
+/// write left (#9157), unfolded, so `show` reads the What of rows folded
+/// into a part. A run with no `run.tsv` keeps none. The run's
+/// `checkpointed` time is written only here, after the write is confirmed
+/// (#9168).
+fn keep_body(run: &Run, body: &str) -> Result<(), String> {
+    if run.exists(RUN_TSV) {
+        run.write("epic.md", body)?;
+    }
+    run.write(
+        "checkpointed",
+        &format!("{}\n", larch_core::implement_epic::utc_now()),
+    )?;
+    Ok(())
 }
 
 /// Run one checkpoint (section 17) on the wall clock, as version 58's tests
@@ -671,8 +1021,11 @@ pub async fn checkpoint_with(
     let settings = Run::settings()?;
     let epic = run.epic();
     let (_, key) = run.session();
-    let (costs_text, price_lines, mut exit) = costs(run, &settings, transcripts, late, note);
-    let (changes, notes) = if run.protocol()? == 2 {
+    let (costs_text, price_lines, mut exit, loop_row) =
+        costs(run, &settings, transcripts, late, note, pace.now_millis());
+    // Read before the body is written, so a malformed ledger writes nothing.
+    let timeline_text = timeline(run)?;
+    let (changes, notes, written) = if run.protocol()? == 2 {
         write_locked(forge, pace, run, &settings, epic_closed).await?
     } else {
         let view = forge
@@ -688,12 +1041,11 @@ pub async fn checkpoint_with(
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        (changes, notes)
+        (changes, notes, Vec::new())
     };
-    let mut lines = vec![
-        format!("checkpoint {} {epic}", utc_now()),
-        blocks::steps_line(&run.table()?),
-    ];
+    let mut lines = vec![format!("checkpoint {} {epic}", utc_now())];
+    lines.extend(written);
+    lines.push(blocks::steps_line(&run.table()?));
     let rows = notes
         .lines()
         .last()
@@ -714,18 +1066,12 @@ pub async fn checkpoint_with(
             .unwrap_or("continuation none")
             .to_owned(),
     );
-    for (name, content) in [
-        ("timeline", timeline(run)),
+    let comments = [
+        ("timeline", timeline_text),
         ("anomalies", run.read("anomalies.md")),
         ("costs", costs_text),
-    ] {
-        if content.is_empty() {
-            continue;
-        }
-        if let Err(why) = write_comments(forge, &epic, name, &key, &content).await {
-            lines.push(format!("comment {name} refused {why}"));
-        }
-    }
+    ];
+    lines.extend(post_comments(forge, &epic, &key, comments, loop_row.as_ref()).await);
     lines.extend(sync_children(forge, run).await?);
     for step in run
         .table()?
@@ -744,11 +1090,44 @@ pub async fn checkpoint_with(
             .into_iter()
             .filter(|line| !line.starts_with("driver ")),
     );
-    lines.extend(run.waiting()?.iter().map(waiting_line));
+    if run.protocol()? == 2 {
+        lines.push(waiting::waitlist_line(&run.waiting()?));
+        lines.extend(super::recording::unrecorded_lines(run, &run.table()?));
+    } else {
+        lines.extend(run.waiting()?.iter().map(waiting_line));
+    }
     if exit == 0 && run.exists("tripped") {
         exit = EXIT_TRIPWIRE;
     }
     Ok(Outcome::with_code(lines, exit))
+}
+
+/// Write the checkpoint's comments, skipping empty ones. The loop driver's
+/// cut is recorded once the costs comment is written. Gives a line for each
+/// refusal.
+async fn post_comments(
+    forge: &dyn RunForge,
+    epic: &str,
+    key: &str,
+    comments: [(&str, String); 3],
+    loop_row: Option<&LoopRow>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (name, content) in comments {
+        if content.is_empty() {
+            continue;
+        }
+        match write_comments(forge, epic, name, key, &content).await {
+            Err(why) => lines.push(format!("comment {name} refused {why}")),
+            Ok(()) if name == "costs" => {
+                if let Some(Err(why)) = loop_row.map(LoopRow::record) {
+                    lines.push(format!("{DRIVER_TSV} refused {why}"));
+                }
+            }
+            Ok(()) => {}
+        }
+    }
+    lines
 }
 
 async fn plan_note(
@@ -938,23 +1317,34 @@ fn under_way(run: &Run, step: &str) -> Result<bool, String> {
     }))
 }
 
+/// Whether a comment of the run's account on `target` carries `marker` as
+/// one of its lines.
+///
+/// # Errors
+/// Fails on a forge error reading the account or the comments.
+pub(super) async fn marked_by_run(
+    forge: &dyn RunForge,
+    target: &str,
+    marker: &str,
+) -> Result<bool, larch_core::implement_epic::forge::Failure> {
+    let account = forge.current_user().await?;
+    Ok(forge.comments(target).await?.iter().any(|comment| {
+        comment.author == account.login && comment.body.lines().any(|line| line == marker)
+    }))
+}
+
 /// Record that the forge refused found `issue` as a child for its limit of
 /// children, and say so once on the epic. The comment goes first, so a sync
 /// that fails to post it tries the add, and the comment, again.
-async fn unadopt(forge: &dyn RunForge, run: &Run, epic: &str, issue: &str) -> Result<(), String> {
-    let account = forge
-        .current_user()
+pub(super) async fn unadopt(
+    forge: &dyn RunForge,
+    run: &Run,
+    epic: &str,
+    issue: &str,
+) -> Result<(), String> {
+    let posted = marked_by_run(forge, epic, &sync::unadopted_marker(issue))
         .await
         .map_err(|error| error.to_string())?;
-    let marker = sync::unadopted_marker(issue);
-    let posted = forge
-        .comments(epic)
-        .await
-        .map_err(|error| error.to_string())?
-        .iter()
-        .any(|comment| {
-            comment.author == account.login && comment.body.lines().any(|line| line == marker)
-        });
     if !posted {
         forge
             .post_comment(epic, &sync::unadopted_comment(issue))
@@ -1024,7 +1414,12 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         })
         .map(|row| row.reference.clone());
     if let Some(reference) = asked {
-        let (row, logs) = waiting::settle(&mut rows, &reference, "reopened", &utc_now())?;
+        let has = |step: &str| table.get(step).is_some();
+        let (row, logs) = if run.protocol()? == 2 {
+            waiting::settle_recorded(&mut rows, &reference, Some("reopened"), &utc_now(), &has)?
+        } else {
+            waiting::settle(&mut rows, &reference, "reopened", &utc_now())?
+        };
         run.save_waiting(&rows)?;
         for log in &logs {
             run.log(&log.step, &log.line)?;
@@ -1071,6 +1466,9 @@ pub fn sync_verb(args: &RunArgs) -> Verb {
 /// # Errors
 /// Fails on a forge error.
 pub async fn check_waiting(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, String> {
+    if run.protocol()? == 2 {
+        return super::waitlist::check(forge, run).await;
+    }
     let mut rows = run.waiting()?;
     let table = run.table()?;
     let mut lines = Vec::new();

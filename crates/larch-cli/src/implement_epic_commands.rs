@@ -9,18 +9,32 @@
 
 pub mod binding;
 mod bindings;
+mod carrying;
 mod checkpoint;
 mod cleaning;
 mod clone;
+mod finding;
+mod fixing;
 mod gating;
 mod landing;
+mod ledger;
 mod locks;
+mod loop_driver;
 mod looping;
+mod operator_answers;
 mod record_session;
+mod recording;
+mod replying;
+mod reports;
 mod reviewers;
+mod round_files;
 mod rows;
+mod rule;
 mod scripted;
+mod splitting;
 mod steps;
+pub mod version;
+mod waitlist;
 mod watching;
 
 pub use rows::RowsArgs;
@@ -33,8 +47,9 @@ use larch_core::implement_epic::{
     ops::RunLists,
     settings::Settings,
     table::{
-        FoundRow, MovedRow, StateTable, WaitingRow, parse_found_for, parse_list, parse_moved_for,
-        parse_waiting_for, render_found_for, render_list, render_moved, render_waiting,
+        FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
+        parse_moved_for, parse_waiting_for, render_found_for, render_list, render_moved,
+        render_waiting,
     },
 };
 use std::{
@@ -52,8 +67,26 @@ pub enum ImplementEpicCommand {
     StartRun(StartRunArgs),
     /// Validate a drafted state table and keep it (section 6).
     Draft(DraftArgs),
+    /// Print the plan table and the state block exactly as the next
+    /// checkpoint writes them, from the run directory alone (#9164).
+    ///
+    /// Reads the state, waiting, found and moved tables and the run's
+    /// `epic.md`; calls no forge and writes nothing. Prints the plan table,
+    /// an empty line, then the state block. Exits 1 with `show: the steps
+    /// wait for each other in a cycle` on stderr when they do.
+    Show(RunArgs),
     /// File one part of a cross-repo step as its own sub-issue (section 6).
     Split(SplitArgs),
+    /// Protocol 2: record an owner's split of its step at the start (#9165).
+    ///
+    /// Reads `split.md` and each `part-<i>.md` from the step's directory and
+    /// checks them all first: a fault prints `split refused <why>` and exits
+    /// 1 with nothing posted, filed or changed. Then posts the split on the
+    /// step's issue once, files parts 2 up once each as children of the
+    /// epic, adds their steps first, adds them to every dependent of the
+    /// step, and notes the split on the step. Safe to run again.
+    #[command(name = "split-start")]
+    SplitStart(StepOnlyArgs),
     /// Move a step through one transition and sync its child issue (section 5.1).
     Step(StepArgs),
     /// Set columns of a step (section 4.2).
@@ -68,19 +101,48 @@ pub enum ImplementEpicCommand {
     Log(LogArgs),
     /// Set an owner's deadline (section 13).
     Deadline(DeadlineArgs),
-    /// Record an owner hand-back in one operation (section 8.1).
-    Record(StepOnlyArgs),
+    /// Record an owner hand-back in one operation (section 8.1). Under
+    /// protocol 2 a replay changes nothing, and a forge failure exits 3 with
+    /// an `unrecorded` line, to run again; `--reply` records an owner's reply
+    /// that came with no hand-back file, when it is in the hand-back's form.
+    Record(RecordArgs),
+    /// Protocol 2: stop the bgjob jobs left running in one step directory,
+    /// or in every step directory of the run, by their registry entries.
+    #[command(name = "stop-jobs")]
+    StopJobs(StopJobsArgs),
     /// Check a worker hand-back's counts against its file (section 8.2).
     #[command(name = "check-worker")]
     CheckWorker(CheckWorkerArgs),
-    /// Print the next round number of a step directory (section 4.5).
+    /// Print the next round number of a step directory (section 4.5); under
+    /// protocol 2 fetch, then reserve it under the step's round lock.
     Round(RoundArgs),
-    /// Post a final round file on the step's first PR (section 4.5).
+    /// Post a round file on a PR of the step (section 4.5).
     #[command(name = "round-post")]
     RoundPost(RoundPostArgs),
-    /// Restore round files from the step's first PR (section 4.5).
+    /// Restore round files from the step's PRs (section 4.5).
     #[command(name = "round-fetch")]
-    RoundFetch(StepOnlyArgs),
+    RoundFetch(RoundFetchArgs),
+    /// Protocol 2: make one reviewer's file the one comment of it that counts.
+    #[command(name = "round-adopt")]
+    RoundAdopt(RoundAdoptArgs),
+    /// Protocol 2: count the step's review rounds and reserve the next, up to 3.
+    #[command(name = "round-review")]
+    RoundReview(RoundFetchArgs),
+    /// Protocol 2: count the step's review rounds, reserving nothing.
+    #[command(name = "round-count")]
+    RoundCount(RoundFetchArgs),
+    /// Protocol 2: check a review round's triage and votes, and tally every
+    /// item (#9185).
+    ///
+    /// Reads `triage-<n>.md`, every `findings-<n>-<reviewer>.md` and the vote
+    /// files `vote-<n>-<k>-<party>.md` of discussion rounds 1 and 2 from the
+    /// step directory, in one scan, and nothing from the forge. Prints one
+    /// tab-separated line per item, `item <m> <fix|drop|open> <fix id or ->
+    /// <blocking|not blocking|-> <how>`, then any `outage <k> opus due`,
+    /// `outage <k> opus voted` or `outage <k> fix` line, the `settled` line,
+    /// and `due discuss 1`, `due discuss 2` or `due compile`. Exits 1 with
+    /// every fault found and nothing on stdout when a file is out of form.
+    Settle(SettleArgs),
     /// Make a fresh clone of a step for one agent (#9169).
     Clone(CloneArgs),
     /// Wait for CI on one commit (section 9.1).
@@ -110,6 +172,9 @@ pub enum ImplementEpicCommand {
     /// Record a skill step's hand-back (section 12).
     #[command(name = "skill-record")]
     SkillRecord(StepOnlyArgs),
+    /// Gather a skill step's reports into `reports.md`; wait for targets,
+    /// move an answered report aside, or record a relayed one (#9205).
+    Reports(ReportsArgs),
     /// The session agent's watcher wait (section 13).
     Watch(WatchArgs),
     /// File what a run found and make it a step (section 14).
@@ -118,10 +183,37 @@ pub enum ImplementEpicCommand {
     Move(MoveArgs),
     /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 14).
     Anomaly(AnomalyArgs),
-    /// Measure an agent's last-request context (section 15).
+    /// Measure an agent's last-request context (section 15); under protocol 2,
+    /// `--step` measures the step's owner and logs the reading (#9170).
     Context(ContextArgs),
+    /// Protocol 2: an owner's foreground `bgjob` wait, with its context
+    /// reading at a job's first wait (#9170).
+    Wait(JobWaitArgs),
+    /// Protocol 2: the owner's foreground wait for its fixer's hand-back
+    /// file `<step dir>/fixer-<n>.md` (#9175).
+    ///
+    /// Looks at once, then every `AWAIT_POLL` seconds for at most
+    /// `AWAIT_SECONDS`, touching nothing in the step directory. Present: the
+    /// file whole, then `await: exit 0`. Absent: `await: running`. At its
+    /// first call for a file it first prints the owner's context line, kept
+    /// in `<file>.context`. `--ended` looks once, and with no file logs
+    /// `handback: fix <n>: ended with no file` and exits 1.
+    #[command(name = "await-file")]
+    AwaitFile(AwaitFileArgs),
+    /// Protocol 2: check a fixer's hand-back file `fixer-<n>.md` and its
+    /// answers against `findings-<n>.md` and `decisions-<n>.md` (#9175).
+    ///
+    /// On success logs `handback: fix <n> <heads> fixed <n> disputed <n>
+    /// later <n>`, renames `candidate-answers-<n>.md` to `answers-<n>.md`,
+    /// and prints `answers <path>` and `heads <heads>`. On a refusal prints
+    /// every fault, exits 1, and renames nothing.
+    #[command(name = "fixer-check")]
+    FixerCheck(FixerCheckArgs),
     /// Price the session and check the tripwire (section 16).
     Price(PriceArgs),
+    /// Protocol 2: set the run's tripwire limit, kept for its loop, or read
+    /// the last pricing's tripwire lines (#9155).
+    Tripwire(TripwireArgs),
     /// Write the run's state into the epic and sync its children (section 17).
     Checkpoint(CheckpointArgs),
     /// Record a session that ended without its last checkpoint from its
@@ -142,8 +234,15 @@ pub enum ImplementEpicCommand {
     /// Settle a waiting row (section 21).
     #[command(name = "waiting-settle")]
     WaitingSettle(WaitingSettleArgs),
+    /// Print each waiting row in full; calls no forge and writes nothing.
+    #[command(name = "waiting-show")]
+    WaitingShow(RunArgs),
     /// Check a continuation's form and keep it (section 20).
     Continuation(FileArgs),
+    /// Carry the step files a protocol-2 continuation names and print
+    /// `ahead` hand-backs (section 20).
+    #[command(name = "continuation-read")]
+    ContinuationRead(ContinuationReadArgs),
     /// Close the epic when everything is done and write the summary (section 20).
     Finish(FileArgs),
     /// Start the next session of the loop (section 19).
@@ -158,10 +257,36 @@ pub enum ImplementEpicCommand {
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
     Rows(RowsArgs),
+    /// Write an operator's rule into the epic's description, quoted, under
+    /// `### The operator's rules` (#9160).
+    ///
+    /// The rule's text comes from `--file`, else from standard input. Prints
+    /// `rule written <epic>`, or `rule there <epic>` when the section already
+    /// holds the entry, tab-separated.
+    Rule(RuleArgs),
     /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
     Reviewers(ReviewersArgs),
     /// Print a step's review panel from the last risk line of its log (#9171).
     Panel(PanelArgs),
+}
+
+#[derive(Args)]
+pub struct RuleArgs {
+    /// The epic: `owner/repo#n`, `group&iid`, a URL of either, or a bare number.
+    #[arg(long)]
+    epic: String,
+    /// What the rule covers, one line with no tab and no `|` (`step s4`, `the run`).
+    #[arg(long)]
+    scope: String,
+    /// The question the rule answered (`q3`), or `-`.
+    #[arg(long)]
+    question: String,
+    /// The day the operator gave it, `YYYY-MM-DD`; today in UTC by default.
+    #[arg(long)]
+    date: Option<String>,
+    /// The rule's text; standard input without it.
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -184,6 +309,26 @@ pub struct ReviewersArgs {
 }
 
 #[derive(Args)]
+pub struct ReportsArgs {
+    /// The skill step's directory, holding `reports/` and `reports.md`.
+    #[arg(long)]
+    step_dir: PathBuf,
+    /// Gather until each target has a report, at most `AWAIT_SECONDS`:
+    /// targets comma-separated, or `none`.
+    #[arg(long, conflicts_with_all = ["answered", "relayed"])]
+    wait: Option<String>,
+    /// Gather, then move this target's report aside before it is answered.
+    #[arg(long, conflicts_with = "relayed")]
+    answered: Option<String>,
+    /// Record the report of this target that came by message, from `--file`.
+    #[arg(long, requires = "file")]
+    relayed: Option<String>,
+    /// The relayed report's file.
+    #[arg(long, requires = "relayed")]
+    file: Option<PathBuf>,
+}
+
+#[derive(Args)]
 pub struct RunArgs {
     /// The session's run directory.
     #[arg(long)]
@@ -199,11 +344,43 @@ pub struct StepOnlyArgs {
 }
 
 #[derive(Args)]
+pub struct RecordArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// Protocol 2: the reply of the step's newest owner's Agent call, which
+    /// came with no hand-back recorded.
+    #[arg(long)]
+    reply: Option<PathBuf>,
+    /// Protocol 2: check the reply's form alone, changing nothing.
+    #[arg(long, requires = "reply")]
+    check: bool,
+}
+
+#[derive(Args)]
+pub struct StopJobsArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The one step whose jobs to stop; every step of the run without it.
+    #[arg(long)]
+    step: Option<String>,
+}
+
+#[derive(Args)]
 pub struct FileArgs {
     #[arg(long)]
     run: PathBuf,
     #[arg(long)]
     file: PathBuf,
+}
+
+#[derive(Args)]
+pub struct ContinuationReadArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -221,6 +398,13 @@ pub struct StartRunArgs {
     /// `loop-start` resolved it; else found by `CLAUDE_CODE_SESSION_ID`.
     #[arg(long)]
     transcript: Option<PathBuf>,
+    /// Protocol 2: the session's id, as `loop-start` printed it; it names
+    /// the run directory and keys the session's comments.
+    #[arg(long, requires = "loop_dir")]
+    session_id: Option<String>,
+    /// Protocol 2: the loop directory, as `loop-start` printed it.
+    #[arg(long = "loop", requires = "session_id")]
+    loop_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -311,15 +495,22 @@ pub struct BriefArgs {
     /// A round number for a fixer or checker, or a successor's number.
     #[arg(long)]
     number: Option<u32>,
-    /// A file whose text fills `{{context}}`.
+    /// A file whose text fills `{{context}}`, or the context line of
+    /// `{{note_line}}` or `{{context_line}}`; refused for a template with
+    /// none of them.
     #[arg(long)]
     context_file: Option<PathBuf>,
-    /// A file whose text fills `{{findings}}`.
+    /// A file whose text fills `{{findings}}`; refused for a template
+    /// without it.
     #[arg(long)]
     findings_file: Option<PathBuf>,
     /// `key=value` fills.
     #[arg(long = "set")]
     values: Vec<String>,
+    /// Protocol 2: the plan's words for the step's size, written as the
+    /// `size:` line that opens `{{context}}`.
+    #[arg(long)]
+    size: Option<String>,
 }
 
 #[derive(Args)]
@@ -347,22 +538,76 @@ pub struct DeadlineArgs {
     ci: bool,
 }
 
+/// The arguments of `check-worker`'s other forms, which clap refuses with
+/// protocol 2's `--kind compiled --dir --round`.
+const COMPILED_CONFLICTS: [&str; 9] = [
+    "file",
+    "counts",
+    "run",
+    "step",
+    "fixed",
+    "disputed",
+    "later",
+    "findings",
+    "decisions",
+];
+
 #[derive(Args)]
 pub struct CheckWorkerArgs {
-    #[arg(long)]
-    file: PathBuf,
-    /// findings or answers.
+    /// The worker's file: findings and answers.
+    #[arg(long, required_unless_present = "dir", conflicts_with_all = ["dir", "round"])]
+    file: Option<PathBuf>,
+    /// findings or answers; under protocol 2 also compiled.
     #[arg(long)]
     kind: String,
-    /// The claimed counts, comma-separated.
+    /// The claimed counts, comma-separated: version 58's form, and protocol
+    /// 2's `findings`.
+    #[arg(long, conflicts_with_all = ["dir", "round"])]
+    counts: Option<String>,
+    /// Protocol 2's compiled: the step directory, inside a run's `steps`.
+    #[arg(long, requires = "round", conflicts_with_all = COMPILED_CONFLICTS)]
+    dir: Option<PathBuf>,
+    /// Protocol 2's compiled: the review round whose list to check.
+    #[arg(
+        long,
+        requires = "dir",
+        conflicts_with_all = COMPILED_CONFLICTS,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    round: Option<u32>,
+    /// The run; its protocol says which form applies. Protocol 2's `answers`
+    /// needs it.
+    #[arg(long, requires = "step")]
+    run: Option<PathBuf>,
+    #[arg(long, requires = "run")]
+    step: Option<String>,
+    /// Protocol 2's `answers`: the claimed counts of each kind.
     #[arg(long)]
-    counts: String,
+    fixed: Option<usize>,
+    #[arg(long)]
+    disputed: Option<usize>,
+    #[arg(long)]
+    later: Option<usize>,
+    /// Protocol 2's `answers`: the findings file they answer.
+    #[arg(long)]
+    findings: Option<PathBuf>,
+    /// Protocol 2's `answers`: the owner's decisions a fixer's answers follow.
+    #[arg(long, requires = "findings")]
+    decisions: Option<PathBuf>,
 }
 
 #[derive(Args)]
 pub struct RoundArgs {
-    #[arg(long)]
-    dir: PathBuf,
+    /// A step directory: version 58's form, which reserves nothing.
+    #[arg(long, required_unless_present = "run", conflicts_with_all = ["run", "step", "prs"])]
+    dir: Option<PathBuf>,
+    #[arg(long, requires = "step")]
+    run: Option<PathBuf>,
+    #[arg(long, requires = "run")]
+    step: Option<String>,
+    /// PRs of the step the state does not list yet, comma-separated.
+    #[arg(long, value_delimiter = ',', requires = "run")]
+    prs: Vec<String>,
 }
 
 #[derive(Args)]
@@ -374,8 +619,48 @@ pub struct RoundPostArgs {
     /// The file's name in the step directory.
     #[arg(long)]
     file: String,
+    /// What the file is; protocol 1 needs it, protocol 2 says it from the name.
     #[arg(long)]
-    what: String,
+    what: Option<String>,
+    /// The PR to post on. Protocol 2 needs it; protocol 1 takes the step's
+    /// first PR, before the state records it or as recorded.
+    #[arg(long)]
+    pr: Option<String>,
+}
+
+#[derive(Args)]
+pub struct RoundFetchArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// Protocol 2: PRs of the step the state does not list yet, comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    prs: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct RoundAdoptArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The PR whose comments settle the file.
+    #[arg(long)]
+    pr: String,
+    /// The reviewer's file's name in the step directory.
+    #[arg(long)]
+    file: String,
+}
+
+#[derive(Args)]
+pub struct SettleArgs {
+    /// The step directory.
+    #[arg(long)]
+    dir: PathBuf,
+    /// The review round `n` whose triage to settle.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    round: u32,
 }
 
 #[derive(Args)]
@@ -446,16 +731,20 @@ pub struct WatchArgs {
     /// The Claude Code session directory holding `subagents/`.
     #[arg(long)]
     transcripts: Option<PathBuf>,
+    /// Protocol 2: a wait while winding down, which ends neither on a trip
+    /// nor on an unpriced session.
+    #[arg(long)]
+    tripped: bool,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct FoundArgs {
     #[arg(long)]
     run: PathBuf,
     /// bug, work, or person.
     #[arg(long)]
     kind: String,
-    /// The step it was found in.
+    /// The step it was found in; under protocol 2 also `-` for none.
     #[arg(long)]
     step: String,
     #[arg(long)]
@@ -464,9 +753,30 @@ pub struct FoundArgs {
     title: String,
     #[arg(long)]
     body_file: PathBuf,
-    /// The merged step it is a bug of.
+    /// The merged step it is a bug of (protocol 1).
     #[arg(long)]
     bug_of: Option<String>,
+    /// Protocol 2, required: the merged step it is a bug of, or `none`.
+    #[arg(long)]
+    against: Option<String>,
+    /// Protocol 2: labels for a new issue, comma-separated (`bug` is added
+    /// once for a bug).
+    #[arg(long)]
+    labels: Option<String>,
+    /// Protocol 2: the new step's name, else `b<n>`, `w<n>` or `p<n>`.
+    #[arg(long)]
+    name: Option<String>,
+    /// Protocol 2: the new step's `blocked_by`, comma-separated steps, each
+    /// may be `<step>:agreed`.
+    #[arg(long)]
+    blocked_by: Option<String>,
+    /// Protocol 2: the new step's `merge_after`, as `--blocked-by`.
+    #[arg(long)]
+    merge_after: Option<String>,
+    /// Protocol 2: comment on this issue number of `--project`, open and with
+    /// exactly `--title`; no title search is made.
+    #[arg(long)]
+    issue: Option<u64>,
     /// Steps a person step holds.
     #[arg(long)]
     holds: Option<String>,
@@ -499,13 +809,60 @@ pub struct AnomalyArgs {
 pub struct ContextArgs {
     #[arg(long)]
     run: PathBuf,
-    #[arg(long)]
-    description: String,
+    /// The agent's description.
+    #[arg(long, required_unless_present = "step", conflicts_with = "step")]
+    description: Option<String>,
+    /// Protocol 2: measure this step's owner, and log the reading as the
+    /// step's `context` note.
+    #[arg(long, conflicts_with = "driver")]
+    step: Option<String>,
     #[arg(long)]
     transcripts: Option<PathBuf>,
     /// Measure against `DRIVER_CONTEXT` instead of `CONTEXT`.
     #[arg(long)]
     driver: bool,
+}
+
+#[derive(Args)]
+pub struct JobWaitArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The step whose owner waits; its directory is the job's tmpdir.
+    #[arg(long)]
+    step: String,
+    /// The `bgjob` job's step name.
+    #[arg(long)]
+    job: String,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct AwaitFileArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The step whose owner waits.
+    #[arg(long)]
+    step: String,
+    /// The fixer's hand-back file: `<step dir>/fixer-<n>.md`.
+    #[arg(long)]
+    file: PathBuf,
+    /// The fixer's call has ended: look once, and fail with no file.
+    #[arg(long)]
+    ended: bool,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct FixerCheckArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The round of `findings-<n>.md` the fixer answers.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    round: u32,
 }
 
 #[derive(Args)]
@@ -517,6 +874,15 @@ pub struct PriceArgs {
     /// Print the date the prices were read, and nothing else.
     #[arg(long)]
     date: bool,
+}
+
+#[derive(Args)]
+pub struct TripwireArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The new limit in dollars a step.
+    #[arg(long)]
+    set: Option<String>,
 }
 
 #[derive(Args)]
@@ -571,10 +937,11 @@ pub struct ReopenArgs {
 pub struct WaitingAddArgs {
     #[arg(long)]
     run: PathBuf,
-    /// approval, decision, person, or question.
+    /// approval, decision, person, or question; author under protocol 2.
     #[arg(long)]
     kind: String,
-    /// The ref; a question takes the next q<n>.
+    /// The ref; a question takes the next q<n>. Under protocol 2 a
+    /// question's q<n> retries the add that gave it, and `-` takes the next.
     #[arg(long, default_value = "")]
     reference: String,
     #[arg(long, default_value = "-")]
@@ -589,8 +956,11 @@ pub struct WaitingSettleArgs {
     run: PathBuf,
     #[arg(long)]
     reference: String,
-    #[arg(long, default_value = "-")]
-    answer: String,
+    /// Protocol 1: the answer to log (`-` when not given). Protocol 2
+    /// refuses it for a question row: the answer logged is the operator's
+    /// words recorded by `loop-answer`.
+    #[arg(long)]
+    answer: Option<String>,
 }
 
 #[derive(Args)]
@@ -671,7 +1041,9 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     match command {
         C::StartRun(args) => checkpoint::start_run(&args),
         C::Draft(args) => steps::draft(&args),
+        C::Show(args) => steps::show(&args),
         C::Split(args) => steps::split(&args),
+        C::SplitStart(args) => splitting::split_start(&args),
         C::Step(args) => steps::step(&args),
         C::Set(args) => steps::set(&args),
         C::Add(args) => steps::add(&args),
@@ -679,11 +1051,16 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Brief(args) => steps::brief(&args),
         C::Log(args) => steps::log(&args),
         C::Deadline(args) => steps::deadline(&args),
-        C::Record(args) => steps::record(&args),
+        C::Record(args) => replying::record(&args),
+        C::StopJobs(args) => replying::stop_jobs(&args),
         C::CheckWorker(args) => steps::check_worker(&args),
-        C::Round(args) => steps::round(&args.dir),
-        C::RoundPost(args) => steps::round_post(&args),
-        C::RoundFetch(args) => steps::round_fetch(&args),
+        C::Round(args) => round_files::round(&args),
+        C::RoundPost(args) => round_files::round_post(&args),
+        C::RoundFetch(args) => round_files::round_fetch(&args),
+        C::RoundAdopt(args) => round_files::round_adopt(&args),
+        C::RoundReview(args) => round_files::round_review(&args),
+        C::RoundCount(args) => round_files::round_count(&args),
+        C::Settle(args) => steps::settle(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Land(args) => landing::land_verb(&args),
@@ -695,12 +1072,17 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::ReformatRecord(args) => scripted::reformat_record(&args),
         C::Chore(args) => scripted::chore(&args),
         C::SkillRecord(args) => steps::skill_record(&args),
+        C::Reports(args) => reports::reports(&args),
         C::Watch(args) => watching::watch(&args),
         C::Found(args) => steps::found(&args),
         C::Move(args) => steps::move_out(&args),
         C::Anomaly(args) => steps::anomaly(&args),
         C::Context(args) => watching::context(&args),
+        C::Wait(args) => watching::job_wait(&args),
+        C::AwaitFile(args) => fixing::await_file(&args),
+        C::FixerCheck(args) => fixing::fixer_check(&args),
         C::Price(args) => watching::price(&args),
+        C::Tripwire(args) => watching::tripwire_verb(&args),
         C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
         C::RecordSession(args) => record_session::record_session(&args),
         C::Sync(args) => checkpoint::sync_verb(&args),
@@ -708,12 +1090,15 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::WaitingAdd(args) => steps::waiting_add(&args),
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
         C::WaitingSettle(args) => steps::waiting_settle(&args),
+        C::WaitingShow(args) => waitlist::waiting_show(&args),
         C::Continuation(args) => steps::continuation(&args),
+        C::ContinuationRead(args) => carrying::read(&args.run, args.file.as_deref()),
         C::Finish(args) => checkpoint::finish(&args),
         C::LoopStart(args) => looping::start(&args),
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
         C::Rows(args) => rows::rows(&args),
+        C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),
     }
@@ -735,7 +1120,7 @@ impl Run {
             return Err(format!("{} is no run directory", dir.display()));
         }
         Ok(Self {
-            dir: dir.to_path_buf(),
+            dir: real_dir(dir)?,
         })
     }
 
@@ -843,7 +1228,8 @@ impl Run {
         self.write("running", &render_list(&lists.running))
     }
 
-    /// The step's directory, created on demand.
+    /// The step's directory, created on demand, as its real path: a step
+    /// directory linked in from an earlier run is the directory it names.
     ///
     /// # Errors
     /// Refuses an unsafe step name.
@@ -853,7 +1239,7 @@ impl Run {
         }
         let dir = self.dir.join("steps").join(step);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        Ok(dir)
+        real_dir(&dir)
     }
 
     /// Append one line to a step's `log.md`, or the run's own `log.md` for `-`.
@@ -903,6 +1289,40 @@ impl Run {
 
 pub use crate::implement_commands::write_atomic;
 
+/// A directory's real path, with no symlinked ancestor: on macOS `/var` is a
+/// link to `/private/var`, and larch's path guards refuse a linked ancestor.
+///
+/// # Errors
+/// Names the directory that could not be resolved.
+pub fn real_dir(dir: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(dir).map_err(|error| format!("{}: {error}", dir.display()))
+}
+
+/// A path's real form before it exists: its nearest existing ancestor's
+/// real path with the rest joined on, so nothing is created.
+///
+/// # Errors
+/// Names the ancestor that could not be resolved.
+pub fn real_path(path: &Path) -> Result<PathBuf, String> {
+    for ancestor in path.ancestors() {
+        let base = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        if fs::symlink_metadata(base).is_ok() {
+            let real = real_dir(base)?;
+            let rest = path.strip_prefix(ancestor).unwrap_or(path);
+            return Ok(if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            });
+        }
+    }
+    Err(format!("{}: no ancestor exists", path.display()))
+}
+
 /// The names of the entries in `dir`, or none when it cannot be read.
 #[must_use]
 pub fn file_names(dir: &Path) -> Vec<String> {
@@ -914,10 +1334,32 @@ pub fn file_names(dir: &Path) -> Vec<String> {
     })
 }
 
+/// The step `name` of `table`.
+///
+/// # Errors
+/// Refuses a name the table has no step for.
+pub fn named_step<'a>(table: &'a StateTable, name: &str) -> Result<&'a Step, String> {
+    table.get(name).ok_or_else(|| format!("no step `{name}`"))
+}
+
 /// Read a file a caller named.
 ///
 /// # Errors
 /// Names the file that could not be read.
 pub fn read_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Read a file that may be absent: an absent file reads as empty.
+///
+/// # Errors
+/// Names the file when any other read failure occurs.
+pub fn read_optional_file(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(String::new())
+        } else {
+            Err(format!("{}: {error}", path.display()))
+        }
+    })
 }

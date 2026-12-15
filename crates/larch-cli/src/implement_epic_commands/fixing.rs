@@ -1,0 +1,285 @@
+//! Protocol 2's fixer past the fixer limit (#9175): the checks
+//! `brief --role fixer` makes, the owner's `await-file` wait for the fixer's
+//! hand-back file, and `fixer-check`, which names the fixer's answers the
+//! round's answers.
+
+use super::{
+    AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb, binding::Pace, named_step, read_file,
+    watching::first_context_line,
+};
+use larch_core::implement_epic::{
+    answers, brief,
+    handback::fixer,
+    settings::Settings,
+    timeline::{self, Tier},
+    utc_now,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// The most `<step> fix <n>` briefs a round may have: a first fixer and one
+/// that replaces it.
+const FIXERS_A_ROUND: u32 = 2;
+
+/// Protocol 2's checks before a fixer's brief for round `number`, and the
+/// file to write it to: `brief-fix-<n>.md`, then `brief-fix-<n>-2.md` for the
+/// one fixer that may replace a failed one.
+///
+/// # Errors
+/// Refuses no `--number`, an owner whose newest context reading since its
+/// `own` line is not past the fixer limit, a missing or faulty decisions
+/// file, and a third fixer of the round.
+pub(super) fn fixer_brief(
+    dir: &Path,
+    names: &[String],
+    number: Option<u32>,
+) -> Result<PathBuf, String> {
+    let number = number.ok_or("a protocol-2 fixer's brief needs --number <round>")?;
+    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    match brief::reading_since_owner(&log) {
+        Some(Tier::Fixer | Tier::HandBack) => {}
+        Some(Tier::GoOn) => {
+            return Err(
+                "a fixer starts only past the fixer limit: the owner's newest context reading says go-on; make the round's fixes yourself"
+                    .to_owned(),
+            );
+        }
+        None => {
+            return Err(
+                "a fixer starts only past the fixer limit: the owner has logged no context reading since its own line; read it with context --step"
+                    .to_owned(),
+            );
+        }
+    }
+    let decisions_path = dir.join(format!("decisions-{number}.md"));
+    if !decisions_path.exists() {
+        return Err(format!(
+            "{} is missing: write the round's decisions first, empty for none",
+            decisions_path.display()
+        ));
+    }
+    let decisions = read_file(&decisions_path)?;
+    let findings = read_file(&dir.join(format!("findings-{number}.md")))?;
+    answers::check_decisions(&decisions, &findings)
+        .map_err(|faults| format!("{}: {}", decisions_path.display(), faults.join("; ")))?;
+    let first = format!("brief-fix-{number}.md");
+    let taken = (1..=FIXERS_A_ROUND)
+        .filter(|k| names.contains(&brief_name(number, *k, &first)))
+        .count();
+    let taken = u32::try_from(taken).unwrap_or(u32::MAX);
+    if taken >= FIXERS_A_ROUND {
+        return Err(format!(
+            "round {number} has had {FIXERS_A_ROUND} fixers: no third fixer starts; correct a refused answers file yourself, from the fixer's hand-back and the branches' git log"
+        ));
+    }
+    Ok(dir.join(brief_name(number, taken + 1, &first)))
+}
+
+/// The `k`th fixer brief of round `number`.
+fn brief_name(number: u32, k: u32, first: &str) -> String {
+    if k == 1 {
+        first.to_owned()
+    } else {
+        format!("brief-fix-{number}-{k}.md")
+    }
+}
+
+/// The round of a fixer's hand-back file `--file` names in the step
+/// directory `dir`.
+///
+/// # Errors
+/// Refuses a file outside `dir` or not named `fixer-<n>.md`.
+fn fixer_file(dir: &Path, file: &Path) -> Result<u32, String> {
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let round = fixer::file_round(name)
+        .ok_or_else(|| format!("{} is not named fixer-<n>.md", file.display()))?;
+    let parent = file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .and_then(|parent| fs::canonicalize(parent).ok());
+    if parent.as_deref() != Some(dir) {
+        return Err(format!(
+            "{} is not in the step directory {}",
+            file.display(),
+            dir.display()
+        ));
+    }
+    Ok(round)
+}
+
+pub fn await_file(args: &AwaitFileArgs) -> Verb {
+    let settings = Run::settings()?;
+    let runtime =
+        larch_adapters::runtime::LarchRuntime::new().map_err(|error| error.to_string())?;
+    runtime.block_on(await_file_paced(args, &Pace::real(), &settings, || {}))
+}
+
+/// `await-file` on `pace`, calling `tick` after each sleep (a test moves the
+/// file onto its name there).
+///
+/// # Errors
+/// Refuses a protocol-1 run and a file `fixer_file` refuses; names a file
+/// that could not be read or a log that could not be written.
+pub(super) async fn await_file_paced(
+    args: &AwaitFileArgs,
+    pace: &Pace,
+    settings: &Settings,
+    mut tick: impl FnMut(),
+) -> Verb {
+    let run = Run::open(&args.run)?;
+    if run.protocol()? != 2 {
+        return Err("await-file is protocol 2's".to_owned());
+    }
+    let dir = run.step_dir(&args.step)?;
+    let round = fixer_file(&dir, &args.file)?;
+    let path = dir.join(format!("fixer-{round}.md"));
+    let mut lines: Vec<String> = first_context_line(
+        &run,
+        &args.step,
+        args.transcripts.as_deref(),
+        &dir.join(format!("fixer-{round}.md.context")),
+    )?
+    .into_iter()
+    .collect();
+    let start = pace.now();
+    loop {
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                lines.extend(text.lines().map(str::to_owned));
+                lines.push("await: exit 0".to_owned());
+                return Ok(Outcome::ok(lines));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+        if args.ended {
+            let text = format!("fix {round}: ended with no file");
+            run.log(&args.step, &timeline::line(&utc_now(), "handback", &text))?;
+            lines.push(format!("await: {text}"));
+            return Ok(Outcome::with_code(lines, 1));
+        }
+        if pace.now() - start >= i64::try_from(settings.await_seconds).unwrap_or(150) {
+            lines.push("await: running".to_owned());
+            return Ok(Outcome::ok(lines));
+        }
+        pace.sleep(settings.await_poll).await;
+        tick();
+    }
+}
+
+/// `fixer-check`: check `fixer-<n>.md` and the fixer's answers, then name
+/// them the round's answers.
+///
+/// # Errors
+/// Refuses a protocol-1 run and an unknown step; names a file that could not
+/// be read, renamed, or logged to. A fault of the fixer's files is no error:
+/// it prints every fault and exits 1.
+pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    if run.protocol()? != 2 {
+        return Err("fixer-check is protocol 2's".to_owned());
+    }
+    let table = run.table()?;
+    let step = named_step(&table, &args.step)?;
+    let dir = run.step_dir(&args.step)?;
+    let round = args.round;
+    let refuse = |faults: Vec<String>| Ok(Outcome::with_code(faults, 1));
+    let name = format!("fixer-{round}.md");
+    let path = dir.join(&name);
+    if !path.exists() {
+        return refuse(vec![format!("{} does not exist", path.display())]);
+    }
+    let handback = match fixer::parse(&read_file(&path)?) {
+        Ok(handback) => handback,
+        Err(why) => return refuse(vec![format!("{name}: {why}")]),
+    };
+    if handback.round != round {
+        return refuse(vec![format!(
+            "{name}: its round is {}, not {round}",
+            handback.round
+        )]);
+    }
+    if handback.heads.len() != step.mr.len() {
+        return refuse(vec![format!(
+            "{name}: it gives {} heads for the step's {} PRs",
+            handback.heads.len(),
+            step.mr.len()
+        )]);
+    }
+    let candidate_name = format!("candidate-answers-{round}.md");
+    let candidate = dir.join(&candidate_name);
+    let given = Path::new(&handback.answers);
+    let given_dir = given
+        .parent()
+        .and_then(|parent| fs::canonicalize(parent).ok());
+    if given.file_name().and_then(|name| name.to_str()) != Some(candidate_name.as_str())
+        || given_dir.as_deref() != Some(dir.as_path())
+    {
+        return refuse(vec![format!(
+            "{name}: its answers are {}, not {}",
+            handback.answers,
+            candidate.display()
+        )]);
+    }
+    let answers_path = dir.join(format!("answers-{round}.md"));
+    let (text, renamed) = if candidate.exists() {
+        (read_file(&candidate)?, false)
+    } else if answers_path.exists() {
+        (read_file(&answers_path)?, true)
+    } else {
+        return refuse(vec![format!("{} does not exist", candidate.display())]);
+    };
+    let mut missing = Vec::new();
+    let mut read = |file: String| {
+        let path = dir.join(&file);
+        if path.exists() {
+            read_file(&path).map(Some)
+        } else {
+            missing.push(format!("{} does not exist", path.display()));
+            Ok(None)
+        }
+    };
+    let findings = read(format!("findings-{round}.md"))?;
+    let decisions = read(format!("decisions-{round}.md"))?;
+    if !missing.is_empty() {
+        return refuse(missing);
+    }
+    if let Err(faults) = answers::check(
+        &text,
+        handback.counts,
+        findings.as_deref(),
+        decisions.as_deref(),
+    ) {
+        return refuse(faults);
+    }
+    if !renamed {
+        if answers_path.exists() && read_file(&answers_path)? != text {
+            return refuse(vec![format!(
+                "{} is there with other content",
+                answers_path.display()
+            )]);
+        }
+        fs::rename(&candidate, &answers_path)
+            .map_err(|error| format!("{}: {error}", candidate.display()))?;
+    }
+    log_once(&run, &args.step, &dir, &handback.log_text())?;
+    Ok(Outcome::ok(vec![
+        format!("answers {}", answers_path.display()),
+        format!("heads {}", handback.heads_text()),
+    ]))
+}
+
+/// Append the `handback` line `text` to the step's log unless it is there.
+fn log_once(run: &Run, step: &str, dir: &Path, text: &str) -> Result<(), String> {
+    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    let tail = format!(" handback: {text}");
+    if log.lines().any(|line| line.ends_with(&tail)) {
+        return Ok(());
+    }
+    run.log(step, &timeline::line(&utc_now(), "handback", text))
+}

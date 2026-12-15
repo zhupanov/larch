@@ -14,9 +14,15 @@
 //! id falls back to `uuid`, `<synthetic>` lines are no requests, the 1-hour
 //! write is what the 5-minute write leaves, starts and wait notices are
 //! counted by what each line means) and renders the agents as a named table.
+//! It prices the loop driver by session interval (#9158, [`driver`]).
 
+pub mod driver;
 pub mod prices;
 
+use super::{
+    settings::ContextTiers,
+    timeline::{Context, Tier},
+};
 use prices::{Billing, PriceTable};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,6 +88,9 @@ pub const PRICES: [(&str, Price); 4] = [
         },
     ),
 ];
+
+/// The loop driver's agent id: its transcript is the main one.
+pub const LOOP_AGENT: &str = "loop";
 
 /// The roles cost accounting knows.
 pub const ROLES: [&str; 6] = ["own", "implement", "review", "fix", "check", "skill"];
@@ -241,15 +250,7 @@ fn read_assistant(
     two: bool,
 ) -> Result<(), String> {
     let message = entry.get("message").unwrap_or(&Value::Null);
-    if let Some(content) = message.get("content").and_then(Value::as_array) {
-        for block in content {
-            let is_agent = block.get("type").and_then(Value::as_str) == Some("tool_use")
-                && block.get("name").and_then(Value::as_str) == Some("Agent");
-            if let (true, Some(id)) = (is_agent, block.get("id").and_then(Value::as_str)) {
-                transcript.started.insert(id.to_owned());
-            }
-        }
-    }
+    transcript.started.extend(agent_calls(message));
     let Some(usage) = message.get("usage") else {
         return Ok(());
     };
@@ -280,6 +281,34 @@ fn read_assistant(
         .requests
         .push(request(id, message, entry, usage, two));
     Ok(())
+}
+
+/// The tool-use ids of the Agent calls a message makes.
+fn agent_calls(message: &Value) -> Vec<String> {
+    message
+        .get("content")
+        .and_then(Value::as_array)
+        .map_or_default(|content| {
+            content
+                .iter()
+                .filter(|block| {
+                    block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && block.get("name").and_then(Value::as_str) == Some("Agent")
+                })
+                .filter_map(|block| block.get("id").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// The tool-use ids of every Agent call in a transcript, read without
+/// counting any request.
+fn transcript_agent_calls(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("assistant"))
+        .flat_map(|entry| agent_calls(entry.get("message").unwrap_or(&Value::Null)))
+        .collect()
 }
 
 fn request(id: String, message: &Value, entry: &Value, usage: &Value, two: bool) -> Request {
@@ -349,16 +378,31 @@ fn read_user_v2(entry: &Value, transcript: &mut Transcript) {
         return;
     };
     let kind = entry.pointer("/origin/kind").and_then(Value::as_str);
-    let flag = |key: &str| entry.get(key).and_then(Value::as_bool) == Some(true);
-    let resumed = flag("isMeta") && kind == Some("coordinator");
-    let prompt =
-        !flag("isMeta") && !flag("isCompactSummary") && matches!(kind, None | Some("human"));
-    if resumed || prompt {
+    let resumed = flag(entry, "isMeta") && kind == Some("coordinator");
+    if resumed || is_prompt(entry) {
         transcript.starts += 1;
     }
     if is_waiting_notice(kind, text) {
         transcript.notices += 1;
     }
+}
+
+fn flag(entry: &Value, key: &str) -> bool {
+    entry.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+/// A prompt of a person or of the starter: a user line whose content is a
+/// string (no tool result), not `isMeta`, not a compact summary, and with
+/// no origin kind or `human` (no task notification).
+fn is_prompt(entry: &Value) -> bool {
+    let kind = entry.pointer("/origin/kind").and_then(Value::as_str);
+    entry.get("type").and_then(Value::as_str) == Some("user")
+        && entry
+            .pointer("/message/content")
+            .is_some_and(Value::is_string)
+        && !flag(entry, "isMeta")
+        && !flag(entry, "isCompactSummary")
+        && matches!(kind, None | Some("human"))
 }
 
 /// Rule 8 of #9151 for a notice Claude Code queues as an attachment.
@@ -469,6 +513,14 @@ pub fn price_agents(files: &[AgentFile], pricing: &Pricing) -> Result<Vec<AgentR
         1
     };
     for file in files {
+        if protocol == 2 && file.id == LOOP_AGENT {
+            // Protocol 2 prices the loop driver by session interval
+            // ([`driver`]); here its Agent calls alone are read.
+            for tool_use in transcript_agent_calls(&file.transcript) {
+                starter_of.insert(tool_use, file.id.clone());
+            }
+            continue;
+        }
         let transcript = parse_transcript_as(&file.transcript, protocol)?;
         for tool_use in &transcript.started {
             starter_of.insert(tool_use.clone(), file.id.clone());
@@ -573,16 +625,20 @@ fn charge_sub_agents(rows: &mut [AgentRow]) {
     }
 }
 
+/// The session's own agent: the newest agent described `session <n>`.
+#[must_use]
+pub fn session_root(rows: &[AgentRow], session: u32) -> Option<&AgentRow> {
+    let wanted = session.to_string();
+    rows.iter()
+        .filter(|row| row.role == "session" && row.item == wanted)
+        .max_by(|a, b| a.first.cmp(&b.first))
+}
+
 /// The session's agents: the newest `session <n>` agent and everything under
 /// it.
 #[must_use]
 pub fn session_rows(rows: &[AgentRow], session: u32) -> Vec<AgentRow> {
-    let wanted = session.to_string();
-    let Some(root) = rows
-        .iter()
-        .filter(|row| row.role == "session" && row.item == wanted)
-        .max_by(|a, b| a.first.cmp(&b.first))
-    else {
+    let Some(root) = session_root(rows, session) else {
         return Vec::new();
     };
     let mut members = BTreeSet::from([root.id.clone()]);
@@ -740,6 +796,83 @@ pub fn tripwire(rows: &[AgentRow], inputs: &TripInputs, limit: u64, minimum: u64
     }
 }
 
+/// Protocol 2's `loop <dollars>` line, put after `spend`: the loop
+/// driver's row counts in no average and not in `spend`.
+pub fn add_loop_line(lines: &mut Vec<String>, cost: u128) {
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("spend "))
+        .map_or(0, |index| index + 1);
+    let dollars = super::settings::dollars(cents(cost));
+    lines.insert(at, format!("loop {dollars}"));
+}
+
+/// The kept trip's line, `tripped <limit> <which> <figure>`, read from the
+/// tripwire's verdict line among `lines`.
+#[must_use]
+pub fn kept_trip_line(lines: &[String]) -> Option<String> {
+    lines.iter().find_map(
+        |line| match line.split(' ').collect::<Vec<_>>().as_slice() {
+            ["tripwire", limit, "tripped", which, figure] => {
+                Some(format!("tripped {limit} {which} {figure}"))
+            }
+            _ => None,
+        },
+    )
+}
+
+/// The kept trip's line for a session that could not be priced.
+#[must_use]
+pub fn unpriced_trip_line(why: &str) -> String {
+    format!("tripped - unpriced: {}", why.lines().next().unwrap_or(""))
+}
+
+/// The tripwire's lines judged again at `limit` cents from their own
+/// averages, pricing nothing: every line but the verdict kept, the verdict
+/// rewritten. `None` when the lines hold no averages.
+#[must_use]
+pub fn rejudge(lines: &[String], limit: u64) -> Option<Trip> {
+    let figure = |name: &str| {
+        lines.iter().find_map(|line| {
+            let mut words = line.split(' ');
+            if words.next() != Some(name) {
+                return None;
+            }
+            words.nth(1).map(super::settings::parse_dollars)
+        })
+    };
+    let finished = figure("finished")?;
+    let started = figure("started")??;
+    let skills = figure("skills")??;
+    let over = [
+        ("finished", finished.unwrap_or(0)),
+        ("started", started),
+        ("skills", skills),
+    ]
+    .into_iter()
+    .find(|(_, figure)| *figure > limit);
+    let dollars = super::settings::dollars;
+    let mut kept: Vec<String> = lines
+        .iter()
+        .filter(|line| !line.starts_with("tripwire "))
+        .cloned()
+        .collect();
+    kept.push(over.map_or_else(
+        || format!("tripwire {} ok", dollars(limit)),
+        |(which, figure)| {
+            format!(
+                "tripwire {} tripped {which} {}",
+                dollars(limit),
+                dollars(figure)
+            )
+        },
+    ));
+    Some(Trip {
+        lines: kept,
+        tripped: over.is_some(),
+    })
+}
+
 /// The costs block's line for the session agent's context at the checkpoint:
 /// `context <tokens> <ok|over>`, `over` when the session drains.
 #[must_use]
@@ -816,6 +949,85 @@ pub fn measure(rows: &[AgentRow], description: &str, limit: u64) -> Option<Strin
         "go-on"
     };
     Some(format!("{verdict} {} {}", row.last_context, row.requests))
+}
+
+/// The step a step owner's description names: `<step> own`, or
+/// `<step> own <k>` with `k` a whole number.
+#[must_use]
+pub fn owner_step(description: &str) -> Option<&str> {
+    match description.split(' ').collect::<Vec<_>>().as_slice() {
+        [step, "own"] => Some(*step),
+        [step, "own", k] if !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) => Some(*step),
+        _ => None,
+    }
+    .filter(|step| super::is_token(step))
+}
+
+/// Protocol 2's tier of an owner's context: `fixer` at the fixer limit or
+/// over, `hand-back` at the hand-back limit or over, else `go-on`.
+#[must_use]
+pub const fn tier(tokens: u64, tiers: ContextTiers) -> Tier {
+    if tokens >= tiers.hand_back {
+        Tier::HandBack
+    } else if tokens >= tiers.fixer {
+        Tier::Fixer
+    } else {
+        Tier::GoOn
+    }
+}
+
+/// Protocol 2's reading by description: a step owner's against the two
+/// tiers, any other agent's as [`measure`] reads it against `limit`.
+#[must_use]
+pub fn measure_tiered(
+    rows: &[AgentRow],
+    description: &str,
+    tiers: ContextTiers,
+    limit: u64,
+) -> Option<String> {
+    if owner_step(description).is_none() {
+        return measure(rows, description, limit);
+    }
+    let row = rows
+        .iter()
+        .filter(|row| row.description == description)
+        .max_by(|a, b| a.first.cmp(&b.first))?;
+    let reading = reading(row, tiers);
+    Some(format!(
+        "{} {} {}",
+        reading.tier.as_str(),
+        reading.tokens,
+        reading.requests
+    ))
+}
+
+/// The reading of one owner's last request, as the context note writes it.
+fn reading(row: &AgentRow, tiers: ContextTiers) -> Context {
+    Context {
+        tier: tier(row.last_context, tiers),
+        tokens: row.last_context,
+        requests: u64::try_from(row.requests).unwrap_or(u64::MAX),
+        description: row.description.clone(),
+    }
+}
+
+/// The reading of `step`'s owner: among the agents described `<step> own`
+/// or `<step> own <k>`, the newest by its first request. With `starter`, the
+/// session agent's own agent id, only the agents it started count.
+#[must_use]
+pub fn owner_reading(
+    rows: &[AgentRow],
+    step: &str,
+    starter: Option<&str>,
+    tiers: ContextTiers,
+) -> Option<Context> {
+    rows.iter()
+        .filter(|row| owner_step(&row.description) == Some(step))
+        .filter(|row| {
+            starter.is_none_or(|starter| row.parent.as_deref().map(agent_id) == Some(starter))
+        })
+        .max_by(|a, b| a.first.cmp(&b.first))
+        .map(|row| reading(row, tiers))
 }
 
 /// The header line of the costs block's agent rows.
@@ -1067,18 +1279,38 @@ fn summary_row(
     cells.join("\t")
 }
 
+/// The larch versions of a session table's two rows: the session's, and
+/// the one its loop driver started with.
+#[derive(Clone, Copy, Debug)]
+pub struct Skills<'a> {
+    pub session: &'a str,
+    pub loop_driver: &'a str,
+}
+
+/// The loop driver's part of a session's costs.
+#[derive(Clone, Copy, Debug)]
+pub enum Driver<'a> {
+    /// Priced: its row (protocol 2: of the session's interval), or none
+    /// when no transcript has one.
+    Priced(Option<&'a AgentRow>),
+    /// Not priced here (#9158): the row's note says why.
+    Unpriced(&'a str),
+}
+
 /// Render the session table: the session's row keyed `<key>.<session>`
 /// (`driver` the session agent's cost, described `session_agent`), then the
 /// loop driver's row keyed `<key>` and noted `loop driver`.
+///
+/// An unpriced loop driver's row is `-` in every figure and noted why.
 #[must_use]
 #[allow(clippy::too_many_arguments)] // the session row's sources
 pub fn render_session(
     key: &str,
     session: u32,
     rows: &[AgentRow],
-    loop_driver: Option<&AgentRow>,
+    loop_driver: Driver,
     session_agent: &str,
-    skill: &str,
+    skills: Skills,
     figures: &StepFigures,
     note: &str,
 ) -> String {
@@ -1093,21 +1325,31 @@ pub fn render_session(
         &format!("{key}.{session}"),
         &all,
         own,
-        skill,
+        skills.session,
         figures,
         note,
     ));
     text.push('\n');
-    let driver: Vec<&AgentRow> = loop_driver.into_iter().collect();
-    let cost: u128 = driver.iter().map(|row| row.cost).sum();
-    text.push_str(&summary_row(
-        key,
-        &driver,
-        cost,
-        "-",
-        &StepFigures::default(),
-        "loop driver",
-    ));
+    match loop_driver {
+        Driver::Priced(row) => {
+            let driver: Vec<&AgentRow> = row.into_iter().collect();
+            let cost: u128 = driver.iter().map(|row| row.cost).sum();
+            text.push_str(&summary_row(
+                key,
+                &driver,
+                cost,
+                skills.loop_driver,
+                &StepFigures::default(),
+                "loop driver",
+            ));
+        }
+        Driver::Unpriced(note) => {
+            let mut cells = vec![key, "-", "-", skills.loop_driver];
+            cells.extend(["-"; 12]);
+            cells.push(note);
+            text.push_str(&cells.join("\t"));
+        }
+    }
     text.push('\n');
     text
 }

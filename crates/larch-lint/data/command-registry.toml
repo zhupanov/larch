@@ -6273,12 +6273,30 @@ clean_install_test = "clean-install-implement-epic-draft"
 
 [[commands]]
 domain = "implement-epic"
+verb = "show"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9164
+migration_issue = 9164
+clean_install_test = "clean-install-implement-epic-show"
+
+[[commands]]
+domain = "implement-epic"
 verb = "split"
 machine_stdout = false
 owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-split"
+
+[[commands]]
+domain = "implement-epic"
+verb = "split-start"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9165
+migration_issue = 9165
+clean_install_test = "clean-install-implement-epic-split-start"
 
 [[commands]]
 domain = "implement-epic"
@@ -6354,6 +6372,15 @@ clean_install_test = "clean-install-implement-epic-record"
 
 [[commands]]
 domain = "implement-epic"
+verb = "stop-jobs"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9174
+migration_issue = 9174
+clean_install_test = "clean-install-implement-epic-stop-jobs"
+
+[[commands]]
+domain = "implement-epic"
 verb = "check-worker"
 machine_stdout = false
 owner = "rust"
@@ -6387,6 +6414,42 @@ owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-round-fetch"
+
+[[commands]]
+domain = "implement-epic"
+verb = "round-adopt"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9178
+migration_issue = 9178
+clean_install_test = "clean-install-implement-epic-round-adopt"
+
+[[commands]]
+domain = "implement-epic"
+verb = "round-review"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9178
+migration_issue = 9178
+clean_install_test = "clean-install-implement-epic-round-review"
+
+[[commands]]
+domain = "implement-epic"
+verb = "round-count"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9178
+migration_issue = 9178
+clean_install_test = "clean-install-implement-epic-round-count"
+
+[[commands]]
+domain = "implement-epic"
+verb = "settle"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9185
+migration_issue = 9185
+clean_install_test = "clean-install-implement-epic-settle"
 
 [[commands]]
 domain = "implement-epic"
@@ -6450,6 +6513,15 @@ owner = "rust"
 planning_issue = 9171
 migration_issue = 9171
 clean_install_test = "clean-install-implement-epic-panel"
+
+[[commands]]
+domain = "implement-epic"
+verb = "reports"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9205
+migration_issue = 9205
+clean_install_test = "clean-install-implement-epic-reports"
 
 [[commands]]
 domain = "implement-epic"
@@ -6552,12 +6624,48 @@ clean_install_test = "clean-install-implement-epic-context"
 
 [[commands]]
 domain = "implement-epic"
+verb = "wait"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9170
+migration_issue = 9170
+clean_install_test = "clean-install-implement-epic-wait"
+
+[[commands]]
+domain = "implement-epic"
+verb = "await-file"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9175
+migration_issue = 9175
+clean_install_test = "clean-install-implement-epic-await-file"
+
+[[commands]]
+domain = "implement-epic"
+verb = "fixer-check"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9175
+migration_issue = 9175
+clean_install_test = "clean-install-implement-epic-fixer-check"
+
+[[commands]]
+domain = "implement-epic"
 verb = "price"
 machine_stdout = false
 owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-price"
+
+[[commands]]
+domain = "implement-epic"
+verb = "tripwire"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9155
+migration_issue = 9155
+clean_install_test = "clean-install-implement-epic-tripwire"
 
 [[commands]]
 domain = "implement-epic"
@@ -6624,12 +6732,30 @@ clean_install_test = "clean-install-implement-epic-waiting-settle"
 
 [[commands]]
 domain = "implement-epic"
+verb = "waiting-show"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9096
+migration_issue = 9096
+clean_install_test = "clean-install-implement-epic-waiting-show"
+
+[[commands]]
+domain = "implement-epic"
 verb = "continuation"
 machine_stdout = false
 owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-continuation"
+
+[[commands]]
+domain = "implement-epic"
+verb = "continuation-read"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9168
+migration_issue = 9168
+clean_install_test = "clean-install-implement-epic-continuation-read"
 
 [[commands]]
 domain = "implement-epic"
@@ -6675,6 +6801,15 @@ owner = "rust"
 planning_issue = 9194
 migration_issue = 9194
 clean_install_test = "clean-install-implement-epic-rows"
+
+[[commands]]
+domain = "implement-epic"
+verb = "rule"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9160
+migration_issue = 9160
+clean_install_test = "clean-install-implement-epic-rule"
 
 [[callers]]
 path = ".github/workflows/ci.yaml"
@@ -7075,6 +7210,11 @@ rust = ["fluff-analysis analyze"]
 path = "skills/implement-epic/SKILL.md"
 kind = "skill"
 rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-start"]
+
+[[callers]]
+path = "skills/implement-epic/references/v2/skill-step.md"
+kind = "skill"
+rust = ["implement-epic reports"]
 
 [[callers]]
 path = "skills/implement/SKILL.md"

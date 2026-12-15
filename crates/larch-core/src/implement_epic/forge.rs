@@ -7,7 +7,7 @@
 //! issue or PR, `group/project#iid` for a GitLab issue, `group/project!iid`
 //! for a GitLab merge request, `group&iid` for a GitLab epic.
 
-pub use super::ci::Check;
+pub use super::ci::{ChangedFile, Check};
 pub use super::identity::{Comparison, Identity};
 pub use super::landing::Change;
 pub use super::ops::ChildStatus;
@@ -389,6 +389,26 @@ pub struct RepoSettings {
     pub squash: SquashPolicy,
 }
 
+/// The default branch's own CI of a commit (protocol 2's `post-merge`,
+/// rule 2).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DefaultCi {
+    /// The pipeline's id (GitLab), which the wait follows after a retry;
+    /// empty on GitHub.
+    pub pipeline: String,
+    /// The pipeline's own status, such as `failed` (GitLab); empty on GitHub.
+    pub status: String,
+    /// The pipeline's page (GitLab); empty on GitHub.
+    pub url: String,
+    /// Its jobs and statuses, each failed job's `infra` set only when the
+    /// default-branch rule lets it be retried, else its failure reason in
+    /// `cause`, and every bridge (GitLab) mapped as a job: one failed and
+    /// not allowed to fail has no `infra` and is never retried.
+    pub checks: Vec<Check>,
+    /// Each job label's retries the forge already lists.
+    pub retries: BTreeMap<String, u32>,
+}
+
 /// A branch as read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Branch {
@@ -591,6 +611,13 @@ pub trait RunForge: Send + Sync {
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String>;
     fn edit_comment<'a>(&'a self, target: &'a str, id: &'a str, body: &'a str)
     -> RunFuture<'a, ()>;
+    /// One comment of the epic `target` by its decimal id, with its author;
+    /// `None` when the epic has no such comment. GitHub reads the issue
+    /// comment in the epic's repository, GitLab the group epic's note.
+    fn read_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, Option<Comment>>;
+    /// Delete one comment of the epic `target`: on GitHub the issue comment,
+    /// on GitLab the group epic's note (by global or decimal id).
+    fn delete_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, ()>;
     fn read_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ChangeRequest>;
     /// The open change from `branch`, if any.
     fn find_change<'a>(
@@ -659,7 +686,41 @@ pub trait RunForge: Send + Sync {
     }
     /// Every check run and commit status on `sha`.
     fn checks<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<Check>>;
-    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()>;
+    /// Retry a failed job: the retried job's new id when the forge's answer
+    /// gives it (GitLab), else `None` (GitHub, whose rerun answers nothing).
+    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>>;
+    /// The default branch's own CI of `commit` (protocol 2's `post-merge`):
+    /// on GitLab the pipeline on `branch`, no tag's or merge request's; on
+    /// GitHub the check runs of the runs pushed to the repository's default
+    /// branch, and the commit's statuses. `None` when there is none.
+    /// `pipeline`, the id an earlier read gave, reads that pipeline again by
+    /// its id (GitLab, after a retry); GitHub has no such id and ignores it.
+    fn default_ci<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        branch: &'a str,
+        pipeline: Option<&'a str>,
+    ) -> RunFuture<'a, Option<DefaultCi>>;
+    /// The files the change that landed `commit` on `branch` changed
+    /// (protocol 2's `post-merge`, rule 6): the merged change into `branch`
+    /// whose merge, squash or head commit is `commit`, else the first such
+    /// change, else the commit's own diff.
+    fn landed_files<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, Vec<ChangedFile>>;
+    /// The repository-fetch error in a failed job's log (rule 6): GitLab's
+    /// `get_sources` section, GitHub's checkout step, else any `fatal:`
+    /// line; `None` when there is none, or when the forge refuses the log
+    /// (not found, gone, or forbidden).
+    fn checkout_error<'a>(
+        &'a self,
+        project: &'a str,
+        job: &'a str,
+    ) -> RunFuture<'a, Option<String>>;
     /// The CI that gates `head` of `change` (protocol 2): on GitLab the
     /// merge request's head pipeline, merged-results ones included; on
     /// GitHub the check runs and statuses on `head`.
@@ -715,6 +776,12 @@ pub trait RunForge: Send + Sync {
     fn recheck_mergeability<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
     /// A change's approvals left, where the forge gives them.
     fn approvals_state<'a>(&'a self, change: &'a str) -> RunFuture<'a, Approvals>;
+    /// Whether a person's approval is still owed on a change: GitHub's
+    /// review decision `REVIEW_REQUIRED` or `CHANGES_REQUESTED` (none or
+    /// `APPROVED` is not owed); GitLab's `approvals_left` above 0, none
+    /// owed where the paid approvals endpoint is missing. Any other read
+    /// that fails is an error, never "not owed".
+    fn approval_owed<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
@@ -808,6 +875,14 @@ macro_rules! impl_run_forge {
                 Box::pin(self.edit_comment(target, id, body))
             }
 
+            fn read_comment<'a>(&'a self, target: &'a str, id: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::Comment>> {
+                Box::pin(self.read_comment(target, id))
+            }
+
+            fn delete_comment<'a>(&'a self, target: &'a str, id: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+                Box::pin(self.delete_comment(target, id))
+            }
+
             fn read_change<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::ChangeRequest> {
                 Box::pin(self.read_change(change))
             }
@@ -848,8 +923,20 @@ macro_rules! impl_run_forge {
                 Box::pin(self.checks(project, sha))
             }
 
-            fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, ()> {
+            fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
                 Box::pin(self.retry_job(project, job))
+            }
+
+            fn default_ci<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str, pipeline: Option<&'a str>) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::DefaultCi>> {
+                Box::pin(self.default_ci(project, commit, branch, pipeline))
+            }
+
+            fn landed_files<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::ChangedFile>> {
+                Box::pin(self.landed_files(project, commit, branch))
+            }
+
+            fn checkout_error<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.checkout_error(project, job))
             }
 
             fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {
@@ -902,6 +989,10 @@ macro_rules! impl_run_forge {
 
             fn approvals_state<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Approvals> {
                 Box::pin(self.approvals_state(change))
+            }
+
+            fn approval_owed<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
+                Box::pin(self.approval_owed(change))
             }
 
             fn source_clone<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::SourceClone> {

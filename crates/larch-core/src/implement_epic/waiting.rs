@@ -3,9 +3,12 @@
 //! A question is a row, never a dialog: the run goes on with everything the
 //! question does not hold. Adding a ref already listed keeps the existing
 //! row, and a question takes the next `q<n>`: one more than any the run
-//! directory gave or the list holds.
+//! directory gave or the list holds. Protocol 2's [`add_two`] also retries a
+//! question's failed add under its ref, and lets an approval row gain holds
+//! or become an author row.
 
-use super::table::{WaitingKind, WaitingRow, one_line};
+use super::table::{StateTable, StepKind, WaitingKind, WaitingRow, one_line};
+use super::timeline::{Answer, Ask};
 
 /// A timeline line to append to one step's `log.md` (`-` is the run's own log).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -135,8 +138,296 @@ pub fn settle(
     Ok((row, logs))
 }
 
+/// Protocol 2's settle (#9159): remove the row, logging a question's
+/// `answer` where it was asked as `<q> holds <steps or ->`, then
+/// `: <answer>` only when the operator's answer was recorded.
+///
+/// The line goes under the first held step the run still has (`has`), else
+/// the run's log.
+///
+/// # Errors
+/// Names a ref that is not listed, or a question's ref that is not `q<n>`.
+pub fn settle_recorded(
+    rows: &mut Vec<WaitingRow>,
+    reference: &str,
+    answer: Option<&str>,
+    now: &str,
+    has: &dyn Fn(&str) -> bool,
+) -> Result<(WaitingRow, Vec<LogLine>), String> {
+    let index = rows
+        .iter()
+        .position(|row| row.reference == reference)
+        .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
+    let question = match rows[index].kind {
+        WaitingKind::Question => Some(
+            question_number(reference)
+                .ok_or_else(|| format!("`{reference}` is not a question's `q<n>`"))?,
+        ),
+        _ => None,
+    };
+    let row = rows.remove(index);
+    let logs = if let Some(question) = question {
+        let text = Answer {
+            question,
+            holds: row.holds.clone(),
+            lifts: None,
+            answer: answer.map(str::to_owned),
+        };
+        vec![LogLine {
+            step: log_step(&row.holds, has),
+            line: log_line(now, "answer", &text.to_string()),
+        }]
+    } else {
+        Vec::new()
+    };
+    Ok((row, logs))
+}
+
+/// Where protocol 2 logs a row's ask and answer: the first step it holds
+/// that the run still has, else the run's own log (`-`).
+#[must_use]
+pub fn log_step(holds: &[String], has: &dyn Fn(&str) -> bool) -> String {
+    holds
+        .iter()
+        .find(|step| has(step))
+        .cloned()
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+/// What protocol 2's add did to the list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Change {
+    /// A new row.
+    Added,
+    /// A question added again after an add that wrote its row: only its
+    /// `ask` line may still be missing.
+    Retried,
+    /// An approval row gained holds and a new why, or became an author row.
+    Changed,
+    /// The listed row stays as it was.
+    Kept,
+}
+
+/// One protocol-2 add.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    pub kind: WaitingKind,
+    /// The ref; for a question, the `q<n>` of an add to retry, else empty
+    /// or `-` for the next `q<n>`.
+    pub reference: &'a str,
+    pub holds: &'a [String],
+    pub why: &'a str,
+    pub now: &'a str,
+    /// The largest question number the run directory gave or settled.
+    pub given: u32,
+    /// The question refs whose adds the run directory recorded.
+    pub recorded: &'a [String],
+}
+
+/// What protocol 2's add did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AddedTwo {
+    pub reference: String,
+    pub change: Change,
+    /// The row as listed afterwards.
+    pub row: WaitingRow,
+    /// The lines to log; a retry's `ask` is logged only where the log lacks
+    /// it (see [`logged_since_answer`]).
+    pub logs: Vec<LogLine>,
+}
+
+/// Protocol 2's add (#9166).
+///
+/// A question whose `q<n>` is listed with the same holds and why, and whose
+/// add the run recorded, is a retry; any other listed `q<n>` is kept;
+/// otherwise a question takes the next `q<n>`. An approval row added again
+/// gains the new holds after its own and the new why, keeping `since`; an
+/// author add for a PR listed as `approval` turns that row into the author
+/// row the same way. Any other listed ref is kept. `has` says whether the
+/// run has a step.
+///
+/// # Errors
+/// Refuses an empty ref for a non-question.
+pub fn add_two(
+    rows: &mut Vec<WaitingRow>,
+    request: &Request<'_>,
+    has: &dyn Fn(&str) -> bool,
+) -> Result<AddedTwo, String> {
+    let why = one_line(request.why);
+    let kind = request.kind;
+    let reference = if kind == WaitingKind::Question {
+        if let Some(row) = rows
+            .iter()
+            .find(|row| row.kind == kind && row.reference == request.reference)
+        {
+            let retry = row.holds == request.holds
+                && row.why == why
+                && request.recorded.contains(&row.reference);
+            return Ok(AddedTwo {
+                reference: row.reference.clone(),
+                change: if retry { Change::Retried } else { Change::Kept },
+                row: row.clone(),
+                logs: if retry {
+                    add_logs_two(row, request.now, has)
+                } else {
+                    Vec::new()
+                },
+            });
+        }
+        let listed = rows
+            .iter()
+            .filter_map(|row| question_number(&row.reference))
+            .max()
+            .unwrap_or(0);
+        format!("q{}", listed.max(request.given) + 1)
+    } else {
+        if request.reference.is_empty() || request.reference.contains(char::is_whitespace) {
+            return Err("a waiting row needs a ref".to_owned());
+        }
+        request.reference.to_owned()
+    };
+    if let Some(row) = rows.iter_mut().find(|row| row.reference == reference) {
+        let gains = row.kind == WaitingKind::Approval
+            && matches!(kind, WaitingKind::Approval | WaitingKind::Author);
+        if gains {
+            for step in request.holds {
+                if !row.holds.contains(step) {
+                    row.holds.push(step.clone());
+                }
+            }
+            row.kind = kind;
+            row.why = why;
+        }
+        return Ok(AddedTwo {
+            reference,
+            change: if gains { Change::Changed } else { Change::Kept },
+            row: row.clone(),
+            logs: Vec::new(),
+        });
+    }
+    let row = WaitingRow {
+        kind,
+        reference: reference.clone(),
+        holds: request.holds.to_vec(),
+        since: request.now.to_owned(),
+        why,
+    };
+    let logs = add_logs_two(&row, request.now, has);
+    rows.push(row.clone());
+    Ok(AddedTwo {
+        reference,
+        change: Change::Added,
+        row,
+        logs,
+    })
+}
+
+/// Protocol 2's add lines: a question's `ask: <q> holds <holds>: <why>`
+/// under its log step; a decision's or person's `escalate: held for <ref>:
+/// <why>` under each held step but a person row's own.
+fn add_logs_two(row: &WaitingRow, now: &str, has: &dyn Fn(&str) -> bool) -> Vec<LogLine> {
+    match row.kind {
+        WaitingKind::Question => question_number(&row.reference)
+            .map(|question| LogLine {
+                step: log_step(&row.holds, has),
+                line: log_line(
+                    now,
+                    "ask",
+                    &Ask {
+                        question,
+                        holds: row.holds.clone(),
+                        text: row.why.clone(),
+                    }
+                    .to_string(),
+                ),
+            })
+            .into_iter()
+            .collect(),
+        WaitingKind::Decision | WaitingKind::Person => row
+            .holds
+            .iter()
+            .filter(|step| !(row.kind == WaitingKind::Person && **step == row.reference))
+            .map(|step| LogLine {
+                step: step.clone(),
+                line: log_line(
+                    now,
+                    "escalate",
+                    &format!("held for {}: {}", row.reference, row.why),
+                ),
+            })
+            .collect(),
+        WaitingKind::Approval | WaitingKind::Author => Vec::new(),
+    }
+}
+
+/// The `<phase>: <text>` of a log line `- <time> <phase>: <text>`.
+fn logged(line: &str) -> Option<&str> {
+    line.strip_prefix("- ")?
+        .split_once(' ')
+        .map(|(_, rest)| rest)
+}
+
+/// Whether `log` already has `line`'s `<phase>: <text>` after its last
+/// `answer:` line for `reference`, as a retried question's `ask` checks.
+#[must_use]
+pub fn logged_since_answer(log: &str, reference: &str, line: &str) -> bool {
+    let Some(wanted) = logged(line) else {
+        return false;
+    };
+    let answer = format!("answer: {reference} holds ");
+    let mut found = false;
+    for text in log.lines().filter_map(logged) {
+        if text.starts_with(&answer) {
+            found = false;
+        } else if text == wanted {
+            found = true;
+        }
+    }
+    found
+}
+
+/// Protocol 2's one-line summary of the list: `waitlist <rows> <refs>`,
+/// the refs comma-separated in list order, or `-` for none.
+#[must_use]
+pub fn waitlist_line(rows: &[WaitingRow]) -> String {
+    let refs: Vec<&str> = rows.iter().map(|row| row.reference.as_str()).collect();
+    let refs = if refs.is_empty() {
+        "-".to_owned()
+    } else {
+        refs.join(",")
+    };
+    format!("waitlist {} {refs}", rows.len())
+}
+
+/// Write `merged` into each skill step's `head` at `pr`'s place in its `mr`;
+/// whether any cell changed.
+///
+/// It runs once that PR's approval row settles `merged`. A `head` that is
+/// `-` as a whole is left alone: its PRs are an earlier attempt's,
+/// unconfirmed.
+pub fn merged_into_heads(table: &mut StateTable, pr: &str) -> bool {
+    let mut changed = false;
+    for step in table
+        .steps
+        .iter_mut()
+        .filter(|step| step.kind == StepKind::Skill && !step.head.is_empty())
+    {
+        for (at, listed) in step.mr.iter().enumerate() {
+            if listed == pr
+                && let Some(head) = step.head.get_mut(at)
+                && head != "merged"
+            {
+                "merged".clone_into(head);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::timeline::Form as _;
     use super::*;
 
     fn holds(items: &[&str]) -> Vec<String> {
@@ -221,6 +512,245 @@ mod tests {
         add(&mut rows, WaitingKind::Person, "p9", &[], "sign", "t", 0).expect("person");
         assert_eq!(settle(&mut rows, "p9", "", "u").expect("settle").1.len(), 0);
         assert_eq!(question_number("q12"), Some(12));
+
+        add(
+            &mut rows,
+            WaitingKind::Question,
+            "",
+            &holds(&["s4", "s5"]),
+            "merge?",
+            "t",
+            1,
+        )
+        .expect("q");
+        let (_, logs) = settle_recorded(
+            &mut rows,
+            "q2",
+            Some("Go ahead: merge it first."),
+            "u",
+            &|_| true,
+        )
+        .expect("q2");
+        assert_eq!(logs[0].step, "s4");
+        assert_eq!(
+            logs[0].line,
+            "- u answer: q2 holds s4,s5: Go ahead: merge it first."
+        );
+        let text = logs[0].line.strip_prefix("- u answer: ").expect("answer");
+        assert_eq!(
+            Answer::parse(text),
+            Some(Answer {
+                question: 2,
+                holds: holds(&["s4", "s5"]),
+                lifts: None,
+                answer: Some("Go ahead: merge it first.".to_owned()),
+            })
+        );
+        add(&mut rows, WaitingKind::Question, "", &[], "why?", "t", 2).expect("q");
+        let (_, logs) = settle_recorded(&mut rows, "q3", None, "u", &|_| true).expect("q3");
+        assert_eq!(
+            (logs[0].step.as_str(), logs[0].line.as_str()),
+            ("-", "- u answer: q3 holds -")
+        );
+        assert!(settle_recorded(&mut rows, "q3", None, "u", &|_| true).is_err());
         assert_eq!(question_number("o/r#1"), None);
+    }
+
+    fn request<'a>(
+        kind: WaitingKind,
+        reference: &'a str,
+        holds: &'a [String],
+        why: &'a str,
+        recorded: &'a [String],
+    ) -> Request<'a> {
+        Request {
+            kind,
+            reference,
+            holds,
+            why,
+            now: "t",
+            given: 3,
+            recorded,
+        }
+    }
+
+    #[test]
+    fn a_question_added_again_keeps_its_ref_and_logs_only_what_is_missing() {
+        let mut rows = Vec::new();
+        let s2 = holds(&["s2"]);
+        let none = Vec::new();
+        let first = add_two(
+            &mut rows,
+            &request(WaitingKind::Question, "-", &s2, "which way?", &none),
+            &|_| true,
+        )
+        .expect("q");
+        assert_eq!(
+            (first.reference.as_str(), first.change),
+            ("q4", Change::Added)
+        );
+        assert_eq!(first.logs[0].step, "s2");
+        assert_eq!(first.logs[0].line, "- t ask: q4 holds s2: which way?");
+
+        // The add failed after its row: the retry under the recorded ref
+        // logs the ask again unless the log has it since the last answer.
+        let recorded = vec!["q4".to_owned()];
+        let retry = add_two(
+            &mut rows,
+            &request(WaitingKind::Question, "q4", &s2, "which way?", &recorded),
+            &|_| true,
+        )
+        .expect("retry");
+        assert_eq!((retry.change, rows.len()), (Change::Retried, 1));
+        assert_eq!(retry.logs[0].line, "- t ask: q4 holds s2: which way?");
+        let log = "- a ask: q4 holds s2: which way?\n";
+        assert!(logged_since_answer(log, "q4", &retry.logs[0].line));
+        let answered = format!("{log}- b answer: q4 holds s2: yes\n");
+        assert!(!logged_since_answer(&answered, "q4", &retry.logs[0].line));
+        assert!(!logged_since_answer("", "q4", &retry.logs[0].line));
+
+        // Another why, an unrecorded add, or other holds keep the row.
+        for (why, recorded, held) in [
+            ("other", &recorded, &s2),
+            ("which way?", &none, &s2),
+            ("which way?", &recorded, &holds(&["s2", "s3"])),
+        ] {
+            let kept = add_two(
+                &mut rows,
+                &request(WaitingKind::Question, "q4", held, why, recorded),
+                &|_| true,
+            )
+            .expect("kept");
+            assert_eq!((kept.change, kept.logs.len()), (Change::Kept, 0));
+        }
+        assert_eq!(rows.len(), 1);
+
+        // A question holding `-`, or only steps the run no longer has, is
+        // logged in the run's own log.
+        let gone = add_two(
+            &mut rows,
+            &request(WaitingKind::Question, "", &s2, "x", &none),
+            &|_| false,
+        )
+        .expect("q5");
+        assert_eq!(
+            (gone.reference.as_str(), gone.logs[0].step.as_str()),
+            ("q5", "-")
+        );
+    }
+
+    #[test]
+    fn an_approval_row_gains_holds_and_becomes_an_author_row() {
+        let mut rows = Vec::new();
+        let none = Vec::new();
+        let s3 = holds(&["s3"]);
+        add_two(
+            &mut rows,
+            &request(WaitingKind::Approval, "o/r#12", &s3, "review", &none),
+            &|_| true,
+        )
+        .expect("approval");
+        let gained = add_two(
+            &mut rows,
+            &Request {
+                now: "u",
+                ..request(
+                    WaitingKind::Approval,
+                    "o/r#12",
+                    &holds(&["s6", "s3"]),
+                    "behind",
+                    &none,
+                )
+            },
+            &|_| true,
+        )
+        .expect("again");
+        assert_eq!(gained.change, Change::Changed);
+        assert_eq!(
+            (
+                rows[0].holds.clone(),
+                rows[0].why.as_str(),
+                rows[0].since.as_str()
+            ),
+            (holds(&["s3", "s6"]), "behind", "t")
+        );
+        let author = add_two(
+            &mut rows,
+            &request(
+                WaitingKind::Author,
+                "o/r#12",
+                &holds(&["s5"]),
+                "theirs",
+                &none,
+            ),
+            &|_| true,
+        )
+        .expect("author");
+        assert_eq!(author.change, Change::Changed);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].kind, rows[0].holds.clone(), rows[0].since.as_str()),
+            (WaitingKind::Author, holds(&["s3", "s6", "s5"]), "t")
+        );
+        // An author row is kept by any later add of its PR.
+        let kept = add_two(
+            &mut rows,
+            &request(WaitingKind::Approval, "o/r#12", &holds(&["s7"]), "x", &none),
+            &|_| true,
+        )
+        .expect("kept");
+        assert_eq!((kept.change, rows[0].holds.len()), (Change::Kept, 3));
+    }
+
+    #[test]
+    fn escalations_skip_a_person_rows_own_step() {
+        let mut rows = Vec::new();
+        let none = Vec::new();
+        let person = add_two(
+            &mut rows,
+            &request(
+                WaitingKind::Person,
+                "p1",
+                &holds(&["p1", "s2"]),
+                "sign",
+                &none,
+            ),
+            &|_| true,
+        )
+        .expect("person");
+        assert_eq!(person.logs.len(), 1);
+        assert_eq!(
+            (person.logs[0].step.as_str(), person.logs[0].line.as_str()),
+            ("s2", "- t escalate: held for p1: sign")
+        );
+    }
+
+    #[test]
+    fn the_waitlist_line_and_skill_heads() {
+        let row = |reference: &str| WaitingRow {
+            kind: WaitingKind::Question,
+            reference: reference.to_owned(),
+            holds: Vec::new(),
+            since: "t".to_owned(),
+            why: "w".to_owned(),
+        };
+        assert_eq!(waitlist_line(&[]), "waitlist 0 -");
+        assert_eq!(
+            waitlist_line(&[row("q1"), row("acme/widgets#12")]),
+            "waitlist 2 q1,acme/widgets#12"
+        );
+
+        let mut table = StateTable::default();
+        let mut step = super::super::table::Step::new("k", StepKind::Skill, None);
+        step.mr = holds(&["acme/widgets#40", "acme/gadgets#41"]);
+        step.head = holds(&["-", "open"]);
+        table.steps.push(step.clone());
+        step.name = "l".to_owned();
+        step.head = Vec::new();
+        table.steps.push(step);
+        assert!(merged_into_heads(&mut table, "acme/widgets#40"));
+        assert_eq!(table.steps[0].head, holds(&["merged", "open"]));
+        assert_eq!(table.steps[1].head, Vec::<String>::new());
+        assert!(!merged_into_heads(&mut table, "acme/widgets#40"));
     }
 }

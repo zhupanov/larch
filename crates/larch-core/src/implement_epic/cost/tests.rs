@@ -642,6 +642,108 @@ mod agent_rows_tests {
         let read = v2(&text);
         assert_eq!((read.starts, read.notices), (2, 0));
     }
+
+    /// An agent row of `description` whose last request read `tokens`.
+    fn read_row(
+        id: &str,
+        description: &str,
+        first: &str,
+        parent: Option<&str>,
+        tokens: u64,
+    ) -> AgentRow {
+        AgentRow {
+            id: format!("agent-{id}"),
+            description: description.to_owned(),
+            parent: parent.map(|parent| format!("agent-{parent}")),
+            requests: 7,
+            first: first.to_owned(),
+            last_context: tokens,
+            ..AgentRow::default()
+        }
+    }
+
+    const TIERS: ContextTiers = ContextTiers {
+        fixer: 150_000,
+        hand_back: 250_000,
+    };
+
+    #[test]
+    fn an_owner_reads_three_tiers_and_any_other_agent_two() {
+        for (tokens, verdict) in [
+            (149_999, "go-on"),
+            (150_000, "fixer"),
+            (249_999, "fixer"),
+            (250_000, "hand-back"),
+        ] {
+            let rows = [read_row("a", "s4 own 2", "t1", None, tokens)];
+            assert_eq!(
+                measure_tiered(&rows, "s4 own 2", TIERS, 150_000),
+                Some(format!("{verdict} {tokens} 7"))
+            );
+            assert_eq!(tier(tokens, TIERS).as_str(), verdict);
+        }
+        // A fixer keeps today's two verdicts against `CONTEXT`.
+        let rows = [read_row("f", "s4 fix 2", "t1", None, 160_000)];
+        assert_eq!(
+            measure_tiered(&rows, "s4 fix 2", TIERS, 150_000).as_deref(),
+            Some("hand-back 160000 7")
+        );
+        assert_eq!(measure_tiered(&rows, "s4 own", TIERS, 1), None);
+        assert_eq!(owner_step("s4 own"), Some("s4"));
+        assert_eq!(owner_step("s4 own 12"), Some("s4"));
+        for other in [
+            "s4 own x",
+            "s4 own 2 3",
+            "s4  own",
+            "s4 fix",
+            "session 2",
+            "own",
+        ] {
+            assert_eq!(owner_step(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_step_owner_is_the_newest_one_the_session_agent_started() {
+        let rows = [
+            read_row(
+                "old",
+                "s4 own",
+                "2026-01-01T00:00:00Z",
+                Some("earlier"),
+                90_000,
+            ),
+            read_row(
+                "new",
+                "s4 own 2",
+                "2026-01-02T00:00:00Z",
+                Some("session"),
+                260_000,
+            ),
+            read_row("fix", "s4 fix", "2026-01-03T00:00:00Z", Some("session"), 10),
+            read_row(
+                "other",
+                "s5 own",
+                "2026-01-04T00:00:00Z",
+                Some("session"),
+                10,
+            ),
+        ];
+        let reading = owner_reading(&rows, "s4", None, TIERS).expect("owner");
+        assert_eq!(reading.to_string(), "context hand-back 260000 7: s4 own 2");
+        let reading = owner_reading(&rows[..1], "s4", None, TIERS).expect("owner");
+        assert_eq!(reading.to_string(), "context go-on 90000 7: s4 own");
+        // With the session agent's id recorded, an earlier session's owner is never read.
+        assert_eq!(
+            owner_reading(&rows[..1], "s4", Some("session"), TIERS),
+            None
+        );
+        assert_eq!(
+            owner_reading(&rows, "s4", Some("earlier"), TIERS).map(|reading| reading.description),
+            Some("s4 own".to_owned())
+        );
+        assert_eq!(owner_reading(&rows, "s9", None, TIERS), None);
+    }
 }
 
 #[cfg(test)]
@@ -715,9 +817,12 @@ mod session_tests {
             "K",
             3,
             &rows,
-            Some(&driver),
+            Driver::Priced(Some(&driver)),
             "session 3",
-            "-",
+            Skills {
+                session: "58.2.0",
+                loop_driver: "58.1.0",
+            },
             &figures,
             "gave up s4",
         );
@@ -726,11 +831,31 @@ mod session_tests {
         assert_eq!(lines[1], SESSION_HEADER);
         assert_eq!(
             lines[2],
-            "K.3\t2026-12-15T09:59:00Z\t2026-12-15T10:40:00Z\t-\t9\t3\t6\t0.0005\t0.0018\t0.0023\t2\t1.50\t3\t-\t0\t0.00\tgave up s4"
+            "K.3\t2026-12-15T09:59:00Z\t2026-12-15T10:40:00Z\t58.2.0\t9\t3\t6\t0.0005\t0.0018\t0.0023\t2\t1.50\t3\t-\t0\t0.00\tgave up s4"
         );
         assert_eq!(
             lines[3],
-            "K\t2026-12-15T09:00:00Z\t2026-12-15T11:00:00Z\t-\t9\t1\t2\t0.0003\t0.0000\t0.0003\t-\t-\t-\t-\t-\t-\tloop driver"
+            "K\t2026-12-15T09:00:00Z\t2026-12-15T11:00:00Z\t58.1.0\t9\t1\t2\t0.0003\t0.0000\t0.0003\t-\t-\t-\t-\t-\t-\tloop driver"
+        );
+        // An unpriced loop driver reads `-`, never zero, and says why.
+        let text = render_session(
+            "K",
+            3,
+            &rows,
+            Driver::Unpriced(driver::NO_TRANSCRIPT),
+            "session 3",
+            Skills {
+                session: "58.2.0",
+                loop_driver: "58.1.0",
+            },
+            &figures,
+            "-",
+        );
+        assert_eq!(
+            text.lines().nth(3),
+            Some(
+                "K\t-\t-\t58.1.0\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\tloop driver: no transcript bound"
+            )
         );
     }
 
@@ -791,5 +916,65 @@ mod session_tests {
             Some("2026-12-15T10:00:00Z")
         );
         assert_eq!(parse_recorded_late_line("recorded-late soon"), None);
+    }
+}
+
+#[cfg(test)]
+mod tripwire_tests {
+    use super::super::*;
+
+    fn owned(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_loop_line_follows_spend_and_moves_no_average() {
+        let mut lines = owned(&["spend 10.00", "finished 0 -", "tripwire 20.00 ok"]);
+        add_loop_line(&mut lines, 50_u128);
+        assert_eq!(lines[0], "spend 10.00");
+        assert!(lines[1].starts_with("loop "), "{lines:?}");
+        assert_eq!(lines[2], "finished 0 -");
+    }
+
+    #[test]
+    fn a_trip_is_kept_as_one_line() {
+        let lines = owned(&[
+            "spend 75.00",
+            "finished 3 25.00",
+            "tripwire 20.00 tripped finished 25.00",
+        ]);
+        assert_eq!(
+            kept_trip_line(&lines).as_deref(),
+            Some("tripped 20.00 finished 25.00")
+        );
+        assert_eq!(kept_trip_line(&owned(&["tripwire 20.00 ok"])), None);
+        assert_eq!(
+            unpriced_trip_line("no price for x\nmore"),
+            "tripped - unpriced: no price for x"
+        );
+    }
+
+    #[test]
+    fn rejudge_reads_the_averages_at_a_new_limit() {
+        let lines = owned(&[
+            "spend 75.00",
+            "finished 3 25.00",
+            "started 3 25.00",
+            "skills 0 0.00",
+            "tripwire 20.00 tripped finished 25.00",
+        ]);
+        let trip = rejudge(&lines, 4_000).expect("averages");
+        assert!(!trip.tripped);
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 40.00 ok")
+        );
+        assert_eq!(trip.lines.len(), 5);
+        let trip = rejudge(&lines, 2_400).expect("averages");
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 24.00 tripped finished 25.00")
+        );
+        assert!(rejudge(&owned(&["tripwire - unpriced x"]), 100).is_none());
     }
 }

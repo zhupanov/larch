@@ -24,19 +24,20 @@ use larch_core::{
     DaemonStatus, DaemonTermination, ENV_BGJOB_CAFFEINATE, JobSpec, MonitorLivenessState,
     OwnerIdentity, ParseOptions, ProcessBirthIdentity, ProcessIdentityHost,
     ProcessIdentityValidationPolicy, RecordedProcessIdentity, RegistryEntry, ValidationResult,
-    bgjob_dir, check_monitor_liveness, checked_dir, child_liveness, clear_completion_residue,
-    collect_process_group_members_checked, confirm_process_group_absent, daemon_liveness,
-    daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under, epoch_now,
-    finish_completion_transaction, iter_entries, log_paths, log_tail_bytes, merge_rows,
+    bgjob_dir, check_monitor_liveness, checked_dir, child_identity_policy, child_liveness,
+    clear_completion_residue, collect_process_group_members_checked, confirm_process_group_absent,
+    daemon_liveness, daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under,
+    epoch_now, finish_completion_transaction, iter_entries, log_paths, log_tail_bytes, merge_rows,
     ordered_rows, orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
     parse_single_kv_row, phase_barrier, prepare_completion_transaction, private_atomic_write,
     read_confined_regular_tail, read_confined_result_env, read_entry, read_for,
     read_merge_result_env, read_process_identity, refresh_wait_lease, registry_path, render_rows,
     resolve_run_id, result_env_path, result_rows, startup_ack_timeout_s, startup_env_path,
-    startup_in_progress, startup_rows, terminate_validated_process_group_with_policy, unlink_entry,
-    validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
-    validate_timing_overrides, wait_lease_is_fresh_at, worker_status_path, write_entry,
-    write_entry_at, write_merge_result_env as write_merge_result_env_file,
+    startup_in_progress, startup_rows, terminate_validated_process_group_with_grace,
+    terminate_validated_process_group_with_policy, unlink_entry, validate_merge_result_env,
+    validate_run_id, validate_slug, validate_terminal_stdout_key, validate_timing_overrides,
+    wait_lease_is_fresh_at, worker_status_path, write_entry, write_entry_at,
+    write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
     sys::signal::{Signal, killpg},
@@ -199,19 +200,24 @@ pub fn wait(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help("usage: bgjob wait --step STEP [--tmpdir PATH] [--max-wait-s SECONDS]");
     }
+    let (output, code) = wait_output(arguments);
+    print!("{output}");
+    ExitCode::from(code)
+}
+
+/// One `bgjob wait` as it prints: its stdout and its exit code.
+pub fn wait_output(arguments: &[OsString]) -> (String, u8) {
+    let failed = |detail: &str| (format!("BGJOB_ERROR={detail}\n"), 2);
     let parsed = match parse_wait(arguments) {
         Ok(parsed) => parsed,
-        Err(token) => return error(token),
+        Err(token) => return failed(token),
     };
     if parsed.max_wait_s > BGJOB_WAIT_MAX_CHUNK_S {
-        return error(&format!("max-wait-too-large MAX={BGJOB_WAIT_MAX_CHUNK_S}"));
+        return failed(&format!("max-wait-too-large MAX={BGJOB_WAIT_MAX_CHUNK_S}"));
     }
     match wait_once(&parsed) {
-        Ok(output) => {
-            print!("{output}");
-            ExitCode::SUCCESS
-        }
-        Err(message) => error(&message),
+        Ok(output) => (output, 0),
+        Err(message) => failed(&message),
     }
 }
 
@@ -1950,6 +1956,78 @@ fn retryable_recovery_rows(max_wait_s: i64, reason: &str, evidence: &DeadDaemonE
 
 fn recovery_diag(reason: &str) -> String {
     larch_core::redact_outbound(&one_line(reason))
+}
+
+/// What stopping one registered job came to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum JobStop {
+    /// Its process group is gone: it ended on the TERM, or on the KILL.
+    Stopped,
+    /// Its process group outlived the KILL: the child's PID, for the operator.
+    Unanswered(i32),
+}
+
+/// Stop every registered job whose tmpdir is `tmpdir` and whose child still
+/// runs, by its registry entry alone, never by a name or a pattern: TERM to
+/// the job's process group, KILL to what is left of it `grace` later.
+///
+/// The jobs are stopped side by side, so the whole stop waits at most
+/// `grace` plus the group-absence check, however many jobs there are. A
+/// job that ended before is left as it ended and named nowhere. Each other
+/// job is named by its bgjob step, in registry order.
+#[must_use]
+pub fn stop_jobs_under(
+    tmpdir: &Path,
+    grace: Duration,
+    caller: &str,
+    reason: &str,
+) -> Vec<(String, JobStop)> {
+    let target = fs::canonicalize(tmpdir).unwrap_or_else(|_| tmpdir.to_path_buf());
+    let host = SystemProcessIdentityHost::new();
+    let running: Vec<RegistryEntry> = iter_entries()
+        .into_iter()
+        .filter_map(|(_, entry)| entry)
+        .filter(|entry| {
+            fs::canonicalize(&entry.tmpdir).unwrap_or_else(|_| entry.tmpdir.clone()) == target
+        })
+        .filter(|entry| child_liveness(&host, entry).live)
+        .collect();
+    thread::scope(|scope| {
+        let stops: Vec<_> = running
+            .iter()
+            .map(|entry| scope.spawn(move || stop_entry(entry, grace, caller, reason)))
+            .collect();
+        running
+            .iter()
+            .zip(stops)
+            .map(|(entry, stop)| {
+                let outcome = stop.join().unwrap_or(JobStop::Unanswered(entry.child.pid));
+                (entry.step.clone(), outcome)
+            })
+            .collect()
+    })
+}
+
+/// Stop one registered job by its entry's child identity, logging each
+/// signal in the job's kill log.
+fn stop_entry(entry: &RegistryEntry, grace: Duration, caller: &str, reason: &str) -> JobStop {
+    let host = SystemProcessIdentityHost::new();
+    let policy = child_identity_policy(entry);
+    let kill_log = entry.log_dir.join(format!("{}.kill.log.jsonl", entry.step));
+    let _ = terminate_validated_process_group_with_grace(
+        &host,
+        &entry.child,
+        policy,
+        Some(&kill_log),
+        caller,
+        reason,
+        grace,
+    );
+    if confirm_process_group_absent(&host, &entry.child, policy).terminated {
+        JobStop::Stopped
+    } else {
+        JobStop::Unanswered(entry.child.pid)
+    }
 }
 
 #[cfg(test)]

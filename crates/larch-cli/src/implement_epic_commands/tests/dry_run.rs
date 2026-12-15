@@ -10,6 +10,7 @@ mod dry_run_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names};
     use crate::implement_epic_commands::{
         DraftArgs, FoundArgs, RunArgs, StepArgs, StepOnlyArgs, WaitingAddArgs,
+        binding::Pace,
         checkpoint::{check_waiting, checkpoint, finish_epic, start_run},
         landing::{ci_wait, land, record_landing},
         looping::{conclude, prepare, record_answer},
@@ -381,6 +382,7 @@ mod dry_run_tests {
             body_file: body.clone(),
             bug_of: None,
             holds: Some("s2".to_owned()),
+            ..FoundArgs::default()
         }));
         assert!(person[0].starts_with("found person "), "{person:?}");
 
@@ -394,6 +396,7 @@ mod dry_run_tests {
             body_file: body,
             bug_of: Some("s1".to_owned()),
             holds: None,
+            ..FoundArgs::default()
         }));
         assert!(bug[0].starts_with("found bug "), "{bug:?}");
         assert!(
@@ -505,9 +508,7 @@ mod dry_run_tests {
         std::fs::write(loop_dir.join("epic"), format!("{}\n", n.epic)).expect("epic");
         let started = prepare(
             &loop_dir,
-            1,
             n.epic,
-            None,
             None,
             "steps none",
             SESSION_TEMPLATE,
@@ -533,13 +534,13 @@ mod dry_run_tests {
             session: 2,
             protocol: 1,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         }));
         assert!(loaded.contains(&"state loaded".to_owned()), "{loaded:?}");
         let restarted = prepare(
             &loop_dir,
-            1,
             n.epic,
-            None,
             None,
             "steps 1",
             SESSION_TEMPLATE,
@@ -591,15 +592,13 @@ mod dry_run_tests {
         );
         let reference = asked[1].split(' ').nth(1).expect("ref").to_owned();
         assert_eq!(
-            record_answer(loop_dir, &reference, "Use v2.").expect("answer"),
+            record_answer(loop_dir, &reference, "Use v2.", &Pace::fake(0)).expect("answer"),
             [format!("answered {reference}")]
         );
-        assert!(record_answer(loop_dir, "q99", "x").is_err());
+        assert!(record_answer(loop_dir, "q99", "x", &Pace::fake(0)).is_err());
         let third = prepare(
             loop_dir,
-            1,
             n.epic,
-            None,
             None,
             "steps 1",
             SESSION_TEMPLATE,
@@ -686,6 +685,7 @@ mod dry_run_tests {
             context_file: None,
             findings_file: None,
             values: vec!["prs=a/lib#11".to_owned()],
+            size: None,
         }
     }
 
@@ -785,18 +785,80 @@ mod dry_run_tests {
             let printed = lines(steps::brief_at(&args, Some(ROOT)));
             let text = std::fs::read_to_string(printed[0].strip_prefix("brief ").expect("path"))
                 .expect("brief");
+            // Under protocol 1 the driver lands a step not yet agreed (#9316).
+            let land = if protocol == 2 {
+                format!(
+                    "You land this step: `\"{root}/scripts/larch.sh\" implement-epic land --run {} --step s1`.",
+                    run.dir.display()
+                )
+            } else {
+                "The driver lands this step (it is not agreed yet): hand back `agreed`.".to_owned()
+            };
             assert_eq!(
                 text,
-                format!(
-                    "Run `\"{root}/scripts/larch.sh\" implement-epic log`.\nYou land this step: `\"{root}/scripts/larch.sh\" implement-epic land --run {} --step s1`.\n",
-                    run.dir.display()
-                ),
+                format!("Run `\"{root}/scripts/larch.sh\" implement-epic log`.\n{land}\n"),
                 "protocol {protocol}"
             );
             assert_eq!(
                 larch_core::implement_epic::brief::lint_filled(&text).is_empty(),
                 protocol == 2
             );
+        }
+    }
+
+    /// #9316: under protocol 1, `land` refuses a step that is not `agreed`
+    /// and only the session records an owner's `agreed`, so the owner of a
+    /// `todo`, `doing` or `review` step is told the driver lands it; an
+    /// `agreed` step's owner (a successor after a red or a conflict) lands
+    /// it. Protocol 2's land line is unchanged.
+    #[test]
+    fn protocol_one_owners_land_only_an_agreed_step() {
+        for protocol in [1u8, 2] {
+            for state in [
+                StepState::Todo,
+                StepState::Doing,
+                StepState::Review,
+                StepState::Agreed,
+            ] {
+                let fixture = Fixture::setup(ForgeKind::GitHub);
+                let run = &fixture.world.run;
+                if protocol == 2 {
+                    run.write("protocol", "2\n").expect("protocol");
+                }
+                let draft = run.dir.join("draft.tsv");
+                std::fs::write(&draft, fixture.draft()).expect("draft");
+                lines(steps::draft(&DraftArgs {
+                    run: run.dir.clone(),
+                    file: draft,
+                    no_skill_steps: false,
+                }));
+                let mut table = run.table().expect("table");
+                table.get_mut("s1").expect("s1").state = state;
+                run.save_table(&table).expect("save");
+                let template = run.dir.join("owner.md");
+                std::fs::write(&template, "{{land_line}}\n").expect("template");
+                let why = (state != StepState::Todo).then_some("other");
+                let mut args = brief_args(&fixture, "owner", &template, why);
+                args.values.clear();
+                let printed = lines(steps::brief_at(&args, Some("/tmp/x/larch/58.1.0")));
+                let text =
+                    std::fs::read_to_string(printed[0].strip_prefix("brief ").expect("path"))
+                        .expect("brief");
+                let owner_lands = protocol == 2 || state == StepState::Agreed;
+                if owner_lands {
+                    assert!(
+                        text.starts_with("You land this step: `")
+                            && text.contains("implement-epic land --run "),
+                        "protocol {protocol} {state:?}: {text}"
+                    );
+                } else {
+                    assert_eq!(
+                        text,
+                        "The driver lands this step (it is not agreed yet): hand back `agreed`.\n",
+                        "protocol {protocol} {state:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -821,6 +883,16 @@ mod dry_run_tests {
         let findings = run.dir.join("findings.md");
         let finding = "owner.md:27 passes `--template ${CLAUDE_PLUGIN_ROOT}/x` unquoted\n";
         std::fs::write(&findings, finding).expect("findings");
+        // A protocol-2 fixer starts past the fixer limit, bound by the
+        // owner's decisions for its round (#9175).
+        let step_dir = run.step_dir("s1").expect("step dir");
+        std::fs::write(
+            step_dir.join("log.md"),
+            "- 2026-01-02T00:00:00Z note: context fixer 150000 1: s1 own\n",
+        )
+        .expect("log");
+        std::fs::write(step_dir.join("findings-2.md"), "").expect("round findings");
+        std::fs::write(step_dir.join("decisions-2.md"), "").expect("decisions");
         let mut args = brief_args(&fixture, "fixer", &template, None);
         args.findings_file = Some(findings);
         args.values = vec!["extra=see ${CLAUDE_PLUGIN_ROOT}".to_owned()];

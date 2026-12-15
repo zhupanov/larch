@@ -51,18 +51,28 @@ pub fn env(name: &str) -> Option<String> {
         .unwrap_or_else(|| std::env::var(name).ok())
 }
 
-/// The directory binding files live in.
+/// larch's `implement-epic` state directory on this machine:
+/// `$XDG_STATE_HOME/larch/implement-epic` when `XDG_STATE_HOME` is set and
+/// absolute, else `$HOME/.local/state/larch/implement-epic`.
 ///
 /// # Errors
 /// Fails when neither an absolute `XDG_STATE_HOME` nor `HOME` is set.
-pub fn bindings_dir() -> Result<PathBuf, String> {
+pub fn state_dir() -> Result<PathBuf, String> {
     if let Some(dir) = env("XDG_STATE_HOME").filter(|dir| Path::new(dir).is_absolute()) {
-        return Ok(Path::new(&dir).join("larch/implement-epic/bindings"));
+        return Ok(Path::new(&dir).join("larch/implement-epic"));
     }
     let home = env("HOME")
         .filter(|home| !home.is_empty())
         .ok_or_else(|| "HOME is unset".to_owned())?;
-    Ok(Path::new(&home).join(".local/state/larch/implement-epic/bindings"))
+    Ok(Path::new(&home).join(".local/state/larch/implement-epic"))
+}
+
+/// The directory binding files live in.
+///
+/// # Errors
+/// As [`state_dir`].
+pub fn bindings_dir() -> Result<PathBuf, String> {
+    Ok(state_dir()?.join("bindings"))
 }
 
 fn binding_path(session: &str) -> Result<PathBuf, String> {

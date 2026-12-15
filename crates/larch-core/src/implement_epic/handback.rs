@@ -5,8 +5,10 @@
 //! whole before anything changes; any fault changes nothing.
 
 use super::ops::{Op, RunLists, apply, remove};
-use super::table::{Review, StateTable, WaitingKind, WaitingRow, is_change_ref, is_sha};
+use super::table::{Review, StateTable, Step, WaitingKind, WaitingRow, is_change_ref, is_sha};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub mod compiled;
 
 /// An owner's verdict.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,32 +84,61 @@ const SINGLE_KEYS: [&str; 12] = [
     "capped",
 ];
 
-/// Split `key: value` lines: single keys once each, `escalate` and `found`
-/// any number of times. Blank lines are skipped.
 /// Single keys, escalations, and found lines.
 type Fields = (BTreeMap<String, String>, Vec<String>, Vec<String>);
 
+/// Split `key: value` lines: single keys once each, `escalate` and `found`
+/// any number of times. Blank lines are skipped. An owner's `note` or `next`
+/// line is refused with where such text goes instead.
 fn key_values(text: &str) -> Result<Fields, String> {
+    let (single, mut repeated) =
+        split_keys(text, &SINGLE_KEYS, &["escalate", "found"]).map_err(|error| {
+            match error.as_str() {
+                "unknown key `note`" | "unknown key `next`" => {
+                    format!("{error}: put notes in the step log with `log --phase note`")
+                }
+                _ => error,
+            }
+        })?;
+    let escalate = repeated.remove("escalate").unwrap_or_default();
+    let found = repeated.remove("found").unwrap_or_default();
+    Ok((single, escalate, found))
+}
+
+/// Single and repeated keys' values.
+type Split = (BTreeMap<String, String>, BTreeMap<String, Vec<String>>);
+
+/// Split `key: value` lines, each value's copied annotation dropped:
+/// `single` keys once each and all of them, `repeated` keys any number of
+/// times, `none` meaning no line.
+///
+/// # Errors
+/// Names a line that is not `key: value`, an unknown or duplicate key, and a
+/// missing single key.
+fn split_keys(text: &str, single_keys: &[&str], repeated_keys: &[&str]) -> Result<Split, String> {
     let mut single = BTreeMap::new();
-    let (mut escalate, mut found) = (Vec::new(), Vec::new());
+    let mut repeated: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (key, value) in key_value_lines(text)? {
         let value = strip_comment(value);
-        match key {
-            "escalate" if value != "none" => escalate.push(value.to_owned()),
-            "found" if value != "none" => found.push(value.to_owned()),
-            "escalate" | "found" => {}
-            _ if SINGLE_KEYS.contains(&key) => {
-                if single.insert(key.to_owned(), value.to_owned()).is_some() {
-                    return Err(format!("duplicate key `{key}`"));
-                }
+        if repeated_keys.contains(&key) {
+            if value != "none" {
+                repeated
+                    .entry(key.to_owned())
+                    .or_default()
+                    .push(value.to_owned());
             }
-            _ => return Err(format!("unknown key `{key}`")),
+        } else if single_keys.contains(&key) {
+            if single.insert(key.to_owned(), value.to_owned()).is_some() {
+                return Err(format!("duplicate key `{key}`"));
+            }
+        } else {
+            return Err(format!("unknown key `{key}`"));
         }
     }
-    if let Some(missing) = SINGLE_KEYS.iter().find(|key| !single.contains_key(**key)) {
+    if let Some(missing) = single_keys.iter().find(|key| !single.contains_key(**key)) {
         return Err(format!("missing key `{missing}`"));
     }
-    Ok((single, escalate, found))
+    Ok((single, repeated))
 }
 
 /// Split every non-blank line of a hand-back into a trimmed key and value.
@@ -154,6 +185,14 @@ fn optional_number(value: &str, key: &str) -> Result<Option<u32>, String> {
     }
 }
 
+/// Check a hand-back's `step` names `step` and parse its `verdict`.
+fn step_verdict(named: &str, verdict: &str, step: &str) -> Result<Verdict, String> {
+    if named != step {
+        return Err(format!("the hand-back is for step `{named}`, not `{step}`"));
+    }
+    Verdict::parse(verdict).ok_or_else(|| format!("unknown verdict `{verdict}`"))
+}
+
 /// Parse and validate an owner hand-back for `step`.
 ///
 /// # Errors
@@ -161,14 +200,7 @@ fn optional_number(value: &str, key: &str) -> Result<Option<u32>, String> {
 pub fn parse_owner(text: &str, step: &str) -> Result<OwnerHandback, String> {
     let (single, escalate, found) = key_values(text)?;
     let get = |key: &str| single.get(key).map_or("", String::as_str);
-    if get("step") != step {
-        return Err(format!(
-            "the hand-back is for step `{}`, not `{step}`",
-            get("step")
-        ));
-    }
-    let verdict = Verdict::parse(get("verdict"))
-        .ok_or_else(|| format!("unknown verdict `{}`", get("verdict")))?;
+    let verdict = step_verdict(get("step"), get("verdict"), step)?;
     for item in &escalate {
         let kind = item.split_whitespace().next().unwrap_or("");
         if !ESCALATION_KINDS.contains(&kind) {
@@ -229,10 +261,17 @@ fn check_landed(handback: &OwnerHandback) -> Result<(), String> {
     if !handback.escalate.is_empty() {
         return Err(format!("{verdict} carries an escalation"));
     }
+    check_landing(handback, "merged needs one merge commit per PR")
+}
+
+/// The merge commits and the landing line of a `merged`, `review-required`
+/// or `agreed` hand-back; `merged_fault` refuses merge commits that are not
+/// one per PR.
+fn check_landing(handback: &OwnerHandback, merged_fault: &str) -> Result<(), String> {
     let landing = handback.landing.as_deref().unwrap_or("-");
     match handback.verdict {
         Verdict::Merged if handback.merged.len() != handback.mr.len() => {
-            Err("merged needs one merge commit per PR".to_owned())
+            Err(merged_fault.to_owned())
         }
         Verdict::ReviewRequired => {
             let named = landing
@@ -337,6 +376,21 @@ pub fn record_owner(
 
 fn set_fields(table: &mut StateTable, handback: &OwnerHandback) -> Result<(), String> {
     let step = table.get_mut(&handback.step)?;
+    set_kept_fields(step, handback);
+    step.red_after = step.red_after.saturating_add(handback.red_after);
+    if handback
+        .escalate
+        .iter()
+        .any(|item| item.starts_with("disputed"))
+    {
+        step.review = Review::Disputed;
+    }
+    table.validate()
+}
+
+/// Set `mr` and `head` when given, and the counts never fewer than the
+/// row's; `red_after` is the caller's.
+fn set_kept_fields(step: &mut Step, handback: &OwnerHandback) {
     if !handback.mr.is_empty() {
         step.mr.clone_from(&handback.mr);
     }
@@ -347,15 +401,6 @@ fn set_fields(table: &mut StateTable, handback: &OwnerHandback) -> Result<(), St
     step.blocking = step.blocking.max(handback.blocking.unwrap_or(0));
     step.other = step.other.max(handback.other.unwrap_or(0));
     step.capped = step.capped.max(handback.capped);
-    step.red_after = step.red_after.saturating_add(handback.red_after);
-    if handback
-        .escalate
-        .iter()
-        .any(|item| item.starts_with("disputed"))
-    {
-        step.review = Review::Disputed;
-    }
-    table.validate()
 }
 
 fn move_to_landed(
@@ -502,6 +547,12 @@ fn heading_kind(rest: &str, claim: WorkerClaim) -> Option<&'static str> {
         }
     }
 }
+
+pub mod fixer;
+pub mod recording;
+pub mod remainder;
+pub mod reply;
+pub mod v2;
 
 #[cfg(test)]
 mod tests;

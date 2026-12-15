@@ -19,23 +19,26 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::{EpicChildRef, EpicRef},
     gitlab::{
-        GitLabAccessLevel, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus, GitLabError,
-        GitLabErrorKind, GitLabFailureClass, GitLabFailureReason, GitLabJob, GitLabLifecycle,
-        GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest, GitLabNamespacePath,
-        GitLabPipeline, GitLabProjectPath, GitLabReference, GitLabSquashOption, GitLabState,
-        GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem, GitLabWorkItemUpdate,
-        classify_failure_reason,
+        GitLabAccessLevel, GitLabBridge, GitLabCiStatus, GitLabCompare, GitLabDetailedMergeStatus,
+        GitLabDiff, GitLabError, GitLabErrorKind, GitLabFailureClass, GitLabFailureReason,
+        GitLabJob, GitLabLifecycle, GitLabLifecycleConfig, GitLabMergeMethod, GitLabMergeRequest,
+        GitLabNamespacePath, GitLabPipeline, GitLabProjectPath, GitLabReference,
+        GitLabSquashOption, GitLabState, GitLabStateEvent, GitLabStateEventInput, GitLabWorkItem,
+        GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
     },
     implement_epic::{
+        blocks::parts::comment_number,
         ci::{
-            Check, CheckState, Conclusion, HeadPipeline, gitlab_fetch_failed, head_pipeline,
-            merge_commit_of,
+            ChangedFile, Check, CheckState, Conclusion, HeadPipeline, gitlab_checkout_error,
+            gitlab_default_reason, gitlab_default_retryable, gitlab_fetch_failed, head_pipeline,
+            landed_change, listed_retries, merge_commit_of,
         },
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-            Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
-            Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, Review,
-            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
+            Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+            MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
+            cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -80,6 +83,15 @@ fn failure(error: &GitLabError) -> Failure {
         _ => FailureKind::Other,
     };
     Failure::new(kind, error.to_string())
+}
+
+/// A job trace GitLab refuses to give: not found (erased or missing) or
+/// forbidden. Any other failed read is asked again.
+const fn trace_refused(error: &GitLabError) -> bool {
+    matches!(
+        error.kind(),
+        GitLabErrorKind::NotFoundOrNoAccess | GitLabErrorKind::NoPermission
+    )
 }
 
 fn other(detail: impl std::fmt::Display) -> Failure {
@@ -368,19 +380,24 @@ impl RebaseWatch {
     }
 }
 
-/// Map one CI job to a check.
-#[must_use]
-pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &str) -> Check {
-    let state = match &job.status {
+/// Where a job or bridge of this status stands.
+const fn ci_state(status: &GitLabCiStatus, allow_failure: bool) -> CheckState {
+    match status {
         GitLabCiStatus::Success => CheckState::Done(Conclusion::Success),
         GitLabCiStatus::Skipped => CheckState::Done(Conclusion::Skipped),
-        GitLabCiStatus::Failed if job.allow_failure => CheckState::Done(Conclusion::Neutral),
+        GitLabCiStatus::Failed if allow_failure => CheckState::Done(Conclusion::Neutral),
         GitLabCiStatus::Failed => CheckState::Done(Conclusion::Failure),
         GitLabCiStatus::Canceled => CheckState::Done(Conclusion::Cancelled),
         GitLabCiStatus::Manual => CheckState::WaitingApproval,
         GitLabCiStatus::Running | GitLabCiStatus::Canceling => CheckState::Running,
         _ => CheckState::Pending,
-    };
+    }
+}
+
+/// Map one CI job to a check.
+#[must_use]
+pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &str) -> Check {
+    let state = ci_state(&job.status, job.allow_failure);
     let failed = matches!(state, CheckState::Done(Conclusion::Failure));
     let infra = if !failed {
         None
@@ -408,6 +425,71 @@ pub fn job_check(job: &GitLabJob, fetch_failed: bool, origin: &str, project: &st
             .clone()
             .unwrap_or_else(|| format!("{origin}/{project}/-/jobs/{}", job.id)),
         infra,
+        cause: None,
+    }
+}
+
+/// A failed job's `infra` on the default branch (protocol 2's `post-merge`,
+/// rule 3): its failure reason as [`gitlab_default_reason`] reads it, set
+/// only when [`gitlab_default_retryable`] lets it be retried. `trace` is
+/// `None` when GitLab would not give it.
+#[must_use]
+pub fn default_job_infra(job: &GitLabJob, trace: Option<&str>) -> Option<String> {
+    let reason = job
+        .failure_reason
+        .as_ref()
+        .map_or("", GitLabFailureReason::as_wire);
+    gitlab_default_retryable(reason, trace).then(|| gitlab_default_reason(reason, trace).to_owned())
+}
+
+/// A failed job's failure reason on the default branch, as
+/// [`gitlab_default_reason`] reads it, whether or not it may be retried;
+/// `None` when GitLab gives none.
+#[must_use]
+pub fn default_job_reason(job: &GitLabJob, trace: Option<&str>) -> Option<String> {
+    job.failure_reason
+        .as_ref()
+        .map(|reason| gitlab_default_reason(reason.as_wire(), trace).to_owned())
+}
+
+/// One file diff as a changed file (protocol 2's `post-merge`, rule 6): no
+/// patch when GitLab sent none for a file too large or collapsed.
+#[must_use]
+pub fn changed_file(diff: GitLabDiff) -> ChangedFile {
+    ChangedFile {
+        patch: (!diff.too_large && !diff.collapsed).then_some(diff.diff),
+        path: diff.new_path,
+        old_mode: diff.a_mode,
+        new_mode: diff.b_mode,
+        renamed: diff.renamed_file,
+    }
+}
+
+/// A bridge as a check (protocol 2's `post-merge`, rule 3), its state
+/// mapped as a job's: one still pending or running is waited for, one on
+/// its manual button waits for approval, and a failed one not allowed to
+/// fail is a failure never retried, its reason in `cause`.
+#[must_use]
+pub fn bridge_check(bridge: &GitLabBridge, origin: &str, project: &str) -> Check {
+    let state = ci_state(&bridge.status, bridge.allow_failure);
+    let failed = state == CheckState::Done(Conclusion::Failure);
+    Check {
+        job: bridge.id.to_string(),
+        workflow: bridge.stage.clone().unwrap_or_default(),
+        name: bridge.name.clone(),
+        state,
+        required: !bridge.allow_failure,
+        started: None,
+        completed: None,
+        url: bridge
+            .web_url
+            .clone()
+            .unwrap_or_else(|| format!("{origin}/{project}/-/jobs/{}", bridge.id)),
+        infra: None,
+        cause: failed
+            .then_some(bridge.failure_reason.as_ref())
+            .flatten()
+            .map(|reason| reason.as_wire().to_owned()),
     }
 }
 
@@ -693,6 +775,100 @@ impl<'a> GitLabRunForge<'a> {
             return Ok(Vec::new());
         };
         self.job_checks(project, pipeline.id).await
+    }
+
+    /// The default branch's own pipeline of `sha` (protocol 2's
+    /// `post-merge`): of the commit's pipelines on `branch`, none started by
+    /// a merge request, the newest whose own read says it is no tag's.
+    ///
+    /// # Errors
+    /// A failed read.
+    pub async fn default_branch_pipeline(
+        &self,
+        project: &GitLabProjectPath,
+        sha: &str,
+        branch: &str,
+    ) -> Result<Option<GitLabPipeline>, Failure> {
+        let listed = self
+            .client
+            .pipelines_for_sha_on_ref(project, sha, branch, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        for id in default_branch_candidates(&listed, branch) {
+            let pipeline = self
+                .client
+                .pipeline(project, id, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?;
+            if branch_pipeline(&pipeline) {
+                return Ok(Some(pipeline));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The checks of the default branch's own pipeline (protocol 2's
+    /// `post-merge`, rule 3): its latest jobs, each failed one's `infra` set
+    /// by [`default_job_infra`] from its trace, then its bridges
+    /// ([`bridge_check`]); and each job label's retries GitLab already lists.
+    ///
+    /// # Errors
+    /// A failed read of the jobs, a failed job's trace (one GitLab refuses
+    /// counts as none), or the bridges.
+    pub async fn default_branch_checks(
+        &self,
+        project: &GitLabProjectPath,
+        pipeline: u64,
+    ) -> Result<(Vec<Check>, BTreeMap<String, u32>), Failure> {
+        let origin = self.origin();
+        let listed = self
+            .client
+            .pipeline_jobs(project, pipeline, true, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let labels: Vec<String> = listed
+            .iter()
+            .map(|job| job_check(job, false, &origin, project.as_str()).label())
+            .collect();
+        let retries = listed_retries(labels.iter().map(String::as_str));
+        let jobs = self
+            .client
+            .pipeline_jobs(project, pipeline, false, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let mut checks = Vec::new();
+        for job in &jobs {
+            let mut check = job_check(job, false, &origin, project.as_str());
+            if matches!(check.state, CheckState::Done(Conclusion::Failure)) {
+                let trace = match self
+                    .client
+                    .job_trace(project, job.id, self.cancellation)
+                    .await
+                {
+                    Ok(trace) => Some(trace),
+                    Err(error) if trace_refused(&error) => None,
+                    Err(error) => return Err(failure(&error)),
+                };
+                check.infra = default_job_infra(job, trace.as_deref());
+                check.cause = if check.infra.is_some() {
+                    None
+                } else {
+                    default_job_reason(job, trace.as_deref())
+                };
+            }
+            checks.push(check);
+        }
+        let bridges = self
+            .client
+            .pipeline_bridges(project, pipeline, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        checks.extend(
+            bridges
+                .iter()
+                .map(|bridge| bridge_check(bridge, &origin, project.as_str())),
+        );
+        Ok((checks, retries))
     }
 
     /// A pipeline's jobs as checks, failures infrastructure-classified.
@@ -996,9 +1172,10 @@ impl<'a> GitLabRunForge<'a> {
 /// Map a merge request to the run's view.
 #[must_use]
 pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeRequest {
+    // `locked` is a merge GitLab is still carrying out: the MR is open.
     let state = match request.state {
         GitLabState::Merged => ChangeState::Merged,
-        GitLabState::Closed | GitLabState::Locked => ChangeState::Closed,
+        GitLabState::Closed => ChangeState::Closed,
         _ => ChangeState::Open,
     };
     ChangeRequest {
@@ -1299,6 +1476,32 @@ impl GitLabRunForge<'_> {
             .map_err(|error| failure(&error))
     }
 
+    async fn read_comment(&self, target: &str, id: &str) -> Result<Option<Comment>, Failure> {
+        let wanted = comment_number(id).ok_or_else(|| other(format!("`{id}` is no note id")))?;
+        Ok(self
+            .notes(target)
+            .await?
+            .into_iter()
+            .find(|note| comment_number(&note.id).as_deref() == Some(wanted.as_str())))
+    }
+
+    async fn delete_comment(&self, target: &str, id: &str) -> Result<(), Failure> {
+        if !target.contains('&') {
+            return Err(other("only an epic's notes are deleted"));
+        }
+        let global = if id.starts_with("gid://gitlab/") {
+            id.to_owned()
+        } else {
+            let number =
+                comment_number(id).ok_or_else(|| other(format!("`{id}` is no note id")))?;
+            format!("gid://gitlab/Note/{number}")
+        };
+        self.client
+            .destroy_work_item_note(&global, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))
+    }
+
     async fn read_change(&self, change: &str) -> Result<ChangeRequest, Failure> {
         self.change(change).await
     }
@@ -1440,6 +1643,105 @@ impl GitLabRunForge<'_> {
         async move { self.pipeline_checks(&project(project_path)?, sha).await }.await
     }
 
+    /// A pipeline id an earlier read gave is read again by its id, so a
+    /// newer pipeline on the same commit and branch is never read in its
+    /// place.
+    async fn default_ci(
+        &self,
+        project_path: &str,
+        commit: &str,
+        branch: &str,
+        pipeline: Option<&str>,
+    ) -> Result<Option<DefaultCi>, Failure> {
+        let project = project(project_path)?;
+        let chosen = match pipeline {
+            Some(id) => Some(
+                self.client
+                    .pipeline(
+                        &project,
+                        id.parse::<u64>().map_err(other)?,
+                        self.cancellation,
+                    )
+                    .await
+                    .map_err(|error| failure(&error))?,
+            ),
+            None => {
+                self.default_branch_pipeline(&project, commit, branch)
+                    .await?
+            }
+        };
+        let Some(pipeline) = chosen else {
+            return Ok(None);
+        };
+        let (checks, retries) = self.default_branch_checks(&project, pipeline.id).await?;
+        Ok(Some(DefaultCi {
+            pipeline: pipeline.id.to_string(),
+            status: pipeline.status.as_wire().to_owned(),
+            url: self.pipeline_url(&project, &pipeline),
+            checks,
+            retries,
+        }))
+    }
+
+    async fn landed_files(
+        &self,
+        project_path: &str,
+        commit: &str,
+        branch: &str,
+    ) -> Result<Vec<ChangedFile>, Failure> {
+        let project = project(project_path)?;
+        let requests = self
+            .client
+            .commit_merge_requests(&project, commit, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        let merged: Vec<(u64, Vec<String>)> = requests
+            .into_iter()
+            .filter(|request| {
+                request.state == GitLabState::Merged && request.target_branch == branch
+            })
+            .map(|request| {
+                let commits = [
+                    request.merge_commit_sha,
+                    request.squash_commit_sha,
+                    request.sha,
+                ];
+                (request.iid, commits.into_iter().flatten().collect())
+            })
+            .collect();
+        let diffs = match landed_change(&merged, commit) {
+            Some(iid) => {
+                self.client
+                    .merge_request_diffs(&project, iid, self.cancellation)
+                    .await
+            }
+            None => {
+                self.client
+                    .commit_diff(&project, commit, self.cancellation)
+                    .await
+            }
+        }
+        .map_err(|error| failure(&error))?;
+        Ok(diffs.into_iter().map(changed_file).collect())
+    }
+
+    async fn checkout_error(
+        &self,
+        project_path: &str,
+        job: &str,
+    ) -> Result<Option<String>, Failure> {
+        let job = job.parse::<u64>().map_err(other)?;
+        match self
+            .client
+            .job_trace(&project(project_path)?, job, self.cancellation)
+            .await
+        {
+            Ok(trace) => Ok(gitlab_checkout_error(&trace)),
+            Err(error) if trace_refused(&error) => Ok(None),
+            Err(error) => Err(failure(&error)),
+        }
+    }
+
     async fn gating_ci(&self, change: &str, head: &str) -> Result<Gate, Failure> {
         self.gate(change, head).await
     }
@@ -1486,12 +1788,12 @@ impl GitLabRunForge<'_> {
         }
     }
 
-    async fn retry_job(&self, project_path: &str, job: &str) -> Result<(), Failure> {
+    async fn retry_job(&self, project_path: &str, job: &str) -> Result<Option<String>, Failure> {
         let job = job.parse::<u64>().map_err(other)?;
         self.client
             .retry_job(&project(project_path)?, job, self.cancellation)
             .await
-            .map(|_| ())
+            .map(|retried| Some(retried.id.to_string()))
             .map_err(|error| failure(&error))
     }
 
@@ -1590,6 +1892,18 @@ impl GitLabRunForge<'_> {
             }
             answer => Ok(approvals(answer.as_ref())),
         }
+    }
+
+    /// Whether an approval is still owed: the merge request's
+    /// `approvals_left` above 0. A missing approvals endpoint (a paid
+    /// feature) owes nothing, as in [`Self::approvals_state`]; any other
+    /// failed read is an error.
+    async fn approval_owed(&self, change: &str) -> Result<bool, Failure> {
+        Ok(self
+            .approvals_state(change)
+            .await?
+            .left
+            .is_some_and(|left| left > 0))
     }
 
     async fn source_clone(&self, change: &str) -> Result<SourceClone, Failure> {

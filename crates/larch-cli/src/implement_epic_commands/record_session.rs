@@ -7,20 +7,22 @@ use super::{
     binding::{normalize_epic, with_forge},
     bindings::read_binding,
     checkpoint::write_comments,
+    loop_driver::{LoopRow, recorded_late},
     watching::{agent_files, check_transcript, price_table, session_dir_of},
 };
 use larch_core::implement_epic::{
     audit::{Costs, gather, is_session_key, parse_costs},
     bindings::transcript_id,
     cost::{
-        AgentRow, CheckpointLine, Pricing, StepFigures, cents, check_note, parse_context_line,
-        parse_drain, parse_trip_line, price_agents, prices_read_line, recorded_late_line,
-        render_agents, render_checkpoints, render_drains, render_session, session_rows,
-        transcript_line,
+        AgentRow, CheckpointLine, Pricing, Skills, StepFigures, cents, check_note,
+        parse_context_line, parse_drain, parse_trip_line, price_agents, prices_read_line,
+        recorded_late_line, render_agents, render_checkpoints, render_drains, render_session,
+        session_rows, transcript_line,
     },
     forge::Comment,
     settings::dollars,
     utc_now,
+    version::parse_skill_line,
 };
 use std::path::{Path, PathBuf};
 
@@ -102,14 +104,14 @@ fn earlier_costs(comments: &[Comment], key: &str) -> Result<Option<(Costs, Strin
 /// What the session's priced transcripts give.
 struct Priced {
     rows: Vec<AgentRow>,
-    driver: Option<AgentRow>,
+    driver: LoopRow,
     read_date: String,
     transcript_id: Option<String>,
 }
 
 /// The costs comment's text: the session's tables from its transcripts,
-/// with the earlier row's skill and step figures, the earlier checkpoint
-/// lines, the drain, and the earlier context and tripwire lines kept.
+/// with the earlier rows' skills and step figures, the earlier checkpoint
+/// lines, the drain, and the earlier context, tripwire and skill lines kept.
 fn compose(
     key: &str,
     session: u32,
@@ -125,6 +127,15 @@ fn compose(
             .map_or_else(|| "-".to_owned(), Clone::clone)
     };
     let figures = StepFigures(FIGURES.map(cell));
+    let driver_skill = earlier
+        .and_then(|(costs, _)| {
+            costs
+                .session
+                .iter()
+                .find(|row| row.get("session").map(String::as_str) == Some(key))
+        })
+        .and_then(|row| row.get("skill"))
+        .map_or_else(|| "-".to_owned(), Clone::clone);
     let points: Vec<CheckpointLine> = earlier
         .into_iter()
         .flat_map(|(costs, _)| &costs.checkpoints)
@@ -150,14 +161,17 @@ fn compose(
             })
     };
     let mut parts = vec![
-        render_agents(key, session, &priced.rows, priced.driver.as_ref()),
+        render_agents(key, session, &priced.rows, priced.driver.row()),
         render_session(
             key,
             session,
             &priced.rows,
-            priced.driver.as_ref(),
+            priced.driver.driver(),
             &format!("session {session}"),
-            &cell("skill"),
+            Skills {
+                session: &cell("skill"),
+                loop_driver: &driver_skill,
+            },
             &figures,
             note,
         ),
@@ -167,9 +181,18 @@ fn compose(
     let kept = earlier
         .map_or("", |(_, text)| text.as_str())
         .lines()
-        .filter(|line| parse_context_line(line).is_some() || parse_trip_line(line).is_some())
+        .filter(|line| {
+            parse_context_line(line).is_some()
+                || parse_trip_line(line).is_some()
+                || parse_skill_line(line).is_some()
+        })
         .map(str::to_owned);
-    let tagged = kept
+    let tagged = priced
+        .driver
+        .line()
+        .map(str::to_owned)
+        .into_iter()
+        .chain(kept)
         .chain([prices_read_line(&priced.read_date)])
         .chain(priced.transcript_id.as_deref().map(transcript_line))
         .chain([recorded_late_line(&utc_now())]);
@@ -200,7 +223,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     };
     if !is_session_key(&key) {
         return Err(format!(
-            "`{key}` is no session key (the session's start, YYYYMMDDTHHMMSSZ)"
+            "`{key}` is no session key (the session's start, YYYYMMDDTHHMMSSZ, or its id, YYYYMMDDTHHMMSSZ-<4 hex>)"
         ));
     }
     let anomalies = run.as_ref().map(read_anomalies).transpose()?.flatten();
@@ -208,10 +231,8 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     let transcript = find_transcript(run.as_ref(), &key, &epic, args.transcript.as_deref())?;
     let table = price_table(&Run::settings()?)?;
     let read_date = table.read_date().to_owned();
-    let all = match price_agents(
-        &agent_files(&session_dir_of(&transcript)),
-        &Pricing::Table(table),
-    ) {
+    let pricing = Pricing::Table(table);
+    let all = match price_agents(&agent_files(&session_dir_of(&transcript)), &pricing) {
         Ok(rows) => rows,
         Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
     };
@@ -223,23 +244,36 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             transcript.display()
         ));
     }
-    let priced = Priced {
-        driver: all.into_iter().find(|row| row.id == "loop"),
-        rows,
-        read_date,
-        transcript_id: transcript
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(transcript_id)
-            .map(str::to_owned),
-    };
-    let spent = dollars(cents(priced.rows.iter().map(|row| row.cost).sum()));
-    with_forge(&epic, async |forge, _| {
+    let transcript_id = transcript
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(transcript_id)
+        .map(str::to_owned);
+    let spent = dollars(cents(rows.iter().map(|row| row.cost).sum()));
+    with_forge(&epic, async |forge, pace| {
         let comments = forge
             .comments(&epic)
             .await
             .map_err(|error| error.to_string())?;
         let earlier = earlier_costs(&comments, &key)?;
+        let driver = match recorded_late(
+            run.as_ref(),
+            &epic,
+            args.session,
+            &key,
+            &transcript,
+            &pricing,
+            pace.now_millis(),
+        ) {
+            Ok(driver) => driver,
+            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+        };
+        let priced = Priced {
+            rows,
+            driver,
+            read_date,
+            transcript_id,
+        };
         let text = compose(
             &key,
             args.session,
@@ -249,6 +283,8 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             &args.note,
         );
         write_comments(forge, &epic, "costs", &key, &text).await?;
+        // The loop driver's cut is recorded once its comment is written.
+        priced.driver.record()?;
         if let Some(anomalies) = &anomalies {
             write_comments(forge, &epic, "anomalies", &key, anomalies).await?;
         }

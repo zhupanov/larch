@@ -65,6 +65,9 @@ pub const ADOPT_CHILD_LIMIT: &str = "no: child limit";
 /// The suffix of a `blocked_by` or `merge_after` item that waits for a step's
 /// agreement rather than its merge (protocol 2).
 pub const AGREED_SUFFIX: &str = ":agreed";
+/// What a skill step's `head` cell holds per PR under protocol 2, in its
+/// `mr` order: the PR's state as last read, or `-` for not read yet.
+pub const SKILL_PR_STATES: [&str; 4] = ["merged", "open", "closed", "-"];
 /// The moved list's columns.
 pub const MOVED_COLUMNS: [&str; 2] = ["issue", "to"];
 
@@ -473,6 +476,17 @@ impl StateTable {
     /// # Errors
     /// Refuses a wrong header, a malformed row, or an invalid table.
     pub fn parse_for(text: &str, protocol: u8) -> Result<Self, String> {
+        let table = Self::parse_rows_for(text, protocol)?;
+        table.validate()?;
+        Ok(table)
+    }
+
+    /// Parse `state.tsv` as [`Self::parse_for`] does, without validating the
+    /// table as a whole: its names, references, blockers, and cycles.
+    ///
+    /// # Errors
+    /// Refuses a wrong header or a malformed row.
+    pub fn parse_rows_for(text: &str, protocol: u8) -> Result<Self, String> {
         let protocol = if protocol == 2 { 2 } else { 1 };
         let rows = rows_for(text, &STATE_COLUMNS, &STATE_TABLE, protocol)?;
         let steps = rows
@@ -482,9 +496,7 @@ impl StateTable {
                 Step::from_cells(&cells)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let table = Self { steps, protocol };
-        table.validate()?;
-        Ok(table)
+        Ok(Self { steps, protocol })
     }
 
     /// Render `state.tsv` under the table's own protocol.
@@ -564,7 +576,7 @@ impl StateTable {
             if !names.insert(step.name.as_str()) {
                 return Err(format!("step `{}` is listed twice", step.name));
             }
-            validate_row(step)?;
+            validate_row(step, protocol)?;
         }
         for step in &self.steps {
             if protocol == 2 {
@@ -730,7 +742,7 @@ fn visit<'a>(
     None
 }
 
-fn validate_row(step: &Step) -> Result<(), String> {
+fn validate_row(step: &Step, protocol: u8) -> Result<(), String> {
     if let Some(issue) = &step.issue
         && !is_issue_ref(issue)
     {
@@ -745,7 +757,18 @@ fn validate_row(step: &Step) -> Result<(), String> {
     if !step.head.is_empty() && step.head.len() != step.mr.len() {
         return Err(format!("step `{}`: one head per PR", step.name));
     }
-    if let Some(head) = step.head.iter().find(|head| !is_sha(head)) {
+    if protocol == 2 && step.kind == StepKind::Skill {
+        if let Some(head) = step
+            .head
+            .iter()
+            .find(|head| !SKILL_PR_STATES.contains(&head.as_str()))
+        {
+            return Err(format!(
+                "step `{}`: `{head}` is no PR state (`merged`, `open`, `closed` or `-`)",
+                step.name
+            ));
+        }
+    } else if let Some(head) = step.head.iter().find(|head| !is_sha(head)) {
         return Err(format!("step `{}`: `{head}` is no commit SHA", step.name));
     }
     if step.note.contains('|') {
@@ -1462,6 +1485,42 @@ mod tests {
             step.merge_after = list(after);
         }
         table
+    }
+
+    #[test]
+    fn a_skill_steps_head_holds_pr_states_under_protocol_two() {
+        let mut table = table_two(&[("k", "-", "-"), ("s", "-", "-")]);
+        table.steps[0].kind = StepKind::Skill;
+        table.steps[0].mr = list("acme/widgets#40,acme/gadgets#41");
+        for head in ["merged,open", "closed,-", "-"] {
+            table.steps[0].head = list(head);
+            table.validate().expect(head);
+            let text = table.render();
+            assert_eq!(StateTable::parse_for(&text, 2), Ok(table.clone()), "{head}");
+        }
+        table.steps[0].head = list("merged,abcdef1");
+        assert_eq!(
+            table.validate(),
+            Err(
+                "step `k`: `abcdef1` is no PR state (`merged`, `open`, `closed` or `-`)".to_owned()
+            )
+        );
+        table.steps[0].head = list("merged");
+        assert_eq!(
+            table.validate(),
+            Err("step `k`: one head per PR".to_owned())
+        );
+        // An issue step's head, and protocol 1's, stay commit SHAs.
+        table.steps[0].head = list("merged,open");
+        assert_eq!(
+            table.validate_for(1),
+            Err("step `k`: `merged` is no commit SHA".to_owned())
+        );
+        table.steps[0].kind = StepKind::Issue;
+        assert_eq!(
+            table.validate(),
+            Err("step `k`: `merged` is no commit SHA".to_owned())
+        );
     }
 
     #[test]

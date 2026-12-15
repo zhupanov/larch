@@ -18,6 +18,84 @@ mod gitlab_run_forge_tests {
     }
 
     #[test]
+    fn default_branch_jobs_and_bridges_follow_the_stricter_rule() {
+        let section = |kind: &str, name: &str| format!("section_{kind}:1700000000:{name}\r\x1b[0K");
+        let stopped = format!(
+            "{}Getting source from Git repository\nfatal: unable to access: Could not resolve host: h\n{}ERROR: Job failed: exit code 1\n",
+            section("start", "get_sources"),
+            section("end", "get_sources"),
+        );
+        let began = format!(
+            "{}tests\n{}ERROR: Job failed: exit code 1\n",
+            section("start", "step_script"),
+            section("end", "step_script"),
+        );
+        let system = job("failed", Some("runner_system_failure"), false);
+        assert_eq!(
+            default_job_infra(&system, Some(&stopped)).as_deref(),
+            Some("runner_system_failure")
+        );
+        assert_eq!(default_job_infra(&system, Some(&began)), None);
+        assert_eq!(default_job_infra(&system, None), None);
+        assert_eq!(default_job_infra(&system, Some("")), None);
+        let unknown = format!(
+            "{}{}ERROR: Job failed: exit code 1\n",
+            section("start", "custom_setup"),
+            section("end", "custom_setup"),
+        );
+        assert_eq!(default_job_infra(&system, Some(&unknown)), None);
+        let timeout = job("failed", Some("stuck_or_timeout_failure"), false);
+        assert_eq!(default_job_infra(&timeout, Some(&stopped)), None);
+        assert_eq!(
+            default_job_reason(&timeout, Some(&stopped)).as_deref(),
+            Some("stuck_or_timeout_failure"),
+            "a reason not retried is still shown"
+        );
+        assert_eq!(
+            default_job_reason(&system, None).as_deref(),
+            Some("runner_system_failure")
+        );
+        let script = job("failed", Some("script_failure"), false);
+        assert_eq!(
+            default_job_infra(&script, Some(&stopped)).as_deref(),
+            Some("get_sources_failure")
+        );
+        assert_eq!(
+            default_job_reason(&script, Some(&began)).as_deref(),
+            Some("script_failure")
+        );
+        assert_eq!(default_job_reason(&job("failed", None, false), None), None);
+        let bridge = |status: &str, allow_failure: bool| -> GitLabBridge {
+            serde_json::from_value(serde_json::json!({
+                "id": 8, "name": "deploy", "stage": "ship", "status": status,
+                "allow_failure": allow_failure
+            }))
+            .expect("bridge")
+        };
+        let failed = bridge_check(&bridge("failed", false), "https://gl", "g/p");
+        assert_eq!(failed.label(), "ship/deploy");
+        assert_eq!(failed.state, CheckState::Done(Conclusion::Failure));
+        assert!(failed.required);
+        assert_eq!(failed.infra, None);
+        assert_eq!(failed.url, "https://gl/g/p/-/jobs/8");
+        let state = |status: &str, allow_failure: bool| {
+            let check = bridge_check(&bridge(status, allow_failure), "", "");
+            (check.state, check.required)
+        };
+        assert_eq!(
+            state("failed", true),
+            (CheckState::Done(Conclusion::Neutral), false)
+        );
+        assert_eq!(
+            state("success", false),
+            (CheckState::Done(Conclusion::Success), true)
+        );
+        assert_eq!(state("running", false), (CheckState::Running, true));
+        assert_eq!(state("pending", false), (CheckState::Pending, true));
+        assert_eq!(state("manual", false), (CheckState::WaitingApproval, true));
+    }
+
+    #[test]
     fn jobs_map_with_failure_reasons() {
         let infra = job_check(
             &job("failed", Some("runner_system_failure"), false),
@@ -241,6 +319,16 @@ mod gitlab_run_forge_tests {
         assert_eq!(view.merge_commit.as_deref(), Some("def5678"));
         assert_eq!(view.merge_base.as_deref(), Some("base123"));
         assert!(!view.not_ready);
+        // A merge GitLab is still carrying out (`locked`) reads as open.
+        for (state, read) in [
+            (GitLabState::Locked, ChangeState::Open),
+            (GitLabState::Opened, ChangeState::Open),
+            (GitLabState::Closed, ChangeState::Closed),
+        ] {
+            let mut other = request.clone();
+            other.state = state.clone();
+            assert_eq!(change_view("g/p!4", &other).state, read, "{state:?}");
+        }
         // Just marked ready: the flag is off, the status not yet recomputed.
         let stale: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
             "id": 1, "iid": 4, "project_id": 2, "title": "t", "state": "opened", "draft": false,
@@ -472,6 +560,68 @@ mod gitlab_run_forge_tests {
     }
 
     #[tokio::test]
+    async fn an_approval_is_owed_while_approvals_are_left() {
+        use crate::gitlab::GlabCredentialSource;
+        use larch_core::{
+            ExternalProcessRunner,
+            gitlab::{GitLabHost, GitLabTransportPolicy},
+        };
+        use larch_test_support::{
+            FakeProcessRunner, HttpResponseBuilder, IssueServiceStub, ProcessOutputBuilder,
+        };
+        use std::sync::Arc;
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            let path = request.path.split('?').next().unwrap_or_default();
+            let (status, body) = match path {
+                "/api/v4/projects/g%2Fp/merge_requests/12/approvals" => {
+                    (200, r#"{"approvals_left":1,"approved":false}"#)
+                }
+                "/api/v4/projects/g%2Fp/merge_requests/13/approvals" => {
+                    (200, r#"{"approvals_left":0,"approved":true}"#)
+                }
+                "/api/v4/projects/g%2Fp/merge_requests/15/approvals" => {
+                    (500, r#"{"message":"500 Internal Server Error"}"#)
+                }
+                _ => (404, r#"{"message":"404 Not found"}"#),
+            };
+            HttpResponseBuilder::new(status)
+                .header("content-type", "application/json")
+                .expect("content type")
+                .body(body.to_owned())
+                .build()
+                .expect("response")
+        })
+        .expect("GitLab stub");
+        let host = GitLabHost::parse("gitlab.example.com").expect("host");
+        let runner: Arc<dyn ExternalProcessRunner> = Arc::new(FakeProcessRunner::new([Ok(
+            ProcessOutputBuilder::success()
+                .stdout(b"glpat-approvals\n".to_vec())
+                .build(),
+        )]));
+        let cwd = std::env::current_dir().expect("cwd");
+        let client = GitLabClient::for_test(
+            stub.base_url(),
+            Box::new(GlabCredentialSource::new(runner, &cwd, host.clone())),
+            GitLabTransportPolicy::for_host(host),
+        )
+        .await
+        .expect("client");
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        assert!(forge.approval_owed("g/p!12").await.expect("owed"));
+        assert!(!forge.approval_owed("g/p!13").await.expect("not owed"));
+        assert!(
+            !forge.approval_owed("g/p!14").await.expect("no endpoint"),
+            "a missing approvals endpoint owes nothing"
+        );
+        assert!(
+            forge.approval_owed("g/p!15").await.is_err(),
+            "any other failed read is never \"not owed\""
+        );
+        stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
     async fn a_person_close_whose_name_read_fails_has_no_closer_name() {
         use crate::gitlab::GlabCredentialSource;
         use larch_core::{
@@ -554,5 +704,300 @@ mod gitlab_run_forge_tests {
             2,
             "the name read was tried"
         );
+    }
+
+    const SHA: &str = "feedfacefeedfacefeedfacefeedfacefeedface";
+
+    fn json_answer(status: u16, body: &Value) -> larch_test_support::HttpResponse {
+        larch_test_support::HttpResponseBuilder::new(status)
+            .header("content-type", "application/json")
+            .expect("content type")
+            .body(body.to_string())
+            .build()
+            .expect("response")
+    }
+
+    /// The GitLab answers of the default-branch reads: a tag's pipeline and
+    /// the branch's on one commit, the merge requests that hold it, diffs,
+    /// and a job trace.
+    fn default_branch_answer(
+        request: &larch_test_support::StubRequest,
+    ) -> larch_test_support::HttpResponse {
+        use serde_json::json;
+        let answer = json_answer;
+        let trace = "section_start:1:get_sources\r\x1b[0Kfatal: unable to access: \
+            Could not resolve host: h\nsection_end:1:get_sources\r\x1b[0K\nERROR: Job failed\n";
+        let path = request.path.split('?').next().unwrap_or_default();
+        let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
+        match rest {
+            // A tag named like the branch has a pipeline of its own on the
+            // commit, newer than the branch's.
+            "/pipelines" => answer(
+                200,
+                &json!([
+                    {"id": 9, "sha": SHA, "ref": "main", "status": "failed", "source": "push"},
+                    {"id": 7, "sha": SHA, "ref": "main", "status": "success", "source": "push"}
+                ]),
+            ),
+            "/pipelines/9" => answer(
+                200,
+                &json!({"id": 9, "sha": SHA, "ref": "main", "status": "failed", "tag": true}),
+            ),
+            "/pipelines/7" => answer(
+                200,
+                &json!({"id": 7, "sha": SHA, "ref": "main", "status": "success", "tag": false}),
+            ),
+            "/repository/commits/feedfacefeedfacefeedfacefeedfacefeedface/merge_requests" => {
+                answer(
+                    200,
+                    &json!([
+                        {"iid": 3, "state": "merged", "target_branch": "other", "merge_commit_sha": SHA},
+                        {"iid": 4, "state": "merged", "target_branch": "main", "sha": "0"},
+                        {"iid": 5, "state": "merged", "target_branch": "main", "squash_commit_sha": SHA}
+                    ]),
+                )
+            }
+            "/merge_requests/5/diffs" => answer(
+                200,
+                &json!([{"old_path": ".gitmodules", "new_path": ".gitmodules",
+                    "a_mode": "100644", "b_mode": "100644", "diff": "@@ -1 +1 @@\n-a\n+b\n"}]),
+            ),
+            "/repository/commits/0123/merge_requests" => answer(200, &json!([])),
+            "/repository/commits/0123/diff" => answer(
+                200,
+                &json!([{"old_path": "big.yml", "new_path": "big.yml", "too_large": true}]),
+            ),
+            "/jobs/11/trace" => larch_test_support::HttpResponseBuilder::new(200)
+                .header("content-type", "text/plain")
+                .expect("content type")
+                .body(trace.to_owned())
+                .build()
+                .expect("response"),
+            _ => answer(404, &json!({"message": "404 Not found"})),
+        }
+    }
+
+    /// A client of the GitLab stub at `base`.
+    async fn stub_client(base: &str) -> GitLabClient {
+        use crate::gitlab::GlabCredentialSource;
+        use larch_core::{
+            ExternalProcessRunner,
+            gitlab::{GitLabHost, GitLabTransportPolicy},
+        };
+        use larch_test_support::{FakeProcessRunner, ProcessOutputBuilder};
+        use std::sync::Arc;
+        let host = GitLabHost::parse("gitlab.example.com").expect("host");
+        let runner: Arc<dyn ExternalProcessRunner> = Arc::new(FakeProcessRunner::new([Ok(
+            ProcessOutputBuilder::success()
+                .stdout(b"glpat-default\n".to_vec())
+                .build(),
+        )]));
+        let cwd = std::env::current_dir().expect("cwd");
+        GitLabClient::for_test(
+            base,
+            Box::new(GlabCredentialSource::new(runner, &cwd, host.clone())),
+            GitLabTransportPolicy::for_host(host),
+        )
+        .await
+        .expect("client")
+    }
+
+    #[tokio::test]
+    async fn the_default_branch_reads_skip_a_tag_and_find_the_landed_change() {
+        use larch_test_support::IssueServiceStub;
+        let stub =
+            IssueServiceStub::start_with_handler(default_branch_answer).expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        let project = GitLabProjectPath::parse("g/p").expect("project");
+        let pipeline = forge
+            .default_branch_pipeline(&project, SHA, "main")
+            .await
+            .expect("read")
+            .expect("the branch's pipeline");
+        assert_eq!(
+            pipeline.id, 7,
+            "the tag's pipeline is never read for the verdict"
+        );
+        let files = forge.landed_files("g/p", SHA, "main").await.expect("files");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, ".gitmodules");
+        assert_eq!(files[0].patch.as_deref(), Some("@@ -1 +1 @@\n-a\n+b\n"));
+        let own = forge
+            .landed_files("g/p", "0123", "main")
+            .await
+            .expect("files");
+        assert_eq!(own.len(), 1);
+        assert_eq!(
+            (own[0].path.as_str(), own[0].patch.as_deref()),
+            ("big.yml", None)
+        );
+        assert_eq!(
+            forge
+                .checkout_error("g/p", "11")
+                .await
+                .expect("trace")
+                .as_deref(),
+            Some("fatal: unable to access: Could not resolve host: h")
+        );
+        let requests = stub.finish().expect("stub");
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.path.contains("/merge_requests/3/")
+                    || request.path.contains("/merge_requests/4/")),
+            "only the change that landed the commit is read"
+        );
+    }
+    fn text_answer(status: u16, body: &str) -> larch_test_support::HttpResponse {
+        larch_test_support::HttpResponseBuilder::new(status)
+            .header("content-type", "text/plain")
+            .expect("content type")
+            .body(body.to_owned())
+            .build()
+            .expect("response")
+    }
+
+    /// The GitLab answers of the default branch's jobs: pipeline 7, the
+    /// branch's, with a job retried once, a failed job whose trace is
+    /// gone, and two bridges; and pipeline 12, newer on the same commit and
+    /// branch, whose failed job's trace read fails.
+    fn default_jobs_answer(
+        request: &larch_test_support::StubRequest,
+    ) -> larch_test_support::HttpResponse {
+        use serde_json::json;
+        let answer = json_answer;
+        let job = |id: u64, name: &str, status: &str, reason: Option<&str>| {
+            json!({"id": id, "name": name, "stage": "ci", "status": status,
+                "failure_reason": reason, "allow_failure": false})
+        };
+        let stopped = "section_start:1:get_sources\r\x1b[0Kfatal: unable to access: \
+            Could not resolve host: h\nsection_end:1:get_sources\r\x1b[0K\nERROR: Job failed\n";
+        let (path, query) = request
+            .path
+            .split_once('?')
+            .unwrap_or((request.path.as_str(), ""));
+        let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
+        let retried = query.contains("include_retried=true");
+        match rest {
+            "/pipelines" => answer(
+                200,
+                &json!([
+                    {"id": 12, "sha": SHA, "ref": "main", "status": "failed", "source": "schedule"},
+                    {"id": 7, "sha": SHA, "ref": "main", "status": "running", "source": "push"}
+                ]),
+            ),
+            "/pipelines/12" => answer(
+                200,
+                &json!({"id": 12, "sha": SHA, "ref": "main", "status": "failed", "tag": false}),
+            ),
+            "/pipelines/7" => answer(
+                200,
+                &json!({"id": 7, "sha": SHA, "ref": "main", "status": "running", "tag": false}),
+            ),
+            "/pipelines/12/jobs" => answer(
+                200,
+                &json!([job(21, "build", "failed", Some("runner_system_failure"))]),
+            ),
+            "/pipelines/7/jobs" if retried => answer(
+                200,
+                &json!([
+                    job(31, "build", "failed", Some("runner_system_failure")),
+                    job(30, "build", "failed", Some("runner_system_failure")),
+                    job(32, "test", "success", None),
+                    job(33, "lint", "failed", Some("script_failure"))
+                ]),
+            ),
+            "/pipelines/7/jobs" => answer(
+                200,
+                &json!([
+                    job(31, "build", "failed", Some("runner_system_failure")),
+                    job(32, "test", "success", None),
+                    job(33, "lint", "failed", Some("script_failure"))
+                ]),
+            ),
+            "/pipelines/7/bridges" | "/pipelines/12/bridges" => answer(
+                200,
+                &json!([
+                    {"id": 40, "name": "deploy", "stage": "ship", "status": "running"},
+                    {"id": 41, "name": "notify", "stage": "ship", "status": "failed",
+                        "failure_reason": "downstream_pipeline_creation_failed"}
+                ]),
+            ),
+            "/jobs/31/trace" => text_answer(200, stopped),
+            "/jobs/21/trace" => answer(502, &json!({"message": "502 Bad Gateway"})),
+            _ => answer(404, &json!({"message": "404 Not found"})),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_default_branch_jobs_bridges_and_retries_are_read_from_gitlab() {
+        let stub = larch_test_support::IssueServiceStub::start_with_handler(default_jobs_answer)
+            .expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        let error = forge
+            .default_ci("g/p", SHA, "main", None)
+            .await
+            .expect_err("a trace read that fails is no missing trace");
+        assert_eq!(error.kind, FailureKind::Other);
+        let ci = forge
+            .default_ci("g/p", SHA, "main", Some("7"))
+            .await
+            .expect("read")
+            .expect("the followed pipeline");
+        assert_eq!(
+            (ci.pipeline.as_str(), ci.status.as_str()),
+            ("7", "running"),
+            "the newer pipeline on the same commit and branch is not read"
+        );
+        assert_eq!(ci.retries.get("ci/build"), Some(&1));
+        assert_eq!(ci.retries.get("ci/lint"), Some(&0));
+        let by_job = |id: &str| {
+            ci.checks
+                .iter()
+                .find(|check| check.job == id)
+                .unwrap_or_else(|| panic!("check {id}"))
+        };
+        assert_eq!(ci.checks.len(), 5, "the latest jobs and both bridges");
+        assert_eq!(
+            by_job("31").infra.as_deref(),
+            Some("runner_system_failure"),
+            "a job its trace shows stopped before its script may be retried"
+        );
+        let lint = by_job("33");
+        assert_eq!(lint.infra, None);
+        assert_eq!(
+            lint.cause.as_deref(),
+            Some("script_failure"),
+            "a trace GitLab no longer gives is no retry, and keeps its reason"
+        );
+        assert_eq!(by_job("40").state, CheckState::Running);
+        let notify = by_job("41");
+        assert_eq!(notify.state, CheckState::Done(Conclusion::Failure));
+        assert_eq!(
+            notify.cause.as_deref(),
+            Some("downstream_pipeline_creation_failed")
+        );
+        assert_eq!(
+            forge.checkout_error("g/p", "33").await.expect("gone"),
+            None,
+            "a trace GitLab no longer gives has no error line"
+        );
+        assert!(forge.checkout_error("g/p", "21").await.is_err());
+        let requests = stub.finish().expect("stub");
+        let lists = requests
+            .iter()
+            .filter(|request| {
+                request
+                    .path
+                    .split('?')
+                    .next()
+                    .is_some_and(|path| path.ends_with("/pipelines"))
+            })
+            .count();
+        assert_eq!(lists, 1, "a followed pipeline is read by its id alone");
     }
 }

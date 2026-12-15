@@ -23,6 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.identity.outputs.VERSION }}
       source_commit: ${{ steps.identity.outputs.SOURCE_COMMIT }}
+      release_commit: ${{ steps.release-commit.outputs.RELEASE_COMMIT }}
     steps:
       - name: Check out the exact tagged commit
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
@@ -64,6 +65,18 @@ jobs:
             --tag "$GITHUB_REF_NAME" \
             --source-commit "$GITHUB_SHA" \
             --verify-checkout >> "$GITHUB_OUTPUT"
+      # The tagged projection commit's first parent is the release commit on
+      # main; the release executable records both (docs/implement-epic.md).
+      - name: Read the release commit the projection was cut from
+        id: release-commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')"
+          [[ "$release_commit" =~ ^[0-9a-f]{40}$ ]]
+          printf 'RELEASE_COMMIT=%s\n' "$release_commit" >> "$GITHUB_OUTPUT"
 
   build:
     needs: metadata
@@ -133,10 +146,13 @@ jobs:
           TARGET: ${{ matrix.target }}
           VERSION: ${{ needs.metadata.outputs.version }}
           EXPECTED_ARCHITECTURE: ${{ matrix.architecture }}
+          PROJECTION_COMMIT: ${{ needs.metadata.outputs.source_commit }}
+          RELEASE_COMMIT: ${{ needs.metadata.outputs.release_commit }}
         run: |
           set -euo pipefail
           cargo test --locked --package larch-test-support --package larch-adapters --package larch-cli --target "$TARGET"
-          cargo build --locked --release --package larch-cli --target "$TARGET"
+          LARCH_RELEASE_PROJECTION_COMMIT="$PROJECTION_COMMIT" LARCH_RELEASE_SOURCE_COMMIT="$RELEASE_COMMIT" \
+            cargo build --locked --release --package larch-cli --target "$TARGET"
           binary="target/$TARGET/release/larch"
           file "$binary" | grep -F "$EXPECTED_ARCHITECTURE"
           actual_version="$("$binary" --version)"

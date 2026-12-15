@@ -4,7 +4,8 @@
 //!
 //! A binding file holds tab-separated `key value` lines: `epic`, `loop`,
 //! `session`, `number`, `transcript`, and `transcript_id` once each, then
-//! one `agent` line per agent of the session, in the order first seen.
+//! `loop_id` and `launched` once each when `loop-start` wrote them (#9157),
+//! then one `agent` line per agent of the session, in the order first seen.
 
 use super::is_token;
 use std::fmt::Write as _;
@@ -22,6 +23,10 @@ pub struct Binding {
     pub transcript: String,
     /// The transcript's file name without `.jsonl`.
     pub transcript_id: String,
+    /// The loop's id (#9157); none in a binding written before it.
+    pub loop_id: Option<String>,
+    /// When the session was launched, to the millisecond (#9157).
+    pub launched: Option<String>,
     pub agents: Vec<String>,
 }
 
@@ -49,6 +54,14 @@ pub fn render_binding(binding: &Binding) -> String {
     ];
     for (key, value) in KEYS.iter().zip(values) {
         let _ = writeln!(text, "{key}\t{value}");
+    }
+    for (key, value) in [
+        ("loop_id", &binding.loop_id),
+        ("launched", &binding.launched),
+    ] {
+        if let Some(value) = value {
+            let _ = writeln!(text, "{key}\t{value}");
+        }
     }
     for agent in &binding.agents {
         let _ = writeln!(text, "agent\t{agent}");
@@ -94,6 +107,8 @@ pub fn parse_binding(text: &str) -> Result<Binding, String> {
             }
             "transcript" => value.clone_into(&mut binding.transcript),
             "transcript_id" => value.clone_into(&mut binding.transcript_id),
+            "loop_id" => binding.loop_id = Some(value.to_owned()),
+            "launched" => binding.launched = Some(value.to_owned()),
             other => return Err(format!("`{other}` is no binding key")),
         }
     }
@@ -167,6 +182,8 @@ mod tests {
             number: 3,
             transcript: "/home/u/.claude/projects/-home-u-widgets/0b6fd1c2.jsonl".to_owned(),
             transcript_id: "0b6fd1c2".to_owned(),
+            loop_id: Some("20260102T030401Z-0001".to_owned()),
+            launched: Some("2026-01-02T03:04:05.678Z".to_owned()),
             agents: vec!["4f1e2d".to_owned()],
         }
     }
@@ -175,8 +192,16 @@ mod tests {
     fn a_binding_reads_back_as_written() {
         let text = render_binding(&sample());
         assert!(text.starts_with("epic\tacme/widgets#12\nloop\t/abs/loop\n"));
-        assert!(text.ends_with("transcript_id\t0b6fd1c2\nagent\t4f1e2d\n"));
+        assert!(text.ends_with(
+            "transcript_id\t0b6fd1c2\nloop_id\t20260102T030401Z-0001\nlaunched\t2026-01-02T03:04:05.678Z\nagent\t4f1e2d\n"
+        ));
         assert_eq!(parse_binding(&text), Ok(sample()));
+        let older = Binding {
+            loop_id: None,
+            launched: None,
+            ..sample()
+        };
+        assert_eq!(parse_binding(&render_binding(&older)), Ok(older));
     }
 
     #[test]

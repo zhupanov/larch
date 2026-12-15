@@ -10,19 +10,21 @@ mod epic_locks_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
         Run,
-        checkpoint::{CHANGED_FIVE_TIMES, checkpoint_with},
+        bindings::set_test_var,
+        checkpoint::{CHANGED_FIVE_TIMES, checkpoint_with, write_failed},
+        ledger::v2_loop_dir,
         locks::{
             EpicLocks, LoopStart, Processes, SystemProcesses, epic_lock_name, find_loop_process,
             set_test_locks, take_loop,
         },
-        looping::{LoopPlace, Stops, end_loop, loop_dir, start_loop},
+        looping::{LoopPlace, Stops, end_loop, start_loop},
     };
     use larch_core::implement_epic::{
         blocks,
         forge::{Comment, ForgeKind},
         table::{StateTable, Step, StepKind},
     };
-    use larch_test_support::{BodyEdit, LostWrite};
+    use larch_test_support::{BodyEdit, CallHook, LostWrite};
     use std::{
         cell::Cell,
         collections::BTreeMap,
@@ -207,6 +209,65 @@ mod epic_locks_tests {
         assert!(!locks(&world, kind).write.exists());
     }
 
+    /// #9322: a forge that fails every body write, applying nothing, is
+    /// named as failing, with its last error, not as a changed description.
+    fn writes_fail(kind: ForgeKind) {
+        let world = world(kind);
+        world
+            .forge
+            .state()
+            .failing
+            .insert("write_epic_body".to_owned());
+        assert_eq!(
+            checkpoint(&world),
+            Err(write_failed("failed: write_epic_body returned 502"))
+        );
+        assert_eq!(writes(&world), 0);
+        assert_eq!(body(&world, kind), "Plan.\n");
+        assert!(!locks(&world, kind).write.exists());
+    }
+
+    /// #9322: server errors mixed with a changed read keep rule 4's refusal.
+    fn writes_fail_and_change(kind: ForgeKind) {
+        let world = world(kind);
+        {
+            let mut state = world.forge.state();
+            state.fail_times.insert("write_epic_body".to_owned(), 4);
+            state
+                .body_edits
+                .push_back(BodyEdit::Append(PERSON.to_owned()));
+        }
+        assert_eq!(checkpoint(&world), Err(CHANGED_FIVE_TIMES.to_owned()));
+        assert_eq!(writes(&world), 0);
+        assert_eq!(body(&world, kind), format!("Plan.\n{PERSON}"));
+    }
+
+    /// #9322: a server error whose read back finds another writer's body is
+    /// a change, not a failing forge.
+    fn write_fails_on_a_change(kind: ForgeKind) {
+        let world = world(kind);
+        let forge = world.forge.clone();
+        {
+            let mut state = world.forge.state();
+            state.failing.insert("write_epic_body".to_owned());
+            state.before.insert(
+                "write_epic_body".to_owned(),
+                CallHook(Box::new(move || {
+                    forge
+                        .state()
+                        .issues
+                        .get_mut(names(kind).epic)
+                        .expect("epic")
+                        .body
+                        .push_str(PERSON);
+                })),
+            );
+        }
+        assert_eq!(checkpoint(&world), Err(CHANGED_FIVE_TIMES.to_owned()));
+        assert_eq!(writes(&world), 0);
+        assert_eq!(body(&world, kind), format!("Plan.\n{PERSON}"));
+    }
+
     /// Rule 3: a waiter fails past 300 seconds naming the holder's line; a
     /// holder whose process is gone is taken over at once; a waiter goes on
     /// once the holder lets go.
@@ -369,9 +430,36 @@ mod epic_locks_tests {
         assert!(blocks::read_block(&body(&world, kind), "state").is_some());
     }
 
+    /// #9157 rule 10: a run with `run.tsv` keeps the body its last
+    /// confirmed write left in `epic.md`; a refused write leaves it as it was.
+    fn epic_md_kept(kind: ForgeKind) {
+        let world = world(kind);
+        world.run.write("run.tsv", "epic\tx\n").expect("run.tsv");
+        world.run.write("epic.md", "as read\n").expect("epic.md");
+        checkpoint(&world).expect("checkpoint");
+        assert_eq!(world.run.read("epic.md"), body(&world, kind));
+        let kept = world.run.read("epic.md");
+        let mut table = world.run.table().expect("table");
+        table.steps[0].note = "changed".to_owned();
+        world.run.save_table(&table).expect("table");
+        for _ in 0..5 {
+            world
+                .forge
+                .state()
+                .body_edits
+                .push_back(BodyEdit::Append(PERSON.to_owned()));
+        }
+        assert!(checkpoint(&world).is_err());
+        assert_eq!(world.run.read("epic.md"), kept);
+    }
+
     fn checkpoints(kind: ForgeKind) {
+        epic_md_kept(kind);
         edit_kept(kind);
         changes_every_read(kind);
+        writes_fail(kind);
+        writes_fail_and_change(kind);
+        write_fails_on_a_change(kind);
         lock_waits(kind);
         interleaved(kind);
         guard_by_comment(kind);
@@ -454,6 +542,10 @@ mod epic_locks_tests {
         }
     }
 
+    /// A continuation file that passes the continuation check.
+    const CONTINUATION: &str =
+        "#### Where the run stands\nx\n#### First\nx\n#### Instructions\nx\n";
+
     fn plugin_root() -> tempfile::TempDir {
         let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root per test
         let references = root.path().join("skills/implement-epic/references");
@@ -503,7 +595,7 @@ mod epic_locks_tests {
         }
 
         fn dir(&self, name: &str) -> PathBuf {
-            loop_dir(&self.scratch(name), self.epic())
+            v2_loop_dir(&self.scratch(name), "forge.test", self.epic())
         }
 
         fn locks(&self) -> EpicLocks {
@@ -522,12 +614,14 @@ mod epic_locks_tests {
                     scratch: &scratch,
                     epic: self.epic(),
                     root: self.root.path(),
+                    workdir: &scratch,
                 },
                 None,
                 &|| Ok(scratch.join("driver.jsonl")),
                 &lookup(settings),
                 &super::super::Pace::fake(0),
                 stops,
+                &|| Ok(super::super::panel(&[])),
             )
         }
 
@@ -546,16 +640,19 @@ mod epic_locks_tests {
         /// End the loop `name`'s last session with `verdict`.
         fn end(&self, name: &str, pid: u32, verdict: &str) -> Vec<String> {
             let dir = self.dir(name);
-            let session = fs::read_to_string(dir.join("sessions"))
-                .expect("sessions")
-                .lines()
-                .last()
-                .expect("session")
-                .to_owned();
+            let ledger = fs::read_to_string(dir.join("sessions.tsv")).expect("sessions");
+            let mut cells = ledger.lines().last().expect("line").split('\t');
+            let session = cells.next().expect("session").to_owned();
+            let id = cells.next().expect("id").to_owned();
             let run = self.scratch(&format!("{name}-run-{session}"));
             fs::create_dir_all(&run).expect("run");
+            fs::write(
+                run.join("run.tsv"),
+                format!("epic\t{}\nsession\t{session}\nid\t{id}\n", self.epic()),
+            )
+            .expect("run.tsv");
             let continuation = run.join("continue.md");
-            fs::write(&continuation, "next\n").expect("continuation");
+            fs::write(&continuation, CONTINUATION).expect("continuation");
             let summary = run.join("summary.md");
             fs::write(&summary, "All done.\n").expect("summary");
             if verdict == "ask" {
@@ -623,10 +720,10 @@ mod epic_locks_tests {
             loops
                 .start("one", a.pid())
                 .expect("next")
-                .contains(&"session 2".to_owned())
+                .contains(&"session\t2".to_owned())
         );
         let held = loops.lock().expect("held");
-        assert!(loops.end("one", a.pid(), "next")[0].starts_with("start "));
+        assert!(loops.end("one", a.pid(), "next")[0].starts_with("start\t"));
         assert_eq!(loops.lock(), Some(held));
 
         // `stop …`, `ask …` and `done` let it go; a new start takes it again.
@@ -683,21 +780,19 @@ mod epic_locks_tests {
         let locks = loops.locks();
         fs::create_dir_all(locks.looping.parent().expect("dir")).expect("dir");
 
-        // A start that fails after taking the lock: the epic can't be read.
+        // A start that fails after taking the lock: larch's state directory
+        // can't be written, so no start time is issued.
         let epic = loops.epic();
-        let saved = loops.world.forge.state().issues.remove(epic).expect("epic");
+        let blocked = loops.world.scratch().join("state-file");
+        fs::write(&blocked, "").expect("a file where a directory goes");
+        set_test_var("XDG_STATE_HOME", &blocked.display().to_string());
         fs::write(&locks.looping, &earlier).expect("earlier");
         assert!(loops.start("one", a.pid()).is_err());
         assert_eq!(loops.lock(), Some(earlier.clone()));
         fs::remove_file(&locks.looping).expect("none");
         assert!(loops.start("one", a.pid()).is_err());
         assert_eq!(loops.lock(), None);
-        loops
-            .world
-            .forge
-            .state()
-            .issues
-            .insert(epic.to_owned(), saved);
+        set_test_var("XDG_STATE_HOME", "relative");
 
         // Stopped by a signal while putting its line in: no line of its own.
         fs::write(&locks.looping, &earlier).expect("earlier");

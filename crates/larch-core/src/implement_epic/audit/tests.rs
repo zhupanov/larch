@@ -8,9 +8,9 @@ mod audit_tests {
     use super::super::*;
     use crate::implement_epic::blocks::compose_comments;
     use crate::implement_epic::cost::{
-        AGENTS_HEADER, AgentRow, CheckpointLine, StepFigures, context_line, recorded_late_line,
-        render_agents, render_checkpoints, render_drains, render_rows, render_session,
-        transcript_line,
+        AGENTS_HEADER, AgentRow, CheckpointLine, Skills, StepFigures, context_line,
+        recorded_late_line, render_agents, render_checkpoints, render_drains, render_rows,
+        render_session, transcript_line,
     };
     use crate::implement_epic::found::anomaly_entry;
     use crate::implement_epic::table::{Review, StateTable, Step, StepKind, StepState};
@@ -198,6 +198,8 @@ mod audit_tests {
         assert!(!is_session_key("20261201T0800Z"));
         assert!(!is_session_key("2026120xT080000Z"));
         assert!(!is_session_key("begin"));
+        assert!(is_session_key("20261201T080000Z-9f3a"));
+        assert!(!is_session_key("20261201T080000Z-9F3A"));
     }
 
     #[test]
@@ -392,6 +394,7 @@ mod audit_tests {
         let driver = agent("-", "other", "loop", 50, at);
         let parts = [
             render_agents(key, session, &rows, Some(&driver)),
+            "driver-interval L1 - 2026-12-01T08:30:00.250Z\n".to_owned(),
             format!("driver {at} 40 90000 5.50 1\n"),
             context_line("1000", false) + "\n",
             "prices read 2026-11-14\n".to_owned(),
@@ -416,6 +419,11 @@ mod audit_tests {
         assert_eq!(old.rows[1].column("cost"), "3.00", "cents as written");
         assert_eq!(new.rows[0].column("agent"), "loop");
         assert_eq!(new.prices_read.as_deref(), Some("2026-11-14"));
+        assert_eq!(
+            new.driver_interval
+                .map(|line| (line.loop_id, line.from, line.to)),
+            Some(("L1".to_owned(), None, "2026-12-01T08:30:00.250Z".to_owned()))
+        );
         assert_eq!(new.context, Some((1000, false)));
         for name in AGENTS_HEADER.split('\t') {
             if !ROWS_HEADER.split('\t').any(|old| old == name) {
@@ -471,9 +479,12 @@ mod audit_tests {
                 key,
                 session,
                 &rows,
-                Some(&driver),
+                crate::implement_epic::cost::Driver::Priced(Some(&driver)),
                 &format!("session {session}"),
-                "-",
+                Skills {
+                    session: "-",
+                    loop_driver: "-",
+                },
                 &figures,
                 "gave up s4",
             ),
@@ -552,6 +563,47 @@ mod audit_tests {
         let report = render(&comments, &facts(true));
         assert!(report.contains("Faults: 0."), "{report}");
         assert!(report.contains("| owner | 1 | 10 | 2.00 |"), "{report}");
+    }
+
+    #[test]
+    fn a_timeline_with_round_records_reads_without_fault() {
+        let records: &[(&str, &str)] = &[
+            ("own 1", "new"),
+            (
+                "note",
+                "findings 1: 1 codex,cursor fix blocking accepted; 2 cursor drop - agreed-1",
+            ),
+            ("note", "findings 2: none codex,cursor"),
+            ("note", "panel 4: 3 fix not-blocking tie"),
+            (
+                "note",
+                "checked 3: 1 fixed settled; 2 - open; 5 new cursor blocking",
+            ),
+        ];
+        let mut comments = Vec::new();
+        post(&mut comments, K1, &blocks(K1, 1, &[("s1", records)], &[]));
+        let sessions = parse_sessions(&gather(&comments));
+        assert!(sessions[0].faults.is_empty(), "{:?}", sessions[0].faults);
+        let timeline = sessions[0].timeline.as_ref().expect("timeline");
+        for entry in timeline {
+            assert!(entry.form().is_ok(), "{entry:?}");
+        }
+        assert_eq!(
+            timeline
+                .iter()
+                .filter(|entry| matches!(
+                    entry.form(),
+                    Ok(Some(
+                        crate::implement_epic::timeline::Text::Findings(_)
+                            | crate::implement_epic::timeline::Text::Panel(_)
+                            | crate::implement_epic::timeline::Text::Checked(_)
+                    ))
+                ))
+                .count(),
+            4
+        );
+        let report = render(&comments, &facts(true));
+        assert!(report.contains("Faults: 0."), "{report}");
     }
 
     #[test]

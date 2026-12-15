@@ -20,16 +20,18 @@ Write every report file with a shell heredoc, because the Write tool refuses sub
 
 **Land**: {{land_line}}
 
-Run directory {{run}}; step directory {{step_dir}}. Helpers are `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`. Log every phase with `log --run {{run}} --step {{step}} --phase <start|handback|wait|pipeline|escalate|agreed|merged|end|note|ask|answer> --text <text>`.
+The session agent alone writes the state tables: never run `step`, `set`, or any other command that changes them, even to move this step toward landing.
+
+Run directory {{run}}; step directory {{step_dir}}. Helpers are `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`. Log every phase with `log --run {{run}} --step {{step}} --phase <start|handback|wait|pipeline|escalate|agreed|merged|end|note|ask|answer> --text <text>`. Before you start, read the `note` lines of {{step_dir}}/log.md: an earlier owner leaves there what comes next.
 
 ## Workers
 
-Start each worker with `brief --run {{run}} --step {{step}} --role <implementer|reviewer|fixer|checker> --template ${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/<role>.md`. Always pass `--set prs=<PRs> --set heads=<heads>` for the PRs and heads you know. A fixer takes `--number <round>` (from `round`) and `--findings-file <the findings it answers>`; its checker takes the same `--number`, `--set findings_file=<that findings file>`, and `--set before=<the head before the fix>`. Then make one Agent call with the printed `description`, `model`, and `prompt`. Every worker is a new agent with a fresh context; never resume one.
+Start each worker with `brief --run {{run}} --step {{step}} --role <implementer|reviewer|fixer|checker> --template ${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/<role>.md`. Always pass `--set prs=<PRs> --set heads=<heads>` for the PRs and heads you know. An implementer takes `--context-file <the reason or hand-back>` when it continues a predecessor; no other worker takes `--context-file`. A fixer takes `--number <round>` (from `round`) and `--findings-file <the findings it answers>`; its checker takes the same `--number`, `--set findings_file=<that findings file>`, and `--set before=<the head before the fix>`. Then make one Agent call with the printed `description`, `model`, and `prompt`. Every worker is a new agent with a fresh context; never resume one.
 
-1. **Implementer**: on `more` start a successor at the branch; on `stuck` escalate a question for the issue's owner, or pass the reason to the next implementer; on `already-done` check that its `done_by` PR is merged and every Done-when item holds on the default branch, then hand back `already-done`.
+1. **Implementer**: on `more` start a successor at the branch; on `stuck` escalate a question for the issue's owner, or pass the reason to the next implementer with `--context-file`; on `already-done` check that its `done_by` PR is merged and every Done-when item holds on the default branch, then hand back `already-done`.
 2. **CI**: log `wait`, then `ci-wait --run {{run}} --pr <PR> --head <head>` through `LARCH_CLAUDE_PID="$PPID" ... bgjob start --tmpdir {{step_dir}} --budget-s 7500 -- ...` and `bgjob wait --max-wait-s 150`, as `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md` says. `green` or `none`: go on (pass any `slow` lines to the reviewer or checker). `manual`: escalate a question naming the gate. `red`: a fixer with the failed jobs as findings, numbered by `round`. A red with an `infra <url>` line: escalate `infra <url>`.
 3. **First review** by the reviewer, at round `round --dir {{step_dir}}`. Check its hand-back with `check-worker --kind findings`. No blocking finding means agreed.
-4. **Round n**: a fixer (check with `check-worker --kind answers`), CI on the new head, then a checker that writes the next findings file. Post every final findings or answers file with `round-post`.
+4. **Round n**: a fixer (check with `check-worker --kind answers`), CI on the new head, then a checker that writes the next findings file. Post every final findings or answers file with `round-post --pr <the step's first PR>`.
 5. **At most 2 rounds per finding.** A blocking finding still open after its second fix escalates `disputed <file> <numbers>`. A `later` finding, or a non-blocking one that needs more than a few lines, becomes a `found` line.
 6. **Before agreeing, fix the small things**: a non-blocking finding gets a round when its fix is a few lines in files the PR changes and it had fewer than 2 rounds.
 7. **Landing** (when you land): log `agreed <heads> rounds n blocking n other n capped n`, run the landing through `bgjob`, and act on its last line: `merged`/`already-merged` run `clean --run {{run}} --step {{step}}` (it deletes the step's clones), then hand back `merged`; `review-required` hand back `review-required`; `blocked` hand back `agreed` with the line; `conflict` a round whose finding is the conflict (the fixer merges the default branch in); `red` add 1 to `red_after` and run a round on the failed jobs.
@@ -58,3 +60,5 @@ found: none
 ```
 
 Repeat `escalate:` and `found:` lines as needed. The counts cover the step's earlier owners too (from the log's last `end` or `agreed` line).
+
+These keys only, each as shown: under protocol 1, any other key, such as `note:` or `next:`, makes `record` refuse the whole file. Put notes, and what a successor should do next, in the step log with `log --phase note`, which the successor reads first.
