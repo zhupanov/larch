@@ -158,7 +158,8 @@ mod audit_epic_forge_tests {
         let repository = match GitRepository::builder(GitFixture::Refs).build() {
             Ok(repository) => repository,
             Err(GitFixtureError::Skip(skip)) => {
-                eprintln!("explicit capability skip: {skip}");
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "explicit capability skip: {skip}");
                 return None;
             }
             Err(error) => panic!("git fixture failed: {error}"),

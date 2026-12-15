@@ -812,7 +812,11 @@ fn status_preserves_non_utf8_paths_and_file_type_changes() {
 
     let raw_name = OsString::from_vec(b"untracked-\xff".to_vec());
     if let Err(error) = repository.write(std::path::Path::new(&raw_name), b"raw\n") {
-        eprintln!("fixture skipped: raw byte path is unsupported: {error}");
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "fixture skipped: raw byte path is unsupported: {error}"
+        );
         return;
     }
     let status = GixRepository::open(repository.root())
@@ -962,7 +966,8 @@ fn fixture(kind: GitFixture, format: GitObjectFormat) -> Option<GitRepository> {
     match GitRepository::builder(kind).object_format(format).build() {
         Ok(repository) => Some(repository),
         Err(GitFixtureError::Skip(skip)) => {
-            eprintln!("fixture skipped: {skip}");
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "fixture skipped: {skip}");
             None
         }
         Err(error) => panic!("fixture failed: {error}"),
