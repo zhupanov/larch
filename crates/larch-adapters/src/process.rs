@@ -981,7 +981,11 @@ async fn reap_left_behind(child: &mut OwnedChild, grace: Duration) {
         while child.process_tree.root_group_exists() && time::Instant::now() < deadline {
             time::sleep(REAP_POLL).await;
         }
-        let _kill = child.force_kill();
+        // Once the group has emptied its number is free for reuse, so KILL
+        // only a group that still exists.
+        if child.process_tree.root_group_exists() {
+            let _kill = child.force_kill();
+        }
     }
     #[cfg(not(unix))]
     let _unused = (child, grace);
