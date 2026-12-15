@@ -17,6 +17,8 @@ mod prices;
 mod protocol;
 mod record_session;
 mod resume;
+mod risk;
+mod round_post;
 mod rows;
 mod tables_v2;
 mod timeline;

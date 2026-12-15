@@ -3,8 +3,8 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, RoundPostArgs, Run, SetArgs, SplitArgs, StepArgs, StepOnlyArgs,
-    Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, RoundPostArgs, Run, SetArgs, SplitArgs, StepArgs,
+    StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     read_file,
 };
@@ -14,7 +14,7 @@ use larch_core::implement_epic::{
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{Verdict, WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
     ops::{ChildStatus, Op, add_step, apply, set_field, shared_status},
-    rounds, scheduler, skill_step,
+    risk, rounds, scheduler, skill_step,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
         project_of, reference_parts, reference_step,
@@ -700,12 +700,54 @@ pub fn keep_next_phase(
 
 pub fn log(args: &LogArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    timeline::check(run.protocol()?, &args.phase, &args.text)?;
+    let protocol = run.protocol()?;
+    if protocol == 2 && args.phase == "risk" {
+        let table = run.table()?;
+        let note = table.get(&args.step).map_or("", |step| step.note.as_str());
+        risk::check(&args.text, note)?;
+    }
+    timeline::check(protocol, &args.phase, &args.text)?;
     run.log(
         &args.step,
         &waiting::log_line(&utc_now(), &args.phase, &args.text),
     )?;
     Ok(Outcome::ok(Vec::new()))
+}
+
+/// Print a step's review panel: by the last risk line of its log, then each
+/// `--add` reviewer once.
+///
+/// # Errors
+/// Refuses a reviewer the pins file does not list, a step with no risk
+/// line, and a log that exists but cannot be read.
+pub fn panel(args: &PanelArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    let added = if args.add.is_empty() {
+        Vec::new()
+    } else {
+        let pins =
+            super::reviewers::read_pins(larch_core::implement_epic::settings::reviewers_setting(
+                |name| std::env::var(name).ok(),
+            ))?;
+        risk::reviewers(&args.add, &pins)?
+    };
+    if !larch_core::implement_epic::is_token(&args.step) {
+        return Err(format!("`{}` is not a step name", args.step));
+    }
+    // Read only: a step with no log has no risk; any other read failure is
+    // an error, not an absent risk.
+    let path = run.dir.join("steps").join(&args.step).join("log.md");
+    let log = match fs::read_to_string(&path) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let level = risk::last_risk(&log)
+        .ok_or_else(|| risk::no_risk(&args.step))?
+        .level;
+    Ok(Outcome::ok(vec![risk::panel_line(&risk::panel(
+        level, &added,
+    ))]))
 }
 
 pub fn deadline(args: &DeadlineArgs) -> Verb {
