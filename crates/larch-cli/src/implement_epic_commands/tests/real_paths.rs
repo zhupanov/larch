@@ -5,9 +5,13 @@
 //! fills into a brief. On both forges.
 #[cfg(test)]
 mod real_paths_tests {
-    use super::super::{World, lines, names};
+    use super::super::{World, lines, names, panel};
     use crate::implement_epic_commands::{
-        BriefArgs, Run, StartRunArgs, checkpoint::start_run, steps,
+        BriefArgs, Run, StartRunArgs,
+        binding::Pace,
+        checkpoint::start_run,
+        looping::{LoopPlace, Stops, start_loop},
+        steps,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -57,6 +61,66 @@ mod real_paths_tests {
             let run = Path::new(run);
             assert!(run.starts_with(&real), "{kind:?}: {}", run.display());
             assert_real(run);
+        }
+    }
+
+    struct NoStops;
+
+    impl Stops for NoStops {
+        fn watch(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn stopped(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn loop_start_prints_a_real_loop_through_a_linked_scratch() {
+        for kind in KINDS {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+            let root = world.scratch().join("plugin");
+            let references = root.join("skills/implement-epic/references/v2");
+            fs::create_dir_all(&references).expect("references");
+            fs::write(references.join("session.md"), "Session {{session}}.\n").expect("brief");
+            let transcript = world.claude_session("0b6fd1c2-aaaa");
+            let real = world.scratch().join("real");
+            fs::create_dir_all(&real).expect("real");
+            let link = world.scratch().join("link");
+            symlink(&real, &link).expect("link");
+            // The scratch below the link does not exist yet.
+            let scratch = link.join("scratch");
+            let pid = std::process::id().to_string();
+            let lookup = |name: &str| match name {
+                "LARCH_IMPLEMENT_EPIC_PROTOCOL" => Some("2".to_owned()),
+                "LARCH_IMPLEMENT_EPIC_LOOP_PID" => Some(pid.clone()),
+                _ => None,
+            };
+            let printed = start_loop(
+                &LoopPlace {
+                    scratch: &scratch,
+                    epic: n.epic,
+                    root: &root,
+                    workdir: &scratch,
+                },
+                None,
+                &|| Ok(transcript.clone()),
+                &lookup,
+                &Pace::fake(0),
+                &NoStops,
+                &|| Ok(panel(&[])),
+            )
+            .expect("loop-start");
+            let dir = printed
+                .iter()
+                .find_map(|line| line.strip_prefix("loop\t"))
+                .expect("loop line");
+            let dir = Path::new(dir);
+            assert!(dir.starts_with(&real), "{kind:?}: {}", dir.display());
+            assert_real(dir);
         }
     }
 

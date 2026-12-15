@@ -1140,6 +1140,31 @@ pub fn real_dir(dir: &Path) -> Result<PathBuf, String> {
     fs::canonicalize(dir).map_err(|error| format!("{}: {error}", dir.display()))
 }
 
+/// A path's real form before it exists: its nearest existing ancestor's
+/// real path with the rest joined on, so nothing is created.
+///
+/// # Errors
+/// Names the ancestor that could not be resolved.
+pub fn real_path(path: &Path) -> Result<PathBuf, String> {
+    for ancestor in path.ancestors() {
+        let base = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        if fs::symlink_metadata(base).is_ok() {
+            let real = real_dir(base)?;
+            let rest = path.strip_prefix(ancestor).unwrap_or(path);
+            return Ok(if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            });
+        }
+    }
+    Err(format!("{}: no ancestor exists", path.display()))
+}
+
 /// The names of the entries in `dir`, or none when it cannot be read.
 #[must_use]
 pub fn file_names(dir: &Path) -> Vec<String> {

@@ -177,13 +177,9 @@ pub fn start(args: &LoopStartArgs) -> Verb {
     let lookup = |name: &str| env::var(name).ok();
     // A current directory larch can't read is no larch checkout.
     let workdir = env::current_dir().unwrap_or_default();
-    // The loop's paths are real, as the run's are.
-    fs::create_dir_all(&args.scratch)
-        .map_err(|error| format!("{}: {error}", args.scratch.display()))?;
-    let scratch = super::real_dir(&args.scratch)?;
     let lines = start_loop(
         &LoopPlace {
-            scratch: &scratch,
+            scratch: &args.scratch,
             epic: &epic,
             root: Path::new(&root),
             workdir: &workdir,
@@ -370,6 +366,12 @@ pub fn start_loop(
     stops: &dyn Stops,
     probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
 ) -> Result<Vec<String>, String> {
+    // The loop's paths are real, as the run's are; nothing is created yet.
+    let scratch = super::real_path(site.scratch)?;
+    let site = &LoopPlace {
+        scratch: &scratch,
+        ..*site
+    };
     let (open, body) = with_forge(site.epic, async |forge, _| {
         forge
             .read_epic(site.epic)
