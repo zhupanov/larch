@@ -722,6 +722,11 @@ pub trait RunForge: Send + Sync {
     fn recheck_mergeability<'a>(&'a self, change: &'a str) -> RunFuture<'a, ()>;
     /// A change's approvals left, where the forge gives them.
     fn approvals_state<'a>(&'a self, change: &'a str) -> RunFuture<'a, Approvals>;
+    /// Whether a person's approval is still owed on a change: GitHub's
+    /// review decision `REVIEW_REQUIRED` or `CHANGES_REQUESTED` (none or
+    /// `APPROVED` is not owed); GitLab's `approvals_left` above 0. A read
+    /// that fails is an error, never "not owed".
+    fn approval_owed<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
@@ -917,6 +922,10 @@ macro_rules! impl_run_forge {
 
             fn approvals_state<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Approvals> {
                 Box::pin(self.approvals_state(change))
+            }
+
+            fn approval_owed<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
+                Box::pin(self.approval_owed(change))
             }
 
             fn source_clone<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::SourceClone> {

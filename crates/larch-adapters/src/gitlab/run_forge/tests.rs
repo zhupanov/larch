@@ -482,6 +482,61 @@ mod gitlab_run_forge_tests {
     }
 
     #[tokio::test]
+    async fn an_approval_is_owed_while_approvals_are_left() {
+        use crate::gitlab::GlabCredentialSource;
+        use larch_core::{
+            ExternalProcessRunner,
+            gitlab::{GitLabHost, GitLabTransportPolicy},
+        };
+        use larch_test_support::{
+            FakeProcessRunner, HttpResponseBuilder, IssueServiceStub, ProcessOutputBuilder,
+        };
+        use std::sync::Arc;
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            let path = request.path.split('?').next().unwrap_or_default();
+            let (status, body) = match path {
+                "/api/v4/projects/g%2Fp/merge_requests/12/approvals" => {
+                    (200, r#"{"approvals_left":1,"approved":false}"#)
+                }
+                "/api/v4/projects/g%2Fp/merge_requests/13/approvals" => {
+                    (200, r#"{"approvals_left":0,"approved":true}"#)
+                }
+                _ => (404, r#"{"message":"404 Not found"}"#),
+            };
+            HttpResponseBuilder::new(status)
+                .header("content-type", "application/json")
+                .expect("content type")
+                .body(body.to_owned())
+                .build()
+                .expect("response")
+        })
+        .expect("GitLab stub");
+        let host = GitLabHost::parse("gitlab.example.com").expect("host");
+        let runner: Arc<dyn ExternalProcessRunner> = Arc::new(FakeProcessRunner::new([Ok(
+            ProcessOutputBuilder::success()
+                .stdout(b"glpat-approvals\n".to_vec())
+                .build(),
+        )]));
+        let cwd = std::env::current_dir().expect("cwd");
+        let client = GitLabClient::for_test(
+            stub.base_url(),
+            Box::new(GlabCredentialSource::new(runner, &cwd, host.clone())),
+            GitLabTransportPolicy::for_host(host),
+        )
+        .await
+        .expect("client");
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        assert!(forge.approval_owed("g/p!12").await.expect("owed"));
+        assert!(!forge.approval_owed("g/p!13").await.expect("not owed"));
+        assert!(
+            forge.approval_owed("g/p!14").await.is_err(),
+            "a failed read is never \"not owed\""
+        );
+        stub.finish().expect("stub");
+    }
+
+    #[tokio::test]
     async fn a_person_close_whose_name_read_fails_has_no_closer_name() {
         use crate::gitlab::GlabCredentialSource;
         use larch_core::{

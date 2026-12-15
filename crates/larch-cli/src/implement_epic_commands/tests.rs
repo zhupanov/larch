@@ -34,6 +34,7 @@ mod tables_v2;
 mod timeline;
 mod transcripts;
 mod v58_fixtures;
+mod waitlist_v2;
 
 use super::{
     Outcome, Run,

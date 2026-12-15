@@ -27,6 +27,7 @@ mod rows;
 mod scripted;
 mod steps;
 pub mod version;
+mod waitlist;
 mod watching;
 
 pub use rows::RowsArgs;
@@ -177,6 +178,9 @@ pub enum ImplementEpicCommand {
     /// Settle a waiting row (section 21).
     #[command(name = "waiting-settle")]
     WaitingSettle(WaitingSettleArgs),
+    /// Print each waiting row in full; calls no forge and writes nothing.
+    #[command(name = "waiting-show")]
+    WaitingShow(RunArgs),
     /// Check a continuation's form and keep it (section 20).
     Continuation(FileArgs),
     /// Close the epic when everything is done and write the summary (section 20).
@@ -740,10 +744,11 @@ pub struct ReopenArgs {
 pub struct WaitingAddArgs {
     #[arg(long)]
     run: PathBuf,
-    /// approval, decision, person, or question.
+    /// approval, decision, person, or question; author under protocol 2.
     #[arg(long)]
     kind: String,
-    /// The ref; a question takes the next q<n>.
+    /// The ref; a question takes the next q<n>. Under protocol 2 a
+    /// question's q<n> retries the add that gave it, and `-` takes the next.
     #[arg(long, default_value = "")]
     reference: String,
     #[arg(long, default_value = "-")]
@@ -886,6 +891,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::WaitingAdd(args) => steps::waiting_add(&args),
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
         C::WaitingSettle(args) => steps::waiting_settle(&args),
+        C::WaitingShow(args) => waitlist::waiting_show(&args),
         C::Continuation(args) => steps::continuation(&args),
         C::Finish(args) => checkpoint::finish(&args),
         C::LoopStart(args) => looping::start(&args),
