@@ -2991,4 +2991,161 @@ mod gitlab_tests {
                 .is_some_and(|query| query.contains("lastEditedBy { id }"))
         );
     }
+
+    fn merge_request_at(sha: &str, pipeline: &str) -> String {
+        merge_request_json(sha, "mergeable", None).replace(
+            "\"head_pipeline\":null",
+            &format!("\"head_pipeline\":{pipeline}"),
+        )
+    }
+
+    #[test]
+    // One scripted conversation keeps the request order readable end to end.
+    #[allow(clippy::too_many_lines)]
+    fn the_run_forge_judges_the_gating_pipeline_and_starts_one() {
+        use larch_core::implement_epic::forge::{Gate, RunForge, StartResult};
+        const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+        let request = format!("{P}/merge_requests/7");
+        let merged = r#"{"id":50,"sha":"merge1","ref":"refs/merge-requests/7/merge","status":"failed","project_id":42,"duration":42.7,"web_url":"https://gitlab.example.com/group/sub/project/-/pipelines/50"}"#;
+        let commit = format!("{P}/repository/commits/merge1");
+        let starts = format!("{P}/merge_requests/7/pipelines");
+        let job = r#"[{"id":9,"name":"test","stage":"test","status":"failed","allow_failure":false,
+            "failure_reason":"unknown_failure","started_at":"2026-01-01T00:00:00Z",
+            "finished_at":"2026-01-01T00:01:00Z","web_url":"https://gitlab.example.com/j/9"}]"#;
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &request, 200, &merge_request_at(HEAD, merged)),
+                Exchange::new(
+                    "GET",
+                    &commit,
+                    200,
+                    &format!(r#"{{"id":"merge1","parent_ids":["tip","{HEAD}"]}}"#),
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{P}/pipelines/50/jobs?per_page=100"),
+                    200,
+                    job,
+                ),
+                Exchange::new("GET", &request, 200, &merge_request_at(HEAD, merged)),
+                Exchange::new(
+                    "GET",
+                    &commit,
+                    200,
+                    &format!(r#"{{"id":"merge1","parent_ids":["{HEAD}","tip"]}}"#),
+                ),
+                Exchange::new("GET", &request, 200, &merge_request_at(HEAD, merged)),
+                Exchange::new("GET", &commit, 404, r#"{"message":"404 Commit Not Found"}"#),
+                Exchange::new(
+                    "GET",
+                    &request,
+                    200,
+                    &merge_request_at(
+                        HEAD,
+                        r#"{"id":60,"sha":null,"ref":"feature","status":"running"}"#,
+                    ),
+                ),
+                Exchange::new("GET", &format!("{P}/pipelines/60"), 502, "bad gateway"),
+                Exchange::new("GET", &request, 200, &merge_request_at(HEAD, "null")),
+                Exchange::new(
+                    "POST",
+                    &starts,
+                    201,
+                    r#"{"id":101,"sha":"head","ref":"refs/merge-requests/7/head","status":"created","web_url":"https://gitlab.example.com/p/101"}"#,
+                ),
+                Exchange::new(
+                    "POST",
+                    &starts,
+                    400,
+                    r#"{"message":{"base":["No stages / jobs for this pipeline."]}}"#,
+                ),
+                Exchange::new("POST", &starts, 403, ""),
+                Exchange::new("POST", &starts, 502, r#"{"message":"502 Bad Gateway"}"#),
+                Exchange::new(
+                    "GET",
+                    &format!("{starts}?per_page=100"),
+                    200,
+                    r#"[{"id":101,"sha":"head","ref":"refs/merge-requests/7/head","status":"created","created_at":"2026-01-01T00:00:00Z"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    P,
+                    200,
+                    r#"{"id":42,"path_with_namespace":"group/sub/project","merge_method":"merge","ci_config_path":"other/group@ci.yml"}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let change = "group/sub/project!7";
+        let Gate::Ours {
+            checks,
+            url,
+            seconds,
+            project,
+        } = harness
+            .run(forge.gating_ci(change, HEAD))
+            .expect("merged results")
+        else {
+            panic!("a merge commit whose second parent is the head is the head's");
+        };
+        assert_eq!(checks.len(), 1);
+        assert_eq!(project.as_deref(), Some("group/sub/project"));
+        assert_eq!(
+            url.as_deref(),
+            Some("https://gitlab.example.com/group/sub/project/-/pipelines/50")
+        );
+        assert_eq!(
+            seconds,
+            Some(42),
+            "the pipeline's own duration, whole seconds"
+        );
+        for why in ["the head is the first parent", "the commit is gone"] {
+            assert_eq!(
+                harness.run(forge.gating_ci(change, HEAD)).expect(why),
+                Gate::NotYet,
+                "{why}"
+            );
+        }
+        assert_eq!(
+            harness
+                .run(forge.gating_ci(change, HEAD))
+                .expect("a failed pipeline read"),
+            Gate::NotYet
+        );
+        assert_eq!(
+            harness.run(forge.gating_ci(change, HEAD)).expect("absent"),
+            Gate::Absent
+        );
+        assert_eq!(
+            harness.run(forge.start_ci(change)).expect("started"),
+            StartResult::Started {
+                id: "101".to_owned(),
+                url: "https://gitlab.example.com/p/101".to_owned()
+            }
+        );
+        assert!(matches!(
+            harness.run(forge.start_ci(change)).expect("refused"),
+            StartResult::Refused(message) if message.contains("No stages / jobs")
+        ));
+        assert!(
+            harness.run(forge.start_ci(change)).is_err(),
+            "a bare 403 may be a proxy's: not a refusal"
+        );
+        assert!(harness.run(forge.start_ci(change)).is_err(), "a 502");
+        let pipelines = harness.run(forge.ci_pipelines(change)).expect("pipelines");
+        assert_eq!(pipelines[0].git_ref, "refs/merge-requests/7/head");
+        assert_eq!(pipelines[0].created, Some(1_767_225_600));
+        assert!(
+            harness
+                .run(forge.ci_configured("group/sub/project", HEAD))
+                .expect("configured"),
+            "another project's configuration counts"
+        );
+        harness.finish();
+    }
 }

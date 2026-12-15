@@ -7,17 +7,21 @@
 //! lives in its status widget. Scripts queue answers (CI snapshots, update,
 //! rebase, and merge results, merge statuses, approvals), and every mutation
 //! is logged in `calls`. Reads named in `failing` fail as a forge outage (a
-//! 502) would. Comparisons, merge bases, blob ids, and raw contents are
+//! 502) would, and those in `fail_times` fail that many times first. A GitLab
+//! merge request's head pipeline, its commit's parents, the CI configuration
+//! and pipeline starts are scripted too; on GitHub the gating CI is the checks
+//! on the head. Comparisons, merge bases, blob ids, and raw contents are
 //! scripted; a collapsed file's patch is rebuilt by the installed Git with
 //! larch's isolated arguments.
 
+use larch_core::gitlab::GitLabCiConfigSource;
 use larch_core::implement_epic::{
-    ci::Check,
+    ci::{self, Check, HeadPipeline},
     forge::{
         AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-        Comment, EpicView, Failure, FailureKind, ForgeKind, Issue, MergeResult, Mergeability,
-        RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge, RunFuture, SourceClone,
-        SquashPolicy, UpdateResult,
+        Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult, Mergeability,
+        Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge, RunFuture,
+        SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
@@ -81,6 +85,34 @@ pub struct FakeChange {
     pub size: Option<ChangeSize>,
 }
 
+/// One fake GitLab pipeline.
+#[derive(Clone, Debug, Default)]
+pub struct FakePipeline {
+    /// The merge request it belongs to.
+    pub change: String,
+    /// The project it runs in; its jobs are the checks of `project@<sha>`.
+    pub project: String,
+    /// The SHA the merge request's `head_pipeline` shows; `None` for none.
+    pub sha: Option<String>,
+    /// The SHA a read of the pipeline itself gives.
+    pub read_sha: Option<String>,
+    pub git_ref: String,
+    pub created: Option<i64>,
+    /// Its `duration`.
+    pub seconds: Option<u64>,
+}
+
+/// One scripted answer to a GitLab pipeline start.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FakeStart {
+    /// A 502; nothing was created.
+    Fail,
+    /// A 502 after GitLab created the pipeline at `created`.
+    Lost { created: i64 },
+    /// GitLab refused with this message.
+    Refused(String),
+}
+
 /// The fake's whole state.
 #[derive(Debug, Default)]
 pub struct FakeState {
@@ -120,6 +152,20 @@ pub struct FakeState {
     /// Read names (`current_user`, `access_level`, `issue_editors`) that fail
     /// as a forge outage.
     pub failing: BTreeSet<String>,
+    /// Operation names that fail as a 502 this many more times.
+    pub fail_times: BTreeMap<String, u32>,
+    /// GitLab pipelines by id.
+    pub pipelines: BTreeMap<String, FakePipeline>,
+    /// A merge request's head pipeline id, by change.
+    pub head_pipelines: BTreeMap<String, String>,
+    /// Commit parents by `project@sha`; a commit not listed is not found.
+    pub parents: BTreeMap<String, Vec<String>>,
+    /// GitLab's `ci_config_path` by project; unset is `.gitlab-ci.yml`, read
+    /// from `contents` at the commit.
+    pub ci_config_paths: BTreeMap<String, String>,
+    /// Scripted start answers per change; with none a start creates a
+    /// pipeline at the head.
+    pub starts: BTreeMap<String, VecDeque<FakeStart>>,
     /// The account the run is logged in as.
     pub account: Option<Account>,
     /// The most children an epic takes; an add past it is refused as the
@@ -257,10 +303,15 @@ impl FakeRunForge {
 
     fn check(&self, operation: &str) -> Result<(), Failure> {
         let (denied, failing) = {
-            let state = self.state();
+            let mut state = self.state();
+            let counted = state.fail_times.get_mut(operation).is_some_and(|left| {
+                let fails = *left > 0;
+                *left = left.saturating_sub(1);
+                fails
+            });
             (
                 state.denied.contains(operation),
-                state.failing.contains(operation),
+                counted || state.failing.contains(operation),
             )
         };
         if denied {
@@ -444,6 +495,142 @@ impl FakeRunForge {
         Ok(MergeResult::Merged {
             squash_commit: squashed.then(|| commit.clone()),
             commit,
+        })
+    }
+
+    /// Make pipeline `id` the merge request's head pipeline.
+    pub fn set_head_pipeline(&self, change: &str, id: &str, pipeline: FakePipeline) {
+        let mut state = self.state();
+        state.pipelines.insert(id.to_owned(), pipeline);
+        state
+            .head_pipelines
+            .insert(change.to_owned(), id.to_owned());
+    }
+
+    fn pipeline_url(project: &str, id: &str) -> String {
+        format!("https://forge.test/{project}/-/pipelines/{id}")
+    }
+
+    fn github_gate(&self, change: &str, head: &str) -> Result<Gate, Failure> {
+        self.check("gating_ci")?;
+        let project = change
+            .rsplit_once('#')
+            .map_or(change, |(project, _)| project);
+        let checks = Self::next_snapshot(&mut self.state(), &format!("{project}@{head}"))
+            .unwrap_or_default();
+        if checks.is_empty() {
+            return Ok(Gate::Absent);
+        }
+        let seconds = Some(ci::wall_seconds(&checks));
+        Ok(Gate::Ours {
+            checks,
+            url: None,
+            seconds,
+            project: None,
+        })
+    }
+
+    fn gitlab_gate(&self, change: &str, head: &str) -> Result<Gate, Failure> {
+        self.check("gating_ci")?;
+        let (item_head, id) = {
+            let state = self.state();
+            let item = state.changes.get(change).ok_or_else(|| not_found(change))?;
+            (item.head.clone(), state.head_pipelines.get(change).cloned())
+        };
+        let Some(id) = id else {
+            return Ok(Gate::Absent);
+        };
+        let pipeline = self
+            .state()
+            .pipelines
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| not_found(&id))?;
+        let sha = match pipeline.sha.clone() {
+            Some(sha) => sha,
+            None if self.check("pipeline").is_err() => return Ok(Gate::NotYet),
+            None => match pipeline.read_sha.clone() {
+                Some(sha) => sha,
+                None => return Ok(Gate::NotYet),
+            },
+        };
+        let iid = change.rsplit_once('!').map_or("", |(_, iid)| iid);
+        let ours = item_head.eq_ignore_ascii_case(head)
+            && match ci::head_pipeline(iid, &item_head, &sha, &pipeline.git_ref) {
+                HeadPipeline::Head => true,
+                HeadPipeline::MergedResults => {
+                    let key = format!("{}@{sha}", pipeline.project);
+                    match self.state().parents.get(&key) {
+                        Some(parents) => ci::merge_commit_of(parents, &item_head),
+                        None => return Ok(Gate::NotYet),
+                    }
+                }
+                HeadPipeline::Other => false,
+            };
+        if !ours {
+            return Ok(Gate::NotYet);
+        }
+        let key = format!("{}@{sha}", pipeline.project);
+        let checks = Self::next_snapshot(&mut self.state(), &key).unwrap_or_default();
+        Ok(Gate::Ours {
+            checks,
+            url: Some(Self::pipeline_url(&pipeline.project, &id)),
+            seconds: pipeline.seconds,
+            project: Some(pipeline.project),
+        })
+    }
+
+    fn gitlab_configured(&self, project: &str, sha: &str) -> bool {
+        let state = self.state();
+        let path = state.ci_config_paths.get(project).map(String::as_str);
+        match GitLabCiConfigSource::from_project(path, false) {
+            GitLabCiConfigSource::External => true,
+            GitLabCiConfigSource::RepositoryFile(file) => state
+                .contents
+                .contains_key(&format!("{project}:{sha}:{file}")),
+        }
+    }
+
+    fn gitlab_start(&self, change: &str) -> Result<StartResult, Failure> {
+        self.check("start_ci")?;
+        let (project, head, scripted) = {
+            let mut state = self.state();
+            state.calls.push(format!("start-ci {change}"));
+            let scripted = state.starts.get_mut(change).and_then(VecDeque::pop_front);
+            let item = state.changes.get(change).ok_or_else(|| not_found(change))?;
+            let found = (item.project.clone(), item.head.clone(), scripted);
+            drop(state);
+            found
+        };
+        let created = match scripted {
+            Some(FakeStart::Fail) => {
+                return Err(Failure::new(FailureKind::Other, "start_ci returned 502"));
+            }
+            Some(FakeStart::Refused(message)) => return Ok(StartResult::Refused(message)),
+            Some(FakeStart::Lost { created }) => Some(created),
+            None => None,
+        };
+        let id = self.new_number().to_string();
+        let iid = change.rsplit_once('!').map_or("", |(_, iid)| iid);
+        self.set_head_pipeline(
+            change,
+            &id,
+            FakePipeline {
+                change: change.to_owned(),
+                project: project.clone(),
+                sha: Some(head),
+                read_sha: None,
+                git_ref: format!("refs/merge-requests/{iid}/head"),
+                created,
+                seconds: None,
+            },
+        );
+        if created.is_some() {
+            return Err(Failure::new(FailureKind::Other, "start_ci returned 502"));
+        }
+        Ok(StartResult::Started {
+            url: Self::pipeline_url(&project, &id),
+            id,
         })
     }
 }
@@ -741,6 +928,9 @@ impl RunForge for FakeRunForge {
     }
 
     fn read_change<'a>(&'a self, change: &'a str) -> RunFuture<'a, ChangeRequest> {
+        if let Err(failure) = self.check("read_change") {
+            return boxed(Err(failure));
+        }
         let mut state = self.state();
         let status = Self::next_scripted(state.statuses.get_mut(change));
         if let (Some((status, checking)), Some(item)) = (status, state.changes.get_mut(change)) {
@@ -898,6 +1088,48 @@ impl RunForge for FakeRunForge {
     fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()> {
         self.log(format!("retry {project} {job}"));
         boxed(Ok(()))
+    }
+
+    fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate> {
+        boxed(match self.kind {
+            ForgeKind::GitHub => self.github_gate(change, head),
+            ForgeKind::GitLab => self.gitlab_gate(change, head),
+        })
+    }
+
+    fn ci_configured<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, bool> {
+        boxed(self.check("ci_configured").map(|()| match self.kind {
+            ForgeKind::GitHub => true,
+            ForgeKind::GitLab => self.gitlab_configured(project, sha),
+        }))
+    }
+
+    fn ci_pipelines<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<Pipeline>> {
+        boxed(self.check("ci_pipelines").map(|()| {
+            self.state()
+                .pipelines
+                .iter()
+                .filter(|(_, pipeline)| pipeline.change == change)
+                .map(|(id, pipeline)| Pipeline {
+                    id: id.clone(),
+                    sha: pipeline
+                        .sha
+                        .clone()
+                        .or_else(|| pipeline.read_sha.clone())
+                        .unwrap_or_default(),
+                    git_ref: pipeline.git_ref.clone(),
+                    created: pipeline.created,
+                    url: Self::pipeline_url(&pipeline.project, id),
+                })
+                .collect()
+        }))
+    }
+
+    fn start_ci<'a>(&'a self, change: &'a str) -> RunFuture<'a, StartResult> {
+        boxed(match self.kind {
+            ForgeKind::GitHub => Ok(StartResult::Unsupported),
+            ForgeKind::GitLab => self.gitlab_start(change),
+        })
     }
 
     fn base_durations<'a>(

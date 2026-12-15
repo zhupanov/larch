@@ -525,7 +525,8 @@ The workflow enforces these modes after both live observation windows completed:
   lockfile, Cargo configuration, and deny inputs are all global `full` inputs.
 - `skip` accepts only supplementary paths with explicit owners: root
   documentation/configuration files, `.claude/`, `agents/`, `docs/`, and
-  `skills/`. The selector records every applicable owner. The normal lint,
+  `skills/` (except the `skills/implement-epic` files larch-core compiles in,
+  which are global inputs). The selector records every applicable owner. The normal lint,
   agent, and generated-plugin checks still validate their owned content. Rust
   repository policy and plugin generation run through a verified
   trusted-main executable; bootstrap integration receives that same verified
@@ -551,8 +552,10 @@ Full and partial decisions do not pay for that artifact transfer. A cache miss
 or any validation failure selects `full` before another lane can rely on it.
 
 `Cargo.lock`, any Cargo manifest, `rust-toolchain.toml`, `.cargo/`, build
-scripts, Makefiles, `deny.toml`, Rust CI/profile files, and selector machinery
-are global inputs and always select `full`. `rust-coverage` remains the stable
+scripts, Makefiles, `deny.toml`, Rust CI/profile files, selector machinery,
+and the `skills/implement-epic` files larch-core compiles in (`prices.tsv`,
+`reviewers.tsv`, `SKILL.md`, and `references/*.md`) are global inputs and always
+select `full`. `rust-coverage` remains the stable
 required status: it accepts either both successful full-mode producers or one
 successful alternative (`rust-partial` or `rust-skip`), with every unselected
 producer skipped. Full mode additionally requires the parallel LCOV runtime

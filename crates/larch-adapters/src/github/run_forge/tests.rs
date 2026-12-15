@@ -949,4 +949,58 @@ mod github_run_forge_tests {
         );
         assert_eq!(closer_login(&[]), None);
     }
+
+    #[test]
+    fn the_gating_ci_is_the_heads_checks_and_no_start_is_sent() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(gating_reads());
+    }
+
+    async fn gating_reads() {
+        use larch_core::implement_epic::forge::{Gate, StartResult};
+        let cancellation = crate::runtime::Cancellation::new();
+        let repo = json!({"default_branch": "main"});
+        let runs = json!({"workflow_runs": []});
+        let status = json!({"statuses": [{"id": 3, "state": "success", "context": "ci",
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:40Z",
+            "target_url": "https://ci/3"}]});
+        let (service, log) = scripted(vec![
+            ("GET", "/repos/o/r", 200, repo.clone()),
+            ("GET", "/repos/o/r/actions/runs", 200, runs.clone()),
+            (
+                "GET",
+                "/repos/o/r/commits/h1/status",
+                200,
+                json!({"statuses": []}),
+            ),
+            ("GET", "/repos/o/r", 200, repo),
+            ("GET", "/repos/o/r/actions/runs", 200, runs),
+            ("GET", "/repos/o/r/commits/h1/status", 200, status),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(
+            forge.gating_ci("o/r#5", "h1").await.expect("no checks"),
+            Gate::Absent
+        );
+        let Gate::Ours {
+            checks,
+            url,
+            seconds,
+            project,
+        } = forge.gating_ci("o/r#5", "h1").await.expect("a status")
+        else {
+            panic!("a status on the head gates it");
+        };
+        assert_eq!((checks.len(), url, seconds), (1, None, Some(40)));
+        assert_eq!(project, None);
+        let before = log.lock().expect("log").len();
+        assert_eq!(
+            forge.start_ci("o/r#5").await.expect("typed refusal"),
+            StartResult::Unsupported
+        );
+        assert!(forge.ci_configured("o/r", "h1").await.expect("configured"));
+        assert_eq!(forge.ci_pipelines("o/r#5").await.expect("none"), []);
+        assert_eq!(log.lock().expect("log").len(), before, "nothing is sent");
+    }
 }
