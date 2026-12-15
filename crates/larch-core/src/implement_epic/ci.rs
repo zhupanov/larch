@@ -1034,9 +1034,11 @@ pub enum Look {
 ///
 /// `checks` are the pipeline's latest jobs, each failed one's `infra` set
 /// only when the default-branch rule lets it be retried (its `cause` shows
-/// any other reason), and every failed bridge with none. `retries` counts each label's retries, the forge's
-/// listed ones ([`listed_retries`]) included. `new_jobs` holds the new job id
-/// of each label's latest retry in this call; `pipeline_failed` is the pipeline's own status, and
+/// any other reason), and every bridge mapped as a job: one failed and not
+/// allowed to fail has no `infra` and is never retried. `retries` counts
+/// each label's retries, the forge's listed ones ([`listed_retries`])
+/// included. `new_jobs` holds the new job id of each label's latest retry in
+/// this call; `pipeline_failed` is the pipeline's own status, and
 /// `after_retry` says a retry ran, in this call or one the forge lists.
 #[must_use]
 pub fn post_merge_look(

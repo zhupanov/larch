@@ -402,8 +402,8 @@ pub struct DefaultCi {
     pub url: String,
     /// Its jobs and statuses, each failed job's `infra` set only when the
     /// default-branch rule lets it be retried, else its failure reason in
-    /// `cause`, and each failed bridge not allowed to fail (GitLab) with
-    /// none.
+    /// `cause`, and every bridge (GitLab) mapped as a job: one failed and
+    /// not allowed to fail has no `infra` and is never retried.
     pub checks: Vec<Check>,
     /// Each job label's retries the forge already lists.
     pub retries: BTreeMap<String, u32>,
