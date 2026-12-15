@@ -18,7 +18,7 @@ You are the loop driver (section 19 of `${CLAUDE_PLUGIN_ROOT}/docs/implement-epi
 
 Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.
 
-Run each local command in the foreground with the Bash tool's `timeout` parameter set to 170000; there is no `timeout` command on macOS.
+Run each local command in the foreground with the Bash tool's `timeout` parameter set to 170000; there is no `timeout` command on macOS. Give `loop-start` and `loop-end` 310000 instead: under protocol 2 each can wait up to 300 seconds for the epic's write lock.
 
 Write every report file with a shell heredoc, because the Write tool refuses subagent report files.
 
