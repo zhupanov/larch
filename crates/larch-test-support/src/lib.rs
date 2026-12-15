@@ -42,8 +42,8 @@ pub use issue_forge::{
 };
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
 pub use run_forge::{
-    BodyEdit, FakeChange, FakeIssue, FakePipeline, FakeRunForge, FakeStart, FakeState, LostWrite,
-    run_account,
+    BodyEdit, CallHook, FakeChange, FakeIssue, FakePipeline, FakeRunForge, FakeStart, FakeState,
+    LostWrite, run_account,
 };
 pub use run_log::{
     DurabilityState, LocalObjectStore, ObjectMetadata, ObjectStoreError, ObjectStoreErrorKind,

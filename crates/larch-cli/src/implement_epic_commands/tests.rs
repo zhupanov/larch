@@ -20,6 +20,7 @@ mod overflow_parts;
 mod own_closes;
 mod prices;
 mod protocol;
+mod record_once;
 mod record_session;
 mod resume;
 mod risk;
