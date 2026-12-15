@@ -1,0 +1,337 @@
+//! One review panel call through the process runner (#9177).
+//!
+//! The runner is the watchdog: past the time limit, or on a stop, it sends
+//! TERM to the CLI's process tree, then KILL after the grace. Its standard
+//! output and error go to the caller's output directory, then
+//! `larch_core::vendor::panel` reads and classifies them.
+
+use larch_core::{
+    ChildEnvironment, CodexEnvAuth, ExternalProcessRunner, ExternalProgram, ProcessCancellation,
+    ProcessErrorKind, ProcessRequest, VendorArgv, VendorLaunchRequest, VendorSessionHandle,
+    build_claude_panel_argv, build_codex_resume_argv, build_codex_session_argv,
+    build_cursor_ask_resume_argv, build_cursor_create_chat_argv,
+    implement_epic::{cost::prices::Billing, panel_pins::Cli, settings::ProbeLimits},
+    parse_cursor_create_chat_id,
+    reviewer_panel::{
+        CallEnd, Outcome, PanelUsage, billing, check_request, check_session, classify,
+        codex_thread_id, codex_usage, parse_json_result,
+    },
+};
+use std::{ffi::OsString, fs, num::NonZeroUsize, path::Path};
+
+/// Most bytes of a call's standard output or error kept.
+const CALL_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+
+/// One reviewer call.
+pub struct PanelCall<'a> {
+    pub cli: Cli,
+    /// The pinned model and effort; effort `-` for none.
+    pub model: &'a str,
+    pub effort: &'a str,
+    /// The clone the reviewer reads (absolute).
+    pub workdir: &'a Path,
+    pub prompt: &'a str,
+    /// The session to resume, if any.
+    pub session: Option<&'a VendorSessionHandle>,
+    /// The time limit and the TERM-to-KILL grace.
+    pub limits: &'a ProbeLimits,
+    /// Where the raw output files go (absolute, existing).
+    pub output_dir: &'a Path,
+    /// The child's environment: `PATH`, homes and credentials, explicit.
+    pub environment: &'a [(ChildEnvironment, OsString)],
+    /// Codex goes through the `OPENAI_API_KEY` override.
+    pub codex_env_key: bool,
+    /// A resumed Codex thread's baseline: the highest total kept for it.
+    pub codex_baseline: PanelUsage,
+}
+
+/// What one call returns.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PanelCallResult {
+    pub outcome: Outcome,
+    pub answer: String,
+    /// The session the call used or created.
+    pub session_id: Option<String>,
+    /// The call's own tokens.
+    pub usage: PanelUsage,
+    /// A resumed Codex thread's raw running total.
+    pub codex_total: Option<PanelUsage>,
+    pub billing: Billing,
+}
+
+/// A request refused before anything ran; it earns no retry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PanelCallRefused(pub String);
+
+/// How the runner ended one process.
+struct Ran {
+    status: Option<i32>,
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+    stopped: bool,
+    failed: Option<String>,
+}
+
+/// Run one reviewer call and classify it.
+///
+/// # Errors
+/// Refuses a `-fast` model, a session of another CLI or an unbuildable
+/// command line before any process starts.
+pub async fn run_panel_call<R: ExternalProcessRunner>(
+    runner: &R,
+    call: &PanelCall<'_>,
+    cancellation: &dyn ProcessCancellation,
+) -> Result<PanelCallResult, PanelCallRefused> {
+    check_request(call.cli, call.model, call.session)
+        .map_err(|error| PanelCallRefused(error.to_string()))?;
+    let workdir = call.workdir.to_string_lossy().into_owned();
+    let last_message = call.output_dir.join("last-message.txt");
+    let mut result = PanelCallResult {
+        outcome: Outcome::Answered,
+        answer: String::new(),
+        session_id: call.session.map(|handle| handle.session_id().to_owned()),
+        usage: PanelUsage::default(),
+        codex_total: None,
+        billing: billing(call.cli, call.codex_env_key),
+    };
+    let mut session = call.session.cloned();
+    if call.cli == Cli::Cursor && session.is_none() {
+        let ran = run(
+            runner,
+            call,
+            &build_cursor_create_chat_argv(),
+            "create-chat",
+            false,
+            cancellation,
+        )
+        .await?;
+        let created = (ran.status == Some(0) && !ran.timed_out && !ran.stopped)
+            .then(|| parse_cursor_create_chat_id(&ran.stdout).ok())
+            .flatten()
+            .and_then(|id| VendorSessionHandle::create("cursor", &id).ok());
+        let Some(created) = created else {
+            result.outcome = end_without_answer(call, &ran, false);
+            return Ok(result);
+        };
+        result.session_id = Some(created.session_id().to_owned());
+        session = Some(created);
+    }
+    let resumed_id = if call.cli == Cli::Cursor {
+        None
+    } else {
+        call.session.map(|handle| handle.session_id().to_owned())
+    };
+    let argv = build_argv(call, &workdir, &last_message, session.as_ref())?;
+    let stdin = call.cli != Cli::Cursor;
+    let ran = run(runner, call, &argv, "call", stdin, cancellation).await?;
+    let read = read_output(call, &ran, &last_message, resumed_id.as_deref());
+    let (answer, reported, usage, error_result) =
+        (read.answer, read.reported, read.usage, read.error_result);
+    result.codex_total = read.codex_total;
+    result.usage = usage;
+    if ran.stopped {
+        result.outcome = Outcome::Stopped;
+        return Ok(result);
+    }
+    let error_text = ran.failed.clone().unwrap_or_else(|| ran.stderr.clone());
+    let outcome = classify(&CallEnd {
+        status: ran.status,
+        timed_out: ran.timed_out,
+        seconds: &call.limits.probe.text,
+        resumed: session.is_some() && (call.cli == Cli::Cursor || call.session.is_some()),
+        error_result,
+        answer: &answer,
+        usage,
+        error_text: &error_text,
+    });
+    result.outcome = if outcome == Outcome::Answered {
+        let expected = if call.cli == Cli::Cursor {
+            result.session_id.clone()
+        } else {
+            resumed_id
+        };
+        check_session(expected.as_deref(), reported.as_deref()).unwrap_or(Outcome::Answered)
+    } else {
+        outcome
+    };
+    if result.outcome == Outcome::Answered && call.cli != Cli::Cursor {
+        result.session_id = reported;
+    }
+    result.answer = answer;
+    Ok(result)
+}
+
+/// What a call's output held.
+struct Read {
+    answer: String,
+    reported: Option<String>,
+    usage: PanelUsage,
+    codex_total: Option<PanelUsage>,
+    error_result: bool,
+}
+
+/// Read the answer, the session it reported and its tokens: Codex from its
+/// last-message file and event stream, Cursor and Claude from their result.
+fn read_output(
+    call: &PanelCall<'_>,
+    ran: &Ran,
+    last_message: &Path,
+    resumed_id: Option<&str>,
+) -> Read {
+    if call.cli != Cli::Codex {
+        return parse_json_result(call.cli, &ran.stdout).map_or_else(
+            || Read {
+                answer: String::new(),
+                reported: None,
+                usage: PanelUsage::default(),
+                codex_total: None,
+                error_result: ran.status == Some(0),
+            },
+            |parsed| Read {
+                answer: parsed.answer,
+                reported: parsed.session_id,
+                usage: parsed.usage,
+                codex_total: None,
+                error_result: parsed.is_error,
+            },
+        );
+    }
+    let answer = fs::read_to_string(last_message).unwrap_or_default();
+    let total = codex_usage(&ran.stdout);
+    // A resumed thread reports its running total: the call's own tokens are
+    // that total less the caller's baseline. Its id was given, not reported.
+    let (usage, codex_total, reported) = resumed_id.map_or_else(
+        || (total, None, codex_thread_id(&ran.stdout)),
+        |id| {
+            (
+                total.less_baseline(&call.codex_baseline),
+                Some(total),
+                Some(id.to_owned()),
+            )
+        },
+    );
+    Read {
+        answer: answer.trim().to_owned(),
+        reported,
+        usage,
+        codex_total,
+        error_result: false,
+    }
+}
+
+fn end_without_answer(call: &PanelCall<'_>, ran: &Ran, resumed: bool) -> Outcome {
+    if ran.stopped {
+        return Outcome::Stopped;
+    }
+    let error_text = ran.failed.clone().unwrap_or_else(|| ran.stderr.clone());
+    let outcome = classify(&CallEnd {
+        status: ran.status.filter(|code| *code != 0).or(Some(1)),
+        timed_out: ran.timed_out,
+        seconds: &call.limits.probe.text,
+        resumed,
+        error_result: true,
+        answer: "",
+        usage: PanelUsage::default(),
+        error_text: &error_text,
+    });
+    if outcome == Outcome::Answered {
+        Outcome::NoSession
+    } else {
+        outcome
+    }
+}
+
+fn build_argv(
+    call: &PanelCall<'_>,
+    workdir: &str,
+    last_message: &Path,
+    session: Option<&VendorSessionHandle>,
+) -> Result<VendorArgv, PanelCallRefused> {
+    let refused = |error: larch_core::VendorArgvError| PanelCallRefused(error.to_string());
+    if call.cli == Cli::Opus || call.cli == Cli::Fable {
+        return build_claude_panel_argv(call.model, call.effort, workdir, session).map_err(refused);
+    }
+    let mut request = VendorLaunchRequest::new(
+        workdir,
+        last_message.to_string_lossy().into_owned(),
+        call.prompt,
+    );
+    request.prompt_via_stdin = true;
+    request.codex_env_auth = if call.codex_env_key {
+        CodexEnvAuth::Include
+    } else {
+        CodexEnvAuth::Omit
+    };
+    request.model_args = if call.cli == Cli::Codex {
+        let mut args = vec!["-m".to_owned(), call.model.to_owned()];
+        if call.effort != "-" {
+            args.push("-c".to_owned());
+            args.push(format!("model_reasoning_effort={}", call.effort));
+        }
+        args
+    } else {
+        vec!["--model".to_owned(), call.model.to_owned()]
+    };
+    match (call.cli, session) {
+        (Cli::Codex, None) => build_codex_session_argv(&request).map_err(refused),
+        (Cli::Codex, Some(handle)) => build_codex_resume_argv(handle, &request).map_err(refused),
+        (_, Some(handle)) => build_cursor_ask_resume_argv(handle, &request).map_err(refused),
+        (_, None) => Err(PanelCallRefused("a Cursor call needs its chat".to_owned())),
+    }
+}
+
+async fn run<R: ExternalProcessRunner>(
+    runner: &R,
+    call: &PanelCall<'_>,
+    argv: &VendorArgv,
+    name: &str,
+    stdin: bool,
+    cancellation: &dyn ProcessCancellation,
+) -> Result<Ran, PanelCallRefused> {
+    let mut request = ProcessRequest::new(
+        ExternalProgram::Vendor(argv.program()),
+        argv.arguments().iter().map(OsString::from),
+        call.workdir.to_path_buf(),
+        call.limits.probe.duration,
+        call.limits.grace.duration,
+        NonZeroUsize::new(CALL_OUTPUT_LIMIT).unwrap_or(NonZeroUsize::MIN),
+    )
+    .map_err(|error| PanelCallRefused(error.to_string()))?;
+    for (key, value) in call.environment {
+        request = request.with_environment(*key, value.clone());
+    }
+    if stdin {
+        request = request.with_stdin(call.prompt.as_bytes().to_vec());
+    }
+    let mut ran = Ran {
+        status: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        timed_out: false,
+        stopped: false,
+        failed: None,
+    };
+    match runner.run(request, cancellation).await {
+        Ok(output) => {
+            ran.status = output.status().code();
+            ran.stdout = String::from_utf8_lossy(output.stdout()).into_owned();
+            ran.stderr = String::from_utf8_lossy(output.stderr()).into_owned();
+        }
+        Err(error) => {
+            if let Some(output) = error.output() {
+                ran.stdout = String::from_utf8_lossy(output.stdout()).into_owned();
+                ran.stderr = String::from_utf8_lossy(output.stderr()).into_owned();
+            }
+            match error.kind() {
+                ProcessErrorKind::TimedOut => ran.timed_out = true,
+                ProcessErrorKind::Cancelled => ran.stopped = true,
+                _ => ran.failed = Some(error.message().to_owned()),
+            }
+        }
+    }
+    // The raw output, kept so a failed call can be read afterwards.
+    let _stdout = fs::write(call.output_dir.join(format!("{name}.stdout")), &ran.stdout);
+    let _stderr = fs::write(call.output_dir.join(format!("{name}.stderr")), &ran.stderr);
+    Ok(ran)
+}
