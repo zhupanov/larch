@@ -1257,7 +1257,7 @@ All workers:
 - Read the findings, the answers, and only the fix's commits (the diff from `before` to the head).
 - For each finding: is a `fixed` one fixed in every named case? Is a `disputed` one's evidence right? If not, it is withdrawn. Is a `later` one really non-blocking?
 - Only problems the fix introduced count as new findings, each with the next free number. A `slow` job on the fix's head is a new blocking finding unless the PR description justifies it.
-- Write what is still open to `findings-<next>.md`, opening with its `heads:` and `read:` lines (the files read: the findings, the answers, and each file of the fix's diff, so the line is never empty when the fix pushed no commit), each finding keeping its number with `(open after round <r>)`.
+- Write what is still open to `findings-<next>.md`, opening with its `heads:` and `read:` lines (the files read: the findings and answers files by file name only, since the file is posted on the PR, and each file of the fix's diff, so the line is never empty when the fix pushed no commit), each finding keeping its number with `(open after round <r>)`.
 
 ### 9. CI, landing, post-merge
 
