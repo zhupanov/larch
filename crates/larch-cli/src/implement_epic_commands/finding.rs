@@ -2,7 +2,7 @@
 //! step or `none`, with labels, blockers, a merge order and a step name; its
 //! found row records the date, and a child-limit refusal is marked once.
 
-use super::{FoundArgs, Outcome, Run, Verb, checkpoint::unadopt, steps::write_logs};
+use super::{FoundArgs, Outcome, Run, Verb, checkpoint::unadopt};
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, RunForge},
     found::{
@@ -11,7 +11,7 @@ use larch_core::implement_epic::{
     },
     ops::add_step,
     table::{ADOPT_CHILD_LIMIT, StateTable, Step, WaitingKind, list, project_of},
-    utc_now, waiting,
+    utc_now,
 };
 
 /// What the checks before filing settled.
@@ -220,19 +220,8 @@ async fn issue_url(forge: &dyn RunForge, issue: &str) -> String {
 
 /// Put a person step on the waiting list, holding `--holds`.
 fn hold(run: &Run, name: &str, args: &FoundArgs) -> Result<(), String> {
-    let mut rows = run.waiting()?;
     let holds = list(args.holds.as_deref().unwrap_or("-"));
-    let added = waiting::add(
-        &mut rows,
-        WaitingKind::Person,
-        name,
-        &holds,
-        &args.title,
-        &utc_now(),
-        0,
-    )?;
-    write_logs(run, &added.logs)?;
-    run.save_waiting(&rows)
+    super::waitlist::add_row(run, WaitingKind::Person, name, &holds, &args.title).map(drop)
 }
 
 /// Make the issue a child of the epic, clearing an earlier child-limit

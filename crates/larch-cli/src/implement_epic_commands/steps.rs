@@ -286,6 +286,10 @@ fn pair(text: &str) -> Result<(String, String), String> {
 /// # Errors
 /// Names the file that could not be written.
 pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, String> {
+    if run.protocol()? == 2 {
+        return super::waitlist::add_row(run, WaitingKind::Question, "", holds, why)
+            .map(|added| added.reference);
+    }
     let mut rows = run.waiting()?;
     let added = waiting::add(
         &mut rows,
@@ -468,7 +472,7 @@ fn land_line(run: &Run, step: &Step) -> String {
     )
 }
 
-fn dashed(items: &[String]) -> String {
+pub(super) fn dashed(items: &[String]) -> String {
     if items.is_empty() {
         "-".to_owned()
     } else {
@@ -1399,17 +1403,23 @@ async fn file_found(
     Ok(Outcome::ok(lines))
 }
 
-fn questions_given(run: &Run) -> u32 {
+pub(super) fn questions_given(run: &Run) -> u32 {
     run.read("questions").trim().parse().unwrap_or(0)
 }
 
-fn note_question(run: &Run, added: &waiting::Added) -> Result<(), String> {
-    if let Some(number) = waiting::question_number(&added.reference) {
+/// Raise the run's question counter to a question ref's number.
+pub(super) fn keep_count(run: &Run, reference: &str) -> Result<(), String> {
+    if let Some(number) = waiting::question_number(reference) {
         run.write(
             "questions",
             &format!("{}\n", number.max(questions_given(run))),
         )?;
     }
+    Ok(())
+}
+
+fn note_question(run: &Run, added: &waiting::Added) -> Result<(), String> {
+    keep_count(run, &added.reference)?;
     write_logs(run, &added.logs)
 }
 
@@ -1501,8 +1511,8 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
     let kind = WaitingKind::parse(&args.kind)
         .filter(|kind| protocol == 2 || *kind != WaitingKind::Author)
         .ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
-    if kind == WaitingKind::Author {
-        check_author(&run, &args.reference, &list(&args.holds))?;
+    if protocol == 2 {
+        return super::waitlist::waiting_add(&run, kind, args);
     }
     let mut rows = run.waiting()?;
     let added = waiting::add(
@@ -1525,18 +1535,13 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
 
 /// Check an `author` row (protocol 2): its ref is a PR in the epic's forge's
 /// form and no issue the run knows (on GitHub an issue has a PR's form), and
-/// it holds steps of the table.
-fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), String> {
+/// it holds a step.
+pub(super) fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), String> {
+    const NOT_A_PR: &str = "waiting-add refused: an author's ref is its PR";
     let epic = run.epic();
-    let (separator, form) = if is_gitlab(&epic) {
-        ('!', "`<group>/<project>!<n>`")
-    } else {
-        ('#', "`<owner>/<repo>#<n>`")
-    };
+    let separator = if is_gitlab(&epic) { '!' } else { '#' };
     let Some(parts) = reference_parts(reference, separator) else {
-        return Err(format!(
-            "an author row's ref is a PR reference, {form}: not `{reference}`"
-        ));
+        return Err(NOT_A_PR.to_owned());
     };
     let table = run.table()?;
     let found = run.found()?;
@@ -1546,15 +1551,10 @@ fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), Stri
         .chain(found.iter().map(|row| row.issue.as_str()))
         .chain(moved.iter().map(|row| row.issue.as_str()));
     if issues.any(|issue| reference_parts(issue, separator) == Some(parts)) {
-        return Err(format!(
-            "an author row's ref is a PR reference, {form}: `{reference}` is an issue of the run"
-        ));
+        return Err(NOT_A_PR.to_owned());
     }
     if holds.is_empty() {
         return Err("an author row holds the agreed steps whose PR it is".to_owned());
-    }
-    if let Some(missing) = holds.iter().find(|step| table.get(step).is_none()) {
-        return Err(format!("no step `{missing}`"));
     }
     Ok(())
 }
@@ -1583,6 +1583,7 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
 /// lock that can't be taken.
 pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) -> Verb {
     let mut rows = run.waiting()?;
+    let table = run.table()?;
     let row = rows
         .iter()
         .find(|row| row.reference == reference)
@@ -1590,8 +1591,10 @@ pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) 
         .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
     let now = utc_now();
     let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
-        let (row, logs) = waiting::settle_recorded(&mut rows, reference, answer, &now)?;
+        let has = |step: &str| table.get(step).is_some();
+        let (row, logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
         run.save_waiting(&rows)?;
+        keep_count(run, reference)?;
         write_logs(run, &logs)?;
         Ok(row)
     };
