@@ -932,7 +932,11 @@ fn snapshot_untracked_preserves_non_utf8_path_bytes() {
     let repository = repository();
     let path = PathBuf::from(OsString::from_vec(b"non-utf8-\xff".to_vec()));
     if let Err(error) = fs::write(repository.path().join(&path), b"raw\n") {
-        eprintln!("fixture skipped: raw byte paths are unsupported: {error}");
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "fixture skipped: raw byte paths are unsupported: {error}"
+        );
         return;
     }
     let output = repository.path().join("snapshot.z");
@@ -1255,7 +1259,11 @@ fn check_phantom_dirty_preserves_non_utf8_path_bytes() {
     fs::write(&baseline, []).expect("baseline");
     let raw_path = PathBuf::from(OsString::from_vec(b"phantom-\xff".to_vec()));
     if let Err(error) = fs::write(repository.path().join(&raw_path), b"raw\n") {
-        eprintln!("fixture skipped: raw byte paths are unsupported: {error}");
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "fixture skipped: raw byte paths are unsupported: {error}"
+        );
         return;
     }
     let arguments = [
@@ -1473,7 +1481,11 @@ fn checkout_ours_preserves_non_utf8_path_bytes() {
     let path = PathBuf::from(OsString::from_vec(b"conflict-\xff.txt".to_vec()));
     let capability_probe = repository();
     if let Err(error) = fs::write(capability_probe.path().join(&path), b"probe\n") {
-        eprintln!("fixture skipped: raw byte paths are unsupported: {error}");
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "fixture skipped: raw byte paths are unsupported: {error}"
+        );
         return;
     }
     let repository = merge_conflict_repository(&path);

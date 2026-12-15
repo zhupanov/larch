@@ -1,0 +1,257 @@
+//! `record-session` (#9152): record one session that ended without its last
+//! checkpoint from its transcripts, keeping what its last checkpoint
+//! already recorded. It writes the session's comments only, never the body.
+
+use super::{
+    Outcome, RecordSessionArgs, Run, Verb,
+    binding::{normalize_epic, with_forge},
+    bindings::read_binding,
+    checkpoint::write_comments,
+    watching::{agent_files, check_transcript, price_table, session_dir_of},
+};
+use larch_core::implement_epic::{
+    audit::{Costs, gather, is_session_key, parse_costs},
+    bindings::transcript_id,
+    cost::{
+        AgentRow, CheckpointLine, Pricing, StepFigures, cents, check_note, parse_context_line,
+        parse_drain, parse_trip_line, price_agents, prices_read_line, recorded_late_line,
+        render_agents, render_checkpoints, render_drains, render_session, session_rows,
+        transcript_line,
+    },
+    forge::Comment,
+    settings::dollars,
+    utc_now,
+};
+use std::path::{Path, PathBuf};
+
+/// The six step and average columns of the session row, in order.
+const FIGURES: [&str; 6] = [
+    "steps_finished",
+    "average_finished",
+    "steps_started",
+    "average_started",
+    "targets_counted",
+    "average_skills",
+];
+
+/// The loop driver's transcript by protocol 2's rules: the run's
+/// `transcript` record, else the session's binding, else `given`.
+fn find_transcript(
+    run: Option<&Run>,
+    key: &str,
+    epic: &str,
+    given: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(run) = run {
+        let written = run.read("transcript");
+        if !written.trim().is_empty() {
+            return check_transcript(Path::new(written.trim()));
+        }
+    }
+    if let Some(binding) = read_binding(key, epic)? {
+        return check_transcript(Path::new(&binding.transcript));
+    }
+    given.map_or_else(
+        || {
+            Err(
+                "the transcript is unknown: no run record or binding names one; pass --transcript"
+                    .to_owned(),
+            )
+        },
+        check_transcript,
+    )
+}
+
+/// The run's anomalies, when its `anomalies.md` is there and not blank.
+fn read_anomalies(run: &Run) -> Result<Option<String>, String> {
+    let path = run.dir.join("anomalies.md");
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Ok(None);
+    }
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok((!text.trim().is_empty()).then_some(text))
+}
+
+/// The session's earlier costs comment among the trusted ones, read back,
+/// with its text; none when the session was never recorded.
+fn earlier_costs(comments: &[Comment], key: &str) -> Result<Option<(Costs, String)>, String> {
+    let gathered = gather(comments);
+    if let Some(fault) = gathered
+        .faults
+        .iter()
+        .find(|fault| fault.session == key && fault.block == "costs" && fault.unreadable)
+    {
+        return Err(format!(
+            "the session's costs comment cannot be read: {}",
+            fault.why
+        ));
+    }
+    let Some(joined) = gathered
+        .sessions
+        .get(key)
+        .and_then(|blocks| blocks.get("costs"))
+    else {
+        return Ok(None);
+    };
+    let (costs, _) = parse_costs(&joined.text)
+        .map_err(|why| format!("the session's costs comment cannot be read: {why}"))?;
+    Ok(Some((costs, joined.text.clone())))
+}
+
+/// What the session's priced transcripts give.
+struct Priced {
+    rows: Vec<AgentRow>,
+    driver: Option<AgentRow>,
+    read_date: String,
+    transcript_id: Option<String>,
+}
+
+/// The costs comment's text: the session's tables from its transcripts,
+/// with the earlier row's skill and step figures, the earlier checkpoint
+/// lines, the drain, and the earlier context and tripwire lines kept.
+fn compose(
+    key: &str,
+    session: u32,
+    priced: &Priced,
+    earlier: Option<&(Costs, String)>,
+    draining: &str,
+    note: &str,
+) -> String {
+    let named = format!("{key}.{session}");
+    let row = earlier.and_then(|(costs, _)| costs.session_row(key));
+    let cell = |name: &str| {
+        row.and_then(|row| row.get(name))
+            .map_or_else(|| "-".to_owned(), Clone::clone)
+    };
+    let figures = StepFigures(FIGURES.map(cell));
+    let points: Vec<CheckpointLine> = earlier
+        .into_iter()
+        .flat_map(|(costs, _)| &costs.checkpoints)
+        .filter(|line| line.get("session") == Some(&named))
+        .filter_map(|line| {
+            let cells: Vec<&str> = ["time", "requests", "context", "dollars", "finished"]
+                .iter()
+                .map(|name| line.get(*name).map_or("", String::as_str))
+                .collect();
+            CheckpointLine::parse(&cells.join("\t"))
+        })
+        .collect();
+    let drain = if parse_drain(draining).is_some() {
+        draining.to_owned()
+    } else {
+        earlier
+            .into_iter()
+            .flat_map(|(costs, _)| &costs.drains)
+            .find(|line| line.get("session") == Some(&named))
+            .map_or_default(|line| {
+                let at = |name: &str| line.get(name).map_or("", String::as_str);
+                format!("{}\t{}\n", at("time"), at("context"))
+            })
+    };
+    let mut parts = vec![
+        render_agents(key, session, &priced.rows, priced.driver.as_ref()),
+        render_session(
+            key,
+            session,
+            &priced.rows,
+            priced.driver.as_ref(),
+            &format!("session {session}"),
+            &cell("skill"),
+            &figures,
+            note,
+        ),
+        render_checkpoints(&named, &points),
+    ];
+    parts.extend(render_drains(&named, &drain));
+    let kept = earlier
+        .map_or("", |(_, text)| text.as_str())
+        .lines()
+        .filter(|line| parse_context_line(line).is_some() || parse_trip_line(line).is_some())
+        .map(str::to_owned);
+    let tagged = kept
+        .chain([prices_read_line(&priced.read_date)])
+        .chain(priced.transcript_id.as_deref().map(transcript_line))
+        .chain([recorded_late_line(&utc_now())]);
+    parts.extend(tagged.map(|line| line + "\n"));
+    parts.join("\n")
+}
+
+pub fn record_session(args: &RecordSessionArgs) -> Verb {
+    check_note(&args.note)?;
+    let epic = normalize_epic(&args.epic)?;
+    let run = args.run.as_deref().map(Run::open).transpose()?;
+    let key = match (&run, &args.key) {
+        (Some(run), _) => {
+            let (number, key) = run.session();
+            if number != args.session {
+                return Err(format!(
+                    "the run is session {number}'s, not session {}'s",
+                    args.session
+                ));
+            }
+            if run.epic() != epic {
+                return Err(format!("the run is {}'s, not {epic}'s", run.epic()));
+            }
+            key
+        }
+        (None, Some(key)) => key.clone(),
+        (None, None) => return Err("--run or --key is required".to_owned()),
+    };
+    if !is_session_key(&key) {
+        return Err(format!(
+            "`{key}` is no session key (the session's start, YYYYMMDDTHHMMSSZ)"
+        ));
+    }
+    let anomalies = run.as_ref().map(read_anomalies).transpose()?.flatten();
+    let draining = run.as_ref().map_or_default(|run| run.read("draining"));
+    let transcript = find_transcript(run.as_ref(), &key, &epic, args.transcript.as_deref())?;
+    let table = price_table(&Run::settings()?)?;
+    let read_date = table.read_date().to_owned();
+    let all = match price_agents(
+        &agent_files(&session_dir_of(&transcript)),
+        &Pricing::Table(table),
+    ) {
+        Ok(rows) => rows,
+        Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+    };
+    let rows = session_rows(&all, args.session);
+    if rows.is_empty() {
+        return Err(format!(
+            "no agent described `session {}` in {}",
+            args.session,
+            transcript.display()
+        ));
+    }
+    let priced = Priced {
+        driver: all.into_iter().find(|row| row.id == "loop"),
+        rows,
+        read_date,
+        transcript_id: transcript
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(transcript_id)
+            .map(str::to_owned),
+    };
+    let spent = dollars(cents(priced.rows.iter().map(|row| row.cost).sum()));
+    with_forge(&epic, async |forge, _| {
+        let comments = forge
+            .comments(&epic)
+            .await
+            .map_err(|error| error.to_string())?;
+        let earlier = earlier_costs(&comments, &key)?;
+        let text = compose(
+            &key,
+            args.session,
+            &priced,
+            earlier.as_ref(),
+            &draining,
+            &args.note,
+        );
+        write_comments(forge, &epic, "costs", &key, &text).await?;
+        if let Some(anomalies) = &anomalies {
+            write_comments(forge, &epic, "anomalies", &key, anomalies).await?;
+        }
+        Ok(Outcome::ok(vec![format!("recorded {key} {spent} {epic}")]))
+    })
+}

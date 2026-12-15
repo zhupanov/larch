@@ -61,7 +61,7 @@ const MERGE_QUEUE_READBACK_ATTEMPTS: usize = 6;
 /// needs it to distinguish a completed issue from an explicitly not-planned
 /// or combined-away issue, so it is a typed operation rather than an
 /// arbitrary query exposed to a command caller.
-const ISSUE_CLOSURE_REFERENCES_QUERY: &str = "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){issues(first:100,states:[OPEN,CLOSED],orderBy:{field:CREATED_AT,direction:DESC},after:$cursor){nodes{number closedByPullRequestsReferences(first:100){nodes{url}pageInfo{hasNextPage}}}pageInfo{hasNextPage endCursor}}}}";
+const ISSUE_CLOSURE_REFERENCES_QUERY: &str = "query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){issues(first:100,states:[OPEN,CLOSED],orderBy:{field:CREATED_AT,direction:DESC},after:$cursor){nodes{number closedByPullRequestsReferences(first:100){nodes{url merged}pageInfo{hasNextPage}}}pageInfo{hasNextPage endCursor}}}}";
 
 /// Why a typed GitHub operation could not return a result.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1528,6 +1528,37 @@ impl OctocrabGitHubService {
         repo: &str,
         wanted: &BTreeSet<u64>,
     ) -> Result<BTreeMap<u64, Vec<String>>, GitHubOperationError> {
+        self.closure_references(cancellation, owner, repo, wanted, false)
+            .await
+    }
+
+    /// Like [`Self::issue_closure_references`], but each issue keeps only
+    /// its merged pull requests: GitHub lists an open pull request with a
+    /// closing keyword among an issue's closure references too.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issue_closure_references`], and a reference without a
+    /// boolean `merged` fails closed.
+    pub async fn issue_merged_closure_references(
+        &self,
+        cancellation: &dyn ProcessCancellation,
+        owner: &str,
+        repo: &str,
+        wanted: &BTreeSet<u64>,
+    ) -> Result<BTreeMap<u64, Vec<String>>, GitHubOperationError> {
+        self.closure_references(cancellation, owner, repo, wanted, true)
+            .await
+    }
+
+    async fn closure_references(
+        &self,
+        cancellation: &dyn ProcessCancellation,
+        owner: &str,
+        repo: &str,
+        wanted: &BTreeSet<u64>,
+        merged_only: bool,
+    ) -> Result<BTreeMap<u64, Vec<String>>, GitHubOperationError> {
         validate_repo(owner, repo)?;
         if wanted.is_empty() {
             return Ok(BTreeMap::new());
@@ -1547,7 +1578,8 @@ impl OctocrabGitHubService {
             let value = self
                 .fetch_json(cancellation, self.client.post("/graphql", Some(&payload)))
                 .await?;
-            let page = parse_issue_closure_references(&value, wanted, self.policy.limits())?;
+            let page =
+                parse_issue_closure_references(&value, wanted, self.policy.limits(), merged_only)?;
             found.extend(page.entries);
             if found.len() == wanted.len() || !page.has_next_page {
                 return Ok(found);
@@ -3027,10 +3059,13 @@ struct IssueClosureReferencePage {
     end_cursor: Option<String>,
 }
 
+/// Parse one page of closure references; with `merged_only`, keep only the
+/// pull requests whose `merged` is true.
 fn parse_issue_closure_references(
     value: &Value,
     wanted: &BTreeSet<u64>,
     limits: GitHubResponseLimits,
+    merged_only: bool,
 ) -> Result<IssueClosureReferencePage, GitHubOperationError> {
     let object = as_object(value)?;
     if graphql_has_errors(object) {
@@ -3080,19 +3115,24 @@ fn parse_issue_closure_references(
                 "graphql issue closure-reference pagination",
             ));
         }
-        let references = references
-            .iter()
-            .map(|reference| {
-                let reference = as_object(reference)?;
-                required_str(
-                    reference,
-                    "url",
-                    limits,
-                    "graphql issue closure-reference URL",
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        entries.insert(number, references);
+        let mut urls = Vec::new();
+        for reference in references {
+            let reference = as_object(reference)?;
+            let url = required_str(
+                reference,
+                "url",
+                limits,
+                "graphql issue closure-reference URL",
+            )?;
+            if !merged_only
+                || reference.get("merged").and_then(Value::as_bool).ok_or(
+                    GitHubOperationError::Malformed("graphql issue closure-reference merged"),
+                )?
+            {
+                urls.push(url);
+            }
+        }
+        entries.insert(number, urls);
     }
     let page_info = connection
         .get("pageInfo")
@@ -3712,8 +3752,8 @@ mod tests {
                 "pageInfo": {"hasNextPage": false, "endCursor": null},
             }}}
         });
-        let parsed =
-            parse_issue_closure_references(&value, &wanted, limits()).expect("closure references");
+        let parsed = parse_issue_closure_references(&value, &wanted, limits(), false)
+            .expect("closure references");
         assert_eq!(
             parsed.entries.get(&7),
             Some(&vec!["https://github.com/o/r/pull/8".to_owned()])
@@ -3724,7 +3764,8 @@ mod tests {
             parse_issue_closure_references(
                 &json!({"errors": [{"message": "denied"}]}),
                 &wanted,
-                limits()
+                limits(),
+                false
             )
             .expect_err("GraphQL errors must fail closed"),
             GitHubOperationError::GraphqlErrors
@@ -3743,9 +3784,47 @@ mod tests {
                     }}}
                 }),
                 &wanted,
-                limits()
+                limits(),
+                false
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn merged_closure_references_drop_open_pull_requests_and_fail_closed() {
+        let wanted = BTreeSet::from([7]);
+        let page = |references: Value| {
+            json!({
+                "data": { "repository": { "issues": {
+                    "nodes": [{"number": 7, "closedByPullRequestsReferences": {
+                        "nodes": references, "pageInfo": {"hasNextPage": false}}}],
+                    "pageInfo": {"hasNextPage": false, "endCursor": null},
+                }}}
+            })
+        };
+        let value = page(json!([
+            {"url": "https://github.com/o/r/pull/8", "merged": false},
+            {"url": "https://github.com/o/r/pull/9", "merged": true},
+        ]));
+        let merged = parse_issue_closure_references(&value, &wanted, limits(), true)
+            .expect("merged closure references");
+        assert_eq!(
+            merged.entries.get(&7),
+            Some(&vec!["https://github.com/o/r/pull/9".to_owned()])
+        );
+        let all = parse_issue_closure_references(&value, &wanted, limits(), false)
+            .expect("closure references");
+        assert_eq!(all.entries.get(&7).map(Vec::len), Some(2));
+        assert_eq!(
+            parse_issue_closure_references(
+                &page(json!([{"url": "https://github.com/o/r/pull/8"}])),
+                &wanted,
+                limits(),
+                true
+            )
+            .expect_err("a reference without merged must fail closed"),
+            GitHubOperationError::Malformed("graphql issue closure-reference merged")
         );
     }
 
