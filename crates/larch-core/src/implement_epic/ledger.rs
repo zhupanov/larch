@@ -191,8 +191,8 @@ fn cell_text(text: &str) -> String {
 }
 
 /// Whether the ledger's loop is still running: its last line's verdict is
-/// `-`, `next`, `broken` once (the line before it not `broken`), or
-/// `blocked` with `answered` (a non-empty `answers.md`).
+/// `-`, `next`, `broken` once (the line before it not a `broken` of the
+/// same loop), or `blocked` with `answered` (a non-empty `answers.md`).
 #[must_use]
 pub fn ledger_running(rows: &[LedgerRow], answered: bool) -> bool {
     let Some(last) = rows.last() else {
@@ -200,10 +200,17 @@ pub fn ledger_running(rows: &[LedgerRow], answered: bool) -> bool {
     };
     match last.verdict.as_str() {
         "-" | "next" => true,
-        BROKEN => rows.len() < 2 || rows[rows.len() - 2].verdict != BROKEN,
+        BROKEN => !broke_before(rows, rows.len() - 1),
         "blocked" => answered,
         _ => false,
     }
+}
+
+/// Whether the line before line `at` is a `broken` of the same loop, so a
+/// break at `at` is the loop's second in a row.
+#[must_use]
+pub fn broke_before(rows: &[LedgerRow], at: usize) -> bool {
+    at > 0 && rows[at - 1].verdict == BROKEN && rows[at - 1].loop_id == rows[at].loop_id
 }
 
 /// Whether a version-58 loop is still running.
@@ -336,6 +343,12 @@ mod tests {
                 .collect();
             assert_eq!(ledger_running(&rows, answered), running, "{verdicts:?}");
         }
+        // A new loop's first break follows the last loop's second.
+        let mut rows = vec![row(1, "broken"), row(2, "broken"), row(3, "broken")];
+        rows[2].loop_id = "20260102T030409Z-0000".to_owned();
+        assert!(ledger_running(&rows, false));
+        assert!(!broke_before(&rows, 2));
+        assert!(broke_before(&rows, 1));
     }
 
     fn v58(verdict: &str, summary: &str) -> String {

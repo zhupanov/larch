@@ -525,6 +525,29 @@ mod loop_ledger_tests {
         }
     }
 
+    /// Rule 15: a loop stops on its own second break in a row; a new loop's
+    /// first break, after the last loop's second, starts one more session.
+    #[test]
+    fn a_new_loop_counts_only_its_own_breaks() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let mut first_loop = String::new();
+            for (n, word) in [(1, "start"), (2, "stop"), (3, "start")] {
+                let printed = looped.start();
+                if n == 1 {
+                    value(&printed, "id").clone_into(&mut first_loop);
+                }
+                fs::write(looped.dir().join(format!("session-{n}.md")), "junk\n")
+                    .expect("hand-back");
+                let ended = looped.end();
+                assert_eq!(ended[0].split('\t').next(), Some(word), "{ended:?}");
+                assert_eq!(ended[0].split('\t').nth(1), Some("broken"), "{ended:?}");
+            }
+            let loop_id = fs::read_to_string(looped.dir().join("loop")).expect("loop id");
+            assert_ne!(loop_id.trim(), first_loop, "session 3 began a new loop");
+        }
+    }
+
     /// Acceptance 9: the panel's admission.
     #[test]
     fn a_new_loop_needs_a_panel() {

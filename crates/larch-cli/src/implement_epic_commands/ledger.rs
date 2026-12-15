@@ -19,7 +19,7 @@ use larch_core::implement_epic::{
     cost::parse_dollars4,
     forge::Comment,
     ledger::{
-        BROKEN, LedgerRow, ledger_running, loop_key, loop_name, next_start, parse_last_start,
+        BROKEN, LedgerRow, broke_before, ledger_running, loop_key, loop_name, next_start, parse_last_start,
         parse_ledger, render_ledger, session_id, state_name, v58_running,
     },
     looping::{SessionHandback, SessionVerdict, parse_session},
@@ -651,7 +651,7 @@ pub fn conclude(
         .checked_sub(1)
         .ok_or_else(|| format!("{}: no session to end", dir.join(LEDGER).display()))?;
     let n = rows[at].session;
-    let previous_broken = at > 0 && rows[at - 1].verdict == BROKEN;
+    let previous_broken = broke_before(&rows, at);
     let resume = format!("resume\t/implement-epic {epic}");
     let (lines, verdict, why, continuation) = match read_handback(dir, n) {
         Err(why) => {
