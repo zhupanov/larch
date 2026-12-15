@@ -63,7 +63,7 @@ pub async fn file_found(
         rows.push(filed_row(&issue, &args.step, &checked.against, &date));
         run.save_found(&rows)?;
     }
-    lines.extend(adopt(forge, run, &issue, &args.step).await);
+    lines.extend(adopt(forge, run, &issue, &args.step).await?);
     Ok(Outcome::ok(lines))
 }
 
@@ -235,18 +235,27 @@ fn hold(run: &Run, name: &str, args: &FoundArgs) -> Result<(), String> {
     run.save_waiting(&rows)
 }
 
-/// Make the issue a child of the epic. A child-limit refusal of an issue
-/// that is no child yet marks `adopt` and the epic once; any other failure
-/// leaves `adopt` at `-` for child sync to try again, and asks nothing.
-async fn adopt(forge: &dyn RunForge, run: &Run, issue: &str, found_in: &str) -> Option<String> {
+/// Make the issue a child of the epic, clearing an earlier child-limit
+/// mark. A child-limit refusal of an issue that is no child yet marks
+/// `adopt` and the epic once; any other failure leaves `adopt` at `-` for
+/// child sync to try again, and asks nothing.
+///
+/// # Errors
+/// Fails when the found rows cannot be read or saved.
+async fn adopt(
+    forge: &dyn RunForge,
+    run: &Run,
+    issue: &str,
+    found_in: &str,
+) -> Result<Option<String>, String> {
     let epic = run.epic();
     let why = match forge.add_child(&epic, issue).await {
-        Ok(()) => return None,
+        Ok(()) => return adopted(run, issue).map(|()| None),
         Err(why) if why.kind == FailureKind::ChildLimit => {
             match a_child(forge, &epic, issue).await {
-                Ok(true) => return None,
+                Ok(true) => return adopted(run, issue).map(|()| None),
                 Ok(false) => match unadopt(forge, run, &epic, issue).await {
-                    Ok(()) => return Some(format!("adopt\t{issue}\t{ADOPT_CHILD_LIMIT}")),
+                    Ok(()) => return Ok(Some(format!("adopt\t{issue}\t{ADOPT_CHILD_LIMIT}"))),
                     Err(error) => error,
                 },
                 Err(error) => error,
@@ -254,7 +263,28 @@ async fn adopt(forge: &dyn RunForge, run: &Run, issue: &str, found_in: &str) -> 
         }
         Err(why) => why.to_string(),
     };
-    Some(format!("differs\t{found_in}\t{issue}\tnot adopted: {why}"))
+    Ok(Some(format!(
+        "differs\t{found_in}\t{issue}\tnot adopted: {why}"
+    )))
+}
+
+/// Clear the child-limit mark of `issue`'s found row, which an earlier
+/// `found` set, now that the issue is a child.
+fn adopted(run: &Run, issue: &str) -> Result<(), String> {
+    let mut found = run.found()?;
+    let mut changed = false;
+    for row in found
+        .iter_mut()
+        .filter(|row| row.issue == issue && row.child_limit)
+    {
+        row.child_limit = false;
+        changed = true;
+    }
+    if changed {
+        run.save_found(&found)
+    } else {
+        Ok(())
+    }
 }
 
 /// Whether `issue` is already a child of `epic`, which a forge may refuse

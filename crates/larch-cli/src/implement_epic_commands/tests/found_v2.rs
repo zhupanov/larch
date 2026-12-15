@@ -330,6 +330,17 @@ mod found_v2_tests {
         );
         assert_eq!(world.forge.state().issues[&filed].parent, None);
         assert_eq!(world.run.waiting().expect("waiting").len(), 0);
+
+        // Once the epic has room, a third `found` adopts the issue and
+        // clears the mark.
+        let third = lines(found(&bug));
+        assert_eq!(third.len(), 2, "{third:?}");
+        assert_eq!(
+            world.forge.state().issues[&filed].parent.as_deref(),
+            Some(names(kind).epic)
+        );
+        assert!(!world.run.found().expect("found")[0].child_limit);
+        assert!(found_text(&world).ends_with(&format!("\t{}\t-\n", today())));
     }
 
     /// A child-limit refusal of an issue already a child of the epic marks
