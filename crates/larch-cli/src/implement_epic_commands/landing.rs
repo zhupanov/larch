@@ -1201,7 +1201,9 @@ pub async fn post_merge_v2(
     .await?;
     let branch = settings.default_branch.clone();
     let mut own: BTreeMap<String, u32> = BTreeMap::new();
-    let mut new_jobs: Vec<String> = Vec::new();
+    // The latest retry's new job id of each label: a later retry of the same
+    // job replaces it, since the forge lists only the latest jobs.
+    let mut new_jobs: BTreeMap<String, String> = BTreeMap::new();
     let (verdict, read, retries) = loop {
         let read = patient(pace, limit_at, "default-branch CI", &mut notes, || {
             forge.default_ci(project, commit, &branch)
@@ -1215,10 +1217,11 @@ pub async fn post_merge_v2(
         }
         let after_retry = !own.is_empty() || retries.values().any(|count| *count > 0);
         let elapsed = u64::try_from(pace.now() - start).unwrap_or(0);
+        let latest: Vec<String> = new_jobs.values().cloned().collect();
         let look = ci::post_merge_look(
             &read.checks,
             &retries,
-            &new_jobs,
+            &latest,
             read.status == "failed",
             after_retry,
             elapsed,
@@ -1235,8 +1238,10 @@ pub async fn post_merge_v2(
                             let new_job = new_job.unwrap_or_else(|| "-".to_owned());
                             emit(&ci::retried_line(&job, &new_job));
                             *own.entry(job.label()).or_default() += 1;
-                            if new_job != "-" {
-                                new_jobs.push(new_job);
+                            if new_job == "-" {
+                                new_jobs.remove(&job.label());
+                            } else {
+                                new_jobs.insert(job.label(), new_job);
                             }
                         }
                         Err(error) => {

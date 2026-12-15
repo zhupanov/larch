@@ -89,6 +89,42 @@ mod post_merge_v2_tests {
     }
 
     #[test]
+    fn a_job_retried_twice_in_one_call_settles_on_its_latest_retry() {
+        let (world, project) = world();
+        let again = Check {
+            job: "build-1-retried".to_owned(),
+            ..infra("build", "runner_system_failure")
+        };
+        let green = Check {
+            job: "build-1-retried-retried".to_owned(),
+            ..check("build", Conclusion::Success)
+        };
+        script(
+            &world,
+            &project,
+            vec![
+                read("failed", vec![infra("build", "runner_system_failure")], &[]),
+                read("failed", vec![again], &[("ci/build", 1)]),
+                read("success", vec![green], &[("ci/build", 2)]),
+            ],
+        );
+        let (result, emitted) = wait(&world, &project);
+        assert_eq!(
+            emitted,
+            [
+                "retried build-1 ci/build runner_system_failure build-1-retried",
+                "retried build-1-retried ci/build runner_system_failure build-1-retried-retried",
+            ]
+        );
+        let outcome = result.expect("post-merge");
+        assert_eq!(
+            outcome.code, 0,
+            "the first retry's id is no longer waited for"
+        );
+        assert_eq!(outcome.lines, [format!("pipeline green success {URL}")]);
+    }
+
+    #[test]
     fn a_code_failure_beside_an_infrastructure_failure_is_not_retried() {
         let (world, project) = world();
         script(
