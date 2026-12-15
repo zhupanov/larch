@@ -17,6 +17,10 @@
 
 pub mod prices;
 
+use super::{
+    settings::ContextTiers,
+    timeline::{Context, Tier},
+};
 use prices::{Billing, PriceTable};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -816,6 +820,85 @@ pub fn measure(rows: &[AgentRow], description: &str, limit: u64) -> Option<Strin
         "go-on"
     };
     Some(format!("{verdict} {} {}", row.last_context, row.requests))
+}
+
+/// The step a step owner's description names: `<step> own`, or
+/// `<step> own <k>` with `k` a whole number.
+#[must_use]
+pub fn owner_step(description: &str) -> Option<&str> {
+    match description.split(' ').collect::<Vec<_>>().as_slice() {
+        [step, "own"] => Some(*step),
+        [step, "own", k] if !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) => Some(*step),
+        _ => None,
+    }
+    .filter(|step| super::is_token(step))
+}
+
+/// Protocol 2's tier of an owner's context: `fixer` at the fixer limit or
+/// over, `hand-back` at the hand-back limit or over, else `go-on`.
+#[must_use]
+pub const fn tier(tokens: u64, tiers: ContextTiers) -> Tier {
+    if tokens >= tiers.hand_back {
+        Tier::HandBack
+    } else if tokens >= tiers.fixer {
+        Tier::Fixer
+    } else {
+        Tier::GoOn
+    }
+}
+
+/// Protocol 2's reading by description: a step owner's against the two
+/// tiers, any other agent's as [`measure`] reads it against `limit`.
+#[must_use]
+pub fn measure_tiered(
+    rows: &[AgentRow],
+    description: &str,
+    tiers: ContextTiers,
+    limit: u64,
+) -> Option<String> {
+    if owner_step(description).is_none() {
+        return measure(rows, description, limit);
+    }
+    let row = rows
+        .iter()
+        .filter(|row| row.description == description)
+        .max_by(|a, b| a.first.cmp(&b.first))?;
+    let reading = reading(row, tiers);
+    Some(format!(
+        "{} {} {}",
+        reading.tier.as_str(),
+        reading.tokens,
+        reading.requests
+    ))
+}
+
+/// The reading of one owner's last request, as the context note writes it.
+fn reading(row: &AgentRow, tiers: ContextTiers) -> Context {
+    Context {
+        tier: tier(row.last_context, tiers),
+        tokens: row.last_context,
+        requests: u64::try_from(row.requests).unwrap_or(u64::MAX),
+        description: row.description.clone(),
+    }
+}
+
+/// The reading of `step`'s owner: among the agents described `<step> own`
+/// or `<step> own <k>`, the newest by its first request. With `starter`, the
+/// session agent's own agent id, only the agents it started count.
+#[must_use]
+pub fn owner_reading(
+    rows: &[AgentRow],
+    step: &str,
+    starter: Option<&str>,
+    tiers: ContextTiers,
+) -> Option<Context> {
+    rows.iter()
+        .filter(|row| owner_step(&row.description) == Some(step))
+        .filter(|row| {
+            starter.is_none_or(|starter| row.parent.as_deref().map(agent_id) == Some(starter))
+        })
+        .max_by(|a, b| a.first.cmp(&b.first))
+        .map(|row| reading(row, tiers))
 }
 
 /// The header line of the costs block's agent rows.
