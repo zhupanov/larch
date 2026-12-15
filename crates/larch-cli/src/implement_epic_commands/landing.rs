@@ -401,6 +401,10 @@ impl Lander<'_> {
                 pr: attempt.pr.clone(),
                 why: "no CI and the repo does not merge without checks".to_owned(),
             })),
+            CiVerdict::Conflict => Ok(Some(conflict(
+                attempt,
+                "the forge reports a conflict during the CI wait",
+            ))),
             verdict => {
                 let first = result.lines.first().cloned().unwrap_or_default();
                 let mut words = first.split(' ').skip(1);
@@ -1142,7 +1146,7 @@ pub async fn post_merge(
         CiVerdict::Green => "success",
         CiVerdict::Red => "failed",
         CiVerdict::Manual => "manual",
-        CiVerdict::None => "-",
+        CiVerdict::None | CiVerdict::Conflict => "-",
     };
     let url = checks.first().map_or("-", |check| check.url.as_str());
     let mut lines = vec![format!("pipeline {} {status} {url}", verdict.as_str())];

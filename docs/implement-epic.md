@@ -132,6 +132,25 @@ Protocol 2's review panel is pinned in `skills/implement-epic/reviewers.tsv`, a 
 - **The run's log.** With `--run`, each printed line is also appended to `<run>/reviewers.log` as `- <UTC time> <line>`.
 - **The typed result.** The probe is `larch_adapters::probe_panel`, which returns a `ReviewerProbe` per CLI: available or why not, the pinned models, the billing mode, and the newer models. Protocol 2's run admission and per-session report call it rather than parse the printed lines.
 
+## Risk and the panel
+
+Under protocol 2 each issue step has a risk (#9171), which picks the reviewers of its review. Under protocol 1, `log` refuses the `risk` phase as version 58 did, and nothing here applies.
+
+- **The levels.** `easy`, `moderate`, `hard` and `risky`, in that order: `risky` is above `hard`, which is above `moderate`, which is above `easy`. When in doubt, a step is `hard`: a missed defect in a risky change costs more than one more reviewer.
+- **The risk line.** The owner sets the risk once the PR is ready and before the first review: `log --run <run> --step <step> --phase risk --text '<level> <reason>'`. The level is lower case, then one space, then a reason that is not blank and is one line. Anything else is refused (exit 1) with `want <easy|moderate|hard|risky> <reason>`, and nothing is written. The line is written as every log line, `- <UTC time> risk: <level> <reason>`.
+- **A note forces it.** When the step's note says `risk: hard` or `risk: risky`, in any case, a lower level is refused (exit 1), naming the note; the same or a higher level is accepted. The operator or the epic's plan marked the step as dangerous, and an owner's estimate does not undo that.
+- **Later risk lines.** A later risk line is accepted and logged, and the step's risk is the last risk line of its log. The panel of a later round does not follow it: each check is made by the reviewers that ran the first review.
+- **The panel.** `larch implement-epic panel --run <run> --step <step> [--add <reviewer>]...` prints one line, `panel <reviewer> <reviewer>...`, from the step's risk:
+
+  | Risk | Panel |
+  |---|---|
+  | `easy`, `moderate` | `codex cursor` |
+  | `hard`, `risky` | `codex cursor opus` |
+
+  then each `--add` reviewer, once, whatever the risk. A step with no risk line fails (exit 1) with `no risk logged for <step>: log its risk before the first review`, so no first review is staged without one.
+- **Added reviewers.** `--add` names a reviewer a run's rule adds to every review of the step, such as `fable` when the step's note or the owner's context names it. Fable is never a default, because it costs too much. Which words name a reviewer is the owner's reading; larch does not scan for them. A name the pins file ([Reviewers](#reviewers)) lists no row for is refused (exit 1), naming the ones it lists.
+- **Who can review.** `panel` prints who should review, not who can: whether each CLI is installed and logged in is the reviewer probe's answer, and who stands in for a failed one is the outage rules'.
+
 ## Agent cost rows
 
 Under protocol 1 the costs comment, its row header, and its counts are exactly version 58's. Under protocol 2 (#9151) each agent's row says more, and the comment is read by name.
@@ -329,6 +348,7 @@ A head that a forge update or a merge-in left after review lands without a new r
   - GitHub is `Ours` with the head's check runs and statuses, or `Absent` with none; never `NotYet`. Its seconds stay the checks' wall time.
 - **Waiting.** `Ours` is decided by protocol 1's rule and printed with its lines. `NotYet` waits; it never gives `none` and never starts a pipeline. `Absent` on GitHub follows protocol 1's `none` rule. `Absent` on GitLab, after 60 s, reads the head's CI configuration once: the project's `ci_config_path` (`.gitlab-ci.yml` when it names none) at the head, where another project's path (`@`), a URL (`://`) or Auto DevOps counts as configured. With no configuration the wait prints `none - - -`; with one it waits on.
 - **Starting CI.** `ci-wait --start` (refused under protocol 1), and every landing under protocol 2, start CI once. On GitLab, when the gate is `Absent`, the head is configured, and 120 s have passed, the wait sends `POST /projects/:id/merge_requests/:iid/pipelines` once and adds `started <id> <url>` after the verdict lines. A 4xx other than 429 that carries GitLab's own message fails the wait at once, quoting it. Any other failure is said on stderr; at the next poll the merge request's pipelines are read first, and one at the head SHA or on its merged-results ref, created no earlier than 60 s before the first try, is taken as the one started. Without one the start is tried again; 5 failed tries in a row, or the limit with no pipeline found, fail the wait with GitLab's last error. A wait that started a pipeline and reaches its limit fails naming that pipeline. GitHub has no call that runs a PR's checks in general (`workflow_dispatch` needs a workflow that declares it, and a rerun needs an earlier run), so its `start_ci` answers `Unsupported`; the wait notes that once on stderr and goes on.
+- **A conflict.** GitHub runs no `pull_request` CI at a head that conflicts with its target. A wait that reads the open PR's mergeability as `Conflict` on 2 polls in a row, with no gating checks at the head (`Absent`, `NotYet`, or `Ours` with no checks), ends at the second poll with the line `conflict <PR URL>` and the verdict `conflict` (#9269). A clean read starts the count again, and a conflict while gating checks exist waits on them. A landing whose CI wait ends this way ends `conflict <pr> the forge reports a conflict during the CI wait`, and an owner treats a `conflict` from `ci-wait` as a landing's: a round whose finding is the conflict. A wait that ends `conflict` gets no `pipeline` line in the timeline.
 - **Patient reads.** A read that fails with anything but not-found, a bare 403 included, is asked again after the 30 s poll, cut to what is left of the limit, up to 5 tries in all, each failure said on stderr as `GET <what> failed, asked again in <n>s (<i> of 5): <error>`. The pauses count against the limit and toward the 60 s probe. The fifth failure, or one with no time left, fails the wait with the forge's error. Writes (`retry_job`, `start_ci`) are never sent again by this rule.
 - **Full SHAs.** `--head` is 40 hexadecimal digits in either case, compared with the PR's head ignoring case. A shorter value that starts the PR's head fails with `<sha> is an abbreviated SHA, a prefix of <pr>'s head <head>: give the full SHA of the commit reviewed`, and any other value is refused. Protocol 1 still accepts a short SHA.
 
@@ -353,7 +373,7 @@ These calls and rules exist for protocol 2's landing (#9138), which wires them i
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 

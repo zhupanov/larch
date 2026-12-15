@@ -51,6 +51,10 @@ pub mod limits {
     pub const CI_START_ADOPT_SECONDS: i64 = 60;
     /// Protocol 2: tries of one read, and of a start, before the wait fails.
     pub const CI_READ_TRIES: u32 = 5;
+    /// Protocol 2: polls in a row that read the open change as conflicting
+    /// with its target, with no gating checks at its head, before the wait
+    /// ends `conflict`.
+    pub const CI_CONFLICT_POLLS: u32 = 2;
     /// A job is slow when it is more than this factor and this many seconds
     /// over the base branch's same-named job.
     pub const SLOW_FACTOR: u64 = 2;
