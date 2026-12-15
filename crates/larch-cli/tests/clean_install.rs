@@ -1691,6 +1691,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "reopen",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-record-session",
+        "implement-epic",
+        "record-session",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-waiting-add",
         "implement-epic",
         "waiting-add",
@@ -1729,6 +1734,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-loop-answer",
         "implement-epic",
         "loop-answer",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-rows",
+        "implement-epic",
+        "rows",
     ),
     CleanInstallCase::new(
         "clean-install-audit-implement-epic-collect",

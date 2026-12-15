@@ -1078,9 +1078,7 @@ fn background_fields(payload: &Value) -> Result<Option<(String, String)>, ()> {
     let run_in_background = json_text(tool_input.get("run_in_background"))?;
     let command = json_text(tool_input.get("command"))?;
     let cwd = json_text(payload.get("cwd"))?;
-    let background = run_in_background == "true"
-        || (command.contains("run_in_background") && command.contains("true"));
-    Ok(background.then_some((cwd, command)))
+    Ok((run_in_background == "true").then_some((cwd, command)))
 }
 
 fn deny_run_in_background_reason(input: &[u8], registry_root: &Path) -> Option<String> {
@@ -1993,15 +1991,43 @@ mod tests {
         fs::write(&row, format!("CLONE_PATH={}\n", clone.display())).expect("registry row");
         let reason = deny_run_in_background_reason(&payload, &registry).expect("active deny");
         assert!(reason.contains("active larch bgjob registry"), "{reason}");
-        let fallback_gate = serde_json::to_vec(&json!({
+        let string_flag = serde_json::to_vec(&json!({
             "tool_name": "Bash",
             "cwd": clone,
-            "tool_input": {"command": "echo run_in_background=true"},
+            "tool_input": {"command": "sleep 1", "run_in_background": "true"},
         }))
-        .expect("fallback background payload");
-        let reason = deny_run_in_background_reason(&fallback_gate, &registry)
-            .expect("command-string background gate deny");
+        .expect("string flag payload");
+        let reason = deny_run_in_background_reason(&string_flag, &registry)
+            .expect("string flag background deny");
         assert!(reason.contains("active larch bgjob registry"), "{reason}");
+        for (command, flag) in [
+            ("echo run_in_background=true", None),
+            ("echo run_in_background=true", Some(false)),
+            (
+                "cat > /tmp/brief.md <<'EOF'\nrun_in_background: true\nEOF",
+                None,
+            ),
+            (
+                "cat > /tmp/brief.md <<'EOF'\nrun_in_background: true\nEOF",
+                Some(false),
+            ),
+        ] {
+            let mut tool_input = json!({"command": command});
+            if let Some(flag) = flag {
+                tool_input["run_in_background"] = json!(flag);
+            }
+            let foreground = serde_json::to_vec(&json!({
+                "tool_name": "Bash",
+                "cwd": clone,
+                "tool_input": tool_input,
+            }))
+            .expect("foreground payload");
+            assert_eq!(
+                deny_run_in_background_reason(&foreground, &registry),
+                None,
+                "{command} {flag:?}"
+            );
+        }
 
         let wait = background_payload(
             &clone,

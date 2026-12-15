@@ -126,6 +126,7 @@ mod epic_locks_tests {
             Some(&transcripts),
             false,
             false,
+            None,
         ))
         .map(|outcome| outcome.lines)
     }

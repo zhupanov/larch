@@ -337,7 +337,8 @@ mod audit_epic_github_tests {
             .map(Some)
             .or_else(|error| match error {
                 GitFixtureError::Skip(skip) => {
-                    eprintln!("explicit capability skip: {skip}");
+                    use std::io::Write;
+                    let _ = writeln!(std::io::stderr(), "explicit capability skip: {skip}");
                     Ok(None)
                 }
                 error => Err(error),

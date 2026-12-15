@@ -6606,6 +6606,15 @@ clean_install_test = "clean-install-implement-epic-reopen"
 
 [[commands]]
 domain = "implement-epic"
+verb = "record-session"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9152
+migration_issue = 9152
+clean_install_test = "clean-install-implement-epic-record-session"
+
+[[commands]]
+domain = "implement-epic"
 verb = "waiting-add"
 machine_stdout = false
 owner = "rust"
@@ -6675,6 +6684,15 @@ owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-loop-answer"
+
+[[commands]]
+domain = "implement-epic"
+verb = "rows"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9194
+migration_issue = 9194
+clean_install_test = "clean-install-implement-epic-rows"
 
 [[callers]]
 path = ".github/workflows/ci.yaml"
