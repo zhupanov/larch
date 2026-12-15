@@ -331,6 +331,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
             body_file: body.clone(),
             bug_of: None,
             holds: Some("s2".to_owned()),
+            ..FoundArgs::default()
         }));
         assert!(person[0].starts_with("found person "), "{person:?}");
         let bug = lines(steps::found(&FoundArgs {
@@ -342,6 +343,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
             body_file: body,
             bug_of: Some("s1".to_owned()),
             holds: None,
+            ..FoundArgs::default()
         }));
         assert!(bug[0].starts_with("found bug "), "{bug:?}");
 

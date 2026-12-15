@@ -12,11 +12,13 @@ mod bindings;
 mod checkpoint;
 mod cleaning;
 mod clone;
+mod finding;
 mod gating;
 mod landing;
 mod locks;
 mod looping;
 mod record_session;
+mod reports;
 mod reviewers;
 mod round_files;
 mod rows;
@@ -134,6 +136,9 @@ pub enum ImplementEpicCommand {
     /// Record a skill step's hand-back (section 12).
     #[command(name = "skill-record")]
     SkillRecord(StepOnlyArgs),
+    /// Gather a skill step's reports into `reports.md`; wait for targets,
+    /// move an answered report aside, or record a relayed one (#9205).
+    Reports(ReportsArgs),
     /// The session agent's watcher wait (section 13).
     Watch(WatchArgs),
     /// File what a run found and make it a step (section 14).
@@ -209,6 +214,26 @@ pub struct ReviewersArgs {
     /// Also append each line to `<run>/reviewers.log` with its UTC time.
     #[arg(long)]
     run: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct ReportsArgs {
+    /// The skill step's directory, holding `reports/` and `reports.md`.
+    #[arg(long)]
+    step_dir: PathBuf,
+    /// Gather until each target has a report, at most `AWAIT_SECONDS`:
+    /// targets comma-separated, or `none`.
+    #[arg(long, conflicts_with_all = ["answered", "relayed"])]
+    wait: Option<String>,
+    /// Gather, then move this target's report aside before it is answered.
+    #[arg(long, conflicts_with = "relayed")]
+    answered: Option<String>,
+    /// Record the report of this target that came by message, from `--file`.
+    #[arg(long, requires = "file")]
+    relayed: Option<String>,
+    /// The relayed report's file.
+    #[arg(long, requires = "relayed")]
+    file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -523,14 +548,14 @@ pub struct WatchArgs {
     transcripts: Option<PathBuf>,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct FoundArgs {
     #[arg(long)]
     run: PathBuf,
     /// bug, work, or person.
     #[arg(long)]
     kind: String,
-    /// The step it was found in.
+    /// The step it was found in; under protocol 2 also `-` for none.
     #[arg(long)]
     step: String,
     #[arg(long)]
@@ -539,9 +564,30 @@ pub struct FoundArgs {
     title: String,
     #[arg(long)]
     body_file: PathBuf,
-    /// The merged step it is a bug of.
+    /// The merged step it is a bug of (protocol 1).
     #[arg(long)]
     bug_of: Option<String>,
+    /// Protocol 2, required: the merged step it is a bug of, or `none`.
+    #[arg(long)]
+    against: Option<String>,
+    /// Protocol 2: labels for a new issue, comma-separated (`bug` is added
+    /// once for a bug).
+    #[arg(long)]
+    labels: Option<String>,
+    /// Protocol 2: the new step's name, else `b<n>`, `w<n>` or `p<n>`.
+    #[arg(long)]
+    name: Option<String>,
+    /// Protocol 2: the new step's `blocked_by`, comma-separated steps, each
+    /// may be `<step>:agreed`.
+    #[arg(long)]
+    blocked_by: Option<String>,
+    /// Protocol 2: the new step's `merge_after`, as `--blocked-by`.
+    #[arg(long)]
+    merge_after: Option<String>,
+    /// Protocol 2: comment on this issue number of `--project`, open and with
+    /// exactly `--title`; no title search is made.
+    #[arg(long)]
+    issue: Option<u64>,
     /// Steps a person step holds.
     #[arg(long)]
     holds: Option<String>,
@@ -793,6 +839,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::ReformatRecord(args) => scripted::reformat_record(&args),
         C::Chore(args) => scripted::chore(&args),
         C::SkillRecord(args) => steps::skill_record(&args),
+        C::Reports(args) => reports::reports(&args),
         C::Watch(args) => watching::watch(&args),
         C::Found(args) => steps::found(&args),
         C::Move(args) => steps::move_out(&args),

@@ -1656,6 +1656,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "skill-record",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-reports",
+        "implement-epic",
+        "reports",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-watch",
         "implement-epic",
         "watch",
