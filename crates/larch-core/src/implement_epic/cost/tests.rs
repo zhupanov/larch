@@ -407,7 +407,7 @@ mod agent_rows_tests {
     #[test]
     fn a_synthetic_line_is_no_request() {
         let text = line(&json!({"id": "s"}), "<synthetic>", &context(0));
-        assert!(v2(&text).requests.is_empty());
+        assert_eq!(v2(&text).requests.len(), 0);
         let rows = price_agents(
             &[AgentFile {
                 id: "agent-x".to_owned(),
