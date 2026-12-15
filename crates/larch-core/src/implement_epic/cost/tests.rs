@@ -918,3 +918,63 @@ mod session_tests {
         assert_eq!(parse_recorded_late_line("recorded-late soon"), None);
     }
 }
+
+#[cfg(test)]
+mod tripwire_tests {
+    use super::super::*;
+
+    fn owned(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_loop_line_follows_spend_and_moves_no_average() {
+        let mut lines = owned(&["spend 10.00", "finished 0 -", "tripwire 20.00 ok"]);
+        add_loop_line(&mut lines, 50_u128);
+        assert_eq!(lines[0], "spend 10.00");
+        assert!(lines[1].starts_with("loop "), "{lines:?}");
+        assert_eq!(lines[2], "finished 0 -");
+    }
+
+    #[test]
+    fn a_trip_is_kept_as_one_line() {
+        let lines = owned(&[
+            "spend 75.00",
+            "finished 3 25.00",
+            "tripwire 20.00 tripped finished 25.00",
+        ]);
+        assert_eq!(
+            kept_trip_line(&lines).as_deref(),
+            Some("tripped 20.00 finished 25.00")
+        );
+        assert_eq!(kept_trip_line(&owned(&["tripwire 20.00 ok"])), None);
+        assert_eq!(
+            unpriced_trip_line("no price for x\nmore"),
+            "tripped - unpriced: no price for x"
+        );
+    }
+
+    #[test]
+    fn rejudge_reads_the_averages_at_a_new_limit() {
+        let lines = owned(&[
+            "spend 75.00",
+            "finished 3 25.00",
+            "started 3 25.00",
+            "skills 0 0.00",
+            "tripwire 20.00 tripped finished 25.00",
+        ]);
+        let trip = rejudge(&lines, 4_000).expect("averages");
+        assert!(!trip.tripped);
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 40.00 ok")
+        );
+        assert_eq!(trip.lines.len(), 5);
+        let trip = rejudge(&lines, 2_400).expect("averages");
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 24.00 tripped finished 25.00")
+        );
+        assert!(rejudge(&owned(&["tripwire - unpriced x"]), 100).is_none());
+    }
+}

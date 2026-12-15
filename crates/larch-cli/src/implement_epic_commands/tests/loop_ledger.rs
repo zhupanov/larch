@@ -937,7 +937,9 @@ mod loop_ledger_tests {
                 session_with(&looped, n, verdict, &rows);
                 let printed = looped.end();
                 assert_eq!(printed[0], format!("stop\t{verdict}\ta reason"));
-                assert_eq!(printed.len(), 2, "{printed:?}");
+                // A tripwire stop adds its `tripped` and `raise` lines (#9155).
+                let lines = if verdict == "tripwire" { 4 } else { 2 };
+                assert_eq!(printed.len(), lines, "{printed:?}");
                 let asked = file(&looped.dir(), "asked.tsv");
                 assert_eq!(asked.lines().count(), 3, "{asked}");
                 assert!(!asked.contains("o/r#5"), "{asked}");
@@ -1186,5 +1188,204 @@ mod loop_ledger_tests {
         }));
         assert_eq!(settled, ["settled q1"]);
         assert!(file(&run, "log.md").ends_with(" answer: q1: go\n"));
+    }
+
+    // ---- The operator's tripwire limit (#9155) ------------------------------
+
+    fn set_limit(run: &Path, amount: &str) -> Vec<String> {
+        lines(crate::implement_epic_commands::watching::tripwire_verb(
+            &crate::implement_epic_commands::TripwireArgs {
+                run: run.to_path_buf(),
+                set: Some(amount.to_owned()),
+            },
+        ))
+    }
+
+    /// `loop-end` with the plugin root `root`.
+    fn end_at(looped: &Loop, root: &Path) -> Vec<String> {
+        let pid = std::process::id().to_string();
+        let root = root.display().to_string();
+        end_loop(
+            &looped.dir(),
+            &|name| match name {
+                "LARCH_IMPLEMENT_EPIC_LOOP_PID" => Some(pid.clone()),
+                "CLAUDE_PLUGIN_ROOT" => Some(root.clone()),
+                _ => None,
+            },
+            &Pace::fake(0),
+        )
+        .expect("loop-end")
+    }
+
+    /// Acceptance 3 and 5: a limit set in a session reaches the loop's next
+    /// session, in its line and its brief, until the loop ends `done`.
+    #[test]
+    fn a_set_limit_holds_for_the_loop_until_done() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            fs::write(
+                looped
+                    .root
+                    .path()
+                    .join("skills/implement-epic/references/v2/session.md"),
+                "Session {{session}}. Tripwire: {{tripwire}}.\n",
+            )
+            .expect("v2");
+            let printed = looped.start();
+            assert_eq!(value(&printed, "tripwire"), "none");
+            let at = printed
+                .iter()
+                .position(|line| line.starts_with("tripwire\t"))
+                .expect("tripwire line");
+            assert!(printed[at - 1].starts_with("limit\t"), "{printed:?}");
+            assert!(printed[at + 1].starts_with("skill\t"), "{printed:?}");
+            let run = looped.run(1, value(&printed, "id"));
+            let kept = looped.dir().join("tripwire");
+            assert_eq!(
+                set_limit(&run, "40"),
+                [format!("limit 40.00 set {}", kept.display())]
+            );
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "tripwire", &run, &file.display().to_string(), "none");
+            looped.end();
+
+            let printed = looped.start();
+            assert_eq!(value(&printed, "tripwire"), "40.00");
+            let brief = fs::read_to_string(looped.dir().join("session-2-brief.md")).expect("brief");
+            assert_eq!(brief, "Session 2. Tripwire: 40.00.\n");
+            let run = looped.run(2, value(&printed, "id"));
+            let summary = run.join("summary.md");
+            fs::write(&summary, "All done.\n").expect("summary");
+            looped.hand_back(2, "done", &run, "none", &summary.display().to_string());
+            assert_eq!(looped.end()[0], "done");
+            assert!(!kept.exists());
+            assert_eq!(value(&looped.start(), "tripwire"), "none");
+        }
+    }
+
+    /// Acceptance 7: after a tripwire stop `loop-end` prints the kept trip,
+    /// then a `raise` command whose run path, holding a space and a quote,
+    /// runs as printed.
+    #[test]
+    fn a_tripwire_stop_prints_its_trip_and_a_command_that_runs() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let made = looped.run(1, &id);
+            let run = made.with_file_name("run it's");
+            fs::rename(&made, &run).expect("rename");
+            fs::write(run.join("tripped"), "tripped 20.00 finished 25.00\n").expect("kept");
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "tripwire", &run, &file.display().to_string(), "none");
+            let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root
+            let scripts = root.path().join("scripts");
+            fs::create_dir_all(&scripts).expect("scripts");
+            let script = scripts.join("larch.sh");
+            fs::write(
+                &script,
+                "#!/bin/sh\nfor word in \"$@\"; do printf '%s\\n' \"$word\"; done\n",
+            )
+            .expect("script");
+            fs::set_permissions(
+                &script,
+                <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+            )
+            .expect("mode");
+            let printed = end_at(&looped, root.path());
+            assert_eq!(printed[0], "stop\ttripwire\ta reason");
+            assert_eq!(printed[1], "tripped\t20.00\tfinished\t25.00");
+            assert!(printed[3].starts_with("resume\t"), "{printed:?}");
+            let command = printed[2]
+                .strip_prefix("raise\t")
+                .expect("raise line")
+                .replace("<dollars>", "25");
+            let output = std::process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only shell that runs the printed raise command
+                .arg("-c")
+                .arg(&command)
+                .output()
+                .expect("sh");
+            assert!(output.status.success(), "{command}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                format!(
+                    "implement-epic\ntripwire\n--run\n{}\n--set\n25\n",
+                    run.display()
+                )
+            );
+        }
+    }
+
+    /// Acceptance 8: with no kept trip the run's last lines are read; with
+    /// no run of the session, no `raise` line.
+    #[test]
+    fn a_tripwire_stop_without_a_kept_trip_reads_the_last_lines() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(1, &id);
+            fs::write(
+                run.join("trip-lines"),
+                "spend 30.00\nfinished 3 10.00\nstarted 3 10.00\nskills 0 0.00\ntripwire 20.00 ok\n",
+            )
+            .expect("lines");
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "tripwire", &run, &file.display().to_string(), "none");
+            let printed = looped.end();
+            assert_eq!(
+                printed[1],
+                "tripped\t20.00\tunread: its averages are under the limit, as last priced"
+            );
+            assert!(printed[2].starts_with("raise\t"), "{printed:?}");
+
+            looped.start();
+            let elsewhere = looped.scratch().join("not-a-run");
+            fs::create_dir_all(&elsewhere).expect("dir");
+            let file = elsewhere.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(
+                2,
+                "tripwire",
+                &elsewhere,
+                &file.display().to_string(),
+                "none",
+            );
+            let printed = looped.end();
+            assert_eq!(printed[1], "tripped\t-\tunread: no run of session 2");
+            assert_eq!(printed.len(), 3, "{printed:?}");
+            assert!(printed[2].starts_with("resume\t"), "{printed:?}");
+        }
+    }
+
+    /// Acceptance 12: a protocol-1 loop's tripwire stop prints version 58's
+    /// lines, with no `tripped` or `raise` line.
+    #[test]
+    fn protocol_one_prints_no_tripped_or_raise_line() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            v58_dir(
+                &looped,
+                Some(&v58_handback("tripwire")),
+                false,
+                false,
+                Some("1\n"),
+            );
+            let pid = std::process::id().to_string();
+            let printed = end_loop(
+                &looped.old_dir(),
+                &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
+                &Pace::fake(0),
+            )
+            .expect("loop-end");
+            assert_eq!(
+                printed,
+                [
+                    "stop tripwire w".to_owned(),
+                    format!("resume /implement-epic {}", looped.epic)
+                ]
+            );
+        }
     }
 }

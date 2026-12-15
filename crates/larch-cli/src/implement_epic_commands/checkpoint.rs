@@ -14,7 +14,7 @@ use super::{
     version::Identity,
     watching::{
         EXIT_TRIPWIRE, EXIT_UNPRICED, SessionCosts, driver_transcript, pricing, run_transcript,
-        session_costs, trip_inputs,
+        session_costs,
     },
 };
 use larch_core::implement_epic::{
@@ -26,7 +26,7 @@ use larch_core::implement_epic::{
     cost::{
         CheckpointLine, Pricing, Skills, StepFigures, agent_id, check_note, context_line, dollars4,
         driver::DRIVER_TSV, measure, prices_read_line, render_agents, render_checkpoints,
-        render_drains, render_rows, render_session, thin, transcript_line, tripwire,
+        render_drains, render_rows, render_session, thin, transcript_line,
     },
     draft,
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
@@ -429,6 +429,9 @@ fn costs(
     let (rows, driver, dir, pricing, loop_row) = match price_all(run, settings, transcripts, now) {
         Ok((found, pricing, loop_row)) => (found.rows, found.driver, found.dir, pricing, loop_row),
         Err(why) => {
+            if two {
+                let _ = super::watching::keep_priced(run, &Err(why.clone()));
+            }
             return (
                 String::new(),
                 vec![
@@ -442,14 +445,13 @@ fn costs(
     };
     let mut lines = Vec::new();
     if !late {
-        let trip = tripwire(
-            &rows,
-            &trip_inputs(run),
-            settings.tripwire_cents,
-            settings.tripwire_steps,
-        );
+        let loop_cost = loop_row.as_ref().and_then(LoopRow::row).map(|row| row.cost);
+        let trip = super::watching::judge(run, settings, &rows, loop_cost);
         if trip.tripped {
             exit = EXIT_TRIPWIRE;
+            if two {
+                let _ = super::watching::keep_verdict(run, &trip.lines);
+            }
         }
         lines.extend(trip.lines);
     }

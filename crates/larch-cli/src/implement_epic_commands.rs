@@ -209,6 +209,9 @@ pub enum ImplementEpicCommand {
     FixerCheck(FixerCheckArgs),
     /// Price the session and check the tripwire (section 16).
     Price(PriceArgs),
+    /// Protocol 2: set the run's tripwire limit, kept for its loop, or read
+    /// the last pricing's tripwire lines (#9155).
+    Tripwire(TripwireArgs),
     /// Write the run's state into the epic and sync its children (section 17).
     Checkpoint(CheckpointArgs),
     /// Record a session that ended without its last checkpoint from its
@@ -711,6 +714,10 @@ pub struct WatchArgs {
     /// The Claude Code session directory holding `subagents/`.
     #[arg(long)]
     transcripts: Option<PathBuf>,
+    /// Protocol 2: a wait while winding down, which ends neither on a trip
+    /// nor on an unpriced session.
+    #[arg(long)]
+    tripped: bool,
 }
 
 #[derive(Args, Default)]
@@ -850,6 +857,15 @@ pub struct PriceArgs {
     /// Print the date the prices were read, and nothing else.
     #[arg(long)]
     date: bool,
+}
+
+#[derive(Args)]
+pub struct TripwireArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The new limit in dollars a step.
+    #[arg(long)]
+    set: Option<String>,
 }
 
 #[derive(Args)]
@@ -1049,6 +1065,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::AwaitFile(args) => fixing::await_file(&args),
         C::FixerCheck(args) => fixing::fixer_check(&args),
         C::Price(args) => watching::price(&args),
+        C::Tripwire(args) => watching::tripwire_verb(&args),
         C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
         C::RecordSession(args) => record_session::record_session(&args),
         C::Sync(args) => checkpoint::sync_verb(&args),
