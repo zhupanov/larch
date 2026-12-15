@@ -527,11 +527,7 @@ pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
         super::write_atomic(&kept, &amount)?;
         line = format!("{line} {}", kept.display());
     }
-    match fs::remove_file(run.path("tripped")) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("{}: {error}", run.path("tripped").display())),
-    }
+    larch_adapters::remove_file_if_present(&run.path("tripped"))?;
     let mut lines = vec![line];
     let Some(trip) = rejudge(&last, cents) else {
         return Ok(Outcome::ok(lines));

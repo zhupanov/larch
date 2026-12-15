@@ -1301,7 +1301,7 @@ mod loop_ledger_tests {
                 .strip_prefix("raise\t")
                 .expect("raise line")
                 .replace("<dollars>", "25");
-            let output = std::process::Command::new("/bin/sh")
+            let output = std::process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only shell that runs the printed raise command
                 .arg("-c")
                 .arg(&command)
                 .output()
