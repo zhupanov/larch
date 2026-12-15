@@ -111,6 +111,10 @@ fn comment_view(comment: &Value) -> Comment {
             .to_owned(),
         trusted: TRUSTED_ASSOCIATIONS.contains(&text(comment, "author_association").as_str()),
         body: text(comment, "body"),
+        created_at: text(comment, "created_at"),
+        // An issue's comments route holds people's comments only; its
+        // events are another route.
+        system: false,
     }
 }
 
@@ -718,8 +722,26 @@ impl<'a> GitHubRunForge<'a> {
         self.json(Method::Get, route, None).await
     }
 
-    /// Read every page of a list route (`per_page=100`).
+    /// Read every page of a list route (`per_page=100`), at most `PAGES`.
     async fn pages(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
+        Ok(self.paged(route, key).await?.0)
+    }
+
+    /// [`Self::pages`], refusing a list the page limit would cut: one whose
+    /// last page read, page `PAGES`, is full.
+    async fn pages_complete(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
+        let (items, cut) = self.paged(route, key).await?;
+        if cut {
+            return Err(failure(
+                FailureKind::Other,
+                format!("{route} holds more than {} rows", PAGES * 100),
+            ));
+        }
+        Ok(items)
+    }
+
+    /// The rows of up to `PAGES` pages, and whether the last was full.
+    async fn paged(&self, route: &str, key: Option<&str>) -> Result<(Vec<Value>, bool), Failure> {
         let separator = if route.contains('?') { '&' } else { '?' };
         let mut items = Vec::new();
         for page in 1..=PAGES {
@@ -731,10 +753,10 @@ impl<'a> GitHubRunForge<'a> {
             let full = batch.len() == 100;
             items.extend(batch);
             if !full {
-                break;
+                return Ok((items, false));
             }
         }
-        Ok(items)
+        Ok((items, true))
     }
 
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value, Failure> {
@@ -886,6 +908,14 @@ impl<'a> GitHubRunForge<'a> {
             .get(&route(&repository, &format!("compare/{base}...{head}")))
             .await
             .ok();
+        // The compare is of `head` itself, so its merge base is that head's.
+        let merge_base = compare.as_ref().and_then(|compare| {
+            compare
+                .pointer("/merge_base_commit/sha")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+        let merge_base_head = merge_base.as_ref().map(|_| head.clone());
         Ok((
             ChangeRequest {
                 reference: reference.to_owned(),
@@ -919,12 +949,10 @@ impl<'a> GitHubRunForge<'a> {
                         .is_some_and(|behind| behind > 0),
                 ),
                 queue,
-                merge_base: compare.and_then(|compare| {
-                    compare
-                        .pointer("/merge_base_commit/sha")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                }),
+                merge_base,
+                merge_base_head,
+                title: text(&value, "title"),
+                description: text(&value, "body"),
                 squash: None,
                 squash_on_merge: None,
                 checking: false,
@@ -1453,8 +1481,9 @@ impl GitHubRunForge<'_> {
 
     async fn comments(&self, target: &str) -> Result<Vec<Comment>, Failure> {
         let (repository, number) = parts(target)?;
+        // Comments come oldest first: a cut list would lose the newest.
         let comments = self
-            .pages(
+            .pages_complete(
                 &route(&repository, &format!("issues/{number}/comments")),
                 None,
             )

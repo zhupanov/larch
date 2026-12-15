@@ -28,6 +28,8 @@ mod audit_tests {
             author: if trusted { "run" } else { "stranger" }.to_owned(),
             trusted,
             body: body.to_owned(),
+            created_at: String::new(),
+            system: false,
         }
     }
 

@@ -98,6 +98,8 @@ mod audit_implement_epic_tests {
                 author: if trusted { "runner" } else { "stranger" }.to_owned(),
                 trusted,
                 body: body.to_owned(),
+                created_at: String::new(),
+                system: false,
             };
             self.forge
                 .state()
@@ -433,12 +435,16 @@ mod audit_implement_epic_tests {
                         author: "runner".to_owned(),
                         trusted: true,
                         body: good,
+                        created_at: String::new(),
+                        system: false,
                     },
                     Comment {
                         id: "r2".to_owned(),
                         author: "stranger".to_owned(),
                         trusted: false,
                         body: bad,
+                        created_at: String::new(),
+                        system: false,
                     },
                 ]);
                 drop(state);

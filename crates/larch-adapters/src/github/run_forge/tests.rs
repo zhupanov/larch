@@ -424,6 +424,7 @@ mod github_run_forge_tests {
                         "labels": [], "html_url": "u"
                     }).to_string()),
                     ("GET", "/repos/o/r/pulls/7") => (200, json!({
+                        "title": "Fix it", "body": "Why.",
                         "state": "open", "merged": false, "head": {"sha": "abc1234", "ref": "b", "repo": null},
                         "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
                     }).to_string()),
@@ -501,6 +502,15 @@ mod github_run_forge_tests {
             "the base is ahead of the head"
         );
         assert_eq!(change.merge_base.as_deref(), Some("base123"));
+        assert_eq!(
+            change.merge_base_head.as_deref(),
+            Some("abc1234"),
+            "the compare is of the head read"
+        );
+        assert_eq!(
+            (change.title.as_str(), change.description.as_str()),
+            ("Fix it", "Why.")
+        );
         assert_eq!(
             change.source_project, None,
             "a deleted fork's source is unknown, not the target"
@@ -886,6 +896,11 @@ mod github_run_forge_tests {
                     async move {
                         let method = request.method().as_str().to_owned();
                         let path = request.uri().path().to_owned();
+                        // An answer whose path holds a query is for that query alone.
+                        let full = request
+                            .uri()
+                            .path_and_query()
+                            .map_or_else(|| path.clone(), |full| full.as_str().to_owned());
                         let body = request.into_body().collect().await.map_or_else(
                             |_| String::new(),
                             |body| String::from_utf8_lossy(&body.to_bytes()).into_owned(),
@@ -896,7 +911,7 @@ mod github_run_forge_tests {
                         let mut answers = answers.lock().expect("answers");
                         let (status, body) = answers
                             .iter()
-                            .position(|(m, p, _, _)| *m == method && *p == path)
+                            .position(|(m, p, _, _)| *m == method && (*p == path || *p == full))
                             .map_or_else(
                                 || (404, json!({})),
                                 |index| {
@@ -1178,6 +1193,89 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn an_issues_comments_are_read_over_every_page_oldest_first() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comments_over_pages());
+    }
+
+    fn comment_rows(first: u64, count: u64) -> Value {
+        Value::Array(
+            (first..first + count)
+                .map(|id| {
+                    json!({
+                        "id": id, "body": format!("c{id}"), "author_association": "NONE",
+                        "created_at": format!("2026-12-01T10:00:{:02}Z", id % 60),
+                        "user": {"login": "ann"},
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    async fn comments_over_pages() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, _) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=1",
+                200,
+                comment_rows(1, 100),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=2",
+                200,
+                comment_rows(101, 1),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let comments = forge.comments("o/r#5").await.expect("comments");
+        assert_eq!(comments.len(), 101, "both pages are read");
+        assert!(
+            comments
+                .iter()
+                .zip(1..)
+                .all(|(comment, id)| comment.id == id.to_string()
+                    && comment.body == format!("c{id}")
+                    && !comment.system),
+            "in the forge's order, oldest first"
+        );
+        assert_eq!(
+            (
+                comments[100].author.as_str(),
+                comments[100].created_at.as_str()
+            ),
+            ("ann", "2026-12-01T10:00:41Z")
+        );
+    }
+
+    #[test]
+    fn a_comment_list_the_page_limit_would_cut_is_refused() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comments_past_the_page_limit());
+    }
+
+    /// Ten full pages: the page limit would cut the newest comments.
+    async fn comments_past_the_page_limit() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let route = "/repos/o/r/issues/5/comments";
+        let (service, log) = scripted(
+            (0..10)
+                .map(|page| ("GET", route, 200, comment_rows(page * 100 + 1, 100)))
+                .collect(),
+        );
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let refused = forge
+            .comments("o/r#5")
+            .await
+            .expect_err("a cut list is refused");
+        assert!(refused.detail.contains("more than 1000"), "{refused}");
+        assert_eq!(log.lock().expect("log").len(), 10);
+    }
+
+    #[test]
     fn a_comment_is_read_and_deleted_by_id_on_the_epic_only() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
@@ -1189,6 +1287,7 @@ mod github_run_forge_tests {
         let comment = |issue: u64| {
             json!({
                 "id": 41, "body": "part", "author_association": "MEMBER",
+                "created_at": "2026-12-01T10:00:00Z",
                 "user": {"login": "run-bot"},
                 "issue_url": format!("https://api.github.com/repos/o/r/issues/{issue}"),
             })
@@ -1224,6 +1323,10 @@ mod github_run_forge_tests {
                 read.body.as_str()
             ),
             ("41", "run-bot", true, "part")
+        );
+        assert_eq!(
+            (read.created_at.as_str(), read.system),
+            ("2026-12-01T10:00:00Z", false)
         );
         assert_eq!(
             forge.read_comment("o/r#7", "41").await,

@@ -225,10 +225,29 @@ impl Stops for Signals {
 /// Set when a signal asks a protocol-2 `loop-start` to stop.
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
+/// Catch `TERM`, `INT` and `HUP` from here on, inside a runtime: the future
+/// ends when one arrives. `None` when they cannot be caught.
+pub(super) fn stop_signals() -> Option<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::hangup()),
+    ) else {
+        return None;
+    };
+    Some(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    })
+}
+
 /// Catch `TERM`, `INT` and `HUP` from here on, so a `loop-start` holding the
 /// loop's lock puts it back before it ends.
 fn watch_stops() -> Result<(), String> {
-    use tokio::signal::unix::{SignalKind, signal};
     let (ready, registered) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let Ok(runtime) = LarchRuntime::current_thread() else {
@@ -236,20 +255,12 @@ fn watch_stops() -> Result<(), String> {
             return;
         };
         runtime.block_on(async move {
-            let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup)) = (
-                signal(SignalKind::terminate()),
-                signal(SignalKind::interrupt()),
-                signal(SignalKind::hangup()),
-            ) else {
+            let Some(stop) = stop_signals() else {
                 let _ = ready.send(false);
                 return;
             };
             let _ = ready.send(true);
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-                _ = hangup.recv() => {}
-            }
+            stop.await;
             STOPPED.store(true, Ordering::SeqCst);
         });
     });

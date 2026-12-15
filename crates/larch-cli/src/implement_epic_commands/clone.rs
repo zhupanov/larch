@@ -26,6 +26,7 @@ use larch_core::{
 };
 use std::{
     io::ErrorKind,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -157,14 +158,17 @@ pub fn claim(clones: &Path, step: &str) -> Result<(PathBuf, String), String> {
 }
 
 /// Git in one directory, through larch's git layer.
-struct Git {
+pub(super) struct Git {
     dir: PathBuf,
     runner: TokioProcessRunner,
-    cancellation: Cancellation,
+    pub(super) cancellation: Cancellation,
+    /// Most bytes of a command's output kept; the git layer's own default
+    /// when `None`.
+    output_limit: Option<NonZeroUsize>,
 }
 
 /// A git refusal with git's last line quoted.
-fn failed(what: &str, error: &GitCliError) -> String {
+pub(super) fn failed(what: &str, error: &GitCliError) -> String {
     let last = match error {
         GitCliError::Failed(result) => result
             .safe_stderr()
@@ -180,18 +184,28 @@ fn failed(what: &str, error: &GitCliError) -> String {
 }
 
 impl Git {
-    fn new(dir: &Path) -> Self {
+    pub(super) fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_path_buf(),
             runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
             cancellation: Cancellation::new(),
+            output_limit: None,
         }
     }
 
-    fn cli(&self) -> Result<GitCli<'_, TokioProcessRunner>, String> {
-        let policy = GitCliPolicy::new(&self.dir)
+    /// Keep at most `limit` bytes of a command's output.
+    pub(super) const fn with_output_limit(mut self, limit: NonZeroUsize) -> Self {
+        self.output_limit = Some(limit);
+        self
+    }
+
+    pub(super) fn cli(&self) -> Result<GitCli<'_, TokioProcessRunner>, String> {
+        let mut policy = GitCliPolicy::new(&self.dir)
             .map_err(|error| error.to_string())?
             .with_timeout(GIT_TIMEOUT);
+        if let Some(limit) = self.output_limit {
+            policy = policy.with_output_limit(limit);
+        }
         Ok(GitCli::new(&self.runner, policy))
     }
 
@@ -276,6 +290,6 @@ impl Git {
     }
 }
 
-fn git_ref(name: &str) -> Result<GitRef, String> {
+pub(super) fn git_ref(name: &str) -> Result<GitRef, String> {
     GitRef::new(name).map_err(|error| format!("`{name}`: {error}"))
 }

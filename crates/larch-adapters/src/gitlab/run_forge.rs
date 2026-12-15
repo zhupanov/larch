@@ -726,6 +726,8 @@ impl<'a> GitLabRunForge<'a> {
                     id: note.id,
                     author: note.author,
                     body: note.body,
+                    created_at: String::new(),
+                    system: false,
                 })
                 .collect());
         }
@@ -748,6 +750,8 @@ impl<'a> GitLabRunForge<'a> {
                 author: note.author.username,
                 trusted,
                 body: note.body,
+                created_at: note.created_at,
+                system: false,
             });
         }
         Ok(comments)
@@ -1195,6 +1199,12 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         mergeable: mergeability(&request.detailed_merge_status),
         queue: false,
         merge_base: request.base_sha().map(str::to_owned),
+        merge_base_head: request
+            .diff_refs
+            .as_ref()
+            .and_then(|refs| refs.head_sha.clone()),
+        title: request.title.clone(),
+        description: request.description.clone().unwrap_or_default(),
         squash: request.squash,
         squash_on_merge: request.squash_on_merge,
         checking: request.detailed_merge_status.class()

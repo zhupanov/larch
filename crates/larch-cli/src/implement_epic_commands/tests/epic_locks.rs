@@ -153,6 +153,8 @@ mod epic_locks_tests {
                     "{}\n```text\nrow\n```\n",
                     blocks::comment_marker("costs", key, 1)
                 ),
+                created_at: String::new(),
+                system: false,
             });
     }
 

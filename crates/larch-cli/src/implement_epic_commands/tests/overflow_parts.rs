@@ -734,6 +734,8 @@ mod overflow_parts_tests {
                     "{}\nnot ours\n```text\nx\n```\n",
                     parts::part_marker("state", 1, 1)
                 ),
+                created_at: String::new(),
+                system: false,
             });
 
         world

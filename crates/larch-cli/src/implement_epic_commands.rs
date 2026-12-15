@@ -26,6 +26,7 @@ mod record_session;
 mod recording;
 mod replying;
 mod reports;
+mod review_cli;
 mod reviewers;
 mod round_files;
 mod rows;
@@ -145,6 +146,9 @@ pub enum ImplementEpicCommand {
     Settle(SettleArgs),
     /// Make a fresh clone of a step for one agent (#9169).
     Clone(CloneArgs),
+    /// Stage a step for one reviewer call and call it (#9179).
+    #[command(name = "review-cli")]
+    ReviewCli(ReviewCliArgs),
     /// Wait for CI on one commit (section 9.1).
     #[command(name = "ci-wait")]
     CiWait(CiWaitArgs),
@@ -677,6 +681,61 @@ pub struct CloneArgs {
     branch: Option<String>,
 }
 
+/// `review-cli`'s options, every one checked by the command itself so a
+/// malformed or missing one is a refusal (exit 1), never clap's exit 2.
+#[derive(Args, Clone, Debug, Default)]
+pub struct ReviewCliArgs {
+    #[arg(long)]
+    run: Option<PathBuf>,
+    #[arg(long)]
+    step: Option<String>,
+    /// The reviewer: codex, cursor, opus or fable.
+    #[arg(long)]
+    cli: Option<String>,
+    /// review, discuss or check.
+    #[arg(long)]
+    role: Option<String>,
+    /// The filled-in brief, staged as brief.md.
+    #[arg(long)]
+    brief: Option<PathBuf>,
+    /// The reviewer's own clone, with every PR branch of the step.
+    #[arg(long)]
+    clone: Option<PathBuf>,
+    /// `<n>` for a review or check, `<n>-<k>` (k 1 or 2) for a vote.
+    #[arg(long)]
+    round: Option<String>,
+    /// 1, or 2 for the one retry.
+    #[arg(long)]
+    attempt: Option<String>,
+    /// The step's PRs in order, lowest of a stack first, comma-separated.
+    #[arg(long)]
+    prs: Option<String>,
+    /// A check's findings file.
+    #[arg(long)]
+    findings: Option<PathBuf>,
+    /// A check's answers file.
+    #[arg(long)]
+    answers: Option<PathBuf>,
+    /// A check's heads the fix started from, one per PR, `-` for a merged PR.
+    #[arg(long)]
+    before: Option<String>,
+    /// The findings a check is limited to, comma-separated.
+    #[arg(long)]
+    only: Option<String>,
+    /// The reviewer whose findings a substitute (`--cli`) checks.
+    #[arg(long = "for")]
+    for_cli: Option<String>,
+    /// A vote's discussion thread.
+    #[arg(long)]
+    thread: Option<PathBuf>,
+    /// The only paths the diffs and fix patches hold, comma-separated.
+    #[arg(long)]
+    paths: Option<String>,
+    /// The PR the reviewer's file is posted on.
+    #[arg(long)]
+    post: Option<String>,
+}
+
 #[derive(Args)]
 pub struct CiWaitArgs {
     #[arg(long)]
@@ -1062,6 +1121,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::RoundCount(args) => round_files::round_count(&args),
         C::Settle(args) => steps::settle(&args),
         C::Clone(args) => clone::clone_verb(&args),
+        C::ReviewCli(args) => review_cli::review_cli_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),
