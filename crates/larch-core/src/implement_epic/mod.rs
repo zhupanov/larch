@@ -33,6 +33,7 @@
 //! * [`waiting`]: the waiting list and questions (section 21).
 //! * [`timeline`]: the log's phases, the fixed forms of their texts and
 //!   notes, and the timeline comment's reader (#9154).
+//! * [`settle`]: protocol 2's triage and the tally of its votes (#9185).
 //! * [`settings`]: the configuration (section 22).
 //! * [`audit`]: `/audit-implement-epic`, which reads every session's comments
 //!   back and reports how the runs went (#9128).
@@ -67,6 +68,7 @@ pub mod rounds;
 pub mod rows;
 pub mod scheduler;
 pub mod settings;
+pub mod settle;
 pub mod skill_step;
 pub mod sync;
 pub mod table;

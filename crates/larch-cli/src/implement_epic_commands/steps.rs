@@ -3,8 +3,8 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SplitArgs,
-    StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SettleArgs,
+    SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     finding, read_file,
 };
@@ -12,9 +12,13 @@ use larch_core::implement_epic::{
     blocks, brief, chore, draft,
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
-    handback::{Verdict, WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
-    ops::{ChildStatus, Op, add_step, apply, set_field, shared_status},
-    reports, risk, rounds, scheduler, skill_step,
+    handback::{
+        OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, parse_owner,
+        record_owner,
+        v2::{OwnerHandbackV2, parse_owner_v2, record_owner_v2},
+    },
+    ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
+    reports, risk, rounds, scheduler, settle as tally, skill_step,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
         project_of, reference_parts, reference_step,
@@ -199,19 +203,44 @@ async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb
     let mut table = run.table()?;
     let mut lists = run.lists();
     let effect = apply(&mut table, &mut lists, name, &Op::Done(why.to_owned()))?;
-    let note = format!("done with no PR: {why}");
+    note_once(run, name, &format!("done with no PR: {why}"))?;
+    run.save_table(&table)?;
+    run.save_lists(&lists)?;
+    let mut lines = vec![format!("step {name} {}", StepState::Done)];
+    lines.extend(done_child(forge, name, why, effect).await?);
+    Ok(Outcome::ok(lines))
+}
+
+/// Log `note` in the step's log unless a note with that text is there.
+///
+/// # Errors
+/// Names the log that could not be written.
+fn note_once(run: &Run, name: &str, note: &str) -> Result<(), String> {
     let log = fs::read_to_string(run.step_dir(name)?.join("log.md")).unwrap_or_default();
     if !log
         .lines()
         .any(|line| line.ends_with(&format!(" note: {note}")))
     {
-        run.log(name, &waiting::log_line(&utc_now(), "note", &note))?;
+        run.log(name, &waiting::log_line(&utc_now(), "note", note))?;
     }
-    run.save_table(&table)?;
-    run.save_lists(&lists)?;
-    let mut lines = vec![format!("step {name} {}", StepState::Done)];
+    Ok(())
+}
+
+/// The child issue of a step moved `done` with no PR: its status, its
+/// comment unless posted already, and its close once every step sharing it
+/// is finished.
+///
+/// # Errors
+/// Fails on a forge error posting the comment.
+async fn done_child(
+    forge: &dyn RunForge,
+    name: &str,
+    why: &str,
+    effect: Effect,
+) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
     let Some((issue, status)) = effect.child else {
-        return Ok(Outcome::ok(lines));
+        return Ok(lines);
     };
     if !status.is_closed() {
         lines.push(write_status(forge, &issue, status).await);
@@ -224,7 +253,7 @@ async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb
         lines.push(write_status(forge, &issue, status).await);
     }
     lines.extend(effect.kept);
-    Ok(Outcome::ok(lines))
+    Ok(lines)
 }
 
 /// Read the epic and its children.
@@ -709,7 +738,6 @@ fn next_phase_start(
 ///
 /// # Errors
 /// Names the file that could not be written or removed.
-#[cfg_attr(not(test), allow(dead_code))] // the hand-back leaf (#9172) calls it from `record`
 pub fn keep_next_phase(
     dir: &Path,
     verdict: Verdict,
@@ -788,21 +816,29 @@ pub fn deadline(args: &DeadlineArgs) -> Verb {
     )]))
 }
 
+/// `record`: the owner's hand-back in the form of the run's protocol, checked
+/// whole before anything changes.
 pub fn record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let dir = run.step_dir(&args.step)?;
     let text = read_file(&dir.join("handback.md"))?;
-    let handback = parse_owner(&text, &args.step)?;
+    let (handback, v2) = if run.protocol()? == 2 {
+        let v2 = parse_owner_v2(&text, &args.step)?;
+        (v2.owner.clone(), Some(v2))
+    } else {
+        (parse_owner(&text, &args.step)?, None)
+    };
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        record_handback(forge, &run, &handback, &dir).await
+        record_handback(forge, &run, &handback, v2.as_ref(), &dir).await
     })
 }
 
 async fn record_handback(
     forge: &dyn RunForge,
     run: &Run,
-    handback: &larch_core::implement_epic::handback::OwnerHandback,
+    handback: &OwnerHandback,
+    v2: Option<&OwnerHandbackV2>,
     dir: &Path,
 ) -> Verb {
     let mut table = run.table()?;
@@ -820,7 +856,13 @@ async fn record_handback(
             return Err(format!("{pr} is not merged"));
         }
     }
-    let recorded = record_owner(&mut table, &mut lists, handback, &utc_now())?;
+    let recorded = match v2 {
+        Some(v2) => record_owner_v2(&mut table, &mut lists, v2, &utc_now())?,
+        None => record_owner(&mut table, &mut lists, handback, &utc_now())?,
+    };
+    if let Some((why, _)) = &recorded.done {
+        note_once(run, &handback.step, &format!("done with no PR: {why}"))?;
+    }
     if let Some(row) = &recorded.approval {
         let added = waiting::add(
             &mut rows,
@@ -839,7 +881,21 @@ async fn record_handback(
     mark_handed_back(run, dir)?;
     let _ = fs::remove_file(dir.join("deadline"));
     let _ = fs::remove_file(dir.join("fix-round"));
+    if let Some(v2) = v2 {
+        keep_next_phase(dir, handback.verdict, v2.next.as_ref())?;
+        if let (Verdict::More, Some(left)) = (handback.verdict, &v2.left) {
+            note_once(
+                run,
+                &handback.step,
+                &format!("left ignored on a more, its next carrying the work left: {left}"),
+            )?;
+        }
+    }
     let mut lines = recorded.lines;
+    if let Some((why, effect)) = recorded.done {
+        let child = done_child(forge, &handback.step, &why, effect).await?;
+        lines.splice(0..0, child);
+    }
     if let (Some(pr), Some(issue)) = (&recorded.already_done, &issue) {
         let change = forge
             .read_change(pr)
@@ -909,6 +965,24 @@ pub fn round(dir: &Path) -> Verb {
     Ok(Outcome::ok(vec![
         rounds::next_round(names.iter().map(String::as_str)).to_string(),
     ]))
+}
+
+/// `settle` (#9185): read the round's triage, findings and vote files in
+/// one scan of the step directory, then tally them.
+pub fn settle(args: &SettleArgs) -> Verb {
+    let mut files = BTreeMap::new();
+    for entry in
+        fs::read_dir(&args.dir).map_err(|error| format!("{}: {error}", args.dir.display()))?
+    {
+        let entry = entry.map_err(|error| format!("{}: {error}", args.dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if tally::reads(&name) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            files.insert(name, read_file(&entry.path())?);
+        }
+    }
+    tally::settle(args.round, &files)
+        .map(Outcome::ok)
+        .map_err(|faults| faults.join("; "))
 }
 
 fn first_pr(run: &Run, step: &str) -> Result<String, String> {
