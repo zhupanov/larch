@@ -106,7 +106,7 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         run.write("session", &format!("{} {key}\n", args.session))?;
         write_protocol(&run, args.protocol, transcript.as_deref(), &body)?;
         if args.loop_dir.is_some() {
-            run.write("epic.md", &view.body)?;
+            run.write("epic.md", &body)?;
         }
         let mut lines = vec![
             format!("run {}", dir.display()),
@@ -881,9 +881,9 @@ async fn write_tries(
         // Every checkpoint composes from the unfolded body, then folds.
         let unfolded = parts::unfold(forge, epic, &before).await?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
-        let (body, changes, notes) =
+        let (composed, changes, notes) =
             compose_body(forge, run, &unfolded, epic_closed || !open, Some(writer)).await?;
-        let plan = parts::plan_fold(&body, forge.kind())?;
+        let plan = parts::plan_fold(&composed, forge.kind())?;
         let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
         let body = plan.render(&ids)?;
         let written = |body: String| Written {
@@ -891,12 +891,12 @@ async fn write_tries(
             fold: plan.fold,
         };
         if body == before {
-            keep_body(run, &body)?;
+            keep_body(run, &composed)?;
             return Ok((changes, notes, written(body)));
         }
         match forge.write_epic_body(epic, &before, &body).await {
             Ok(()) => {
-                keep_body(run, &body)?;
+                keep_body(run, &composed)?;
                 return Ok((changes, notes, written(body)));
             }
             Err(failure) if failure.kind == FailureKind::Conflict => {
@@ -907,7 +907,7 @@ async fn write_tries(
                 // through; otherwise the try is made again on what is there.
                 let (now, now_open) = read().await?;
                 if now == body {
-                    keep_body(run, &body)?;
+                    keep_body(run, &composed)?;
                     return Ok((changes, notes, written(body)));
                 }
                 (before, open) = (now, now_open);
@@ -919,7 +919,8 @@ async fn write_tries(
 }
 
 /// A protocol-2 run's `epic.md`: the description its last confirmed body
-/// write left (#9157). A run with no `run.tsv` keeps none.
+/// write left (#9157), unfolded, so `show` reads the What of rows folded
+/// into a part. A run with no `run.tsv` keeps none.
 fn keep_body(run: &Run, body: &str) -> Result<(), String> {
     if run.exists(RUN_TSV) {
         run.write("epic.md", body)?;
