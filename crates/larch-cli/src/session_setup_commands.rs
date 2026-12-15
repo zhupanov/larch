@@ -1330,7 +1330,13 @@ fn stale_plugin_notice() -> Vec<String> {
     let Ok(cwd) = env::current_dir() else {
         return Vec::new();
     };
-    if let Stale::WorkingTreeAhead(working, installed) = stale_check(&root, &cwd) {
+    stale_plugin_notice_at(&root, &cwd)
+}
+
+/// The notice for the installed plugin at `root` and the working tree
+/// holding `cwd`.
+fn stale_plugin_notice_at(root: &Path, cwd: &Path) -> Vec<String> {
+    if let Stale::WorkingTreeAhead(working, installed) = stale_check(root, cwd) {
         return vec![format!(
             "**⚠ larch: installed plugin version ({installed}) is behind the working tree ({working}). Reinstall or refresh the plugin from this checkout before the next run to pick up the latest fixes. Continuing with the cached version.**"
         )];
@@ -1367,8 +1373,13 @@ fn text(value: Option<&std::ffi::OsStr>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{SetupResult, write_setup_envelope};
-    use std::io::{self, Write};
+    use super::{SetupResult, stale_plugin_notice_at, write_setup_envelope};
+    use std::{
+        fs,
+        io::{self, Write},
+        path::Path,
+        process::Command,
+    };
 
     fn result() -> SetupResult {
         SetupResult {
@@ -1480,5 +1491,48 @@ mod tests {
             writer.bytes,
             b"NOTICE=before\nSESSION_TMPDIR=/tmp/session\nSESSION_ID=session-id\n"
         );
+    }
+
+    /// Write a `plugin.json` that says `version` under `dir`.
+    fn plugin(dir: &Path, version: &str) {
+        fs::create_dir_all(dir.join(".claude-plugin")).expect("plugin dir");
+        fs::write(
+            dir.join(".claude-plugin/plugin.json"),
+            format!("{{\n  \"name\": \"larch\",\n  \"version\": \"{version}\"\n}}\n"),
+        )
+        .expect("plugin.json");
+    }
+
+    #[test]
+    fn the_stale_plugin_notice_follows_the_shared_rule() {
+        let installed = tempfile::tempdir().expect("installed"); // lint-tempfile-dir: ok a disposable plugin root
+        let tree = tempfile::tempdir().expect("tree"); // lint-tempfile-dir: ok a disposable dev clone
+        let status = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
+            .arg("-C")
+            .arg(tree.path())
+            .args(["init", "--quiet"])
+            .status()
+            .expect("run git fixture");
+        assert!(status.success(), "git init failed");
+        fs::create_dir_all(tree.path().join("skills/implement")).expect("skills");
+        fs::write(tree.path().join("skills/implement/SKILL.md"), "x\n").expect("skill");
+        let work = tree.path().join("work");
+        fs::create_dir_all(&work).expect("work dir");
+        let notice = |working: &str, installed_version: &str| {
+            plugin(tree.path(), working);
+            plugin(installed.path(), installed_version);
+            stale_plugin_notice_at(installed.path(), &work)
+        };
+        let ahead = |installed_version: &str, working: &str| {
+            vec![format!(
+                "**⚠ larch: installed plugin version ({installed_version}) is behind the working tree ({working}). Reinstall or refresh the plugin from this checkout before the next run to pick up the latest fixes. Continuing with the cached version.**"
+            )]
+        };
+
+        assert_eq!(notice("58.2.0", "58.1.0"), ahead("58.1.0", "58.2.0"));
+        assert_eq!(notice("1.2.1rc", "1.2.0"), ahead("1.2.0", "1.2.1rc"));
+        assert_eq!(notice("1.2.0", "1.2.1rc"), Vec::<String>::new());
+        assert_eq!(notice("58.1.0", "58.1.0"), Vec::<String>::new());
+        assert_eq!(notice("58.0.0", "58.1.0"), Vec::<String>::new());
     }
 }
