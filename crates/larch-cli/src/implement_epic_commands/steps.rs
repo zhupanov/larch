@@ -464,10 +464,31 @@ fn builtins(
 }
 
 pub fn brief(args: &BriefArgs) -> Verb {
+    brief_at(args, std::env::var("CLAUDE_PLUGIN_ROOT").ok().as_deref())
+}
+
+/// `brief` with the plugin `root` `scripts/larch.sh` exports: under protocol
+/// 2 it replaces every `${CLAUDE_PLUGIN_ROOT}` of the template and the land
+/// line, and leaves the values filled into them as they are.
+///
+/// # Errors
+/// Under protocol 2, refuses a missing root or one a brief cannot quote.
+pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     let run = Run::open(&args.run)?;
     let role =
         brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
+    let root = if run.protocol()? == 2 {
+        let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
+        brief::check_root(root)?;
+        Some(root)
+    } else {
+        None
+    };
     let template = read_file(&args.template)?;
+    let template = match root {
+        Some(root) => brief::fill_root(&template, root)?,
+        None => template,
+    };
     let table = run.table()?;
     let step = table
         .get(&args.step)
@@ -490,30 +511,11 @@ pub fn brief(args: &BriefArgs) -> Verb {
     }
     let protocol = run.protocol()?;
     let names = super::file_names(&dir);
-    let (number, own_line, phase_start) = if role == brief::Role::Owner {
-        let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
-        if protocol == 2 {
-            owner_v2(step, &dir, &names, &log, args.why.as_deref())?
-        } else {
-            let predecessor = step.state != StepState::Todo;
-            let (number, line) =
-                brief::owner_reason(&log, predecessor, args.why.as_deref(), &utc_now())?;
-            (number, Some(line), None)
-        }
+    let (number, own_line) = if role == brief::Role::Owner {
+        owner_number(args, step, &dir, &names, protocol, &template, &mut values)?
     } else {
-        (args.number.unwrap_or(1), None, None)
+        (args.number.unwrap_or(1), None)
     };
-    if let Some(line) = phase_start {
-        if values.contains_key("start_line") {
-            return Err(format!(
-                "the start line comes from {} under --why more: drop --set start_line",
-                dir.join("next-phase").display()
-            ));
-        }
-        if template.contains("{{start_line}}") {
-            values.insert("start_line".to_owned(), line);
-        }
-    }
     let description = brief::description(&args.step, role, number);
     let next = rounds::next_round(names.iter().map(String::as_str));
     let round = if role.is_worker() {
@@ -531,6 +533,10 @@ pub fn brief(args: &BriefArgs) -> Verb {
         protocol,
     ) {
         if template.contains(&format!("{{{{{key}}}}}")) {
+            let value = match root {
+                Some(root) if key == "land_line" => brief::fill_root(&value, root)?,
+                _ => value,
+            };
             values.entry(key.to_owned()).or_insert(value);
         }
     }
@@ -561,6 +567,44 @@ pub fn brief(args: &BriefArgs) -> Verb {
         "model opus".to_owned(),
         format!("prompt {}", brief::prompt_line(&path.display().to_string())),
     ]))
+}
+
+/// A new owner's number and its `own` log line, by the run's protocol.
+/// Under protocol 2 a `next-phase` file's start line also fills
+/// `{{start_line}}`, and a `--set start_line` is refused.
+///
+/// # Errors
+/// Refuses a reason the protocol refuses, a `--set start_line` beside a
+/// `next-phase` file, and a `next-phase` file that does not parse.
+fn owner_number(
+    args: &BriefArgs,
+    step: &Step,
+    dir: &Path,
+    names: &[String],
+    protocol: u8,
+    template: &str,
+    values: &mut BTreeMap<String, String>,
+) -> Result<(u32, Option<String>), String> {
+    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    if protocol != 2 {
+        let predecessor = step.state != StepState::Todo;
+        let (number, line) =
+            brief::owner_reason(&log, predecessor, args.why.as_deref(), &utc_now())?;
+        return Ok((number, Some(line)));
+    }
+    let (number, line, start) = owner_v2(step, dir, names, &log, args.why.as_deref())?;
+    if let Some(start) = start {
+        if values.contains_key("start_line") {
+            return Err(format!(
+                "the start line comes from {} under --why more: drop --set start_line",
+                dir.join("next-phase").display()
+            ));
+        }
+        if template.contains("{{start_line}}") {
+            values.insert("start_line".to_owned(), start);
+        }
+    }
+    Ok((number, line))
 }
 
 /// Protocol 2's new owner: its number, its `own` note when it has a reason,

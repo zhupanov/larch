@@ -359,7 +359,7 @@ mod context_tier_tests {
     fn brief(world: &World, why: Option<&str>, set: &[&str]) -> Result<String, String> {
         let template = world.scratch().join("owner.md");
         fs::write(&template, TEMPLATE).expect("template");
-        let outcome = steps::brief(&BriefArgs {
+        let args = BriefArgs {
             run: world.run.dir.clone(),
             step: "s4".to_owned(),
             role: "owner".to_owned(),
@@ -369,7 +369,8 @@ mod context_tier_tests {
             context_file: None,
             findings_file: None,
             values: set.iter().map(|value| (*value).to_owned()).collect(),
-        })?;
+        };
+        let outcome = steps::brief_at(&args, Some("/tmp/x/larch/58.1.0"))?;
         let path = outcome.lines[0].strip_prefix("brief ").expect("brief line");
         Ok(fs::read_to_string(path).expect("brief file"))
     }

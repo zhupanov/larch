@@ -175,6 +175,7 @@ mod tests {
             draft: false,
             merge_commit: None,
             url: String::new(),
+            global_id: None,
             mergeable: Mergeability::Clean,
             queue: false,
             merge_base: None,

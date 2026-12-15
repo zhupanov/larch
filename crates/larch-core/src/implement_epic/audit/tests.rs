@@ -8,7 +8,9 @@ mod audit_tests {
     use super::super::*;
     use crate::implement_epic::blocks::compose_comments;
     use crate::implement_epic::cost::{
-        AGENTS_HEADER, AgentRow, context_line, render_agents, render_rows, transcript_line,
+        AGENTS_HEADER, AgentRow, CheckpointLine, StepFigures, context_line, recorded_late_line,
+        render_agents, render_checkpoints, render_drains, render_rows, render_session,
+        transcript_line,
     };
     use crate::implement_epic::found::anomaly_entry;
     use crate::implement_epic::table::{Review, StateTable, Step, StepKind, StepState};
@@ -445,6 +447,89 @@ mod audit_tests {
                 .contains("`description`")
         );
         assert!(parse_costs("driver 2026-12-01T08:30:00Z 1 1 0.10 0\n").is_err());
+    }
+
+    /// Protocol 2's session, checkpoints and drains tables as their writers
+    /// render them, and a late record's line, with no context line.
+    fn session_tables(key: &str, session: u32, at: &str) -> String {
+        let rows = vec![
+            agent(
+                &session.to_string(),
+                "session",
+                &format!("session {session}"),
+                300,
+                at,
+            ),
+            agent("s1", "own", "s1 own", 200, at),
+        ];
+        let driver = agent("-", "other", "loop", 50, at);
+        let named = format!("{key}.{session}");
+        let figures = StepFigures(["2", "1.25", "3", "-", "0", "-"].map(str::to_owned));
+        let parts = [
+            render_agents(key, session, &rows, Some(&driver)),
+            render_session(
+                key,
+                session,
+                &rows,
+                Some(&driver),
+                &format!("session {session}"),
+                "-",
+                &figures,
+                "gave up s4",
+            ),
+            render_checkpoints(
+                &named,
+                &[CheckpointLine {
+                    time: at.to_owned(),
+                    requests: 40,
+                    context: 90_000,
+                    dollars: "3.0000".to_owned(),
+                    finished: 2,
+                }],
+            ),
+            render_drains(&named, &format!("{at}\t210000\n")).expect("a drain"),
+            "prices read 2026-11-14\n".to_owned(),
+            recorded_late_line("2026-12-01T09:00:00Z") + "\n",
+        ];
+        parts.join("\n")
+    }
+
+    #[test]
+    fn the_session_tables_read_by_name_and_reach_the_report() {
+        let at = "2026-12-01T08:30:00Z";
+        let (costs, bad) = parse_costs(&session_tables(K1, 4, at)).expect("protocol 2");
+        assert!(bad.is_empty(), "{bad:?}");
+        let row = costs.session_row(K1).expect("the session row");
+        assert_eq!(row["total"], "5.0000");
+        assert_eq!(row["driver"], "3.0000");
+        assert_eq!(row["note"], "gave up s4");
+        assert_eq!(costs.session.len(), 2);
+        assert_eq!(costs.session[1]["note"], "loop driver");
+        assert_eq!(costs.checkpoints[0]["context"], "90000");
+        assert_eq!(costs.drains[0]["context"], "210000");
+        assert_eq!(costs.recorded_late.as_deref(), Some("2026-12-01T09:00:00Z"));
+        let mut comments = Vec::new();
+        let mut first = blocks(K1, 4, &[("s1", &[("own 1", "new")])], &[]);
+        first.costs = session_tables(K1, 4, at);
+        post(&mut comments, K1, &first);
+        let sessions = parse_sessions(&gather(&comments));
+        assert!(sessions[0].faults.is_empty(), "{:?}", sessions[0].faults);
+        // With no context line, the drains table says the session drained.
+        let (end, why) = ending(&sessions[0], false, true, 200_000);
+        assert_eq!(end, Ending::Drained, "{why}");
+        let report = render(&comments, &facts(true));
+        assert!(
+            report.contains("- Summary row: 2026-12-01T08:30:00Z to 2026-12-01T08:30:00Z, 20 requests (0 over 200k, 0 written again), session agent 3.0000 USD, other agents 2.0000 USD, total 5.0000 USD; steps finished 2 (average 1.25), started 3 (average -), skill targets 0 (average -); skill -; note: gave up s4\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("- Drain: 210000 tokens at 2026-12-01T08:30:00Z\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("- Recorded late: 2026-12-01T09:00:00Z"),
+            "{report}"
+        );
     }
 
     #[test]

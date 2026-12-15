@@ -23,6 +23,9 @@ const DESCRIPTION: &str = "Validate Rust command ownership and production caller
 const LEDGER_PATH: &str = "crates/larch-lint/data/command-registry.toml";
 const CLEAN_INSTALL_CASES_PATH: &str = "crates/larch-cli/tests/clean_install.rs";
 const HOOKS_PATH: &str = "hooks/hooks.json";
+const IMPLEMENT_EPIC_DOMAIN: &str = "implement-epic";
+const IMPLEMENT_EPIC_COMMANDS_PATH: &str = "crates/larch-cli/src/implement_epic_commands.rs";
+const IMPLEMENT_EPIC_COMMAND_ENUM: &str = "ImplementEpicCommand";
 const SCHEMA_VERSION: u32 = 3;
 const CHIEF_MIGRATION_ISSUE: u64 = 7687;
 const MIGRATION_UMBRELLA_ISSUES: std::ops::RangeInclusive<u64> = 7673..=7687;
@@ -67,7 +70,8 @@ impl Rule for CommandRegistryRule {
         let ledger = analysis.ledger(repository)?;
         let callers = analysis.callers(repository)?;
         let clean_install_cases = analysis.clean_install_cases(repository)?;
-        validate_ledger(&ledger, &callers, &clean_install_cases)
+        let clap_verbs = analysis.clap_verbs(repository)?;
+        validate_ledger(&ledger, &callers, &clean_install_cases, &clap_verbs)
     }
 }
 
@@ -177,6 +181,7 @@ pub struct CommandRegistryAnalysis {
     ledger: AnalysisCache<Ledger>,
     clean_install_cases: AnalysisCache<BTreeMap<String, CommandKey>>,
     caller_inventory: AnalysisCache<Vec<CallerRecord>>,
+    clap_verbs: AnalysisCache<BTreeSet<CommandKey>>,
 }
 
 impl CommandRegistryAnalysis {
@@ -185,6 +190,7 @@ impl CommandRegistryAnalysis {
             ledger: AnalysisCache::new(),
             clean_install_cases: AnalysisCache::new(),
             caller_inventory: AnalysisCache::new(),
+            clap_verbs: AnalysisCache::new(),
         }
     }
 
@@ -205,6 +211,10 @@ impl CommandRegistryAnalysis {
         let known = ledger.commands.iter().map(CommandRecord::key).collect();
         self.caller_inventory
             .get_or_init(|| discover_callers(repository, &known))
+    }
+
+    fn clap_verbs(&self, repository: &Repository) -> Result<Arc<BTreeSet<CommandKey>>, LintError> {
+        self.clap_verbs.get_or_init(|| read_clap_verbs(repository))
     }
 }
 
@@ -312,6 +322,100 @@ fn read_clean_install_cases(
     Ok(by_id)
 }
 
+/// Read the `implement-epic` verbs from the clap command tree. A repository
+/// without the source file has no such verbs; [`validate_clap_rows`] then
+/// rejects any `implement-epic` registry row.
+fn read_clap_verbs(repository: &Repository) -> Result<BTreeSet<CommandKey>, LintError> {
+    let path = RepoPath::from_trusted(IMPLEMENT_EPIC_COMMANDS_PATH);
+    if repository.paths().binary_search(&path).is_err() {
+        return Ok(BTreeSet::new());
+    }
+    let source = repository.read_utf8(&path)?;
+    let file = syn::parse_file(&source).map_err(|error| {
+        LintError::new(format!(
+            "{IMPLEMENT_EPIC_COMMANDS_PATH}: invalid Rust syntax: {error}"
+        ))
+    })?;
+    let command_enum = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Enum(item) if item.ident == IMPLEMENT_EPIC_COMMAND_ENUM => Some(item),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            LintError::new(format!(
+                "{IMPLEMENT_EPIC_COMMANDS_PATH}: missing enum {IMPLEMENT_EPIC_COMMAND_ENUM}"
+            ))
+        })?;
+    command_enum
+        .variants
+        .iter()
+        .map(|variant| {
+            let verb = explicit_command_name(&variant.attrs)?
+                .unwrap_or_else(|| kebab_case(&variant.ident.to_string()));
+            validate_token("verb", &verb)?;
+            Ok(CommandKey::new(IMPLEMENT_EPIC_DOMAIN, &verb))
+        })
+        .collect()
+}
+
+/// Return the `name = "..."` value of a variant's `#[command(...)]` attribute.
+fn explicit_command_name(attributes: &[syn::Attribute]) -> Result<Option<String>, LintError> {
+    let mut name = None;
+    for attribute in attributes {
+        let syn::Meta::List(list) = &attribute.meta else {
+            continue;
+        };
+        if !list.path.is_ident("command") {
+            continue;
+        }
+        let tokens: Vec<proc_macro2::TokenTree> = list.tokens.clone().into_iter().collect();
+        for window in tokens.windows(3) {
+            let [
+                proc_macro2::TokenTree::Ident(key),
+                proc_macro2::TokenTree::Punct(equals),
+                proc_macro2::TokenTree::Literal(value),
+            ] = window
+            else {
+                continue;
+            };
+            if key != "name" || equals.as_char() != '=' {
+                continue;
+            }
+            let value: syn::LitStr = syn::parse_str(&value.to_string()).map_err(|error| {
+                LintError::new(format!(
+                    "{IMPLEMENT_EPIC_COMMANDS_PATH}: invalid command name {value}: {error}"
+                ))
+            })?;
+            name = Some(value.value());
+        }
+    }
+    Ok(name)
+}
+
+/// Spell a variant identifier the way clap names a subcommand by default.
+fn kebab_case(identifier: &str) -> String {
+    let characters: Vec<char> = identifier.chars().collect();
+    let mut output = String::new();
+    for (index, character) in characters.iter().enumerate() {
+        if character.is_ascii_uppercase() && index > 0 {
+            let previous = characters[index - 1];
+            let next_is_lower = characters
+                .get(index + 1)
+                .is_some_and(char::is_ascii_lowercase);
+            if previous.is_ascii_lowercase()
+                || previous.is_ascii_digit()
+                || (previous.is_ascii_uppercase() && next_is_lower)
+            {
+                output.push('-');
+            }
+        }
+        output.push(character.to_ascii_lowercase());
+    }
+    output
+}
+
 fn required_utf8(repository: &Repository, path: &str) -> Result<String, LintError> {
     let path = RepoPath::from_trusted(path);
     if repository.paths().binary_search(&path).is_err() {
@@ -324,6 +428,7 @@ fn validate_ledger(
     ledger: &Ledger,
     live_callers: &[CallerRecord],
     clean_install_cases: &BTreeMap<String, CommandKey>,
+    clap_verbs: &BTreeSet<CommandKey>,
 ) -> Result<RuleOutput, LintError> {
     let commands = command_map(ledger)?;
     validate_clean_install_references(&commands, clean_install_cases)?;
@@ -342,7 +447,34 @@ fn validate_ledger(
         );
     }
     compare_callers(&callers, &live_callers, &mut findings);
+    validate_clap_rows(&commands, clap_verbs, &mut findings);
     Ok(RuleOutput::from_findings(findings))
+}
+
+/// Require a registry row for every `implement-epic` clap verb, and reject an
+/// `implement-epic` row when the clap command tree is missing.
+fn validate_clap_rows(
+    commands: &BTreeMap<CommandKey, &CommandRecord>,
+    clap_verbs: &BTreeSet<CommandKey>,
+    findings: &mut Vec<Finding>,
+) {
+    for key in clap_verbs {
+        if !commands.contains_key(key) {
+            findings.push(finding(format!(
+                "command-registry-row-missing {}",
+                key.selector()
+            )));
+        }
+    }
+    if clap_verbs.is_empty()
+        && commands
+            .keys()
+            .any(|key| key.domain == IMPLEMENT_EPIC_DOMAIN)
+    {
+        findings.push(finding(format!(
+            "{IMPLEMENT_EPIC_DOMAIN} rows have no clap command tree in {IMPLEMENT_EPIC_COMMANDS_PATH}"
+        )));
+    }
 }
 
 fn command_map(ledger: &Ledger) -> Result<BTreeMap<CommandKey, &CommandRecord>, LintError> {
@@ -1087,7 +1219,8 @@ pub fn render_command_progress(repository: &Repository) -> Result<String, LintEr
     let ledger = analysis.ledger(repository)?;
     let live_callers = analysis.callers(repository)?;
     let clean_install_cases = analysis.clean_install_cases(repository)?;
-    let validation = validate_ledger(&ledger, &live_callers, &clean_install_cases)?;
+    let clap_verbs = analysis.clap_verbs(repository)?;
+    let validation = validate_ledger(&ledger, &live_callers, &clean_install_cases, &clap_verbs)?;
     if let Some(finding) = validation.findings().first() {
         return Err(LintError::new(format!(
             "cannot render summary from an invalid command registry: {finding}"

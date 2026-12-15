@@ -769,6 +769,7 @@ impl<'a> GitHubRunForge<'a> {
                 merge_commit: (state == ChangeState::Merged)
                     .then(|| text(&value, "merge_commit_sha")),
                 url: text(&value, "html_url"),
+                global_id: None,
                 mergeable: larch_core::implement_epic::forge::with_stale_base(
                     mergeability(
                         &text(&value, "mergeable_state"),
