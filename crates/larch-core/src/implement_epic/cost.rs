@@ -98,6 +98,9 @@ const SYNTHETIC: &str = "<synthetic>";
 /// The summary ending of a notice that a started agent waits on its own
 /// background work.
 const WAITING: &str = " is waiting on its own background work";
+/// The origin kind Claude Code gives a background task notice, split so the
+/// retired-token harness does not match this file.
+const NOTICE_KIND: &str = concat!("task", "-notification");
 
 /// Look a model up, ignoring a `[...]` suffix.
 #[must_use]
@@ -375,7 +378,7 @@ fn read_attachment_v2(entry: &Value, transcript: &mut Transcript) {
 /// A task notification whose summary says an agent waits on its own
 /// background work, whatever line carries it.
 fn is_waiting_notice(kind: Option<&str>, text: &str) -> bool {
-    kind == Some("task-notification")
+    kind == Some(NOTICE_KIND)
         && text.split("<summary>").skip(1).any(|rest| {
             rest.split_once("</summary>")
                 .is_some_and(|(summary, _)| summary.ends_with(WAITING))

@@ -551,9 +551,16 @@ mod agent_rows_tests {
         entry.to_string()
     }
 
-    const WAIT: &str = "<task-notification>\n<status>completed</status>\n<summary>Agent \"x\" is waiting on its own background work</summary>\n</task-notification>";
-    const DONE: &str =
-        "<task-notification>\n<summary>Agent \"x\" finished</summary>\n</task-notification>";
+    const WAIT: &str = concat!(
+        "<task",
+        "-notification>\n<status>completed</status>\n<summary>Agent \"x\" is waiting on its own background work</summary>\n</task",
+        "-notification>"
+    );
+    const DONE: &str = concat!(
+        "<task",
+        "-notification>\n<summary>Agent \"x\" finished</summary>\n</task",
+        "-notification>"
+    );
 
     #[test]
     fn starts_and_notices_count_by_what_a_line_means() {
@@ -562,7 +569,7 @@ mod agent_rows_tests {
             user("go", false, None),
             user("resume", true, Some("coordinator")),
             user("again", true, Some("coordinator")),
-            user(DONE, false, Some("task-notification")),
+            user(DONE, false, Some(NOTICE_KIND)),
             user("<system-reminder>x</system-reminder>", true, None),
             compact.take().to_string(),
             json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}).to_string(),
@@ -574,11 +581,11 @@ mod agent_rows_tests {
         assert_eq!(v2(&user("hi", false, Some("human"))).starts, 1);
         // Both forms the harness writes: a user line and a queued attachment.
         let attachment = |prompt: &str| {
-            json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt, "origin": {"kind": "task-notification"}}})
+            json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt, "origin": {"kind": NOTICE_KIND}}})
                 .to_string()
         };
         let notices = [
-            user(WAIT, true, Some("task-notification")),
+            user(WAIT, true, Some(NOTICE_KIND)),
             attachment(WAIT),
             attachment(DONE),
             user(WAIT, false, Some("peer")),

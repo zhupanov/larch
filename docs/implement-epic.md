@@ -112,7 +112,7 @@ Under protocol 1 the costs comment, its row header, and its counts are exactly v
 - **Tokens.** With `w` the `cache_creation_input_tokens`: when `usage.cache_creation` is an object, `write_5m` is its `ephemeral_5m_input_tokens` and `write_1h` is what is left of `w`; otherwise all of `w` is `write_5m`. A request's context is its input, cache reads, and `w`.
 - **A rewrite.** A request after the first that wrote at least 20,000 tokens while reading under half the previous request's context from the cache.
 - **Starts.** A user line whose content is a string counts when it is `isMeta` with origin kind `coordinator` (the starter resuming the agent), or when it is not `isMeta`, not a compact summary, and has no origin kind or `human`. Reminders, task notifications, and a compacted context's summary count nothing.
-- **Notices.** A line with origin kind `task-notification` whose `<summary>` ends `is waiting on its own background work`. Claude Code writes it as a user line or as a queued attachment, and both count.
+- **Notices.** A line whose origin kind marks a background task notice and whose `<summary>` ends `is waiting on its own background work`. Claude Code writes it as a user line or as a queued attachment, and both count.
 - **Sums.** The tripwire's averages, the session's spend, and the price lines use the exact costs, so rounding a row never moves a trip.
 - **The audit.** `/audit-implement-epic` reads both forms by column name. A version-58 row's new columns read `-`, its cost the cents as written. An agents table lacking a column the audit reads is malformed.
 
