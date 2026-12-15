@@ -1257,8 +1257,7 @@ mod tests {
                 .truncated(true, false)
                 .build()),
         ]);
-        let probe =
-            || runtime.block_on(probe_working_directories(&runner, &cwd, &NeverCancelled));
+        let probe = || runtime.block_on(probe_working_directories(&runner, &cwd, &NeverCancelled));
         assert_eq!(probe(), Some(vec!["/a/clone".into()]));
         assert_eq!(
             probe(),
