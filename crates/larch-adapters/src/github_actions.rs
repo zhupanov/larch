@@ -1716,6 +1716,101 @@ mod tests {
         assert!(!archive_target.contains(TOKEN));
     }
 
+    #[test]
+    fn a_job_log_follows_an_approved_redirect_as_plain_text_within_its_limits() {
+        const TOKEN: &str = "loopback-job-log-token";
+        let log_response = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "Content-Length: 9\r\n",
+            "Connection: close\r\n\r\n",
+            "fatal: no"
+        );
+        let (log_base, log_server) = recording_server(String::from(log_response));
+        let log_url = log_base.join("job-log?sig=s").expect("log URL");
+        let api_response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {log_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let (api_base, api_server) = recording_server(api_response);
+        let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
+        runtime.block_on(async {
+            let service = OctocrabGitHubService::from_test_token_with_base(
+                TOKEN,
+                &api_base,
+                log_base.origin(),
+            );
+            let cancellation = crate::runtime::Cancellation::new();
+            let log = service
+                .download_job_log(&repository(), 7, &cancellation)
+                .await
+                .expect("loopback job log download");
+            assert_eq!(log, "fatal: no");
+        });
+        let api_request =
+            String::from_utf8(api_server.join().expect("API server")).expect("ASCII API request");
+        assert_eq!(
+            api_request.lines().next().unwrap_or_default(),
+            "GET /repos/octo-org/octo-repo/actions/jobs/7/logs HTTP/1.1"
+        );
+        let log_request =
+            String::from_utf8(log_server.join().expect("log server")).expect("ASCII log request");
+        assert!(
+            header_values(&log_request, "authorization").is_empty(),
+            "cross-origin log request must not carry authorization"
+        );
+
+        runtime.block_on(async {
+            let cancellation = crate::runtime::Cancellation::new();
+            let repository = repository();
+            let kind = |result: Result<String, GitHubActionsError>| {
+                result.expect_err("refused job log").kind()
+            };
+            let zip = queued_service(vec![response(200, "application/zip", "ZIP")]);
+            assert_eq!(
+                kind(zip.download_job_log(&repository, 7, &cancellation).await),
+                GitHubActionsErrorKind::Response,
+                "a job log is plain text, never an archive"
+            );
+            let oversize = Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .header(
+                    header::CONTENT_LENGTH,
+                    (WorkflowLogArchive::MAX_BYTES + 1).to_string(),
+                )
+                .body(Full::new(bytes::Bytes::from_static(b"x")))
+                .expect("response");
+            assert_eq!(
+                kind(
+                    queued_service(vec![oversize])
+                        .download_job_log(&repository, 7, &cancellation)
+                        .await
+                ),
+                GitHubActionsErrorKind::LogLimit
+            );
+            let elsewhere = Response::builder()
+                .status(302)
+                .header(header::LOCATION, "https://logs.example.test/job")
+                .body(Full::new(bytes::Bytes::new()))
+                .expect("response");
+            assert_eq!(
+                kind(
+                    queued_service(vec![elsewhere])
+                        .download_job_log(&repository, 7, &cancellation)
+                        .await
+                ),
+                GitHubActionsErrorKind::Redirect,
+                "a redirect to a host not approved for logs is refused"
+            );
+            let gone = queued_service(vec![response(404, "application/json", "{}")])
+                .download_job_log(&repository, 7, &cancellation)
+                .await
+                .expect_err("gone job log");
+            assert_eq!(gone.kind(), GitHubActionsErrorKind::Response);
+            assert!(gone.to_string().contains("HTTP 404"), "{gone}");
+        });
+    }
+
     #[tokio::test]
     async fn bounded_stream_fails_instead_of_returning_truncated_bytes() {
         let body = Full::new(bytes::Bytes::from_static(b"12345"));
