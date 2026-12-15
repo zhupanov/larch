@@ -1611,6 +1611,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clone",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-review-cli",
+        "implement-epic",
+        "review-cli",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-ci-wait",
         "implement-epic",
         "ci-wait",

@@ -1,0 +1,770 @@
+//! `review-cli`: staging a step for one reviewer call (#9179).
+//!
+//! It checks the call's arguments, reads the issue and the step's PRs from
+//! the forge, writes everything the reviewer reads into a staging directory
+//! under the reviewer's clone's `.git`, moves the clone's checkout to the
+//! last open PR's staged head, detached, and calls the reviewer's CLI
+//! through the panel transport with a one-line prompt. Every refusal comes
+//! before anything is written, the clone moved, or a CLI started.
+
+use super::{
+    Outcome, ReviewCliArgs, Run, Verb,
+    binding::with_forge,
+    bindings,
+    clone::{Git, failed, git_ref},
+    file_names, looping, named_step, read_file, real_dir,
+    reviewers::read_pins,
+};
+use crate::git_command_runtime::exact_name_only_request;
+use larch_adapters::{
+    CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, NoopProcessObserver,
+    TokioProcessRunner,
+    runtime::Cancellation,
+    vendor_reviewers::{PanelCall, run_panel_call},
+};
+use larch_core::{
+    ChildEnvironment, CodexEnvAuth, RepositoryRead as _, Revision, StatusOptions,
+    codex_env_auth_from_key,
+    implement_epic::{
+        clone::parse_prs,
+        forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
+        panel_pins::{Cli, PanelPins, Role},
+        settings::{ProbeLimits, cli_limits, reviewers_setting},
+        staging::{
+            counts_for_highest, filter_answers, filter_findings, finding_numbers, forge_merge_base,
+            heads_text, highest, is_full_id, issue_text, output_name, parse_before, parse_numbers,
+            parse_paths, parse_round, pr_text, prompt, shortstat, stacked_on, stage_name,
+        },
+    },
+    reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
+};
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// Most bytes of one diff kept; a longer one is refused, never cut.
+const DIFF_LIMIT: usize = 64 * 1024 * 1024;
+
+/// The exit of a call stopped by a signal.
+const STOPPED_EXIT: u8 = 143;
+
+/// The exit of a call that failed and earns its one retry.
+const FAILED_EXIT: u8 = 2;
+
+pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
+    let run = Run::open(required(args.run.as_ref(), "run")?)?;
+    let lookup = |name: &str| bindings::env(name);
+    let limits = cli_limits(lookup)?;
+    let pins = read_pins(reviewers_setting(lookup))?;
+    let (environment, codex_env_key) = call_environment();
+    let setup = CallSetup {
+        pins: &pins,
+        limits: &limits,
+        environment: &environment,
+        codex_env_key,
+    };
+    with_forge(&run.epic(), async |forge, _| {
+        review_cli(forge, &run, args, &setup, stop_signal()).await
+    })
+}
+
+/// What a call takes beyond its arguments: the pins, the time limits, and
+/// the CLI's environment.
+pub struct CallSetup<'a> {
+    pub pins: &'a PanelPins,
+    pub limits: &'a ProbeLimits,
+    /// The CLI's environment: `PATH`, homes and credentials, explicit.
+    pub environment: &'a [(ChildEnvironment, OsString)],
+    /// Codex goes through the `OPENAI_API_KEY` override.
+    pub codex_env_key: bool,
+}
+
+/// The environment a reviewer CLI runs with: the caller's `PATH`, homes,
+/// locale and temporary directory, and its CLI credentials, nothing else.
+fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
+    let mut environment: Vec<(ChildEnvironment, OsString)> = [
+        (ChildEnvironment::Path, "PATH"),
+        (ChildEnvironment::Home, "HOME"),
+        (ChildEnvironment::User, "USER"),
+        (ChildEnvironment::LogName, "LOGNAME"),
+        (ChildEnvironment::Lang, "LANG"),
+        (ChildEnvironment::LcAll, "LC_ALL"),
+        (ChildEnvironment::TempDir, "TMPDIR"),
+        (ChildEnvironment::OpenAiApiKey, "OPENAI_API_KEY"),
+        (ChildEnvironment::CursorApiKey, "CURSOR_API_KEY"),
+    ]
+    .into_iter()
+    .filter_map(|(key, name)| env::var_os(name).map(|value| (key, value)))
+    .collect();
+    environment.push((ChildEnvironment::NoOpenBrowser, OsString::from("1")));
+    let key = env::var("OPENAI_API_KEY").ok();
+    let codex_env_key = codex_env_auth_from_key(key.as_deref()) == CodexEnvAuth::Include;
+    (environment, codex_env_key)
+}
+
+/// Resolves when `TERM`, `INT` or `HUP` asks the call to stop; never when
+/// they cannot be caught.
+async fn stop_signal() {
+    match looping::stop_signals() {
+        Some(stop) => stop.await,
+        None => std::future::pending().await,
+    }
+}
+
+fn required<'a, T>(value: Option<&'a T>, name: &str) -> Result<&'a T, String>
+where
+    T: ?Sized,
+{
+    value.ok_or_else(|| format!("--{name} is required"))
+}
+
+/// The call's arguments, each of its kind.
+struct Request {
+    step: String,
+    cli: Cli,
+    role: Role,
+    round_text: String,
+    round: u32,
+    attempt: u8,
+    prs: Vec<String>,
+    brief: String,
+    clone: PathBuf,
+    findings: Option<String>,
+    answers: Option<String>,
+    before: Option<Vec<Option<String>>>,
+    only: Option<Vec<u32>>,
+    thread: Option<String>,
+    paths: Option<Vec<String>>,
+    model: String,
+    effort: String,
+}
+
+/// Check every argument and read the files it names.
+///
+/// # Errors
+/// Refuses a value of any option that is none of its kind, an option its
+/// role takes not, a check without `--before` or `--findings`, a vote
+/// without `--thread`, an `--only` finding the findings file has not, and a
+/// `-fast` model or no pin for the role and CLI.
+fn check_args(
+    args: &ReviewCliArgs,
+    forge: &dyn RunForge,
+    pins: &PanelPins,
+) -> Result<Request, String> {
+    let text = |value: Option<&String>, name: &str| required(value, name).cloned();
+    let step = text(args.step.as_ref(), "step")?;
+    let cli_text = text(args.cli.as_ref(), "cli")?;
+    let cli = Cli::parse(&cli_text)
+        .ok_or_else(|| format!("--cli `{cli_text}` is no CLI (codex, cursor, opus, fable)"))?;
+    let role_text = text(args.role.as_ref(), "role")?;
+    let role = Role::parse(&role_text)
+        .ok_or_else(|| format!("--role `{role_text}` is no role (review, discuss, check)"))?;
+    let round_text = text(args.round.as_ref(), "round")?;
+    let round = parse_round(role, &round_text)?;
+    let attempt = match text(args.attempt.as_ref(), "attempt")?.as_str() {
+        "1" => 1,
+        "2" => 2,
+        other => return Err(format!("--attempt `{other}` is neither 1 nor 2")),
+    };
+    let prs = parse_prs(&text(args.prs.as_ref(), "prs")?, forge.kind())?;
+    if let Some(post) = &args.post
+        && !prs.contains(post)
+    {
+        return Err(format!("--post `{post}` is none of --prs"));
+    }
+    if let Some(name) = &args.for_cli
+        && Cli::parse(name).is_none()
+    {
+        return Err(format!(
+            "--for `{name}` names no CLI (codex, cursor, opus, fable)"
+        ));
+    }
+    let check = role == Role::Check;
+    for (given, name) in [
+        (args.findings.is_some(), "--findings"),
+        (args.answers.is_some(), "--answers"),
+        (args.before.is_some(), "--before"),
+        (args.only.is_some(), "--only"),
+        (args.for_cli.is_some(), "--for"),
+    ] {
+        if given && !check {
+            return Err(format!("{name} is a check's, not a {role_text}'s"));
+        }
+    }
+    if args.thread.is_some() && role != Role::Discuss {
+        return Err(format!("--thread is a vote's, not a {role_text}'s"));
+    }
+    if role == Role::Discuss && args.thread.is_none() {
+        return Err("a vote needs --thread, its discussion thread".to_owned());
+    }
+    if check && (args.before.is_none() || args.findings.is_none()) {
+        return Err("a check needs --before and --findings".to_owned());
+    }
+    let before = args
+        .before
+        .as_deref()
+        .map(|text| parse_before(text, prs.len()))
+        .transpose()?;
+    let only = args.only.as_deref().map(parse_numbers).transpose()?;
+    let paths = args.paths.as_deref().map(parse_paths).transpose()?;
+    let pin = pins.pin(role, cli).ok_or_else(|| {
+        format!(
+            "reviewers.tsv pins no model for {} {}",
+            role.as_str(),
+            cli.as_str()
+        )
+    })?;
+    check_request(cli, &pin.model, None).map_err(|error| error.to_string())?;
+    let read = |path: Option<&PathBuf>| path.map(|path| read_file(path)).transpose();
+    let findings = read(args.findings.as_ref())?;
+    if let (Some(findings), Some(only)) = (&findings, &only) {
+        filter_findings(findings, Some(only))?;
+    }
+    let clone = real_dir(required(args.clone.as_ref(), "clone")?)?;
+    if !clone.join(".git").is_dir() {
+        return Err(format!(
+            "{} is no clone with a .git directory of its own",
+            clone.display()
+        ));
+    }
+    Ok(Request {
+        step,
+        cli,
+        role,
+        round_text,
+        round,
+        attempt,
+        prs,
+        brief: read_file(required(args.brief.as_ref(), "brief")?)?,
+        clone,
+        findings,
+        answers: read(args.answers.as_ref())?,
+        before,
+        only,
+        thread: read(args.thread.as_ref())?,
+        paths,
+        model: pin.model.clone(),
+        effort: pin.effort.clone().unwrap_or_else(|| "-".to_owned()),
+    })
+}
+
+/// Stage a step for one reviewer call, move the clone to the staged head,
+/// and call the reviewer.
+///
+/// # Errors
+/// Refuses, before anything is written or started, every case of the
+/// command's refusal list.
+pub async fn review_cli(
+    forge: &dyn RunForge,
+    run: &Run,
+    args: &ReviewCliArgs,
+    setup: &CallSetup<'_>,
+    stop: impl Future<Output = ()>,
+) -> Verb {
+    if run.protocol()? != 2 {
+        return Err("review-cli is protocol 2's; this run is protocol 1".to_owned());
+    }
+    let request = check_args(args, forge, setup.pins)?;
+    let read = read_step(forge, run, &request).await?;
+    let staged = stage(run, &request, &read).await?;
+    call(&request, setup, &staged, stop).await
+}
+
+/// What the forge gives for a step: its issue, the issue's comments, and
+/// its PRs in order.
+struct StepRead {
+    issue: Issue,
+    comments: Vec<Comment>,
+    changes: Vec<ChangeRequest>,
+}
+
+async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result<StepRead, String> {
+    let table = run.table()?;
+    let row = named_step(&table, &request.step)?;
+    let issue_ref = row
+        .issue
+        .clone()
+        .ok_or_else(|| format!("step {} has no issue", request.step))?;
+    let issue = forge
+        .read_issue(&issue_ref)
+        .await
+        .map_err(|error| format!("cannot read {issue_ref}: {error}"))?;
+    let comments = forge
+        .comments(&issue_ref)
+        .await
+        .map_err(|error| format!("cannot read {issue_ref}'s comments: {error}"))?;
+    let mut changes = Vec::with_capacity(request.prs.len());
+    for pr in &request.prs {
+        changes.push(
+            forge
+                .read_change(pr)
+                .await
+                .map_err(|error| format!("cannot read {pr}: {error}"))?,
+        );
+    }
+    Ok(StepRead {
+        issue,
+        comments,
+        changes,
+    })
+}
+
+/// Where a call was staged.
+struct Staged {
+    stage_dir: PathBuf,
+    output_dir: PathBuf,
+}
+
+/// Check the heads, bases and clone, write the staging directory, and move
+/// the clone to the last open head; a refused checkout removes what was
+/// staged.
+async fn stage(run: &Run, request: &Request, read: &StepRead) -> Result<Staged, String> {
+    let changes = &read.changes;
+    let heads = staged_heads(changes)?;
+    if let Some(before) = &request.before {
+        for ((change, head), before) in changes.iter().zip(&heads).zip(before) {
+            if head.is_some() && before.is_none() {
+                return Err(format!(
+                    "--before gives `-` for {}, which is open",
+                    change.reference
+                ));
+            }
+        }
+    }
+    let bases = diff_bases(changes, &heads)?;
+    let clone = ReviewClone::new(&request.clone);
+    clone.check(changes, &heads, &bases, request.before.as_deref())?;
+    let mut files = vec![
+        (
+            "issue.md".to_owned(),
+            issue_text(
+                &read.issue.url,
+                &read.issue.title,
+                &read.issue.body,
+                &read.comments,
+            ),
+        ),
+        ("heads".to_owned(), heads_text(&heads)),
+        ("brief.md".to_owned(), request.brief.clone()),
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        files.push((format!("pr-{}.md", index + 1), pr_text(change)));
+    }
+    files.extend(clone.stage_texts(request, &heads, &bases).await?);
+    files.extend(check_files(run, request)?);
+    if let Some(thread) = &request.thread {
+        files.push(("thread.md".to_owned(), thread.clone()));
+    }
+    let name = stage_name(
+        request.role,
+        &request.round_text,
+        request.cli,
+        request.attempt,
+    );
+    let scratch = request.clone.join(".git").join("scratch");
+    let staged = Staged {
+        stage_dir: scratch.join(&name),
+        output_dir: scratch.join(output_name(&name)),
+    };
+    write_stage(&staged.stage_dir, &staged.output_dir, &files)?;
+    let last = heads.iter().rev().flatten().next().ok_or("no open PR")?;
+    if let Err(why) = clone.detach(last).await {
+        let _ = fs::remove_dir_all(&staged.stage_dir);
+        let _ = fs::remove_dir_all(&staged.output_dir);
+        return Err(why);
+    }
+    Ok(staged)
+}
+
+/// A check's `findings.md`, `answers.md` and `highest`; none for a review
+/// or vote.
+fn check_files(run: &Run, request: &Request) -> Result<Vec<(String, String)>, String> {
+    let Some(findings) = &request.findings else {
+        return Ok(Vec::new());
+    };
+    let checked = filter_findings(findings, request.only.as_deref())?;
+    let mut files = Vec::new();
+    if let Some(answers) = &request.answers {
+        let numbers = finding_numbers(&checked);
+        files.push(("answers.md".to_owned(), filter_answers(answers, &numbers)));
+    }
+    files.push(("findings.md".to_owned(), checked));
+    let highest = highest_of(&run.step_dir(&request.step)?, request.round, findings)?;
+    files.push(("highest".to_owned(), format!("{highest}\n")));
+    Ok(files)
+}
+
+/// Call the reviewer with the one-line prompt, stopping it on `stop`, and
+/// print its outcome.
+async fn call(
+    request: &Request,
+    setup: &CallSetup<'_>,
+    staged: &Staged,
+    stop: impl Future<Output = ()>,
+) -> Verb {
+    let line = prompt(
+        &staged.stage_dir.display().to_string(),
+        &request.clone.display().to_string(),
+    );
+    let call = PanelCall {
+        cli: request.cli,
+        model: &request.model,
+        effort: &request.effort,
+        workdir: &request.clone,
+        prompt: &line,
+        session: None,
+        limits: setup.limits,
+        output_dir: &staged.output_dir,
+        environment: setup.environment,
+        codex_env_key: setup.codex_env_key,
+        codex_baseline: PanelUsage::default(),
+    };
+    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let cancellation = Cancellation::new();
+    let called = run_panel_call(&runner, &call, &cancellation);
+    tokio::pin!(called);
+    tokio::pin!(stop);
+    let result = tokio::select! {
+        result = &mut called => result,
+        () = &mut stop => {
+            cancellation.cancel();
+            called.await
+        }
+    }
+    .map_err(|refused| refused.0)?;
+    let mut lines = vec![format!("staged {}", staged.stage_dir.display())];
+    let answer = staged.output_dir.join("answer.md");
+    fs::write(&answer, &result.answer).map_err(|error| format!("{}: {error}", answer.display()))?;
+    Ok(match result.outcome {
+        CallOutcome::Answered => {
+            lines.push(format!(
+                "answered {} {}",
+                request.cli.as_str(),
+                result.session_id.as_deref().unwrap_or("-")
+            ));
+            Outcome::ok(lines)
+        }
+        CallOutcome::Stopped => {
+            lines.push("stopped".to_owned());
+            Outcome::with_code(lines, STOPPED_EXIT)
+        }
+        other => {
+            lines.push(format!("failed {}", other.reason()));
+            Outcome::with_code(lines, FAILED_EXIT)
+        }
+    })
+}
+
+/// Each PR's head as the forge has it, `None` for a merged PR.
+///
+/// # Errors
+/// Refuses an open PR with no head or one that is no full commit id, and a
+/// step whose PRs are all merged.
+fn staged_heads(changes: &[ChangeRequest]) -> Result<Vec<Option<String>>, String> {
+    let heads = changes
+        .iter()
+        .map(|change| {
+            if change.state == ChangeState::Merged {
+                return Ok(None);
+            }
+            if change.head.is_empty() {
+                return Err(format!("the forge gives no head for {}", change.reference));
+            }
+            if !is_full_id(&change.head) {
+                return Err(format!(
+                    "the forge's head of {}, `{}`, is no full commit id",
+                    change.reference, change.head
+                ));
+            }
+            Ok(Some(change.head.clone()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if heads.iter().all(Option::is_none) {
+        return Err("every PR is merged already: nothing to read".to_owned());
+    }
+    Ok(heads)
+}
+
+/// Each open PR's diff base: its lower PR's staged head in a stack, else
+/// the forge's merge base for its staged head.
+///
+/// # Errors
+/// Refuses no merge base, and one the forge reports for another head.
+fn diff_bases(
+    changes: &[ChangeRequest],
+    heads: &[Option<String>],
+) -> Result<Vec<Option<String>>, String> {
+    changes
+        .iter()
+        .enumerate()
+        .map(|(index, change)| {
+            let Some(head) = &heads[index] else {
+                return Ok(None);
+            };
+            stacked_on(changes, index).map_or_else(
+                || forge_merge_base(change, head).map(Some),
+                |lower| Ok(heads[lower].clone()),
+            )
+        })
+        .collect()
+}
+
+/// `highest` for a check: the step's findings and triage files but this
+/// round's own reviewer files, and the findings checked.
+fn highest_of(step_dir: &Path, round: u32, findings: &str) -> Result<u32, String> {
+    let mut texts = vec![findings.to_owned()];
+    let mut names = file_names(step_dir);
+    names.sort();
+    for name in names.iter().filter(|name| counts_for_highest(name, round)) {
+        texts.push(read_file(&step_dir.join(name))?);
+    }
+    Ok(highest(texts.iter().map(String::as_str)))
+}
+
+/// Make the staging directory and its output directory empty, then write
+/// the staged files.
+fn write_stage(stage: &Path, output: &Path, files: &[(String, String)]) -> Result<(), String> {
+    for dir in [stage, output] {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(dir),
+            Ok(_) => fs::remove_file(dir),
+            Err(_) => Ok(()),
+        }
+        .map_err(|error| format!("{}: {error}", dir.display()))?;
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    for (name, text) in files {
+        let path = stage.join(name);
+        fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The reviewer's clone, read through gix and changed through larch's git
+/// layer.
+struct ReviewClone {
+    dir: PathBuf,
+    git: Git,
+}
+
+impl ReviewClone {
+    fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            git: Git::new(dir)
+                .with_output_limit(NonZeroUsize::new(DIFF_LIMIT).unwrap_or(NonZeroUsize::MIN)),
+        }
+    }
+
+    fn repository(&self) -> Result<GixRepository, String> {
+        GixRepository::open(&self.dir)
+            .map_err(|error| format!("{} is no git clone: {error}", self.dir.display()))
+    }
+
+    /// Refuse what the clone cannot stage or check out: a PR branch or a
+    /// commit it has not, a changed tracked file, and an ignored file where
+    /// the last open head tracks one.
+    fn check(
+        &self,
+        changes: &[ChangeRequest],
+        heads: &[Option<String>],
+        bases: &[Option<String>],
+        before: Option<&[Option<String>]>,
+    ) -> Result<(), String> {
+        let repository = self.repository()?;
+        let has = |id: &str| {
+            repository
+                .resolve_revision(&Revision::new(id))
+                .ok()
+                .and_then(|object| repository.object(&object).ok().flatten())
+                .is_some()
+        };
+        for (index, change) in changes.iter().enumerate() {
+            let Some(head) = &heads[index] else {
+                continue;
+            };
+            let branch = format!("refs/heads/{}", change.branch);
+            if repository
+                .resolve_revision(&Revision::new(branch.as_str()))
+                .is_err()
+            {
+                return Err(format!(
+                    "the clone has no branch {} of {}",
+                    change.branch, change.reference
+                ));
+            }
+            let mut wanted = vec![("head", head.as_str())];
+            if let Some(base) = &bases[index] {
+                wanted.push(("diff base", base.as_str()));
+            }
+            if let Some(Some(before)) = before.map(|before| &before[index]) {
+                wanted.push(("--before head", before.as_str()));
+            }
+            for (what, id) in wanted {
+                if !has(id) {
+                    return Err(format!(
+                        "the clone has not {}'s {what} {id}; fetch it first",
+                        change.reference
+                    ));
+                }
+            }
+        }
+        let status = repository
+            .local_status(&StatusOptions {
+                pathspecs: Vec::new(),
+                include_untracked: false,
+                include_ignored: false,
+            })
+            .map_err(|error| format!("cannot read the clone's status: {error}"))?;
+        if !status.tree_to_index.is_empty()
+            || !status.index_to_worktree.is_empty()
+            || !status.unmerged.is_empty()
+        {
+            return Err(format!(
+                "{} has a change to a tracked file; the reviewer must read the PR's tree",
+                self.dir.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse an ignored file of the clone where `head` tracks a file of
+    /// that path, which a checkout would overwrite.
+    async fn check_ignored(&self, head: &str) -> Result<(), String> {
+        let repository = self.repository()?;
+        let status = repository
+            .local_status(&StatusOptions {
+                pathspecs: Vec::new(),
+                include_untracked: false,
+                include_ignored: true,
+            })
+            .map_err(|error| format!("cannot read the clone's status: {error}"))?;
+        if status.ignored.is_empty() {
+            return Ok(());
+        }
+        let names = self
+            .git
+            .cli()?
+            .exact_diff(
+                exact_name_only_request(Some(git_ref("HEAD")?), Some(git_ref(head)?)),
+                &self.git.cancellation,
+            )
+            .await
+            .map_err(|error| failed(&format!("list the files {head} changes"), &error))?;
+        let names = String::from_utf8_lossy(names.output().stdout()).into_owned();
+        for ignored in &status.ignored {
+            let ignored = String::from_utf8_lossy(ignored.path.as_bytes());
+            let ignored = ignored.trim_end_matches('/');
+            if let Some(path) = names.lines().find(|path| {
+                *path == ignored
+                    || path
+                        .strip_prefix(ignored)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            }) {
+                return Err(format!(
+                    "the clone's ignored {ignored} is where {head} tracks {path}; remove it first"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `git diff <base> <head>`, limited to `paths` when given.
+    async fn diff(
+        &self,
+        base: &str,
+        head: &str,
+        paths: &[String],
+        numstat: bool,
+    ) -> Result<Vec<u8>, String> {
+        let request = ExactDiffRequest {
+            cached: false,
+            binary: false,
+            no_ext_diff: true,
+            no_index: false,
+            numstat_z_rename_50: numstat,
+            unified_context: None,
+            name_only: false,
+            name_status: false,
+            quiet: false,
+            exit_code: false,
+            base: Some(git_ref(base)?),
+            head: Some(git_ref(head)?),
+            paths: paths
+                .iter()
+                .map(|path| GitPath::new(path).map_err(|error| format!("`{path}`: {error}")))
+                .collect::<Result<_, _>>()?,
+        };
+        let result = self
+            .git
+            .cli()?
+            .exact_diff(request, &self.git.cancellation)
+            .await
+            .map_err(|error| failed(&format!("diff {base} and {head}"), &error))?;
+        if result.truncated() {
+            return Err(format!(
+                "the diff of {base} and {head} passes {DIFF_LIMIT} bytes"
+            ));
+        }
+        Ok(result.output().stdout().to_vec())
+    }
+
+    /// Each open PR's `diff-<i>.patch`, with `--paths` its `diff-<i>.stat`,
+    /// and for a check its `fix-<i>.patch`.
+    async fn stage_texts(
+        &self,
+        request: &Request,
+        heads: &[Option<String>],
+        bases: &[Option<String>],
+    ) -> Result<Vec<(String, String)>, String> {
+        if let Some(last) = heads.iter().rev().flatten().next() {
+            self.check_ignored(last).await?;
+        }
+        let paths = request.paths.clone().unwrap_or_default();
+        let mut files = Vec::new();
+        for (index, head) in heads.iter().enumerate() {
+            let (Some(head), Some(base)) = (head, &bases[index]) else {
+                continue;
+            };
+            let number = index + 1;
+            let diff = self.diff(base, head, &paths, false).await?;
+            files.push((
+                format!("diff-{number}.patch"),
+                String::from_utf8_lossy(&diff).into_owned(),
+            ));
+            if request.paths.is_some() {
+                let numstat = self.diff(base, head, &[], true).await?;
+                files.push((format!("diff-{number}.stat"), shortstat(&numstat)));
+            }
+            if let Some(Some(before)) = request.before.as_ref().map(|before| &before[index]) {
+                let fix = self.diff(before, head, &paths, false).await?;
+                files.push((
+                    format!("fix-{number}.patch"),
+                    String::from_utf8_lossy(&fix).into_owned(),
+                ));
+            }
+        }
+        Ok(files)
+    }
+
+    /// Check out `head`, detached. git refuses, and leaves the clone as it
+    /// was, when an untracked file is in the way.
+    async fn detach(&self, head: &str) -> Result<(), String> {
+        self.git
+            .cli()?
+            .checkout(
+                CheckoutRequest::Detach {
+                    target: git_ref(head)?,
+                },
+                &self.git.cancellation,
+            )
+            .await
+            .map_err(|error| failed(&format!("check out {head}"), &error))?;
+        Ok(())
+    }
+}

@@ -35,6 +35,7 @@ mod record_once;
 mod record_session;
 mod reply_left;
 mod resume;
+mod review_cli;
 mod risk;
 mod round_files;
 mod round_post;

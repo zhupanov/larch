@@ -164,6 +164,17 @@ call's raw standard output and error go to the caller's session-local output
 directory. They are untrusted vendor output, and the transport publishes none
 of it.
 
+`larch implement-epic review-cli` is the transport's caller for a step. It
+stages the issue, its comments, each PR's description and diffs into
+`<clone>/.git/scratch/`, so the reviewer reads untrusted forge text only as
+files and runs with no network or forge CLI of its own. The staged files sit
+under `.git`, so they are never a tracked change. Before the call it refuses a
+clone with a tracked-file change, and an ignored file where the reviewed head
+tracks one, because the checkout would overwrite it. The CLI's environment is
+cleared and given only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`,
+`TMPDIR`, `OPENAI_API_KEY`, and `CURSOR_API_KEY` when set, plus
+`NO_OPEN_BROWSER=1`.
+
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
 use a workspace-write sandbox with explicit repository and output-directory
 grants. Cursor implementers run with `--trust` and can reach any path allowed to

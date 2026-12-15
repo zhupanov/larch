@@ -6462,6 +6462,15 @@ clean_install_test = "clean-install-implement-epic-clone"
 
 [[commands]]
 domain = "implement-epic"
+verb = "review-cli"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9179
+migration_issue = 9179
+clean_install_test = "clean-install-implement-epic-review-cli"
+
+[[commands]]
+domain = "implement-epic"
 verb = "ci-wait"
 machine_stdout = false
 owner = "rust"
