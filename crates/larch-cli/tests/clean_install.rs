@@ -1706,6 +1706,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "wait",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-await-file",
+        "implement-epic",
+        "await-file",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-fixer-check",
+        "implement-epic",
+        "fixer-check",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-price",
         "implement-epic",
         "price",

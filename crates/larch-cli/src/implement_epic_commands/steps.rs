@@ -667,6 +667,11 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     } else {
         (args.number.unwrap_or(1), None)
     };
+    // Protocol 2's fixer starts only past the fixer limit, bound by the
+    // owner's decisions, at most twice a round (#9175).
+    let fixer_path = (protocol == 2 && role == brief::Role::Fixer)
+        .then(|| super::fixing::fixer_brief(&dir, &names, args.number))
+        .transpose()?;
     let description = brief::description(&args.step, role, number);
     let next = rounds::next_round(names.iter().map(String::as_str));
     let round = if role.is_worker() {
@@ -706,7 +711,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     } else {
         String::new()
     };
-    let path = dir.join(format!("brief-{}{suffix}.md", role.word()));
+    let path = fixer_path.unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
     super::write_atomic(&path, &filled)?;
     if let Some(line) = own_line {
         run.log(&args.step, &line)?;

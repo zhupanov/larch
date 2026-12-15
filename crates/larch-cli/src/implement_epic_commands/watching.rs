@@ -486,6 +486,36 @@ pub fn owner_context(run: &Run, step: &str, transcripts: Option<&Path>) -> Resul
     Ok(reading)
 }
 
+/// The owner's context line at a wait's first call, kept in `kept` so no
+/// later call prints it again: `context <verdict> <tokens> <requests>
+/// <description>`, logged as `context --step` logs it, or `context unread:
+/// <why>`. `None` once `kept` is there.
+///
+/// # Errors
+/// Names a `kept` file that could not be written.
+pub(super) fn first_context_line(
+    run: &Run,
+    step: &str,
+    transcripts: Option<&Path>,
+    kept: &Path,
+) -> Result<Option<String>, String> {
+    if kept.exists() {
+        return Ok(None);
+    }
+    let line = match owner_context(run, step, transcripts) {
+        Ok(reading) => format!(
+            "context {} {} {} {}",
+            reading.tier.as_str(),
+            reading.tokens,
+            reading.requests,
+            reading.description
+        ),
+        Err(why) => format!("context unread: {}", one_line(&why)),
+    };
+    super::write_atomic(kept, &format!("{line}\n"))?;
+    Ok(Some(line))
+}
+
 /// Protocol 2's owner wait: at a job's first wait, the owner's context line
 /// (kept as `<job>.context` in the step directory), then one `bgjob wait`
 /// of at most `AWAIT_SECONDS` with the step directory as its tmpdir, its
@@ -502,20 +532,12 @@ pub fn job_wait(args: &JobWaitArgs) -> Verb {
     let dir = run.step_dir(&args.step)?;
     let mut lines = Vec::new();
     let kept = dir.join(format!("{}.context", args.job));
-    if !kept.exists() {
-        let line = match owner_context(&run, &args.step, args.transcripts.as_deref()) {
-            Ok(reading) => format!(
-                "context {} {} {} {}",
-                reading.tier.as_str(),
-                reading.tokens,
-                reading.requests,
-                reading.description
-            ),
-            Err(why) => format!("context unread: {}", one_line(&why)),
-        };
-        super::write_atomic(&kept, &format!("{line}\n"))?;
-        lines.push(line);
-    }
+    lines.extend(first_context_line(
+        &run,
+        &args.step,
+        args.transcripts.as_deref(),
+        &kept,
+    )?);
     let arguments: Vec<OsString> = [
         "--step".to_owned(),
         args.job.clone(),
