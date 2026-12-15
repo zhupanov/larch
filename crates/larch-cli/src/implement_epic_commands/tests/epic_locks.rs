@@ -24,7 +24,7 @@ mod epic_locks_tests {
         forge::{Comment, ForgeKind},
         table::{StateTable, Step, StepKind},
     };
-    use larch_test_support::{BodyEdit, LostWrite};
+    use larch_test_support::{BodyEdit, CallHook, LostWrite};
     use std::{
         cell::Cell,
         collections::BTreeMap,
@@ -242,6 +242,32 @@ mod epic_locks_tests {
         assert_eq!(body(&world, kind), format!("Plan.\n{PERSON}"));
     }
 
+    /// #9322: a server error whose read back finds another writer's body is
+    /// a change, not a failing forge.
+    fn write_fails_on_a_change(kind: ForgeKind) {
+        let world = world(kind);
+        let forge = world.forge.clone();
+        {
+            let mut state = world.forge.state();
+            state.failing.insert("write_epic_body".to_owned());
+            state.before.insert(
+                "write_epic_body".to_owned(),
+                CallHook(Box::new(move || {
+                    forge
+                        .state()
+                        .issues
+                        .get_mut(names(kind).epic)
+                        .expect("epic")
+                        .body
+                        .push_str(PERSON);
+                })),
+            );
+        }
+        assert_eq!(checkpoint(&world), Err(CHANGED_FIVE_TIMES.to_owned()));
+        assert_eq!(writes(&world), 0);
+        assert_eq!(body(&world, kind), format!("Plan.\n{PERSON}"));
+    }
+
     /// Rule 3: a waiter fails past 300 seconds naming the holder's line; a
     /// holder whose process is gone is taken over at once; a waiter goes on
     /// once the holder lets go.
@@ -433,6 +459,7 @@ mod epic_locks_tests {
         changes_every_read(kind);
         writes_fail(kind);
         writes_fail_and_change(kind);
+        write_fails_on_a_change(kind);
         lock_waits(kind);
         interleaved(kind);
         guard_by_comment(kind);
