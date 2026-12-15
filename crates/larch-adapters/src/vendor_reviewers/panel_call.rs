@@ -94,17 +94,8 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         .map_err(|error| PanelCallRefused(error.to_string()))?;
     let workdir = call.workdir.to_string_lossy().into_owned();
     let last_message = call.output_dir.join("last-message.txt");
-    // An earlier call's answer must never read as this one's.
     if call.cli == Cli::Codex {
-        match fs::remove_file(&last_message) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(PanelCallRefused(format!(
-                    "cannot clear {}: {error}",
-                    last_message.display()
-                )));
-            }
-            _ => {}
-        }
+        clear_last_message(&last_message)?;
     }
     let mut result = PanelCallResult {
         outcome: Outcome::Answered,
@@ -172,28 +163,44 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         error_text: &error_text,
         runner_error: ran.failed.as_deref(),
     });
-    // Claude handles are UUIDs: an id that is not one could never be resumed.
-    let unusable_id = matches!(call.cli, Cli::Opus | Cli::Fable)
-        && reported
-            .as_deref()
-            .is_some_and(|id| VendorSessionHandle::create("claude", id).is_err());
-    result.outcome = if outcome != Outcome::Answered {
-        outcome
-    } else if unusable_id {
-        Outcome::NoSession
-    } else {
+    result.outcome = if outcome == Outcome::Answered {
         let expected = if call.cli == Cli::Cursor {
             result.session_id.clone()
         } else {
             resumed_id
         };
-        check_session(expected.as_deref(), reported.as_deref()).unwrap_or(Outcome::Answered)
+        session_outcome(call.cli, expected.as_deref(), reported.as_deref())
+    } else {
+        outcome
     };
     if result.outcome == Outcome::Answered && call.cli != Cli::Cursor {
         result.session_id = reported;
     }
     result.answer = answer;
     Ok(result)
+}
+
+/// Remove a Codex `last-message.txt` an earlier call left, so its answer can
+/// never read as this call's.
+fn clear_last_message(last_message: &Path) -> Result<(), PanelCallRefused> {
+    match fs::remove_file(last_message) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(PanelCallRefused(format!(
+            "cannot clear {}: {error}",
+            last_message.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The outcome of an answered call once its session is checked. Claude
+/// handles are UUIDs, so a Claude id that is not one could never be resumed.
+fn session_outcome(cli: Cli, expected: Option<&str>, reported: Option<&str>) -> Outcome {
+    let unusable_id = matches!(cli, Cli::Opus | Cli::Fable)
+        && reported.is_some_and(|id| VendorSessionHandle::create("claude", id).is_err());
+    if unusable_id {
+        return Outcome::NoSession;
+    }
+    check_session(expected, reported).unwrap_or(Outcome::Answered)
 }
 
 /// What a call's output held.

@@ -161,11 +161,12 @@ pub fn codex_usage(stream: &str) -> PanelUsage {
     total
 }
 
-/// The error messages in a Codex `--json` event stream, one per line: each
-/// `error` event's `message` and each `turn.failed` event's `error.message`.
-/// In `--json` mode Codex writes its turn errors there, not to standard
-/// error. `item.completed` items of type `error` are config warnings and are
-/// left out.
+/// The error messages in a Codex `--json` event stream, one per line.
+///
+/// Each `error` event's `message` and each `turn.failed` event's
+/// `error.message`: in `--json` mode Codex writes its turn errors there, not
+/// to standard error. `item.completed` items of type `error` are config
+/// warnings and are left out.
 #[must_use]
 pub fn codex_error_text(stream: &str) -> String {
     let mut text = String::new();
@@ -272,15 +273,22 @@ pub fn parse_json_result(cli: Cli, stdout: &str) -> Option<JsonResult> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
     Answered,
-    TimedOut { seconds: String },
+    TimedOut {
+        seconds: String,
+    },
     NotLoggedIn,
     RateLimited,
     Capacity,
     SessionLost,
-    Failed { status: Option<i32>, detail: String },
+    Failed {
+        status: Option<i32>,
+        detail: String,
+    },
     /// The runner could not run or watch the CLI, such as a spawn error;
     /// its wire class is `failed`.
-    RunnerError { detail: String },
+    RunnerError {
+        detail: String,
+    },
     NoSession,
     OtherSession,
     Stopped,
@@ -377,9 +385,11 @@ pub struct CallEnd<'a> {
     pub runner_error: Option<&'a str>,
 }
 
-/// Classify a call that ran to its end or its time limit: timeout, then the
-/// named errors, then a runner error, then a lost session, then failed. A
-/// successful call still owes its session checks ([`check_session`]).
+/// Classify a call that ran to its end or its time limit.
+///
+/// The order: timeout, then the named errors, then a runner error, then a
+/// lost session, then failed. A successful call still owes its session
+/// checks ([`check_session`]).
 ///
 /// A call that ended well with no answer text and no error text fails with
 /// [`NO_ANSWER_TEXT`]: it never counts as answered.
