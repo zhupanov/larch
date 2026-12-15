@@ -781,7 +781,14 @@ fn global_input_trigger(path: &str) -> Option<&'static str> {
         | "crates/larch-cli/src/html.rs"
         | "crates/larch-cli/src/main.rs"
         | "crates/larch-core/src/redaction.rs" => Some("global-input:rust-selector"),
-        "skills/implement-epic/prices.tsv" | "skills/implement-epic/reviewers.tsv" => {
+        "skills/implement-epic/prices.tsv"
+        | "skills/implement-epic/reviewers.tsv"
+        | "skills/implement-epic/SKILL.md" => Some("global-input:rust-compiled-skill-data"),
+        _ if path.starts_with("skills/implement-epic/references/")
+            && Path::new(path)
+                .extension()
+                .is_some_and(|extension| extension == "md") =>
+        {
             Some("global-input:rust-compiled-skill-data")
         }
         _ if path == ".cargo" || path.starts_with(".cargo/") => {
@@ -1676,6 +1683,8 @@ mod tests {
         for path in [
             "skills/implement-epic/prices.tsv",
             "skills/implement-epic/reviewers.tsv",
+            "skills/implement-epic/SKILL.md",
+            "skills/implement-epic/references/owner.md",
         ] {
             let repository = fixture_repository();
             let base = git_output(repository.path(), &["rev-parse", "HEAD"]);
@@ -1691,6 +1700,24 @@ mod tests {
                 "{selection:#?}"
             );
         }
+    }
+
+    #[test]
+    fn skill_markdown_without_a_rust_reader_selects_the_skip_lane() {
+        let repository = fixture_repository();
+        let base = git_output(repository.path(), &["rev-parse", "HEAD"]);
+        commit_file(
+            repository.path(),
+            "skills/implement/references/notes.md",
+            "changed\n",
+            "head",
+        );
+        let head = git_output(repository.path(), &["rev-parse", "HEAD"]);
+
+        let selection = select("pull_request", &base, &head, repository.path());
+
+        assert_eq!(selection.mode, "skip", "{selection:#?}");
+        assert_eq!(selection.full_run_trigger, None, "{selection:#?}");
     }
 
     #[test]
