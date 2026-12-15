@@ -440,7 +440,7 @@ On success it prints `findings-<n>.md: <b> blocking, <nb> not blocking`, exit 0.
 
 ## The scheduler under protocol 2
 
-`next` is still a pure function of the run directory: the state and waiting tables, the `running` list, the `draining` marker, and two per-step files, a step's `script.lock` and the `handback-recorded` marker. It calls no forge, so it behaves the same on GitHub and GitLab. Under protocol 1 it prints exactly what [section 7](#7-the-scheduler-next) says. Under protocol 2 (#9162):
+`next` is still a pure function of the run directory: the state and waiting tables, the `running` list, the `draining` marker, the saved `Parallel:` lines in `parallel.tsv` ([Pacing](#pacing-parallel-project-n)), and two per-step files, a step's `script.lock` and the `handback-recorded` marker. It calls no forge, so it behaves the same on GitHub and GitLab. Under protocol 1 it prints exactly what [section 7](#7-the-scheduler-next) says. Under protocol 2 (#9162):
 
 - **When a list is free.** A `blocked_by` or `merge_after` item `x` is free once `x` is `merged` or `done`; `x:agreed` once `x` is `agreed`, `merged` or `done`. A list is free when every item is; `-` is free.
 - **A skill step under way frees each project on its own.** A plain `blocked_by` item naming a skill step `k` that is `doing` is also free for step `s` when `s` has an issue, `k`'s `mr` lists at least one PR in that issue's project (everything before a reference's last `#` or `!`), and each of those PRs is `merged` in `k`'s `head`. A PR open, closed or not read yet, a step with no issue, and a step in a project where `k` has no PR wait for the whole skill step. This frees `blocked_by` only, for starting and landing; a `merge_after` naming a skill step waits for the whole step. So a PR stuck on its approval holds only its own project's steps.
@@ -460,6 +460,38 @@ On success it prints `findings-<n>.md: <b> blocking, <nb> not blocking`, exit 0.
 A run limit's `limit <n>` verdict will go ahead of `drain`. Every waiting row still prints its `waiting <kind> <ref> <holds> <since> <why>` line, whatever the verdict, and the `AGENTS` slot limit, chores and reformats taking no slot, and the refusal of a skill step in a run marked `Skill steps: none` are as in protocol 1.
 
 `land` re-checks `blocked_by` the same way: a step whose `blocked_by` is not free prints the one line `blocked blocked_by <items not free, comma-separated, as written>`, takes no lock, and merges nothing. A blocker can move back between the scheduler's pass and the landing (a revert sets it back to `review`), and the landing is the last point before a merge. Its `merge_after` check frees `x:agreed` items as above.
+
+### Pacing: `Parallel: <project> <n>`
+
+Under protocol 2 (#9163), an epic's plan can cap how many of one project's steps are under way at once, for a project whose CI is small, whose PRs all touch the same files, or whose merges invalidate each other's reviews. A step under way that waits lends its place to what it waits for, so the cap never leaves a project's steps waiting on each other forever. Under protocol 1, `draft` and `next` ignore these lines.
+
+**The line.** A line of the epic's body is a `Parallel:` line when, ignoring case, it opens with optional spaces or tabs, an optional list marker (`-`, `*` or `+`, then whitespace), an optional `**`, the word `parallel`, then `:`, `:**` or `**:`. A trailing carriage return is dropped first. The rest, trimmed, holds a project path and a number:
+
+- Bold may pair across the label and the value (`**Parallel:** **acme/widgets 2**`), wrap the whole line (`**Parallel: acme/widgets 2**`), or wrap the value alone (`Parallel: **acme/widgets 2**`). A closing `**` may have one `.` just before or after it. A `**` that pairs with nothing makes the line malformed.
+- After the bold is removed, one trailing `.` is dropped, unless one was already taken with the `**`. The rest must be exactly two words.
+- The first word is the project path, optionally wrapped whole in backticks, matching `^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)+$`. GitLab paths may have more than two parts (`acme/tools/widgets`). The second word is `n`, matching `^[1-9][0-9]*$`.
+
+Lines that don't open with the label, such as `Parallel steps: one at a time` or `In parallel: acme/widgets 0`, are no `Parallel:` lines. No other `*` or backtick is stripped, so `Parallel: acme/widgets 1*2` and `Parallel: acme/widgets 2**` are malformed.
+
+**Drafting.** `draft` reads the lines of the epic body it read. A malformed line is the fault `fault "<the line>" is no line Parallel: <project> <n>, a project's path and a number of its steps under way at once, 1 or more`, and a project given on two lines is `fault <project> given twice`. A well-formed line naming a project that no issue or reformat step of the draft is in (dropped steps don't count) is the warning `warning parallel: <project> is the project of no issue or reformat step of the draft, so its line caps nothing until a step has an issue there`, and the draft is still taken: another repo's part of an issue is drafted on the first repo's issue until its own issue is filed.
+
+**The saved lines.** `next` never calls the forge. `start-run` and an accepted `draft` save the epic body's `Parallel:` lines into the run directory as `parallel.tsv`, one row per line in body order, no header: a well-formed line as `project<TAB>n`, and a malformed line, possible only in a body edited mid-run, as the line itself with its tabs turned to spaces, so `next` can name it. `next` reads a malformed line as no line, and a project given twice takes its smaller `n`. Each case prints one warning on stderr, `next: warning: <the fault's text>`, and stdout is unchanged. A run never stops on a plan line once its plan has been accepted.
+
+**A step's project.** An issue or reformat step is in its issue's project (everything before the last `#`). Skill, chore and person steps, and a step with no issue, are in no project, and no cap applies to them.
+
+**The cap.** For each capped project, `next` counts the project's steps that are `doing`, `review` or `agreed`, whether or not a waiting row holds them or they wait on another step. A `todo` step in a capped project starts only while that count is below `n`, or on a lent place. A step an earlier session left `doing` or `review` is started again whatever the count: it is already counted. Steps the cap holds wait in table order, and each start raises its project's count within the same pass. The `AGENTS` slot limit still applies on top.
+
+**Lending.** A step in a capped project that is `doing`, `review` or `agreed` and waits (its `blocked_by` is not free, or it is `agreed` and its `merge_after` is not free) lends its place in each capped project to what it waits for. What it waits for is found by walking back from it, skipping steps that are `merged`, `done` or `dropped`:
+
+- from the lender: its `blocked_by`, and its `merge_after` too when it is `agreed`;
+- from a plain item `x`: `x`, then `x`'s `blocked_by` and `merge_after`;
+- from `x:agreed`: when `x` is `agreed`, the walk stops at `x`, which uses the place until it lands; otherwise `x`, then `x`'s `blocked_by` only, since its agreement needs it started, not what it merges after.
+
+A step the walk reaches in a capped project that is under way uses the lender's place there. A reached `todo` step may start on a place no step uses yet, past the cap, and every place lent to it in that project is then used for the rest of the pass. So a lender lends at most one step per project at a time.
+
+**Example.** `Parallel: acme/widgets 1`, and four `acme/widgets` steps in table order: `a`; `b`, blocked by `a`, merging after `c`; `c`; and `u`. The first pass starts `a`, and `c` and `u` wait. Once `a` merged, `b` starts and the others wait. When `b` is `agreed` it waits for `c` to merge, so it lends its place: `c` starts on it, and `u` still waits. `c` lands, then `b`, and only then does `u` start.
+
+A run whose epic has no `Parallel:` line schedules as it did before pacing.
 
 ## Skill steps under protocol 2
 

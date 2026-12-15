@@ -56,7 +56,12 @@ pub fn draft(args: &DraftArgs) -> Verb {
                 return Ok(Outcome::with_code(lines, 1));
             }
         };
-        let check = draft::check(&table, &chores, no_skill_steps, has_state);
+        let mut check = draft::check(&table, &chores, no_skill_steps, has_state);
+        if protocol == 2 {
+            let pacing = draft::check_parallel(&body, &table);
+            check.faults.extend(pacing.faults);
+            check.warnings.extend(pacing.warnings);
+        }
         lines.extend(check.faults.iter().map(|fault| format!("fault {fault}")));
         lines.extend(
             check
@@ -74,6 +79,9 @@ pub fn draft(args: &DraftArgs) -> Verb {
         run.save_table(&table)?;
         if no_skill_steps {
             run.write("no-skill-steps", "\n")?;
+        }
+        if protocol == 2 {
+            run.write(draft::PARALLEL_TSV, &draft::render_parallel(&body))?;
         }
         lines.push(format!(
             "draft {} {}",
@@ -340,6 +348,15 @@ pub fn next(run: &Run) -> Verb {
         }
     }
     let settings = Run::settings()?;
+    let caps = if table.protocol == 2 {
+        let (caps, warnings) = parallel_caps(run);
+        for warning in warnings {
+            eprintln!("{warning}");
+        }
+        caps
+    } else {
+        BTreeMap::new()
+    };
     let lines = scheduler::next(scheduler::Inputs {
         table: &table,
         waiting: &waiting,
@@ -349,8 +366,20 @@ pub fn next(run: &Run) -> Verb {
         no_skill_steps: run.exists("no-skill-steps"),
         handed_back: &handed_back,
         scripted: &scripted,
+        caps: &caps,
     })?;
     Ok(Outcome::ok(lines))
+}
+
+/// The caps protocol 2's `next` reads from the saved `Parallel:` lines, and
+/// the stderr lines it prints for their faults.
+pub fn parallel_caps(run: &Run) -> (BTreeMap<String, usize>, Vec<String>) {
+    let (caps, warnings) = draft::read_parallel(&run.read(draft::PARALLEL_TSV));
+    let warnings = warnings
+        .into_iter()
+        .map(|warning| format!("next: warning: {warning}"))
+        .collect();
+    (caps, warnings)
 }
 
 /// The step-directory marker of a recorded hand-back (protocol 2): `record`
