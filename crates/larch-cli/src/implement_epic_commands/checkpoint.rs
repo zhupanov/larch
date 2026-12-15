@@ -283,7 +283,7 @@ async fn compose_body(
         "continuation dropped".to_owned()
     } else if continuation.is_empty() {
         "continuation none".to_owned()
-    } else if let Err(why) = super::steps::check_continuation_for(run, &continuation) {
+    } else if let Err(why) = super::steps::check_continuation_for(run, &continuation, true) {
         format!("continuation refused {why}")
     } else {
         updated = blocks::write_block(&updated, "continuation", Some(&continuation))?;
@@ -886,11 +886,17 @@ async fn write_tries(
 }
 
 /// A protocol-2 run's `epic.md`: the description its last confirmed body
-/// write left (#9157). A run with no `run.tsv` keeps none.
+/// write left (#9157). A run with no `run.tsv` keeps none. The run's
+/// `checkpointed` time is written only here, after the write is confirmed
+/// (#9168).
 fn keep_body(run: &Run, body: &str) -> Result<(), String> {
     if run.exists(RUN_TSV) {
         run.write("epic.md", body)?;
     }
+    run.write(
+        "checkpointed",
+        &format!("{}\n", larch_core::implement_epic::utc_now()),
+    )?;
     Ok(())
 }
 

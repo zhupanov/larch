@@ -1,6 +1,7 @@
-//! Protocol 2's continuation check (#9168): the form, and the step files a
-//! continuation names by their whole path under this machine's run root.
-//! Under protocol 1, [`super::blocks::check_continuation`] stays as it was.
+//! Protocol 2's continuation check (#9168).
+//!
+//! The form, and the step files a continuation names by their whole path
+//! under this machine's run root. Under protocol 1, [`super::blocks::check_continuation`] stays as it was.
 
 use super::blocks::CONTINUATION_HEADINGS;
 use super::is_token;
@@ -113,8 +114,9 @@ fn names_a_step_file(word: &str) -> bool {
     let bare = word.trim_end_matches(TRAILING);
     word.contains("steps/")
         || word.ends_with("/steps")
-        || bare.ends_with(".patch")
-        || bare.ends_with(".bundle")
+        || std::path::Path::new(bare).extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("patch") || ext.eq_ignore_ascii_case("bundle")
+        })
 }
 
 /// Read one word as a step path under one of `roots`, or say why it is not.
@@ -154,8 +156,9 @@ fn parse_path(word: &str, roots: &[String], steps: &[String]) -> Result<Named, S
     })
 }
 
-/// Check the step files a protocol-2 continuation names (rule 3) and list
-/// them in the order the text first names them. `roots` are the spellings
+/// Check the step files a protocol-2 continuation names (rule 3).
+///
+/// Lists them in the order the text first names them. `roots` are the spellings
 /// of this machine's run root (as given and canonical); `steps` are the
 /// state table's step names.
 ///

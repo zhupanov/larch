@@ -1578,17 +1578,22 @@ pub fn park(run: &Run, steps: &[String]) -> Result<(), String> {
 pub fn continuation(args: &FileArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let text = read_file(&args.file)?;
-    check_continuation_for(&run, &text)?;
+    let held = match (fs::canonicalize(&args.file), fs::canonicalize(&run.dir)) {
+        (Ok(file), Ok(dir)) => file.starts_with(dir),
+        _ => false,
+    };
+    check_continuation_for(&run, &text, held)?;
     run.write("continue.md", &text)?;
     Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
 }
 
 /// Check a continuation as the run's protocol says: protocol 1's form, or
-/// protocol 2's form and step paths under this machine's run root (#9168).
+/// protocol 2's form and step paths under this machine's run root, and,
+/// when `held`, rule 4's hold on the run (#9168).
 ///
 /// # Errors
 /// Names the first fault.
-pub fn check_continuation_for(run: &Run, text: &str) -> Result<(), String> {
+pub fn check_continuation_for(run: &Run, text: &str, held: bool) -> Result<(), String> {
     if run.protocol()? != 2 {
         return blocks::check_continuation(text);
     }
@@ -1606,5 +1611,81 @@ pub fn check_continuation_for(run: &Run, text: &str) -> Result<(), String> {
         .into_iter()
         .map(|step| step.name)
         .collect();
-    larch_core::implement_epic::continuation::check(text, &roots, &steps).map(|_| ())
+    let named = larch_core::implement_epic::continuation::check(text, &roots, &steps)?;
+    if held {
+        held_to_run(run, &named)
+    } else {
+        Ok(())
+    }
+}
+
+/// Protocol 2's rule 4: a continuation written in its run names every step
+/// under way and every hand-back recorded since the last checkpoint, and is
+/// written only once no owner the session started is still working.
+///
+/// # Errors
+/// Names every such step in one message.
+fn held_to_run(
+    run: &Run,
+    named: &[larch_core::implement_epic::continuation::Named],
+) -> Result<(), String> {
+    let table = run.table()?;
+    let run_dir = run
+        .dir
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let under_way = |name: &str| {
+        table
+            .get(name)
+            .is_some_and(|step| matches!(step.state, StepState::Doing | StepState::Review))
+    };
+    let is_named = |step: &str, whole: bool| {
+        named.iter().any(|path| {
+            path.run_dir == run_dir && path.step == step && (!whole || path.path.is_empty())
+        })
+    };
+    let since = checkpointed_since(run);
+    let mut faults = Vec::new();
+    for step in larch_core::implement_epic::table::parse_list(&run.read("running")) {
+        if under_way(&step) {
+            faults.push(format!("{step} is still running"));
+        }
+    }
+    for step in &table.steps {
+        let dir = run.dir.join("steps").join(&step.name);
+        if under_way(&step.name) && dir.is_dir() && !is_named(&step.name, true) {
+            faults.push(format!(
+                "{} is under way and its directory {} is not named",
+                step.name,
+                dir.display()
+            ));
+        }
+        let recorded = fs::metadata(dir.join(super::recording::RECORDED))
+            .and_then(|meta| meta.modified())
+            .ok();
+        if recorded.is_some_and(|when| when > since) && !is_named(&step.name, false) {
+            faults.push(format!(
+                "{}'s hand-back was recorded after the last checkpoint and is not named",
+                step.name
+            ));
+        }
+    }
+    if faults.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("held to its run: {}", faults.join("; ")))
+    }
+}
+
+/// The run's last confirmed checkpoint (`checkpointed`), else its start
+/// (`run.tsv`), else the epoch.
+fn checkpointed_since(run: &Run) -> std::time::SystemTime {
+    ["checkpointed", super::ledger::RUN_TSV]
+        .iter()
+        .find_map(|name| {
+            fs::metadata(run.dir.join(name))
+                .and_then(|meta| meta.modified())
+                .ok()
+        })
+        .unwrap_or(std::time::UNIX_EPOCH)
 }
