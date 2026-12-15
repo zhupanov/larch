@@ -26,6 +26,7 @@ mod reports;
 mod reviewers;
 mod round_files;
 mod rows;
+mod rule;
 mod scripted;
 mod steps;
 pub mod version;
@@ -209,10 +210,36 @@ pub enum ImplementEpicCommand {
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
     Rows(RowsArgs),
+    /// Write an operator's rule into the epic's description, quoted, under
+    /// `### The operator's rules` (#9160).
+    ///
+    /// The rule's text comes from `--file`, else from standard input. Prints
+    /// `rule written <epic>`, or `rule there <epic>` when the section already
+    /// holds the entry, tab-separated.
+    Rule(RuleArgs),
     /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
     Reviewers(ReviewersArgs),
     /// Print a step's review panel from the last risk line of its log (#9171).
     Panel(PanelArgs),
+}
+
+#[derive(Args)]
+pub struct RuleArgs {
+    /// The epic: `owner/repo#n`, `group&iid`, a URL of either, or a bare number.
+    #[arg(long)]
+    epic: String,
+    /// What the rule covers, one line with no tab and no `|` (`step s4`, `the run`).
+    #[arg(long)]
+    scope: String,
+    /// The question the rule answered (`q3`), or `-`.
+    #[arg(long)]
+    question: String,
+    /// The day the operator gave it, `YYYY-MM-DD`; today in UTC by default.
+    #[arg(long)]
+    date: Option<String>,
+    /// The rule's text; standard input without it.
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -941,6 +968,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
         C::Rows(args) => rows::rows(&args),
+        C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),
     }
