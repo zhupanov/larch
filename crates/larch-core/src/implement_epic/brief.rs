@@ -134,15 +134,18 @@ pub fn refuse_rewrite(text: &str) -> Result<(), String> {
 
 /// Whether `word` names a file, such as `crates/x/push_rebase.rs:12`.
 ///
-/// It holds a `/`, its last `/` part holds a `.`, and it is no flag (`-`)
-/// and no assignment (`=`). So `rebase/force-push` and
-/// `--force-with-lease=origin/v1.2` are still judged.
+/// After trimming, it holds only path characters (ASCII letters, digits,
+/// `/`, `.`, `_`, `-`, `:`), a `/` whose last part holds a `.`, and no
+/// leading `-`. So `rebase/force-push`, `--force-with-lease=origin/v1.2` and
+/// a word joined to a path such as `[rebase](docs/x.md)` are still judged.
 fn is_path(word: &str) -> bool {
     let word = word
         .trim_start_matches(['`', '(', '[', '"', '\'', '<', '*'])
         .trim_end_matches(['`', ')', ']', '"', '\'', '>', '*', ',', '.', ':', ';']);
     !word.starts_with('-')
-        && !word.contains('=')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':'))
         && word
             .rsplit_once('/')
             .is_some_and(|(_, name)| name.contains('.'))
@@ -743,6 +746,9 @@ mod tests {
             "git push --force-with-lease=origin/v1.2",
             "git push -f origin/v1.2",
             "see https://example.com/rebase",
+            "Please [rebase](docs/workflow.md) the branch.",
+            "Fix: rebase(origin/v1.2) first.",
+            "Then rebase,origin/v1.2 and push.",
         ] {
             assert!(refuse_rewrite(text).is_err(), "{text}");
         }
