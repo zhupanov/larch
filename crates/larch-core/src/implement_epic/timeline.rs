@@ -20,6 +20,11 @@ use super::{
 use crate::fluff_analysis::parse_ascii_digits as number;
 use std::fmt;
 
+mod notes;
+pub use notes::{
+    CheckState, CheckedEntry, CheckedNote, Disposition, FindingsItem, FindingsNote, PanelNote,
+};
+
 /// Version 58's phases (protocol 1).
 pub const PHASES_1: [&str; 11] = [
     "start", "handback", "wait", "pipeline", "escalate", "agreed", "merged", "end", "note", "ask",
@@ -70,6 +75,9 @@ pub enum Text {
     Own(Own),
     Landing(LandingNote),
     Rows(RowsNote),
+    Findings(FindingsNote),
+    Panel(PanelNote),
+    Checked(CheckedNote),
 }
 
 fn read<T: Form>(claim: &str, text: &str, wrap: fn(T) -> Text) -> Result<Option<Text>, String> {
@@ -79,7 +87,17 @@ fn read<T: Form>(claim: &str, text: &str, wrap: fn(T) -> Text) -> Result<Option<
 }
 
 /// The note prefixes that claim a fixed form.
-pub const NOTE_PREFIXES: [&str; 6] = ["pushed ", "ran ", "context ", "own ", "landing: ", "rows: "];
+pub const NOTE_PREFIXES: [&str; 9] = [
+    "pushed ",
+    "ran ",
+    "context ",
+    "own ",
+    "landing: ",
+    "rows: ",
+    "findings ",
+    "panel ",
+    "checked ",
+];
 
 /// Parse a `(phase, text)` pair by protocol 2's rules: the typed value of a
 /// fixed form, `None` for free text or a phase with none.
@@ -121,7 +139,10 @@ fn parse_note(text: &str) -> Result<Option<Text>, String> {
         "context " => read(&claim, text, Text::Context),
         "own " => read(&claim, text, Text::Own),
         "landing: " => read(&claim, text, Text::Landing),
-        _ => read(&claim, text, Text::Rows),
+        "rows: " => read(&claim, text, Text::Rows),
+        "findings " => read(&claim, text, Text::Findings),
+        "panel " => read(&claim, text, Text::Panel),
+        _ => read(&claim, text, Text::Checked),
     }
 }
 

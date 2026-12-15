@@ -58,6 +58,8 @@ struct Fix {
     id: String,
     /// How many ids its parentheses name.
     raisers: usize,
+    /// The fix's text, trimmed.
+    text: String,
 }
 
 #[derive(Debug, Default)]
@@ -221,26 +223,33 @@ fn item_line(m: u32, line: &str, item: &mut Item, faults: &mut Vec<String>) {
             None => faults.push(format!(
                 "item {m}'s line `{line}` is no fix line: want `fix <m><letter> (<ids>): <fix>`"
             )),
-            Some((number, id, _)) if number != m => faults.push(format!(
-                "item {m} has fix line `fix {id}`, numbered for item {number}"
+            Some((number, fix)) if number != m => faults.push(format!(
+                "item {m} has fix line `fix {}`, numbered for item {number}",
+                fix.id
             )),
-            Some((_, id, _)) if item.fixes.iter().any(|fix| fix.id == id) => {
-                faults.push(format!("item {m} has fix {id} twice"));
+            Some((_, fix)) if item.fixes.iter().any(|known| known.id == fix.id) => {
+                faults.push(format!("item {m} has fix {} twice", fix.id));
             }
-            Some((_, id, raisers)) => item.fixes.push(Fix { id, raisers }),
+            Some((_, fix)) => item.fixes.push(fix),
         }
     }
 }
 
-/// `<m><letter> (<ids>): <fix>`: the item number, the fix id, and how many
-/// ids the parentheses name.
-fn parse_fix(rest: &str) -> Option<(u32, String, usize)> {
+/// `<m><letter> (<ids>): <fix>`: the item number and the fix.
+fn parse_fix(rest: &str) -> Option<(u32, Fix)> {
     let (id, rest) = rest.split_once(' ')?;
     let item = number(id.strip_suffix(|letter: char| letter.is_ascii_lowercase())?)?;
     let (ids, after) = rest.strip_prefix('(')?.split_once(')')?;
-    after.strip_prefix(':')?;
+    let text = after.strip_prefix(':')?.trim().to_owned();
     let raisers = ids.split(',').filter(|id| !id.trim().is_empty()).count();
-    Some((item, id.to_owned(), raisers))
+    Some((
+        item,
+        Fix {
+            id: id.to_owned(),
+            raisers,
+            text,
+        },
+    ))
 }
 
 /// A findings file's numbered findings and whether each is blocking.
@@ -271,12 +280,13 @@ fn last_check(round: u32, files: &BTreeMap<String, String>) -> Option<BTreeMap<u
 
 /// Check the reviewers' findings files and that every finding is in exactly
 /// one item; in a panel round, the check's findings and the end path.
+/// Returns whether the round is a panel round.
 fn check_findings(
     round: u32,
     triage: &Triage,
     files: &BTreeMap<String, String>,
     faults: &mut Vec<String>,
-) {
+) -> bool {
     let prefix = format!("findings-{round}-");
     let present: BTreeMap<&str, &String> = files
         .iter()
@@ -323,6 +333,7 @@ fn check_findings(
         }
     }
     cover(round, triage, &known, faults);
+    check.is_some()
 }
 
 fn cover(round: u32, triage: &Triage, known: &BTreeMap<String, bool>, faults: &mut Vec<String>) {
@@ -395,6 +406,8 @@ enum Choice {
 struct Ballot {
     choice: Choice,
     blocking: bool,
+    /// An `amend new`'s `fix:` text, trimmed.
+    fix: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -403,10 +416,11 @@ struct Vote {
     ballots: BTreeMap<u32, Ballot>,
 }
 
-/// One heading of a vote file and the lines under it.
-struct Section<'a> {
-    heading: &'a str,
-    lines: Vec<&'a str>,
+/// One `## ` heading of a vote file or a compiled list, and the lines under
+/// it.
+pub(crate) struct Section<'a> {
+    pub(crate) heading: &'a str,
+    pub(crate) lines: Vec<&'a str>,
 }
 
 /// A vote file's `none:` reason, when its first non-blank line after an
@@ -417,8 +431,9 @@ fn none_of(text: &str) -> Option<(&str, bool)> {
     Some((first.strip_prefix("none:")?.trim(), more))
 }
 
-/// A vote file's sections.
-fn split_vote(text: &str) -> Vec<Section<'_>> {
+/// A vote file's or a compiled list's sections; lines before the first
+/// heading are in none.
+pub(crate) fn sections(text: &str) -> Vec<Section<'_>> {
     let mut sections: Vec<Section<'_>> = Vec::new();
     for line in text.lines() {
         if line.starts_with("## ") {
@@ -448,7 +463,7 @@ fn parse_vote(
     ground: &Ground<'_>,
     faults: &mut Vec<String>,
 ) -> Vote {
-    let sections = split_vote(text);
+    let sections = sections(text);
     if let Some((why, more)) = none_of(text) {
         if party == OWNER {
             faults.push(format!(
@@ -545,13 +560,15 @@ fn parse_ballot(
             None
         }),
     };
-    if choice == Choice::New && value("fix:").is_none_or(str::is_empty) {
+    let fix = value("fix:").filter(|text| !text.is_empty());
+    if choice == Choice::New && fix.is_none() {
         faults.push(format!("{file}: item {m}'s `amend new` has no `fix:` line"));
         return None;
     }
     Some(Ballot {
         choice,
         blocking: blocking?,
+        fix: fix.map(str::to_owned),
     })
 }
 
@@ -672,8 +689,9 @@ struct Tally<'a> {
     triage: &'a Triage,
     /// Contested items settled so far.
     settled: BTreeMap<u32, Settlement>,
-    /// Every `amend new` with a `fix:` line: `(k, party, item)`.
-    new_fixes: BTreeSet<(u32, String, u32)>,
+    /// Every `amend new` with a `fix:` line, `(k, party, item)`, and its
+    /// text.
+    new_fixes: BTreeMap<(u32, String, u32), String>,
     outages: Vec<String>,
 }
 
@@ -697,7 +715,7 @@ impl Tally<'_> {
         item == m
             && j <= k
             && (j < k || party == OWNER)
-            && self.new_fixes.contains(&(j, party.to_owned(), m))
+            && self.new_fixes.contains_key(&(j, party.to_owned(), m))
     }
 
     /// One discussion round `k`: check its vote files, and when every
@@ -812,7 +830,10 @@ impl Tally<'_> {
             let vote = parse_vote(&file, party, text, &ground, sink);
             for (m, ballot) in &vote.ballots {
                 if ballot.choice == Choice::New {
-                    self.new_fixes.insert((k, (*party).to_owned(), *m));
+                    self.new_fixes.insert(
+                        (k, (*party).to_owned(), *m),
+                        ballot.fix.clone().unwrap_or_default(),
+                    );
                 }
             }
             votes.insert(*party, vote);
@@ -864,6 +885,56 @@ fn votes_of(round: u32, files: &BTreeMap<String, String>) -> BTreeMap<u32, BTree
     votes
 }
 
+/// How `settle` tallied an item.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ItemOutcome {
+    /// Fixed with fix `id` at a severity, settled `how` (`accepted`,
+    /// `agreed <k>`, `majority` or `tie`). `text` is the fix's text, trimmed:
+    /// the triage's fix line, or for an `amend new` id `<m>.<k>.<party>` that
+    /// ballot's `fix:` line; `None` when neither gives one.
+    Fix {
+        id: String,
+        text: Option<String>,
+        blocking: bool,
+        how: String,
+    },
+    /// Dropped, settled `how`.
+    Drop { how: String },
+    /// Still open.
+    Open,
+}
+
+/// One item of a round's tally.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Tallied {
+    pub number: u32,
+    /// The ids of its `raised:` line.
+    pub raised: Vec<String>,
+    pub outcome: ItemOutcome,
+}
+
+/// A round's tally.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Round {
+    /// The triage's `reviewers:` line.
+    pub reviewers: Vec<String>,
+    /// A panel round: no reviewer's findings file, its items raised by the
+    /// last check.
+    pub panel: bool,
+    /// Every item, in number order.
+    pub items: Vec<Tallied>,
+    /// The lines `settle` prints; the last is what is due.
+    pub lines: Vec<String>,
+}
+
+impl Round {
+    /// Whether `settle` says `due compile`.
+    #[must_use]
+    pub fn due_compile(&self) -> bool {
+        self.lines.last().is_some_and(|line| line == "due compile")
+    }
+}
+
 /// `settle --round <n>`: check round `n`'s triage, its reviewers' findings
 /// and its vote files, given by name, and tally every item.
 ///
@@ -875,12 +946,20 @@ fn votes_of(round: u32, files: &BTreeMap<String, String>) -> BTreeMap<u32, BTree
 /// # Errors
 /// Every fault found, one per entry.
 pub fn settle(round: u32, files: &BTreeMap<String, String>) -> Result<Vec<String>, Vec<String>> {
+    tally(round, files).map(|tallied| tallied.lines)
+}
+
+/// [`settle`]'s tally, item by item, with the lines it prints.
+///
+/// # Errors
+/// Every fault found, one per entry.
+pub fn tally(round: u32, files: &BTreeMap<String, String>) -> Result<Round, Vec<String>> {
     let Some(text) = files.get(&format!("triage-{round}.md")) else {
         return Err(vec![format!("no triage-{round}.md")]);
     };
     let mut faults = Vec::new();
     let triage = parse_triage(round, text, &mut faults);
-    check_findings(round, &triage, files, &mut faults);
+    let panel = check_findings(round, &triage, files, &mut faults);
     if !faults.is_empty() {
         return Err(faults);
     }
@@ -896,7 +975,7 @@ pub fn settle(round: u32, files: &BTreeMap<String, String>) -> Result<Vec<String
         round,
         triage: &triage,
         settled: BTreeMap::new(),
-        new_fixes: BTreeSet::new(),
+        new_fixes: BTreeMap::new(),
         outages: Vec::new(),
     };
     let mut due = None;
@@ -922,10 +1001,59 @@ pub fn settle(round: u32, files: &BTreeMap<String, String>) -> Result<Vec<String
             break;
         }
     }
-    Ok(report(&tally, due))
+    let items = outcomes(&tally);
+    let lines = report(&items, &tally.outages, due);
+    Ok(Round {
+        reviewers: triage.reviewers.clone(),
+        panel,
+        items,
+        lines,
+    })
 }
 
-fn report(tally: &Tally<'_>, due: Option<u32>) -> Vec<String> {
+/// The text of fix `id` of item `m`: the triage's, or an `amend new`'s.
+fn fix_text(tally: &Tally<'_>, m: u32, item: &Item, id: &str) -> Option<String> {
+    let text = match id.split('.').collect::<Vec<_>>().as_slice() {
+        [_, k, party] => tally
+            .new_fixes
+            .get(&(number(k)?, (*party).to_owned(), m))?
+            .clone(),
+        _ => item.fixes.iter().find(|fix| fix.id == id)?.text.clone(),
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+fn outcomes(tally: &Tally<'_>) -> Vec<Tallied> {
+    tally
+        .triage
+        .items
+        .iter()
+        .map(|(m, item)| {
+            let fix = |id: String, blocking: bool, how: &str| ItemOutcome::Fix {
+                text: fix_text(tally, *m, item, &id),
+                id,
+                blocking,
+                how: how.to_owned(),
+            };
+            let outcome = if item.kind == Some(Kind::Accepted) {
+                fix(item.first_fix(), item.blocking, "accepted")
+            } else {
+                match tally.settled.get(m) {
+                    Some(Settlement::Fix { id, blocking, how }) => fix(id.clone(), *blocking, how),
+                    Some(Settlement::Drop { how }) => ItemOutcome::Drop { how: how.clone() },
+                    None => ItemOutcome::Open,
+                }
+            };
+            Tallied {
+                number: *m,
+                raised: item.raised.clone().unwrap_or_default(),
+                outcome,
+            }
+        })
+        .collect()
+}
+
+fn report(items: &[Tallied], outages: &[String], due: Option<u32>) -> Vec<String> {
     let mut lines = Vec::new();
     let mut counts = Settled {
         accepted: 0,
@@ -935,39 +1063,33 @@ fn report(tally: &Tally<'_>, due: Option<u32>) -> Vec<String> {
         dropped: 0,
         open: 0,
     };
-    for (m, item) in &tally.triage.items {
-        let line = if item.kind == Some(Kind::Accepted) {
-            counts.accepted += 1;
-            format!(
-                "item\t{m}\tfix\t{}\t{}\taccepted",
-                item.first_fix(),
-                severity_word(item.blocking)
-            )
-        } else {
-            let (outcome, id, severity, how) = match tally.settled.get(m) {
-                Some(Settlement::Fix { id, blocking, how }) => {
-                    ("fix", id.as_str(), severity_word(*blocking), how.as_str())
-                }
-                Some(Settlement::Drop { how }) => {
-                    counts.dropped += 1;
-                    ("drop", "-", "-", how.as_str())
-                }
-                None => {
-                    counts.open += 1;
-                    ("open", "-", "-", "open")
-                }
-            };
-            match how {
-                "majority" => counts.majority += 1,
-                "tie" => counts.tie += 1,
-                "open" => {}
-                _ => counts.agreed += 1,
+    for item in items {
+        let (outcome, id, severity, how) = match &item.outcome {
+            ItemOutcome::Fix {
+                id, blocking, how, ..
+            } => ("fix", id.as_str(), severity_word(*blocking), how.as_str()),
+            ItemOutcome::Drop { how } => {
+                counts.dropped += 1;
+                ("drop", "-", "-", how.as_str())
             }
-            format!("item\t{m}\t{outcome}\t{id}\t{severity}\t{how}")
+            ItemOutcome::Open => {
+                counts.open += 1;
+                ("open", "-", "-", "open")
+            }
         };
-        lines.push(line);
+        match how {
+            "accepted" => counts.accepted += 1,
+            "majority" => counts.majority += 1,
+            "tie" => counts.tie += 1,
+            "open" => {}
+            _ => counts.agreed += 1,
+        }
+        lines.push(format!(
+            "item\t{}\t{outcome}\t{id}\t{severity}\t{how}",
+            item.number
+        ));
     }
-    lines.extend(tally.outages.iter().cloned());
+    lines.extend(outages.iter().cloned());
     lines.push(counts.to_string());
     lines.push(if counts.open == 0 {
         "due compile".to_owned()
