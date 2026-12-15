@@ -138,6 +138,7 @@ mod review_cli_tests {
                 "Make Y instead of X.",
                 false,
             ));
+            drop(state);
         }
         let run = world.run.clone();
         run.write("protocol", "2\n").expect("protocol");
@@ -188,6 +189,7 @@ mod review_cli_tests {
             change.merge_base = Some(merge_base);
             change.title = format!("PR {}", index + 1);
             change.description = format!("Does part {}.", index + 1);
+            drop(state);
         }
 
         /// Push `branch` to the served repository and give the forge its head.
@@ -661,7 +663,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
             assert!(up.contains("up.txt") && !up.contains("low-fix.txt"), "{up}");
             assert_eq!(in_clone(&clone, &["rev-parse", "HEAD"]), setup.head("up"));
             setup.change(0, |change| {
-                change.source_project = Some("fork/app".to_owned())
+                change.source_project = Some("fork/app".to_owned());
             });
             setup.change(1, |change| change.merge_base = Some(old_low.clone()));
             let mut again = setup.args(&clone, "review", "1");
@@ -689,6 +691,27 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
         }
     }
 
+    /// Set one option of `args` by its name; an empty `value` clears it.
+    fn set(args: &mut ReviewCliArgs, field: &str, value: &str) {
+        let text = (!value.is_empty()).then(|| value.to_owned());
+        match field {
+            "cli" => args.cli = text,
+            "role" => args.role = text,
+            "round" => args.round = text,
+            "attempt" => args.attempt = text,
+            "prs" => args.prs = text,
+            "paths" => args.paths = text,
+            "thread" => args.thread = text.map(PathBuf::from),
+            "findings" => args.findings = text.map(PathBuf::from),
+            "before" => args.before = text,
+            "only" => args.only = text,
+            "for" => args.for_cli = text,
+            "step" => args.step = text,
+            "post" => args.post = text,
+            other => panic!("no option {other}"),
+        }
+    }
+
     /// Acceptance 7: every refusal of rule 2 exits 1, starts no CLI and
     /// stages nothing.
     #[test]
@@ -699,164 +722,39 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
             let findings = setup.findings("## 1. blocking: one\n");
             let full = setup.head("up");
             let review = || setup.args(&clone, "review", "1");
-            let check = || {
-                let mut args = setup.args(&clone, "check", "2");
-                args.findings = Some(findings.clone());
-                args.before = Some(format!("{full},{full}"));
-                args
-            };
             let names = names(kind);
-            let cases: Vec<(ReviewCliArgs, &str)> = vec![
-                (
-                    ReviewCliArgs {
-                        cli: Some("gemini".to_owned()),
-                        ..review()
-                    },
-                    "is no CLI",
-                ),
-                (
-                    ReviewCliArgs {
-                        role: Some("judge".to_owned()),
-                        ..review()
-                    },
-                    "is no role",
-                ),
-                (
-                    ReviewCliArgs {
-                        round: Some("01".to_owned()),
-                        ..review()
-                    },
-                    "no round number",
-                ),
-                (
-                    ReviewCliArgs {
-                        round: Some("1".to_owned()),
-                        role: Some("discuss".to_owned()),
-                        ..review()
-                    },
-                    "is no <n>-<k>",
-                ),
-                (
-                    ReviewCliArgs {
-                        attempt: Some("3".to_owned()),
-                        ..review()
-                    },
-                    "neither 1 nor 2",
-                ),
-                (
-                    ReviewCliArgs {
-                        prs: Some("x".to_owned()),
-                        ..review()
-                    },
-                    "change reference",
-                ),
-                (
-                    ReviewCliArgs {
-                        attempt: None,
-                        ..review()
-                    },
-                    "--attempt is required",
-                ),
-                (
-                    ReviewCliArgs {
-                        paths: Some("../x".to_owned()),
-                        ..review()
-                    },
-                    "repository-relative",
-                ),
-                (
-                    ReviewCliArgs {
-                        thread: Some(findings.clone()),
-                        ..review()
-                    },
-                    "--thread is a vote's",
-                ),
-                (
-                    ReviewCliArgs {
-                        thread: Some(findings.clone()),
-                        ..check()
-                    },
-                    "--thread is a vote's",
-                ),
-                (
-                    ReviewCliArgs {
-                        before: None,
-                        ..check()
-                    },
-                    "needs --before and --findings",
-                ),
-                (
-                    ReviewCliArgs {
-                        findings: None,
-                        ..check()
-                    },
-                    "needs --before and --findings",
-                ),
-                (
-                    ReviewCliArgs {
-                        before: Some("abc".to_owned()),
-                        ..check()
-                    },
-                    "--before names 1 heads",
-                ),
-                (
-                    ReviewCliArgs {
-                        only: Some("1".to_owned()),
-                        ..review()
-                    },
-                    "--only is a check's",
-                ),
-                (
-                    ReviewCliArgs {
-                        only: Some("3".to_owned()),
-                        ..check()
-                    },
-                    "names finding 3",
-                ),
-                (
-                    ReviewCliArgs {
-                        only: Some("x".to_owned()),
-                        ..check()
-                    },
-                    "no finding number",
-                ),
-                (
-                    ReviewCliArgs {
-                        for_cli: Some("gemini".to_owned()),
-                        ..check()
-                    },
-                    "names no CLI",
-                ),
-                (
-                    ReviewCliArgs {
-                        step: Some("nope".to_owned()),
-                        ..review()
-                    },
-                    "no step `nope`",
-                ),
-                (
-                    ReviewCliArgs {
-                        step: Some("s2".to_owned()),
-                        ..review()
-                    },
-                    "has no issue",
-                ),
-                (
-                    ReviewCliArgs {
-                        prs: Some(format!("{}{}99", names.app, names.change)),
-                        ..review()
-                    },
-                    "cannot read",
-                ),
-                (
-                    ReviewCliArgs {
-                        post: Some(format!("{}{}99", names.app, names.change)),
-                        ..review()
-                    },
-                    "--post",
-                ),
-            ];
-            for (args, why) in cases {
+            let missing = format!("{}{}99", names.app, names.change);
+            let thread = findings.display().to_string();
+            let before = format!("{full},{full}");
+            for (role, field, value, why) in [
+                ("review", "cli", "gemini", "is no CLI"),
+                ("review", "role", "judge", "is no role"),
+                ("review", "round", "01", "no round number"),
+                ("discuss", "thread", &thread, "is no <n>-<k>"),
+                ("review", "attempt", "3", "neither 1 nor 2"),
+                ("review", "prs", "x", "change reference"),
+                ("review", "attempt", "", "--attempt is required"),
+                ("review", "paths", "../x", "repository-relative"),
+                ("review", "thread", &thread, "--thread is a vote's"),
+                ("check", "thread", &thread, "--thread is a vote's"),
+                ("check", "before", "", "needs --before and --findings"),
+                ("check", "findings", "", "needs --before and --findings"),
+                ("check", "before", "abc", "--before names 1 heads"),
+                ("review", "only", "1", "--only is a check's"),
+                ("check", "only", "3", "names finding 3"),
+                ("check", "only", "x", "no finding number"),
+                ("check", "for", "gemini", "names no CLI"),
+                ("review", "step", "nope", "no step `nope`"),
+                ("review", "step", "s2", "has no issue"),
+                ("review", "prs", &missing, "cannot read"),
+                ("review", "post", &missing, "--post"),
+            ] {
+                let mut args = setup.args(&clone, role, "1");
+                if role == "check" {
+                    args.findings = Some(findings.clone());
+                    args.before = Some(before.clone());
+                }
+                set(&mut args, field, value);
                 let error = setup.call(&args).expect_err(why);
                 assert!(error.contains(why), "{why}: {error}");
             }
