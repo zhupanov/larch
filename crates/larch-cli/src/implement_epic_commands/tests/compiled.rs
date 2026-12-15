@@ -179,6 +179,12 @@ mod compiled_tests {
             Err("findings takes 2 counts and answers 3".to_owned())
         );
         assert_eq!(notes(&dir), Vec::<String>::new());
+        // A protocol-1 findings file also shows its review (#9302).
+        write(
+            &dir,
+            "findings-1-codex.md",
+            "heads: abc1234\nread: src/a.rs\n## 1. blocking: x\n## 2. blocking: z\n",
+        );
         let counts = |kind: &str, counts: &str| {
             steps::check_worker(&CheckWorkerArgs {
                 file: Some(dir.join("findings-1-codex.md")),
