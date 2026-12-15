@@ -203,6 +203,11 @@ mod context_tier_tests {
     /// Acceptance 3: the newest owner, only the session agent's own, or none.
     fn finding_the_owner(kind: ForgeKind) {
         let world = world(kind, 2, StepState::Doing, true);
+        // A session with no agent of its own: every owner counts.
+        world
+            .run
+            .write("session", "3 20260101T000000Z\n")
+            .expect("session");
         let dir = world.scratch().join("t");
         agent(&dir, "sess", "session 1", None, None, Some("tu-2"));
         agent(&dir, "old", "session 0", None, None, Some("tu-3"));
@@ -247,10 +252,11 @@ mod context_tier_tests {
             read_context(&world.run, "s4", &dir),
             Ok(vec!["go-on 5 1 s4 own 3".to_owned()])
         );
+        // Session 1's own agent `sess` started only `o1`, `o2` and `f1`.
         world
             .run
-            .write("session-agent", "sess\n")
-            .expect("session agent");
+            .write("session", "1 20260101T000000Z\n")
+            .expect("session");
         assert_eq!(
             read_context(&world.run, "s4", &dir),
             Ok(vec!["fixer 160000 1 s4 own 2".to_owned()])
@@ -261,9 +267,12 @@ mod context_tier_tests {
         );
         world
             .run
-            .write("session-agent", "../x\n")
-            .expect("session agent");
-        assert!(read_context(&world.run, "s4", &dir).is_err());
+            .write("session", "0 20260101T000000Z\n")
+            .expect("session");
+        assert_eq!(
+            read_context(&world.run, "s4", &dir),
+            Ok(vec!["go-on 5 1 s4 own 3".to_owned()])
+        );
     }
 
     #[test]

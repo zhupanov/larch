@@ -9,8 +9,8 @@ use super::{
 use larch_core::implement_epic::{
     bindings::transcript_id,
     cost::{
-        AgentFile, AgentRow, Pricing, TripInputs, measure, measure_tiered, owner_reading,
-        price_agents, prices::PriceTable, session_rows, tripwire,
+        AgentFile, AgentRow, Pricing, TripInputs, agent_id, measure, measure_tiered, owner_reading,
+        price_agents, prices::PriceTable, session_root, session_rows, tripwire,
     },
     is_token,
     settings::{Settings, context_tiers},
@@ -460,23 +460,6 @@ pub fn context(args: &ContextArgs) -> Verb {
     Ok(Outcome::ok(vec![line]))
 }
 
-/// The session agent's own agent id, when the run records it in
-/// `<run>/session-agent`.
-///
-/// # Errors
-/// Refuses a file that holds no agent id.
-fn session_agent(run: &Run) -> Result<Option<String>, String> {
-    let text = run.read("session-agent");
-    let id = text.trim();
-    if id.is_empty() {
-        return Ok(None);
-    }
-    if !is_token(id) {
-        return Err(format!("session-agent: `{id}` is no agent id"));
-    }
-    Ok(Some(id.to_owned()))
-}
-
 /// Protocol 2: read `step`'s owner's context and log the reading as the
 /// step's `context` note.
 ///
@@ -491,8 +474,10 @@ pub fn owner_context(run: &Run, step: &str, transcripts: Option<&Path>) -> Resul
     let settings = Run::settings()?;
     let dir = find_transcripts(run, transcripts, &format!("{step} own"))?;
     let rows = price_agents(&agent_files(&dir), &pricing(run, &settings)?)?;
-    let starter = session_agent(run)?;
-    let reading = owner_reading(&rows, step, starter.as_deref(), tiers)
+    // The run's own session agent, as `checkpoint` finds it: only the
+    // owners it started count.
+    let starter = session_root(&rows, run.session().0).map(|row| agent_id(&row.id));
+    let reading = owner_reading(&rows, step, starter, tiers)
         .ok_or_else(|| format!("no owner of step {step} in this session"))?;
     run.log(
         step,

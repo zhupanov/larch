@@ -577,16 +577,20 @@ fn charge_sub_agents(rows: &mut [AgentRow]) {
     }
 }
 
+/// The session's own agent: the newest agent described `session <n>`.
+#[must_use]
+pub fn session_root(rows: &[AgentRow], session: u32) -> Option<&AgentRow> {
+    let wanted = session.to_string();
+    rows.iter()
+        .filter(|row| row.role == "session" && row.item == wanted)
+        .max_by(|a, b| a.first.cmp(&b.first))
+}
+
 /// The session's agents: the newest `session <n>` agent and everything under
 /// it.
 #[must_use]
 pub fn session_rows(rows: &[AgentRow], session: u32) -> Vec<AgentRow> {
-    let wanted = session.to_string();
-    let Some(root) = rows
-        .iter()
-        .filter(|row| row.role == "session" && row.item == wanted)
-        .max_by(|a, b| a.first.cmp(&b.first))
-    else {
+    let Some(root) = session_root(rows, session) else {
         return Vec::new();
     };
     let mut members = BTreeSet::from([root.id.clone()]);
