@@ -151,9 +151,12 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
 /// step directory of the run.
 ///
 /// # Errors
-/// Refuses an unsafe step name and a malformed grace override.
+/// Refuses protocol 1, an unsafe step name and a malformed grace override.
 pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if run.protocol()? != 2 {
+        return Err("stop-jobs is protocol 2's: under protocol 1 no job is stopped".to_owned());
+    }
     let names = args.step.as_ref().map_or_else(
         || {
             let mut names: Vec<String> = file_names(&run.dir.join("steps"))

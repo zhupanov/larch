@@ -2,12 +2,12 @@
 //! recorded when in form, or a successor or the late-owner path when not;
 //! `--check` alone; what is left linked to the steps that hold it, or a step
 //! for the session to add, again on a replay; and protocol 1 refusing the
-//! new options.
+//! new options and `stop-jobs`.
 #[cfg(test)]
 mod reply_left_tests {
     use super::super::{World, lines, names, v58_fixtures::v58_fixture_tests};
     use crate::implement_epic_commands::{
-        Outcome, RecordArgs, Run, checkpoint::start_run, replying,
+        Outcome, RecordArgs, Run, StopJobsArgs, checkpoint::start_run, replying,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -475,6 +475,16 @@ mod reply_left_tests {
                 assert!(fault.contains("protocol 2's"), "{fault}");
             }
             assert!(!dir.join("handback.md").exists());
+            for step in [None, Some("typo".to_owned())] {
+                let fault = replying::stop_jobs(&StopJobsArgs {
+                    run: run.dir.clone(),
+                    step,
+                })
+                .map(|_| ())
+                .expect_err("protocol 1");
+                assert!(fault.contains("protocol 2's"), "{fault}");
+            }
+            assert!(!run.dir.join("steps").join("typo").exists());
             fs::write(dir.join("handback.md"), &handback).expect("handback");
             assert_eq!(
                 lines(record_with(&run, "s2", None, false)),
