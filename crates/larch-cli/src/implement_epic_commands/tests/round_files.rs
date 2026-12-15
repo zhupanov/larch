@@ -540,9 +540,8 @@ mod round_files_tests {
             assert!(started.elapsed() >= std::time::Duration::from_millis(200));
             assert!(reservations(&world).is_empty(), "nothing counted");
 
-            let mut gone = std::process::Command::new("true").spawn().expect("spawn");
-            let dead = gone.id();
-            gone.wait().expect("wait");
+            // No system gives a process pid i32::MAX: kill(2) finds none.
+            let dead = i32::MAX;
             fs::write(&lock, format!("{dead} round of s1 gone\n")).expect("dead lock");
             assert_eq!(
                 lines(round(&round_args(&world.run, &[])))

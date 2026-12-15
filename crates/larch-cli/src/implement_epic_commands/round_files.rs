@@ -228,18 +228,9 @@ pub(super) struct RoundLock {
     line: String,
 }
 
-/// Create `path` holding `line`, whole: written beside it, then linked into
-/// place. Returns whether it was made.
+/// Create `path` holding `line`, whole. Returns whether it was made.
 fn create(path: &Path, line: &str) -> Result<bool, String> {
-    let temporary = path.with_extension(format!(
-        "new-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
-    match linked {
+    match locks::link_whole(path, line)? {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(error) => Err(format!("{}: {error}", path.display())),
