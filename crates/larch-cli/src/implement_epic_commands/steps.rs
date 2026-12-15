@@ -57,7 +57,12 @@ pub fn draft(args: &DraftArgs) -> Verb {
                 return Ok(Outcome::with_code(lines, 1));
             }
         };
-        let check = draft::check(&table, &chores, no_skill_steps, has_state);
+        let mut check = draft::check(&table, &chores, no_skill_steps, has_state);
+        if protocol == 2 {
+            let pacing = draft::check_parallel(&body, &table);
+            check.faults.extend(pacing.faults);
+            check.warnings.extend(pacing.warnings);
+        }
         lines.extend(check.faults.iter().map(|fault| format!("fault {fault}")));
         lines.extend(
             check
@@ -75,6 +80,9 @@ pub fn draft(args: &DraftArgs) -> Verb {
         run.save_table(&table)?;
         if no_skill_steps {
             run.write("no-skill-steps", "\n")?;
+        }
+        if protocol == 2 {
+            run.write(draft::PARALLEL_TSV, &draft::render_parallel(&body))?;
         }
         lines.push(format!(
             "draft {} {}",
@@ -356,6 +364,15 @@ pub fn next(run: &Run) -> Verb {
         }
     }
     let settings = Run::settings()?;
+    let caps = if table.protocol == 2 {
+        let (caps, warnings) = draft::read_parallel(&run.read(draft::PARALLEL_TSV));
+        for warning in warnings {
+            eprintln!("next: warning: {warning}");
+        }
+        caps
+    } else {
+        BTreeMap::new()
+    };
     let lines = scheduler::next(scheduler::Inputs {
         table: &table,
         waiting: &waiting,
@@ -365,6 +382,7 @@ pub fn next(run: &Run) -> Verb {
         no_skill_steps: run.exists("no-skill-steps"),
         handed_back: &handed_back,
         scripted: &scripted,
+        caps: &caps,
     })?;
     Ok(Outcome::ok(lines))
 }

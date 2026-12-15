@@ -27,6 +27,7 @@ use larch_core::implement_epic::{
         measure, prices_read_line, render_agents, render_checkpoints, render_drains, render_rows,
         render_session, thin, transcript_line, tripwire,
     },
+    draft,
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
     landing::lock_pid,
@@ -102,10 +103,7 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         let run = Run { dir: dir.clone() };
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
-        run.write("protocol", &format!("{}\n", args.protocol))?;
-        if let Some(path) = &transcript {
-            run.write("transcript", &format!("{}\n", path.display()))?;
-        }
+        write_protocol(&run, args.protocol, transcript.as_deref(), &body)?;
         if args.loop_dir.is_some() {
             run.write("epic.md", &view.body)?;
         }
@@ -181,6 +179,24 @@ pub fn claim_run_dir(parent: &std::path::Path, name: &str) -> Result<std::path::
         }
     }
     Err(format!("no free run directory for {name}"))
+}
+
+/// The run's protocol and, under protocol 2, the epic body's `Parallel:`
+/// lines and the loop driver's transcript.
+fn write_protocol(
+    run: &Run,
+    protocol: u8,
+    transcript: Option<&std::path::Path>,
+    body: &str,
+) -> Result<(), String> {
+    run.write("protocol", &format!("{protocol}\n"))?;
+    if protocol == 2 {
+        run.write(draft::PARALLEL_TSV, &draft::render_parallel(body))?;
+    }
+    if let Some(path) = transcript {
+        run.write("transcript", &format!("{}\n", path.display()))?;
+    }
+    Ok(())
 }
 
 fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
