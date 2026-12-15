@@ -131,6 +131,25 @@ Protocol 2's review panel is pinned in `skills/implement-epic/reviewers.tsv`, a 
 - **The run's log.** With `--run`, each printed line is also appended to `<run>/reviewers.log` as `- <UTC time> <line>`.
 - **The typed result.** The probe is `larch_adapters::probe_panel`, which returns a `ReviewerProbe` per CLI: available or why not, the pinned models, the billing mode, and the newer models. Protocol 2's run admission and per-session report call it rather than parse the printed lines.
 
+## Risk and the panel
+
+Under protocol 2 each issue step has a risk (#9171), which picks the reviewers of its review. Under protocol 1, `log` refuses the `risk` phase as version 58 did, and nothing here applies.
+
+- **The levels.** `easy`, `moderate`, `hard` and `risky`, in that order: `risky` is above `hard`, which is above `moderate`, which is above `easy`. When in doubt, a step is `hard`: a missed defect in a risky change costs more than one more reviewer.
+- **The risk line.** The owner sets the risk once the PR is ready and before the first review: `log --run <run> --step <step> --phase risk --text '<level> <reason>'`. The level is lower case, then one space, then a reason that is not blank and is one line. Anything else is refused (exit 1) with `want <easy|moderate|hard|risky> <reason>`, and nothing is written. The line is written as every log line, `- <UTC time> risk: <level> <reason>`.
+- **A note forces it.** When the step's note says `risk: hard` or `risk: risky`, in any case, a lower level is refused (exit 1), naming the note; the same or a higher level is accepted. The operator or the epic's plan marked the step as dangerous, and an owner's estimate does not undo that.
+- **Later risk lines.** A later risk line is accepted and logged, and the step's risk is the last risk line of its log. The panel of a later round does not follow it: each check is made by the reviewers that ran the first review.
+- **The panel.** `larch implement-epic panel --run <run> --step <step> [--add <reviewer>]...` prints one line, `panel <reviewer> <reviewer>...`, from the step's risk:
+
+  | Risk | Panel |
+  |---|---|
+  | `easy`, `moderate` | `codex cursor` |
+  | `hard`, `risky` | `codex cursor opus` |
+
+  then each `--add` reviewer, once, whatever the risk. A step with no risk line fails (exit 1) with `no risk logged for <step>: log its risk before the first review`, so no first review is staged without one.
+- **Added reviewers.** `--add` names a reviewer a run's rule adds to every review of the step, such as `fable` when the step's note or the owner's context names it. Fable is never a default, because it costs too much. Which words name a reviewer is the owner's reading; larch does not scan for them. A name the pins file ([Reviewers](#reviewers)) lists no row for is refused (exit 1), naming the ones it lists.
+- **Who can review.** `panel` prints who should review, not who can: whether each CLI is installed and logged in is the reviewer probe's answer, and who stands in for a failed one is the outage rules'.
+
 ## Agent cost rows
 
 Under protocol 1 the costs comment, its row header, and its counts are exactly version 58's. Under protocol 2 (#9151) each agent's row says more, and the comment is read by name.
@@ -362,7 +381,7 @@ These calls and rules exist for protocol 2's landing (#9138), which wires them i
 
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 

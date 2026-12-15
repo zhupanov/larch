@@ -716,6 +716,10 @@ fn issue_url_matches(value: &str, repository: &GitHubRepositoryRef, issue: u64) 
         && segments[3] == issue.to_string()
 }
 
+/// Whether `value` is the web URL of comment `comment` on `issue`.
+///
+/// GitHub serves an issue's comments under `/issues/<n>` and a pull
+/// request's under `/pull/<n>`; both name the same issue-comment resource.
 fn comment_url_matches(
     value: &str,
     repository: &GitHubRepositoryRef,
@@ -738,7 +742,7 @@ fn comment_url_matches(
         && segments.len() == 4
         && segments[0].eq_ignore_ascii_case(repository.owner())
         && segments[1].eq_ignore_ascii_case(repository.name())
-        && segments[2] == "issues"
+        && matches!(segments[2], "issues" | "pull")
         && segments[3] == issue.to_string()
         && url.fragment() == Some(format!("issuecomment-{comment}").as_str())
 }
@@ -1683,6 +1687,139 @@ mod tests {
             .expect_err("a foreign comment URL must fail");
         assert_eq!(error.reason(), "comment-read-back-failed");
         assert_eq!(server.finish().expect("stub finished").len(), 1);
+    }
+
+    /// `comment_json` with its web URL set to `html_url`.
+    fn comment_json_at(id: u64, body: &str, html_url: &str) -> String {
+        let mut comment: Value =
+            serde_json::from_str(&comment_json(id, body)).expect("comment fixture");
+        comment["html_url"] = json!(html_url);
+        comment.to_string()
+    }
+
+    const PR_COMMENT_URL: &str = "https://github.com/owner/repo/pull/7#issuecomment-11";
+
+    #[tokio::test]
+    async fn pull_request_comments_are_created_edited_and_read_back() {
+        let (service, server) = service(vec![
+            IssueServiceExchange::json(
+                "POST",
+                "/repos/owner/repo/issues/7/comments",
+                201,
+                comment_json_at(11, "note", PR_COMMENT_URL),
+            )
+            .expect("comment response"),
+            IssueServiceExchange::json(
+                "GET",
+                "/repos/owner/repo/issues/7/comments?per_page=100",
+                200,
+                format!("[{}]", comment_json_at(11, "note", PR_COMMENT_URL)),
+            )
+            .expect("comment read-back"),
+            IssueServiceExchange::any_json(200, comment_json_at(11, "updated", PR_COMMENT_URL))
+                .expect("comment response"),
+            IssueServiceExchange::json(
+                "GET",
+                "/repos/owner/repo/issues/7/comments?per_page=100",
+                200,
+                format!("[{}]", comment_json_at(11, "updated", PR_COMMENT_URL)),
+            )
+            .expect("comment read-back"),
+        ]);
+        let owner = IssueMutationOwner::new(&service);
+        let cancellation = Cancellation::new();
+
+        let created = owner
+            .create_comment(
+                &cancellation,
+                &operator_authorization(),
+                &repository(),
+                7,
+                "note",
+            )
+            .await
+            .expect("a pull request comment is created");
+        let edited = owner
+            .edit_comment(
+                &cancellation,
+                &operator_authorization(),
+                &repository(),
+                7,
+                11,
+                "updated",
+            )
+            .await
+            .expect("a pull request comment is edited");
+
+        assert_eq!((created.id, created.url.as_str()), (11, PR_COMMENT_URL));
+        assert_eq!((edited.id, edited.body.as_str()), (11, "updated"));
+        let requests = server.finish().expect("stub finished");
+        assert_eq!(requests.len(), 4, "two writes, each read back once");
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.method == "POST"
+                    && request.path == "/repos/owner/repo/issues/7/comments")
+                .count(),
+            1,
+            "the comment is posted once"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_comment_url_naming_another_place_is_refused() {
+        let cancellation = Cancellation::new();
+        for url in [
+            "https://github.com/other/repo/pull/7#issuecomment-11",
+            "https://github.com/owner/other/pull/7#issuecomment-11",
+            "https://github.com/owner/repo/pull/8#issuecomment-11",
+            "https://github.com/owner/repo/pull/7#issuecomment-12",
+            "https://github.com/owner/repo/pulls/7#issuecomment-11",
+            "https://github.com/owner/repo/discussions/7#issuecomment-11",
+            "https://github.com/owner/repo/commit/7#issuecomment-11",
+        ] {
+            let (echo_service, server) = service(vec![
+                IssueServiceExchange::any_json(200, comment_json_at(11, "note", url))
+                    .expect("comment response"),
+            ]);
+            let error = IssueMutationOwner::new(&echo_service)
+                .create_comment(
+                    &cancellation,
+                    &operator_authorization(),
+                    &repository(),
+                    7,
+                    "note",
+                )
+                .await
+                .expect_err("a foreign echo must fail");
+            assert_eq!(error.reason(), "comment-read-back-failed", "{url}");
+            assert_eq!(server.finish().expect("stub finished").len(), 1, "{url}");
+
+            let (list_service, server) = service(vec![
+                IssueServiceExchange::any_json(200, comment_json_at(11, "note", PR_COMMENT_URL))
+                    .expect("comment response"),
+                IssueServiceExchange::json(
+                    "GET",
+                    "/repos/owner/repo/issues/7/comments?per_page=100",
+                    200,
+                    format!("[{}]", comment_json_at(11, "note", url)),
+                )
+                .expect("comment read-back"),
+            ]);
+            let error = IssueMutationOwner::new(&list_service)
+                .edit_comment(
+                    &cancellation,
+                    &operator_authorization(),
+                    &repository(),
+                    7,
+                    11,
+                    "note",
+                )
+                .await
+                .expect_err("a foreign list read-back must fail");
+            assert_eq!(error.reason(), "comment-read-back-failed", "{url}");
+            assert_eq!(server.finish().expect("stub finished").len(), 2, "{url}");
+        }
     }
 
     #[tokio::test]
