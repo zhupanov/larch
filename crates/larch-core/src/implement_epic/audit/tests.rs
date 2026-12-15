@@ -394,6 +394,7 @@ mod audit_tests {
         let driver = agent("-", "other", "loop", 50, at);
         let parts = [
             render_agents(key, session, &rows, Some(&driver)),
+            "driver-interval L1 - 2026-12-01T08:30:00.250Z\n".to_owned(),
             format!("driver {at} 40 90000 5.50 1\n"),
             context_line("1000", false) + "\n",
             "prices read 2026-11-14\n".to_owned(),
@@ -418,6 +419,11 @@ mod audit_tests {
         assert_eq!(old.rows[1].column("cost"), "3.00", "cents as written");
         assert_eq!(new.rows[0].column("agent"), "loop");
         assert_eq!(new.prices_read.as_deref(), Some("2026-11-14"));
+        assert_eq!(
+            new.driver_interval
+                .map(|line| (line.loop_id, line.from, line.to)),
+            Some(("L1".to_owned(), None, "2026-12-01T08:30:00.250Z".to_owned()))
+        );
         assert_eq!(new.context, Some((1000, false)));
         for name in AGENTS_HEADER.split('\t') {
             if !ROWS_HEADER.split('\t').any(|old| old == name) {
@@ -473,7 +479,7 @@ mod audit_tests {
                 key,
                 session,
                 &rows,
-                Some(&driver),
+                crate::implement_epic::cost::Driver::Priced(Some(&driver)),
                 &format!("session {session}"),
                 Skills {
                     session: "-",

@@ -17,6 +17,7 @@ mod gating;
 mod landing;
 mod ledger;
 mod locks;
+mod loop_driver;
 mod looping;
 mod record_session;
 mod reports;
