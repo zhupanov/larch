@@ -523,8 +523,9 @@ pub fn check_worker(text: &str, claim: WorkerClaim) -> Result<(), String> {
 ///
 /// Before its first numbered heading the file must hold a `heads:` line
 /// naming one or more commit SHAs the review read and a `read:` line listing
-/// one or more files it read in full. So an empty file, which a reviewer that
-/// read nothing could write, is refused.
+/// one or more files it read in full, each list split on whitespace or
+/// commas, as a brief's comma-joined `{{heads}}` is. So an empty file, which a
+/// reviewer that read nothing could write, is refused.
 ///
 /// # Errors
 /// Names the missing or empty line.
@@ -537,7 +538,10 @@ pub fn check_review_evidence(text: &str) -> Result<(), String> {
         preamble
             .iter()
             .find_map(|line| line.strip_prefix(key))
-            .map(str::split_whitespace)
+            .map(|list| {
+                list.split(|c: char| c.is_whitespace() || c == ',')
+                    .filter(|word| !word.is_empty())
+            })
     };
     let heads: Vec<&str> = value("heads:")
         .ok_or("no `heads:` line before the first finding: the file shows no review")?

@@ -271,6 +271,8 @@ mod handback_tests {
         assert_eq!(check_review_evidence(clean), Ok(()));
         let stacked = "heads: abcdef1 1234567\nread: a.rs\n\n## 1. blocking: a\nread: x\n";
         assert_eq!(check_review_evidence(stacked), Ok(()));
+        let commas = "heads: abcdef1,1234567\nread: a.rs, docs/b.md\n";
+        assert_eq!(check_review_evidence(commas), Ok(()));
         for refused in [
             "",
             "read: a.rs\n",
@@ -278,6 +280,9 @@ mod handback_tests {
             "heads:\nread: a.rs\n",
             "heads: main\nread: a.rs\n",
             "heads: abcdef1\nread:\n",
+            "heads: ,\nread: a.rs\n",
+            "heads: abcdef1,main\nread: a.rs\n",
+            "heads: abcdef1\nread: ,\n",
             "## 1. blocking: a\nheads: abcdef1\nread: a.rs\n",
         ] {
             assert!(check_review_evidence(refused).is_err(), "{refused:?}");
