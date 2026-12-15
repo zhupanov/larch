@@ -22,7 +22,7 @@ Write every report file with a shell heredoc, because the Write tool refuses sub
 
 The session agent alone writes the state tables: never run `step`, `set`, or any other command that changes them, even to move this step toward landing.
 
-Run directory {{run}}; step directory {{step_dir}}. Helpers are `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`. Log every phase with `log --run {{run}} --step {{step}} --phase <start|handback|wait|pipeline|escalate|agreed|merged|end|note|ask|answer> --text <text>`.
+Run directory {{run}}; step directory {{step_dir}}. Helpers are `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <verb>`. Log every phase with `log --run {{run}} --step {{step}} --phase <start|handback|wait|pipeline|escalate|agreed|merged|end|note|ask|answer> --text <text>`. Before you start, read the `note` lines of {{step_dir}}/log.md: an earlier owner leaves there what comes next.
 
 ## Workers
 
