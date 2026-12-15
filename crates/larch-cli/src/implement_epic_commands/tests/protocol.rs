@@ -87,15 +87,19 @@ mod protocol_tests {
         set_body(world, epic, good);
     }
 
-    fn start(world: &World, epic: &str, name: &str, protocol: u8) -> Result<Vec<String>, String> {
-        start_run(&StartRunArgs {
+    /// `start-run` of session 2 under `protocol` into the scratch `name`.
+    fn second(world: &World, epic: &str, name: &str, protocol: u8) -> StartRunArgs {
+        StartRunArgs {
             scratch: world.scratch().join(name),
             epic: epic.to_owned(),
             session: 2,
             protocol,
             transcript: None,
-        })
-        .map(|outcome| outcome.lines)
+        }
+    }
+
+    fn start(world: &World, epic: &str, name: &str, protocol: u8) -> Result<Vec<String>, String> {
+        start_run(&second(world, epic, name, protocol)).map(|outcome| outcome.lines)
     }
 
     fn run_checkpoint(world: &World) -> Result<Vec<String>, String> {
@@ -137,7 +141,8 @@ mod protocol_tests {
             "an epic with no state block may start under protocol 2"
         );
 
-        // Protocol 2's first checkpoint writes `Protocol: 2` first in the block.
+        // Protocol 2's first checkpoint writes `Protocol: 2` first in the
+        // block, past the hidden writer line (#9144).
         world.run.write("protocol", "2\n").expect("protocol");
         let table = StateTable::new(vec![Step::new(
             "s1",
@@ -149,7 +154,13 @@ mod protocol_tests {
         assert!(written[0].starts_with("checkpoint "), "{written:?}");
         let good = body(&world, n.epic);
         let state = blocks::read_block(&good, "state").expect("state block");
-        assert!(state.starts_with("Protocol: 2\n"), "{state}");
+        assert!(
+            state.starts_with(&format!(
+                "{}\nProtocol: 2\n",
+                blocks::writer_line("20260101T000000Z", "2026-01-01T00:00:00Z")
+            )),
+            "{state}"
+        );
         assert_eq!(steps_line(&good, 2), Ok("steps 1 0 0 0 0 0 1 0".to_owned()));
 
         // A protocol-1 session is refused on protocol-2 records, writing nothing.
@@ -163,14 +174,8 @@ mod protocol_tests {
         assert!(!world.scratch().join("one").exists());
         refuses_reordered(&world, n.epic, &good);
         assert!(
-            lines(start_run(&StartRunArgs {
-                scratch: world.scratch().join("two"),
-                epic: n.epic.to_owned(),
-                session: 2,
-                protocol: 2,
-                transcript: None,
-            }))
-            .contains(&"state loaded".to_owned())
+            lines(start_run(&second(&world, n.epic, "two", 2)))
+                .contains(&"state loaded".to_owned())
         );
         // The audit reads protocol-2 records: no state fault (the bare run
         // logged no timeline, a fault of its own).
@@ -222,14 +227,8 @@ mod protocol_tests {
         assert!(!world.scratch().join("migrate").exists());
         assert_eq!(body(&world, n.epic), old);
         assert!(
-            lines(start_run(&StartRunArgs {
-                scratch: world.scratch().join("v58"),
-                epic: n.epic.to_owned(),
-                session: 2,
-                protocol: 1,
-                transcript: None,
-            }))
-            .contains(&"state loaded".to_owned())
+            lines(start_run(&second(&world, n.epic, "v58", 1)))
+                .contains(&"state loaded".to_owned())
         );
     }
 

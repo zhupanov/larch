@@ -4,6 +4,8 @@
 use super::{
     CiWaitArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, StepOnlyArgs, Verb,
     binding::{Pace, with_forge},
+    gating::gated_wait,
+    locks::{lock_dir, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, Workspace},
     steps::step_op,
@@ -11,12 +13,12 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
-        Approvals, ChangeRequest, ChangeState, ForgeKind, MergeResult, Mergeability, RunForge,
-        UpdateResult,
+        Approvals, ChangeRequest, ChangeState, FailureKind, ForgeKind, MergeResult, Mergeability,
+        RunForge, RunFuture, UpdateResult,
     },
     landing::{
-        Outcome as Landing, SETTLE_POLL_SECONDS, Settle, lock_line, lock_name, lock_pid,
-        merge_methods, same_change, settle, wants_approvals,
+        Outcome as Landing, SETTLE_POLL_SECONDS, Settle, lock_line, lock_name, merge_methods,
+        same_change, settle, wants_approvals,
     },
     ops::{Op, write_heads},
     settings::{MergeMethod, Settings, limits},
@@ -24,11 +26,7 @@ use larch_core::implement_epic::{
     utc_now, waiting,
 };
 use std::fmt::Write as _;
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 /// Settle a change's merge status under protocol 2: read it, read its
 /// approvals while one is owed and none is known to be left, and ask for a
@@ -88,7 +86,7 @@ pub struct CiResult {
     pub lines: Vec<String>,
 }
 
-fn fetch_related(path: &str) -> bool {
+pub(super) fn fetch_related(path: &str) -> bool {
     path == ".gitmodules"
         || path == ".lfsconfig"
         || path == ".gitattributes"
@@ -172,76 +170,73 @@ pub async fn ci_wait(
     }
 }
 
+/// Ask a forge read again after a failure (protocol 2's patient reads):
+/// every failure but not-found is asked again after the poll, the pause cut
+/// to what is left before `limit_at`, up to 5 tries in all. Each failure
+/// asked again is said on stderr and kept in `notes`. Writes never come here.
+///
+/// # Errors
+/// The forge's error on not-found, on the fifth failure, or with no time left.
+pub(super) async fn patient<'f, T>(
+    pace: &Pace,
+    limit_at: i64,
+    what: &str,
+    notes: &mut Vec<String>,
+    mut read: impl FnMut() -> RunFuture<'f, T>,
+) -> Result<T, String> {
+    let mut tries = 0;
+    loop {
+        let error = match read().await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        tries += 1;
+        let pause = u64::try_from(limit_at - pace.now())
+            .unwrap_or(0)
+            .min(limits::CI_POLL_SECONDS);
+        if error.kind == FailureKind::NotFound || tries >= limits::CI_READ_TRIES || pause == 0 {
+            return Err(error.to_string());
+        }
+        let line = format!(
+            "GET {what} failed, asked again in {pause}s ({tries} of {}): {error}",
+            limits::CI_READ_TRIES
+        );
+        eprintln!("{line}");
+        notes.push(line);
+        pace.sleep(pause).await;
+    }
+}
+
+/// The CI wait a run of `protocol` uses: protocol 2's gated wait, or
+/// version 58's wait on the head's checks.
+///
+/// # Errors
+/// The wait's failure.
+pub async fn ci_wait_for(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    protocol: u8,
+    pr: &str,
+    head: &str,
+    start: bool,
+) -> Result<CiResult, String> {
+    if protocol == 2 {
+        gated_wait(forge, pace, pr, head, start, &mut Vec::new()).await
+    } else {
+        ci_wait(forge, pace, pr, head).await
+    }
+}
+
 pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    let protocol = run.protocol()?;
+    if args.start && protocol != 2 {
+        return Err("--start needs a protocol-2 run; this run is protocol 1".to_owned());
+    }
     with_forge(&run.epic(), async |forge, pace| {
-        let result = ci_wait(forge, pace, &args.pr, &args.head).await?;
+        let result = ci_wait_for(forge, pace, protocol, &args.pr, &args.head, args.start).await?;
         Ok(Outcome::ok(result.lines))
     })
-}
-
-/// The current user's id: the owner of the run directory this process made.
-fn uid(run: &Run) -> u32 {
-    use std::os::unix::fs::MetadataExt as _;
-    fs::metadata(&run.dir).map_or(0, |metadata| metadata.uid())
-}
-
-/// The machine-wide lock directory.
-fn lock_dir(settings: &Settings, run: &Run) -> PathBuf {
-    if let Some(dir) = &settings.land_locks {
-        return PathBuf::from(dir);
-    }
-    let base = std::env::var("TMPDIR")
-        .ok()
-        .filter(|dir| !dir.is_empty())
-        .unwrap_or_else(|| "/tmp".to_owned());
-    PathBuf::from(base).join(format!("implement-epic-locks.{}", uid(run)))
-}
-
-pub(super) fn alive(pid: u32) -> bool {
-    i32::try_from(pid)
-        .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok())
-}
-
-/// Try once to take `path`: create it, or take it over from a dead holder by
-/// an atomic rename. Returns whether this process now holds it.
-pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
-    // The lock appears whole: its line is written first, then hard-linked in.
-    let temporary = path.with_extension(format!("new-{}", std::process::id()));
-    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
-    match linked {
-        Ok(()) => return Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    }
-    let holder = fs::read_to_string(path).unwrap_or_default();
-    if lock_pid(&holder).is_some_and(alive) {
-        return Ok(false);
-    }
-    // Take over a dead holder's lock: only one process renames it away, and
-    // every process then competes again to create it.
-    let stale = path.with_extension(format!("stale-{}", std::process::id()));
-    if fs::rename(path, &stale).is_ok() {
-        if lock_pid(&fs::read_to_string(&stale).unwrap_or_default()).is_some_and(alive) {
-            let _ = fs::rename(&stale, path);
-            return Ok(false);
-        }
-        let _ = fs::remove_file(&stale);
-    }
-    let temporary = path.with_extension(format!("new-{}", std::process::id()));
-    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
-    Ok(linked.is_ok())
-}
-
-/// Remove a lock only when this landing holds it.
-pub(super) fn unlock(path: &Path, line: &str) {
-    if fs::read_to_string(path).unwrap_or_default() == line {
-        let _ = fs::remove_file(path);
-    }
 }
 
 /// Hold the machine-wide lock of one repository, logging a note every 5
@@ -336,7 +331,17 @@ impl Lander<'_> {
             "wait",
             &format!("CI on {} {}", attempt.pr, attempt.expected),
         )?;
-        let result = ci_wait(self.forge, self.pace, &attempt.pr, &attempt.expected).await?;
+        // Under protocol 2 a landing always starts CI a configured head lacks.
+        let protocol = self.run.protocol()?;
+        let result = ci_wait_for(
+            self.forge,
+            self.pace,
+            protocol,
+            &attempt.pr,
+            &attempt.expected,
+            true,
+        )
+        .await?;
         match result.verdict {
             CiVerdict::Green => Ok(None),
             CiVerdict::None if allow_none => Ok(None),
@@ -772,7 +777,7 @@ async fn land_locked(
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("forge");
-    let lock = lock_dir(&settings, run).join(lock_name(host, &project));
+    let lock = lock_dir(&settings, &run.dir).join(lock_name(host, &project));
     acquire(pace, run, &step.name, &lock, line).await?;
     let result = land_held(forge, pace, run, workspace, step, settings).await;
     unlock(&lock, line);

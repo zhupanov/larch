@@ -17,8 +17,8 @@ mod gitlab_issue_mutation_tests {
         },
     };
     use larch_test_support::{
-        FakeProcessRunner, HttpResponse, HttpResponseBuilder, IssueServiceStub, NeverCancelled,
-        ProcessOutputBuilder, StubRequest,
+        FakeProcessRunner, HttpResponse, HttpResponseBuilder, IssueServiceResponse,
+        IssueServiceStub, NeverCancelled, ProcessOutputBuilder, StubRequest,
     };
     use serde_json::{Value, json};
     use std::{
@@ -83,6 +83,7 @@ mod gitlab_issue_mutation_tests {
     }
 
     #[derive(Default)]
+    #[allow(clippy::struct_excessive_bools)] // One switch per way the fake GitLab fails a write.
     struct Model {
         items: Vec<Item>,
         statuses: Vec<&'static str>,
@@ -91,6 +92,11 @@ mod gitlab_issue_mutation_tests {
         drop_writes: bool,
         /// Apply a write, then answer it with a server error.
         fail_after_write: bool,
+        /// Drop a write's connection with no answer.
+        disconnect_writes: bool,
+        /// Refuse every write as GitLab's GraphQL refuses a caller without
+        /// the right to make it.
+        deny_writes: bool,
         /// Another writer changes the item on this read (1-based).
         concurrent_edit_on_read: Option<usize>,
         reads: usize,
@@ -251,6 +257,15 @@ mod gitlab_issue_mutation_tests {
 
         fn update(&mut self, input: &Value) -> HttpResponse {
             self.updates.push(input.clone());
+            if self.deny_writes {
+                return response(
+                    200,
+                    &json!({
+                        "data": { "workItemUpdate": null },
+                        "errors": [{ "message": "The resource that you are attempting to access does not exist or you don't have permission to perform this action" }]
+                    }),
+                );
+            }
             let index = input["id"]
                 .as_str()
                 .and_then(|id| id.strip_prefix("gid://gitlab/WorkItem/"))
@@ -315,8 +330,15 @@ mod gitlab_issue_mutation_tests {
         async fn start(model: Model) -> Self {
             let model = Arc::new(Mutex::new(model));
             let served = Arc::clone(&model);
-            let stub = IssueServiceStub::start_with_handler(move |request| {
-                served.lock().expect("model").handle(request)
+            let stub = IssueServiceStub::start_with_response_handler(move |request| {
+                let write = String::from_utf8_lossy(&request.body).contains("workItemUpdate(");
+                let mut model = served.lock().expect("model");
+                let response = model.handle(request);
+                if write && model.disconnect_writes {
+                    IssueServiceResponse::Disconnect
+                } else {
+                    IssueServiceResponse::Http(response)
+                }
             })
             .expect("stateful GitLab stub");
             let runner: Arc<dyn ExternalProcessRunner> = Arc::new(FakeProcessRunner::new([Ok(
@@ -1001,6 +1023,61 @@ mod gitlab_issue_mutation_tests {
             ),
             "unknown-status"
         );
+        world.finish();
+    }
+
+    #[tokio::test]
+    async fn a_lost_epic_body_write_is_read_again_and_a_refused_one_is_denied() {
+        use larch_core::implement_epic::forge::{FailureKind, RunForge as _};
+        let mut model = Model::with(vec![Item::epic(5, "Body\n")]);
+        model.drop_writes = true;
+        model.fail_after_write = true;
+        let world = World::start(model).await;
+        let forge = crate::gitlab::GitLabRunForge::new(
+            &world.client,
+            GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let lost = forge
+            .write_epic_body("g&5", "Body\n", "New\n")
+            .await
+            .expect_err("the write did not land");
+        assert!(
+            matches!(lost.kind, FailureKind::Timeout | FailureKind::Other),
+            "{lost}"
+        );
+        {
+            let mut model = world.model();
+            model.fail_after_write = false;
+            model.deny_writes = true;
+        }
+        let refused = forge
+            .write_epic_body("g&5", "Body\n", "New\n")
+            .await
+            .expect_err("the write is refused");
+        assert_eq!(refused.kind, FailureKind::Denied, "{refused}");
+        drop(forge);
+        world.finish();
+    }
+
+    #[tokio::test]
+    async fn an_epic_body_write_whose_connection_drops_is_a_timeout() {
+        use larch_core::implement_epic::forge::{FailureKind, RunForge as _};
+        let mut model = Model::with(vec![Item::epic(5, "Body\n")]);
+        model.drop_writes = true;
+        model.disconnect_writes = true;
+        let world = World::start(model).await;
+        let forge = crate::gitlab::GitLabRunForge::new(
+            &world.client,
+            GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let lost = forge
+            .write_epic_body("g&5", "Body\n", "New\n")
+            .await
+            .expect_err("the write did not land");
+        assert_eq!(lost.kind, FailureKind::Timeout, "{lost}");
+        drop(forge);
         world.finish();
     }
 }

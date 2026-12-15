@@ -82,6 +82,25 @@ pub fn is_gitlab(reference: &str) -> bool {
     reference.contains('&') || reference.contains('!')
 }
 
+/// The host the epic's forge binding talks to: `github.com`, or the GitLab
+/// origin's host.
+///
+/// # Errors
+/// Fails for a GitLab epic outside a GitLab checkout.
+pub fn epic_host(epic: &str) -> Result<String, String> {
+    #[cfg(test)]
+    if TEST_FORGE.with(|slot| slot.borrow().is_some()) {
+        return Ok("forge.test".to_owned());
+    }
+    if is_gitlab(epic) {
+        current_gitlab_origin()
+            .map(|origin| origin.host.to_string())
+            .ok_or_else(|| "a GitLab epic needs a GitLab origin".to_owned())
+    } else {
+        Ok("github.com".to_owned())
+    }
+}
+
 /// Run one operation against the epic's forge.
 ///
 /// # Errors

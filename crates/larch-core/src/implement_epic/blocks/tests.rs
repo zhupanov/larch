@@ -232,4 +232,71 @@ mod blocks_tests {
         // Protocol 1 keeps today's reading.
         assert!(read_state(&format!("{b}S\n{b}T\n{e}"), 1).is_ok());
     }
+
+    #[test]
+    fn the_writer_line_reads_back_and_the_protocol_reader_passes_it() {
+        let line = writer_line("20260102T030405Z", "2026-01-02T03:04:05Z");
+        assert_eq!(
+            line,
+            "<!-- implement-epic:writer 20260102T030405Z 2026-01-02T03:04:05Z -->"
+        );
+        let content = format!("{line}\n{PROTOCOL_LINE}\n\n```state.tsv\n```\n");
+        assert_eq!(
+            read_writer(&content),
+            Some((
+                "20260102T030405Z".to_owned(),
+                "2026-01-02T03:04:05Z".to_owned()
+            ))
+        );
+        assert_eq!(state_protocol(&content), Ok(2));
+        assert_eq!(read_writer("Protocol: 2\n"), None);
+        for bad in [
+            "<!-- implement-epic:writer k 2026-01-02 -->",
+            "<!-- implement-epic:writer k zzzz-01-02T03:04:05Z -->",
+            "<!-- implement-epic:writer  2026-01-02T03:04:05Z -->",
+        ] {
+            assert_eq!(read_writer(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_later_session_is_found_by_the_writer_line_or_a_comment_key() {
+        assert_eq!(
+            key_started("20260102T030405Z-ab"),
+            Some("2026-01-02T03:04:05Z".to_owned())
+        );
+        assert_eq!(key_started("session"), None);
+        assert_eq!(key_started("2026010T030405Z1"), None);
+        let own = "20260102T030405Z";
+        let started = "2026-01-02T03:04:05Z";
+        let writer = |key: &str, time: &str| Some((key.to_owned(), time.to_owned()));
+        // Its own line, an older one, and a tie are not later.
+        assert_eq!(later_session(own, started, writer(own, started), &[]), None);
+        assert_eq!(
+            later_session(own, started, writer("old", "2026-01-01T00:00:00Z"), &[]),
+            None
+        );
+        assert_eq!(
+            later_session(own, started, writer("tie", started), &[]),
+            None
+        );
+        assert_eq!(
+            later_session(own, started, writer("new", "2026-01-03T00:00:00Z"), &[]),
+            writer("new", "2026-01-03T00:00:00Z")
+        );
+        // A comment key alone; one of another form is ignored.
+        let keys = [
+            "20260104T000000Z".to_owned(),
+            "zzzz".to_owned(),
+            own.to_owned(),
+        ];
+        assert_eq!(
+            later_session(own, started, writer("old", "2026-01-01T00:00:00Z"), &keys),
+            writer("20260104T000000Z", "2026-01-04T00:00:00Z")
+        );
+        assert_eq!(
+            later_session(own, started, None, &["other-form".to_owned()]),
+            None
+        );
+    }
 }
