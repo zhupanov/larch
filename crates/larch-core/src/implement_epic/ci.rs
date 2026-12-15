@@ -684,7 +684,8 @@ fn indent(text: &str) -> usize {
 
 /// Whether a YAML patch changes a get-sources hook: a changed line naming
 /// `pre_get_sources_script` or a `GIT_SUBMODULE_` variable, or a changed line
-/// beneath a `pre_get_sources_script:` key its hunk shows.
+/// beneath a `pre_get_sources_script:` key its hunk shows, a sequence item at
+/// the key's own indent included.
 fn changes_hook(patch: &str) -> bool {
     hunks(patch).iter().any(|hunk| {
         let mut key: Option<usize> = None;
@@ -699,7 +700,8 @@ fn changes_hook(patch: &str) -> bool {
                 return false;
             }
             let depth = indent(text);
-            if key.is_some_and(|at| depth <= at) {
+            let item = matches!(text.trim(), "-") || text.trim_start().starts_with("- ");
+            if key.is_some_and(|at| depth < at || (depth == at && !item)) {
                 key = None;
             }
             if changed(line) && key.is_some() {
@@ -1533,6 +1535,23 @@ mod tests {
         assert_eq!(
             diagnose(&[hook], Some("fatal: x"), true),
             "the merge changes the get-sources hooks in .gitlab-ci.yml: the code's, likely"
+        );
+        let flush = file(
+            ".gitlab-ci.yml",
+            "@@ -3,4 +3,4 @@ build:\nbuild:\n  hooks:\n    pre_get_sources_script:\n-    - git config a\n+    - git config b\n",
+        );
+        assert_eq!(
+            diagnose(&[flush], Some("fatal: x"), true),
+            "the merge changes the get-sources hooks in .gitlab-ci.yml: the code's, likely",
+            "a sequence at the key's own indent is beneath it"
+        );
+        let after = file(
+            ".gitlab-ci.yml",
+            "@@ -3,4 +3,4 @@ build:\nbuild:\n  hooks:\n    pre_get_sources_script:\n    - git config a\n    post_get_sources_script:\n-    - echo a\n+    - echo b\n",
+        );
+        assert!(
+            diagnose(&[after], None, true).ends_with("undetermined"),
+            "a sibling key at the same indent closes the hook"
         );
         let variable = file(
             "ci/x.yaml",
