@@ -408,6 +408,20 @@ pub struct DeadlineArgs {
     ci: bool,
 }
 
+/// The arguments of `check-worker`'s other forms, which clap refuses with
+/// protocol 2's `--kind compiled --dir --round`.
+const COMPILED_CONFLICTS: [&str; 9] = [
+    "file",
+    "counts",
+    "run",
+    "step",
+    "fixed",
+    "disputed",
+    "later",
+    "findings",
+    "decisions",
+];
+
 #[derive(Args)]
 pub struct CheckWorkerArgs {
     /// The worker's file: findings and answers.
@@ -421,10 +435,15 @@ pub struct CheckWorkerArgs {
     #[arg(long, conflicts_with_all = ["dir", "round"])]
     counts: Option<String>,
     /// Protocol 2's compiled: the step directory, inside a run's `steps`.
-    #[arg(long, requires = "round")]
+    #[arg(long, requires = "round", conflicts_with_all = COMPILED_CONFLICTS)]
     dir: Option<PathBuf>,
     /// Protocol 2's compiled: the review round whose list to check.
-    #[arg(long, requires = "dir", value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(
+        long,
+        requires = "dir",
+        conflicts_with_all = COMPILED_CONFLICTS,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
     round: Option<u32>,
     /// The run; its protocol says which form applies. Protocol 2's `answers`
     /// needs it.

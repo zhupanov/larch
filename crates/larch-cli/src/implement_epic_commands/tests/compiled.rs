@@ -5,6 +5,7 @@
 mod compiled_tests {
     use super::super::World;
     use crate::implement_epic_commands::{CheckWorkerArgs, steps};
+    use clap::{CommandFactory as _, Parser};
     use larch_core::implement_epic::forge::ForgeKind;
     use std::{fs, path::Path};
 
@@ -24,6 +25,38 @@ mod compiled_tests {
             decisions: None,
         })
         .map(|outcome| outcome.lines)
+    }
+
+    /// `check-worker`'s arguments as clap parses them.
+    #[derive(Parser)]
+    struct CheckWorkerCli {
+        #[command(flatten)]
+        args: CheckWorkerArgs,
+    }
+
+    fn parses(argv: &[&str]) -> bool {
+        CheckWorkerCli::command()
+            .try_get_matches_from(std::iter::once("check-worker").chain(argv.iter().copied()))
+            .is_ok()
+    }
+
+    #[test]
+    fn dir_and_round_take_no_argument_of_the_other_forms() {
+        let compiled = ["--kind", "compiled", "--dir", "d", "--round", "1"];
+        assert!(parses(&compiled));
+        for extra in [
+            &["--run", "r", "--step", "s2"][..],
+            &["--fixed", "3"],
+            &["--disputed", "0"],
+            &["--later", "0"],
+            &["--findings", "f"],
+            &["--findings", "f", "--decisions", "d"],
+            &["--file", "f"],
+            &["--counts", "1,0"],
+        ] {
+            let argv: Vec<&str> = compiled.iter().chain(extra).copied().collect();
+            assert!(!parses(&argv), "{argv:?} parsed");
+        }
     }
 
     fn write(dir: &Path, name: &str, text: &str) {

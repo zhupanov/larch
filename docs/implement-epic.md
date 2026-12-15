@@ -404,7 +404,7 @@ settled: accepted | agreed in round <k> | majority | tie
 
 A dropped item stays in the triage and the votes with its reasons, and is not in the list.
 
-**`check-worker --kind compiled --dir <step dir> --round <n>`** runs the tally of `settle` over the same step directory and compares. It refuses (exit 1, every fault on stderr) when:
+**`check-worker --kind compiled --dir <step dir> --round <n>`** runs the tally of `settle` over the same step directory and compares. The run is the one the directory sits in, so the arguments of the other forms (`--file`, `--counts`, `--run`, `--step`, `--fixed`, `--disputed`, `--later`, `--findings` and `--decisions`) are refused with `--dir` and `--round` as a usage error. It refuses (exit 1, every fault on stderr) when:
 
 - the file is missing;
 - `settle` refuses the round, or says anything but `due compile`;
