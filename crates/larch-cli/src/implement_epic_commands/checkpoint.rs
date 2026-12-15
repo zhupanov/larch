@@ -9,8 +9,8 @@ use super::{
     read_file,
     steps::{add_question, epic_and_children, park, step_op},
     watching::{
-        EXIT_TRIPWIRE, EXIT_UNPRICED, driver_transcript, pricing, run_transcript, session_costs,
-        trip_inputs,
+        EXIT_TRIPWIRE, EXIT_UNPRICED, SessionCosts, driver_transcript, pricing, run_transcript,
+        session_costs, trip_inputs,
     },
 };
 use larch_core::implement_epic::{
@@ -303,14 +303,7 @@ fn costs(
     let tokens = words.next().unwrap_or("0");
     let requests = words.next().unwrap_or("0");
     let over = verdict == "hand-back";
-    if over && !(two && run.exists("draining")) {
-        let record = if two {
-            format!("{}\t{tokens}\n", utc_now())
-        } else {
-            "\n".to_owned()
-        };
-        let _ = run.write("draining", &record);
-    }
+    record_drain(run, two, tokens, over);
     lines.insert(
         0,
         format!("driver {tokens} {}", if over { "over" } else { "ok" }),
@@ -328,46 +321,11 @@ fn costs(
         .unwrap_or_default();
     let finished = larch_core::implement_epic::table::parse_list(&run.read("finished")).len();
     if two {
-        let mut tagged = vec![context_line(tokens, over)];
-        let binding = protocol_two_costs(run, &key, &rows, &pricing, &dir, &mut tagged);
-        tagged.extend(lines.iter().skip(1).cloned());
-        let point = CheckpointLine {
-            time: larch_core::implement_epic::parse_utc(&last)
-                .map_or_else(utc_now, larch_core::implement_epic::utc_seconds),
-            requests: requests.parse().unwrap_or(0),
-            context: tokens.parse().unwrap_or(0),
-            dollars: dollars4(spent),
-            finished,
-        };
-        let mut points: Vec<CheckpointLine> = run
-            .read("checkpoint-lines")
-            .lines()
-            .filter_map(CheckpointLine::parse)
-            .collect();
-        points.push(point);
-        let points = thin(&points);
-        let stored: String = points.iter().map(|point| point.render() + "\n").collect();
-        let _ = run.write("checkpoint-lines", &stored);
-        let figures = StepFigures::from_trip(&lines);
-        let named = format!("{key}.{session}");
-        let mut parts = vec![
-            render_agents(&key, session, &rows, driver.as_ref()),
-            render_session(
-                &key,
-                session,
-                &rows,
-                driver.as_ref(),
-                &description,
-                "-",
-                &figures,
-                note.unwrap_or("-"),
-            ),
-            render_checkpoints(&named, &points),
-        ];
-        parts.extend(render_drains(&named, &run.read("draining")));
-        parts.extend(tagged.into_iter().map(|line| line + "\n"));
+        let point = checkpoint_point(&last, requests, tokens, spent, finished);
+        let found = SessionCosts { rows, driver, dir };
+        let (text, binding) = protocol_two_text(run, &found, &pricing, point, over, &lines, note);
         lines.extend(binding);
-        return (parts.join("\n"), lines, exit);
+        return (text, lines, exit);
     }
     let driver_line = format!(
         "driver {last} {requests} {tokens} {} {finished}",
@@ -401,6 +359,85 @@ fn costs(
     tagged.extend(lines.iter().skip(1).cloned());
     let costs_text = render_rows_text(&key, session, &rows, driver.as_ref(), tagged);
     (costs_text, lines, exit)
+}
+
+/// The checkpoint's line: at the session agent's last request (now with
+/// none), its requests, context and cost so far, and the steps finished.
+fn checkpoint_point(
+    last: &str,
+    requests: &str,
+    tokens: &str,
+    spent: u128,
+    finished: usize,
+) -> CheckpointLine {
+    CheckpointLine {
+        time: larch_core::implement_epic::parse_utc(last)
+            .map_or_else(utc_now, larch_core::implement_epic::utc_seconds),
+        requests: requests.parse().unwrap_or(0),
+        context: tokens.parse().unwrap_or(0),
+        dollars: dollars4(spent),
+        finished,
+    }
+}
+
+/// Write the run's `draining` record: protocol 2 keeps the first drain's
+/// time and context, once; protocol 1 writes an empty record.
+fn record_drain(run: &Run, two: bool, tokens: &str, over: bool) {
+    if !over {
+        return;
+    }
+    if !two {
+        let _ = run.write("draining", "\n");
+    } else if !run.exists("draining") {
+        let _ = run.write("draining", &format!("{}\t{tokens}\n", utc_now()));
+    }
+}
+
+/// Protocol 2's costs comment: the agents, session, checkpoints and drains
+/// tables, then each tagged line a part of its own, parts separated by one
+/// blank line. The checkpoint's line is added to the run's thinned lines.
+/// Also gives the binding's refusal line, if any.
+fn protocol_two_text(
+    run: &Run,
+    found: &SessionCosts,
+    pricing: &Pricing,
+    point: CheckpointLine,
+    over: bool,
+    lines: &[String],
+    note: Option<&str>,
+) -> (String, Option<String>) {
+    let (session, key) = run.session();
+    let rows = &found.rows;
+    let mut tagged = vec![context_line(&point.context.to_string(), over)];
+    let binding = protocol_two_costs(run, &key, rows, pricing, &found.dir, &mut tagged);
+    tagged.extend(lines.iter().skip(1).cloned());
+    let mut points: Vec<CheckpointLine> = run
+        .read("checkpoint-lines")
+        .lines()
+        .filter_map(CheckpointLine::parse)
+        .collect();
+    points.push(point);
+    let points = thin(&points);
+    let stored: String = points.iter().map(|point| point.render() + "\n").collect();
+    let _ = run.write("checkpoint-lines", &stored);
+    let named = format!("{key}.{session}");
+    let mut parts = vec![
+        render_agents(&key, session, rows, found.driver.as_ref()),
+        render_session(
+            &key,
+            session,
+            rows,
+            found.driver.as_ref(),
+            &format!("session {session}"),
+            "-",
+            &StepFigures::from_trip(lines),
+            note.unwrap_or("-"),
+        ),
+        render_checkpoints(&named, &points),
+    ];
+    parts.extend(render_drains(&named, &run.read("draining")));
+    parts.extend(tagged.into_iter().map(|line| line + "\n"));
+    (parts.join("\n"), binding)
 }
 
 /// Protocol 1's costs comment: version 58's rows, then a line each.

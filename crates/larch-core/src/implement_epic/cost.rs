@@ -1150,10 +1150,11 @@ impl CheckpointLine {
     }
 }
 
-/// Thin a session's checkpoint lines by each line's own time: two lines of
-/// the same second keep the later; from the first line, a line is kept when
-/// it is [`CHECKPOINT_SPACING`] seconds or more after the last kept line;
-/// the last line is always kept.
+/// Thin a session's checkpoint lines by each line's own time.
+///
+/// Two lines of the same second keep the later; from the first line, a line
+/// is kept when it is [`CHECKPOINT_SPACING`] seconds or more after the last
+/// kept line; the last line is always kept.
 #[must_use]
 pub fn thin(lines: &[CheckpointLine]) -> Vec<CheckpointLine> {
     let mut timed: Vec<(i64, CheckpointLine)> = Vec::new();
