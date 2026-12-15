@@ -12,6 +12,11 @@ pub const NO_DECISION_SENTENCE: &str = "Messages that carry no decision get no t
 pub const HEREDOC_SENTENCE: &str = "Write every report file with a shell heredoc, because the Write tool refuses subagent report files.";
 /// The sentence every brief whose agent runs local commands carries.
 pub const TIMEOUT_SENTENCE: &str = "Run each local command in the foreground with the Bash tool's `timeout` parameter set to 170000; there is no `timeout` command on macOS.";
+/// The sentence every level-4 brief carries, since each worker works in a clone.
+///
+/// An Agent-tool agent's Bash calls each start in the session's directory, the
+/// operator's own checkout, so a build there writes and tests the wrong tree.
+pub const CLONE_CALL_SENTENCE: &str = "Each Bash call starts in the session's directory, not the clone, so start every build, test, or git call with `cd {{clone}} &&` and never build or test where a call starts; build output stays in the clone, with `CARGO_TARGET_DIR` unset or set to `{{clone}}/target`.";
 
 /// The reasons an owner with a predecessor may be started for.
 pub const OWNER_REASONS: [&str; 8] = [
@@ -566,6 +571,9 @@ pub fn lint(role: Role, text: &str) -> Vec<String> {
         problems.push("missing the Bash timeout sentence".to_owned());
     }
     if role.is_worker() {
+        if !flat.contains(CLONE_CALL_SENTENCE) {
+            problems.push("missing the clone-call sentence".to_owned());
+        }
         let lower = flat.to_ascii_lowercase();
         let lower = lower.replace("you have no agent tool", " ");
         problems.extend(
@@ -897,6 +905,14 @@ mod tests {
                 lint(role, &stripped).len() == 1,
                 "{name} must fail without the sentence"
             );
+            if role.is_worker() {
+                let stripped = text.replace(CLONE_CALL_SENTENCE, "");
+                assert_eq!(
+                    lint(role, &stripped),
+                    vec!["missing the clone-call sentence".to_owned()],
+                    "{name} must fail without the clone-call sentence"
+                );
+            }
         }
     }
 
@@ -1016,11 +1032,11 @@ mod tests {
     #[test]
     fn the_lint_passes_good_briefs_and_fails_bad_ones() {
         let good = format!(
-            "{NO_DECISION_SENTENCE}\n{HEREDOC_SENTENCE}\n{TIMEOUT_SENTENCE}\nYou have no Agent tool."
+            "{NO_DECISION_SENTENCE}\n{HEREDOC_SENTENCE}\n{TIMEOUT_SENTENCE}\n{CLONE_CALL_SENTENCE}\nYou have no Agent tool."
         );
         assert_eq!(lint(Role::Implementer, &good).len(), 0);
         assert_eq!(lint(Role::Owner, &good).len(), 0);
-        assert_eq!(lint(Role::Reviewer, "nothing").len(), 2);
+        assert_eq!(lint(Role::Reviewer, "nothing").len(), 3);
         assert_eq!(lint(Role::Session, "nothing").len(), 2);
         let spawning = format!("{good}\nThen spawn an agent to check it, using the Agent tool.");
         assert_eq!(lint(Role::Checker, &spawning).len(), 2);
