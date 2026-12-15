@@ -1,7 +1,7 @@
 //! Deleting a merged step's clones and their build output.
 //!
-//! Every worker of a step clones into a directory `brief` makes under the
-//! step's `clones/` directory. Once the step is merged, `clean` deletes each
+//! Every worker of a step clones into a directory `brief` or `clone` makes
+//! under the step's `clones/` directory. Once the step is merged, `clean` deletes each
 //! entry of `steps/<step>/clones/` in this run and in every earlier session's
 //! run of the same epic beside it (the run's scratch roots), and keeps the
 //! step's records. It follows no symlink, deletes no clone that a running

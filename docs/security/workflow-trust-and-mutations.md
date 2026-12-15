@@ -1109,9 +1109,11 @@ state can be deleted permanently when it passes those gates.
 
 `/implement-epic`'s `clean` deletes only the entries of a merged step's
 `steps/<step>/clones/` directories in the run directories of the same epic
-beside the current run. It follows no symlink, refuses a step that is neither
-recorded as merged nor has every PR merged on the forge, and keeps any clone a
-running process works in, or every clone when it cannot read the processes.
+beside the current run. Those entries are the directories `brief` makes for
+workers and the `<step>-<n>` clones `clone` makes. It follows no symlink,
+refuses a step that is neither recorded as merged nor has every PR merged on
+the forge, and keeps any clone a running process works in, or every clone when
+it cannot read the processes.
 
 SessionStart maintenance hooks are fail-soft and non-blocking. They must not
 turn local paths, logs, or subprocess diagnostics into advisory instructions.

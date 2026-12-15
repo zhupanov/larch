@@ -6,6 +6,7 @@ mod cleanup_tests {
         BriefArgs, Run, StepOnlyArgs,
         checkpoint::checkpoint,
         cleaning::{self, clean_step},
+        clone::claim,
         landing::{land, record_landing},
         steps,
     };
@@ -182,6 +183,24 @@ mod cleanup_tests {
         let cleaned = lines(cleaning::clean(&args(&world)));
         assert_eq!(cleaned.last().map(String::as_str), Some("freed s1 4120"));
         assert!(!clone.exists());
+    }
+
+    #[test]
+    fn clean_frees_the_clones_the_clone_verb_claims_for_the_step_alone() {
+        let (world, _) = world(ForgeKind::GitHub, StepState::Merged);
+        let steps = world.run.dir.join("steps");
+        let (claimed, name) = claim(&steps.join("s1/clones"), "s1").expect("claim");
+        assert_eq!(name, "s1-1");
+        fs::create_dir_all(claimed.join("target/debug")).expect("target");
+        fs::write(claimed.join("target/debug/larch"), vec![0_u8; 4096]).expect("binary");
+        let (decoy, _) = claim(&steps.join("s10/clones"), "s10").expect("claim");
+        let cleaned = lines(cleaning::clean(&args(&world)));
+        assert!(
+            cleaned.contains(&format!("removed {} 4096", claimed.display())),
+            "{cleaned:?}"
+        );
+        assert!(!claimed.exists());
+        assert!(decoy.is_dir(), "step s10's clone is no clone of s1");
     }
 
     #[cfg(unix)]
