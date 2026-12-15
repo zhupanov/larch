@@ -583,10 +583,15 @@ pub fn log(args: &LogArgs) -> Verb {
 /// line.
 pub fn panel(args: &PanelArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let pins = super::reviewers::read_pins(
-        larch_core::implement_epic::settings::reviewers_setting(|name| std::env::var(name).ok()),
-    )?;
-    let added = risk::reviewers(&args.add, &pins)?;
+    let added = if args.add.is_empty() {
+        Vec::new()
+    } else {
+        let pins =
+            super::reviewers::read_pins(larch_core::implement_epic::settings::reviewers_setting(
+                |name| std::env::var(name).ok(),
+            ))?;
+        risk::reviewers(&args.add, &pins)?
+    };
     if !larch_core::implement_epic::is_token(&args.step) {
         return Err(format!("`{}` is not a step name", args.step));
     }
