@@ -4,7 +4,7 @@
 //! A hand-back is untrusted text in a fixed `key: value` form. It is checked
 //! whole before anything changes; any fault changes nothing.
 
-use super::ops::{Op, RunLists, apply, remove};
+use super::ops::{Effect, Op, RunLists, apply, remove};
 use super::table::{Review, StateTable, WaitingKind, WaitingRow, is_change_ref, is_sha};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,26 +88,46 @@ const SINGLE_KEYS: [&str; 12] = [
 type Fields = (BTreeMap<String, String>, Vec<String>, Vec<String>);
 
 fn key_values(text: &str) -> Result<Fields, String> {
+    let (single, mut repeated) = split_keys(text, &SINGLE_KEYS, &["escalate", "found"])?;
+    let escalate = repeated.remove("escalate").unwrap_or_default();
+    let found = repeated.remove("found").unwrap_or_default();
+    Ok((single, escalate, found))
+}
+
+/// Single and repeated keys' values.
+type Split = (BTreeMap<String, String>, BTreeMap<String, Vec<String>>);
+
+/// Split `key: value` lines, each value's copied annotation dropped:
+/// `single` keys once each and all of them, `repeated` keys any number of
+/// times, `none` meaning no line.
+///
+/// # Errors
+/// Names a line that is not `key: value`, an unknown or duplicate key, and a
+/// missing single key.
+fn split_keys(text: &str, single_keys: &[&str], repeated_keys: &[&str]) -> Result<Split, String> {
     let mut single = BTreeMap::new();
-    let (mut escalate, mut found) = (Vec::new(), Vec::new());
+    let mut repeated: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (key, value) in key_value_lines(text)? {
         let value = strip_comment(value);
-        match key {
-            "escalate" if value != "none" => escalate.push(value.to_owned()),
-            "found" if value != "none" => found.push(value.to_owned()),
-            "escalate" | "found" => {}
-            _ if SINGLE_KEYS.contains(&key) => {
-                if single.insert(key.to_owned(), value.to_owned()).is_some() {
-                    return Err(format!("duplicate key `{key}`"));
-                }
+        if repeated_keys.contains(&key) {
+            if value != "none" {
+                repeated
+                    .entry(key.to_owned())
+                    .or_default()
+                    .push(value.to_owned());
             }
-            _ => return Err(format!("unknown key `{key}`")),
+        } else if single_keys.contains(&key) {
+            if single.insert(key.to_owned(), value.to_owned()).is_some() {
+                return Err(format!("duplicate key `{key}`"));
+            }
+        } else {
+            return Err(format!("unknown key `{key}`"));
         }
     }
-    if let Some(missing) = SINGLE_KEYS.iter().find(|key| !single.contains_key(**key)) {
+    if let Some(missing) = single_keys.iter().find(|key| !single.contains_key(**key)) {
         return Err(format!("missing key `{missing}`"));
     }
-    Ok((single, escalate, found))
+    Ok((single, repeated))
 }
 
 /// Split every non-blank line of a hand-back into a trimmed key and value.
@@ -229,10 +249,17 @@ fn check_landed(handback: &OwnerHandback) -> Result<(), String> {
     if !handback.escalate.is_empty() {
         return Err(format!("{verdict} carries an escalation"));
     }
+    check_landing(handback, "merged needs one merge commit per PR")
+}
+
+/// The merge commits and the landing line of a `merged`, `review-required`
+/// or `agreed` hand-back; `merged_fault` refuses merge commits that are not
+/// one per PR.
+fn check_landing(handback: &OwnerHandback, merged_fault: &str) -> Result<(), String> {
     let landing = handback.landing.as_deref().unwrap_or("-");
     match handback.verdict {
         Verdict::Merged if handback.merged.len() != handback.mr.len() => {
-            Err("merged needs one merge commit per PR".to_owned())
+            Err(merged_fault.to_owned())
         }
         Verdict::ReviewRequired => {
             let named = landing
@@ -273,6 +300,9 @@ pub struct Recorded {
     pub already_done: Option<String>,
     /// A waiting row to add for a review-required landing.
     pub approval: Option<WaitingRow>,
+    /// Protocol 2: an already-done step's why, done with no PR, and what its
+    /// move asks of the child issue.
+    pub done: Option<(String, Effect)>,
 }
 
 /// Record a validated owner hand-back in one operation.
@@ -289,28 +319,51 @@ pub fn record_owner(
     handback: &OwnerHandback,
     since: &str,
 ) -> Result<Recorded, String> {
+    record_with(table, lists, handback, since, None, |_| Ok(()))
+}
+
+/// [`record_owner`], with protocol 2's two additions: an already-done step's
+/// why, which moves it `done` with no PR, and `extra` fields set on the copy.
+///
+/// # Errors
+/// Refuses a move the step's state does not allow.
+fn record_with(
+    table: &mut StateTable,
+    lists: &mut RunLists,
+    handback: &OwnerHandback,
+    since: &str,
+    done_why: Option<&str>,
+    extra: impl FnOnce(&mut StateTable) -> Result<(), String>,
+) -> Result<Recorded, String> {
     let mut copy = table.clone();
     let mut copy_lists = lists.clone();
     let name = handback.step.as_str();
     set_fields(&mut copy, handback)?;
+    extra(&mut copy)?;
     let mut recorded = Recorded {
         lines: Vec::new(),
         already_done: None,
         approval: None,
+        done: None,
     };
     match handback.verdict {
         Verdict::Agreed | Verdict::Merged | Verdict::ReviewRequired => {
             move_to_landed(&mut copy, &mut copy_lists, handback)?;
         }
         Verdict::AlreadyDone => {
-            let pr = handback.done_by.clone().unwrap_or_default();
-            apply(
-                &mut copy,
-                &mut copy_lists,
-                name,
-                &Op::AlreadyDone(pr.clone()),
-            )?;
-            recorded.already_done = Some(pr);
+            if let Some(why) = done_why {
+                let effect = apply(&mut copy, &mut copy_lists, name, &Op::Done(why.to_owned()))?;
+                recorded.done = Some((why.to_owned(), effect));
+            } else {
+                let pr = handback.done_by.clone().unwrap_or_default();
+                apply(
+                    &mut copy,
+                    &mut copy_lists,
+                    name,
+                    &Op::AlreadyDone(pr.clone()),
+                )?;
+                recorded.already_done = Some(pr);
+            }
         }
         Verdict::Escalate | Verdict::More => {
             // A review already ran: a successor resumes in review, not at the first review.
@@ -502,6 +555,8 @@ fn heading_kind(rest: &str, claim: WorkerClaim) -> Option<&'static str> {
         }
     }
 }
+
+pub mod v2;
 
 #[cfg(test)]
 mod tests;
