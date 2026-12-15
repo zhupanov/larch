@@ -622,17 +622,7 @@ pub fn dollars4(picodollars: u128) -> String {
 /// Read dollars with at most 4 decimals back, in ten-thousandths of a dollar.
 #[must_use]
 pub fn parse_dollars4(text: &str) -> Option<u64> {
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
-    if whole.is_empty() || !digits(whole) || !digits(fraction) || fraction.len() > 4 {
-        return None;
-    }
-    let part = format!("{fraction:0<4}").parse::<u64>().ok()?;
-    whole
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(10_000)?
-        .checked_add(part)
+    prices::fixed_point(text, 4)
 }
 
 /// A request id percent-encoded: every byte but ASCII letters, digits and
