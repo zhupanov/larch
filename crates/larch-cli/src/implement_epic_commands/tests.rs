@@ -7,6 +7,7 @@ mod child_issues;
 mod cleanup;
 mod clone;
 mod compiled;
+mod context_slots;
 mod context_tiers;
 mod continuation_read;
 mod continuation_replay;

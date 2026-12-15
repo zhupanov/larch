@@ -570,7 +570,7 @@ fn builtins(
     (round, next): (u32, u32),
     context: Option<&str>,
     protocol: u8,
-) -> [(&'static str, String); 14] {
+) -> [(&'static str, String); 15] {
     let context_line = context.map_or_else(String::new, |text| {
         format!("\n**Context**: {}", one_line(text))
     });
@@ -605,6 +605,7 @@ fn builtins(
             "note_line",
             format!("**The step's note**: {note}{context_line}"),
         ),
+        ("context_line", context_line),
         (
             "start_line",
             start_line(step, next, fix_round(dir), protocol),
@@ -652,14 +653,13 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     let context = args.context_file.as_deref().map(read_file).transpose()?;
     let context = sized_context(&run, args.size.as_deref(), context)?;
     let findings = args.findings_file.as_deref().map(read_file).transpose()?;
-    for (key, text) in [("context", &context), ("findings", &findings)] {
-        if let Some(text) = text {
-            brief::refuse_rewrite(text).map_err(|error| format!("{key}: {error}"))?;
-            if template.contains(&format!("{{{{{key}}}}}")) {
-                values.insert(key.to_owned(), text.clone());
-            }
-        }
-    }
+    place_files(
+        args,
+        &template,
+        context.as_deref(),
+        findings.as_deref(),
+        &mut values,
+    )?;
     let protocol = run.protocol()?;
     let names = super::file_names(&dir);
     let (number, own_line) = if role == brief::Role::Owner {
@@ -724,6 +724,52 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         "model opus".to_owned(),
         format!("prompt {}", brief::prompt_line(&path.display().to_string())),
     ]))
+}
+
+/// Puts the given context and findings texts into `values` for the slots
+/// the template has. A context the template has none of `{{context}}`,
+/// `{{note_line}}`, and `{{context_line}}` for, or findings with no
+/// `{{findings}}`, is refused, so a given file is never dropped without a
+/// word.
+///
+/// # Errors
+/// Refuses a text that asks for a history rewrite, and a text with no slot.
+fn place_files(
+    args: &BriefArgs,
+    template: &str,
+    context: Option<&str>,
+    findings: Option<&str>,
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let context_flag = if args.context_file.is_some() {
+        "--context-file"
+    } else {
+        "--size"
+    };
+    for (key, text, flag) in [
+        ("context", context, context_flag),
+        ("findings", findings, "--findings-file"),
+    ] {
+        if let Some(text) = text {
+            brief::refuse_rewrite(text).map_err(|error| format!("{key}: {error}"))?;
+            if template.contains(&format!("{{{{{key}}}}}")) {
+                values.insert(key.to_owned(), text.to_owned());
+            } else if key == "findings"
+                || !(template.contains("{{note_line}}") || template.contains("{{context_line}}"))
+            {
+                let slots = if key == "context" {
+                    "`{{context}}`, `{{note_line}}`, or `{{context_line}}`"
+                } else {
+                    "`{{findings}}`"
+                };
+                return Err(format!(
+                    "brief {flag}: the {} template has no {slots} to hold it",
+                    args.role
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The context text with protocol 2's `size: <words>` line first when
