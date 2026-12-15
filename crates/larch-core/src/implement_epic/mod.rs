@@ -18,6 +18,7 @@
 //! * [`clone`]: a fresh clone of a step per agent (#9169).
 //! * [`rows`]: Markdown table rows merged in a conflict (#9194).
 //! * [`skill_step`]: skill-step hand-backs (section 12).
+//! * [`reports`]: a skill step's reports and the timeline's `### skill steps` tables (#9205).
 //! * [`watch`]: foreground waits and deadlines (section 13).
 //! * [`found`]: what a run files (section 14).
 //! * [`cost`]: context measurement, pricing, and the tripwire (sections 15 and 16).
@@ -57,6 +58,7 @@ pub mod looping;
 pub mod ops;
 pub mod panel_pins;
 pub mod reformat;
+pub mod reports;
 pub mod risk;
 pub mod rounds;
 pub mod rows;

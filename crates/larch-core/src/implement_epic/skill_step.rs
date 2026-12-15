@@ -3,9 +3,23 @@
 
 use super::found::{FoundKind, found_step};
 use super::ops::{RunLists, add_step, remove};
+use super::reports::{FollowUp, cell, follow_ups_cell, parse_follow_ups};
 use super::table::{
     MovedRow, StateTable, StepKind, StepState, WaitingKind, WaitingRow, project_of,
 };
+
+/// Version 58's hand-back keys.
+const KEYS_1: [&str; 7] = [
+    "step",
+    "finished",
+    "merged",
+    "waiting",
+    "stopped",
+    "issues",
+    "waiting for",
+];
+/// The optional keys protocol 2 adds.
+const KEYS_2: [&str; 2] = ["targets", "follow-ups"];
 
 /// A validated skill hand-back.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -17,6 +31,45 @@ pub struct SkillHandback {
     pub stopped: Vec<String>,
     pub issues: Vec<String>,
     pub waiting_for: Option<String>,
+    /// Protocol 2: the number of targets, when given.
+    pub targets: Option<u32>,
+    /// Protocol 2: the issues filed and why, when given (`none` is empty).
+    pub follow_ups: Option<Vec<FollowUp>>,
+    /// The keys the hand-back gave.
+    pub given: Vec<String>,
+}
+
+impl SkillHandback {
+    /// The hand-back's row of the `### skill steps` hand-back table:
+    /// `step agent finished targets merged waiting stopped issues
+    /// waiting_for follow_ups`, a key not given as `-`.
+    #[must_use]
+    pub fn row(&self, agent: &str) -> Vec<String> {
+        let list = |key: &str, items: &[String]| {
+            if !self.given.iter().any(|given| given == key) {
+                "-".to_owned()
+            } else if items.is_empty() {
+                "none".to_owned()
+            } else {
+                cell(&items.join(","))
+            }
+        };
+        vec![
+            cell(&self.step),
+            cell(agent),
+            if self.finished { "yes" } else { "no" }.to_owned(),
+            self.targets
+                .map_or_else(|| "-".to_owned(), |n| n.to_string()),
+            list("merged", &self.merged),
+            list("waiting", &self.waiting),
+            list("stopped", &self.stopped),
+            list("issues", &self.issues),
+            cell(self.waiting_for.as_deref().unwrap_or("-")),
+            self.follow_ups
+                .as_deref()
+                .map_or_else(|| "-".to_owned(), follow_ups_cell),
+        ]
+    }
 }
 
 fn items(value: &str) -> Vec<String> {
@@ -30,24 +83,26 @@ fn items(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parse a skill-step hand-back for `step`.
+/// Parse a skill-step hand-back for `step` by protocol 1's rules.
 ///
 /// # Errors
-/// Names a missing, duplicate, or malformed key.
+/// As [`parse_for`].
 pub fn parse(text: &str, step: &str) -> Result<SkillHandback, String> {
+    parse_for(text, step, 1)
+}
+
+/// Parse a skill-step hand-back for `step` under `protocol`.
+///
+/// Protocol 2 also takes the optional `targets: <n>` and
+/// `follow-ups: <issue>=<kind>[,...] | none`; protocol 1 refuses them as
+/// unknown keys, as version 58 did.
+///
+/// # Errors
+/// Names a missing, duplicate, unknown, or malformed key.
+pub fn parse_for(text: &str, step: &str, protocol: u8) -> Result<SkillHandback, String> {
     let mut fields = std::collections::BTreeMap::new();
     for (key, value) in super::handback::key_value_lines(text)? {
-        if ![
-            "step",
-            "finished",
-            "merged",
-            "waiting",
-            "stopped",
-            "issues",
-            "waiting for",
-        ]
-        .contains(&key)
-        {
+        if !(KEYS_1.contains(&key) || (protocol == 2 && KEYS_2.contains(&key))) {
             return Err(format!("unknown key `{key}`"));
         }
         if fields.insert(key.to_owned(), value.to_owned()).is_some() {
@@ -79,6 +134,15 @@ pub fn parse(text: &str, step: &str) -> Result<SkillHandback, String> {
         stopped: items(get("stopped").unwrap_or("none")),
         issues: items(get("issues").unwrap_or("none")),
         waiting_for: get("waiting for").map(str::to_owned),
+        targets: get("targets")
+            .map(|value| {
+                value
+                    .parse::<u32>()
+                    .map_err(|_| format!("`targets` is not a whole number: `{value}`"))
+            })
+            .transpose()?,
+        follow_ups: get("follow-ups").map(parse_follow_ups).transpose()?,
+        given: fields.keys().cloned().collect(),
     };
     if let Some(bad) = handback
         .merged
@@ -98,7 +162,8 @@ pub fn parse(text: &str, step: &str) -> Result<SkillHandback, String> {
     Ok(handback)
 }
 
-/// Record a skill hand-back. Returns the `next` line.
+/// Record a skill hand-back by protocol 1's rules, taking its word for what
+/// merged. Returns the `next` line.
 ///
 /// # Errors
 /// Refuses a step that is no skill step, or a change that breaks the table.
@@ -108,6 +173,40 @@ pub fn record(
     waiting: &mut Vec<WaitingRow>,
     moved: &[MovedRow],
     handback: &SkillHandback,
+    now: &str,
+) -> Result<String, String> {
+    record_with(table, (lists, waiting), moved, handback, None, now)
+}
+
+/// Record a skill hand-back by protocol 2's rules. Returns the `next` line.
+///
+/// `states` holds the state the forge gave for each PR of `merged` then
+/// `waiting` (`merged`, `open`, `closed`, or `-` for one that could not be
+/// read). The step's `head` takes them; each PR `open` or `-` gets an approval row; `next` is `wait` while
+/// any is, and `close` once every PR is merged or closed. A step that waits
+/// stays `doing`, so the scheduler frees each project as its PRs merge.
+///
+/// # Errors
+/// Refuses a step that is no skill step, states that do not match the PRs,
+/// or a change that breaks the table.
+pub fn record_read(
+    table: &mut StateTable,
+    lists: &mut RunLists,
+    waiting: &mut Vec<WaitingRow>,
+    moved: &[MovedRow],
+    handback: &SkillHandback,
+    states: &[String],
+    now: &str,
+) -> Result<String, String> {
+    record_with(table, (lists, waiting), moved, handback, Some(states), now)
+}
+
+fn record_with(
+    table: &mut StateTable,
+    (lists, waiting): (&mut RunLists, &mut Vec<WaitingRow>),
+    moved: &[MovedRow],
+    handback: &SkillHandback,
+    states: Option<&[String]>,
     now: &str,
 ) -> Result<String, String> {
     let mut copy = table.clone();
@@ -128,12 +227,32 @@ pub fn record(
         .chain(&handback.waiting)
         .cloned()
         .collect();
-    step.head.clear();
+    let open: Vec<String> = match states {
+        None => {
+            step.head.clear();
+            handback.waiting.clone()
+        }
+        Some(states) => {
+            if states.len() != step.mr.len() {
+                return Err(format!("{} states for {} PRs", states.len(), step.mr.len()));
+            }
+            step.head = states.to_vec();
+            step.mr
+                .iter()
+                .zip(states)
+                .filter(|(_, state)| *state == "open" || *state == "-")
+                .map(|(pr, _)| pr.clone())
+                .collect()
+        }
+    };
     let next = if handback.stopped.is_empty() {
-        step.state = StepState::Merged;
-        if handback.waiting.is_empty() {
+        if open.is_empty() {
+            step.state = StepState::Merged;
             "close"
         } else {
+            if states.is_none() {
+                step.state = StepState::Merged;
+            }
             "wait"
         }
     } else {
@@ -147,7 +266,7 @@ pub fn record(
         );
         "stopped"
     };
-    for pr in &handback.waiting {
+    for pr in &open {
         let mut holds = vec![name.to_owned()];
         holds.extend(later_steps(&copy, name, pr));
         add_row(
@@ -308,5 +427,186 @@ mod tests {
         ] {
             assert!(parse(text, "rel").is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn protocol_two_takes_the_optional_fields_and_protocol_one_refuses_them() {
+        let with = format!(
+            "{FINISHED}targets: 3\nfollow-ups: o/app#30=release-note,o/lib#31=flaky-test\n"
+        );
+        let handback = parse_for(&with, "rel", 2).expect("valid");
+        assert_eq!(handback.targets, Some(3));
+        let follow_ups = handback.follow_ups.as_deref().expect("given");
+        assert_eq!(follow_ups.len(), 2);
+        assert_eq!(follow_ups[1].to_string(), "o/lib#31=flaky-test");
+        assert_eq!(
+            handback.row("rel skill 2"),
+            [
+                "rel",
+                "rel skill 2",
+                "yes",
+                "3",
+                "o/lib#1",
+                "o/app#2",
+                "none",
+                "o/app#30",
+                "-",
+                "o/app#30=release-note,o/lib#31=flaky-test"
+            ]
+        );
+        let none = parse_for(&format!("{FINISHED}follow-ups: none\n"), "rel", 2).expect("none");
+        assert_eq!(none.follow_ups, Some(Vec::new()));
+        let plain = parse_for(FINISHED, "rel", 2).expect("no optional field");
+        assert_eq!((plain.targets, plain.follow_ups.clone()), (None, None));
+        assert_eq!(plain.row("rel skill")[3], "-");
+        assert_eq!(plain.row("rel skill")[9], "-");
+        let unfinished = parse_for("step: rel\nfinished: no\nwaiting for: lane | 3\n", "rel", 2)
+            .expect("unfinished");
+        assert_eq!(
+            unfinished.row("rel skill"),
+            [
+                "rel",
+                "rel skill",
+                "no",
+                "-",
+                "-",
+                "-",
+                "-",
+                "-",
+                "lane / 3",
+                "-"
+            ]
+        );
+        for bad in [
+            "follow-ups: o/app#30\n",
+            "follow-ups: o/app#30=Release\n",
+            "follow-ups: nope=fix\n",
+            "follow-ups: o/app#30=fix,\n",
+            "follow-ups: \n",
+            "targets: three\n",
+            "targets: -1\n",
+            "color: x\n",
+        ] {
+            assert!(
+                parse_for(&format!("{FINISHED}{bad}"), "rel", 2).is_err(),
+                "{bad}"
+            );
+        }
+        for key in ["targets: 3\n", "follow-ups: none\n"] {
+            assert_eq!(
+                parse(&format!("{FINISHED}{key}"), "rel"),
+                Err(format!(
+                    "unknown key `{}`",
+                    key.split(':').next().unwrap_or_default()
+                ))
+            );
+        }
+    }
+
+    fn states(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn protocol_two_takes_the_forges_states() {
+        // The hand-back calls o/lib#1 merged, but the forge has it open.
+        let handback = parse_for(FINISHED, "rel", 2).expect("valid");
+        let mut table = table();
+        table.protocol = 2;
+        let mut lists = RunLists::default();
+        let mut waiting = Vec::new();
+        let next = record_read(
+            &mut table,
+            &mut lists,
+            &mut waiting,
+            &[],
+            &handback,
+            &states(&["open", "merged"]),
+            "t",
+        )
+        .expect("record");
+        assert_eq!(next, "next wait");
+        let rel = table.get("rel").expect("rel");
+        assert_eq!(rel.mr, ["o/lib#1", "o/app#2"]);
+        assert_eq!(rel.head, ["open", "merged"]);
+        assert_eq!(
+            rel.state,
+            StepState::Doing,
+            "it frees each project as it merges"
+        );
+        let approvals: Vec<&str> = waiting
+            .iter()
+            .filter(|row| row.kind == WaitingKind::Approval)
+            .map(|row| row.reference.as_str())
+            .collect();
+        assert_eq!(approvals, ["o/lib#1"]);
+
+        // Every PR merged or closed: close.
+        let mut table = self::table();
+        table.protocol = 2;
+        let mut waiting = Vec::new();
+        let next = record_read(
+            &mut table,
+            &mut lists,
+            &mut waiting,
+            &[],
+            &handback,
+            &states(&["merged", "closed"]),
+            "t",
+        )
+        .expect("record");
+        assert_eq!(next, "next close");
+        assert_eq!(table.get("rel").expect("rel").state, StepState::Merged);
+        assert!(waiting.iter().all(|row| row.kind != WaitingKind::Approval));
+
+        // A PR that could not be read is open.
+        let mut table = self::table();
+        table.protocol = 2;
+        let mut waiting = Vec::new();
+        let next = record_read(
+            &mut table,
+            &mut lists,
+            &mut waiting,
+            &[],
+            &handback,
+            &states(&["merged", "-"]),
+            "t",
+        )
+        .expect("record");
+        assert_eq!(next, "next wait");
+        assert_eq!(table.get("rel").expect("rel").head, ["merged", "-"]);
+        assert_eq!(waiting[0].reference, "o/app#2");
+        assert_eq!(waiting[0].holds, ["rel", "9"]);
+
+        // Stopped and finish are unchanged; the states must match the PRs.
+        let stopped =
+            parse_for(&FINISHED.replace("stopped: none", "stopped: x"), "rel", 2).expect("p");
+        let mut table = self::table();
+        table.protocol = 2;
+        assert_eq!(
+            record_read(
+                &mut table,
+                &mut lists,
+                &mut Vec::new(),
+                &[],
+                &stopped,
+                &states(&["merged", "merged"]),
+                "t"
+            )
+            .as_deref(),
+            Ok("next stopped")
+        );
+        assert!(
+            record_read(
+                &mut table,
+                &mut lists,
+                &mut Vec::new(),
+                &[],
+                &handback,
+                &states(&["merged"]),
+                "t"
+            )
+            .is_err()
+        );
     }
 }

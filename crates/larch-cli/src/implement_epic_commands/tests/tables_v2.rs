@@ -85,14 +85,18 @@ mod tables_v2_tests {
         })
     }
 
+    /// A found bug against `against`: `--bug-of` under protocol 1,
+    /// `--against` under protocol 2.
     fn found(
         world: &World,
         kind: ForgeKind,
         step: &str,
-        bug_of: Option<&str>,
+        against: Option<&str>,
     ) -> Result<Outcome, String> {
         let body = world.run.dir.join("found-body.md");
         std::fs::write(&body, "Found.\n").expect("body");
+        let against = against.map(str::to_owned);
+        let two = world.run.protocol().expect("protocol") == 2;
         steps::found(&FoundArgs {
             run: world.run.dir.clone(),
             kind: "bug".to_owned(),
@@ -100,8 +104,9 @@ mod tables_v2_tests {
             project: names(kind).app.to_owned(),
             title: "A leak".to_owned(),
             body_file: body,
-            bug_of: bug_of.map(str::to_owned),
-            holds: None,
+            bug_of: if two { None } else { against.clone() },
+            against: if two { against } else { None },
+            ..FoundArgs::default()
         })
     }
 
@@ -219,21 +224,22 @@ mod tables_v2_tests {
     fn found_rows(world: &World, kind: ForgeKind, pr: &str) {
         // A found row names steps of the table and is written with five columns.
         assert_eq!(
-            found(world, kind, "s9", None).map(|outcome| outcome.lines),
+            found(world, kind, "s9", Some("none")).map(|outcome| outcome.lines),
             Err("no step `s9`".to_owned())
         );
         assert_eq!(
             found(world, kind, "s2", Some("s9")).map(|outcome| outcome.lines),
-            Err("no step `s9`".to_owned())
+            Err("`--against` names `s9`, which is no step".to_owned())
         );
         let filed = lines(found(world, kind, "s2", Some("s1")));
-        assert!(filed[0].starts_with("found bug "), "{filed:?}");
+        assert!(filed[0].starts_with("filed\t"), "{filed:?}");
         let text = world.run.read("found.tsv");
         assert!(
             text.starts_with(&(FOUND_COLUMNS_V2.join("\t") + "\n")),
             "{text}"
         );
-        assert!(text.ends_with("\ts2\ts1\t-\t-\n"), "{text}");
+        let today = larch_core::implement_epic::utc_now()[..10].to_owned();
+        assert!(text.ends_with(&format!("\ts2\ts1\t{today}\t-\n")), "{text}");
 
         // The state block writes protocol 2's headers.
         let block = blocks::render_state_for(
