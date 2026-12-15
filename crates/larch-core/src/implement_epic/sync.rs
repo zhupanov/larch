@@ -196,10 +196,18 @@ pub fn plan(
         }
     }
     let known: BTreeSet<&str> = children.iter().map(|child| child.issue.as_str()).collect();
+    // A found issue marked at the child limit is never tried again, though
+    // the step `found` added works it too.
+    let limited: BTreeSet<&str> = found
+        .iter()
+        .filter(|row| row.child_limit)
+        .map(|row| row.issue.as_str())
+        .collect();
     let mut wanted: Vec<&str> = table
         .steps
         .iter()
         .filter_map(|step| step.issue.as_deref())
+        .filter(|issue| !limited.contains(issue))
         .collect();
     for row in found {
         if !row.child_limit {
@@ -334,7 +342,11 @@ mod tests {
 
     #[test]
     fn a_found_issue_at_the_child_limit_is_not_retried() {
-        let mut table = StateTable::new(vec![Step::new("1", StepKind::Issue, Some("o/r#1"))]);
+        // `b7` is the step `found` added for `o/r#7`.
+        let mut table = StateTable::new(vec![
+            Step::new("b7", StepKind::Issue, Some("o/r#7")),
+            Step::new("1", StepKind::Issue, Some("o/r#1")),
+        ]);
         table.protocol = 2;
         let mut limited = FoundRow::new("o/r#7", "1", None);
         limited.child_limit = true;

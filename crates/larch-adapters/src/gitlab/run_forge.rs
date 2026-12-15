@@ -997,9 +997,10 @@ impl<'a> GitLabRunForge<'a> {
 /// Map a merge request to the run's view.
 #[must_use]
 pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeRequest {
+    // `locked` is a merge GitLab is still carrying out: the MR is open.
     let state = match request.state {
         GitLabState::Merged => ChangeState::Merged,
-        GitLabState::Closed | GitLabState::Locked => ChangeState::Closed,
+        GitLabState::Closed => ChangeState::Closed,
         _ => ChangeState::Open,
     };
     ChangeRequest {

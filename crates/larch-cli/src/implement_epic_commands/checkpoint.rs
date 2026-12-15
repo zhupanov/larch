@@ -30,6 +30,9 @@ use larch_core::implement_epic::{
     is_token,
     landing::lock_pid,
     ops::{Op, shared_status},
+    reports::{
+        HANDBACK_COLUMNS, HANDBACK_LEDGER, REPORT_COLUMNS, REPORT_LEDGER, SkillSteps, parse_ledger,
+    },
     scheduler::waiting_line,
     settings::{Settings, limits},
     sync::{self, Child},
@@ -245,7 +248,52 @@ pub(super) async fn write_comments(
     Ok(())
 }
 
-fn timeline(run: &Run) -> String {
+/// The timeline comment: the run's log and each step's, then under
+/// protocol 2 the `### skill steps` tables of what this session's skill
+/// steps handed back and gathered.
+fn timeline(run: &Run) -> Result<String, String> {
+    let mut text = step_logs(run);
+    if run.protocol()? == 2 {
+        let tables = skill_steps(run)?;
+        if !tables.is_empty() {
+            text.push_str(&tables.render());
+        }
+    }
+    Ok(text)
+}
+
+/// Each skill step's ledgers in this session's run directory, each row led
+/// by its step.
+fn skill_steps(run: &Run) -> Result<SkillSteps, String> {
+    let mut tables = SkillSteps::default();
+    let mut names = super::file_names(&run.dir.join("steps"));
+    names.sort();
+    for name in names {
+        let dir = run.dir.join("steps").join(&name);
+        for (ledger, columns, rows) in [
+            (
+                HANDBACK_LEDGER,
+                &HANDBACK_COLUMNS[..],
+                &mut tables.handbacks,
+            ),
+            (REPORT_LEDGER, &REPORT_COLUMNS[..], &mut tables.reports),
+        ] {
+            let Ok(text) = std::fs::read_to_string(dir.join(ledger)) else {
+                continue;
+            };
+            let read = parse_ledger(&text, columns)
+                .map_err(|why| format!("steps/{name}/{ledger}: {why}"))?;
+            rows.extend(read.into_iter().map(|row| {
+                let mut cells = vec![name.clone()];
+                cells.extend(row);
+                cells
+            }));
+        }
+    }
+    Ok(tables)
+}
+
+fn step_logs(run: &Run) -> String {
     let mut text = String::new();
     let mut add = |label: &str, path: std::path::PathBuf| {
         if let Ok(log) = std::fs::read_to_string(path)
@@ -808,6 +856,8 @@ pub async fn checkpoint_with(
     let epic = run.epic();
     let (_, key) = run.session();
     let (costs_text, price_lines, mut exit) = costs(run, &settings, transcripts, late, note);
+    // Read before the body is written, so a malformed ledger writes nothing.
+    let timeline_text = timeline(run)?;
     let (changes, notes, written) = if run.protocol()? == 2 {
         write_locked(forge, pace, run, &settings, epic_closed).await?
     } else {
@@ -850,7 +900,7 @@ pub async fn checkpoint_with(
             .to_owned(),
     );
     for (name, content) in [
-        ("timeline", timeline(run)),
+        ("timeline", timeline_text),
         ("anomalies", run.read("anomalies.md")),
         ("costs", costs_text),
     ] {
@@ -1076,7 +1126,12 @@ fn under_way(run: &Run, step: &str) -> Result<bool, String> {
 /// Record that the forge refused found `issue` as a child for its limit of
 /// children, and say so once on the epic. The comment goes first, so a sync
 /// that fails to post it tries the add, and the comment, again.
-async fn unadopt(forge: &dyn RunForge, run: &Run, epic: &str, issue: &str) -> Result<(), String> {
+pub(super) async fn unadopt(
+    forge: &dyn RunForge,
+    run: &Run,
+    epic: &str,
+    issue: &str,
+) -> Result<(), String> {
     let account = forge
         .current_user()
         .await
