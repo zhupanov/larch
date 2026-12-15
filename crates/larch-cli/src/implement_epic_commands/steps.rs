@@ -36,7 +36,12 @@ pub fn draft(args: &DraftArgs) -> Verb {
             .collect();
         let no_skill_steps = args.no_skill_steps || draft::declares_no_skill_steps(&view.body);
         let protocol = run.protocol()?;
-        let has_state = blocks::read_state(&view.body, protocol)?.is_some();
+        let body = if protocol == 2 {
+            blocks::parts::unfold(forge, &epic, &view.body).await?
+        } else {
+            view.body.clone()
+        };
+        let has_state = blocks::read_state(&body, protocol)?.is_some();
         let mut lines: Vec<String> = chores
             .iter()
             .map(|issue| format!("chore-child {issue}"))

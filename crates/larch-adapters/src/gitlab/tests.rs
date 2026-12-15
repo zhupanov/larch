@@ -1352,6 +1352,65 @@ mod gitlab_tests {
     }
 
     #[test]
+    fn an_epic_note_is_read_by_its_number_and_deleted_by_its_global_id() {
+        use larch_core::implement_epic::forge::RunForge;
+        let item = work_item_node(1, 1, "Epic", "OPEN", "null");
+        let epic = format!(r#"{{"data":{{"namespace":{{"workItem":{item}}}}}}}"#);
+        let notes = r#"{"data":{"workItem":{"widgets":[{"discussions":{"nodes":[{"notes":{"nodes":[
+            {"id":"gid://gitlab/Note/5","body":"part","system":false,"author":{"id":"gid://gitlab/User/1","username":"ann"}}
+        ]}}]}}]}}}"#;
+        let user = r#"{"id":1,"username":"ann"}"#;
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", "/api/v4/user", 200, user),
+                Exchange::new("POST", GQL, 200, &epic),
+                Exchange::new("POST", GQL, 200, notes),
+                Exchange::new("GET", "/api/v4/user", 200, user),
+                Exchange::new("POST", GQL, 200, &epic),
+                Exchange::new("POST", GQL, 200, notes),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"destroyNote":{"errors":[]}}}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let read = harness
+            .run(RunForge::read_comment(&forge, "group&1", "5"))
+            .expect("read")
+            .expect("the epic's note");
+        assert_eq!(
+            (read.id.as_str(), read.trusted, read.body.as_str()),
+            ("gid://gitlab/Note/5", true, "part")
+        );
+        assert_eq!(
+            harness.run(RunForge::read_comment(&forge, "group&1", "6")),
+            Ok(None)
+        );
+        harness
+            .run(RunForge::delete_comment(&forge, "group&1", "5"))
+            .expect("deleted");
+        assert!(
+            harness
+                .run(RunForge::delete_comment(&forge, "group/project#3", "5"))
+                .is_err()
+        );
+        let recorded = harness.finish();
+        let destroy: Value = serde_json::from_str(&recorded[6].body).expect("destroy body");
+        assert_eq!(
+            destroy["variables"]["input"],
+            json!({"id": "gid://gitlab/Note/5"})
+        );
+    }
+
+    #[test]
     // One scripted conversation keeps the request order readable end to end.
     #[allow(clippy::too_many_lines)]
     fn implement_epic_note_and_merge_request_operations_use_the_documented_paths() {
@@ -1388,6 +1447,12 @@ mod gitlab_tests {
                     200,
                     r#"{"data":{"updateNote":{"note":{"id":"gid://gitlab/Note/7"},"errors":[]}}}"#,
                 ),
+                Exchange::new(
+                    "POST",
+                    GQL,
+                    200,
+                    r#"{"data":{"destroyNote":{"errors":[]}}}"#,
+                ),
             ],
             &["glpat-one"],
         );
@@ -1419,6 +1484,14 @@ mod gitlab_tests {
         assert!(
             harness
                 .run(client.update_work_item_note("7", "x", &NeverCancelled))
+                .is_err()
+        );
+        harness
+            .run(client.destroy_work_item_note(&id, &NeverCancelled))
+            .expect("destroyed");
+        assert!(
+            harness
+                .run(client.destroy_work_item_note("7", &NeverCancelled))
                 .is_err()
         );
         assert!(

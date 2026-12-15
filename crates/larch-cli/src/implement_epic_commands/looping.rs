@@ -413,7 +413,12 @@ fn begin(
             .read_epic(site.epic)
             .await
             .map_err(|error| error.to_string())?;
-        Ok((steps_line(&view.body, protocol)?, view.body))
+        let body = if protocol == 2 {
+            blocks::parts::unfold(forge, site.epic, &view.body).await?
+        } else {
+            view.body
+        };
+        Ok((steps_line(&body, protocol)?, body))
     })?;
     let template = read_template(template_path, protocol, site.root)?;
     let first = sessions(dir) == 0;

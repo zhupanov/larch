@@ -241,7 +241,37 @@ Each per-session comment starts with `<!-- implement-epic:<name>:<session key> -
 
 Under protocol 2 the state block's first line is the hidden writer line (see [One writer machine per epic](#one-writer-machine-per-epic)) and its next is `Protocol: 2`, then, when the writer's version is known, `Written by larch <version>.` (see [The skill's version](#the-skills-version)). A state block without the `Protocol: 2` line is protocol 1, and `Protocol: 1` is never written. Every reader refuses a block naming another number with `this epic's records are protocol <n>, newer than this larch reads`. A protocol-1 session on protocol-2 records is refused, and so is a protocol-2 session on protocol-1 records until a later change migrates them. An epic with no state block may start under either protocol.
 
-Under protocol 2 each body block's marks must pair: no marks, or one begin mark followed later by one end mark, outside code fences. Any other arrangement is refused with `the epic's <name> block is broken: its begin and end marks don't pair. Mend the description by hand`, and a checkpoint writes nothing. Every command that reads the state block (`start-run`, `loop-start`'s `steps` line, `draft`, the checkpoint, and `audit-implement-epic collect`) goes through one reader. `loop-start` prints `steps none` only when there is no state block; a block it can't read fails `loop-start` with the reader's message, and the audit reports it as a fault.
+Under protocol 2 each body block's marks must pair: no marks, or one begin mark followed later by one end mark, outside code fences. Any other arrangement is refused with `the epic's <name> block is broken: its begin and end marks don't pair. Mend the description by hand`, and a checkpoint writes nothing. Every command that reads the state block (`start-run`, `loop-start`'s `steps` line, `draft`, the checkpoint, and `audit-implement-epic collect`) goes through one reader, after [overflow parts](#size-and-overflow-parts) are put back. `loop-start` prints `steps none` only when there is no state block; a block it can't read fails `loop-start` with the reader's message, and the audit reports it as a fault.
+
+### Size and overflow parts
+
+Under protocol 2 (#9143) the size limit is per forge and checked on the whole body a checkpoint would write: the epic's own text, `/epic`'s record, every block, the operator's rules, and the continuation. GitHub allows 65,536 characters (Unicode scalar values); GitLab 900,000 bytes of UTF-8, under its 1 MiB, leaving room for a person's edits and `/epic`'s record. So a multibyte body can fit one forge and not the other. Per-session comments keep their own 65,000-character split and are not counted. Protocol 1 keeps version 58's rule on both forges: 65,536 characters of the composed body, and a body over it fails the checkpoint before anything is written.
+
+A checkpoint composes the body unfolded. When it is over the limit, it folds, stopping at the first stage that fits:
+
+1. **`state`**: the state block's four fenced tables, exactly as the block would hold them, go into the part `state`. The block keeps its other lines (the writer line, `Protocol: 2`, the `Written by larch` line, `Skill steps: none`) and lists the part where the tables were.
+2. **`plan`**: the `plan` block's rows whose Status is `Done`, in table order, go into the part `plan`. The block keeps its unfinished rows, then `Finished steps: <count>, in the part listed below.`, then its part list.
+
+Each checkpoint starts again from the unfolded body, so a body that fits again is written unfolded. The size is measured before anything is posted, with each listing's id written as 20 digits, the longest a forge gives. A body over the limit fully folded is refused with exit 1, `the epic body would be <size> <characters|bytes> with the state tables and finished plan rows folded, over <limit>: the epic is left as it is`, and nothing is posted or written. The checkpoint prints `body <size>/<limit> <characters|bytes> fold <none|state|state+plan>` right after its `checkpoint` line.
+
+A part list has one line per comment, in the block the part came from:
+
+```text
+- part <name> <k>/<n> <comment id> sha256:<64 lowercase hex>
+```
+
+`<k>/<n>` counts the part's comments from 1; the id is the forge's decimal id (a GitLab note's number); the hash is SHA-256 of the comment's payload. A list whose numbers don't run 1 to `n` without a gap, that names a comment twice, or that lists another block's part is refused. A part comment's first line is `<!-- implement-epic:part:<name>:<k>/<n> -->`, then one sentence saying `/implement-epic` keeps part of the epic's state there and the epic lists it, then the payload in a fence longer than any backtick run inside it. The payload is the exact text between the fence lines. A part is cut at whole lines into comments of at most 65,000 bytes each, first line, sentence and fence included, and the payloads of `1/n` to `n/n` joined are the folded text.
+
+**Reading.** One function, `blocks::parts::unfold`, puts the parts back before any protocol-2 reader of the `plan` or `state` block reads: `start-run` (so `next` and the state verbs), `loop-start`'s `steps` line, `draft`, the checkpoint's composition, and `audit-implement-epic collect`. It reads each listed comment by id and checks its payload's hash. A comment that is missing, is no part of that name and number, or doesn't match its hash fails the reader with `the <block> block lists part <name> <k>/<n> in comment <id>, which <is missing|doesn't match its hash>: the state can't be read`; it is never read as an empty table, and the audit reports it as a fault with the state unreadable. The hash is the trust: the body fixes the content, so a part is read whoever wrote it. A protocol-1 reader that meets a folded block meets protocol-2 records and refuses them as such.
+
+**Writing**, under the epic's write lock:
+
+1. Compose unfolded and fold, sized with placeholder ids.
+2. For each comment of the new list, keep the listing of the confirmed body when its name, numbers and hash are the same; otherwise post the comment, read it back by id, and check its hash. A failure stops the checkpoint with the body unchanged; what it posted stays unlisted.
+3. Write the body with the compare-before-write. Only a write that succeeds, or a read-back showing exactly this body, confirms it.
+4. Delete the comments that begin with a part first line, pass the per-session comments' trust rule (write access on GitHub, the run's own account on GitLab), and are not listed by the confirmed body. A failed deletion prints `part <id> left: <why>` and does not fail the checkpoint; the next checkpoint's cleanup tries again. Other comments are never deleted.
+
+The comments a confirmed body lists are never edited or deleted before the next body is confirmed, so after any failure the epic reads as the last checkpoint left it. **Keep the part comments**: deleting or editing a listed one by hand makes the state unreadable. The forge calls behind this are `read_comment` (one comment of the epic by id, with its author) and `delete_comment` (GitHub's issue comment, GitLab's group epic note).
 
 ### Tables
 

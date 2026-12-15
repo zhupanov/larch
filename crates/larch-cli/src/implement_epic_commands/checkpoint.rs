@@ -17,7 +17,10 @@ use super::{
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
-    blocks::{self, DurableState},
+    blocks::{
+        self, DurableState,
+        parts::{self, FoldPlan, Listing},
+    },
     cost::{
         CheckpointLine, Pricing, Skills, StepFigures, agent_id, check_note, context_line, dollars4,
         measure, prices_read_line, render_agents, render_checkpoints, render_drains, render_rows,
@@ -54,7 +57,12 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         if !view.open {
             return Err(format!("{epic} is closed"));
         }
-        let loaded = blocks::read_state(&view.body, args.protocol)?;
+        let body = if args.protocol == 2 {
+            parts::unfold(forge, &epic, &view.body).await?
+        } else {
+            view.body.clone()
+        };
+        let loaded = blocks::read_state(&body, args.protocol)?;
         match (args.protocol, loaded.as_ref().map(|read| read.protocol)) {
             (1, Some(2)) => {
                 return Err(
@@ -615,7 +623,7 @@ async fn write_locked(
     run: &Run,
     settings: &larch_core::implement_epic::settings::Settings,
     epic_closed: bool,
-) -> Result<(Vec<String>, String), String> {
+) -> Result<(Vec<String>, String, Vec<String>), String> {
     let epic = run.epic();
     let (_, key) = run.session();
     let started = blocks::key_started(&key)
@@ -629,9 +637,115 @@ async fn write_locked(
     let line = write_line("checkpoint", &epic, &key);
     hold(pace, &locks.write, &line).await?;
     let writer = blocks::writer_line(&key, &started);
-    let result = write_tries(forge, run, &epic, epic_closed, &key, &started, &writer).await;
+    let result = match write_tries(forge, run, &epic, epic_closed, &key, &started, &writer).await {
+        Ok((changes, notes, written)) => {
+            let mut lines = vec![written.line(forge.kind())];
+            lines.extend(clean_parts(forge, &epic, &written.body).await);
+            Ok((changes, notes, lines))
+        }
+        Err(why) => Err(why),
+    };
     unlock(&locks.write, &line);
     result
+}
+
+/// The body a protocol-2 checkpoint confirmed, and how far it is folded.
+struct Written {
+    body: String,
+    fold: parts::Fold,
+}
+
+impl Written {
+    /// `body <size>/<limit> <characters|bytes> fold <none|state|state+plan>`.
+    fn line(&self, kind: larch_core::implement_epic::forge::ForgeKind) -> String {
+        let (limit, unit) = parts::limit(kind);
+        format!(
+            "body {}/{limit} {unit} fold {}",
+            parts::size(&self.body, kind),
+            self.fold.as_str()
+        )
+    }
+}
+
+/// Give each part of `plan` its comment (rule 7, step 2): a listing of the
+/// confirmed body `previous` (or one this checkpoint already posted) with
+/// the same name, numbers and hash is kept; any other part is posted, then
+/// read back by id and its hash checked. A failure leaves the body as it is
+/// and what was posted unlisted, for the cleanup.
+async fn post_parts(
+    forge: &dyn RunForge,
+    epic: &str,
+    plan: &FoldPlan,
+    previous: &[Listing],
+    posted: &mut Vec<Listing>,
+) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
+    for part in plan.parts() {
+        let same = |listing: &&Listing| {
+            listing.name == part.name
+                && listing.k == part.k
+                && listing.n == part.n
+                && listing.hash == part.hash
+        };
+        if let Some(kept) = previous.iter().chain(posted.iter()).find(same) {
+            ids.push(kept.id.clone());
+            continue;
+        }
+        let what = format!("part {} {}/{}", part.name, part.k, part.n);
+        let id = forge.post_comment(epic, &part.text).await.map_err(|why| {
+            format!("{what} could not be posted: {why}: the epic is left as it is")
+        })?;
+        let id = parts::comment_number(&id).ok_or_else(|| {
+            format!("{what} was posted as `{id}`, no comment id: the epic is left as it is")
+        })?;
+        let back = forge
+            .read_comment(epic, &id)
+            .await
+            .map_err(|why| format!("{what} in comment {id} could not be read back: {why}: the epic is left as it is"))?
+            .and_then(|comment| parts::read_part(&comment.body));
+        if back.is_none_or(|(name, k, n, payload)| {
+            name != part.name
+                || k != part.k
+                || n != part.n
+                || parts::payload_hash(&payload) != part.hash
+        }) {
+            return Err(format!(
+                "{what} in comment {id} did not read back as posted: the epic is left as it is"
+            ));
+        }
+        posted.push(part.listing(&id));
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// Delete the part comments the confirmed `body` does not list (rule 8):
+/// those that begin with a part first line and pass the per-session
+/// comments' trust rule. A deletion that fails is a `part <id> left: <why>`
+/// line, and the next checkpoint tries again.
+async fn clean_parts(forge: &dyn RunForge, epic: &str, body: &str) -> Vec<String> {
+    let listed: Vec<String> = match parts::listings(body) {
+        Ok(listed) => listed.into_iter().map(|listing| listing.id).collect(),
+        Err(why) => return vec![format!("parts left: {why}")],
+    };
+    let comments = match forge.comments(epic).await {
+        Ok(comments) => comments,
+        Err(why) => return vec![format!("parts left: {why}")],
+    };
+    let mut lines = Vec::new();
+    for comment in comments
+        .iter()
+        .filter(|comment| comment.trusted && parts::is_part(&comment.body))
+    {
+        let number = parts::comment_number(&comment.id).unwrap_or_else(|| comment.id.clone());
+        if listed.contains(&number) {
+            continue;
+        }
+        if let Err(why) = forge.delete_comment(epic, &comment.id).await {
+            lines.push(format!("part {number} left: {why}"));
+        }
+    }
+    lines
 }
 
 async fn write_tries(
@@ -642,7 +756,7 @@ async fn write_tries(
     key: &str,
     started: &str,
     writer: &str,
-) -> Result<(Vec<String>, String), String> {
+) -> Result<(Vec<String>, String, Written), String> {
     let read = async || {
         forge
             .read_epic(epic)
@@ -651,17 +765,26 @@ async fn write_tries(
             .map_err(|error| error.to_string())
     };
     let (mut before, mut open) = read().await?;
+    let mut posted = Vec::new();
     for _ in 0..limits::EPIC_WRITE_TRIES {
         guard(forge, epic, &before, key, started).await?;
+        // Every checkpoint composes from the unfolded body, then folds.
+        let unfolded = parts::unfold(forge, epic, &before).await?;
         // Under protocol 2 a closed epic's run has ended, flag or not.
         let (body, changes, notes) =
-            compose_body(forge, run, &before, epic_closed || !open, Some(writer)).await?;
-        check_cap(&body)?;
+            compose_body(forge, run, &unfolded, epic_closed || !open, Some(writer)).await?;
+        let plan = parts::plan_fold(&body, forge.kind())?;
+        let ids = post_parts(forge, epic, &plan, &parts::listings(&before)?, &mut posted).await?;
+        let body = plan.render(&ids)?;
+        let written = |body: String| Written {
+            body,
+            fold: plan.fold,
+        };
         if body == before {
-            return Ok((changes, notes));
+            return Ok((changes, notes, written(body)));
         }
         match forge.write_epic_body(epic, &before, &body).await {
-            Ok(()) => return Ok((changes, notes)),
+            Ok(()) => return Ok((changes, notes, written(body))),
             Err(failure) if failure.kind == FailureKind::Conflict => {
                 (before, open) = read().await?;
             }
@@ -670,7 +793,7 @@ async fn write_tries(
                 // through; otherwise the try is made again on what is there.
                 let (now, now_open) = read().await?;
                 if now == body {
-                    return Ok((changes, notes));
+                    return Ok((changes, notes, written(body)));
                 }
                 (before, open) = (now, now_open);
             }
@@ -735,7 +858,7 @@ pub async fn checkpoint_with(
     let (costs_text, price_lines, mut exit) = costs(run, &settings, transcripts, late, note);
     // Read before the body is written, so a malformed ledger writes nothing.
     let timeline_text = timeline(run)?;
-    let (changes, notes) = if run.protocol()? == 2 {
+    let (changes, notes, written) = if run.protocol()? == 2 {
         write_locked(forge, pace, run, &settings, epic_closed).await?
     } else {
         let view = forge
@@ -751,12 +874,11 @@ pub async fn checkpoint_with(
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        (changes, notes)
+        (changes, notes, Vec::new())
     };
-    let mut lines = vec![
-        format!("checkpoint {} {epic}", utc_now()),
-        blocks::steps_line(&run.table()?),
-    ];
+    let mut lines = vec![format!("checkpoint {} {epic}", utc_now())];
+    lines.extend(written);
+    lines.push(blocks::steps_line(&run.table()?));
     let rows = notes
         .lines()
         .last()
