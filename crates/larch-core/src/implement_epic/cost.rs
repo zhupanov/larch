@@ -14,7 +14,9 @@
 //! id falls back to `uuid`, `<synthetic>` lines are no requests, the 1-hour
 //! write is what the 5-minute write leaves, starts and wait notices are
 //! counted by what each line means) and renders the agents as a named table.
+//! It prices the loop driver by session interval (#9158, [`driver`]).
 
+pub mod driver;
 pub mod prices;
 
 use super::{
@@ -86,6 +88,9 @@ pub const PRICES: [(&str, Price); 4] = [
         },
     ),
 ];
+
+/// The loop driver's agent id: its transcript is the main one.
+pub const LOOP_AGENT: &str = "loop";
 
 /// The roles cost accounting knows.
 pub const ROLES: [&str; 6] = ["own", "implement", "review", "fix", "check", "skill"];
@@ -245,15 +250,7 @@ fn read_assistant(
     two: bool,
 ) -> Result<(), String> {
     let message = entry.get("message").unwrap_or(&Value::Null);
-    if let Some(content) = message.get("content").and_then(Value::as_array) {
-        for block in content {
-            let is_agent = block.get("type").and_then(Value::as_str) == Some("tool_use")
-                && block.get("name").and_then(Value::as_str) == Some("Agent");
-            if let (true, Some(id)) = (is_agent, block.get("id").and_then(Value::as_str)) {
-                transcript.started.insert(id.to_owned());
-            }
-        }
-    }
+    transcript.started.extend(agent_calls(message));
     let Some(usage) = message.get("usage") else {
         return Ok(());
     };
@@ -284,6 +281,34 @@ fn read_assistant(
         .requests
         .push(request(id, message, entry, usage, two));
     Ok(())
+}
+
+/// The tool-use ids of the Agent calls a message makes.
+fn agent_calls(message: &Value) -> Vec<String> {
+    message
+        .get("content")
+        .and_then(Value::as_array)
+        .map_or_default(|content| {
+            content
+                .iter()
+                .filter(|block| {
+                    block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && block.get("name").and_then(Value::as_str) == Some("Agent")
+                })
+                .filter_map(|block| block.get("id").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// The tool-use ids of every Agent call in a transcript, read without
+/// counting any request.
+fn transcript_agent_calls(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("assistant"))
+        .flat_map(|entry| agent_calls(entry.get("message").unwrap_or(&Value::Null)))
+        .collect()
 }
 
 fn request(id: String, message: &Value, entry: &Value, usage: &Value, two: bool) -> Request {
@@ -353,16 +378,31 @@ fn read_user_v2(entry: &Value, transcript: &mut Transcript) {
         return;
     };
     let kind = entry.pointer("/origin/kind").and_then(Value::as_str);
-    let flag = |key: &str| entry.get(key).and_then(Value::as_bool) == Some(true);
-    let resumed = flag("isMeta") && kind == Some("coordinator");
-    let prompt =
-        !flag("isMeta") && !flag("isCompactSummary") && matches!(kind, None | Some("human"));
-    if resumed || prompt {
+    let resumed = flag(entry, "isMeta") && kind == Some("coordinator");
+    if resumed || is_prompt(entry) {
         transcript.starts += 1;
     }
     if is_waiting_notice(kind, text) {
         transcript.notices += 1;
     }
+}
+
+fn flag(entry: &Value, key: &str) -> bool {
+    entry.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+/// A prompt of a person or of the starter: a user line whose content is a
+/// string (no tool result), not `isMeta`, not a compact summary, and with
+/// no origin kind or `human` (no task notification).
+fn is_prompt(entry: &Value) -> bool {
+    let kind = entry.pointer("/origin/kind").and_then(Value::as_str);
+    entry.get("type").and_then(Value::as_str) == Some("user")
+        && entry
+            .pointer("/message/content")
+            .is_some_and(Value::is_string)
+        && !flag(entry, "isMeta")
+        && !flag(entry, "isCompactSummary")
+        && matches!(kind, None | Some("human"))
 }
 
 /// Rule 8 of #9151 for a notice Claude Code queues as an attachment.
@@ -473,6 +513,14 @@ pub fn price_agents(files: &[AgentFile], pricing: &Pricing) -> Result<Vec<AgentR
         1
     };
     for file in files {
+        if protocol == 2 && file.id == LOOP_AGENT {
+            // Protocol 2 prices the loop driver by session interval
+            // ([`driver`]); here its Agent calls alone are read.
+            for tool_use in transcript_agent_calls(&file.transcript) {
+                starter_of.insert(tool_use, file.id.clone());
+            }
+            continue;
+        }
         let transcript = parse_transcript_as(&file.transcript, protocol)?;
         for tool_use in &transcript.started {
             starter_of.insert(tool_use.clone(), file.id.clone());
@@ -1162,16 +1210,28 @@ pub struct Skills<'a> {
     pub loop_driver: &'a str,
 }
 
+/// The loop driver's part of a session's costs.
+#[derive(Clone, Copy, Debug)]
+pub enum Driver<'a> {
+    /// Priced: its row (protocol 2: of the session's interval), or none
+    /// when no transcript has one.
+    Priced(Option<&'a AgentRow>),
+    /// Not priced here (#9158): the row's note says why.
+    Unpriced(&'a str),
+}
+
 /// Render the session table: the session's row keyed `<key>.<session>`
 /// (`driver` the session agent's cost, described `session_agent`), then the
 /// loop driver's row keyed `<key>` and noted `loop driver`.
+///
+/// An unpriced loop driver's row is `-` in every figure and noted why.
 #[must_use]
 #[allow(clippy::too_many_arguments)] // the session row's sources
 pub fn render_session(
     key: &str,
     session: u32,
     rows: &[AgentRow],
-    loop_driver: Option<&AgentRow>,
+    loop_driver: Driver,
     session_agent: &str,
     skills: Skills,
     figures: &StepFigures,
@@ -1193,16 +1253,26 @@ pub fn render_session(
         note,
     ));
     text.push('\n');
-    let driver: Vec<&AgentRow> = loop_driver.into_iter().collect();
-    let cost: u128 = driver.iter().map(|row| row.cost).sum();
-    text.push_str(&summary_row(
-        key,
-        &driver,
-        cost,
-        skills.loop_driver,
-        &StepFigures::default(),
-        "loop driver",
-    ));
+    match loop_driver {
+        Driver::Priced(row) => {
+            let driver: Vec<&AgentRow> = row.into_iter().collect();
+            let cost: u128 = driver.iter().map(|row| row.cost).sum();
+            text.push_str(&summary_row(
+                key,
+                &driver,
+                cost,
+                skills.loop_driver,
+                &StepFigures::default(),
+                "loop driver",
+            ));
+        }
+        Driver::Unpriced(note) => {
+            let mut cells = vec![key, "-", "-", skills.loop_driver];
+            cells.extend(["-"; 12]);
+            cells.push(note);
+            text.push_str(&cells.join("\t"));
+        }
+    }
     text.push('\n');
     text
 }

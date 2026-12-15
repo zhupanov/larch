@@ -17,6 +17,7 @@ mod gating;
 mod landing;
 mod ledger;
 mod locks;
+mod loop_driver;
 mod looping;
 mod operator_answers;
 mod record_session;
@@ -1127,4 +1128,18 @@ pub fn file_names(dir: &Path) -> Vec<String> {
 /// Names the file that could not be read.
 pub fn read_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Read a file that may be absent: an absent file reads as empty.
+///
+/// # Errors
+/// Names the file when any other read failure occurs.
+pub fn read_optional_file(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(String::new())
+        } else {
+            Err(format!("{}: {error}", path.display()))
+        }
+    })
 }

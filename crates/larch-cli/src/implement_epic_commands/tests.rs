@@ -15,6 +15,7 @@ mod found_v2;
 mod gating;
 mod handback_v2;
 mod landing_rules;
+mod loop_driver;
 mod loop_ledger;
 mod merge_in;
 mod overflow_parts;
