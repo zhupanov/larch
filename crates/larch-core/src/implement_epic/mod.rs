@@ -27,6 +27,8 @@
 //! * [`sync`]: child issue sync (section 18).
 //! * [`looping`]: the loop driver and the session hand-back (sections 19 and 20).
 //! * [`waiting`]: the waiting list and questions (section 21).
+//! * [`timeline`]: the log's phases, the fixed forms of their texts and
+//!   notes, and the timeline comment's reader (#9154).
 //! * [`settings`]: the configuration (section 22).
 //! * [`audit`]: `/audit-implement-epic`, which reads every session's comments
 //!   back and reports how the runs went (#9128).
@@ -59,6 +61,7 @@ pub mod settings;
 pub mod skill_step;
 pub mod sync;
 pub mod table;
+pub mod timeline;
 pub mod waiting;
 pub mod watch;
 

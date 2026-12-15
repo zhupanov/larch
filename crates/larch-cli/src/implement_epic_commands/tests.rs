@@ -15,6 +15,7 @@ mod protocol;
 mod resume;
 mod rows;
 mod tables_v2;
+mod timeline;
 mod transcripts;
 mod v58_fixtures;
 

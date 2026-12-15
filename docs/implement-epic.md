@@ -165,7 +165,7 @@ Only bounded blocks live in the epic body. A checkpoint rewrites only these bloc
 | `plan` | body | the Plan table: `Step \| Status \| Issue \| Blocked by \| What`, each row after its blockers, no dropped step |
 | `state` | body | the state, waiting, found, and moved tables as fenced `state.tsv`, `waiting.tsv`, `found.tsv`, `moved.tsv` blocks, plus a `Skill steps: none` line when set |
 | `continuation` | body | the last session's `continue.md`; removed when the epic closes |
-| `timeline` | comment per session | the session's step logs |
+| `timeline` | comment per session | the session's step logs (see [Timeline](#timeline)) |
 | `anomalies` | comment per session | the session's `anomalies.md` |
 | `costs` | comment per session | the loop driver's row (key `<session key>`), the session's agent rows (key `<session key>.<n>`), driver lines, the session agent's `context <tokens> <ok\|over>` line, under protocol 2 the `prices read <YYYY-MM-DD>` line, and the price lines (`spend`, `finished`, `started`, `skills`, `tripwire`) when the checkpoint priced the tripwire; under protocol 2 the rows are `table agents` and every part is separated by a blank line (see [Agent cost rows](#agent-cost-rows)) |
 
@@ -199,6 +199,58 @@ A reformat step's issue holds one fenced `reformat` block of plain-word commands
 ### Clones
 
 `clone --run <run> --step <step> [--prs <PR>[,<PR>...]] [--branch <name>]` gives one agent a fresh clone of a step in `<run>/steps/<step>/clones/<step>-<n>`, `n` the first number whose directory does not exist. The directory is claimed by creating it exclusively, so concurrent calls never share one, and `clone` never reuses or removes a clone; `clean` deletes it once the step merges. The step's PRs are its `mr` column, or `--prs` (change references of the run's forge). Each unmerged PR's branch is read from its source project, the fork for a fork PR; an unmerged PR whose source project the forge cannot name, as for a deleted fork, is refused with exit 1 before anything is cloned. The clone is of the last unmerged PR's source project, else the last PR's project, else the issue's; a step with no issue is refused. It is checked out at the last unmerged PR's branch, or with none at the project's default branch or `--branch`. Every other unmerged PR's branch is a local branch: tracking `origin` when its source project is the cloned project, else fetched untracked from a remote `project-<n>`, `n` counting the other projects in order of appearance, since git refuses some project names, such as `<owner>/x.lock`, as remote names. One branch name in two projects is refused, since a clone holds one. A merged PR is never fetched, and a PR closed without merging counts as unmerged. The output is tab-separated: `cloned <dir> <commit>`, then `pr <PR> <branch> <target> <head>` per PR in order, the head the clone's own and `-` for a merged PR.
+
+## Timeline
+
+A step's `log.md` (and the run's own) is the only record of what happened inside a step once the run directory is gone, and an audit computes phase durations, review rounds, pipeline and lock waits, conflicts and context growth from it. This section is the one place its grammar is written down; `larch-core`'s `implement_epic::timeline` module is the one place it is coded. Every larch writer formats a fixed form with that module, `log` checks with it, and readers parse with it.
+
+**Protocols.** Under protocol 1, `log` takes version 58's eleven phases (`start handback wait pipeline escalate agreed merged end note ask answer`) and any text, and larch's own writers keep version 58's wording. The rules below are protocol 2's.
+
+**The line.** Every line is `- <YYYY-MM-DDTHH:MM:SSZ> <phase>: <text>`, UTC to the second, the text one line, not empty, tabs made spaces. `log --run <r> --step <s> --phase <p> --text <t>` writes it, and refuses (exit 1) a phase outside the list below, naming the phases, and a text that breaks its form, naming the form expected.
+
+**The phases:** `start handback wait pipeline risk review triage discuss settled decided escalate agreed merged end note ask answer`.
+
+**Phases whose text has a fixed form.** A PR is written as larch writes a PR reference for the forge (`acme/widgets#12` on GitHub, `acme/widgets!12` on GitLab); heads and commits are 40-hex SHAs; `<n>` and `<k>` are whole numbers.
+
+| Phase | Text |
+|---|---|
+| `start` | the agent's description, `<step> <role>[ <n>]` (`s4 own 2`) |
+| `wait` | `<PR> <head>`: a CI wait starting on that head, whoever waits |
+| `pipeline` | the CI wait's first line as `ci-wait` prints it, then the head it ran on: `<verdict> <status> <url> <seconds or -> <head>`, the seconds `-` when the forge reports none, or `none - - - <head>` |
+| `risk` | `<easy\|moderate\|hard\|risky> <reason>` |
+| `review` | `<round> ran <clis> failed <clis or ->`, the CLIs comma-separated (`codex`, `cursor`, `opus`, `fable`), a stand-in written `<stand-in> for <cli>` (`opus for codex`) |
+| `triage` | `<round> accepted <n> contested <n>` |
+| `discuss` | `<round>-<k> parties <parties>`, the parties comma-separated |
+| `settled` | the settle command's `settled` line: `settled accepted <a> agreed <g> majority <j> tie <t> dropped <d> open <o>` |
+| `decided` | `<round> <finding number> <why>` |
+| `agreed` | `<heads> rounds <n> blocking <n> other <n> capped <n> decided_alone <n>`, heads comma-separated in the step's PR order |
+| `merged` | `<PR> <merge commit>` |
+| `ask` | `<q> holds <steps or ->: <question>` |
+| `answer` | `<q> holds <steps or ->`, then `; lifts <PR> at <head>` when the settle lifted a PR's approval, then `: <the operator's answer>` when one was recorded (a lift taken on a standing grant writes `by the operator's standing grant <g>: <words>` as that answer) |
+
+`handback`, `escalate`, `end` and plain `note` text is free.
+
+**Notes with a fixed form.** A `note` whose text starts with one of these prefixes must follow its form, so `note: pushed the fix` is refused while `note: looked at the CI config` is free.
+
+| Note | Form | Written by |
+|---|---|---|
+| a push | `pushed <sha>: <what>` | the owner, at each commit it pushes |
+| a check run | `ran <target>: <result>` | the owner, at each local check |
+| a context reading | `context <go-on\|fixer\|hand-back> <tokens> <requests>: <description>` | `context` with a run and a step |
+| a successor's reason | `own <n>: <reason>`, `<n>` the new owner's number, `<reason>` starting with `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other` | `brief` when given a `why=` |
+| a lock request | `landing: asks for the lock of <project> as <owner\|reformat\|driver>, asked <time>, process <pid>` | `land` |
+| a lock wait | `landing: waits for the lock of <project>, held by <step> of <epic>`, and every 300 s `landing: still waits for the lock of <project>, held by <step> of <epic>, after <n>s` | `land` |
+| a lock taken | `landing: takes the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s` | `land` |
+| a lock given up | `landing: gives up the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s: <stopped by HUP\|INT\|TERM or exit <status>>` | `land` |
+| a lock taken over | `landing: takes over the lock of <project> from <step> of <epic>, whose process <pid> is gone` | `land` |
+| a conflict | `landing: ends conflict <PR>: <why>` | `land` |
+| a rows merge | `rows: clean; merged <paths or ->` or `rows: conflicts <paths>; merged <paths or ->` | `rows` |
+
+In a `rows:` note each path is percent-encoded (`%` as `%25`, space `%20`, tab `%09`, `;` `%3B`, a path that is `-` alone `%2D`) and paths are space-separated, so a path with blanks keeps its bounds. `<time>` is UTC to the second and `<n>` whole seconds. The ask, take and give-up notes of one request share `<project>`, `<waiter>`, `<time>` and `<pid>`, so a reader pairs them, and a retry in the same second is another request because its process differs; a wait note belongs to the request it follows.
+
+**Today's writers under protocol 2.** `land` writes its CI wait as `wait: <PR> <head>` (protocol 1: `CI on <PR> <head>`) and its wait for a project's lock as the lock-wait notes (protocol 1: `wait: landing lock held by <pid> <step> of <epic>` every 300 s), so a `wait` line always means CI and a reader can time a pipeline from it. Its `merged` line is `<PR> <merge commit>` under both. The other writers of these forms use the module as they arrive.
+
+**The timeline comment.** Each checkpoint copies the run's log under `### run` and every step's log under `### <step>`, without filtering: a line not of the line's form (one written by hand) is copied as is, and a reader reports it as a fault. A heading of more than one word (no step name holds a space) opens a section of another kind, such as `### skill steps` with its fenced tables; the timeline reader passes over its lines to the next heading, and the section's own reader reads it.
 
 ## Same change
 
