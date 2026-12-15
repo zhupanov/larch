@@ -547,6 +547,16 @@ pub async fn probe_working_directories<R: ExternalProcessRunner>(
     if Path::new("/proc/self/cwd").exists() {
         return procfs_working_directories();
     }
+    lsof_working_directories(runner, working_directory, cancellation).await
+}
+
+/// The working directories from `lsof -d cwd`, with one retry after a failed
+/// scan.
+async fn lsof_working_directories<R: ExternalProcessRunner>(
+    runner: &R,
+    working_directory: &Path,
+    cancellation: &dyn ProcessCancellation,
+) -> Option<Vec<std::path::PathBuf>> {
     let request = ProcessRequest::new(
         ExternalProgram::HostUtility(HostUtilityProgram::Lsof),
         ["-n", "-P", "-w", "-d", "cwd", "-F", "pn"].map(OsString::from),
@@ -1215,17 +1225,6 @@ mod tests {
         assert_eq!(parse_lsof_working_directories(b"pten\nn/a\n", 11), None);
         let runtime = LarchRuntime::new().expect("runtime");
         let cwd = std::env::current_dir().expect("cwd");
-        if Path::new("/proc/self/cwd").exists() {
-            let found = runtime
-                .block_on(probe_working_directories(
-                    &FakeProcessRunner::new([]),
-                    &cwd,
-                    &NeverCancelled,
-                ))
-                .expect("procfs");
-            assert!(found.iter().all(|path| path.is_absolute()));
-            return;
-        }
         let runner = FakeProcessRunner::new([
             Ok(ProcessOutputBuilder::success()
                 .stdout(b"p10\nn/a/clone\n".to_vec())
@@ -1257,7 +1256,7 @@ mod tests {
                 .truncated(true, false)
                 .build()),
         ]);
-        let probe = || runtime.block_on(probe_working_directories(&runner, &cwd, &NeverCancelled));
+        let probe = || runtime.block_on(lsof_working_directories(&runner, &cwd, &NeverCancelled));
         assert_eq!(probe(), Some(vec!["/a/clone".into()]));
         assert_eq!(
             probe(),
@@ -1272,6 +1271,16 @@ mod tests {
             runner.requests()[0].program().operation(),
             "host.open-file-probe"
         );
+        if Path::new("/proc/self/cwd").exists() {
+            let found = runtime
+                .block_on(probe_working_directories(
+                    &FakeProcessRunner::new([]),
+                    &cwd,
+                    &NeverCancelled,
+                ))
+                .expect("procfs");
+            assert!(found.iter().all(|path| path.is_absolute()));
+        }
     }
 
     #[test]
