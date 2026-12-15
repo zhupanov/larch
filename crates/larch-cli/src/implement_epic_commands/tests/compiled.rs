@@ -15,6 +15,13 @@ mod compiled_tests {
             counts: None,
             dir: Some(dir.to_path_buf()),
             round: Some(round),
+            run: None,
+            step: None,
+            fixed: None,
+            disputed: None,
+            later: None,
+            findings: None,
+            decisions: None,
         })
         .map(|outcome| outcome.lines)
     }
@@ -138,6 +145,13 @@ mod compiled_tests {
                 counts: Some(counts.to_owned()),
                 dir: None,
                 round: None,
+                run: None,
+                step: None,
+                fixed: None,
+                disputed: None,
+                later: None,
+                findings: None,
+                decisions: None,
             })
             .map(|outcome| outcome.lines)
         };

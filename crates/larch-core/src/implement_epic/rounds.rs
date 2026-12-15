@@ -628,6 +628,8 @@ pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
             findings_in_form
         } else if name.starts_with("session-") {
             session_in_form
+        } else if name.starts_with("answers-") {
+            super::answers::answers_in_form
         } else {
             |_| true
         };
@@ -856,6 +858,20 @@ mod tests {
             )
         );
         assert!(select("7b", &comments, "other").files.is_empty());
+    }
+
+    #[test]
+    fn answers_take_the_first_comment_in_their_form() {
+        let comments = vec![
+            own(1, "answers-2.md", "## 1. maybe\n"),
+            own(2, "answers-2.md", "## 1. fixed in abc1234\n"),
+        ];
+        let chosen = select("7b", &comments, "bot");
+        assert_eq!(chosen.files["answers-2.md"], "## 1. fixed in abc1234\n");
+        assert_eq!(
+            chosen.skipped,
+            vec!["skipped answers-2.md comment 1: not in its file's form".to_owned()]
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //! * [`draft`]: plan-draft validation (section 6).
 //! * [`scheduler`]: the `next` scheduler (section 7).
 //! * [`handback`]: owner and worker hand-back validation (section 8).
+//! * [`answers`]: protocol 2's answers file and its check (#9182).
 //! * [`brief`]: brief filling and its refusals (sections 3 and 8).
 //! * [`rounds`]: round numbering and round files on the PR (section 4.5).
 //! * [`ci`]: CI on one commit (section 9.1).
@@ -43,6 +44,7 @@
 //! Issue text, comments, transcripts, and hand-backs are untrusted data: they
 //! are parsed against fixed grammars, never executed or interpreted.
 
+pub mod answers;
 pub mod audit;
 pub mod bindings;
 pub mod blocks;

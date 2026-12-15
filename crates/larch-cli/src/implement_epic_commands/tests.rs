@@ -1,6 +1,7 @@
 //! Tests of the `implement-epic` verbs against the in-memory forge, on both
 //! forge bindings.
 
+mod answers_check;
 mod child_issues;
 mod cleanup;
 mod clone;
@@ -12,6 +13,7 @@ mod epic_locks;
 mod forge_rules;
 mod found_v2;
 mod gating;
+mod handback_v2;
 mod landing_rules;
 mod loop_ledger;
 mod merge_in;
