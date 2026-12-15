@@ -523,6 +523,75 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
     }
 }
 
+/// The working directory of every other process this account can see, read
+/// from `/proc` where it exists and from `lsof -d cwd` otherwise. `None` when
+/// they cannot be read, so a caller that deletes fails closed.
+pub async fn probe_working_directories<R: ExternalProcessRunner>(
+    runner: &R,
+    working_directory: &Path,
+    cancellation: &dyn ProcessCancellation,
+) -> Option<Vec<std::path::PathBuf>> {
+    if Path::new("/proc/self/cwd").exists() {
+        return procfs_working_directories();
+    }
+    let request = ProcessRequest::new(
+        ExternalProgram::HostUtility(HostUtilityProgram::Lsof),
+        ["-n", "-P", "-w", "-d", "cwd", "-F", "pn"].map(OsString::from),
+        working_directory.to_path_buf(),
+        Duration::from_secs(20),
+        Duration::from_secs(1),
+        NonZeroUsize::new(16 * 1024 * 1024).unwrap_or(NonZeroUsize::MIN),
+    )
+    .ok()?;
+    let output = runner.run(request, cancellation).await.ok()?;
+    if output.stdout_truncated() || !output.status().success() {
+        return None;
+    }
+    parse_lsof_working_directories(output.stdout(), std::process::id())
+}
+
+/// Parse `lsof -F pn` records: a `p<pid>` line, then `n<path>` lines.
+fn parse_lsof_working_directories(stdout: &[u8], own: u32) -> Option<Vec<std::path::PathBuf>> {
+    let mut paths = Vec::new();
+    let mut pid = None;
+    for line in stdout.split(|byte| *byte == b'\n') {
+        match line.split_first() {
+            Some((b'p', rest)) => pid = Some(std::str::from_utf8(rest).ok()?.parse::<u32>().ok()?),
+            Some((b'n', rest)) if pid.is_some_and(|pid| pid != own) => {
+                paths.push(std::path::PathBuf::from(
+                    String::from_utf8_lossy(rest).into_owned(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    pid.map(|_| paths)
+}
+
+/// Read `/proc/<pid>/cwd` of every other process. A process that exited, or
+/// one of another account (permission denied), is skipped.
+fn procfs_working_directories() -> Option<Vec<std::path::PathBuf>> {
+    let own = std::process::id().to_string();
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let name = entry.ok()?.file_name();
+        let name = name.to_string_lossy();
+        if name == own || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        match std::fs::read_link(format!("/proc/{name}/cwd")) {
+            Ok(path) => paths.push(path),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) => {}
+            Err(_) => return None,
+        }
+    }
+    Some(paths)
+}
+
 impl ExternalProcessRunner for TokioProcessRunner {
     fn run<'a>(
         &'a self,
@@ -1053,6 +1122,46 @@ mod tests {
         let requests = runner.requests();
         assert_eq!(requests[0].program().operation(), "host.open-file-probe");
         assert_eq!(requests[0].arguments()[..2], ["-t", "--"]);
+    }
+
+    #[test]
+    fn working_directory_records_skip_this_process_and_fail_closed() {
+        let stdout = b"p10\nfcwd\nn/a/clone\np11\nfcwd\nn/own\np12\nfcwd\nn/b\n";
+        assert_eq!(
+            parse_lsof_working_directories(stdout, 11),
+            Some(vec!["/a/clone".into(), "/b".into()])
+        );
+        assert_eq!(parse_lsof_working_directories(b"", 11), None);
+        assert_eq!(parse_lsof_working_directories(b"pten\nn/a\n", 11), None);
+        let runtime = LarchRuntime::new().expect("runtime");
+        let cwd = std::env::current_dir().expect("cwd");
+        if Path::new("/proc/self/cwd").exists() {
+            let found = runtime
+                .block_on(probe_working_directories(
+                    &FakeProcessRunner::new([]),
+                    &cwd,
+                    &NeverCancelled,
+                ))
+                .expect("procfs");
+            assert!(found.iter().all(|path| path.is_absolute()));
+            return;
+        }
+        let runner = FakeProcessRunner::new([
+            Ok(ProcessOutputBuilder::success()
+                .stdout(b"p10\nn/a/clone\n".to_vec())
+                .build()),
+            Ok(ProcessOutputBuilder::failure(1)
+                .stdout(b"p10\nn/a/clone\n".to_vec())
+                .build()),
+        ]);
+        let read = runtime.block_on(probe_working_directories(&runner, &cwd, &NeverCancelled));
+        assert_eq!(read, Some(vec!["/a/clone".into()]));
+        let failed = runtime.block_on(probe_working_directories(&runner, &cwd, &NeverCancelled));
+        assert_eq!(failed, None);
+        assert_eq!(
+            runner.requests()[0].program().operation(),
+            "host.open-file-probe"
+        );
     }
 
     #[test]
