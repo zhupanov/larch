@@ -21,6 +21,7 @@ use larch_core::implement_epic::{
     ops::{Op, write_heads},
     settings::{MergeMethod, Settings, limits},
     table::{Step, StepState, project_of},
+    timeline::{self, Holder, LandingNote},
     utc_now, waiting,
 };
 use std::fmt::Write as _;
@@ -187,7 +188,7 @@ fn uid(run: &Run) -> u32 {
 }
 
 /// The machine-wide lock directory.
-fn lock_dir(settings: &Settings, run: &Run) -> PathBuf {
+pub(super) fn lock_dir(settings: &Settings, run: &Run) -> PathBuf {
     if let Some(dir) = &settings.land_locks {
         return PathBuf::from(dir);
     }
@@ -245,29 +246,55 @@ pub(super) fn unlock(path: &Path, line: &str) {
 }
 
 /// Hold the machine-wide lock of one repository, logging a note every 5
-/// minutes while waiting.
+/// minutes while waiting. Under protocol 2 the wait is a `landing: waits`
+/// note when it starts and a `landing: still waits` note every 5 minutes, so
+/// a `wait` line always means CI; under protocol 1 it is version 58's
+/// `wait: landing lock held by ...` every 5 minutes.
 async fn acquire(
     pace: &Pace,
     run: &Run,
     step: &str,
+    project: &str,
     path: &Path,
     line: &str,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
+    let protocol = run.protocol()?;
     let start = pace.now();
     let mut noted = start;
+    let mut waits_noted = false;
     while !try_lock(path, line)? {
-        if pace.now() - noted >= i64::try_from(limits::LOCK_NOTE_SECONDS).unwrap_or(300) {
+        let holder = || fs::read_to_string(path).unwrap_or_default();
+        let note_due =
+            pace.now() - noted >= i64::try_from(limits::LOCK_NOTE_SECONDS).unwrap_or(300);
+        if protocol == 2 {
+            let note = match Holder::of_lock_line(&holder()) {
+                Some(holder) if !waits_noted => Some(LandingNote::Waits {
+                    project: project.to_owned(),
+                    holder,
+                }),
+                Some(holder) if note_due => Some(LandingNote::StillWaits {
+                    project: project.to_owned(),
+                    holder,
+                    seconds: u64::try_from(pace.now() - start).unwrap_or(0),
+                }),
+                _ => None,
+            };
+            if let Some(note) = note {
+                noted = pace.now();
+                waits_noted = true;
+                run.log(step, &timeline::line(&utc_now(), "note", &note.to_string()))?;
+            }
+        } else if note_due {
             noted = pace.now();
-            let holder = fs::read_to_string(path).unwrap_or_default();
             run.log(
                 step,
                 &waiting::log_line(
                     &utc_now(),
                     "wait",
-                    &format!("landing lock held by {}", holder.trim()),
+                    &format!("landing lock held by {}", holder().trim()),
                 ),
             )?;
         }
@@ -306,6 +333,15 @@ impl Lander<'_> {
             .log(&self.step.name, &waiting::log_line(&utc_now(), phase, text))
     }
 
+    /// The `merged` line, `<PR> <merge commit>` under both protocols.
+    fn log_merged(&self, pr: &str, commit: &str) -> Result<(), String> {
+        let merged = timeline::Merged {
+            pr: pr.to_owned(),
+            commit: commit.to_owned(),
+        };
+        self.log("merged", &merged.to_string())
+    }
+
     async fn same_change(
         &self,
         project: &str,
@@ -332,10 +368,16 @@ impl Lander<'_> {
         attempt: &Attempt,
         allow_none: bool,
     ) -> Result<Option<Landing>, String> {
-        self.log(
-            "wait",
-            &format!("CI on {} {}", attempt.pr, attempt.expected),
-        )?;
+        let text = if self.run.protocol()? == 2 {
+            timeline::Wait {
+                pr: attempt.pr.clone(),
+                head: attempt.expected.clone(),
+            }
+            .to_string()
+        } else {
+            format!("CI on {} {}", attempt.pr, attempt.expected)
+        };
+        self.log("wait", &text)?;
         let result = ci_wait(self.forge, self.pace, &attempt.pr, &attempt.expected).await?;
         match result.verdict {
             CiVerdict::Green => Ok(None),
@@ -518,7 +560,7 @@ impl Lander<'_> {
             match (change.state, &change.mergeable) {
                 (ChangeState::Merged, _) => {
                     let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
-                    self.log("merged", &format!("{} {commit}", attempt.pr))?;
+                    self.log_merged(&attempt.pr, &commit)?;
                     attempt.merge_commit = Some(commit);
                     return Ok(Next::Done(None));
                 }
@@ -554,7 +596,7 @@ impl Lander<'_> {
     ) -> Result<Option<Landing>, String> {
         match result.map_err(|error| error.to_string())? {
             MergeResult::Merged { commit, .. } => {
-                self.log("merged", &format!("{} {commit}", attempt.pr))?;
+                self.log_merged(&attempt.pr, &commit)?;
                 attempt.merge_commit = Some(commit);
                 Ok(None)
             }
@@ -773,7 +815,7 @@ async fn land_locked(
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("forge");
     let lock = lock_dir(&settings, run).join(lock_name(host, &project));
-    acquire(pace, run, &step.name, &lock, line).await?;
+    acquire(pace, run, &step.name, &project, &lock, line).await?;
     let result = land_held(forge, pace, run, workspace, step, settings).await;
     unlock(&lock, line);
     result
