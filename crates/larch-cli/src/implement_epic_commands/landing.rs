@@ -240,6 +240,16 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
     })
 }
 
+/// The commit a queued merge landed as: its merge commit, else the change's
+/// head, as the direct GitLab merge does, since a GitLab fast-forward merge
+/// without squash reports no merge or squash commit.
+pub(super) fn queued_commit(change: &ChangeRequest) -> String {
+    change
+        .merge_commit
+        .clone()
+        .unwrap_or_else(|| change.head.clone())
+}
+
 /// Hold the machine-wide lock of one repository, logging a note every 5
 /// minutes while waiting. Under protocol 2 the wait is a `landing: waits`
 /// note when it starts and a `landing: still waits` note every 5 minutes, so
@@ -564,7 +574,7 @@ impl Lander<'_> {
                 .map_err(|error| error.to_string())?;
             match (change.state, &change.mergeable) {
                 (ChangeState::Merged, _) => {
-                    let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
+                    let commit = queued_commit(&change);
                     self.log_merged(&attempt.pr, &commit)?;
                     attempt.merge_commit = Some(commit);
                     return Ok(Next::Done(None));
