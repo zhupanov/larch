@@ -45,7 +45,8 @@ pub fn marker(step: &str, file: &str) -> String {
     format!("<!-- implement-epic:{step}:{file} -->")
 }
 
-/// Compose the comment that carries one round file.
+/// Compose the comment that carries one round file under protocol 1: the
+/// marker line, the line saying what it is, then the fenced file.
 ///
 /// # Errors
 /// Refuses an unsafe step or file name.
@@ -55,6 +56,24 @@ pub fn compose_comment(
     what: &str,
     content: &str,
 ) -> Result<String, String> {
+    compose(step, file, what, content, "")
+}
+
+/// Compose the comment that carries one round file under protocol 2: as
+/// protocol 1's, with a blank line before the fence.
+///
+/// # Errors
+/// Refuses an unsafe step or file name.
+pub fn compose_protocol_two_comment(
+    step: &str,
+    file: &str,
+    what: &str,
+    content: &str,
+) -> Result<String, String> {
+    compose(step, file, what, content, "\n")
+}
+
+fn compose(step: &str, file: &str, what: &str, content: &str, gap: &str) -> Result<String, String> {
     if !is_token(step) || !is_round_file_name(file) {
         return Err(format!(
             "`{step}` / `{file}` is not a safe step and file name"
@@ -63,7 +82,10 @@ pub fn compose_comment(
     let longest = longest_backtick_run(content);
     let fence = "`".repeat(longest.max(2) + 1);
     let what = super::table::one_line(what);
-    let mut body = format!("{}\n{what}\n{fence}text\n{content}", marker(step, file));
+    let mut body = format!(
+        "{}\n{what}\n{gap}{fence}text\n{content}",
+        marker(step, file)
+    );
     if !content.is_empty() && !content.ends_with('\n') {
         body.push('\n');
     }
@@ -87,7 +109,8 @@ fn longest_backtick_run(text: &str) -> usize {
 }
 
 /// Read one comment back: its file name and the fenced content, if it is a
-/// well-formed round-file comment for `step`.
+/// well-formed round-file comment for `step`. A blank line between the line
+/// saying what it is and the fence (protocol 2's) is allowed.
 #[must_use]
 pub fn parse_comment(step: &str, body: &str) -> Option<(String, String)> {
     let mut lines = body.split_inclusive('\n');
@@ -100,7 +123,10 @@ pub fn parse_comment(step: &str, body: &str) -> Option<(String, String)> {
         return None;
     }
     lines.next()?;
-    let opening = lines.next()?.trim_end();
+    let mut opening = lines.next()?.trim_end();
+    if opening.is_empty() {
+        opening = lines.next()?.trim_end();
+    }
     let fence_length = opening.bytes().take_while(|byte| *byte == b'`').count();
     if fence_length < 3 || opening[fence_length..].trim() != "text" {
         return None;
@@ -646,11 +672,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_protocol_two_comment_has_a_blank_line_before_its_fence() {
+        let content = "## 1. blocking: x\n";
+        let body =
+            compose_protocol_two_comment("7b", "findings-1.md", "Findings of round 1", content)
+                .expect("body");
+        assert_eq!(
+            body,
+            "<!-- implement-epic:7b:findings-1.md -->\nFindings of round 1\n\n```text\n## 1. blocking: x\n```\n"
+        );
+        assert_eq!(
+            parse_comment("7b", &body),
+            Some(("findings-1.md".to_owned(), content.to_owned()))
+        );
+        let empty = compose_protocol_two_comment("7b", "answers-1.md", "", "").expect("empty");
+        assert_eq!(
+            parse_comment("7b", &empty),
+            Some(("answers-1.md".to_owned(), String::new()))
+        );
+        assert_eq!(
+            parse_comment(
+                "7b",
+                "<!-- implement-epic:7b:a.md -->\nx\n\n\n```text\ny\n```\n"
+            ),
+            None
+        );
+    }
+
     fn own(id: u32, file: &str, content: &str) -> IdComment {
         IdComment {
             id: id.to_string(),
             author: "bot".to_owned(),
-            body: compose_comment("7b", file, "x", content).expect("body"),
+            body: compose_protocol_two_comment("7b", file, "x", content).expect("body"),
         }
     }
 

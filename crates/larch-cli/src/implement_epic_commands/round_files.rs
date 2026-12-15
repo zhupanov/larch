@@ -386,7 +386,7 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         .what
         .clone()
         .unwrap_or_else(|| rounds::describe(&args.file));
-    let body = rounds::compose_comment(&args.step, &args.file, &what, &content)?;
+    let body = rounds::compose_protocol_two_comment(&args.step, &args.file, &what, &content)?;
     with_forge(&run.epic(), async |forge, _| {
         if rounds::is_codex_total(&args.file) {
             let account = run_account(forge).await?;

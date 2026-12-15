@@ -157,7 +157,7 @@ mod round_files_tests {
             assert_eq!(posted.len(), 3, "{posted:?}");
             assert!(
                 posted[0].starts_with(
-                    "<!-- implement-epic:s1:findings-1.md -->\nFindings of round 1\n``````text\n"
+                    "<!-- implement-epic:s1:findings-1.md -->\nFindings of round 1\n\n``````text\n"
                 ),
                 "{}",
                 posted[0]
