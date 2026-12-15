@@ -953,6 +953,78 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_comment_is_read_and_deleted_by_id_on_the_epic_only() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comment_by_id());
+    }
+
+    async fn comment_by_id() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let comment = |issue: u64| {
+            json!({
+                "id": 41, "body": "part", "author_association": "MEMBER",
+                "user": {"login": "run-bot"},
+                "issue_url": format!("https://api.github.com/repos/o/r/issues/{issue}"),
+            })
+        };
+        let (service, log) = scripted(vec![
+            ("GET", "/repos/o/r/issues/comments/41", 200, comment(7)),
+            ("GET", "/repos/o/r/issues/comments/41", 200, comment(8)),
+            (
+                "GET",
+                "/repos/o/r/issues/comments/42",
+                404,
+                json!({"message": "Not Found"}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/comments/43",
+                502,
+                json!({"message": "Bad Gateway"}),
+            ),
+            ("DELETE", "/repos/o/r/issues/comments/41", 204, Value::Null),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let read = forge
+            .read_comment("o/r#7", "41")
+            .await
+            .expect("read")
+            .expect("on the epic");
+        assert_eq!(
+            (
+                read.id.as_str(),
+                read.author.as_str(),
+                read.trusted,
+                read.body.as_str()
+            ),
+            ("41", "run-bot", true, "part")
+        );
+        assert_eq!(
+            forge.read_comment("o/r#7", "41").await,
+            Ok(None),
+            "another issue's"
+        );
+        assert_eq!(forge.read_comment("o/r#7", "42").await, Ok(None), "missing");
+        assert_eq!(
+            forge
+                .read_comment("o/r#7", "43")
+                .await
+                .expect_err("an outage is no missing comment")
+                .kind,
+            FailureKind::Other
+        );
+        assert!(forge.read_comment("o/r#7", "x").await.is_err());
+        forge.delete_comment("o/r#7", "41").await.expect("deleted");
+        assert!(
+            log.lock()
+                .expect("log")
+                .iter()
+                .any(|line| line.starts_with("DELETE /repos/o/r/issues/comments/41"))
+        );
+    }
+
+    #[test]
     fn a_body_write_whose_connection_drops_is_a_timeout() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

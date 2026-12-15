@@ -381,6 +381,7 @@ mod dry_run_tests {
             body_file: body.clone(),
             bug_of: None,
             holds: Some("s2".to_owned()),
+            ..FoundArgs::default()
         }));
         assert!(person[0].starts_with("found person "), "{person:?}");
 
@@ -394,6 +395,7 @@ mod dry_run_tests {
             body_file: body,
             bug_of: Some("s1".to_owned()),
             holds: None,
+            ..FoundArgs::default()
         }));
         assert!(bug[0].starts_with("found bug "), "{bug:?}");
         assert!(

@@ -7,7 +7,9 @@
 //! lives in its status widget. Scripts queue answers (CI snapshots, update,
 //! rebase, and merge results, merge statuses, approvals), and every mutation
 //! is logged in `calls`. Reads named in `failing` fail as a forge outage (a
-//! 502) would, and those in `fail_times` fail that many times first. A GitLab
+//! 502) would, and those in `fail_times` fail that many times first; any
+//! operation that checks its name can be scripted to refuse with a failure
+//! of any kind (`script_refusal`). A GitLab
 //! merge request's head pipeline, its commit's parents, the CI configuration
 //! and pipeline starts are scripted too; on GitHub the gating CI is the checks
 //! on the head. Comparisons, merge bases, blob ids, and raw contents are
@@ -173,6 +175,12 @@ pub struct FakeState {
     pub failing: BTreeSet<String>,
     /// Operation names that fail as a 502 this many more times.
     pub fail_times: BTreeMap<String, u32>,
+    /// Operations named in `fail_times` first pass this many more times.
+    pub pass_first: BTreeMap<String, u32>,
+    /// Scripted refusals per operation name, of any kind (a child limit, a
+    /// timeout, a refusal whose text names a limit): each call pops one
+    /// before anything else is checked.
+    pub refusals: BTreeMap<String, VecDeque<Failure>>,
     /// GitLab pipelines by id.
     pub pipelines: BTreeMap<String, FakePipeline>,
     /// A merge request's head pipeline id, by change.
@@ -328,14 +336,36 @@ impl FakeRunForge {
             .insert(format!("{project}@{sha}"), snapshots.into());
     }
 
+    /// Refuse the next call of `operation` with a failure of `kind`.
+    pub fn script_refusal(&self, operation: &str, kind: FailureKind, detail: &str) {
+        self.state()
+            .refusals
+            .entry(operation.to_owned())
+            .or_default()
+            .push_back(Failure::new(kind, detail));
+    }
+
     fn check(&self, operation: &str) -> Result<(), Failure> {
         let (denied, failing) = {
             let mut state = self.state();
-            let counted = state.fail_times.get_mut(operation).is_some_and(|left| {
-                let fails = *left > 0;
+            if let Some(refusal) = state
+                .refusals
+                .get_mut(operation)
+                .and_then(VecDeque::pop_front)
+            {
+                return Err(refusal);
+            }
+            let passes = state.pass_first.get_mut(operation).is_some_and(|left| {
+                let passes = *left > 0;
                 *left = left.saturating_sub(1);
-                fails
+                passes
             });
+            let counted = !passes
+                && state.fail_times.get_mut(operation).is_some_and(|left| {
+                    let fails = *left > 0;
+                    *left = left.saturating_sub(1);
+                    fails
+                });
             (
                 state.denied.contains(operation),
                 counted || state.failing.contains(operation),
@@ -973,6 +1003,30 @@ impl RunForge for FakeRunForge {
                 .ok_or_else(|| not_found(id))?;
             body.clone_into(&mut comment.body);
             state.calls.push(format!("edit-comment {target} {id}"));
+            drop(state);
+            Ok(())
+        }))
+    }
+
+    fn read_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, Option<Comment>> {
+        boxed(self.check("read_comment").and_then(|()| {
+            Self::comments_of(&mut self.state(), target)
+                .map(|comments| comments.iter().find(|comment| comment.id == id).cloned())
+                .ok_or_else(|| not_found(target))
+        }))
+    }
+
+    fn delete_comment<'a>(&'a self, target: &'a str, id: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("delete_comment").and_then(|()| {
+            let mut state = self.state();
+            let comments =
+                Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
+            let before = comments.len();
+            comments.retain(|comment| comment.id != id);
+            if comments.len() == before {
+                return Err(not_found(id));
+            }
+            state.calls.push(format!("delete-comment {target} {id}"));
             drop(state);
             Ok(())
         }))

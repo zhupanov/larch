@@ -27,6 +27,7 @@ use larch_core::{
         classify_failure_reason,
     },
     implement_epic::{
+        blocks::parts::comment_number,
         ci::{
             Check, CheckState, Conclusion, HeadPipeline, gitlab_fetch_failed, head_pipeline,
             merge_commit_of,
@@ -996,9 +997,10 @@ impl<'a> GitLabRunForge<'a> {
 /// Map a merge request to the run's view.
 #[must_use]
 pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeRequest {
+    // `locked` is a merge GitLab is still carrying out: the MR is open.
     let state = match request.state {
         GitLabState::Merged => ChangeState::Merged,
-        GitLabState::Closed | GitLabState::Locked => ChangeState::Closed,
+        GitLabState::Closed => ChangeState::Closed,
         _ => ChangeState::Open,
     };
     ChangeRequest {
@@ -1296,6 +1298,32 @@ impl GitLabRunForge<'_> {
             .update_issue_note(&project, iid, note, body, self.cancellation)
             .await
             .map(|_| ())
+            .map_err(|error| failure(&error))
+    }
+
+    async fn read_comment(&self, target: &str, id: &str) -> Result<Option<Comment>, Failure> {
+        let wanted = comment_number(id).ok_or_else(|| other(format!("`{id}` is no note id")))?;
+        Ok(self
+            .notes(target)
+            .await?
+            .into_iter()
+            .find(|note| comment_number(&note.id).as_deref() == Some(wanted.as_str())))
+    }
+
+    async fn delete_comment(&self, target: &str, id: &str) -> Result<(), Failure> {
+        if !target.contains('&') {
+            return Err(other("only an epic's notes are deleted"));
+        }
+        let global = if id.starts_with("gid://gitlab/") {
+            id.to_owned()
+        } else {
+            let number =
+                comment_number(id).ok_or_else(|| other(format!("`{id}` is no note id")))?;
+            format!("gid://gitlab/Note/{number}")
+        };
+        self.client
+            .destroy_work_item_note(&global, self.cancellation)
+            .await
             .map_err(|error| failure(&error))
     }
 

@@ -642,6 +642,108 @@ mod agent_rows_tests {
         let read = v2(&text);
         assert_eq!((read.starts, read.notices), (2, 0));
     }
+
+    /// An agent row of `description` whose last request read `tokens`.
+    fn read_row(
+        id: &str,
+        description: &str,
+        first: &str,
+        parent: Option<&str>,
+        tokens: u64,
+    ) -> AgentRow {
+        AgentRow {
+            id: format!("agent-{id}"),
+            description: description.to_owned(),
+            parent: parent.map(|parent| format!("agent-{parent}")),
+            requests: 7,
+            first: first.to_owned(),
+            last_context: tokens,
+            ..AgentRow::default()
+        }
+    }
+
+    const TIERS: ContextTiers = ContextTiers {
+        fixer: 150_000,
+        hand_back: 250_000,
+    };
+
+    #[test]
+    fn an_owner_reads_three_tiers_and_any_other_agent_two() {
+        for (tokens, verdict) in [
+            (149_999, "go-on"),
+            (150_000, "fixer"),
+            (249_999, "fixer"),
+            (250_000, "hand-back"),
+        ] {
+            let rows = [read_row("a", "s4 own 2", "t1", None, tokens)];
+            assert_eq!(
+                measure_tiered(&rows, "s4 own 2", TIERS, 150_000),
+                Some(format!("{verdict} {tokens} 7"))
+            );
+            assert_eq!(tier(tokens, TIERS).as_str(), verdict);
+        }
+        // A fixer keeps today's two verdicts against `CONTEXT`.
+        let rows = [read_row("f", "s4 fix 2", "t1", None, 160_000)];
+        assert_eq!(
+            measure_tiered(&rows, "s4 fix 2", TIERS, 150_000).as_deref(),
+            Some("hand-back 160000 7")
+        );
+        assert_eq!(measure_tiered(&rows, "s4 own", TIERS, 1), None);
+        assert_eq!(owner_step("s4 own"), Some("s4"));
+        assert_eq!(owner_step("s4 own 12"), Some("s4"));
+        for other in [
+            "s4 own x",
+            "s4 own 2 3",
+            "s4  own",
+            "s4 fix",
+            "session 2",
+            "own",
+        ] {
+            assert_eq!(owner_step(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_step_owner_is_the_newest_one_the_session_agent_started() {
+        let rows = [
+            read_row(
+                "old",
+                "s4 own",
+                "2026-01-01T00:00:00Z",
+                Some("earlier"),
+                90_000,
+            ),
+            read_row(
+                "new",
+                "s4 own 2",
+                "2026-01-02T00:00:00Z",
+                Some("session"),
+                260_000,
+            ),
+            read_row("fix", "s4 fix", "2026-01-03T00:00:00Z", Some("session"), 10),
+            read_row(
+                "other",
+                "s5 own",
+                "2026-01-04T00:00:00Z",
+                Some("session"),
+                10,
+            ),
+        ];
+        let reading = owner_reading(&rows, "s4", None, TIERS).expect("owner");
+        assert_eq!(reading.to_string(), "context hand-back 260000 7: s4 own 2");
+        let reading = owner_reading(&rows[..1], "s4", None, TIERS).expect("owner");
+        assert_eq!(reading.to_string(), "context go-on 90000 7: s4 own");
+        // With the session agent's id recorded, an earlier session's owner is never read.
+        assert_eq!(
+            owner_reading(&rows[..1], "s4", Some("session"), TIERS),
+            None
+        );
+        assert_eq!(
+            owner_reading(&rows, "s4", Some("earlier"), TIERS).map(|reading| reading.description),
+            Some("s4 own".to_owned())
+        );
+        assert_eq!(owner_reading(&rows, "s9", None, TIERS), None);
+    }
 }
 
 #[cfg(test)]

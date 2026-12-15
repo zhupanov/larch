@@ -13,7 +13,7 @@ The skill's prompts hold only the judgment calls. Every deterministic operation 
 | 1 | loop driver (`SKILL.md`) | the operator's session | - |
 | 2 | session agent (`references/session.md`) | Opus | `session <n>` |
 | 3 | step owner (`references/owner.md`) | Opus | `<step> own[ n]` |
-| 3 | skill-step agent (`references/skill-step.md`) | Opus | `<step> skill[ 2]` |
+| 3 | skill-step agent (`references/skill-step.md`; protocol 2: `references/v2/skill-step.md`) | Opus | `<step> skill[ 2]` |
 | 4 | implementer, reviewer, fixer, checker | Opus | `<step> implement[ n]`, `<step> review`, `<step> fix <n>`, `<step> check <n>` |
 
 An agent is never resumed. Briefs are filled into files by `brief`, and an Agent call's prompt is one line pointing at the file. Level-4 briefs never ask for an agent; a unit test in `crates/larch-core/src/implement_epic/brief.rs` lints the shipped briefs for that and for the required sentences.
@@ -40,8 +40,10 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | `TRIPWIRE` | 20 | USD per step, for any average |
 | `TRIPWIRE_STEPS` | 3 | minimum count for each average |
 | `DRIVER_CONTEXT` | 200000 | tokens before the session drains |
-| `CONTEXT` | 150000 | tokens before an agent hands back `more` |
-| `AWAIT_SECONDS` / `AWAIT_POLL` | 150 / 5 | one watcher wait / its poll |
+| `CONTEXT` | 150000 | tokens before an agent hands back `more`; under protocol 2, every agent but a step owner |
+| `FIXER_CONTEXT` | 150000 | protocol 2: a step owner's tokens from which a fresh fixer makes each later round's fixes; a whole number below `HANDBACK_CONTEXT`. `CONTEXT` never moves it |
+| `HANDBACK_CONTEXT` | 250000 | protocol 2: a step owner's tokens from which it finishes what is in hand and hands back `more` |
+| `AWAIT_SECONDS` / `AWAIT_POLL` | 150 / 5 | one watcher wait, an owner's `wait`, or `reports --wait` / its poll |
 | `WATCH_SECONDS` | 60 | pricing interval inside a wait |
 | `WAKE_SECONDS` | 600 | minimum gap between late-owner wakes |
 | `MERGE_METHOD` | `squash,merge,rebase` | order of methods tried (GitHub; GitLab uses the project's method) |
@@ -258,7 +260,37 @@ Each per-session comment starts with `<!-- implement-epic:<name>:<session key> -
 
 Under protocol 2 the state block's first line is the hidden writer line (see [One writer machine per epic](#one-writer-machine-per-epic)) and its next is `Protocol: 2`, then, when the writer's version is known, `Written by larch <version>.` (see [The skill's version](#the-skills-version)). A state block without the `Protocol: 2` line is protocol 1, and `Protocol: 1` is never written. Every reader refuses a block naming another number with `this epic's records are protocol <n>, newer than this larch reads`. A protocol-1 session on protocol-2 records is refused, and so is a protocol-2 session on protocol-1 records until a later change migrates them. An epic with no state block may start under either protocol.
 
-Under protocol 2 each body block's marks must pair: no marks, or one begin mark followed later by one end mark, outside code fences. Any other arrangement is refused with `the epic's <name> block is broken: its begin and end marks don't pair. Mend the description by hand`, and a checkpoint writes nothing. Every command that reads the state block (`start-run`, `loop-start`'s `steps` line, `draft`, the checkpoint, and `audit-implement-epic collect`) goes through one reader. `loop-start` prints `steps none` only when there is no state block; a block it can't read fails `loop-start` with the reader's message, and the audit reports it as a fault.
+Under protocol 2 each body block's marks must pair: no marks, or one begin mark followed later by one end mark, outside code fences. Any other arrangement is refused with `the epic's <name> block is broken: its begin and end marks don't pair. Mend the description by hand`, and a checkpoint writes nothing. Every command that reads the state block (`start-run`, `loop-start`'s `steps` line, `draft`, the checkpoint, and `audit-implement-epic collect`) goes through one reader, after [overflow parts](#size-and-overflow-parts) are put back. `loop-start` prints `steps none` only when there is no state block; a block it can't read fails `loop-start` with the reader's message, and the audit reports it as a fault.
+
+### Size and overflow parts
+
+Under protocol 2 (#9143) the size limit is per forge and checked on the whole body a checkpoint would write: the epic's own text, `/epic`'s record, every block, the operator's rules, and the continuation. GitHub allows 65,536 characters (Unicode scalar values); GitLab 900,000 bytes of UTF-8, under its 1 MiB, leaving room for a person's edits and `/epic`'s record. So a multibyte body can fit one forge and not the other. Per-session comments keep their own 65,000-character split and are not counted. Protocol 1 keeps version 58's rule on both forges: 65,536 characters of the composed body, and a body over it fails the checkpoint before anything is written.
+
+A checkpoint composes the body unfolded. When it is over the limit, it folds, stopping at the first stage that fits:
+
+1. **`state`**: the state block's four fenced tables, exactly as the block would hold them, go into the part `state`. The block keeps its other lines (the writer line, `Protocol: 2`, the `Written by larch` line, `Skill steps: none`) and lists the part where the tables were.
+2. **`plan`**: the `plan` block's rows whose Status is `Done`, in table order, go into the part `plan`. The block keeps its unfinished rows, then `Finished steps: <count>, in the part listed below.`, then its part list.
+
+Each checkpoint starts again from the unfolded body, so a body that fits again is written unfolded. The size is measured before anything is posted, with each listing's id written as 20 digits, the longest a forge gives. A body over the limit fully folded is refused with exit 1, `the epic body would be <size> <characters|bytes> with the state tables and finished plan rows folded, over <limit>: the epic is left as it is`, and nothing is posted or written. The checkpoint prints `body <size>/<limit> <characters|bytes> fold <none|state|state+plan>` right after its `checkpoint` line.
+
+A part list has one line per comment, in the block the part came from:
+
+```text
+- part <name> <k>/<n> <comment id> sha256:<64 lowercase hex>
+```
+
+`<k>/<n>` counts the part's comments from 1; the id is the forge's decimal id (a GitLab note's number); the hash is SHA-256 of the comment's payload. A list whose numbers don't run 1 to `n` without a gap, that names a comment twice, or that lists another block's part is refused. A part comment's first line is `<!-- implement-epic:part:<name>:<k>/<n> -->`, then one sentence saying `/implement-epic` keeps part of the epic's state there and the epic lists it, then the payload in a fence longer than any backtick run inside it. The payload is the exact text between the fence lines. A part is cut at whole lines into comments of at most 65,000 bytes each, first line, sentence and fence included, and the payloads of `1/n` to `n/n` joined are the folded text.
+
+**Reading.** One function, `blocks::parts::unfold`, puts the parts back before any protocol-2 reader of the `plan` or `state` block reads: `start-run` (so `next` and the state verbs), `loop-start`'s `steps` line, `draft`, the checkpoint's composition, and `audit-implement-epic collect`. It reads each listed comment by id and checks its payload's hash. A comment that is missing, is no part of that name and number, or doesn't match its hash fails the reader with `the <block> block lists part <name> <k>/<n> in comment <id>, which <is missing|doesn't match its hash>: the state can't be read`; it is never read as an empty table, and the audit reports it as a fault with the state unreadable. The hash is the trust: the body fixes the content, so a part is read whoever wrote it. A protocol-1 reader that meets a folded block meets protocol-2 records and refuses them as such.
+
+**Writing**, under the epic's write lock:
+
+1. Compose unfolded and fold, sized with placeholder ids.
+2. For each comment of the new list, keep the listing of the confirmed body when its name, numbers and hash are the same; otherwise post the comment, read it back by id, and check its hash. A failure stops the checkpoint with the body unchanged; what it posted stays unlisted.
+3. Write the body with the compare-before-write. Only a write that succeeds, or a read-back showing exactly this body, confirms it.
+4. Delete the comments that begin with a part first line, pass the per-session comments' trust rule (write access on GitHub, the run's own account on GitLab), and are not listed by the confirmed body. A failed deletion prints `part <id> left: <why>` and does not fail the checkpoint; the next checkpoint's cleanup tries again. Other comments are never deleted.
+
+The comments a confirmed body lists are never edited or deleted before the next body is confirmed, so after any failure the epic reads as the last checkpoint left it. **Keep the part comments**: deleting or editing a listed one by hand makes the state unreadable. The forge calls behind this are `read_comment` (one comment of the epic by id, with its author) and `delete_comment` (GitHub's issue comment, GitLab's group epic note).
 
 ### Tables
 
@@ -324,6 +356,37 @@ A run limit's `limit <n>` verdict will go ahead of `drain`. Every waiting row st
 
 `land` re-checks `blocked_by` the same way: a step whose `blocked_by` is not free prints the one line `blocked blocked_by <items not free, comma-separated, as written>`, takes no lock, and merges nothing. A blocker can move back between the scheduler's pass and the landing (a revert sets it back to `review`), and the landing is the last point before a merge. Its `merge_after` check frees `x:agreed` items as above.
 
+## Skill steps under protocol 2
+
+A skill step runs another skill whose own agents do the work, one per target (#9205). Under protocol 1, `skill-record`, the hand-back's keys and the checkpoint behave as [section 12](#12-skill-steps-generalized-from-the-sources-release-propagation-step) says, an unknown key included. The `reports` verb is new and works under both. Protocol 2's brief is `references/v2/skill-step.md`, for the step's first agent and for a finish agent (`<step> skill 2` and later).
+
+**Step files.** In the step directory:
+
+- `reports/`: one file per report, `*.md`, written whole under another name and renamed. Its first line is `target: <name>`, `<name>` one token: a repository path, or the skill's own name for a target. The rest is the sub-agent's last message, as it came. A skill that lets its sub-agents write a file is given this directory. When a target has several files, the newest is its report.
+- `reports/relayed/<target>.md`: a report recorded with `--relayed`. `reports/answered/<target>-<k>.md`: a report moved aside with `--answered`, `<k>` the first free number. In these names each `/` of a target is written `%2F`.
+- `reports.md`: the reports, each under `## <target>` and a blank line, after a blank line. The helper is its one writer. A line of `##`, a space and a name opens a block only when the name is a target the step has seen, so a report's own headings stay in its block.
+- `reports.tsv` and, under protocol 2, `handbacks.tsv`: the rows of the timeline's tables, without the `step` column.
+- `waits.log`: each `waiting` line a `reports --wait` ended with.
+
+**`reports --step-dir <dir> [--wait <targets> | --answered <target> | --relayed <target> --file <file>]`.** Lines are tab-separated. The exit status is 0 in every case except a refused call (exit 1): a missing directory, a malformed target, a file that cannot be read or written.
+
+- **Gathering.** Each target's report goes into `reports.md` when it differs from the last report under that heading. Blank lines are ignored when comparing, so a report added by hand is not added twice. Each addition prints `gathered <target>` and adds a row to `reports.tsv`. A file whose first line is not `target: <name>` prints `skipped <file> <why>` and is left alone. With no flag, it gathers once and prints `reported`.
+- **`--wait`** (targets comma-separated, or `none`) gathers every `AWAIT_POLL` seconds for at most `AWAIT_SECONDS`. It ends `reported` once each named target has a report in `reports/` (one not yet answered), or `waiting <targets still without one>` (space-separated), and its caller runs it again.
+- **`--answered <target>`**, run before the agent answers a sub-agent that waits on it, gathers, then moves that target's report aside and prints `answered <target> <file or ->`. A later wait for that target takes only the sub-agent's next report.
+- **`--relayed <target> --file <file>`** records a report that reached the top session after its parent ended. The loop driver sends it verbatim to the session agent, which writes it to `<dir>/relayed.md` and runs this. A file without a `target:` first line gets one; a file for another target is refused. It writes the report into `reports/relayed/` and prints `recorded <target>`, or writes nothing and prints `kept <target>` when that target already has a report waiting, or when the file (blank lines aside) matches a report in `reports.md` or `reports/answered/`. It gathers nothing itself.
+- **A target that never reports.** The finish agent runs `reports --wait` until it prints `reported`. Once 48 `waiting` lines have named a target (about two hours), it writes `target: <name>` and `state: stopped: no report` to `<dir>/no-report.md`, records it with `--relayed`, and lists `<name>: no report` under the hand-back's `stopped`. The target then has its block in `reports.md`, and no later agent starts it again.
+
+**Optional fields.** The hand-back may add `targets: <n>` and `follow-ups: <issue>=<kind>[,<issue>=<kind>...] | none`. A report may carry `fix: yes | no` and `follow-up: <issue> <kind>` lines anywhere after its first. `<kind>` is `[a-z][a-z0-9-]*`, the skill's own word for why it filed the issue; larch keeps no list of kinds. Each field is optional. In a hand-back an unknown key, or a malformed value of a known one, is refused; in a report a line of another form is part of its text.
+
+**What `skill-record` reads.** It reads every PR of the hand-back's `merged` and `waiting` from the forge (`read_change`: GitHub's `merged` and `closed` flags; GitLab's `merged`, `opened`, `closed` and `locked`, where `locked`, a merge GitLab is still carrying out, reads as open on every protocol). It sets the step's `mr` to those PRs in hand-back order and its `head` to their states, each `merged`, `open` or `closed`, and prints `mr <PR> <state> <URL>` for each. A PR whose state can't be read gets `-` in `head`, is treated as open, and prints `mr <PR> - <why>`. Each PR `open` or `-` gets an approval row holding the step and the later steps in its project, as a waiting PR does. `next` is `wait` while any PR is `open` or `-`, and the step stays `doing`, so the scheduler frees each project as its PRs merge; it is `close` once every PR is merged or closed, and the step is `merged`. `stopped` and `finish` are unchanged.
+
+**The timeline tables.** At each checkpoint the session's `timeline` comment gains, after the `### run` and `### <step>` logs, a `### skill steps` section with two fenced TSV tables, `handbacks.tsv` and `reports.tsv`, read by column name: one row per hand-back `skill-record` recorded in this session, and one per report gathered. Their columns, in order:
+
+- `handbacks.tsv`: `step agent finished targets merged waiting stopped issues waiting_for follow_ups`;
+- `reports.tsv`: `step target report fix follow_ups`.
+
+`agent` is the agent's description (`<step> skill`, `<step> skill 2`, from the step's newest skill brief). `report` is `gathered`, `relayed` or `none` (a target that never reported). `follow_ups` is the `<issue>=<kind>` list. A field not given is `-`; a list given empty is `none`. Cells are one line, with no tab and no `|`. The tables are part of the comment and go through its size and continuation rules. A session with no such rows writes no section.
+
 ## Child issues and the epic's end
 
 Under protocol 2 (#9167), `step`, `checkpoint`, `sync`, and `finish` change as below. Under protocol 1 they take, print, and decide what they did before, and `done` is an unknown operation.
@@ -337,6 +400,25 @@ Under protocol 2 (#9167), `step`, `checkpoint`, `sync`, and `finish` change as b
 - **The child limit.** `RunForge::add_child` refuses an epic at the forge's limit of children with `FailureKind::ChildLimit`. GitHub allows 100 sub-issues: its binding reads the parent after a refused add and gives the child limit when its `sub_issues_summary.total` is 100 or more. GitLab has no such limit and never gives it. When a found row's issue is refused that way, the sync sets its `adopt` to `no: child limit`, posts `Filed during this run and not a child: the epic is at the forge's limit of children. <issue>` on the epic under the marker line `<!-- implement-epic:unadopted:<issue> -->` unless a comment of the run's account carries it, prints `differs <step> <issue> not adopted: child limit`, and asks nothing. Each later sync prints `unadopted <issue> child limit` and tries no add. Any other refusal, and a plan step's issue refused for the limit, keep `adopt` at `-` and ask as before, so the add is tried again.
 - **`finish`.** With anything open it prints, one per line, `open step <step> <state>` for each step neither `done` nor `dropped`, `open child <issue> <status>` for each open child, and `open waiting <kind> <ref> <holds>` for each waiting row, then exits 1 and closes nothing, whether or not the epic is closed already. With nothing open it prints `closed <epic>`, or `already-closed <epic>` for an epic closed already, then writes the summary.
 - **The continuation.** A checkpoint that reads the epic closed drops the continuation block and prints `continuation dropped`, with or without `--epic-closed`.
+
+## What a run finds under protocol 2
+
+Under protocol 2 (#9206), `found` takes, checks, prints and writes what follows. Under protocol 1 it takes, prints and decides what [section 14](#14-what-a-run-finds) says (`--bug-of` optional, `found.tsv` as `issue step bug_of`, a failed adoption a question row), and refuses the options below that protocol 1 lacks.
+
+```text
+found --run <run> --kind bug|work|person --step <found in | -> --project <project>
+      --title <title> --body-file <file> --against <step | none>
+      [--labels <a,b>] [--name <step>] [--blocked-by <list>] [--merge-after <list>]
+      [--issue <number>] [--holds <list>]
+```
+
+- **Arguments.** `--against` is required: the merged step this is a bug of (a finding that step's own review left for later counts too), or `none` for a bug of no merged step, work the run left, a part of a split, or what was there before the run. A step it names must be a step of the table, and so must `--step` unless it is `-`. `--bug-of` is refused. `--labels` are a new issue's labels, with `bug` added once for `--kind bug`; a comment changes no label. `--blocked-by` and `--merge-after` are comma lists of steps, each may be `<step>:agreed`. `--name` names the new step; without it the name is `b<n>`, `w<n>` or `p<n>`, with `-2`, `-3` and so on after a clash. `--issue` comments on that issue of `--project`, which must be open and titled exactly `--title`; no title search is made. `--holds` names the steps a person step holds.
+- **Checks before anything is filed.** Each refusal exits 1 and files nothing: a missing or malformed `--against`; a value with a tab, a `|` or a line break; a `--blocked-by` or `--merge-after` item that, `:agreed` removed, is no step; a new step the table would refuse (as every change is checked); and a `--name` that is already a step. The one exception is a retry: when that step's issue is in `--project`, open, and titled exactly `--title`, read from the forge, the comment goes on that issue alone, never on an older open issue with the same title.
+- **Filing.** Without `--issue` or a retry, an open issue of `--project` titled exactly `--title` gets the body as a comment; otherwise a new issue is filed with the labels.
+- **The step.** When a step already works the issue, none is added. Otherwise the new step goes first in the table: kind `issue`, or `person` for `--kind person`, state `todo`, with the given `blocked_by` and `merge_after`. A person step goes on the waiting list holding `--holds`.
+- **The found row.** The issue is listed once, as `issue found_in against filed adopt`: `found_in` is `--step`, `against` the step or `none`, `filed` the UTC date of the call (`YYYY-MM-DD`), and `adopt` `-`. A second call for the same issue adds no row.
+- **Adoption.** `found` makes the issue a child of the epic. A refusal of kind `FailureKind::ChildLimit` is handled as child sync handles it (see [Child issues and the epic's end](#child-issues-and-the-epics-end)): `adopt` becomes `no: child limit` and the epic gets its one marked comment, so child sync never tries that issue again. Such a refusal of an issue already among the epic's children counts as adoption and marks nothing, since a forge may refuse to add a child twice. Any other failure, a timeout included, leaves `adopt` at `-` and asks nothing; child sync tries again at the next checkpoint. An adoption that succeeds resets an earlier `no: child limit` to `-`. `found` never sets `adopt` from a failure's text; only the kind `ChildLimit` sets it. Both fake forges can be scripted to refuse with any kind (`FakeRunForge::script_refusal`).
+- **Output**, tab-separated and in order: `filed <issue> <URL>` or `commented <issue> <URL>` (the comment's anchor on the issue's page); `added <step>` or `already <step> <state>`; then `adopt <issue> no: child limit` or `differs <found in> <issue> not adopted: <why>` when adoption failed. The exit status is 0 once the issue is filed, even when adoption failed.
 
 ## Timeline
 
@@ -375,7 +457,7 @@ A step's `log.md` (and the run's own) is the only record of what happened inside
 | a push | `pushed <sha>: <what>` | the owner, at each commit it pushes |
 | a check run | `ran <target>: <result>` | the owner, at each local check |
 | a context reading | `context <go-on\|fixer\|hand-back> <tokens> <requests>: <description>` | `context` with a run and a step |
-| a successor's reason | `own <n>: <reason>`, `<n>` the new owner's number, `<reason>` starting with `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other` | `brief` when given a `why=` |
+| a successor's reason | `own <n>: <reason>`, `<n>` the new owner's number, `<reason>` starting with `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other` | `brief` when given a `--why` |
 | a lock request | `landing: asks for the lock of <project> as <owner\|reformat\|driver>, asked <time>, process <pid>` | `land` |
 | a lock wait | `landing: waits for the lock of <project>, held by <step> of <epic>`, and every 300 s `landing: still waits for the lock of <project>, held by <step> of <epic>, after <n>s` | `land` |
 | a lock taken | `landing: takes the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s` | `land` |
@@ -388,7 +470,7 @@ In a `rows:` note each path is percent-encoded (`%` as `%25`, space `%20`, tab `
 
 **Today's writers under protocol 2.** `land` writes its CI wait as `wait: <PR> <head>` (protocol 1: `CI on <PR> <head>`) and its wait for a project's lock as the lock-wait notes (protocol 1: `wait: landing lock held by <pid> <step> of <epic>` every 300 s), so a `wait` line always means CI and a reader can time a pipeline from it. Its `merged` line is `<PR> <merge commit>` under both. The other writers of these forms use the module as they arrive.
 
-**The timeline comment.** Each checkpoint copies the run's log under `### run` and every step's log under `### <step>`, without filtering: a line not of the line's form (one written by hand) is copied as is, and a reader reports it as a fault. A heading of more than one word (no step name holds a space) opens a section of another kind, such as `### skill steps` with its fenced tables; the timeline reader passes over its lines to the next heading, and the section's own reader reads it.
+**The timeline comment.** Each checkpoint copies the run's log under `### run` and every step's log under `### <step>`, without filtering: a line not of the line's form (one written by hand) is copied as is, and a reader reports it as a fault. A heading of more than one word (no step name holds a space) opens a section of another kind, such as `### skill steps` with its fenced tables ([Skill steps under protocol 2](#skill-steps-under-protocol-2)); the timeline reader passes over its lines to the next heading, and the section's own reader, `SkillSteps::parse` in `implement_epic::reports`, reads it.
 
 ## Same change
 
@@ -433,9 +515,29 @@ These calls and rules exist for protocol 2's landing (#9138), which wires them i
 - **Commands from issue text** (question 4): reformat and chore blocks stay behind the write-access guard above.
 - **A companion audit skill** (question 5): built as [`/audit-implement-epic`](skills.md#audit-implement-epic) (#9128). It reads every session's `timeline`, `anomalies`, and `costs` comments under the same trust rule, reports each session and the patterns across sessions, and proposes changes to this skill.
 
+## Context tiers and the next phase
+
+Under protocol 2 (#9170) a step owner's context is read against two limits. Under protocol 1, `context` and `brief` behave as version 58's, and neither limit is read, so a malformed one fails no protocol-1 verb.
+
+- **The reading.** The context is the last request's input plus cache read plus cache write tokens. A step owner (description `<step> own` or `<step> own <k>`, `k` a whole number) reads `go-on` below `FIXER_CONTEXT`, `fixer` at it or over, and `hand-back` at `HANDBACK_CONTEXT` or over. Any other description keeps the two verdicts against `CONTEXT`, and `--driver` is unchanged. A fixer limit not below the hand-back limit, or a value that is not a whole number above 0, is refused.
+- **`context --run <run> --step <step>`** measures the step's owner with no description given: among the agents of the run's transcript described `<step> own` or `<step> own <k>`, the newest by its first request. When the transcript holds the run's own session agent (the newest described `session <n>`, `<n>` from `<run>/session`, the agent `checkpoint` measures), only the agents it started count, so an earlier session's owner of the same step is never read. It prints `<verdict> <tokens> <requests> <description>` and logs the step's note `context <verdict> <tokens> <requests>: <description>`. With no owner it exits 1, `no owner of step <step> in this session`. `--description` stays accepted and prints `<verdict> <tokens> <requests>`, logging nothing. Under protocol 1, `--step` is refused.
+- **`wait --run <run> --step <step> --job <name>`** is the owner's foreground wait. It runs one `bgjob wait --step <name>` with the step directory as its tmpdir and `AWAIT_SECONDS` as its limit, and prints its output and exit code unchanged. At the job's first wait it first prints `context <verdict> <tokens> <requests> <description>`, logged as `context --step` logs it, and keeps it in `<step dir>/<name>.context`, so no later wait of that job prints it again. A reading that fails prints `context unread: <why>`, and the wait goes on. Under protocol 1 it is refused.
+- **When the owner reads.** It calls `context --step` after each commit it pushes while implementing, before it logs the risk, before each triage, and before each round's fix, and it reads the free line at each wait, acting on it once the call or wait in hand has finished. At `hand-back` it finishes the call or fix in hand (files written and posted, commits pushed, the PR's **What is left** current) and hands back `more` with `next:`. The `context hand-back` note is the record of why; the owner logs no other note whose text starts with the word `context`.
+- **The next phase.** A `more` hand-back names the phase its successor starts at: `implement <the part of the implementation left>`, `first review`, `round <n> triage`, `round <n> fix` or `round <n> check`. Each but `implement` may carry advice after a space, `(<advice>)`, or after a colon, `: <advice>`: the phase ends at whichever separator comes first, the advice is not blank, and the parenthesis must close. `implement`'s text is taken whole. A round is digits above 0 once leading zeros are dropped, kept without them (`round 03 fix` is `round 3 fix`). Anything else is no phase.
+- **The `next-phase` file.** When a hand-back is recorded (its `next:` key comes with #9172), a `more` with a phase writes `<step dir>/next-phase`, the phase on line 1 and the advice, if any, on line 2; any other hand-back removes it.
+- **The successor's start line.** `brief --role owner --why more` with a `next-phase` file writes `{{start_line}}` from it, and refuses a `--set start_line`. With `--why stale` the file counts only when it is newer than every other owner's brief in the step directory. `<PRs>` and `<heads>` are the step's row's, `<dir>` its step directory:
+  - `implement`: `Your predecessor handed back more while implementing, with this left: <text>. Go on from its work: in a clone at the branches of PR <PRs> (clone --prs), its description's What is left and git log read first; implement what is left.` With no PR recorded, the second sentence is `Go on from its work: look on the forge for an open PR of the issue and its branch, and go on at that branch, its What is left and git log read first; with none, as for a new step.`
+  - `first review`: `Your predecessor handed back more with the implementation done, before the first review: PR <PRs> at <heads> is ready. Wait for its CI where your log has no green CI line for that head, set its risk where your log has no risk line, then the first review.`
+  - `round <n> triage`: `The step is in review, at round <n>, its triage next, from its first missing file: a missing reviewer's findings first (only the missing reviewers' calls): your predecessor handed back more there. Its files are in <dir>, PR <PRs> at <heads>.`
+  - `round <n> fix`: as triage, its middle `its fix next, on <dir>/findings-<n>.md: a fix pushed with no answers file is answered from the branch's commits; then its answers and its CI, then the check still due: this round's for a review's or a check's findings; for a red CI round, which has no check of its own, the last other round's, or with none the first review; after agreement, a red CI's or a conflict's round gets its one check`.
+  - `round <n> check`: as triage, its middle `its check next, of the fixes answered in <dir>/answers-<n>.md: its CI at that head where your log has no green CI line for it, then the check`.
+
+  Then, after a space, `Its advice: <advice>` where there is advice. Without a `next-phase` file the start line comes from the step's state, as under protocol 1, except that an agreed step that went red or into conflict names its round's fix rather than a fixer.
+- **Reasons.** `--why` is `<word>[ <free words>]`, the word one of `more stale stuck answered conflict red session other`; a word followed by a colon is refused with `write the word alone: --why <word> <rest>`. A reason is required when the owner has a predecessor: a step past `todo`, another owner's brief in the step directory, or a log line other than the operator's `ask` and `answer`. It is logged whole as the note `own <n>: <reason>`. A first owner with no reason logs no `own` note. The owner's number is one more than the highest that the step's `own` lines, its `own` notes, and its owner briefs (`brief-own.md` is 1, `brief-own-<n>.md` is `n`) record.
+
 ## Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`, `skill-record`. Watching and cost: `watch`, `context`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `split`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `clone`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `price`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `continuation`, `finish`. Loop: `loop-start`, `loop-end`, `loop-answer`. Conflicts: `rows`. Reviewers: `reviewers`, `panel`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left; 4 the session cannot be priced; 5 an owner is late.
 

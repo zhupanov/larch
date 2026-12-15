@@ -91,6 +91,24 @@ fn status_failure(status: u16, body: &Value, route: &str) -> Failure {
     failure(kind, format!("{route} returned {status}: {message}"))
 }
 
+/// An issue comment as read: its id, author, and the author's trust.
+fn comment_view(comment: &Value) -> Comment {
+    Comment {
+        id: comment
+            .get("id")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .to_string(),
+        author: comment
+            .pointer("/user/login")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        trusted: TRUSTED_ASSOCIATIONS.contains(&text(comment, "author_association").as_str()),
+        body: text(comment, "body"),
+    }
+}
+
 /// Split `owner/repo#n` (or `owner/repo`) into a repository and a number.
 fn parts(reference: &str) -> Result<(GitHubRepositoryRef, u64), Failure> {
     let (project, number) = reference_parts(reference, '#').ok_or_else(|| {
@@ -1271,24 +1289,7 @@ impl GitHubRunForge<'_> {
                 None,
             )
             .await?;
-        Ok(comments
-            .iter()
-            .map(|comment| Comment {
-                id: comment
-                    .get("id")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-                    .to_string(),
-                author: comment
-                    .pointer("/user/login")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                trusted: TRUSTED_ASSOCIATIONS
-                    .contains(&text(comment, "author_association").as_str()),
-                body: text(comment, "body"),
-            })
-            .collect())
+        Ok(comments.iter().map(comment_view).collect())
     }
 
     async fn post_comment(&self, target: &str, body: &str) -> Result<String, Failure> {
@@ -1318,6 +1319,37 @@ impl GitHubRunForge<'_> {
             .await
             .map(|_| ())
             .map_err(|error| failure(FailureKind::Rejected, error.to_string()))
+    }
+
+    async fn read_comment(&self, target: &str, id: &str) -> Result<Option<Comment>, Failure> {
+        let (repository, number) = parts(target)?;
+        let id = id
+            .parse::<u64>()
+            .map_err(|_| failure(FailureKind::Rejected, "comment id"))?;
+        match self
+            .get(&route(&repository, &format!("issues/comments/{id}")))
+            .await
+        {
+            Ok(comment) => Ok(text(&comment, "issue_url")
+                .ends_with(&format!("/issues/{number}"))
+                .then(|| comment_view(&comment))),
+            Err(refusal) if refusal.kind == FailureKind::NotFound => Ok(None),
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    async fn delete_comment(&self, target: &str, id: &str) -> Result<(), Failure> {
+        let (repository, _) = parts(target)?;
+        let id = id
+            .parse::<u64>()
+            .map_err(|_| failure(FailureKind::Rejected, "comment id"))?;
+        self.json(
+            Method::Delete,
+            &route(&repository, &format!("issues/comments/{id}")),
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn read_change(&self, change: &str) -> Result<ChangeRequest, Failure> {

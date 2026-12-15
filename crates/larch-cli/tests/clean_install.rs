@@ -1651,6 +1651,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "skill-record",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-reports",
+        "implement-epic",
+        "reports",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-watch",
         "implement-epic",
         "watch",
@@ -1674,6 +1679,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-context",
         "implement-epic",
         "context",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-wait",
+        "implement-epic",
+        "wait",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-price",

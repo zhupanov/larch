@@ -384,6 +384,10 @@ pub fn start_loop(
             if !open {
                 return Err(format!("{} is closed: there is no run to start", site.epic));
             }
+            // Every reader of the state or plan block puts the parts back.
+            let body = with_forge(site.epic, async |forge, _| {
+                blocks::parts::unfold(forge, site.epic, &body).await
+            })?;
             let two = Two {
                 dir: &dir,
                 new_loop,

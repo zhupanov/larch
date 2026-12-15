@@ -6480,6 +6480,15 @@ clean_install_test = "clean-install-implement-epic-panel"
 
 [[commands]]
 domain = "implement-epic"
+verb = "reports"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9205
+migration_issue = 9205
+clean_install_test = "clean-install-implement-epic-reports"
+
+[[commands]]
+domain = "implement-epic"
 verb = "post-merge"
 machine_stdout = false
 owner = "rust"
@@ -6576,6 +6585,15 @@ owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-context"
+
+[[commands]]
+domain = "implement-epic"
+verb = "wait"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9170
+migration_issue = 9170
+clean_install_test = "clean-install-implement-epic-wait"
 
 [[commands]]
 domain = "implement-epic"
@@ -7102,6 +7120,11 @@ rust = ["fluff-analysis analyze"]
 path = "skills/implement-epic/SKILL.md"
 kind = "skill"
 rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-start"]
+
+[[callers]]
+path = "skills/implement-epic/references/v2/skill-step.md"
+kind = "skill"
+rust = ["implement-epic reports"]
 
 [[callers]]
 path = "skills/implement/SKILL.md"
