@@ -230,9 +230,12 @@ fn numbered_heading(line: &str) -> Option<u32> {
 
 /// Whether a findings file is in its form.
 ///
-/// Its `## ` headings are numbered `## <i>. blocking: …` or `## <i>. not blocking: …` from 1 in order, or it
-/// has none and nothing but `key: value` preamble lines (a round with nothing
-/// to list).
+/// Its `## ` headings are numbered `## <i>. blocking: …` or
+/// `## <i>. not blocking: …` from 1 in order. A file with no heading lists
+/// nothing (an empty file, or a check's `settled:` and `later:` lines): it is
+/// in form only when each non-blank line is a `key: value` line whose key is
+/// a lowercase letter, then lowercase letters, digits, `_` or `-`, so free
+/// text never passes for a round with nothing to list.
 #[must_use]
 pub fn findings_in_form(text: &str) -> bool {
     let mut expected = 1;
@@ -246,11 +249,20 @@ pub fn findings_in_form(text: &str) -> bool {
         || text
             .lines()
             .filter(|line| !line.trim().is_empty())
-            .all(|line| {
-                line.split_once(':').is_some_and(|(key, _)| {
-                    !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_lowercase())
-                })
+            .all(is_key_line)
+}
+
+/// `<key>: <value>` or `<key>:` with a key of `[a-z][a-z0-9_-]*`.
+fn is_key_line(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(key, value)| {
+        key.bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_lowercase())
+            && key.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
             })
+            && (value.is_empty() || value.starts_with(' '))
+    })
 }
 
 /// Whether a session file is in its form: a first line holding a session id.
@@ -338,6 +350,76 @@ pub fn is_marker_vote(text: &str) -> bool {
         first = lines.next();
     }
     first.is_some_and(|line| line.starts_with("none: ") && line.len() > 6) && lines.next().is_none()
+}
+
+/// Whether `name` is a vote file: `vote-<n>-<k>-<party>.md`.
+#[must_use]
+pub fn is_vote(name: &str) -> bool {
+    matches!(discuss_or_vote(name), Some(("vote", _, _)))
+}
+
+/// Whether `name` is a Codex thread's total:
+/// `usage-<role>-<round>-codex-<attempt>[-for-<reviewer>]-<digest>.md`.
+#[must_use]
+pub fn is_codex_total(name: &str) -> bool {
+    name.starts_with("usage-") && name.contains("-codex-") && is_round_file_name(name)
+}
+
+/// Whether `name` is one reviewer's or party's file, which `round-adopt`
+/// settles: `findings-<n>-<reviewer>.md`, `vote-*.md`, or `session-*.md`.
+#[must_use]
+pub fn is_adoptable(name: &str) -> bool {
+    if !is_round_file_name(name) {
+        return false;
+    }
+    let reviewer_findings = name
+        .strip_suffix(".md")
+        .and_then(|stem| stem.strip_prefix("findings-"))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(number, reviewer)| {
+            !number.is_empty()
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && !reviewer.is_empty()
+        });
+    reviewer_findings || is_vote(name) || name.starts_with("session-")
+}
+
+/// Whether a round after `round` was reserved or written among `names`: a
+/// late call of `round` then writes nothing.
+#[must_use]
+pub fn later_round<'a>(names: impl IntoIterator<Item = &'a str>, round: u32) -> bool {
+    names
+        .into_iter()
+        .filter_map(round_of_any)
+        .any(|other| other > round)
+}
+
+/// The line a protocol-2 round file's comment says what it is with.
+#[must_use]
+pub fn describe(name: &str) -> String {
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    let words: Vec<&str> = stem.split('-').collect();
+    match words.as_slice() {
+        ["findings", n] => format!("Findings of round {n}"),
+        ["findings", n, reviewer @ ..] => {
+            format!("Findings of round {n} by {}", reviewer.join("-"))
+        }
+        ["triage", n] => format!("Triage of round {n}"),
+        ["discuss", n, thread] => format!("Discussion {thread} of round {n}"),
+        ["vote", n, thread, party @ ..] => {
+            format!(
+                "Vote of {} on discussion {thread} of round {n}",
+                party.join("-")
+            )
+        }
+        ["answers", n] => format!("Answers of round {n}"),
+        ["decided", n] => format!("Findings decided alone at round {n}"),
+        ["after", m] => format!("The check after agreement, round {m}"),
+        ["exhausted", m] => format!("No reviewer could check after agreement, round {m}"),
+        ["session", rest @ ..] => format!("Reviewer session {}", rest.join("-")),
+        ["usage", ..] => "A Codex thread's total".to_owned(),
+        _ => format!("Round file {name}"),
+    }
 }
 
 /// A comment with its id, as protocol 2 reads it.
@@ -613,11 +695,40 @@ mod tests {
     }
 
     #[test]
+    fn names_say_what_they_are() {
+        assert_eq!(describe("findings-3.md"), "Findings of round 3");
+        assert_eq!(
+            describe("findings-2-codex.md"),
+            "Findings of round 2 by codex"
+        );
+        assert_eq!(
+            describe("vote-4-1-claude-b.md"),
+            "Vote of claude-b on discussion 1 of round 4"
+        );
+        assert_eq!(describe("odd.md"), "Round file odd.md");
+        assert!(is_adoptable("findings-2-codex.md"));
+        assert!(is_adoptable("vote-2-1-codex.md"));
+        assert!(is_adoptable("session-codex-2.md"));
+        assert!(!is_adoptable("findings-2.md"));
+        assert!(!is_adoptable("triage-2.md"));
+        assert!(is_codex_total("usage-reviewer-2-codex-1-ab12.md"));
+        assert!(!is_codex_total("usage-reviewer-2-claude-1-ab12.md"));
+        assert!(later_round(["findings-2.md", "round-3"], 2));
+        assert!(!later_round(["findings-2-codex.md", "session-codex.md"], 2));
+    }
+
+    #[test]
     fn forms_and_markers() {
         assert!(findings_in_form(
             "## 1. blocking: a\nx\n## 2. not blocking: b\n"
         ));
         assert!(findings_in_form(""));
+        assert!(findings_in_form(
+            "settled: 1,2\nlater: none\nafter-check:\n"
+        ));
+        assert!(!findings_in_form("No findings.\n"));
+        assert!(!findings_in_form("Settled: 1\n"));
+        assert!(!findings_in_form("note:x\n"));
         assert!(!findings_in_form("## 2. blocking: a\n"));
         assert!(!findings_in_form("## Findings\n"));
         assert!(session_in_form("019ae1c2-session\n"));

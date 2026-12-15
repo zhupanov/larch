@@ -3,7 +3,7 @@
 //! the default, and a malformed value is refused rather than guessed.
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 15] = [
+pub const SETTINGS: [(&str, &str); 16] = [
     ("AGENTS", "12"),
     ("TRIPWIRE", "20"),
     ("TRIPWIRE_STEPS", "3"),
@@ -19,6 +19,7 @@ pub const SETTINGS: [(&str, &str); 15] = [
     ("PROTOCOL", "1"),
     ("LOOP_PID", "-"),
     ("PRICES", "-"),
+    ("ROUND_LOCK_SECONDS", "60"),
 ];
 
 /// The environment prefix of every setting.
@@ -221,6 +222,27 @@ pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, S
         })
 }
 
+/// How long a protocol-2 round command waits for a step's round lock, in
+/// seconds: `ROUND_LOCK_SECONDS`, unset or blank meaning 60; `0` tries once.
+///
+/// Kept apart from [`Settings`] because only the round commands read it.
+///
+/// # Errors
+/// Refuses anything but a number of seconds, 0 or more.
+pub fn round_lock_seconds_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<f64, String> {
+    lookup(&format!("{ENV_PREFIX}ROUND_LOCK_SECONDS"))
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .map_or(Ok(60.0), |text| {
+            text.parse::<f64>()
+                .ok()
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0 && *seconds <= 86_400.0)
+                .ok_or_else(|| {
+                    format!("{ENV_PREFIX}ROUND_LOCK_SECONDS must be a number of seconds, 0 or more")
+                })
+        })
+}
+
 /// The loop's process from `LOOP_PID`: `None` when unset or blank, so larch
 /// finds it itself.
 ///
@@ -297,7 +319,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 15);
+        assert_eq!(SETTINGS.len(), 16);
     }
 
     #[test]
@@ -374,6 +396,25 @@ mod tests {
             Settings::from_lookup(lookup(&[("LOOP_PID", "x")])),
             Ok(Settings::default())
         );
+    }
+
+    #[test]
+    fn round_lock_seconds_take_a_number_of_seconds() {
+        assert_eq!(round_lock_seconds_setting(lookup(&[])), Ok(60.0));
+        assert_eq!(
+            round_lock_seconds_setting(lookup(&[("ROUND_LOCK_SECONDS", "0.2")])),
+            Ok(0.2)
+        );
+        assert_eq!(
+            round_lock_seconds_setting(lookup(&[("ROUND_LOCK_SECONDS", "0")])),
+            Ok(0.0)
+        );
+        for value in ["x", "-1", "inf", "NaN"] {
+            assert!(
+                round_lock_seconds_setting(lookup(&[("ROUND_LOCK_SECONDS", value)])).is_err(),
+                "{value}"
+            );
+        }
     }
 
     #[test]
