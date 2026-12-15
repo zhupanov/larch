@@ -108,6 +108,15 @@ fn run(request: &PanelCall<'_>, cancellation: &Cancellation) -> (PanelCallResult
     (result, started.elapsed())
 }
 
+/// The lines a fake wrote to `file`.
+fn lines(file: &Path) -> Vec<String> {
+    fs::read_to_string(file)
+        .expect("recorded")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 fn wait_gone(pid_file: &Path) -> bool {
     for _ in 0..50 {
         if !alive(pid_file) {
@@ -381,6 +390,165 @@ fn a_failed_codex_first_call_says_why() {
             status: Some(1),
             detail: "The model gpt-5.5 does not exist or you do not have access".to_owned(),
         }
+    );
+}
+
+const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+
+/// A fake `claude` that records its argv, standard input and working
+/// directory, then runs `then`.
+fn fake_claude(dir: &Path, then: &str) {
+    let body = format!(
+        "printf '%s\\n' \"$@\" > {argv}\ncat > {stdin}\npwd -P > {cwd}\n{then}",
+        argv = dir.join("argv").display(),
+        stdin = dir.join("stdin").display(),
+        cwd = dir.join("cwd").display(),
+    );
+    fake(&dir.join("bin"), "claude", &body);
+}
+
+fn claude_result(session: &str) -> String {
+    format!(
+        r#"echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{session}","usage":{{"input_tokens":5,"cache_read_input_tokens":7,"cache_creation_input_tokens":4,"cache_creation":{{"ephemeral_1h_input_tokens":3}},"output_tokens":2}}}}'"#
+    )
+}
+
+fn claude_call(dir: &Path, session: Option<&VendorSessionHandle>) -> PanelCallResult {
+    call_with(
+        dir,
+        Cli::Opus,
+        None,
+        session,
+        &limits("30", "0.2"),
+        &Cancellation::new(),
+    )
+    .0
+}
+
+#[test]
+fn an_opus_first_call_reads_its_prompt_and_reports_its_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_claude(&dir, &claude_result(CLAUDE_SESSION));
+    let result = claude_call(&dir, None);
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert_eq!(result.answer, "the answer");
+    assert_eq!(result.session_id.as_deref(), Some(CLAUDE_SESSION));
+    assert_eq!(
+        result.usage,
+        PanelUsage {
+            input: 5,
+            cache_read: 7,
+            cache_write: 4,
+            cache_write_1h: 3,
+            output: 2,
+            reasoning: 0,
+        }
+    );
+    let workdir = dir.display().to_string();
+    assert_eq!(
+        lines(&dir.join("argv")),
+        [
+            "-p",
+            "--output-format",
+            "json",
+            "--model",
+            "claude-opus-4-7",
+            "--effort",
+            "high",
+            "--restricted",
+            "--strict-mcp-config",
+            "--tools",
+            "Read,Grep,Glob",
+            "--permission-mode",
+            "dontAsk",
+            "--add-dir",
+            &workdir,
+        ]
+    );
+    assert_eq!(fs::read_to_string(dir.join("stdin")).expect("stdin"), "review");
+    assert_eq!(lines(&dir.join("cwd")), [workdir]);
+}
+
+#[test]
+fn an_opus_resume_that_reports_another_session_is_other_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_claude(&dir, &claude_result("5f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b"));
+    let session = VendorSessionHandle::create("claude", CLAUDE_SESSION).expect("session");
+    let result = claude_call(&dir, Some(&session));
+    assert_eq!(result.outcome, Outcome::OtherSession, "{result:?}");
+    assert_eq!(lines(&dir.join("argv"))[15..], ["--resume", CLAUDE_SESSION]);
+}
+
+#[test]
+fn an_opus_resume_of_a_missing_conversation_is_session_lost() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_claude(
+        &dir,
+        &format!("echo 'No conversation found with session ID: {CLAUDE_SESSION}' >&2\nexit 1"),
+    );
+    let session = VendorSessionHandle::create("claude", CLAUDE_SESSION).expect("session");
+    let result = claude_call(&dir, Some(&session));
+    assert_eq!(result.outcome, Outcome::SessionLost, "{result:?}");
+    assert!(result.outcome.starts_new_session());
+}
+
+#[test]
+fn an_opus_call_that_reports_no_usable_session_is_no_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_claude(&dir, &claude_result("not-a-uuid"));
+    let first = claude_call(&dir, None);
+    assert_eq!(first.outcome, Outcome::NoSession, "{first:?}");
+    let session = VendorSessionHandle::create("claude", CLAUDE_SESSION).expect("session");
+    let resumed = claude_call(&dir, Some(&session));
+    assert_eq!(resumed.outcome, Outcome::NoSession, "{resumed:?}");
+}
+
+#[test]
+fn a_codex_call_with_no_effort_passes_no_effort_flag() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_codex_answer(&dir, THREAD);
+    let body = fs::read_to_string(dir.join("bin/codex")).expect("fake");
+    let recorded = body.replacen(
+        "#!/bin/sh\n",
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", dir.join("argv").display()),
+        1,
+    );
+    fs::write(dir.join("bin/codex"), recorded).expect("record argv");
+    let (result, _elapsed) = call_with(
+        &dir,
+        Cli::Codex,
+        Some("-"),
+        None,
+        &limits("30", "0.2"),
+        &Cancellation::new(),
+    );
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    let workdir = dir.display().to_string();
+    let trust = format!("projects.\"{workdir}\".trust_level=\"trusted\"");
+    let last = dir.join("out/last-message.txt").display().to_string();
+    assert_eq!(
+        lines(&dir.join("argv")),
+        [
+            "exec",
+            "--sandbox",
+            "read-only",
+            "-C",
+            &workdir,
+            "-m",
+            "gpt-5.5",
+            "-c",
+            &trust,
+            "--output-last-message",
+            &last,
+            "--json",
+            "--",
+            "-",
+        ]
     );
 }
 

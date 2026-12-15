@@ -165,15 +165,22 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         error_text: &error_text,
         runner_error: ran.failed.as_deref(),
     });
-    result.outcome = if outcome == Outcome::Answered {
+    // Claude handles are UUIDs: an id that is not one could never be resumed.
+    let unusable_id = matches!(call.cli, Cli::Opus | Cli::Fable)
+        && reported
+            .as_deref()
+            .is_some_and(|id| VendorSessionHandle::create("claude", id).is_err());
+    result.outcome = if outcome != Outcome::Answered {
+        outcome
+    } else if unusable_id {
+        Outcome::NoSession
+    } else {
         let expected = if call.cli == Cli::Cursor {
             result.session_id.clone()
         } else {
             resumed_id
         };
         check_session(expected.as_deref(), reported.as_deref()).unwrap_or(Outcome::Answered)
-    } else {
-        outcome
     };
     if result.outcome == Outcome::Answered && call.cli != Cli::Cursor {
         result.session_id = reported;
