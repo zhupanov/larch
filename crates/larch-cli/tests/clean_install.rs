@@ -1516,6 +1516,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "split",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-split-start",
+        "implement-epic",
+        "split-start",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-step",
         "implement-epic",
         "step",
@@ -1554,6 +1559,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-record",
         "implement-epic",
         "record",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-stop-jobs",
+        "implement-epic",
+        "stop-jobs",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-check-worker",

@@ -497,9 +497,10 @@ pub use process_identity::{
     probe_process_identity, read_identity_record, read_process_identity,
     read_stable_process_identity, result_env_has_step3_status, teardown_loop_identity,
     teardown_step5_loop_identity, terminate_validated_process_group,
-    terminate_validated_process_group_and_confirm, terminate_validated_process_group_with_policy,
-    validate_process_identity, validate_process_identity_with_policy, write_identity_record,
-    write_loop_identity, write_step5_loop_identity,
+    terminate_validated_process_group_and_confirm, terminate_validated_process_group_with_grace,
+    terminate_validated_process_group_with_policy, validate_process_identity,
+    validate_process_identity_with_policy, write_identity_record, write_loop_identity,
+    write_step5_loop_identity,
 };
 pub use progress::{
     CURRENT_RUN_FILENAME, CURRENT_RUN_LOCK_FILENAME, DEFAULT_HIDE_AFTER_S, DEFAULT_STALE_AFTER_S,

@@ -6291,6 +6291,15 @@ clean_install_test = "clean-install-implement-epic-split"
 
 [[commands]]
 domain = "implement-epic"
+verb = "split-start"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9165
+migration_issue = 9165
+clean_install_test = "clean-install-implement-epic-split-start"
+
+[[commands]]
+domain = "implement-epic"
 verb = "step"
 machine_stdout = false
 owner = "rust"
@@ -6360,6 +6369,15 @@ owner = "rust"
 planning_issue = 9096
 migration_issue = 9096
 clean_install_test = "clean-install-implement-epic-record"
+
+[[commands]]
+domain = "implement-epic"
+verb = "stop-jobs"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9174
+migration_issue = 9174
+clean_install_test = "clean-install-implement-epic-stop-jobs"
 
 [[commands]]
 domain = "implement-epic"

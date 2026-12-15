@@ -681,6 +681,11 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
                 _ => value,
             };
             values.entry(key.to_owned()).or_insert(value);
+        } else {
+            // A `--set` of a built-in name this template doesn't use, such as
+            // the owner brief's `heads` for a fixer, is skipped like the
+            // built-in itself; any other unused key is still refused.
+            values.remove(key);
         }
     }
     if role.is_worker() && template.contains("{{clone}}") {
@@ -1287,7 +1292,7 @@ pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
     })
 }
 
-fn log_anomaly(
+pub(super) fn log_anomaly(
     run: &Run,
     what: &str,
     place: &str,
