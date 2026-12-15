@@ -8,7 +8,7 @@ use super::super::{
     brief::NextPhase,
     ops::RunLists,
     risk,
-    table::{StateTable, StepState, is_change_ref, is_sha},
+    table::{StateTable, Step, StepState, is_change_ref, is_sha},
     timeline::Risk,
 };
 use super::{
@@ -330,7 +330,7 @@ fn check(handback: &OwnerHandbackV2) -> Result<(), String> {
 ///
 /// As [`super::record_owner`] does, with protocol 2's rules: `blocking: -`
 /// on a landed verdict only for a step already in `review`; a `left` only
-/// for a step with an issue; a head `-` keeping the state's head of that PR;
+/// for a step with an issue; a head `-` keeping the row's head of that PR;
 /// `decided_alone` set only above the state's; and an already-done line
 /// naming no PR moving the step `done`. Nothing changes on a fault.
 ///
@@ -359,7 +359,7 @@ pub fn record_owner_v2(
         return Err(format!("`{name}` has no issue: give `left: none`"));
     }
     let mut owner = handback.owner.clone();
-    owner.head = kept_heads(&owner, &step.head)?;
+    owner.head = kept_heads(&owner, step)?;
     let decided = handback.decided_alone;
     record_with(
         table,
@@ -377,23 +377,25 @@ pub fn record_owner_v2(
     )
 }
 
-/// The hand-back's heads, each `-` replaced by the state's head of that PR.
-fn kept_heads(owner: &OwnerHandback, state: &[String]) -> Result<Vec<String>, String> {
+/// The hand-back's heads, each `-` replaced by the row's head of that PR:
+/// the head at that PR's place in the row's `mr`, when the row holds one
+/// head per PR.
+fn kept_heads(owner: &OwnerHandback, row: &Step) -> Result<Vec<String>, String> {
     owner
         .head
         .iter()
-        .enumerate()
-        .map(|(at, head)| {
+        .zip(&owner.mr)
+        .map(|(head, pr)| {
             if head != "-" {
                 return Ok(head.clone());
             }
-            match state.get(at) {
-                Some(kept) if state.len() == owner.head.len() => Ok(kept.clone()),
-                _ => Err(format!(
-                    "head - for {}: the step's row has no head of it to keep",
-                    owner.mr.get(at).map_or("-", String::as_str)
-                )),
-            }
+            row.mr
+                .iter()
+                .position(|kept| kept == pr)
+                .filter(|_| row.head.len() == row.mr.len())
+                .and_then(|at| row.head.get(at))
+                .cloned()
+                .ok_or_else(|| format!("head - for {pr}: the step's row has no head of it to keep"))
         })
         .collect()
 }

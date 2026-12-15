@@ -18,6 +18,8 @@ mod handback_v2_tests {
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const KEPT: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    /// The head of a step's second PR, so that a kept head shows its PR.
+    const KEPT_SECOND: &str = "fedcba9876543210fedcba9876543210fedcba98";
     const COMMIT: &str = "c0ffee1";
 
     fn issue(kind: ForgeKind, number: u32) -> String {
@@ -30,7 +32,8 @@ mod handback_v2_tests {
 
     /// A protocol-2 run: an epic with children `#2` to `#6`, and steps `s2`
     /// doing with no PR, `s3` doing at PR 50, `s4` in review at PR 51, `s5`
-    /// in review at PRs 52 and 53, and `n1` doing with no issue.
+    /// in review at PRs 52 and 53 (heads `KEPT` and `KEPT_SECOND`), and `n1`
+    /// doing with no issue.
     fn world(kind: ForgeKind) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
@@ -62,7 +65,10 @@ mod handback_v2_tests {
             let mut step = Step::new(name, StepKind::Issue, reference.as_deref());
             step.state = state;
             step.mr = prs.iter().map(|number| pr(kind, *number)).collect();
-            step.head = prs.iter().map(|_| KEPT.to_owned()).collect();
+            step.head = [KEPT, KEPT_SECOND][..prs.len()]
+                .iter()
+                .map(|head| (*head).to_owned())
+                .collect();
             step.decided_alone = Some(0);
             steps.push(step);
         }
@@ -269,14 +275,26 @@ mod handback_v2_tests {
             refused(&world, "s5", &form(kind, "s5", "agreed", &[("mr", &two)])),
             "one head per PR"
         );
+        // A `-` keeps the row's head of that PR, never another PR's.
         let staged = format!("-,{HEAD}");
-        let recorded = lines(record(
-            &world,
-            "s5",
-            &form(kind, "s5", "agreed", &[("mr", &two), ("head", &staged)]),
-        ));
+        let staged_at = |step: &str, prs: [u32; 2]| {
+            let mr = format!("{},{}", pr(kind, prs[0]), pr(kind, prs[1]));
+            form(kind, step, "agreed", &[("mr", &mr), ("head", &staged)])
+        };
+        assert_eq!(
+            refused(&world, "s5", &staged_at("s5", [54, 53])),
+            format!(
+                "head - for {}: the step's row has no head of it to keep",
+                pr(kind, 54)
+            )
+        );
+        let recorded = lines(record(&world, "s5", &staged_at("s5", [53, 52])));
         assert_eq!(recorded, ["next agreed"]);
-        assert_eq!(row(&world, "s5").head, [KEPT, HEAD]);
+        assert_eq!(row(&world, "s5").head, [KEPT_SECOND, HEAD]);
+        // A stacked PR added since the last record, the first merged.
+        let recorded = lines(record(&world, "s4", &staged_at("s4", [51, 54])));
+        assert_eq!(recorded, ["next agreed"]);
+        assert_eq!(row(&world, "s4").head, [KEPT, HEAD]);
     }
 
     /// Acceptance 5, 6 and 1: counts, `blocking: -`, and a full agreed

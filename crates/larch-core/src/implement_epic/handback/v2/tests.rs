@@ -10,6 +10,7 @@ mod handback_v2_tests {
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const OTHER_HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    const THIRD_HEAD: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
     /// A full protocol-2 hand-back of `verdict`, with `extra` replacing a key
     /// or, for a key not in the form, added as one more line.
@@ -219,13 +220,33 @@ mod handback_v2_tests {
             refused(&handback("agreed", &[("mr", "o/r#10,o/r#11")])),
             "one head per PR"
         );
-        // A `-` keeps the state's head of that PR, and needs one.
-        let mut table = table(StepState::Review, Some("o/r#1"));
-        let step = table.get_mut("7b").expect("step");
-        step.mr = vec!["o/r#10".to_owned(), "o/r#11".to_owned()];
-        step.head = vec![OTHER_HEAD.to_owned(), OTHER_HEAD.to_owned()];
+        // A `-` keeps the row's head of that PR, wherever the row holds
+        // it, and needs one.
+        let row = |mr: &[&str], head: &[&str]| {
+            let mut table = table(StepState::Review, Some("o/r#1"));
+            let step = table.get_mut("7b").expect("step");
+            step.mr = mr.iter().map(|pr| (*pr).to_owned()).collect();
+            step.head = head.iter().map(|head| (*head).to_owned()).collect();
+            table
+        };
+        let staged = |mr: &str| {
+            parse_owner_v2(&handback("agreed", &[("mr", mr), ("head", &two)]), "7b").expect("valid")
+        };
+        for (mr, kept) in [("o/r#10,o/r#11", OTHER_HEAD), ("o/r#11,o/r#10", THIRD_HEAD)] {
+            let mut table = row(&["o/r#10", "o/r#11"], &[OTHER_HEAD, THIRD_HEAD]);
+            record_owner_v2(&mut table, &mut lists(), &staged(mr), "t").expect("record");
+            assert_eq!(table.get("7b").expect("step").head, [kept, HEAD], "{mr}");
+        }
+        // A stacked PR added since the last record, the first merged.
+        let mut table = row(&["o/r#10"], &[OTHER_HEAD]);
         record_owner_v2(&mut table, &mut lists(), &parsed, "t").expect("record");
         assert_eq!(table.get("7b").expect("step").head, [OTHER_HEAD, HEAD]);
+        // Another PR's head is never kept.
+        let mut table = row(&["o/r#10", "o/r#11"], &[OTHER_HEAD, THIRD_HEAD]);
+        assert_eq!(
+            record_owner_v2(&mut table, &mut lists(), &staged("o/r#12,o/r#11"), "t"),
+            Err("head - for o/r#12: the step's row has no head of it to keep".to_owned())
+        );
         let mut bare = self::table(StepState::Doing, Some("o/r#1"));
         assert_eq!(
             record_owner_v2(&mut bare, &mut lists(), &parsed, "t"),
