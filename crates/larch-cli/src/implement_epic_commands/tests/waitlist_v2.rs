@@ -266,6 +266,15 @@ mod waitlist_v2_tests {
             );
             assert_eq!(world.run.waiting().expect("rows")[0].holds, ["s4"]);
 
+            // Clean, holding the todo `s4` too: `s3` goes, `s4` waits on.
+            add(&world, "approval", &pr, "s3", "again");
+            set_change(&world, &pr, ChangeState::Open, Mergeability::Clean);
+            assert_eq!(
+                check(&world),
+                [format!("released {pr} s3"), format!("waitlist 1 {pr}")]
+            );
+            assert_eq!(world.run.waiting().expect("rows")[0].holds, ["s4"]);
+
             // Clean, holding only the agreed step: settled, and no `land`.
             add(&world, "approval", &pr, "s3", "again");
             world.run.write("parked", "").expect("parked");
@@ -405,6 +414,32 @@ mod waitlist_v2_tests {
             );
             assert!(!checked.iter().any(|line| line.starts_with("waitlist")));
             assert!(try_add(&world, "author", &pr, "s3", "x").is_err());
+
+            // Checkpoint prints a `waiting` line per row, and no `waitlist`.
+            let transcripts = world.scratch().join("transcripts");
+            fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
+            let out = block_on(checkpoint_with(
+                world.dyn_forge(),
+                &crate::implement_epic_commands::binding::Pace::fake(0),
+                &world.run,
+                Some(&transcripts),
+                false,
+                false,
+                None,
+            ))
+            .expect("checkpoint")
+            .lines;
+            let waiting: Vec<&String> = out
+                .iter()
+                .filter(|line| line.starts_with("waiting "))
+                .collect();
+            assert_eq!(waiting.len(), 2, "{out:?}");
+            assert!(waiting[0].starts_with("waiting question q1 s2 "), "{out:?}");
+            assert!(waiting[1].starts_with("waiting question q2 s2 "), "{out:?}");
+            assert!(
+                !out.iter().any(|line| line.starts_with("waitlist")),
+                "{out:?}"
+            );
         }
     }
 }
