@@ -1578,7 +1578,33 @@ pub fn park(run: &Run, steps: &[String]) -> Result<(), String> {
 pub fn continuation(args: &FileArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let text = read_file(&args.file)?;
-    blocks::check_continuation(&text)?;
+    check_continuation_for(&run, &text)?;
     run.write("continue.md", &text)?;
     Ok(Outcome::ok(vec!["continuation ok".to_owned()]))
+}
+
+/// Check a continuation as the run's protocol says: protocol 1's form, or
+/// protocol 2's form and step paths under this machine's run root (#9168).
+///
+/// # Errors
+/// Names the first fault.
+pub fn check_continuation_for(run: &Run, text: &str) -> Result<(), String> {
+    if run.protocol()? != 2 {
+        return blocks::check_continuation(text);
+    }
+    let root = run
+        .dir
+        .parent()
+        .ok_or_else(|| format!("{} has no run root", run.dir.display()))?;
+    let mut roots = vec![root.display().to_string()];
+    if let Ok(canonical) = std::fs::canonicalize(root) {
+        roots.push(canonical.display().to_string());
+    }
+    let steps: Vec<String> = run
+        .table()?
+        .steps
+        .into_iter()
+        .map(|step| step.name)
+        .collect();
+    larch_core::implement_epic::continuation::check(text, &roots, &steps).map(|_| ())
 }

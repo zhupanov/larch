@@ -53,6 +53,7 @@ pub mod brief;
 pub mod chore;
 pub mod ci;
 pub mod clone;
+pub mod continuation;
 pub mod cost;
 pub mod draft;
 pub mod forge;
