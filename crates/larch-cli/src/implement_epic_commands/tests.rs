@@ -400,6 +400,20 @@ mod protocol_tests {
     }
 
     #[test]
+    fn a_protocol_two_start_refuses_a_bad_root_before_it_pins() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = temp.path().join("a b");
+        let references = root.join("skills/implement-epic/references/v2");
+        fs::create_dir_all(&references).expect("references");
+        fs::write(references.join("session.md"), V2_TEMPLATE).expect("v2 brief");
+        let dir = temp.path().join("loop");
+        fs::create_dir(&dir).expect("loop");
+        let refused = pin_protocol(&dir, &root, lookup(Some("2"))).expect_err("refused");
+        assert!(refused.contains("a b"), "{refused}");
+        assert!(!dir.join("protocol").exists());
+    }
+
+    #[test]
     fn a_run_without_a_protocol_file_is_protocol_one() {
         let temp = tempfile::tempdir().expect("tmp");
         let run = Run {

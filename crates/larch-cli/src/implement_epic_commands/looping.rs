@@ -72,10 +72,19 @@ pub fn read_template(path: &Path, protocol: u8, root: &Path) -> Result<String, S
     if protocol != 2 {
         return Ok(template);
     }
-    let root = root
+    brief::fill_root(&template, root_text(root)?)
+}
+
+/// The plugin `root` a protocol-2 brief can hold.
+///
+/// # Errors
+/// Refuses a root that is not UTF-8, or one [`brief::check_root`] refuses.
+fn root_text(root: &Path) -> Result<&str, String> {
+    let text = root
         .to_str()
         .ok_or_else(|| format!("the plugin root `{}` is not UTF-8", root.display()))?;
-    brief::fill_root(&template, root)
+    brief::check_root(text)?;
+    Ok(text)
 }
 
 /// Decide the loop's protocol and find its session brief under the plugin
@@ -88,7 +97,7 @@ pub fn read_template(path: &Path, protocol: u8, root: &Path) -> Result<String, S
 ///
 /// # Errors
 /// Refuses a `protocol` file holding anything but `1` or `2`, a malformed
-/// setting, or protocol 2 with no session brief.
+/// setting, or protocol 2 with no session brief or a root a brief cannot hold.
 #[cfg(test)]
 pub fn pin_protocol(
     dir: &Path,
@@ -131,6 +140,9 @@ pub fn decide_protocol(
         (protocol_setting(lookup)?, true)
     };
     let template = session_template(root, protocol)?;
+    if protocol == 2 {
+        root_text(root)?;
+    }
     Ok((protocol, template, new))
 }
 
