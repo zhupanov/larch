@@ -1,0 +1,383 @@
+//! `record` under protocol 2 (#9173): the owner's hand-back recorded once,
+//! whole, or with a clear remainder.
+//!
+//! Under the step's record lock, a hand-back recorded whole and not written
+//! since is a replay and changes nothing. Otherwise the moves of
+//! [`recording::moves`] are walked in order and saved as each is made. A
+//! forge failure stops the walk with the moves made kept, the deadline off,
+//! an `unrecorded` file and exit 3; a run again makes only the moves left. A
+//! refusal keeps the moves made and the deadline, and exits 1. Moves to
+//! `review`, `agreed` and `merged` call no forge.
+
+use super::{
+    Outcome, Run, Verb,
+    binding::with_forge,
+    checkpoint::marked_by_run,
+    locks::{try_lock, unlock},
+    steps::{keep_next_phase, mark_handed_back, note_once, write_logs},
+    write_atomic,
+};
+use larch_core::implement_epic::{
+    forge::{ChangeState, RunForge},
+    handback::{
+        Verdict,
+        recording::{self, Move, RecordLine},
+        v2::{OwnerHandbackV2, parse_owner_v2, prepare},
+    },
+    ops::{Effect, RunLists},
+    table::{StateTable, StepState, WaitingRow},
+    utc_now, waiting,
+};
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// A step's record of hand-backs recorded whole, one line each.
+pub const RECORDED: &str = "recorded.tsv";
+/// A step's mark of a `record` a forge failure stopped: its line.
+pub const UNRECORDED: &str = "unrecorded";
+const RECORD_LOCK: &str = "record.lock";
+/// How long a `record` waits for another `record` of the same step.
+const RECORD_LOCK_SECONDS: u64 = 120;
+
+/// The step's record lock, let go when dropped.
+struct RecordLock {
+    path: PathBuf,
+    line: String,
+}
+
+impl RecordLock {
+    /// Take `dir`'s record lock, waiting while a live process holds it.
+    fn take(dir: &Path, step: &str) -> Result<Self, String> {
+        let path = dir.join(RECORD_LOCK);
+        let line = format!(
+            "{} record {step} {}\n",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let deadline = Instant::now() + Duration::from_secs(RECORD_LOCK_SECONDS);
+        while !try_lock(&path, &line)? {
+            if Instant::now() >= deadline {
+                let holder = fs::read_to_string(&path).unwrap_or_default();
+                return Err(format!(
+                    "the record lock {} is held by {}: nothing was recorded",
+                    path.display(),
+                    holder.trim()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(Self { path, line })
+    }
+}
+
+impl Drop for RecordLock {
+    fn drop(&mut self) {
+        unlock(&self.path, &self.line);
+    }
+}
+
+/// Why the walk stopped.
+enum Stop {
+    /// A refusal: exit 1, the deadline kept.
+    Refused(String),
+    /// A forge failure: exit 3, to run again.
+    Failed(String),
+}
+
+/// `record --step <step>` under protocol 2.
+///
+/// # Errors
+/// Refuses a hand-back that fails its checks, and a move the state refuses.
+pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
+    let _lock = RecordLock::take(dir, step)?;
+    let file = dir.join("handback.md");
+    let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let resolved =
+        fs::canonicalize(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let digest = recording::digest(&bytes);
+    let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
+    if let Some(last) = recording::last_record(&recorded)
+        && last.replays(&digest, modified(&file)?)
+    {
+        return Ok(Outcome::ok(vec![format!(
+            "replay {step}: {} was recorded whole at {} (next {}) and not written since: nothing changed, no line for the session again",
+            resolved.display(),
+            recording::utc_nanos(last.when),
+            last.verdict
+        )]));
+    }
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", file.display()))?;
+    let table = run.table()?;
+    let handback = prepare(&table, &parse_owner_v2(&text, step)?)?;
+    let moves = recording::moves(&handback);
+    let done = table
+        .get(step)
+        .is_some_and(|row| row.state == StepState::Done);
+    let mut walk = Walk {
+        run,
+        dir,
+        handback,
+        lists: run.lists(),
+        rows: run.waiting()?,
+        table,
+        done,
+        effect: None,
+        commit: None,
+        lines: Vec::new(),
+    };
+    let stopped = if !done && moves.iter().any(Move::calls_forge) {
+        with_forge(&run.epic(), async |forge, _| {
+            Ok(walk.all(Some(forge), &moves).await)
+        })?
+    } else {
+        larch_adapters::runtime::LarchRuntime::current_thread()
+            .map_err(|error| error.to_string())?
+            .block_on(walk.all(None, &moves))
+    };
+    match stopped {
+        Ok(()) => {
+            let verdict = walk.handback.owner.verdict.as_str().to_owned();
+            walk.finish(&RecordLine {
+                digest,
+                path: resolved.display().to_string(),
+                verdict,
+                when: jiff::Timestamp::now(),
+            })
+        }
+        Err((Stop::Refused(why), _)) => Err(why),
+        Err((Stop::Failed(failure), at)) => walk.unrecorded(&moves[..at], &moves[at..], &failure),
+    }
+}
+
+/// When a file was last written.
+fn modified(file: &Path) -> Result<jiff::Timestamp, String> {
+    fs::metadata(file)
+        .and_then(|meta| meta.modified())
+        .map_err(|error| error.to_string())
+        .and_then(|time| jiff::Timestamp::try_from(time).map_err(|error| error.to_string()))
+        .map_err(|error| format!("{}: {error}", file.display()))
+}
+
+/// One recording's state as its moves are made.
+struct Walk<'a> {
+    run: &'a Run,
+    dir: &'a Path,
+    handback: OwnerHandbackV2,
+    table: StateTable,
+    lists: RunLists,
+    rows: Vec<WaitingRow>,
+    /// The step was `done` before this run: its forge steps were made.
+    done: bool,
+    /// What the closing move of an `already-done` asks of its issue.
+    effect: Option<Effect>,
+    /// The merge commit of the PR an `already-done` names.
+    commit: Option<String>,
+    /// The forge's lines for the session: the issue's status, a kept issue.
+    lines: Vec<String>,
+}
+
+impl Walk<'_> {
+    /// Make every move in order; on a stop, say why and at which move.
+    async fn all(
+        &mut self,
+        forge: Option<&dyn RunForge>,
+        moves: &[Move],
+    ) -> Result<(), (Stop, usize)> {
+        for (at, next) in moves.iter().enumerate() {
+            self.make(forge, next).await.map_err(|stop| (stop, at))?;
+        }
+        Ok(())
+    }
+
+    async fn make(&mut self, forge: Option<&dyn RunForge>, next: &Move) -> Result<(), Stop> {
+        let step = self.handback.owner.step.clone();
+        if self.done
+            && matches!(
+                next,
+                Move::ReadMerged(_) | Move::LogWhy(_) | Move::Note | Move::Status
+            )
+        {
+            return Ok(());
+        }
+        match next {
+            Move::Approval => {
+                let row = recording::approval(&self.handback, &utc_now());
+                let added = waiting::add(
+                    &mut self.rows,
+                    row.kind,
+                    &row.reference,
+                    &row.holds,
+                    &row.why,
+                    &row.since,
+                    0,
+                )
+                .map_err(Stop::Refused)?;
+                write_logs(self.run, &added.logs).map_err(Stop::Refused)?;
+                self.run.save_waiting(&self.rows).map_err(Stop::Refused)
+            }
+            Move::LogWhy(why) => {
+                self.closing_effect()?;
+                note_once(self.run, &step, &format!("done with no PR: {why}"))
+                    .map_err(Stop::Refused)
+            }
+            Move::ReadMerged(pr) => {
+                self.closing_effect()?;
+                let change = forge_of(forge)?
+                    .read_change(pr)
+                    .await
+                    .map_err(|error| Stop::Failed(error.to_string()))?;
+                if change.state != ChangeState::Merged {
+                    return Err(Stop::Refused(format!("{pr} is not merged")));
+                }
+                self.commit = Some(change.merge_commit.unwrap_or_else(|| "-".to_owned()));
+                Ok(())
+            }
+            Move::Note => {
+                let Some((issue, _)) = self.effect.as_ref().and_then(|effect| effect.child.clone())
+                else {
+                    return Ok(());
+                };
+                let text = match (&self.handback.done_why, &self.handback.owner.done_by) {
+                    (Some(why), _) => format!(
+                        "Step {step} is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
+                    ),
+                    (None, pr) => format!(
+                        "Done already by {} (merge commit {}); step `{step}` of the epic records it.",
+                        pr.as_deref().unwrap_or("-"),
+                        self.commit.as_deref().unwrap_or("-")
+                    ),
+                };
+                note_on(forge_of(forge)?, &issue, &step, &text).await
+            }
+            Move::Status => {
+                let Some(effect) = self.effect.clone() else {
+                    return Ok(());
+                };
+                if let Some((issue, status)) = effect.child {
+                    forge_of(forge)?
+                        .set_status(&issue, status)
+                        .await
+                        .map_err(|error| Stop::Failed(error.to_string()))?;
+                    self.lines
+                        .push(format!("status {issue} {}", status.as_str()));
+                }
+                self.lines.extend(effect.kept);
+                Ok(())
+            }
+            _ => {
+                recording::make(&mut self.table, &mut self.lists, &self.handback, next)
+                    .map_err(Stop::Refused)?;
+                self.run.save_table(&self.table).map_err(Stop::Refused)?;
+                self.run.save_lists(&self.lists).map_err(Stop::Refused)
+            }
+        }
+    }
+
+    /// Check the closing move of an `already-done` before any forge call.
+    fn closing_effect(&mut self) -> Result<(), Stop> {
+        self.effect = Some(
+            recording::closing_effect(&self.table, &self.lists, &self.handback)
+                .map_err(Stop::Refused)?,
+        );
+        Ok(())
+    }
+
+    /// A forge failure stopped the walk: the deadline off, the `unrecorded`
+    /// file, exit 3.
+    fn unrecorded(&self, made: &[Move], left: &[Move], failure: &str) -> Verb {
+        let _ = fs::remove_file(self.dir.join("deadline"));
+        let names = |moves: &[Move]| {
+            moves
+                .iter()
+                .map(Move::describe)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let line = format!(
+            "unrecorded {}: recorded {}, the deadline off; left {}, then what adds to the state and the session's lines ({failure}): run record again on this hand-back at the next checkpoint",
+            self.handback.owner.step,
+            names(made),
+            names(left)
+        );
+        write_atomic(&self.dir.join(UNRECORDED), &format!("{line}\n"))?;
+        Ok(Outcome::with_code(vec![line], 3))
+    }
+
+    /// Every move made: what adds to the state, the step's files, the
+    /// session's lines, and the record line.
+    fn finish(mut self, record: &RecordLine) -> Verb {
+        let owner = self.handback.owner.clone();
+        let lines = recording::finish(&mut self.table, &mut self.lists, &self.handback)?;
+        self.run.save_table(&self.table)?;
+        self.run.save_lists(&self.lists)?;
+        mark_handed_back(self.run, self.dir)?;
+        let _ = fs::remove_file(self.dir.join("deadline"));
+        let _ = fs::remove_file(self.dir.join("fix-round"));
+        keep_next_phase(self.dir, owner.verdict, self.handback.next.as_ref())?;
+        if let (Verdict::More, Some(left)) = (owner.verdict, &self.handback.left) {
+            note_once(
+                self.run,
+                &owner.step,
+                &format!("left ignored on a more, its next carrying the work left: {left}"),
+            )?;
+        }
+        let path = self.dir.join(RECORDED);
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(record.render().as_bytes()))
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        larch_adapters::remove_file_if_present(&self.dir.join(UNRECORDED))?;
+        self.lines.extend(lines);
+        Ok(Outcome::ok(self.lines))
+    }
+}
+
+fn forge_of(forge: Option<&dyn RunForge>) -> Result<&dyn RunForge, Stop> {
+    forge.ok_or_else(|| Stop::Failed("no forge".to_owned()))
+}
+
+/// The marker of a step's done note, which a run again looks for.
+fn done_marker(step: &str) -> String {
+    format!("<!-- implement-epic:{step}:done -->")
+}
+
+/// Post `text` on `issue` under the step's done marker, unless a comment of
+/// the run's account carries the marker already.
+async fn note_on(forge: &dyn RunForge, issue: &str, step: &str, text: &str) -> Result<(), Stop> {
+    let failed =
+        |error: larch_core::implement_epic::forge::Failure| Stop::Failed(error.to_string());
+    let marker = done_marker(step);
+    let posted = marked_by_run(forge, issue, &marker).await.map_err(failed)?;
+    if !posted {
+        forge
+            .post_comment(issue, &format!("{marker}\n{text}"))
+            .await
+            .map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// Under protocol 2, one `unrecorded <step>` line for each step a forge
+/// failure stopped `record` on, for the checkpoint to print.
+#[must_use]
+pub fn unrecorded_lines(run: &Run, table: &StateTable) -> Vec<String> {
+    table
+        .steps
+        .iter()
+        .filter(|step| {
+            run.dir
+                .join("steps")
+                .join(&step.name)
+                .join(UNRECORDED)
+                .exists()
+        })
+        .map(|step| format!("unrecorded {}", step.name))
+        .collect()
+}

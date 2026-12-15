@@ -1,0 +1,535 @@
+//! The owner's hand-back recorded once, or not at all (#9173), on both fake
+//! forges with a named call set to fail: a replay changes nothing; a forge
+//! failure keeps what was made, exits 3, and a run again makes only the moves
+//! left; a refusal exits 1 with the deadline kept; moves to `agreed` and
+//! `merged` call no forge; and protocol 1 records as version 58 did.
+#[cfg(test)]
+mod record_once_tests {
+    use super::super::{World, block_on, lines, names, v58_fixtures::v58_fixture_tests};
+    use crate::implement_epic_commands::{
+        Outcome, Run, StepOnlyArgs, checkpoint::checkpoint_with, checkpoint::start_run, steps,
+    };
+    use larch_core::implement_epic::{
+        forge::{ChangeState, FailureKind, ForgeKind},
+        table::{StateTable, Step, StepKind, StepState},
+    };
+    use std::{fmt::Write as _, fs, path::PathBuf, time::SystemTime};
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    const COMMIT: &str = "c0ffee1";
+    /// Every call `record` could make of the forge.
+    const CALLS: [&str; 7] = [
+        "read_change",
+        "comments",
+        "post_comment",
+        "set_status",
+        "current_user",
+        "read_epic",
+        "write_epic_body",
+    ];
+
+    fn issue(kind: ForgeKind, number: u32) -> String {
+        format!("{}#{number}", names(kind).app)
+    }
+
+    fn pr(kind: ForgeKind, number: u32) -> String {
+        format!("{}{}{number}", names(kind).app, names(kind).change)
+    }
+
+    /// A protocol-2 run with steps `s2` doing with no PR, `s3` doing at PR
+    /// 50, and `s4` in review at PR 51, on issues `#2` to `#4`.
+    fn world(kind: ForgeKind) -> World {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        world.forge.add_project(n.app);
+        world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+        let mut steps = Vec::new();
+        for (number, state, prs) in [
+            (2, StepState::Doing, &[][..]),
+            (3, StepState::Doing, &[50][..]),
+            (4, StepState::Review, &[51][..]),
+        ] {
+            let reference = issue(kind, number);
+            world.forge.add_issue(&reference, "Leaf", "A leaf.\n");
+            world
+                .forge
+                .state()
+                .issues
+                .get_mut(&reference)
+                .expect("child")
+                .parent = Some(n.epic.to_owned());
+            let mut step = Step::new(&format!("s{number}"), StepKind::Issue, Some(&reference));
+            step.state = state;
+            step.mr = prs.iter().map(|number| pr(kind, *number)).collect();
+            step.head = prs.iter().map(|_| HEAD.to_owned()).collect();
+            step.decided_alone = Some(0);
+            steps.push(step);
+        }
+        world.run.write("protocol", "2\n").expect("protocol");
+        world
+            .run
+            .save_table(&StateTable::new(steps))
+            .expect("table");
+        world.run.write("running", "s2\ns3\ns4\n").expect("running");
+        for step in ["s2", "s3", "s4"] {
+            fs::write(dir(&world, step).join("deadline"), "1 10\n").expect("deadline");
+        }
+        world
+    }
+
+    fn dir(world: &World, step: &str) -> PathBuf {
+        world.run.step_dir(step).expect("dir")
+    }
+
+    /// A full protocol-2 hand-back of `verdict` for `step` at PR 50, with
+    /// `extra` replacing the form's lines of the same keys.
+    fn form(kind: ForgeKind, step: &str, verdict: &str, extra: &[(&str, &str)]) -> String {
+        let mr = pr(kind, 50);
+        let mut fields = vec![
+            ("step", step),
+            ("verdict", verdict),
+            ("mr", &mr),
+            ("head", HEAD),
+            ("merged", "-"),
+            ("landing", "-"),
+            ("approvals", "none"),
+            ("done_by", "-"),
+            ("red_after", "0"),
+            ("risk", "moderate the parser"),
+            ("reviewers", "review 1 codex cursor"),
+            ("contested", "0"),
+            ("settled", "-"),
+            ("rounds", "2"),
+            ("blocking", "1"),
+            ("other", "0"),
+            ("capped", "0"),
+            ("decided_alone", "2"),
+            ("escalate", "none"),
+            ("found", "none"),
+            ("next", "-"),
+            ("left", "none"),
+        ];
+        for (key, value) in extra {
+            if let Some(field) = fields.iter_mut().find(|(k, _)| k == key) {
+                field.1 = value;
+            }
+        }
+        let mut text = String::new();
+        for (key, value) in fields {
+            let _ = writeln!(text, "{key}: {value}");
+        }
+        text
+    }
+
+    fn already_done(kind: ForgeKind, done_by: &str) -> String {
+        form(
+            kind,
+            "s2",
+            "already-done",
+            &[
+                ("mr", "-"),
+                ("head", "-"),
+                ("blocking", "-"),
+                ("risk", "-"),
+                ("done_by", done_by),
+                ("red_after", "1"),
+                ("found", "a stale doc"),
+            ],
+        )
+    }
+
+    /// Write `text` as `step`'s hand-back, timed by the clock a record line
+    /// is, not the file system's coarser one, so that a file written after a
+    /// record is never seen as written before it.
+    fn write(world: &World, step: &str, text: &str) {
+        let path = dir(world, step).join("handback.md");
+        fs::write(&path, text).expect("handback");
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(SystemTime::now()))
+            .expect("mtime");
+    }
+
+    fn record_file(run: &Run, step: &str) -> Result<Outcome, String> {
+        steps::record(&StepOnlyArgs {
+            run: run.dir.clone(),
+            step: step.to_owned(),
+        })
+    }
+
+    fn record(world: &World, step: &str) -> Result<Outcome, String> {
+        record_file(&world.run, step)
+    }
+
+    fn row(world: &World, step: &str) -> Step {
+        world
+            .run
+            .table()
+            .expect("table")
+            .get(step)
+            .expect("step")
+            .clone()
+    }
+
+    fn recorded(world: &World, step: &str) -> Vec<String> {
+        fs::read_to_string(dir(world, step).join("recorded.tsv"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn comments(world: &World, reference: &str) -> Vec<String> {
+        world.forge.state().issues[reference]
+            .comments
+            .iter()
+            .map(|comment| comment.body.clone())
+            .collect()
+    }
+
+    /// Record `step` again: one `replay` line, exit 0, and the run's files,
+    /// the deadline and the forge unchanged.
+    fn replays(world: &World, step: &str, verdict: &str) {
+        fs::write(dir(world, step).join("deadline"), "1 10\n").expect("deadline");
+        let before = (
+            world.run.read("state.tsv"),
+            world.run.read("waiting.tsv"),
+            world.run.lists(),
+            recorded(world, step),
+            world.forge.state().calls.len(),
+        );
+        let replay = lines(record(world, step));
+        let file = fs::canonicalize(dir(world, step).join("handback.md")).expect("path");
+        assert_eq!(replay.len(), 1, "{replay:?}");
+        let want = format!("replay {step}: {} was recorded whole at ", file.display());
+        assert!(replay[0].starts_with(&want), "{replay:?}");
+        assert!(
+            replay[0].ends_with(&format!(
+                " (next {verdict}) and not written since: nothing changed, no line for the session again"
+            )),
+            "{replay:?}"
+        );
+        let after = (
+            world.run.read("state.tsv"),
+            world.run.read("waiting.tsv"),
+            world.run.lists(),
+            recorded(world, step),
+            world.forge.state().calls.len(),
+        );
+        assert_eq!(after, before);
+        assert!(dir(world, step).join("deadline").exists());
+    }
+
+    /// Acceptance 1 to 4: no forge for `agreed` and `merged`, replays, a
+    /// successor's hand-back of the same text, and a file written back.
+    fn replays_and_successors(kind: ForgeKind) {
+        let world = world(kind);
+        world.forge.state().denied = CALLS.iter().map(|call| (*call).to_owned()).collect();
+        // 1: an agreed from doing with every forge call failing.
+        write(&world, "s3", &form(kind, "s3", "agreed", &[]));
+        assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
+        assert_eq!(row(&world, "s3").state, StepState::Agreed);
+        assert!(world.forge.state().calls.is_empty());
+        replays(&world, "s3", "agreed");
+
+        // 2: a merged with red_after 1, then its replay.
+        let merged = form(
+            kind,
+            "s4",
+            "merged",
+            &[
+                ("mr", &pr(kind, 51)),
+                ("merged", COMMIT),
+                ("landing", "merged"),
+                ("red_after", "1"),
+            ],
+        );
+        write(&world, "s4", &merged);
+        let landed = [
+            format!("landed {} {COMMIT}", names(kind).app),
+            "next merged".to_owned(),
+        ];
+        assert_eq!(lines(record(&world, "s4")), landed);
+        assert_eq!(
+            (row(&world, "s4").state, row(&world, "s4").red_after),
+            (StepState::Merged, 1)
+        );
+        replays(&world, "s4", "merged");
+        assert_eq!(row(&world, "s4").red_after, 1);
+
+        // 3: a successor's hand-back of the same text, written after the
+        // record, is recorded, and then replays.
+        write(&world, "s4", &merged);
+        assert_eq!(lines(record(&world, "s4")), landed);
+        assert_eq!(row(&world, "s4").red_after, 2);
+        assert_eq!(recorded(&world, "s4").len(), 2);
+        replays(&world, "s4", "merged");
+
+        // 4: A, then B, then A written back by hand: recorded again.
+        let a = form(
+            kind,
+            "s3",
+            "more",
+            &[("next", "first review"), ("blocking", "-")],
+        );
+        let b = form(
+            kind,
+            "s3",
+            "more",
+            &[("next", "round 2 fix"), ("blocking", "-")],
+        );
+        for text in [&a, &b, &a] {
+            write(&world, "s3", text);
+            assert_eq!(lines(record(&world, "s3")), ["next more"]);
+        }
+        let records = recorded(&world, "s3");
+        let digest = |line: &str| line.split('\t').next().unwrap_or_default().to_owned();
+        assert_eq!(records.len(), 4, "{records:?}");
+        assert_eq!(digest(&records[1]), digest(&records[3]));
+        assert_ne!(digest(&records[2]), digest(&records[3]));
+        replays(&world, "s3", "more");
+    }
+
+    #[test]
+    fn a_hand_back_recorded_whole_replays_and_a_successors_records_on_both_forges() {
+        for kind in KINDS {
+            replays_and_successors(kind);
+        }
+    }
+
+    fn merged_pr(world: &World, kind: ForgeKind) -> String {
+        let done = pr(kind, 12);
+        world.forge.add_change(&done, "done-branch", HEAD);
+        let mut state = world.forge.state();
+        let change = state.changes.get_mut(&done).expect("change");
+        change.state = ChangeState::Merged;
+        change.merge_commit = Some(COMMIT.to_owned());
+        drop(state);
+        done
+    }
+
+    /// Acceptance 5: an already-done whose close fails after the note.
+    fn a_failed_close(kind: ForgeKind) {
+        let world = world(kind);
+        let s2 = issue(kind, 2);
+        let done = merged_pr(&world, kind);
+        world
+            .forge
+            .script_refusal("set_status", FailureKind::Other, "set_status returned 502");
+        write(&world, "s2", &already_done(kind, &done));
+        let outcome = record(&world, "s2").expect("unrecorded");
+        let line = format!(
+            "unrecorded s2: recorded the fields, the read of {done}, the note, the deadline off; left the issue's status, already-done {done}, then what adds to the state and the session's lines (failed: set_status returned 502): run record again on this hand-back at the next checkpoint"
+        );
+        assert_eq!((outcome.code, outcome.lines), (3, vec![line.clone()]));
+        let step = row(&world, "s2");
+        assert_eq!(
+            (step.state, step.rounds, step.decided_alone, step.red_after),
+            (StepState::Doing, 2, Some(2), 0)
+        );
+        let s2_dir = dir(&world, "s2");
+        assert!(!s2_dir.join("deadline").exists());
+        assert_eq!(
+            fs::read_to_string(s2_dir.join("unrecorded")).expect("unrecorded"),
+            format!("{line}\n")
+        );
+        assert!(recorded(&world, "s2").is_empty());
+        let note = format!(
+            "<!-- implement-epic:s2:done -->\nDone already by {done} (merge commit {COMMIT}); step `s2` of the epic records it."
+        );
+        assert_eq!(comments(&world, &s2), [note.clone()]);
+        assert!(world.forge.state().issues[&s2].open);
+
+        let transcripts = world.scratch().join("transcripts");
+        fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
+        let checkpoint = block_on(checkpoint_with(
+            world.dyn_forge(),
+            &world.pace,
+            &world.run,
+            Some(&transcripts),
+            false,
+            false,
+            None,
+        ))
+        .expect("checkpoint")
+        .lines;
+        assert!(
+            checkpoint.contains(&"unrecorded s2".to_owned()),
+            "{checkpoint:?}"
+        );
+
+        // Again: the moves left, what adds, and the session's lines, once.
+        assert_eq!(
+            lines(record(&world, "s2")),
+            [
+                format!("status {s2} done"),
+                "found a stale doc".to_owned(),
+                "next already-done".to_owned()
+            ]
+        );
+        let step = row(&world, "s2");
+        assert_eq!((step.state, step.red_after), (StepState::Done, 1));
+        assert_eq!(comments(&world, &s2), [note]);
+        assert!(!world.forge.state().issues[&s2].open);
+        assert!(!s2_dir.join("unrecorded").exists());
+        assert_eq!(recorded(&world, "s2").len(), 1);
+        replays(&world, "s2", "already-done");
+    }
+
+    /// Acceptance 6 and 7: a comment list that answers not-found, and a PR
+    /// that is open.
+    fn a_lost_list_and_an_open_pr(kind: ForgeKind) {
+        let world = world(kind);
+        let s2 = issue(kind, 2);
+        let done = merged_pr(&world, kind);
+        world
+            .forge
+            .script_refusal("comments", FailureKind::NotFound, "no such issue");
+        write(&world, "s2", &already_done(kind, &done));
+        let outcome = record(&world, "s2").expect("unrecorded");
+        assert_eq!(outcome.code, 3);
+        assert!(
+            outcome.lines[0].contains("(not found: no such issue)"),
+            "{:?}",
+            outcome.lines
+        );
+        assert!(comments(&world, &s2).is_empty());
+        assert!(dir(&world, "s2").join("unrecorded").exists());
+
+        let world = self::world(kind);
+        let open = pr(kind, 13);
+        world.forge.add_change(&open, "open-branch", HEAD);
+        write(&world, "s2", &already_done(kind, &open));
+        assert_eq!(
+            record(&world, "s2").map(|_| ()),
+            Err(format!("{open} is not merged"))
+        );
+        let s2_dir = dir(&world, "s2");
+        assert!(s2_dir.join("deadline").exists());
+        assert!(!s2_dir.join("unrecorded").exists());
+        assert_eq!(row(&world, "s2").state, StepState::Doing);
+        assert!(comments(&world, &s2).is_empty());
+    }
+
+    /// Acceptance 8: a done with no PR, then its replay.
+    fn a_done_why(kind: ForgeKind) {
+        let world = world(kind);
+        let s2 = issue(kind, 2);
+        let why = "answered on the issue, nothing to change";
+        write(&world, "s2", &already_done(kind, why));
+        assert_eq!(
+            lines(record(&world, "s2")),
+            [
+                format!("status {s2} done"),
+                "found a stale doc".to_owned(),
+                "next already-done".to_owned()
+            ]
+        );
+        assert_eq!(row(&world, "s2").state, StepState::Done);
+        let log = fs::read_to_string(dir(&world, "s2").join("log.md")).expect("log");
+        assert_eq!(
+            log.matches(&format!(" note: done with no PR: {why}"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            comments(&world, &s2),
+            [format!(
+                "<!-- implement-epic:s2:done -->\nStep s2 is done with no PR or review of its own: its Done-when holds with no change to make. {why} (/implement-epic)"
+            )]
+        );
+        assert!(!world.forge.state().issues[&s2].open);
+        replays(&world, "s2", "already-done");
+    }
+
+    #[test]
+    fn an_already_done_records_its_forge_steps_once_on_both_forges() {
+        for kind in KINDS {
+            a_failed_close(kind);
+            a_lost_list_and_an_open_pr(kind);
+            a_done_why(kind);
+        }
+    }
+
+    /// Acceptance 9: two records of one hand-back at once.
+    #[test]
+    fn two_records_at_once_record_one_and_replay_the_other() {
+        let world = world(ForgeKind::GitHub);
+        write(&world, "s3", &form(ForgeKind::GitHub, "s3", "agreed", &[]));
+        let barrier = std::sync::Barrier::new(2);
+        let run = &world.run;
+        let outcomes: Vec<Vec<String>> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        lines(record_file(run, "s3"))
+                    })
+                })
+                .collect();
+            runs.into_iter()
+                .map(|run| run.join().expect("thread"))
+                .collect()
+        });
+        let replays = outcomes
+            .iter()
+            .filter(|lines| lines.len() == 1 && lines[0].starts_with("replay s3: "))
+            .count();
+        assert!(
+            outcomes.contains(&vec!["next agreed".to_owned()]) && replays == 1,
+            "{outcomes:?}"
+        );
+        assert_eq!(recorded(&world, "s3").len(), 1);
+    }
+
+    /// Acceptance 10: protocol 1 on a resumed version-58 fixture records
+    /// twice, and a forge failure is exit 1.
+    #[test]
+    fn protocol_one_records_twice_and_fails_with_exit_one() {
+        for kind in KINDS {
+            let n = names(kind);
+            let dir = v58_fixture_tests::fixture_dir(kind, "live");
+            let world = v58_fixture_tests::load(kind, &dir);
+            let started = lines(start_run(&v58_fixture_tests::start_run_v58(
+                &world.scratch().join("s2"),
+                n.epic,
+                2,
+                &[],
+            )));
+            let run = Run {
+                dir: started[0].strip_prefix("run ").expect("run line").into(),
+            };
+            assert_eq!(run.protocol(), Ok(1));
+            let handback = run.step_dir("s2").expect("dir").join("handback.md");
+            let pr2 = format!("{}{}12", n.app, n.change);
+            fs::write(
+                &handback,
+                format!(
+                    "step: s2\nverdict: escalate\nmr: {pr2}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 1\nrounds: 3\nblocking: 2\nother: 1\ncapped: 1\nescalate: infra ci down\nfound: none\n"
+                ),
+            )
+            .expect("handback");
+            for _ in 0..2 {
+                assert_eq!(
+                    lines(record_file(&run, "s2")),
+                    ["escalate infra ci down", "next escalate"]
+                );
+            }
+            let table = run.table().expect("table");
+            assert_eq!(table.get("s2").expect("s2").red_after, 2);
+            assert!(!run.dir.join("steps/s2/recorded.tsv").exists());
+            world.forge.state().failing.insert("read_change".to_owned());
+            fs::write(
+                &handback,
+                format!(
+                    "step: s2\nverdict: already-done\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: {pr2}\nred_after: 0\nrounds: 0\nblocking: -\nother: -\ncapped: 0\nescalate: none\nfound: none\n"
+                ),
+            )
+            .expect("handback");
+            let fault = record_file(&run, "s2").map(|_| ()).expect_err("exit 1");
+            assert!(fault.contains("read_change returned 502"), "{fault}");
+        }
+    }
+}

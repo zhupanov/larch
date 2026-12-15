@@ -961,6 +961,9 @@ impl RunForge for FakeRunForge {
     }
 
     fn comments<'a>(&'a self, target: &'a str) -> RunFuture<'a, Vec<Comment>> {
+        if let Err(failure) = self.check("comments") {
+            return boxed(Err(failure));
+        }
         let mut state = self.state();
         boxed(
             Self::comments_of(&mut state, target)
