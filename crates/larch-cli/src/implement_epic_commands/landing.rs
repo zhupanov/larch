@@ -788,6 +788,18 @@ pub async fn land(
             Landing::Blocked(format!("{name} is {}", step.state)).line(name),
         ]);
     }
+    // Protocol 2 re-checks `blocked_by` here, the last point before a merge:
+    // a blocker can move back (a revert) after the scheduler's pass.
+    let unfree = if table.protocol == 2 {
+        larch_core::implement_epic::scheduler::unfreed_blockers(&table, &step)
+    } else {
+        Vec::new()
+    };
+    if !unfree.is_empty() {
+        return Ok(vec![
+            Landing::Blocked(format!("blocked_by {}", unfree.join(","))).line(name),
+        ]);
+    }
     let unmet: Vec<&str> = step
         .merge_after
         .iter()

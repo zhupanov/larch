@@ -307,16 +307,18 @@ pub fn next(run: &Run) -> Verb {
     let table = run.table()?;
     let waiting = run.waiting()?;
     let mut running = run.lists().running;
-    // A scripted job of a live process holds its step without an agent.
+    let mut scripted = Vec::new();
+    let mut handed_back = Vec::new();
     for step in &table.steps {
-        let lock = run
-            .dir
-            .join("steps")
-            .join(&step.name)
-            .join(super::scripted::SCRIPT_LOCK);
-        let holder = fs::read_to_string(lock).unwrap_or_default();
+        let dir = run.dir.join("steps").join(&step.name);
+        let holder = fs::read_to_string(dir.join(super::scripted::SCRIPT_LOCK)).unwrap_or_default();
+        // A scripted job of a live process holds its step without an agent.
         if larch_core::implement_epic::landing::lock_pid(&holder).is_some_and(super::locks::alive) {
             larch_core::implement_epic::ops::add(&mut running, &step.name);
+            scripted.push(step.name.clone());
+        }
+        if table.protocol == 2 && dir.join(HANDBACK_RECORDED).exists() {
+            handed_back.push(step.name.clone());
         }
     }
     let settings = Run::settings()?;
@@ -327,8 +329,24 @@ pub fn next(run: &Run) -> Verb {
         agents: settings.agents,
         draining: run.exists("draining"),
         no_skill_steps: run.exists("no-skill-steps"),
+        handed_back: &handed_back,
+        scripted: &scripted,
     })?;
     Ok(Outcome::ok(lines))
+}
+
+/// The step-directory marker of a recorded hand-back (protocol 2): `record`
+/// and `skill-record` write it, and the next owner's or skill agent's `brief`
+/// removes it. A step on the running list that has it waits for no hand-back,
+/// so a drain does not count it.
+pub const HANDBACK_RECORDED: &str = "handback-recorded";
+
+/// Mark the step's agent as handed back, under protocol 2.
+fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
+    if run.protocol()? == 2 {
+        super::write_atomic(&dir.join(HANDBACK_RECORDED), &format!("{}\n", utc_now()))?;
+    }
+    Ok(())
 }
 
 /// The round a landing conflict or red CI left for a fixer, if any.
@@ -547,6 +565,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     }
     if matches!(role, brief::Role::Owner | brief::Role::Skill) {
         // The step now has an agent: it holds a slot until its hand-back.
+        let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
         let mut lists = run.lists();
         larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
         run.save_lists(&lists)?;
@@ -631,6 +650,7 @@ async fn record_handback(
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
+    mark_handed_back(run, dir)?;
     let _ = fs::remove_file(dir.join("deadline"));
     let _ = fs::remove_file(dir.join("fix-round"));
     let mut lines = recorded.lines;
@@ -782,7 +802,8 @@ fn log_anomaly(
 
 pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let text = read_file(&run.step_dir(&args.step)?.join("handback.md"))?;
+    let dir = run.step_dir(&args.step)?;
+    let text = read_file(&dir.join("handback.md"))?;
     let handback = skill_step::parse(&text, &args.step)?;
     let mut table = run.table()?;
     let mut lists = run.lists();
@@ -799,6 +820,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
+    mark_handed_back(&run, &dir)?;
     Ok(Outcome::ok(vec![next]))
 }
 
