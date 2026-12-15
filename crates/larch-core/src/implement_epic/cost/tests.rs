@@ -817,7 +817,7 @@ mod session_tests {
             "K",
             3,
             &rows,
-            Some(&driver),
+            Driver::Priced(Some(&driver)),
             "session 3",
             Skills {
                 session: "58.2.0",
@@ -836,6 +836,26 @@ mod session_tests {
         assert_eq!(
             lines[3],
             "K\t2026-12-15T09:00:00Z\t2026-12-15T11:00:00Z\t58.1.0\t9\t1\t2\t0.0003\t0.0000\t0.0003\t-\t-\t-\t-\t-\t-\tloop driver"
+        );
+        // An unpriced loop driver reads `-`, never zero, and says why.
+        let text = render_session(
+            "K",
+            3,
+            &rows,
+            Driver::Unpriced(driver::NO_TRANSCRIPT),
+            "session 3",
+            Skills {
+                session: "58.2.0",
+                loop_driver: "58.1.0",
+            },
+            &figures,
+            "-",
+        );
+        assert_eq!(
+            text.lines().nth(3),
+            Some(
+                "K\t-\t-\t58.1.0\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\tloop driver: no transcript bound"
+            )
         );
     }
 

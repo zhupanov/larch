@@ -9,7 +9,7 @@ mod overflow_parts_tests {
     use super::super::{Names, Pace, World, block_on, lines, names};
     use crate::audit_implement_epic_commands::{CollectArgs, collect};
     use crate::implement_epic_commands::{
-        DraftArgs, Run, StartRunArgs,
+        DraftArgs, Run, RunArgs, StartRunArgs,
         checkpoint::{checkpoint_with, start_run},
         looping::{LoopPlace, Stops, start_loop, steps_line},
         steps,
@@ -609,6 +609,74 @@ mod overflow_parts_tests {
     #[test]
     fn a_folded_blocker_frees_its_step_on_gitlab() {
         folded_blocker(ForgeKind::GitLab);
+    }
+
+    /// #9164: after a checkpoint folds `state+plan`, `show` still prints the
+    /// What of the finished rows folded into a part, because `epic.md` keeps
+    /// the body unfolded; its output is the next checkpoint's plan and state
+    /// blocks, unfolded.
+    fn show_after_fold(kind: ForgeKind) {
+        let n = names(kind);
+        let mut table = table(&n, 61, 20);
+        for step in &mut table.steps[..60] {
+            step.state = StepState::Done;
+        }
+        let long_title = |index: usize| format!("Leaf {index} {}", "t".repeat(1_100));
+        let world = world(kind, &padded(kind, "Long titles.\n"), &table, &long_title);
+        world.run.write("run.tsv", "epic\tx\n").expect("run.tsv");
+        let written = checkpoint(&world).expect("checkpoint");
+        let (_, rest) = body_line(&written);
+        assert!(rest.ends_with(" fold state+plan"), "{written:?}");
+
+        let shown = lines(steps::show(&RunArgs {
+            run: world.run.dir.clone(),
+        }));
+        assert!(
+            !shown
+                .iter()
+                .any(|line| line.contains("(the note: no title yet)")),
+            "{shown:?}"
+        );
+        let again = checkpoint(&world).expect("again");
+        assert!(again.contains(&"plan 61 unchanged".to_owned()), "{again:?}");
+        // `epic.md` is what the checkpoint composed before folding; the
+        // forge's body unfolds to the same rows, the finished ones last.
+        let composed = world.run.read("epic.md");
+        let block = |text: &str, name: &str| blocks::read_block(text, name).expect("block");
+        assert_eq!(
+            shown.join("\n") + "\n",
+            format!(
+                "{}\n{}",
+                block(&composed, "plan"),
+                block(&composed, "state")
+            )
+        );
+        let unfolded = block_on(parts::unfold(
+            world.dyn_forge(),
+            &epic(&world),
+            &body(&world),
+        ))
+        .expect("unfold");
+        let sorted = |text: &str| {
+            let mut rows: Vec<String> = text.lines().map(str::to_owned).collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(
+            sorted(&block(&unfolded, "plan")),
+            sorted(&block(&composed, "plan"))
+        );
+        assert_eq!(block(&unfolded, "state"), block(&composed, "state"));
+    }
+
+    #[test]
+    fn show_keeps_folded_what_on_github() {
+        show_after_fold(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn show_keeps_folded_what_on_gitlab() {
+        show_after_fold(ForgeKind::GitLab);
     }
 
     fn continuation(lines: usize, width: usize) -> String {

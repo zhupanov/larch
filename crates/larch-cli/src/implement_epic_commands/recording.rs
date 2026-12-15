@@ -16,7 +16,7 @@ use super::{
     binding::with_forge,
     checkpoint::marked_by_run,
     locks::{try_lock, unlock},
-    steps::{keep_next_phase, mark_handed_back, note_once, write_logs},
+    steps::{keep_next_phase, mark_handed_back, note_once},
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -28,7 +28,7 @@ use larch_core::implement_epic::{
     },
     ops::{Effect, RunLists},
     table::{StateTable, StepState},
-    utc_now, waiting,
+    utc_now,
 };
 use std::{
     fs,
@@ -206,20 +206,11 @@ impl Walk<'_> {
         match next {
             Move::Approval => {
                 let _lock = self.state_lock().map_err(Stop::Refused)?;
-                let mut rows = self.run.waiting().map_err(Stop::Refused)?;
                 let row = recording::approval(&self.handback, &utc_now());
-                let added = waiting::add(
-                    &mut rows,
-                    row.kind,
-                    &row.reference,
-                    &row.holds,
-                    &row.why,
-                    &row.since,
-                    0,
-                )
-                .map_err(Stop::Refused)?;
-                write_logs(self.run, &added.logs).map_err(Stop::Refused)?;
-                self.run.save_waiting(&rows).map_err(Stop::Refused)
+                // A step owed the approval again is held once more.
+                super::waitlist::add_row(self.run, row.kind, &row.reference, &row.holds, &row.why)
+                    .map(|_| ())
+                    .map_err(Stop::Refused)
             }
             Move::LogWhy(why) => {
                 self.closing_effect()?;

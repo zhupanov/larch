@@ -18,6 +18,7 @@ mod gating;
 mod landing;
 mod ledger;
 mod locks;
+mod loop_driver;
 mod looping;
 mod operator_answers;
 mod record_session;
@@ -26,9 +27,12 @@ mod reports;
 mod reviewers;
 mod round_files;
 mod rows;
+mod rule;
 mod scripted;
+mod splitting;
 mod steps;
 pub mod version;
+mod waitlist;
 mod watching;
 
 pub use rows::RowsArgs;
@@ -60,8 +64,26 @@ pub enum ImplementEpicCommand {
     StartRun(StartRunArgs),
     /// Validate a drafted state table and keep it (section 6).
     Draft(DraftArgs),
+    /// Print the plan table and the state block exactly as the next
+    /// checkpoint writes them, from the run directory alone (#9164).
+    ///
+    /// Reads the state, waiting, found and moved tables and the run's
+    /// `epic.md`; calls no forge and writes nothing. Prints the plan table,
+    /// an empty line, then the state block. Exits 1 with `show: the steps
+    /// wait for each other in a cycle` on stderr when they do.
+    Show(RunArgs),
     /// File one part of a cross-repo step as its own sub-issue (section 6).
     Split(SplitArgs),
+    /// Protocol 2: record an owner's split of its step at the start (#9165).
+    ///
+    /// Reads `split.md` and each `part-<i>.md` from the step's directory and
+    /// checks them all first: a fault prints `split refused <why>` and exits
+    /// 1 with nothing posted, filed or changed. Then posts the split on the
+    /// step's issue once, files parts 2 up once each as children of the
+    /// epic, adds their steps first, adds them to every dependent of the
+    /// step, and notes the split on the step. Safe to run again.
+    #[command(name = "split-start")]
+    SplitStart(StepOnlyArgs),
     /// Move a step through one transition and sync its child issue (section 5.1).
     Step(StepArgs),
     /// Set columns of a step (section 4.2).
@@ -181,6 +203,9 @@ pub enum ImplementEpicCommand {
     /// Settle a waiting row (section 21).
     #[command(name = "waiting-settle")]
     WaitingSettle(WaitingSettleArgs),
+    /// Print each waiting row in full; calls no forge and writes nothing.
+    #[command(name = "waiting-show")]
+    WaitingShow(RunArgs),
     /// Check a continuation's form and keep it (section 20).
     Continuation(FileArgs),
     /// Carry the step files a protocol-2 continuation names and print
@@ -201,10 +226,36 @@ pub enum ImplementEpicCommand {
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
     Rows(RowsArgs),
+    /// Write an operator's rule into the epic's description, quoted, under
+    /// `### The operator's rules` (#9160).
+    ///
+    /// The rule's text comes from `--file`, else from standard input. Prints
+    /// `rule written <epic>`, or `rule there <epic>` when the section already
+    /// holds the entry, tab-separated.
+    Rule(RuleArgs),
     /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
     Reviewers(ReviewersArgs),
     /// Print a step's review panel from the last risk line of its log (#9171).
     Panel(PanelArgs),
+}
+
+#[derive(Args)]
+pub struct RuleArgs {
+    /// The epic: `owner/repo#n`, `group&iid`, a URL of either, or a bare number.
+    #[arg(long)]
+    epic: String,
+    /// What the rule covers, one line with no tab and no `|` (`step s4`, `the run`).
+    #[arg(long)]
+    scope: String,
+    /// The question the rule answered (`q3`), or `-`.
+    #[arg(long)]
+    question: String,
+    /// The day the operator gave it, `YYYY-MM-DD`; today in UTC by default.
+    #[arg(long)]
+    date: Option<String>,
+    /// The rule's text; standard input without it.
+    #[arg(long)]
+    file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -398,6 +449,10 @@ pub struct BriefArgs {
     /// `key=value` fills.
     #[arg(long = "set")]
     values: Vec<String>,
+    /// Protocol 2: the plan's words for the step's size, written as the
+    /// `size:` line that opens `{{context}}`.
+    #[arg(long)]
+    size: Option<String>,
 }
 
 #[derive(Args)]
@@ -425,17 +480,43 @@ pub struct DeadlineArgs {
     ci: bool,
 }
 
+/// The arguments of `check-worker`'s other forms, which clap refuses with
+/// protocol 2's `--kind compiled --dir --round`.
+const COMPILED_CONFLICTS: [&str; 9] = [
+    "file",
+    "counts",
+    "run",
+    "step",
+    "fixed",
+    "disputed",
+    "later",
+    "findings",
+    "decisions",
+];
+
 #[derive(Args)]
 pub struct CheckWorkerArgs {
-    #[arg(long)]
-    file: PathBuf,
-    /// findings or answers.
+    /// The worker's file: findings and answers.
+    #[arg(long, required_unless_present = "dir", conflicts_with_all = ["dir", "round"])]
+    file: Option<PathBuf>,
+    /// findings or answers; under protocol 2 also compiled.
     #[arg(long)]
     kind: String,
     /// The claimed counts, comma-separated: version 58's form, and protocol
     /// 2's `findings`.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["dir", "round"])]
     counts: Option<String>,
+    /// Protocol 2's compiled: the step directory, inside a run's `steps`.
+    #[arg(long, requires = "round", conflicts_with_all = COMPILED_CONFLICTS)]
+    dir: Option<PathBuf>,
+    /// Protocol 2's compiled: the review round whose list to check.
+    #[arg(
+        long,
+        requires = "dir",
+        conflicts_with_all = COMPILED_CONFLICTS,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    round: Option<u32>,
     /// The run; its protocol says which form applies. Protocol 2's `answers`
     /// needs it.
     #[arg(long, requires = "step")]
@@ -756,10 +837,11 @@ pub struct ReopenArgs {
 pub struct WaitingAddArgs {
     #[arg(long)]
     run: PathBuf,
-    /// approval, decision, person, or question.
+    /// approval, decision, person, or question; author under protocol 2.
     #[arg(long)]
     kind: String,
-    /// The ref; a question takes the next q<n>.
+    /// The ref; a question takes the next q<n>. Under protocol 2 a
+    /// question's q<n> retries the add that gave it, and `-` takes the next.
     #[arg(long, default_value = "")]
     reference: String,
     #[arg(long, default_value = "-")]
@@ -859,7 +941,9 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     match command {
         C::StartRun(args) => checkpoint::start_run(&args),
         C::Draft(args) => steps::draft(&args),
+        C::Show(args) => steps::show(&args),
         C::Split(args) => steps::split(&args),
+        C::SplitStart(args) => splitting::split_start(&args),
         C::Step(args) => steps::step(&args),
         C::Set(args) => steps::set(&args),
         C::Add(args) => steps::add(&args),
@@ -902,6 +986,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::WaitingAdd(args) => steps::waiting_add(&args),
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
         C::WaitingSettle(args) => steps::waiting_settle(&args),
+        C::WaitingShow(args) => waitlist::waiting_show(&args),
         C::Continuation(args) => steps::continuation(&args),
         C::ContinuationRead(args) => carrying::read(&args.run, args.file.as_deref()),
         C::Finish(args) => checkpoint::finish(&args),
@@ -909,6 +994,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
         C::Rows(args) => rows::rows(&args),
+        C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),
     }
@@ -930,7 +1016,7 @@ impl Run {
             return Err(format!("{} is no run directory", dir.display()));
         }
         Ok(Self {
-            dir: dir.to_path_buf(),
+            dir: real_dir(dir)?,
         })
     }
 
@@ -1038,7 +1124,8 @@ impl Run {
         self.write("running", &render_list(&lists.running))
     }
 
-    /// The step's directory, created on demand.
+    /// The step's directory, created on demand, as its real path: a step
+    /// directory linked in from an earlier run is the directory it names.
     ///
     /// # Errors
     /// Refuses an unsafe step name.
@@ -1048,7 +1135,7 @@ impl Run {
         }
         let dir = self.dir.join("steps").join(step);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-        Ok(dir)
+        real_dir(&dir)
     }
 
     /// Append one line to a step's `log.md`, or the run's own `log.md` for `-`.
@@ -1098,6 +1185,40 @@ impl Run {
 
 pub use crate::implement_commands::write_atomic;
 
+/// A directory's real path, with no symlinked ancestor: on macOS `/var` is a
+/// link to `/private/var`, and larch's path guards refuse a linked ancestor.
+///
+/// # Errors
+/// Names the directory that could not be resolved.
+pub fn real_dir(dir: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(dir).map_err(|error| format!("{}: {error}", dir.display()))
+}
+
+/// A path's real form before it exists: its nearest existing ancestor's
+/// real path with the rest joined on, so nothing is created.
+///
+/// # Errors
+/// Names the ancestor that could not be resolved.
+pub fn real_path(path: &Path) -> Result<PathBuf, String> {
+    for ancestor in path.ancestors() {
+        let base = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        if fs::symlink_metadata(base).is_ok() {
+            let real = real_dir(base)?;
+            let rest = path.strip_prefix(ancestor).unwrap_or(path);
+            return Ok(if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            });
+        }
+    }
+    Err(format!("{}: no ancestor exists", path.display()))
+}
+
 /// The names of the entries in `dir`, or none when it cannot be read.
 #[must_use]
 pub fn file_names(dir: &Path) -> Vec<String> {
@@ -1115,4 +1236,18 @@ pub fn file_names(dir: &Path) -> Vec<String> {
 /// Names the file that could not be read.
 pub fn read_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Read a file that may be absent: an absent file reads as empty.
+///
+/// # Errors
+/// Names the file when any other read failure occurs.
+pub fn read_optional_file(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(String::new())
+        } else {
+            Err(format!("{}: {error}", path.display()))
+        }
+    })
 }

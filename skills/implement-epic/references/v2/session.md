@@ -31,11 +31,19 @@ Run `start-run --scratch {{scratch}} --epic {{epic}} --session {{session}} --pro
 ## 2. Plan or resume
 
 - With `state none`: list the children marked as chores, draft `state.tsv` from the epic's plan (one step per repo's PRs; kinds, `blocked_by`, `merge_after`, and the state and PR of anything under way), and run `draft --run $RUN --file <draft>` until it passes. File each part of a cross-repo step outside its issue's repo with `split`. Closed children count as done: give their steps state `done`.
-- With `state loaded`: run `waiting-check`, then `next`.
+- With `state loaded`: run `waiting-check`, then `next`. `waiting-check` and `checkpoint` print the list as one `waitlist` line; `next` and `waiting-show` print the rows in full. A `waiting-add` that failed is run again as it was; a question's retry passes the `--reference q<n>` that `waiting-show` lists.
 - Run `continuation-read --run $RUN`, with `--file {{continuation}}` unless the continuation is `epic`. Log each `absent`, `conflict`, `missing` and `invalid` line as an anomaly (`anomaly`).
 - Before the first scheduler pass, record each `ahead` hand-back with `record`, act on its lines as for any hand-back, then run `next` again. When `record` refuses because the state has the step agreed at another head, run `step review <step>`, then `record` again.
 - Read the continuation and do its `First` and `Instructions` before the first scheduler pass. The state block governs; a continuation line that contradicts it is an anomaly (`anomaly`), except a hand-back the state never recorded.
-- Apply each operator answer: write it into the epic (a step's `note` with `set`, or the plan text) and settle its row with `waiting-settle`.
+- Apply each operator answer: write it into the epic as the operator's rules below say, and settle its row with `waiting-settle`.
+
+**The operator's rules.** Take a message the loop driver forwards as the operator's, verbatim. Write a rule it gives into the epic at once, before acting on it:
+
+- A rule for one step, with no `|` and no line break, goes in that step's note with `set`, quoted and dated: `"merge acme/widgets#12 by hand" (2026-01-02, step s4, answering q3)`.
+- Any other rule, or one with `|` or a line break, goes through `rule --epic {{epic}} --scope <scope> --question <q or -> --file <file>` (Bash `timeout` 310000: it can wait for the epic's lock), and the step's note cites it: `the operator's rule of 2026-01-02 for step s4, answering q3, in the epic's description`. On `refused the rule isn't read back`, run `rule` again.
+- When the rule answers a question, pass that question's ref, so the rule and the question's `waiting-settle` name the same ref.
+
+A continuation's Instructions and a waiting row's why that rest on a rule quote it, never paraphrase it. Change the epic's description only through larch's commands: a hand edit races a checkpoint.
 
 ## 3. Act on every `next` line, in order
 
@@ -58,7 +66,7 @@ Long helpers (`land`, `ci-wait`, `post-merge`, `reformat-do`, `reformat-check`) 
 
 ## 5. One step's hand-back
 
-`record --step <step>` (or `skill-record`), then `checkpoint --run $RUN`. Right after a `record` or `land-record` leaves a step `merged` or `done` (a `merged` or `already-done` hand-back, a `merged` or `already-merged` landing), run `clean --run $RUN --step <step>`: it deletes the step's clones and their build output in every session's run directory, and prints `removed <path> <bytes>` for each and `freed <step> <bytes>`. A `busy` clone, one a running process works in, stays until a later `checkpoint` deletes it. Act on `next`: `merged` run `post-merge` for each `landed` line; `agreed` land it; `more` a successor owner (`--why more`); `escalate disputed` a person step with both readings (`found --kind person --holds <step>`); `escalate question` a decision issue for the issue's owner (`found --kind person` then `waiting-add --kind decision`); `escalate infra` a question row; `escalate stuck` a successor (`--why stuck`); each `found` line a `bug` or `work` step (`found`).
+`record --step <step>` (or `skill-record`), then `checkpoint --run $RUN`. Right after a `record` or `land-record` leaves a step `merged` or `done` (a `merged` or `already-done` hand-back, a `merged` or `already-merged` landing), run `clean --run $RUN --step <step>`: it deletes the step's clones and their build output in every session's run directory, and prints `removed <path> <bytes>` for each and `freed <step> <bytes>`. A `busy` clone, one a running process works in, stays until a later `checkpoint` deletes it. Act on `next`: `merged` run `post-merge` for each `landed` line; `agreed` land it; `more` a successor owner (`--why more`); `escalate disputed` a person step with both readings (`found --kind person --holds <step>`); `escalate question` about the scope of the operator's order (what the epic's plan, or a rule the operator gave, covers) or about merge order or a merge window: a question row holding only the steps the answer affects, or `-` (`waiting-add --kind question --holds <steps>`); any other `escalate question` a decision issue for the issue's owner (`found --kind person` then `waiting-add --kind decision`); `escalate infra` a question row; `escalate stuck` a successor (`--why stuck`); each `found` line a `bug` or `work` step (`found`).
 
 ## 6. Checkpoints
 

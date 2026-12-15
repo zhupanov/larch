@@ -366,6 +366,12 @@ pub fn start_loop(
     stops: &dyn Stops,
     probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
 ) -> Result<Vec<String>, String> {
+    // The loop's paths are real, as the run's are; nothing is created yet.
+    let scratch = super::real_path(site.scratch)?;
+    let site = &LoopPlace {
+        scratch: &scratch,
+        ..*site
+    };
     let (open, body) = with_forge(site.epic, async |forge, _| {
         forge
             .read_epic(site.epic)

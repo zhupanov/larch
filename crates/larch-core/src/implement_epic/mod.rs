@@ -25,6 +25,8 @@
 //! * [`cost`]: context measurement, pricing, and the tripwire (sections 15 and 16).
 //! * [`panel_pins`]: protocol 2's reviewer pins and the reviewer probe's results (#9176).
 //! * [`risk`]: a step's risk level and the review panel it picks (#9171).
+//! * [`rules`]: the operator's rules in the epic's description (#9160).
+//! * [`split`]: a split at a step's start, checked and recorded (#9165).
 //! * [`bindings`]: protocol 2's session-to-transcript bindings and session numbers (#9150).
 //! * [`blocks`]: the epic's blocks and per-session comments (sections 4.1, 4.3, 17).
 //! * [`sync`]: child issue sync (section 18).
@@ -71,10 +73,12 @@ pub mod reports;
 pub mod risk;
 pub mod rounds;
 pub mod rows;
+pub mod rules;
 pub mod scheduler;
 pub mod settings;
 pub mod settle;
 pub mod skill_step;
+pub mod split;
 pub mod sync;
 pub mod table;
 pub mod timeline;

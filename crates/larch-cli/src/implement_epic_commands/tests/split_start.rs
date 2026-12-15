@@ -1,0 +1,424 @@
+//! A split at a step's start (#9165): `split-start`'s checks, its comment,
+//! its parts filed once each, the dependents and the note, a run again
+//! after a stop, the child limit, and `step close` while parts are open, on
+//! both fake forges.
+#[cfg(test)]
+mod split_start_tests {
+    use super::super::{World, lines, names};
+    use crate::implement_epic_commands::{Outcome, StepArgs, StepOnlyArgs, splitting, steps};
+    use larch_core::implement_epic::{
+        forge::{FailureKind, ForgeKind},
+        table::{StateTable, Step, StepKind, StepState},
+    };
+    use larch_test_support::CallHook;
+
+    const SPLIT: &str = "Over the plan's size.\n\n## 1. The parser\nneeds: -\n- it parses\n\n## 2. The verb\nneeds: 1\n- it files\n\n## 3. The docs\nneeds: 1,2\n- it is written down\n";
+
+    fn issue(kind: ForgeKind, number: u32) -> String {
+        format!("{}#{number}", names(kind).app)
+    }
+
+    fn body(part: u32) -> String {
+        format!(
+            "Part {part} of #4, split at its start (over the plan's size: 900 lines against 400 changed lines)\n\nIt changes one thing.\n"
+        )
+    }
+
+    /// `s4` doing on `#4` with dependents `s7` (`blocked_by s4`) and `s8`
+    /// (`merge_after s4:agreed`), and the owner's three-part split where
+    /// part 3 needs 1 and 2, in a run of `protocol`.
+    fn world(kind: ForgeKind, protocol: u8) -> World {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        world.forge.add_project(n.app);
+        world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+        let mut steps = Vec::new();
+        for (name, number) in [("s1", 2), ("s4", 4), ("s7", 7), ("s8", 8)] {
+            let reference = issue(kind, number);
+            world
+                .forge
+                .add_issue(&reference, &format!("Leaf {number}"), "A leaf.\n");
+            world
+                .forge
+                .state()
+                .issues
+                .get_mut(&reference)
+                .expect("child")
+                .parent = Some(n.epic.to_owned());
+            steps.push(Step::new(name, StepKind::Issue, Some(&reference)));
+        }
+        steps[1].state = StepState::Doing;
+        steps[2].blocked_by = vec!["s4".to_owned()];
+        // Protocol 1 knows no `<step>:agreed` item.
+        steps[3].merge_after = vec![if protocol == 2 { "s4:agreed" } else { "s4" }.to_owned()];
+        world
+            .run
+            .write("protocol", &format!("{protocol}\n"))
+            .expect("protocol");
+        let mut table = StateTable::new(steps);
+        table.protocol = protocol;
+        world.run.save_table(&table).expect("table");
+        write(&world, "split.md", SPLIT);
+        write(&world, "part-2.md", &body(2));
+        write(&world, "part-3.md", &body(3));
+        world
+    }
+
+    fn write(world: &World, name: &str, text: &str) {
+        let dir = world.run.step_dir("s4").expect("step dir");
+        std::fs::write(dir.join(name), text).expect("file");
+    }
+
+    fn split_start(world: &World) -> Result<Outcome, String> {
+        splitting::split_start(&StepOnlyArgs {
+            run: world.run.dir.clone(),
+            step: "s4".to_owned(),
+        })
+    }
+
+    fn created(world: &World) -> Vec<String> {
+        world
+            .forge
+            .state()
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("create-issue "))
+            .cloned()
+            .collect()
+    }
+
+    /// The issues of parts 2 and 3, from `split.tsv`.
+    fn part_issues(world: &World) -> Vec<String> {
+        let text =
+            std::fs::read_to_string(world.run.dir.join("steps/s4/split.tsv")).expect("split.tsv");
+        text.lines()
+            .skip(1)
+            .map(|line| line.split('\t').nth(1).expect("issue").to_owned())
+            .collect()
+    }
+
+    fn split_comments(world: &World, kind: ForgeKind) -> usize {
+        world.forge.state().issues[&issue(kind, 4)]
+            .comments
+            .iter()
+            .filter(|comment| {
+                comment
+                    .body
+                    .lines()
+                    .any(|line| line == "<!-- implement-epic:split:s4 -->")
+            })
+            .count()
+    }
+
+    const NOTE: &str = "parts s4-p2,s4-p3; left: parts s4-p2,s4-p3";
+
+    /// Acceptances 1 and 5: the whole split, then a run again that files,
+    /// posts and adds nothing.
+    fn splits_and_runs_again(kind: ForgeKind) {
+        let world = world(kind, 2);
+        let four = issue(kind, 4);
+        let printed = lines(split_start(&world));
+        let parts = part_issues(&world);
+        assert_eq!(
+            printed,
+            [
+                format!("posted {four}"),
+                format!("part 2 {} s4-p2 filed", parts[0]),
+                format!("part 3 {} s4-p3 filed", parts[1]),
+                "dependent s7 blocked_by s4-p2,s4-p3".to_owned(),
+                "dependent s8 merge_after s4-p2:agreed,s4-p3:agreed".to_owned(),
+                "noted s4".to_owned(),
+                "split s4 3 parts".to_owned(),
+            ]
+        );
+        let state = world.forge.state();
+        for (part, filed) in (2_u32..).zip(&parts) {
+            let filed = &state.issues[filed];
+            assert_eq!(filed.parent.as_deref(), Some(names(kind).epic));
+            assert!(filed.body.starts_with(&body(part)));
+            assert!(
+                filed
+                    .body
+                    .ends_with(&format!("\n<!-- implement-epic:split:s4:part-{part} -->\n"))
+            );
+        }
+        assert_eq!(state.issues[&parts[0]].title, "The verb");
+        drop(state);
+        assert_eq!(split_comments(&world, kind), 1);
+        let table = world.run.table().expect("table");
+        let names: Vec<&str> = table.steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, ["s4-p3", "s4-p2", "s1", "s4", "s7", "s8"]);
+        assert_eq!(table.get("s4-p2").expect("p2").blocked_by, ["s4"]);
+        assert_eq!(table.get("s4-p3").expect("p3").blocked_by, ["s4", "s4-p2"]);
+        assert_eq!(
+            table.get("s7").expect("s7").blocked_by,
+            ["s4", "s4-p2", "s4-p3"]
+        );
+        assert_eq!(
+            table.get("s8").expect("s8").merge_after,
+            ["s4:agreed", "s4-p2:agreed", "s4-p3:agreed"]
+        );
+        assert_eq!(
+            table.get("s4").expect("s4").note,
+            format!("split: part 1 of the split posted on {four}; {NOTE}")
+        );
+        let found = world.run.found().expect("found");
+        assert_eq!(found.len(), 2);
+        assert!(
+            found
+                .iter()
+                .all(|row| row.found_in == "s4" && row.against.as_deref() == Some("none"))
+        );
+
+        let state = world.run.read("state.tsv");
+        let issues = world.forge.state().issues.len();
+        let again = lines(split_start(&world));
+        assert_eq!(
+            again,
+            [
+                format!("posted already {four}"),
+                format!("part 2 {} s4-p2 kept", parts[0]),
+                format!("part 3 {} s4-p3 kept", parts[1]),
+                "noted s4".to_owned(),
+                "split s4 3 parts".to_owned(),
+            ]
+        );
+        assert_eq!(world.run.read("state.tsv"), state);
+        assert_eq!(world.forge.state().issues.len(), issues);
+        assert_eq!(split_comments(&world, kind), 1);
+        assert_eq!(world.run.found().expect("found").len(), 2);
+
+        // A split rewritten since: the part whose title differs is named.
+        write(
+            &world,
+            "split.md",
+            &SPLIT.replace("The verb", "The command"),
+        );
+        let refused = split_start(&world).expect("refused");
+        assert_eq!(refused.code, 1);
+        assert!(
+            refused.lines[0]
+                .starts_with("split refused part 2's title differs from its split.tsv row"),
+            "{:?}",
+            refused.lines
+        );
+    }
+
+    /// Acceptance 2: each fault refuses with nothing posted, filed or
+    /// changed; so does a protocol-1 run.
+    fn refuses_a_faulty_split(kind: ForgeKind) {
+        let split =
+            |text: &str| -> Vec<(&'static str, String)> { vec![("split.md", text.to_owned())] };
+        let cases: Vec<(Vec<(&str, String)>, &str)> = vec![
+            (
+                split("## 1. One\nneeds: 2\n- a\n## 2. Two\nneeds: -\n- b\n"),
+                "part 1 needs `2`",
+            ),
+            (
+                split(&SPLIT.replace("needs: 1\n- it files", "needs: 3\n- it files")),
+                "part 2 needs part 3, which comes after it",
+            ),
+            (
+                split(&SPLIT.replace("needs: 1\n- it files", "needs: 2\n- it files")),
+                "part 2 needs itself",
+            ),
+            (
+                vec![("part-3.md", String::new())],
+                "part-3.md is missing or empty",
+            ),
+            (
+                vec![("part-2.md", body(3))],
+                "part-2.md's first line is not `Part 2 of #4, split at its start",
+            ),
+            (split("## 1. One\nneeds: -\n- a\n"), "split.md has 1 part"),
+            (
+                split("## 1. One\nneeds: -\n- a\n## 3. Three\nneeds: 1\n- c\n"),
+                "the part headings are not numbered 1, 2, ... in order",
+            ),
+        ];
+        for (files, why) in cases {
+            let world = world(kind, 2);
+            for (name, text) in &files {
+                write(&world, name, text);
+            }
+            let state = world.run.read("state.tsv");
+            let refused = split_start(&world).expect("refused");
+            assert_eq!(refused.code, 1, "{why}");
+            assert_eq!(refused.lines.len(), 1);
+            assert!(
+                refused.lines[0].starts_with(&format!("split refused {why}")),
+                "{why}: {:?}",
+                refused.lines
+            );
+            assert!(world.forge.state().calls.is_empty(), "{why}");
+            assert_eq!(split_comments(&world, kind), 0);
+            assert_eq!(world.run.read("state.tsv"), state);
+            assert!(!world.run.dir.join("steps/s4/split.tsv").exists());
+        }
+
+        // A part file that is not there at all.
+        let missing = world(kind, 2);
+        std::fs::remove_file(missing.run.dir.join("steps/s4/part-3.md")).expect("removed");
+        let refused = split_start(&missing).expect("refused");
+        assert_eq!(
+            refused.lines,
+            ["split refused part-3.md is missing or empty"]
+        );
+        assert_eq!(missing.forge.state().calls.len(), 0);
+        drop(missing);
+
+        let world = world(kind, 1);
+        let refused = split_start(&world).expect("refused");
+        assert_eq!(
+            refused.lines,
+            ["split refused split-start is protocol 2's: this run is protocol 1"]
+        );
+        assert_eq!(world.forge.state().calls.len(), 0);
+    }
+
+    /// Acceptance 3: a stop after part 2's issue is filed and before its row
+    /// is written; the run again finds it by title and marker.
+    fn finds_a_part_filed_before_a_stop(kind: ForgeKind) {
+        let world = world(kind, 2);
+        let rows = world.run.dir.join("steps/s4/split.tsv");
+        let blocker = rows.clone();
+        world.forge.state().before.insert(
+            "create_issue".to_owned(),
+            CallHook(Box::new(move || {
+                std::fs::create_dir_all(&blocker).expect("blocker");
+            })),
+        );
+        assert!(split_start(&world).is_err());
+        assert_eq!(created(&world).len(), 1);
+        std::fs::remove_dir(&rows).expect("unblock");
+        let printed = lines(split_start(&world));
+        assert_eq!(printed[0], format!("posted already {}", issue(kind, 4)));
+        let parts = part_issues(&world);
+        assert_eq!(printed[1], format!("part 2 {} s4-p2 found", parts[0]));
+        assert_eq!(printed[2], format!("part 3 {} s4-p3 filed", parts[1]));
+        assert_eq!(created(&world).len(), 2);
+        assert_eq!(split_comments(&world, kind), 1);
+        assert_eq!(
+            world.forge.state().issues[&parts[0]].parent.as_deref(),
+            Some(names(kind).epic)
+        );
+    }
+
+    /// Acceptance 4: a stop after part 2's row is written; the run again
+    /// keeps it and files one issue.
+    fn keeps_a_part_written_before_a_stop(kind: ForgeKind) {
+        let world = world(kind, 2);
+        {
+            let mut state = world.forge.state();
+            state.pass_first.insert("create_issue".to_owned(), 1);
+            state.fail_times.insert("create_issue".to_owned(), 1);
+        }
+        assert!(split_start(&world).is_err());
+        assert_eq!(created(&world).len(), 1);
+        let printed = lines(split_start(&world));
+        let parts = part_issues(&world);
+        assert_eq!(printed[1], format!("part 2 {} s4-p2 kept", parts[0]));
+        assert_eq!(printed[2], format!("part 3 {} s4-p3 filed", parts[1]));
+        assert_eq!(created(&world).len(), 2);
+        assert_eq!(world.run.found().expect("found").len(), 2);
+    }
+
+    /// Acceptance 6: the forge refuses the child link with its child limit.
+    fn at_the_child_limit(kind: ForgeKind) {
+        let world = world(kind, 2);
+        world.forge.script_refusal(
+            "add_child",
+            FailureKind::ChildLimit,
+            "the epic is at its limit",
+        );
+        let printed = lines(split_start(&world));
+        let parts = part_issues(&world);
+        assert_eq!(printed[2], format!("adopt {} no: child limit", parts[0]));
+        assert_eq!(printed.last().map(String::as_str), Some("split s4 3 parts"));
+        let found = world.run.found().expect("found");
+        assert!(found[0].child_limit);
+        assert!(!found[1].child_limit);
+    }
+
+    /// Acceptance 8: an open issue with a part's title but no marker is not
+    /// that part.
+    fn an_unmarked_issue_is_no_part(kind: ForgeKind) {
+        let world = world(kind, 2);
+        let other = issue(kind, 50);
+        world
+            .forge
+            .add_issue(&other, "The verb", "Someone's verb.\n");
+        let printed = lines(split_start(&world));
+        let parts = part_issues(&world);
+        assert_ne!(parts[0], other);
+        assert_eq!(printed[1], format!("part 2 {} s4-p2 filed", parts[0]));
+        assert_eq!(created(&world).len(), 2);
+    }
+
+    fn close(world: &World) -> Result<Outcome, String> {
+        steps::step(&StepArgs {
+            run: world.run.dir.clone(),
+            operation: "close".to_owned(),
+            step: "s4".to_owned(),
+            argument: None,
+        })
+    }
+
+    fn set_state(world: &World, name: &str, state: StepState) {
+        let mut table = world.run.table().expect("table");
+        table.get_mut(name).expect("step").state = state;
+        world.run.save_table(&table).expect("saved");
+    }
+
+    /// Acceptance 7: `close` waits for every part under protocol 2, and
+    /// closes at once under protocol 1.
+    fn close_waits_for_the_parts(kind: ForgeKind) {
+        let world = world(kind, 2);
+        lines(split_start(&world));
+        set_state(&world, "s4", StepState::Merged);
+        set_state(&world, "s4-p2", StepState::Review);
+        set_state(&world, "s4-p3", StepState::Merged);
+        assert_eq!(
+            close(&world).map(|outcome| outcome.lines),
+            Err("close refused: parts s4-p2 not merged".to_owned())
+        );
+        assert!(world.forge.state().issues[&issue(kind, 4)].open);
+        set_state(&world, "s4-p2", StepState::Merged);
+        let closed = lines(close(&world));
+        assert_eq!(closed[0], "step s4 done");
+        assert!(!world.forge.state().issues[&issue(kind, 4)].open);
+
+        let world = self::world(kind, 1);
+        let mut table = world.run.table().expect("table");
+        let s4 = table.get_mut("s4").expect("s4");
+        s4.state = StepState::Merged;
+        s4.note = format!(
+            "split: part 1 of the split posted on {}; {NOTE}",
+            issue(kind, 4)
+        );
+        world.run.save_table(&table).expect("saved");
+        let closed = lines(close(&world));
+        assert_eq!(closed[0], "step s4 done");
+        assert!(!world.forge.state().issues[&issue(kind, 4)].open);
+    }
+
+    fn every_case(kind: ForgeKind) {
+        splits_and_runs_again(kind);
+        refuses_a_faulty_split(kind);
+        finds_a_part_filed_before_a_stop(kind);
+        keeps_a_part_written_before_a_stop(kind);
+        an_unmarked_issue_is_no_part(kind);
+        close_waits_for_the_parts(kind);
+    }
+
+    #[test]
+    fn split_start_on_github() {
+        every_case(ForgeKind::GitHub);
+        at_the_child_limit(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn split_start_on_gitlab() {
+        every_case(ForgeKind::GitLab);
+    }
+}

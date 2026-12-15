@@ -30,6 +30,9 @@ mod timeline_tests {
             Text::Own(v) => v.to_string(),
             Text::Landing(v) => v.to_string(),
             Text::Rows(v) => v.to_string(),
+            Text::Findings(v) => v.to_string(),
+            Text::Panel(v) => v.to_string(),
+            Text::Checked(v) => v.to_string(),
         };
         assert_eq!(again, text, "{phase}");
         assert_eq!(parse(phase, &again), Ok(Some(value.clone())));
@@ -318,6 +321,129 @@ mod timeline_tests {
             [("run", "start"), ("s1", "note"), ("s2", "end")]
         );
         assert!(matches!(entries[0].form(), Ok(Some(Text::Start(_)))));
+    }
+
+    // #9187: a round's records.
+
+    #[test]
+    fn round_records_round_trip_and_read_back() {
+        let Text::Findings(findings) = round_trip(
+            "note",
+            "findings 1: 1 codex,cursor fix blocking accepted; 2 - drop - agreed-1; 3 cursor fix not-blocking tie",
+        ) else {
+            panic!("findings");
+        };
+        let FindingsNote::Items { round: 1, items } = findings else {
+            panic!("items");
+        };
+        assert_eq!(items[0].reviewers, ["codex", "cursor"]);
+        assert_eq!(items[1].reviewers, Vec::<String>::new());
+        assert_eq!(
+            items[1].disposition,
+            Disposition {
+                fix: false,
+                blocking: None,
+                how: "agreed 1".to_owned(),
+            }
+        );
+        assert_eq!(items[2].disposition.blocking, Some(false));
+        assert_eq!(
+            round_trip("note", "findings 2: none codex,cursor"),
+            Text::Findings(FindingsNote::None {
+                round: 2,
+                reviewers: vec!["codex".to_owned(), "cursor".to_owned()],
+            })
+        );
+        let Text::Panel(panel) = round_trip(
+            "note",
+            "panel 4: 2 fix blocking majority; 5 drop - agreed-2",
+        ) else {
+            panic!("panel");
+        };
+        assert_eq!(panel.items[1].0, 5);
+        let Text::Checked(checked) = round_trip(
+            "note",
+            "checked 3: 1 fixed settled; 2 later later; 4 - open; 7 new cursor not-blocking",
+        ) else {
+            panic!("checked");
+        };
+        assert_eq!(
+            checked.entries[3],
+            CheckedEntry::New {
+                number: 7,
+                reviewers: vec!["cursor".to_owned()],
+                blocking: false,
+            }
+        );
+        for (text, form) in [
+            ("findings 1: 1 codex fix - accepted", "findings <n>: <item>"),
+            (
+                "findings 1: 1 codex drop blocking tie",
+                "findings <n>: <item>",
+            ),
+            (
+                "findings 1: 1 codex drop - accepted",
+                "findings <n>: <item>",
+            ),
+            (
+                "findings 1: 1 codex fix blocking agreed 1",
+                "findings <n>: <item>",
+            ),
+            ("findings 1: none", "findings <n>: none <reviewers>"),
+            ("panel 2: 1 fix not blocking tie", "panel <n>: <i>"),
+            ("checked 3: 1 fixed done", "checked <m>: <k> <answer>"),
+            (
+                "checked 3: 1 new - blocking",
+                "<k> new <reviewer> <severity>",
+            ),
+            ("checked 3: 1 maybe open", "checked <m>: <k> <answer>"),
+        ] {
+            refused("note", text, form);
+        }
+    }
+
+    const MERGED: &str = "heads: abc\nsettled: 1, 3\nlater: 2\n\
+## 4. blocking: still drops a line (open after round 2)\nsrc/a.rs:1\nwhy\nsettled: 4\nFix: x\nraised by: codex, cursor\n\
+## 9. not blocking: a new nit (new)\nsrc/b.rs:2\nwhy\nFix: y\nraised by: cursor\n";
+
+    #[test]
+    fn the_checked_note_puts_each_answers_word_beside_its_disposition() {
+        let answers = "## 1. fixed in abc1234\ntext\n## 2. later: a separate issue\n## 3. disputed\n## 4. fixed in abc1234\n";
+        let note = CheckedNote::of(3, MERGED, Some(answers)).expect("written");
+        assert_eq!(
+            note.to_string(),
+            "checked 3: 1 fixed settled; 2 later later; 3 disputed settled; 4 fixed open; 9 new cursor not-blocking"
+        );
+        assert_eq!(
+            CheckedNote::of(3, MERGED, None)
+                .expect("written")
+                .to_string(),
+            "checked 3: 1 - settled; 2 - later; 3 - settled; 4 - open; 9 new cursor not-blocking"
+        );
+        assert_eq!(
+            check(2, "note", &note.to_string()),
+            Ok(Some(Text::Checked(note)))
+        );
+    }
+
+    #[test]
+    fn the_checked_note_reads_only_the_merged_files_own_lists() {
+        let finding_line_only = "heads: abc\n## 1. blocking: x (open after round 1)\nsettled: 1\nlater: none\nraised by: codex\n";
+        assert!(CheckedNote::of(2, finding_line_only, None).is_err());
+        let error = CheckedNote::of(2, "settled: x\nlater: none\n", None).expect_err("bad list");
+        assert!(error.contains("neither `none` nor numbers"), "{error}");
+        let error = CheckedNote::of(
+            2,
+            "settled: none\nlater: none\n## 3. blocking: y (new)\n",
+            None,
+        )
+        .expect_err("no raiser");
+        assert!(
+            error.contains("new finding 3 of findings-2.md has no `raised by:` reviewer"),
+            "{error}"
+        );
+        let error = CheckedNote::of(2, "settled: none\nlater: none\n", None).expect_err("empty");
+        assert!(error.contains("checks no finding"), "{error}");
     }
 
     #[test]

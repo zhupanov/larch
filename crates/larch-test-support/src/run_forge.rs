@@ -104,6 +104,8 @@ pub enum LostWrite {
     Applied,
     /// Nothing is applied, and a timeout is reported.
     Dropped,
+    /// Nothing is applied, and success is reported: a write the forge drops.
+    Unapplied,
 }
 
 /// One fake GitLab pipeline.
@@ -156,6 +158,10 @@ pub struct FakeState {
     pub statuses: BTreeMap<String, VecDeque<(Mergeability, bool)>>,
     /// Scripted approvals per change: each read pops one, the last repeats.
     pub approvals: BTreeMap<String, VecDeque<Approvals>>,
+    /// Whether a person's approval is still owed, per change; a change not
+    /// listed owes none. `approval_owed` reads it, and fails as any read
+    /// named in `failing` or `fail_times` does.
+    pub owed: BTreeMap<String, bool>,
     /// Source projects per change; absent means the target project.
     pub sources: BTreeMap<String, SourceClone>,
     /// The diff each head makes against its target, by head SHA.
@@ -806,6 +812,9 @@ impl RunForge for FakeRunForge {
             if lost == Some(LostWrite::Dropped) {
                 return Err(Failure::new(FailureKind::Timeout, "the write timed out"));
             }
+            if lost == Some(LostWrite::Unapplied) {
+                return Ok(());
+            }
             let issue = state.issues.get_mut(epic).ok_or_else(|| not_found(epic))?;
             after.clone_into(&mut issue.body);
             state.calls.push(format!("write-body {epic}"));
@@ -1400,6 +1409,13 @@ impl RunForge for FakeRunForge {
         boxed(Ok(
             Self::next_scripted(state.approvals.get_mut(change)).unwrap_or_default()
         ))
+    }
+
+    fn approval_owed<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool> {
+        if let Err(failure) = self.check("approval_owed") {
+            return boxed(Err(failure));
+        }
+        boxed(Ok(self.state().owed.get(change).copied().unwrap_or(false)))
     }
 
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone> {
