@@ -383,16 +383,24 @@ pub fn review_rounds(names: &[String], read: impl Fn(&str) -> Option<String>) ->
     ran.difference(&after).copied().collect()
 }
 
-/// A failed party's marker vote: `none: <why>` alone, after an optional
-/// `heads:` line.
+/// A vote file's first non-blank line after an optional `heads:` line, and
+/// whether any non-blank line follows it.
 #[must_use]
-pub fn is_marker_vote(text: &str) -> bool {
+pub fn vote_lead(text: &str) -> Option<(&str, bool)> {
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     let mut first = lines.next();
     if first.is_some_and(|line| line.starts_with("heads:")) {
         first = lines.next();
     }
-    first.is_some_and(|line| line.starts_with("none: ") && line.len() > 6) && lines.next().is_none()
+    Some((first?, lines.next().is_some()))
+}
+
+/// A failed party's marker vote: `none: <why>` alone, after an optional
+/// `heads:` line.
+#[must_use]
+pub fn is_marker_vote(text: &str) -> bool {
+    vote_lead(text)
+        .is_some_and(|(line, more)| line.starts_with("none: ") && line.len() > 6 && !more)
 }
 
 /// Whether `name` is a vote file: `vote-<n>-<k>-<party>.md`.

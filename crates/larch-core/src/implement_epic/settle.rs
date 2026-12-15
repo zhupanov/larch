@@ -413,13 +413,8 @@ struct Section<'a> {
 /// optional `heads:` line is `none:` (as [`rounds::is_marker_vote`] reads
 /// it), and whether any non-blank line follows it.
 fn none_of(text: &str) -> Option<(&str, bool)> {
-    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-    let mut first = lines.next();
-    if first.is_some_and(|line| line.starts_with("heads:")) {
-        first = lines.next();
-    }
-    let why = first?.strip_prefix("none:")?.trim();
-    Some((why, lines.next().is_some()))
+    let (first, more) = rounds::vote_lead(text)?;
+    Some((first.strip_prefix("none:")?.trim(), more))
 }
 
 /// A vote file's sections.
