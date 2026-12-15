@@ -428,6 +428,10 @@ impl FakeRunForge {
             draft: change.draft,
             merge_commit: change.merge_commit.clone(),
             url: format!("https://forge.test/{reference}"),
+            // GitLab names a closing MR by its global id; the fake's is the iid.
+            global_id: reference
+                .rsplit_once('!')
+                .map(|(_, iid)| format!("gid://gitlab/MergeRequest/{iid}")),
             mergeable: change.mergeable.clone(),
             queue: change.queue,
             merge_base: change.merge_base.clone(),

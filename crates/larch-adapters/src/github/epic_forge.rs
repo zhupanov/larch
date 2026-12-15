@@ -371,9 +371,11 @@ impl<'a> GitHubEpicForge<'a> {
         if issue.state == GitHubIssueState::Open {
             return Ok(None);
         }
+        // Only a merged pull request closes an issue: GitHub lists an open
+        // one with a closing keyword among the references too.
         let references = self
             .service
-            .issue_closure_references(
+            .issue_merged_closure_references(
                 cancellation,
                 repository.owner(),
                 repository.name(),
