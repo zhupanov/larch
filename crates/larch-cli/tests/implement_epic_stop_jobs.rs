@@ -185,6 +185,6 @@ fn jobs_left_running_are_stopped_at_the_record_and_by_the_sweep() {
     // The sweep: every step, then nothing left.
     assert_eq!(sandbox.verb(&["stop-jobs"]), ["stopped s5 other"]);
     wait_until("the other job's end", || !group_alive(other));
-    assert!(sandbox.verb(&["stop-jobs"]).is_empty());
-    assert!(sandbox.verb(&["stop-jobs", "--step", "s4"]).is_empty());
+    assert_eq!(sandbox.verb(&["stop-jobs"]), Vec::<String>::new());
+    assert_eq!(sandbox.verb(&["stop-jobs", "--step", "s4"]), Vec::<String>::new());
 }
