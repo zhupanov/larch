@@ -61,6 +61,8 @@ Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local comma
 
 Foreground waits use larch's `bgjob start` and `bgjob wait --max-wait-s 150` with the step directory as the job's tmpdir, so the job's files count as the owner's progress.
 
+Run and step paths are real paths, under either protocol. `start-run` and `loop-start` resolve `--scratch`, every verb resolves `--run`, and a step directory that is a symlink (an earlier run's step linked into this one) is used and printed as the directory it names. So no path a run prints or fills into a brief has a symlinked ancestor (on macOS, `/var/folders/...` becomes `/private/var/folders/...`), and `bgjob start --tmpdir <step directory>` and `scripts/larch.sh` with `CLAUDE_PLUGIN_ROOT` set to a clone in a step directory pass larch's symlinked-ancestor guards as given.
+
 ## Clones
 
 As soon as a step merges, every clone and every build artifact made while implementing, reviewing, fixing, or checking it is deleted. The step's records stay: `log.md`, hand-backs, briefs, round files (`findings-*.md`, `answers-*.md`), and `bgjob` status files.
