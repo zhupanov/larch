@@ -4,6 +4,7 @@
 //! hand-back, the next continuation, the questions asked, and the answers.
 
 use super::binding::{Pace, epic_host, is_gitlab};
+use super::ledger::{self, Located, SessionStart};
 use super::locks::{
     EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, release_loop,
     take_loop,
@@ -12,17 +13,22 @@ use super::{
     LoopAnswerArgs, LoopDirArgs, LoopStartArgs, Outcome, Verb,
     binding::{normalize_epic, with_forge},
     read_file,
+    reviewers::{probe, read_pins},
     version::{Identity, Release, stale_check},
-    watching::{agent_descriptions, driver_transcript, session_dir_of},
+    watching::driver_transcript,
     write_atomic,
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
-    bindings::next_session,
     blocks, brief,
     forge::ForgeKind,
+    ledger::loop_key,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
-    settings::{Settings, loop_pid_setting, parse_protocol, protocol_setting},
+    panel_pins::ReviewerProbe,
+    settings::{
+        Settings, loop_pid_setting, parse_protocol, probe_limits, protocol_setting,
+        reviewers_setting,
+    },
     table::{WaitingKind, parse_waiting_for},
     version,
 };
@@ -183,6 +189,12 @@ pub fn start(args: &LoopStartArgs) -> Verb {
         &lookup,
         &Pace::real(),
         &Signals,
+        &|| {
+            probe(
+                &read_pins(reviewers_setting(lookup))?,
+                &probe_limits(lookup)?,
+            )
+        },
     )?;
     Ok(Outcome::ok(lines))
 }
@@ -266,14 +278,25 @@ pub fn loop_dir(scratch: &Path, epic: &str) -> PathBuf {
 }
 
 /// The version the loop of the run at `run_dir` started with: its loop
-/// directory's `skill` file, or `-` (#9153). A run directory lives in
-/// `<scratch>/implement-epic`, beside its loop's directory.
+/// directory's `skill` file, or `-` (#9153). The loop directory is the one
+/// the run's `run.tsv` names (#9157), else version 58's, beside the run in
+/// `<scratch>/implement-epic`.
 #[must_use]
 pub fn loop_skill(run_dir: &Path, epic: &str) -> String {
-    run_dir.parent().and_then(Path::parent).map_or_else(
-        || version::UNKNOWN.to_owned(),
-        |scratch| version::or_unknown(read(&loop_dir(scratch, epic), "skill").trim()),
-    )
+    let named = ledger::read_pairs(&run_dir.join(ledger::RUN_TSV))
+        .get("loop")
+        .map(PathBuf::from);
+    named
+        .or_else(|| {
+            run_dir
+                .parent()
+                .and_then(Path::parent)
+                .map(|scratch| loop_dir(scratch, epic))
+        })
+        .map_or_else(
+            || version::UNKNOWN.to_owned(),
+            |dir| version::or_unknown(read(&dir, "skill").trim()),
+        )
 }
 
 /// Protocol 2's `skill` line of a `loop-start` (#9153), for the epic `body`
@@ -327,15 +350,13 @@ pub fn loop_process(
     loop_pid_setting(lookup)?.map_or_else(|| find_loop_process(std::process::id(), processes), Ok)
 }
 
-/// `loop-start` (section 19). Under protocol 2 the loop's lock is taken,
-/// under the epic's write lock, before anything is written to the loop
-/// directory, and put back when the start fails or is stopped before its
-/// prompt. Under protocol 2, `transcript` finds the loop driver's
-/// transcript before anything is taken or written.
+/// `loop-start` (section 19). It reads the epic, then finds the loop this
+/// start belongs to (#9157): a protocol-1 loop keeps version 58's directory
+/// and lines; a protocol-2 one takes its own directory, ledger and lines.
 ///
 /// # Errors
-/// Fails on a forge or file error, a transcript not found, or a live loop of
-/// the epic.
+/// Fails on a forge or file error, a transcript not found, a closed epic, a
+/// panel that can't review, or a live loop of the epic.
 pub fn start_loop(
     site: &LoopPlace,
     given: Option<&Path>,
@@ -343,137 +364,162 @@ pub fn start_loop(
     lookup: &dyn Fn(&str) -> Option<String>,
     pace: &Pace,
     stops: &dyn Stops,
+    probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
 ) -> Result<Vec<String>, String> {
-    let dir = loop_dir(site.scratch, site.epic);
-    let (protocol, template_path, new) = decide_protocol(&dir, site.root, lookup)?;
-    let transcript = if protocol == 2 {
-        Some(transcript()?)
-    } else {
-        None
-    };
-    let taken = if protocol == 2 {
-        let processes = SystemProcesses::new();
-        let own = loop_process(lookup, &processes)?;
-        let locks = epic_locks(site.epic, site.scratch, lookup)?;
-        stops.watch()?;
-        Some(take_loop(
-            pace,
-            &locks,
-            &LoopStart {
-                epic: site.epic,
+    let (open, body) = with_forge(site.epic, async |forge, _| {
+        forge
+            .read_epic(site.epic)
+            .await
+            .map(|view| (view.open, view.body))
+            .map_err(|error| error.to_string())
+    })?;
+    let host = epic_host(site.epic)?;
+    match ledger::locate(site.scratch, &host, site.epic, &body, lookup)? {
+        Located::One(dir) => {
+            let (protocol, template_path, new) = decide_protocol(&dir, site.root, lookup)?;
+            debug_assert_eq!(protocol, 1, "protocol 2 has its own directory");
+            begin(site, &dir, new, &template_path, given, stops)
+        }
+        Located::Two { dir, new_loop } => {
+            if !open {
+                return Err(format!("{} is closed: there is no run to start", site.epic));
+            }
+            // Every reader of the state or plan block puts the parts back.
+            let body = with_forge(site.epic, async |forge, _| {
+                blocks::parts::unfold(forge, site.epic, &body).await
+            })?;
+            let two = Two {
                 dir: &dir,
-                own,
-                processes: &processes,
+                new_loop,
+                key: &loop_key(&host, site.epic),
+                body: &body,
+            };
+            start_two(site, &two, given, transcript, lookup, pace, stops, probe)
+        }
+    }
+}
+
+/// A protocol-2 loop located: its directory, whether this start begins it,
+/// the epic's key, and the epic's description as read.
+struct Two<'a> {
+    dir: &'a Path,
+    new_loop: bool,
+    key: &'a str,
+    body: &'a str,
+}
+
+/// Protocol 2's `loop-start` once its loop is found. Its session brief,
+/// transcript and panel are checked before anything is written; the loop's
+/// lock is taken, under the epic's write lock, before a session is issued,
+/// and put back when the start fails or is stopped before its prompt.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each input is one part of the loop's start"
+)]
+fn start_two(
+    site: &LoopPlace,
+    two: &Two,
+    given: Option<&Path>,
+    transcript: &dyn Fn() -> Result<PathBuf, String>,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    pace: &Pace,
+    stops: &dyn Stops,
+    probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
+) -> Result<Vec<String>, String> {
+    let template = read_template(&session_template(site.root, 2)?, 2, site.root)?;
+    let transcript = transcript()?;
+    let panel = ledger::admit(&probe()?, two.new_loop)?;
+    let processes = SystemProcesses::new();
+    let own = loop_process(lookup, &processes)?;
+    let locks = epic_locks(site.epic, site.scratch, lookup)?;
+    stops.watch()?;
+    let taken = take_loop(
+        pace,
+        &locks,
+        &LoopStart {
+            epic: site.epic,
+            dir: two.dir,
+            own,
+            processes: &processes,
+            stopped: &|| stops.stopped(),
+        },
+    )?;
+    let result = (|| {
+        let comments = with_forge(site.epic, async |forge, _| {
+            forge
+                .comments(site.epic)
+                .await
+                .map_err(|error| error.to_string())
+        })?;
+        ledger::start_session(
+            &SessionStart {
+                dir: two.dir,
+                epic: site.epic,
+                key: two.key,
+                new_loop: two.new_loop,
+                scratch: site.scratch,
+                body: two.body,
+                comments: &comments,
+                given,
+                transcript: &transcript,
+                template: &template,
+                panel,
+                skill: &|first| skill_line(site, two.dir, two.body, first),
                 stopped: &|| stops.stopped(),
             },
-        )?)
-    } else {
-        None
-    };
-    let result = begin(
-        site,
-        &dir,
-        protocol,
-        new,
-        &template_path,
-        transcript.as_deref(),
-        given,
-        stops,
-    );
-    if result.is_err()
-        && let Some(taken) = &taken
-    {
+            pace,
+            &locks,
+        )
+    })();
+    if result.is_err() {
         taken.put_back(pace)?;
     }
     result
 }
 
-/// Everything `loop-start` does once the loop's lock is settled.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each input is one part of the loop's start"
-)]
+/// Protocol 1's `loop-start` once its loop is found: version 58's lines.
 fn begin(
     site: &LoopPlace,
     dir: &Path,
-    protocol: u8,
     new: bool,
     template_path: &Path,
-    transcript: Option<&Path>,
     given: Option<&Path>,
     stops: &dyn Stops,
 ) -> Result<Vec<String>, String> {
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     if new {
-        write_atomic(&dir.join("protocol"), &format!("{protocol}\n"))?;
+        write_atomic(&dir.join("protocol"), "1\n")?;
     }
     write_atomic(&dir.join("epic"), &format!("{}\n", site.epic))?;
-    let (counts, body) = with_forge(site.epic, async |forge, _| {
+    let counts = with_forge(site.epic, async |forge, _| {
         let view = forge
             .read_epic(site.epic)
             .await
             .map_err(|error| error.to_string())?;
-        let body = if protocol == 2 {
-            blocks::parts::unfold(forge, site.epic, &view.body).await?
-        } else {
-            view.body
-        };
-        Ok((steps_line(&body, protocol)?, body))
+        steps_line(&view.body, 1)
     })?;
-    let template = read_template(template_path, protocol, site.root)?;
-    let first = sessions(dir) == 0;
-    let mut lines = prepare(
-        dir,
-        protocol,
-        site.epic,
-        transcript,
-        given,
-        &counts,
-        &template,
-        site.scratch,
-    )?;
-    if protocol == 2 {
-        let skill = skill_line(site, dir, &body, first)?;
-        let at = lines
-            .iter()
-            .position(|line| line.starts_with("description "))
-            .unwrap_or(lines.len());
-        lines.insert(at, skill);
-    }
+    let template = read_template(template_path, 1, site.root)?;
+    let lines = prepare(dir, site.epic, given, &counts, &template, site.scratch)?;
     if stops.stopped() {
-        return Err("stopped before printing the prompt: the loop's lock is put back".to_owned());
+        return Err("stopped before printing the prompt".to_owned());
     }
     Ok(lines)
 }
 
-/// Everything `start` does after reading the epic.
+/// Everything protocol 1's `start` does after reading the epic.
 ///
 /// # Errors
 /// Fails on a file error or a template that does not fill.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each input is one fill of the session brief"
-)]
 pub fn prepare(
     dir: &Path,
-    protocol: u8,
     epic: &str,
-    transcript: Option<&Path>,
     given: Option<&Path>,
     steps: &str,
     template: &str,
     scratch: &Path,
 ) -> Result<Vec<String>, String> {
-    // This loop's last session, from its own ledger: under protocol 2 the
-    // new number can jump past numbers other loops took in the transcript.
     let last = sessions(dir);
-    let session = transcript.map_or_else(
-        || last + 1,
-        |path| {
-            let descriptions = agent_descriptions(&session_dir_of(path));
-            next_session(last, descriptions.iter().map(String::as_str))
-        },
-    );
+    let session = last + 1;
     let continuation = match given {
         Some(path) if last == 0 => path.display().to_string(),
         _ => {
@@ -485,13 +531,7 @@ pub fn prepare(
             }
         }
     };
-    let answers = if dir.join("answers.md").is_file() {
-        let path = dir.join(format!("answers-{session}.md"));
-        fs::rename(dir.join("answers.md"), &path).map_err(|error| error.to_string())?;
-        path.display().to_string()
-    } else {
-        "none".to_owned()
-    };
+    let answers = take_answers(dir, session)?;
     let previous = read(dir, &format!("session-{last}.md"));
     let spend = ["spend ", "finished ", "started "]
         .iter()
@@ -514,11 +554,6 @@ pub fn prepare(
         ("continuation", continuation.clone()),
         ("answers", answers.clone()),
         ("handback", handback.display().to_string()),
-        ("protocol", protocol.to_string()),
-        (
-            "transcript",
-            transcript.map_or_default(|path| path.display().to_string()),
-        ),
     ]
     .into_iter()
     .filter(|(key, _)| template.contains(&format!("{{{{{key}}}}}")))
@@ -530,25 +565,33 @@ pub fn prepare(
     let mut recorded = read(dir, "sessions");
     let _ = writeln!(recorded, "{session}");
     write_atomic(&dir.join("sessions"), &recorded)?;
-    let first = (protocol == 2).then(|| format!("protocol\t{protocol}"));
-    let transcript_line = transcript.map(|path| format!("transcript {}", path.display()));
-    Ok(first
-        .into_iter()
-        .chain([
-            format!("loop {}", dir.display()),
-            format!("session {session}"),
-            format!("continuation {continuation}"),
-            format!("answers {answers}"),
-            steps.to_owned(),
-            format!("spend {spend}"),
-            format!("description session {session}"),
-        ])
-        .chain(transcript_line)
-        .chain([format!(
+    Ok(vec![
+        format!("loop {}", dir.display()),
+        format!("session {session}"),
+        format!("continuation {continuation}"),
+        format!("answers {answers}"),
+        steps.to_owned(),
+        format!("spend {spend}"),
+        format!("description session {session}"),
+        format!(
             "prompt {}",
             brief::prompt_line(&brief_path.display().to_string())
-        )])
-        .collect())
+        ),
+    ])
+}
+
+/// Move the operator's `answers.md` to `answers-<session>.md` for the
+/// session's brief: its path, or `none` without one.
+///
+/// # Errors
+/// Fails when the file can't be moved.
+pub fn take_answers(dir: &Path, session: u32) -> Result<String, String> {
+    if !dir.join("answers.md").is_file() {
+        return Ok("none".to_owned());
+    }
+    let path = dir.join(format!("answers-{session}.md"));
+    fs::rename(dir.join("answers.md"), &path).map_err(|error| error.to_string())?;
+    Ok(path.display().to_string())
 }
 
 /// Read the latest session's hand-back and decide the loop's next move.
@@ -640,7 +683,12 @@ pub fn end_loop(
     let epic = read(dir, "epic").trim().to_owned();
     let locks = epic_locks(&epic, dir, lookup)?;
     let own = loop_process(lookup, &SystemProcesses::new())?;
-    let lines = conclude(dir)?;
+    // A trial loop of protocol 2 started before #9157 keeps no `sessions.tsv`.
+    let lines = if dir.join(ledger::LEDGER).exists() {
+        ledger::conclude(dir, &ledger::read_body)?
+    } else {
+        conclude(dir)?
+    };
     let goes_on = lines
         .first()
         .and_then(|line| line.split_whitespace().next())

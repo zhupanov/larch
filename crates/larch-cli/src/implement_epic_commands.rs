@@ -15,6 +15,7 @@ mod clone;
 mod finding;
 mod gating;
 mod landing;
+mod ledger;
 mod locks;
 mod looping;
 mod record_session;
@@ -262,6 +263,13 @@ pub struct StartRunArgs {
     /// `loop-start` resolved it; else found by `CLAUDE_CODE_SESSION_ID`.
     #[arg(long)]
     transcript: Option<PathBuf>,
+    /// Protocol 2: the session's id, as `loop-start` printed it; it names
+    /// the run directory and keys the session's comments.
+    #[arg(long, requires = "loop_dir")]
+    session_id: Option<String>,
+    /// Protocol 2: the loop directory, as `loop-start` printed it.
+    #[arg(long = "loop", requires = "session_id")]
+    loop_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
