@@ -117,8 +117,12 @@ pub enum ImplementEpicCommand {
     Move(MoveArgs),
     /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 14).
     Anomaly(AnomalyArgs),
-    /// Measure an agent's last-request context (section 15).
+    /// Measure an agent's last-request context (section 15); under protocol 2,
+    /// `--step` measures the step's owner and logs the reading (#9170).
     Context(ContextArgs),
+    /// Protocol 2: an owner's foreground `bgjob` wait, with its context
+    /// reading at a job's first wait (#9170).
+    Wait(JobWaitArgs),
     /// Price the session and check the tripwire (section 16).
     Price(PriceArgs),
     /// Write the run's state into the epic and sync its children (section 17).
@@ -480,13 +484,32 @@ pub struct AnomalyArgs {
 pub struct ContextArgs {
     #[arg(long)]
     run: PathBuf,
-    #[arg(long)]
-    description: String,
+    /// The agent's description.
+    #[arg(long, required_unless_present = "step", conflicts_with = "step")]
+    description: Option<String>,
+    /// Protocol 2: measure this step's owner, and log the reading as the
+    /// step's `context` note.
+    #[arg(long, conflicts_with = "driver")]
+    step: Option<String>,
     #[arg(long)]
     transcripts: Option<PathBuf>,
     /// Measure against `DRIVER_CONTEXT` instead of `CONTEXT`.
     #[arg(long)]
     driver: bool,
+}
+
+#[derive(Args)]
+pub struct JobWaitArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The step whose owner waits; its directory is the job's tmpdir.
+    #[arg(long)]
+    step: String,
+    /// The `bgjob` job's step name.
+    #[arg(long)]
+    job: String,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -656,6 +679,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Move(args) => steps::move_out(&args),
         C::Anomaly(args) => steps::anomaly(&args),
         C::Context(args) => watching::context(&args),
+        C::Wait(args) => watching::job_wait(&args),
         C::Price(args) => watching::price(&args),
         C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
         C::Sync(args) => checkpoint::sync_verb(&args),
