@@ -301,6 +301,43 @@ echo '{TURN}'"#
     assert_eq!(result.answer, "");
 }
 
+/// A fake Codex that answers and reports thread `thread`.
+fn fake_codex_answer(dir: &Path, thread: &str) {
+    let body = format!(
+        r#"while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
+cat >/dev/null
+printf 'the answer\n' > "$out"
+echo '{{"type":"thread.started","thread_id":"{thread}"}}'
+echo '{TURN}'"#
+    );
+    fake(&dir.join("bin"), "codex", &body);
+}
+
+#[test]
+fn a_codex_resume_that_reports_another_thread_is_other_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake_codex_answer(&dir, "0199a213-81c0-7800-8aa1-000000000000");
+    let thread = VendorSessionHandle::create("codex", THREAD).expect("thread");
+    let resume = |dir: &Path| {
+        call_with(
+            dir,
+            Cli::Codex,
+            None,
+            Some(&thread),
+            &limits("30", "0.2"),
+            &Cancellation::new(),
+        )
+        .0
+    };
+    assert_eq!(resume(&dir).outcome, Outcome::OtherSession);
+    // A resume that reports its own thread is answered.
+    fake_codex_answer(&dir, THREAD);
+    let same = resume(&dir);
+    assert_eq!(same.outcome, Outcome::Answered, "{same:?}");
+    assert_eq!(same.session_id.as_deref(), Some(THREAD));
+}
+
 /// A fake Codex that fails its turn the way `--json` mode does: the error on
 /// standard output, nothing on standard error, exit 1.
 fn fake_codex_turn_failed(dir: &Path, message: &str) {

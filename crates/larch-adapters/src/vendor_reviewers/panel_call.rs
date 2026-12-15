@@ -220,17 +220,12 @@ fn read_output(
     let answer = fs::read_to_string(last_message).unwrap_or_default();
     let total = codex_usage(&ran.stdout);
     // A resumed thread reports its running total: the call's own tokens are
-    // that total less the caller's baseline. Its id was given, not reported.
-    let (usage, codex_total, reported) = resumed_id.map_or_else(
-        || (total, None, codex_thread_id(&ran.stdout)),
-        |id| {
-            (
-                total.less_baseline(&call.codex_baseline),
-                Some(total),
-                Some(id.to_owned()),
-            )
-        },
-    );
+    // that total less the caller's baseline. Its id is the one its
+    // `thread.started` event reports, else the one given.
+    let (usage, codex_total) = resumed_id.map_or((total, None), |_| {
+        (total.less_baseline(&call.codex_baseline), Some(total))
+    });
+    let reported = codex_thread_id(&ran.stdout).or_else(|| resumed_id.map(str::to_owned));
     Read {
         answer: answer.trim().to_owned(),
         reported,

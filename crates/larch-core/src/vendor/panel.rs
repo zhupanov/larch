@@ -186,7 +186,7 @@ pub fn codex_error_text(stream: &str) -> String {
     text
 }
 
-/// The Codex thread id of a first call: exactly one `thread.started` event.
+/// The Codex thread id a call reports: exactly one `thread.started` event.
 #[must_use]
 pub fn codex_thread_id(stream: &str) -> Option<String> {
     // Keep only the JSON event lines; the parser refuses anything else.
