@@ -390,7 +390,11 @@ mod tests {
                 .then_some((scratch, resolved))
         });
         let Some((_scratch, resolved)) = scratch else {
-            eprintln!(
+            // Written straight to stderr, not through `eprintln!`, because
+            // libtest captures `eprintln!` and drops it when the test passes.
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
                 "refuses_a_canonically_named_root_outside_the_allowlist: skipped, no candidate \
                  directory {candidates:?} is writable outside the allowlisted session roots \
                  {allowlisted:?}, so the case cannot run"
