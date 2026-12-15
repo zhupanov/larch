@@ -925,6 +925,20 @@ pub fn land_verb(args: &StepOnlyArgs) -> Verb {
     })
 }
 
+/// Put `pr` on the waiting list as an approval row holding `name`. Under
+/// protocol 2 a listed row gains the step, so a step owed the approval again
+/// is held once more; under protocol 1 a listed row is kept.
+fn hold_for_approval(run: &Run, name: &str, pr: &str, why: &str) -> Result<(), String> {
+    let kind = larch_core::implement_epic::table::WaitingKind::Approval;
+    let holds = [name.to_owned()];
+    if run.protocol()? == 2 {
+        return super::waitlist::add_row(run, kind, pr, &holds, why).map(drop);
+    }
+    let mut rows = run.waiting()?;
+    waiting::add(&mut rows, kind, pr, &holds, why, &utc_now(), 0)?;
+    run.save_waiting(&rows)
+}
+
 /// Record a landing's output (section 9.3): write each PR's last head when it
 /// makes the same change, then act on the last line.
 ///
@@ -988,17 +1002,7 @@ pub async fn record_landing(
             }
         }
         Landing::ReviewRequired { pr, why } => {
-            let mut rows = run.waiting()?;
-            waiting::add(
-                &mut rows,
-                larch_core::implement_epic::table::WaitingKind::Approval,
-                pr,
-                &[name.to_owned()],
-                why,
-                &utc_now(),
-                0,
-            )?;
-            run.save_waiting(&rows)?;
+            hold_for_approval(run, name, pr, why)?;
             lines.push(format!("approval {pr}"));
         }
         Landing::Conflict { .. } | Landing::Red { .. } => {

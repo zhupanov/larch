@@ -89,8 +89,7 @@ pub async fn clone_step(
         .await
         .map_err(|error| format!("cannot read {}'s settings: {error}", plan.project))?;
     let checkout = plan.checkout.unwrap_or(settings.default_branch);
-    let clones = std::path::absolute(run.dir.join("steps").join(name).join(CLONES))
-        .map_err(|error| format!("{}: {error}", run.dir.display()))?;
+    let clones = run.step_dir(name)?.join(CLONES);
     let (dir, directory) = claim(&clones, name)?;
     let git = Git::new(&clones);
     git.clone_into(&settings.clone_url, &directory, &plan.project)

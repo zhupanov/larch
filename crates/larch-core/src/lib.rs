@@ -410,10 +410,10 @@ pub use issue::{
     deps_validate_snapshot_membership, deps_warning, json_positive_integer, parse_prose_blocks,
 };
 pub use issue::{
-    DescriptionWriter, EPIC_PROPOSAL_BLOCK_MARKER, FOREIGN_BLOCK_CHANGED,
+    DescriptionBlock, DescriptionWriter, EPIC_PROPOSAL_BLOCK_MARKER, FOREIGN_BLOCK_CHANGED,
     IMPLEMENT_EPIC_MARKER_PREFIX, MALFORMED_EPIC_DESCRIPTION, NESTED_DESCRIPTION_BLOCKS,
-    check_shared_description_write, compose_gitlab_epic_description, epic_proposal_block,
-    has_implement_epic_marker, with_epic_proposal_block,
+    check_shared_description_write, compose_gitlab_epic_description, description_blocks,
+    epic_proposal_block, has_implement_epic_marker, with_epic_proposal_block,
 };
 pub use issue::{
     MAX_TRIAGE_EVIDENCE_BYTES, MAX_TRIAGE_PROBE_BYTES, TRIAGE_MARKER_END, TRIAGE_MARKER_START,

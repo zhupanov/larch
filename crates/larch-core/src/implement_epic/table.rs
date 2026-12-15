@@ -476,6 +476,17 @@ impl StateTable {
     /// # Errors
     /// Refuses a wrong header, a malformed row, or an invalid table.
     pub fn parse_for(text: &str, protocol: u8) -> Result<Self, String> {
+        let table = Self::parse_rows_for(text, protocol)?;
+        table.validate()?;
+        Ok(table)
+    }
+
+    /// Parse `state.tsv` as [`Self::parse_for`] does, without validating the
+    /// table as a whole: its names, references, blockers, and cycles.
+    ///
+    /// # Errors
+    /// Refuses a wrong header or a malformed row.
+    pub fn parse_rows_for(text: &str, protocol: u8) -> Result<Self, String> {
         let protocol = if protocol == 2 { 2 } else { 1 };
         let rows = rows_for(text, &STATE_COLUMNS, &STATE_TABLE, protocol)?;
         let steps = rows
@@ -485,9 +496,7 @@ impl StateTable {
                 Step::from_cells(&cells)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let table = Self { steps, protocol };
-        table.validate()?;
-        Ok(table)
+        Ok(Self { steps, protocol })
     }
 
     /// Render `state.tsv` under the table's own protocol.

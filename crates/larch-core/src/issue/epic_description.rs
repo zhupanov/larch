@@ -253,6 +253,43 @@ pub fn epic_proposal_block(description: &str) -> Result<Option<String>, &'static
         .map_err(|_| MALFORMED_EPIC_DESCRIPTION)
 }
 
+/// One block a larch writer owns in a description: its name and its
+/// inclusive line span, in [`split_lines_keep_ends`] lines.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DescriptionBlock {
+    /// [`EPIC_PROPOSAL_BLOCK_MARKER`] for `/epic`'s record, else the
+    /// `/implement-epic` block's name (`plan`, `state`, ...).
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Every block both owners write in `description`, in body order.
+///
+/// # Errors
+/// Returns [`MALFORMED_EPIC_DESCRIPTION`] for a malformed description.
+pub fn description_blocks(description: &str) -> Result<Vec<DescriptionBlock>, &'static str> {
+    let lines = split_lines_keep_ends(description);
+    let blocks = Blocks::read(description)?;
+    let mut found: Vec<DescriptionBlock> = blocks
+        .implement_epic
+        .iter()
+        .map(|block| DescriptionBlock {
+            name: boundary(lines[block.start])
+                .map_or_else(String::new, |(name, _)| name.to_owned()),
+            start: block.start,
+            end: block.end,
+        })
+        .collect();
+    found.extend(blocks.proposal.map(|block| DescriptionBlock {
+        name: EPIC_PROPOSAL_BLOCK_MARKER.to_owned(),
+        start: block.start,
+        end: block.end,
+    }));
+    found.sort_by_key(|block| block.start);
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

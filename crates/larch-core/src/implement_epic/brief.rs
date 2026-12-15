@@ -117,6 +117,21 @@ pub fn refuse_rewrite(text: &str) -> Result<(), String> {
         })
 }
 
+/// The `size: <words>` line `brief --size` puts first in `{{context}}`:
+/// the plan's own words, one line with no tab and no `|`.
+///
+/// # Errors
+/// Refuses empty words, more than one line, a tab, or a `|`.
+pub fn size_line(words: &str) -> Result<String, String> {
+    let words = words.trim();
+    if words.is_empty() || words.contains(['\n', '\r', '\t', '|']) {
+        return Err(format!(
+            "--size must be one non-empty line with no tab and no `|`: {words:?}"
+        ));
+    }
+    Ok(format!("size: {words}"))
+}
+
 /// Count the owners a step's `log.md` records (`own <n>:` lines).
 #[must_use]
 pub fn owners_logged(log: &str) -> u32 {

@@ -1620,6 +1620,18 @@ impl GitLabRunForge<'_> {
         }
     }
 
+    /// Whether an approval is still owed: the merge request's
+    /// `approvals_left` above 0. A missing approvals endpoint (a paid
+    /// feature) owes nothing, as in [`Self::approvals_state`]; any other
+    /// failed read is an error.
+    async fn approval_owed(&self, change: &str) -> Result<bool, Failure> {
+        Ok(self
+            .approvals_state(change)
+            .await?
+            .left
+            .is_some_and(|left| left > 0))
+    }
+
     async fn source_clone(&self, change: &str) -> Result<SourceClone, Failure> {
         let (project, iid) = issue_parts(change)?;
         let request = self
