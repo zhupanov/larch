@@ -4,7 +4,7 @@
 //! round's answers.
 
 use super::{
-    AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb, binding::Pace, read_file,
+    AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb, binding::Pace, named_step, read_file,
     watching::first_context_line,
 };
 use larch_core::implement_epic::{
@@ -185,9 +185,7 @@ pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
         return Err("fixer-check is protocol 2's".to_owned());
     }
     let table = run.table()?;
-    let step = table
-        .get(&args.step)
-        .ok_or_else(|| format!("no step `{}`", args.step))?;
+    let step = named_step(&table, &args.step)?;
     let dir = run.step_dir(&args.step)?;
     let round = args.round;
     let refuse = |faults: Vec<String>| Ok(Outcome::with_code(faults, 1));

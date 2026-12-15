@@ -46,8 +46,9 @@ use larch_core::implement_epic::{
     ops::RunLists,
     settings::Settings,
     table::{
-        FoundRow, MovedRow, StateTable, WaitingRow, parse_found_for, parse_list, parse_moved_for,
-        parse_waiting_for, render_found_for, render_list, render_moved, render_waiting,
+        FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
+        parse_moved_for, parse_waiting_for, render_found_for, render_list, render_moved,
+        render_waiting,
     },
 };
 use std::{
@@ -1314,6 +1315,14 @@ pub fn file_names(dir: &Path) -> Vec<String> {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect()
     })
+}
+
+/// The step `name` of `table`.
+///
+/// # Errors
+/// Refuses a name the table has no step for.
+pub fn named_step<'a>(table: &'a StateTable, name: &str) -> Result<&'a Step, String> {
+    table.get(name).ok_or_else(|| format!("no step `{name}`"))
 }
 
 /// Read a file a caller named.

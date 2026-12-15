@@ -7,7 +7,7 @@ use super::{
     SettleArgs, SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     checkpoint::{durable, session_start},
-    finding, read_file, read_optional_file,
+    finding, named_step, read_file, read_optional_file,
     version::Identity,
 };
 use larch_core::implement_epic::{
@@ -640,9 +640,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         None => template,
     };
     let table = run.table()?;
-    let step = table
-        .get(&args.step)
-        .ok_or_else(|| format!("no step `{}`", args.step))?;
+    let step = named_step(&table, &args.step)?;
     let dir = run.step_dir(&args.step)?;
     let mut values: BTreeMap<String, String> = BTreeMap::new();
     for text in &args.values {
