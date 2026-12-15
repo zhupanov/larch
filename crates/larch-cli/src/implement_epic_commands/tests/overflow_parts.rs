@@ -171,6 +171,8 @@ mod overflow_parts_tests {
             session: 2,
             protocol,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         })
         .map(|outcome| outcome.lines)
     }
@@ -224,6 +226,7 @@ mod overflow_parts_tests {
             &|name| settings.get(name).cloned(),
             &Pace::fake(0),
             &NoStops,
+            &|| Ok(super::super::panel(&[])),
         )
     }
 
@@ -356,13 +359,18 @@ mod overflow_parts_tests {
             session: 2,
             protocol: 2,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         }));
         assert!(loaded.contains(&steps_line), "{loaded:?}");
         let run = started(&loaded);
         assert_eq!(run.table().expect("table").steps, table.steps);
         lines(steps::next(&run));
         let looped = loop_start(&world, "loop", 2).expect("loop-start");
-        assert!(looped.contains(&steps_line), "{looped:?}");
+        assert!(
+            looped.contains(&steps_line.replace(' ', "\t")),
+            "{looped:?}"
+        );
         // A second checkpoint keeps the parts it lists: nothing is posted again.
         let posted = calls(&world, "comment ");
         checkpoint(&world).expect("again");
@@ -468,6 +476,8 @@ mod overflow_parts_tests {
             session: 2,
             protocol: 2,
             transcript: None,
+            session_id: None,
+            loop_dir: None,
         }));
         assert_eq!(started(&read).table().expect("table").steps, first.steps);
 
@@ -631,10 +641,14 @@ mod overflow_parts_tests {
         assert_eq!(folded.len(), 1);
         let refusal = "this epic's records are protocol 2; a protocol-1 session cannot write them";
         assert_eq!(start(&world, "one", 1), Err(refusal.to_owned()));
-        assert_eq!(
-            loop_start(&world, "loop-one", 1),
-            Err(refusal.to_owned()),
-            "a protocol-1 loop-start never reads the folded block as empty"
+        // A protocol-1 setting starts the protocol-2 loop the records name
+        // (#9157), which puts the folded block back and never reads it as
+        // empty.
+        let looped = loop_start(&world, "loop-one", 1).expect("loop-start");
+        assert!(looped.contains(&"protocol\t2".to_owned()), "{looped:?}");
+        assert!(
+            looped.contains(&blocks::steps_line(&table(&n, 100, 300)).replace(' ', "\t")),
+            "{looped:?}"
         );
         assert_eq!(steps_line(&body(&world), 1), Err(refusal.to_owned()));
         world

@@ -12,6 +12,7 @@ mod skill_version_tests {
         binding::Pace,
         bindings::set_test_var,
         checkpoint::checkpoint,
+        ledger::v2_loop_dir,
         looping::{LoopPlace, Stops, loop_dir, start_loop},
         version::{Release, set_test_release},
     };
@@ -302,6 +303,7 @@ mod skill_version_tests {
             &|name: &str| settings.get(name).cloned(),
             &Pace::fake(0),
             &NoStops,
+            &|| Ok(super::super::panel(&[])),
         )
         .expect("loop-start")
     }
@@ -314,7 +316,7 @@ mod skill_version_tests {
             .position(|line| line.starts_with("skill"))
             .expect("a skill line");
         assert!(
-            printed[at + 1].starts_with("description session "),
+            printed[at + 1].starts_with("description\tsession "),
             "{printed:?}"
         );
         printed[at].clone()
@@ -328,16 +330,16 @@ mod skill_version_tests {
                 (
                     "58.1.0",
                     Some("58.2.0"),
-                    "skill 58.1.0 older than the run's 58.2.0",
+                    "skill\t58.1.0\tolder than the run's 58.2.0",
                 ),
-                ("58.1.0", Some("58.1.0"), "skill 58.1.0"),
-                ("58.1.0", Some("57.9.9"), "skill 58.1.0"),
+                ("58.1.0", Some("58.1.0"), "skill\t58.1.0"),
+                ("58.1.0", Some("57.9.9"), "skill\t58.1.0"),
                 (
                     "58.9.0",
                     Some("58.10.0"),
-                    "skill 58.9.0 older than the run's 58.10.0",
+                    "skill\t58.9.0\tolder than the run's 58.10.0",
                 ),
-                ("58.1.0", None, "skill 58.1.0"),
+                ("58.1.0", None, "skill\t58.1.0"),
             ] {
                 let epic = names(kind).epic;
                 let world = world(kind);
@@ -366,23 +368,23 @@ mod skill_version_tests {
                 )
                 .expect("plugin.json");
             let printed = start(&world, &root, checkout.root(), Some(2));
-            assert_eq!(skill_line(&printed), "skill 58.1.0", "no larch dev clone");
+            assert_eq!(skill_line(&printed), "skill\t58.1.0", "no larch dev clone");
             checkout
                 .write("skills/implement/SKILL.md", b"x\n")
                 .expect("dev clone marker");
             let printed = start(&world, &root, checkout.root(), Some(2));
             assert_eq!(
                 skill_line(&printed),
-                "skill 58.1.0 stale working tree 58.2.0 ahead of installed 58.1.0"
+                "skill\t58.1.0\tstale working tree 58.2.0 ahead of installed 58.1.0"
             );
-            let looped = loop_dir(world.scratch(), names(kind).epic);
+            let looped = v2_loop_dir(world.scratch(), "forge.test", names(kind).epic);
             assert_eq!(
                 fs::read_to_string(looped.join("skill")).expect("skill"),
                 "58.1.0\n"
             );
             plugin_json(&root, "58.2.0");
             let printed = start(&world, &root, checkout.root(), Some(2));
-            assert_eq!(skill_line(&printed), "skill 58.2.0");
+            assert_eq!(skill_line(&printed), "skill\t58.2.0");
             assert_eq!(
                 fs::read_to_string(looped.join("skill")).expect("skill"),
                 "58.1.0\n",

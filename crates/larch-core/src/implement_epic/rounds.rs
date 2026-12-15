@@ -248,12 +248,23 @@ fn preamble(text: &str) -> impl Iterator<Item = &str> {
 
 /// `## <i>. blocking: …` or `## <i>. not blocking: …`: its number.
 fn numbered_heading(line: &str) -> Option<u32> {
+    finding_heading(line).map(|(number, _)| number)
+}
+
+/// `## <i>. blocking: …` or `## <i>. not blocking: …`: its number, and
+/// whether the finding is blocking.
+#[must_use]
+pub fn finding_heading(line: &str) -> Option<(u32, bool)> {
     let rest = line.strip_prefix("## ")?;
     let (number, rest) = rest.split_once(". ")?;
-    if !(rest.starts_with("blocking: ") || rest.starts_with("not blocking: ")) {
+    let blocking = if rest.starts_with("blocking: ") {
+        true
+    } else if rest.starts_with("not blocking: ") {
+        false
+    } else {
         return None;
-    }
-    number.parse().ok()
+    };
+    Some((number.parse().ok()?, blocking))
 }
 
 /// Whether a findings file is in its form.
@@ -372,16 +383,24 @@ pub fn review_rounds(names: &[String], read: impl Fn(&str) -> Option<String>) ->
     ran.difference(&after).copied().collect()
 }
 
-/// A failed party's marker vote: `none: <why>` alone, after an optional
-/// `heads:` line.
+/// A vote file's first non-blank line after an optional `heads:` line, and
+/// whether any non-blank line follows it.
 #[must_use]
-pub fn is_marker_vote(text: &str) -> bool {
+pub fn vote_lead(text: &str) -> Option<(&str, bool)> {
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     let mut first = lines.next();
     if first.is_some_and(|line| line.starts_with("heads:")) {
         first = lines.next();
     }
-    first.is_some_and(|line| line.starts_with("none: ") && line.len() > 6) && lines.next().is_none()
+    Some((first?, lines.next().is_some()))
+}
+
+/// A failed party's marker vote: `none: <why>` alone, after an optional
+/// `heads:` line.
+#[must_use]
+pub fn is_marker_vote(text: &str) -> bool {
+    vote_lead(text)
+        .is_some_and(|(line, more)| line.starts_with("none: ") && line.len() > 6 && !more)
 }
 
 /// Whether `name` is a vote file: `vote-<n>-<k>-<party>.md`.

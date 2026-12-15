@@ -149,16 +149,20 @@ mod scheduler_v2_tests {
         );
     }
 
-    /// The owner's agreed hand-back, recorded.
+    /// The owner's agreed hand-back in the form of the run's protocol,
+    /// recorded.
     fn agreed(world: &World, step: &str, pr: &str, head: &str) {
         let dir = world.run.step_dir(step).expect("dir");
-        std::fs::write(
-            dir.join("handback.md"),
+        let text = if world.run.protocol().expect("protocol") == 2 {
+            format!(
+                "step: {step}\nverdict: agreed\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
+            )
+        } else {
             format!(
                 "step: {step}\nverdict: agreed\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n"
-            ),
-        )
-        .expect("handback");
+            )
+        };
+        std::fs::write(dir.join("handback.md"), text).expect("handback");
         let recorded = lines(steps::record(&StepOnlyArgs {
             run: world.run.dir.clone(),
             step: step.to_owned(),
@@ -392,12 +396,13 @@ mod scheduler_v2_tests {
             // a's hand-back is recorded and the session keeps its slot: a
             // waits for no hand-back until its successor's brief.
             let pr_a = pr(kind, "app", 11);
-            change(&world, "a", &pr_a, "a1a1a1a");
+            let head_a = sha('a');
+            change(&world, "a", &pr_a, &head_a);
             let dir = world.run.step_dir("a").expect("dir");
             std::fs::write(
                 dir.join("handback.md"),
                 format!(
-                    "step: a\nverdict: more\nmr: {pr_a}\nhead: a1a1a1a\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 0\nblocking: -\nother: -\ncapped: 0\nescalate: none\nfound: none\n"
+                    "step: a\nverdict: more\nmr: {pr_a}\nhead: {head_a}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: first review\nleft: none\n"
                 ),
             )
             .expect("handback");

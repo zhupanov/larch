@@ -198,6 +198,8 @@ mod audit_tests {
         assert!(!is_session_key("20261201T0800Z"));
         assert!(!is_session_key("2026120xT080000Z"));
         assert!(!is_session_key("begin"));
+        assert!(is_session_key("20261201T080000Z-9f3a"));
+        assert!(!is_session_key("20261201T080000Z-9F3A"));
     }
 
     #[test]

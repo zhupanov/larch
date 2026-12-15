@@ -1,0 +1,839 @@
+//! Protocol 2's loop directory, session ledger, start and end (#9157), on
+//! both fake forges: which directory a `loop-start` takes, the session's id
+//! and binding, `sessions.tsv`, the continuation, the panel's admission, and
+//! `loop-end`'s reading of a hand-back. Protocol 1 keeps version 58's lines.
+#[cfg(test)]
+mod loop_ledger_tests {
+    use super::super::{World, lines, names, panel};
+    use crate::implement_epic_commands::{
+        StartRunArgs,
+        binding::Pace,
+        bindings::bindings_dir,
+        checkpoint::start_run,
+        ledger::{RUN_TSV, read_pairs, v2_loop_dir},
+        looping::{LoopPlace, Stops, end_loop, loop_dir, start_loop},
+    };
+    use larch_core::implement_epic::{
+        bindings::parse_binding,
+        blocks,
+        cost::{AGENTS_HEADER, SESSION_HEADER},
+        forge::{Comment, ForgeKind},
+        ledger::{LEDGER_HEADER, parse_ledger},
+    };
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    const HOST: &str = "forge.test";
+    const ID: &str = "0b6fd1c2-aaaa";
+    const CONTINUATION: &str =
+        "#### Where the run stands\nx\n#### First\nx\n#### Instructions\nx\n";
+
+    struct NoStops;
+
+    impl Stops for NoStops {
+        fn watch(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn stopped(&self) -> bool {
+            false
+        }
+    }
+
+    struct Loop {
+        world: World,
+        root: tempfile::TempDir,
+        transcript: PathBuf,
+        epic: &'static str,
+    }
+
+    impl Loop {
+        fn new(kind: ForgeKind) -> Self {
+            let epic = names(kind).epic;
+            let world = World::new(kind, epic);
+            world.forge.add_issue(epic, "[EPIC] Ship it", "Plan.\n");
+            let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root per test
+            let references = root.path().join("skills/implement-epic/references");
+            fs::create_dir_all(references.join("v2")).expect("references");
+            fs::write(references.join("session.md"), "Session {{session}}.\n").expect("v1");
+            fs::write(
+                references.join("v2/session.md"),
+                "Session {{session}} {{id}} of loop {{loop_id}}; panel {{panel}}; {{transcript}}.\n",
+            )
+            .expect("v2");
+            let transcript = world.claude_session(ID);
+            Self {
+                world,
+                root,
+                transcript,
+                epic,
+            }
+        }
+
+        fn scratch(&self) -> PathBuf {
+            self.world.scratch().join("s")
+        }
+
+        fn dir(&self) -> PathBuf {
+            v2_loop_dir(&self.scratch(), HOST, self.epic)
+        }
+
+        fn old_dir(&self) -> PathBuf {
+            loop_dir(&self.scratch(), self.epic)
+        }
+
+        fn start_in(
+            &self,
+            scratch: &Path,
+            protocol: Option<&str>,
+            down: &[&str],
+            given: Option<&Path>,
+        ) -> Result<Vec<String>, String> {
+            let pid = std::process::id().to_string();
+            let lookup = |name: &str| match name {
+                "LARCH_IMPLEMENT_EPIC_PROTOCOL" => protocol.map(str::to_owned),
+                "LARCH_IMPLEMENT_EPIC_LOOP_PID" => Some(pid.clone()),
+                _ => None,
+            };
+            start_loop(
+                &LoopPlace {
+                    scratch,
+                    epic: self.epic,
+                    root: self.root.path(),
+                    workdir: scratch,
+                },
+                given,
+                &|| Ok(self.transcript.clone()),
+                &lookup,
+                &Pace::fake(0),
+                &NoStops,
+                &|| Ok(panel(down)),
+            )
+        }
+
+        fn start(&self) -> Vec<String> {
+            self.start_in(&self.scratch(), Some("2"), &[], None)
+                .expect("loop-start")
+        }
+
+        fn end(&self) -> Vec<String> {
+            let pid = std::process::id().to_string();
+            end_loop(
+                &self.dir(),
+                &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
+                &Pace::fake(0),
+            )
+            .expect("loop-end")
+        }
+
+        /// Session `n`'s run, as `start-run` makes it for the id `id`.
+        fn run(&self, n: u32, id: &str) -> PathBuf {
+            let printed = lines(start_run(&StartRunArgs {
+                scratch: self.scratch(),
+                epic: self.epic.to_owned(),
+                session: n,
+                protocol: 2,
+                transcript: Some(self.transcript.clone()),
+                session_id: Some(id.to_owned()),
+                loop_dir: Some(self.dir()),
+            }));
+            PathBuf::from(printed[0].strip_prefix("run ").expect("run line"))
+        }
+
+        /// Hand back session `n` from `run` with `verdict`.
+        fn hand_back(&self, n: u32, verdict: &str, run: &Path, continuation: &str, summary: &str) {
+            fs::write(
+                self.dir().join(format!("session-{n}.md")),
+                format!(
+                    "session: {n}\nverdict: {verdict}\nrun: {}\ncontinuation: {continuation}\nsummary: {summary}\nwhy: a reason\n",
+                    run.display()
+                ),
+            )
+            .expect("hand-back");
+        }
+
+        fn ledger(&self) -> Vec<(String, String, String)> {
+            parse_ledger(&fs::read_to_string(self.dir().join("sessions.tsv")).expect("ledger"))
+                .expect("ledger rows")
+                .into_iter()
+                .map(|row| (row.session.to_string(), row.verdict, row.why))
+                .collect()
+        }
+
+        fn body(&self) -> String {
+            self.world.forge.state().issues[self.epic].body.clone()
+        }
+
+        fn set_body(&self, body: &str) {
+            self.world
+                .forge
+                .state()
+                .issues
+                .get_mut(self.epic)
+                .expect("epic")
+                .body = body.to_owned();
+        }
+    }
+
+    fn value<'a>(printed: &'a [String], key: &str) -> &'a str {
+        printed
+            .iter()
+            .find_map(|line| line.strip_prefix(&format!("{key}\t")))
+            .unwrap_or_else(|| panic!("no `{key}` line in {printed:?}"))
+    }
+
+    fn listing(dir: &Path) -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = fs::read_dir(dir)
+            .expect("dir")
+            .flatten()
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    fs::read_to_string(entry.path()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// Acceptance 1: protocol 1 keeps version 58's lines and files.
+    #[test]
+    fn protocol_one_keeps_version_58s_loop() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let printed = looped
+                .start_in(&looped.scratch(), None, &[], None)
+                .expect("start");
+            assert_eq!(printed.len(), 8, "{printed:?}");
+            assert_eq!(printed[0], format!("loop {}", looped.old_dir().display()));
+            let old = looped.old_dir();
+            assert_eq!(
+                fs::read_to_string(old.join("protocol")).expect("pin"),
+                "1\n"
+            );
+            assert_eq!(
+                fs::read_to_string(old.join("sessions")).expect("ledger"),
+                "1\n"
+            );
+            assert!(!looped.dir().exists());
+        }
+    }
+
+    fn v58_dir(
+        looped: &Loop,
+        handback: Option<&str>,
+        broken: bool,
+        answers: bool,
+        pin: Option<&str>,
+    ) {
+        let old = looped.old_dir();
+        fs::create_dir_all(&old).expect("old");
+        fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+        fs::write(old.join("sessions"), "1\n3\n").expect("sessions");
+        if let Some(text) = handback {
+            fs::write(old.join("session-3.md"), text).expect("hand-back");
+        }
+        if broken {
+            fs::write(old.join("broken"), "\n").expect("broken");
+        }
+        if answers {
+            fs::write(old.join("answers.md"), "## q1\ngo\n").expect("answers");
+        }
+        if let Some(pin) = pin {
+            fs::write(old.join("protocol"), pin).expect("pin");
+        }
+    }
+
+    fn v58_handback(verdict: &str) -> String {
+        let summary = if verdict == "done" { "/s.md" } else { "none" };
+        format!(
+            "session: 3\nverdict: {verdict}\nrun: /r\ncontinuation: /c\nsummary: {summary}\nwhy: w\n"
+        )
+    }
+
+    /// Acceptance 1 and 2: a running version-58 loop is kept under protocol
+    /// 2's larch; an ended one, or a protocol-2 trial loop, is left as it is.
+    #[test]
+    fn a_version_58_loop_is_kept_while_it_runs() {
+        for kind in KINDS {
+            let running = [
+                (None, false, false),
+                (Some(v58_handback("next")), false, false),
+                (Some(v58_handback("blocked")), false, true),
+                (Some("junk\n".to_owned()), true, false),
+            ];
+            for (handback, broken, answers) in running {
+                let looped = Loop::new(kind);
+                v58_dir(&looped, handback.as_deref(), broken, answers, None);
+                let printed = looped.start();
+                assert_eq!(printed.len(), 8, "{printed:?}");
+                assert_eq!(printed[1], "session 4", "{printed:?}");
+                assert!(!looped.dir().exists());
+            }
+            let ended = [
+                (Some(v58_handback("done")), None),
+                (Some(v58_handback("tripwire")), None),
+                (Some(v58_handback("blocked")), None),
+                (Some("junk\n".to_owned()), None),
+                (None, Some("2\n")),
+            ];
+            for (handback, pin) in ended {
+                let looped = Loop::new(kind);
+                v58_dir(&looped, handback.as_deref(), false, false, pin);
+                let before = listing(&looped.old_dir());
+                let printed = looped.start();
+                assert_eq!(printed[0], "protocol\t2", "{printed:?}");
+                assert_eq!(value(&printed, "loop"), looped.dir().display().to_string());
+                assert_eq!(listing(&looped.old_dir()), before, "left as it is");
+            }
+        }
+    }
+
+    /// A protocol-1 start beside an ended protocol-2 trial loop is refused,
+    /// writing nothing.
+    #[test]
+    fn protocol_one_refuses_a_trial_loops_directory() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            v58_dir(&looped, None, false, false, Some("2\n"));
+            let before = listing(&looped.old_dir());
+            assert_eq!(
+                looped.start_in(&looped.scratch(), None, &[], None),
+                Err(format!(
+                    "{} holds an ended protocol-2 trial loop of {}: start protocol 2 with LARCH_IMPLEMENT_EPIC_PROTOCOL=2, or use another scratch directory",
+                    looped.old_dir().display(),
+                    looped.epic
+                ))
+            );
+            assert_eq!(listing(&looped.old_dir()), before);
+            assert!(!looped.dir().exists());
+        }
+    }
+
+    /// Acceptance 3: two epics never share a directory; another epic's is
+    /// refused and left unchanged.
+    #[test]
+    fn a_directory_of_another_epic_is_refused() {
+        let scratch = Path::new("/s");
+        assert_ne!(
+            v2_loop_dir(scratch, HOST, "acme/tools&7"),
+            v2_loop_dir(scratch, HOST, "acme-tools&7")
+        );
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            fs::create_dir_all(looped.dir()).expect("dir");
+            fs::write(looped.dir().join("epic"), "other/x#9\n").expect("epic");
+            let error = looped
+                .start_in(&looped.scratch(), Some("2"), &[], None)
+                .expect_err("refused");
+            assert_eq!(
+                error,
+                format!(
+                    "{} is the loop directory of other/x#9: end that loop, or use another scratch directory",
+                    looped.dir().display()
+                )
+            );
+            assert_eq!(
+                listing(&looped.dir()),
+                [("epic".to_owned(), "other/x#9\n".to_owned())]
+            );
+        }
+    }
+
+    /// Acceptance 4: a closed epic is refused before any file is written.
+    #[test]
+    fn a_closed_epic_is_refused() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            looped
+                .world
+                .forge
+                .state()
+                .issues
+                .get_mut(looped.epic)
+                .expect("epic")
+                .open = false;
+            assert_eq!(
+                looped.start_in(&looped.scratch(), Some("2"), &[], None),
+                Err(format!(
+                    "{} is closed: there is no run to start",
+                    looped.epic
+                ))
+            );
+            assert!(!looped.scratch().exists());
+        }
+    }
+
+    /// Acceptance 5 and 8: two starts in one second under two scratch roots
+    /// issue two ids, the second later; each session has its binding.
+    #[test]
+    fn ids_are_ordered_and_each_session_is_bound() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let first = looped.start();
+            let other = looped.world.scratch().join("t");
+            let second = looped
+                .start_in(&other, Some("2"), &[], None)
+                .expect("second root");
+            let (one, two) = (value(&first, "id"), value(&second, "id"));
+            assert!(two[..16] > one[..16], "{one} {two}");
+            let third = looped.start();
+            assert_eq!(value(&third, "session"), "2");
+            let loop_id = fs::read_to_string(looped.dir().join("loop")).expect("loop id");
+            assert_eq!(loop_id.trim(), one);
+            for (printed, number) in [(&first, 1), (&third, 2)] {
+                let id = value(printed, "id");
+                let text = fs::read_to_string(bindings_dir().expect("bindings").join(id))
+                    .expect("binding");
+                let binding = parse_binding(&text).expect("parses");
+                assert_eq!(binding.number, number);
+                assert_eq!(binding.loop_id.as_deref(), Some(one));
+                assert!(binding.launched.is_some_and(|at| at.len() == 24), "{text}");
+                assert_eq!(binding.transcript, looped.transcript.display().to_string());
+                assert_eq!(binding.transcript_id, ID);
+            }
+            let brief = fs::read_to_string(looped.dir().join("session-2-brief.md")).expect("brief");
+            assert!(brief.contains(&format!("of loop {one};")), "{brief}");
+            assert!(brief.contains(&looped.transcript.display().to_string()));
+            assert_eq!(value(&third, "limit"), "none");
+            assert_eq!(value(&third, "tripwire"), "none");
+            assert_eq!(value(&third, "description"), "session 2");
+        }
+    }
+
+    /// A session's number passes the ledger and every `session <n>` agent
+    /// of the loop driver's transcript, and no other agent.
+    #[test]
+    fn a_session_number_passes_every_session_in_the_transcript() {
+        let looped = Loop::new(ForgeKind::GitHub);
+        let subagents = looped.transcript.with_extension("").join("subagents");
+        fs::create_dir_all(&subagents).expect("subagents");
+        for (id, description) in [("a", "session 1"), ("b", "session 3"), ("c", "9150 own")] {
+            fs::write(subagents.join(format!("agent-{id}.jsonl")), "").expect("agent");
+            fs::write(
+                subagents.join(format!("agent-{id}.meta.json")),
+                format!("{{\"description\": \"{description}\"}}"),
+            )
+            .expect("meta");
+        }
+        assert_eq!(value(&looped.start(), "session"), "4");
+        assert_eq!(value(&looped.start(), "session"), "5");
+    }
+
+    /// The shipped protocol-2 brief fills: the session passes its id, loop
+    /// and transcript to `start-run`.
+    #[test]
+    fn the_shipped_brief_fills() {
+        let looped = Loop::new(ForgeKind::GitHub);
+        fs::write(
+            looped
+                .root
+                .path()
+                .join("skills/implement-epic/references/v2/session.md"),
+            include_str!("../../../../../skills/implement-epic/references/v2/session.md"),
+        )
+        .expect("shipped brief");
+        let printed = looped.start();
+        let brief = fs::read_to_string(looped.dir().join("session-1-brief.md")).expect("brief");
+        assert!(!brief.contains("{{"), "{brief}");
+        assert!(
+            brief.contains(&format!(
+                "--protocol 2 --session-id {} --loop {} --transcript {}",
+                value(&printed, "id"),
+                looped.dir().display(),
+                looped.transcript.display()
+            )),
+            "{brief}"
+        );
+    }
+
+    /// Acceptance 7: `start-run` writes `run.tsv` and `epic.md`; a second run
+    /// with the same id takes `-2`.
+    #[test]
+    fn start_run_records_the_run() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(1, &id);
+            assert!(run.ends_with(format!(
+                "{}-{id}",
+                looped.epic.replace(['/', '#', '&'], "-")
+            )));
+            let pairs = read_pairs(&run.join(RUN_TSV));
+            for (key, expected) in [
+                ("epic", looped.epic.to_owned()),
+                ("session", "1".to_owned()),
+                ("id", id.clone()),
+                ("loop", looped.dir().display().to_string()),
+                ("loop_id", id.clone()),
+                ("protocol", "2".to_owned()),
+                ("agent", "session 1".to_owned()),
+            ] {
+                assert_eq!(pairs.get(key), Some(&expected), "{key}");
+            }
+            assert!(pairs.contains_key("started"));
+            assert_eq!(
+                fs::read_to_string(run.join("epic.md")).expect("epic.md"),
+                looped.body()
+            );
+            assert_eq!(
+                fs::read_to_string(run.join("session")).expect("key"),
+                format!("1 {id}\n")
+            );
+            let again = looped.run(1, &id);
+            assert_eq!(
+                again,
+                run.with_file_name(format!(
+                    "{}-2",
+                    run.file_name().expect("name").to_string_lossy()
+                ))
+            );
+        }
+    }
+
+    /// Acceptance 6 and 11: the ledger after each verdict; hand-backs broken
+    /// by their files; a second break stops the loop and names its fault.
+    #[test]
+    fn the_ledger_records_each_end() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let mut expected = Vec::new();
+            for (n, verdict) in (1..).zip(["next", "blocked", "tripwire", "denied", "done"]) {
+                let id = value(&looped.start(), "id").to_owned();
+                let run = looped.run(n, &id);
+                let file = run.join("continue.md");
+                fs::write(&file, CONTINUATION).expect("continuation");
+                let summary = run.join("summary.md");
+                fs::write(&summary, "All done.\n").expect("summary");
+                let (continuation, summary) = if verdict == "done" {
+                    ("none".to_owned(), summary.display().to_string())
+                } else {
+                    (file.display().to_string(), "none".to_owned())
+                };
+                looped.hand_back(n, verdict, &run, &continuation, &summary);
+                let printed = looped.end();
+                let first = printed[0].split('\t').next().expect("word").to_owned();
+                let word = match verdict {
+                    "next" => "start",
+                    "done" => "done",
+                    _ => "stop",
+                };
+                assert_eq!(first, word, "{printed:?}");
+                expected.push((n.to_string(), verdict.to_owned(), "a reason".to_owned()));
+            }
+            assert_eq!(looped.ledger(), expected);
+
+            // A `next` whose file is missing, then a `done` with an empty summary.
+            looped.start();
+            let missing = looped.scratch().join("gone.md");
+            looped.hand_back(
+                6,
+                "next",
+                &looped.scratch(),
+                &missing.display().to_string(),
+                "none",
+            );
+            let why = format!("session 6 handed back no {}", missing.display());
+            assert_eq!(looped.end(), [format!("start\tbroken\t{why}")]);
+            looped.start();
+            let empty = looped.scratch().join("empty.md");
+            fs::write(&empty, "\n").expect("empty");
+            looped.hand_back(
+                7,
+                "done",
+                &looped.scratch(),
+                "none",
+                &empty.display().to_string(),
+            );
+            let second = format!("done, with no summary file: summary: {}", empty.display());
+            assert_eq!(
+                looped.end(),
+                [
+                    format!("stop\tbroken\t{second}"),
+                    format!("resume\t/implement-epic {}", looped.epic)
+                ]
+            );
+            let rows = looped.ledger();
+            assert_eq!(rows[5], ("6".to_owned(), "broken".to_owned(), why));
+            assert_eq!(rows[6], ("7".to_owned(), "broken".to_owned(), second));
+            let text = fs::read_to_string(looped.dir().join("sessions.tsv")).expect("ledger");
+            assert!(text.starts_with(&format!("{LEDGER_HEADER}\n")));
+        }
+    }
+
+    /// Rule 15: a loop stops on its own second break in a row; a new loop's
+    /// first break, after the last loop's second, starts one more session.
+    /// Rule 14: a hand-back for another session names its file.
+    #[test]
+    fn a_new_loop_counts_only_its_own_breaks() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let mut first_loop = String::new();
+            for (n, word) in [(1, "start"), (2, "stop")] {
+                let printed = looped.start();
+                if n == 1 {
+                    value(&printed, "id").clone_into(&mut first_loop);
+                }
+                fs::write(looped.dir().join(format!("session-{n}.md")), "junk\n")
+                    .expect("hand-back");
+                let ended = looped.end();
+                assert_eq!(ended[0].split('\t').next(), Some(word), "{ended:?}");
+                assert_eq!(ended[0].split('\t').nth(1), Some("broken"), "{ended:?}");
+            }
+            looped.start();
+            let path = looped.dir().join("session-3.md");
+            fs::write(
+                &path,
+                "session: 9\nverdict: next\nrun: /r\ncontinuation: /c\nsummary: none\nwhy: w\n",
+            )
+            .expect("hand-back");
+            assert_eq!(
+                looped.end(),
+                [format!(
+                    "start\tbroken\t{} says session 9, not 3",
+                    path.display()
+                )]
+            );
+            let loop_id = fs::read_to_string(looped.dir().join("loop")).expect("loop id");
+            assert_ne!(loop_id.trim(), first_loop, "session 3 began a new loop");
+        }
+    }
+
+    /// Acceptance 9: the panel's admission.
+    #[test]
+    fn a_new_loop_needs_a_panel() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            assert_eq!(
+                looped.start_in(&looped.scratch(), Some("2"), &["codex", "cursor"], None),
+                Err("neither Codex nor Cursor can review: codex codex is down; cursor cursor is down".to_owned())
+            );
+            assert!(!looped.scratch().exists(), "nothing written");
+            let printed = looped
+                .start_in(&looped.scratch(), Some("2"), &["cursor"], None)
+                .expect("one down");
+            assert!(printed.contains(&"panel\tcursor\tunavailable\tcursor is down".to_owned()));
+            let brief = fs::read_to_string(looped.dir().join("session-1-brief.md")).expect("brief");
+            assert!(
+                brief.contains("panel cursor unavailable: cursor is down;"),
+                "{brief}"
+            );
+            let later = looped
+                .start_in(&looped.scratch(), Some("2"), &["codex", "cursor"], None)
+                .expect("a later session only reports");
+            assert_eq!(
+                later
+                    .iter()
+                    .filter(|line| line.starts_with("panel\t"))
+                    .count(),
+                2,
+                "{later:?}"
+            );
+        }
+    }
+
+    /// A blocked session whose last checkpoint failed: the epic never got
+    /// its continuation.
+    fn blocked_unwritten(looped: &Loop) -> PathBuf {
+        let id = value(&looped.start(), "id").to_owned();
+        let run = looped.run(1, &id);
+        let file = run.join("continue.md");
+        fs::write(&file, CONTINUATION).expect("continuation");
+        looped.hand_back(1, "blocked", &run, &file.display().to_string(), "none");
+        assert_eq!(
+            looped.end(),
+            [
+                "stop\tblocked\ta reason".to_owned(),
+                format!("resume\t/implement-epic {} {}", looped.epic, file.display())
+            ]
+        );
+        file
+    }
+
+    /// Acceptance 10: the next start takes the unwritten file; once the
+    /// epic's block changed, it takes `epic`.
+    #[test]
+    fn an_unwritten_continuation_is_carried() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let file = blocked_unwritten(&looped);
+            assert_eq!(
+                value(&looped.start(), "continuation"),
+                file.display().to_string()
+            );
+
+            let looped = Loop::new(kind);
+            blocked_unwritten(&looped);
+            let changed =
+                blocks::write_block(&looped.body(), "continuation", Some("A person's.\n"))
+                    .expect("body");
+            looped.set_body(&changed);
+            assert_eq!(value(&looped.start(), "continuation"), "epic");
+        }
+    }
+
+    /// A start that fails after an answered `blocked` leaves `sessions.tsv`,
+    /// `answers.md` and the bindings as they were, so the next start takes
+    /// the blocked session's file and the answers.
+    #[test]
+    fn a_failed_start_keeps_the_ledger_and_the_answers() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(1, &id);
+            let file = run.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "blocked", &run, &file.display().to_string(), "none");
+            looped.end();
+            fs::write(looped.dir().join("answers.md"), "## q1\ngo\n").expect("answers");
+            let before = listing(&looped.dir());
+            let bindings = bindings_dir().expect("bindings");
+            let bound = listing(&bindings);
+            let start = || looped.start_in(&looped.scratch(), Some("2"), &[], None);
+
+            // Refused before the answers move: an unpaired marker.
+            let body = looped.body();
+            looped.set_body(&format!("{body}<!-- implement-epic:plan:begin -->\n"));
+            let refused = start().expect_err("unpaired");
+            assert!(refused.contains("don't pair"), "{refused}");
+            assert_eq!(listing(&looped.dir()), before);
+            looped.set_body(&body);
+
+            // Refused after they moved: a brief that does not fill.
+            let brief = looped
+                .root
+                .path()
+                .join("skills/implement-epic/references/v2/session.md");
+            let template = fs::read_to_string(&brief).expect("template");
+            fs::write(&brief, "Session {{session}} {{nope}}.\n").expect("template");
+            assert_eq!(start(), Err("no value for `{{nope}}`".to_owned()));
+            assert_eq!(listing(&looped.dir()), before);
+            assert_eq!(listing(&bindings), bound);
+            fs::write(&brief, template).expect("template");
+
+            let printed = start().expect("start");
+            assert_eq!(value(&printed, "session"), "2");
+            assert_eq!(value(&printed, "continuation"), file.display().to_string());
+            assert_eq!(
+                value(&printed, "answers"),
+                looped.dir().join("answers-2.md").display().to_string()
+            );
+        }
+    }
+
+    /// Acceptance 12: `ask` reads the questions of the session's own run,
+    /// never a run with the same number under another scratch root.
+    #[test]
+    fn ask_reads_the_sessions_own_run() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let waiting = |run: &Path, question: &str| {
+                fs::write(
+                    run.join("waiting.tsv"),
+                    format!("kind\tref\tholds\tsince\twhy\nquestion\tq3\t-\t2026-01-01T00:00:00Z\t{question}\n"),
+                )
+                .expect("waiting");
+            };
+            let first = value(&looped.start(), "id").to_owned();
+            let older = looped.run(1, &first);
+            waiting(&older, "An old question?");
+            let file = older.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "next", &older, &file.display().to_string(), "none");
+            looped.end();
+            let second = value(&looped.start(), "id").to_owned();
+            let own = looped.run(2, &second);
+            waiting(&own, "Which way now?");
+            // The hand-back names the older run; its own run is found beside the loop's.
+            looped.hand_back(2, "blocked", &older, &file.display().to_string(), "none");
+            let printed = looped.end();
+            assert_eq!(printed[0], "ask\tblocked\ta reason");
+            assert_eq!(printed[1], "question\tq3\t-\tWhich way now?");
+            assert_eq!(printed.len(), 3, "{printed:?}");
+
+            // Another scratch root's session 3, named by the hand-back.
+            let third = value(&looped.start(), "id").to_owned();
+            let own = looped.run(3, &third);
+            waiting(&own, "Which way now?");
+            let other = looped.world.scratch().join("t");
+            let elsewhere = lines(start_run(&StartRunArgs {
+                scratch: other.clone(),
+                epic: looped.epic.to_owned(),
+                session: 3,
+                protocol: 2,
+                transcript: Some(looped.transcript.clone()),
+                session_id: Some("20260102T030405Z-9f3a".to_owned()),
+                loop_dir: Some(v2_loop_dir(&other, HOST, looped.epic)),
+            }));
+            let elsewhere = PathBuf::from(elsewhere[0].strip_prefix("run ").expect("run line"));
+            waiting(&elsewhere, "Another loop's question?");
+            let file = elsewhere.join("continue.md");
+            fs::write(&file, CONTINUATION).expect("continuation");
+            looped.hand_back(
+                3,
+                "blocked",
+                &elsewhere,
+                &file.display().to_string(),
+                "none",
+            );
+            let printed = looped.end();
+            assert_eq!(printed[1], "question\tq3\t-\tWhich way now?", "{printed:?}");
+            assert_eq!(
+                printed[2],
+                format!("resume\t/implement-epic {}", looped.epic),
+                "not the other run's file"
+            );
+        }
+    }
+
+    fn costs_comment(key: &str, n: u32, total: &str, average: &str, trusted: bool) -> Comment {
+        let header: Vec<&str> = SESSION_HEADER.split('\t').collect();
+        let row: Vec<String> = header
+            .iter()
+            .map(|name| match *name {
+                "session" => format!("{key}.{n}"),
+                "total" => total.to_owned(),
+                "average_finished" | "average_started" => average.to_owned(),
+                _ => "-".to_owned(),
+            })
+            .collect();
+        let content = format!(
+            "table agents\n{AGENTS_HEADER}\n\ntable session\n{SESSION_HEADER}\n{}\n",
+            row.join("\t")
+        );
+        Comment {
+            id: format!("c{n}"),
+            author: "run".to_owned(),
+            trusted,
+            body: blocks::compose_comments("costs", key, &content).remove(0),
+        }
+    }
+
+    /// Acceptance 13: `spend` sums three sessions' rows, skipping one by an
+    /// untrusted account.
+    #[test]
+    fn spend_is_read_from_the_trusted_costs_comments() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            assert_eq!(value(&looped.start(), "spend"), "none");
+            looped
+                .world
+                .forge
+                .state()
+                .issues
+                .get_mut(looped.epic)
+                .expect("epic")
+                .comments = vec![
+                costs_comment("20260101T000000Z", 1, "1.2345", "0.5000", true),
+                costs_comment("20260102T000000Z-00aa", 2, "2.0000", "0.7000", true),
+                costs_comment("20260103T000000Z-00bb", 3, "9.0000", "9.0000", false),
+                costs_comment("20260104T000000Z-00cc", 4, "0.0050", "0.8000", true),
+            ];
+            assert_eq!(value(&looped.start(), "spend"), "3.24\t0.8000\t0.8000");
+        }
+    }
+}

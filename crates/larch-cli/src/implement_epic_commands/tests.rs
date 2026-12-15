@@ -12,7 +12,9 @@ mod epic_locks;
 mod forge_rules;
 mod found_v2;
 mod gating;
+mod handback_v2;
 mod landing_rules;
+mod loop_ledger;
 mod merge_in;
 mod overflow_parts;
 mod own_closes;
@@ -25,6 +27,7 @@ mod round_files;
 mod round_post;
 mod rows;
 mod scheduler_v2;
+mod settle;
 mod skill_reports;
 mod skill_version;
 mod tables_v2;
@@ -187,6 +190,23 @@ impl Drop for World {
     }
 }
 
+/// The panel probe's results with the CLIs in `down` unavailable.
+pub fn panel(down: &[&str]) -> Vec<larch_core::implement_epic::panel_pins::ReviewerProbe> {
+    use larch_core::implement_epic::panel_pins::{Cli, ReviewerProbe};
+    Cli::ALL
+        .into_iter()
+        .map(|cli| ReviewerProbe {
+            cli,
+            models: vec!["m".to_owned()],
+            unavailable: down
+                .contains(&cli.as_str())
+                .then(|| format!("{} is down", cli.as_str())),
+            billing: cli.billing(false),
+            newer: Vec::new(),
+        })
+        .collect()
+}
+
 /// The lines of a successful outcome.
 pub fn lines(outcome: Result<Outcome, String>) -> Vec<String> {
     let outcome = outcome.expect("verb");
@@ -252,18 +272,9 @@ mod protocol_tests {
 
     fn start(dir: &Path, setting: Option<&str>) -> Result<Vec<String>, String> {
         let root = plugin_root(true);
-        let (protocol, path) = pin_protocol(dir, root.path(), lookup(setting))?;
+        let (_, path) = pin_protocol(dir, root.path(), lookup(setting))?;
         let template = fs::read_to_string(path).expect("template");
-        prepare(
-            dir,
-            protocol,
-            "o/r#1",
-            None,
-            None,
-            "steps none",
-            &template,
-            dir,
-        )
+        prepare(dir, "o/r#1", None, "steps none", &template, dir)
     }
 
     #[test]
@@ -284,19 +295,16 @@ mod protocol_tests {
     }
 
     #[test]
-    fn a_new_loop_under_protocol_two_prints_the_protocol_line_first() {
+    fn a_new_loop_under_protocol_two_pins_two() {
+        let root = plugin_root(true);
         let temp = tempfile::tempdir().expect("tmp");
-        let lines = start(temp.path(), Some("2")).expect("start");
+        assert_eq!(
+            pin_protocol(temp.path(), root.path(), lookup(Some("2"))).map(|pinned| pinned.0),
+            Ok(2)
+        );
         assert_eq!(
             fs::read_to_string(temp.path().join("protocol")).expect("pin"),
             "2\n"
-        );
-        assert_eq!(lines.len(), 9, "{lines:?}");
-        assert_eq!(lines[0], "protocol\t2");
-        assert!(lines[1].starts_with("loop "), "{lines:?}");
-        assert_eq!(
-            fs::read_to_string(temp.path().join("session-1-brief.md")).expect("brief"),
-            "Session 1 of o/r#1, protocol 2.\n"
         );
     }
 
@@ -386,17 +394,7 @@ mod protocol_tests {
         for (protocol, shown) in [(1, "${CLAUDE_PLUGIN_ROOT}"), (2, "/tmp/x/larch/58.1.0")] {
             let dir = tempfile::tempdir().expect("tmp");
             let text = read_template(&template, protocol, root).expect("template");
-            prepare(
-                dir.path(),
-                protocol,
-                "o/r#1",
-                None,
-                None,
-                "steps none",
-                &text,
-                dir.path(),
-            )
-            .expect("prepare");
+            prepare(dir.path(), "o/r#1", None, "steps none", &text, dir.path()).expect("prepare");
             let brief = fs::read_to_string(dir.path().join("session-1-brief.md")).expect("brief");
             assert_eq!(
                 brief,
