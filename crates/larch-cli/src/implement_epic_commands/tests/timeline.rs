@@ -103,6 +103,11 @@ mod timeline_tests {
         let pr = format!("{project}{}7", n.change);
         world.forge.add_project(&project);
         world.forge.add_change(&pr, "feature", HEAD);
+        // Protocol 2's gating wait on GitLab needs a configured pipeline.
+        world.forge.state().contents.insert(
+            format!("{project}:{HEAD}:.gitlab-ci.yml"),
+            b"test: {}".to_vec(),
+        );
         world.forge.script_checks(
             &project,
             HEAD,
