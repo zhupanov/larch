@@ -6642,6 +6642,15 @@ clean_install_test = "clean-install-implement-epic-price"
 
 [[commands]]
 domain = "implement-epic"
+verb = "tripwire"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9155
+migration_issue = 9155
+clean_install_test = "clean-install-implement-epic-tripwire"
+
+[[commands]]
+domain = "implement-epic"
 verb = "checkpoint"
 machine_stdout = false
 owner = "rust"

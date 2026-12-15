@@ -1,0 +1,489 @@
+//! The operator's tripwire limit under protocol 2 (#9155), on both fake
+//! forges: the kept first trip, `tripwire --set` and its refusals, a wait
+//! while winding down, a wait's pricing times, the reformat fallback rule,
+//! and protocol 1's version 58 behavior.
+#[cfg(test)]
+mod tripwire_v2_tests {
+    use super::super::{World, block_on, names};
+    use crate::implement_epic_commands::{
+        Outcome, Run, TripwireArgs,
+        checkpoint::checkpoint,
+        ledger::{RUN_TSV, render_pairs},
+        watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_trip, tripwire_verb, watch_once},
+    };
+    use larch_core::implement_epic::{
+        forge::ForgeKind,
+        settings::Settings,
+        table::{StateTable, Step, StepKind},
+    };
+    use serde_json::json;
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{Arc, Barrier},
+    };
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    const STEPS: [&str; 3] = ["s1", "s2", "s3"];
+    /// Output tokens of Opus that cost 25 dollars.
+    const DOLLARS_25: u64 = 1_250_000;
+
+    /// A protocol-`protocol` session of three issue steps, started and
+    /// finished, each owner costing `output` Opus output tokens.
+    struct Session {
+        world: World,
+        transcripts: PathBuf,
+        epic: &'static str,
+    }
+
+    impl Session {
+        fn new(kind: ForgeKind, protocol: Option<u8>, output: u64) -> Self {
+            Self::with_steps(kind, protocol, output, &[StepKind::Issue; 3])
+        }
+
+        fn with_steps(
+            kind: ForgeKind,
+            protocol: Option<u8>,
+            output: u64,
+            kinds: &[StepKind],
+        ) -> Self {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            world.forge.add_project(n.app);
+            world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+            if let Some(protocol) = protocol {
+                world
+                    .run
+                    .write("protocol", &format!("{protocol}\n"))
+                    .expect("protocol");
+            }
+            let steps = STEPS
+                .iter()
+                .zip(kinds)
+                .map(|(name, kind)| Step::new(name, *kind, None))
+                .collect();
+            world
+                .run
+                .save_table(&StateTable::new(steps))
+                .expect("table");
+            world.run.write("started", "s1\ns2\ns3\n").expect("started");
+            world
+                .run
+                .write("finished", "s1\ns2\ns3\n")
+                .expect("finished");
+            let transcripts = world.scratch().join("transcripts");
+            let subagents = transcripts.join("subagents");
+            fs::create_dir_all(&subagents).expect("subagents");
+            let calls: Vec<serde_json::Value> = STEPS
+                .iter()
+                .map(|step| json!({"type": "tool_use", "name": "Agent", "id": format!("t-{step}")}))
+                .collect();
+            fs::write(
+                subagents.join("agent-root.jsonl"),
+                json!({"type": "assistant", "message": {"content": calls}}).to_string() + "\n",
+            )
+            .expect("session agent");
+            fs::write(
+                subagents.join("agent-root.meta.json"),
+                json!({"description": "session 1"}).to_string(),
+            )
+            .expect("meta");
+            let session = Self {
+                world,
+                transcripts,
+                epic: n.epic,
+            };
+            for step in STEPS {
+                session.owner(step, output);
+            }
+            session
+        }
+
+        fn run(&self) -> &Run {
+            &self.world.run
+        }
+
+        /// Step `step`'s owner, with one Opus request of `output` tokens.
+        fn owner(&self, step: &str, output: u64) {
+            let subagents = self.transcripts.join("subagents");
+            let request = json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:01:00Z",
+                "message": {
+                    "id": format!("m-{step}"),
+                    "model": "claude-opus-5-5",
+                    "content": [],
+                    "usage": {"input_tokens": 0, "output_tokens": output},
+                },
+            });
+            fs::write(
+                subagents.join(format!("agent-{step}.jsonl")),
+                format!("{request}\n"),
+            )
+            .expect("owner");
+            fs::write(
+                subagents.join(format!("agent-{step}.meta.json")),
+                json!({"description": format!("{step} own"), "toolUseId": format!("t-{step}")})
+                    .to_string(),
+            )
+            .expect("meta");
+        }
+
+        /// An agent of a model no price file names.
+        fn unpriced_agent(&self, on: bool) {
+            let path = self.transcripts.join("subagents/agent-x.jsonl");
+            if !on {
+                fs::remove_file(path).expect("remove");
+                return;
+            }
+            let request = json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:01:00Z",
+                "message": {
+                    "id": "mx",
+                    "model": "claude-mystery-1",
+                    "content": [],
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                },
+            });
+            fs::write(path, format!("{request}\n")).expect("agent");
+        }
+
+        fn checkpoint(&self) -> Outcome {
+            block_on(checkpoint(
+                self.world.dyn_forge(),
+                self.run(),
+                Some(&self.transcripts),
+                false,
+                false,
+            ))
+            .expect("checkpoint")
+        }
+
+        fn wait(&self, settings: &Settings, winding_down: bool) -> Outcome {
+            block_on(watch_once(
+                self.run(),
+                &self.world.pace,
+                settings,
+                Some(&self.transcripts),
+                winding_down,
+            ))
+            .expect("watch")
+        }
+
+        /// Make the run one of a loop in the scratch directory: its loop dir.
+        fn in_loop(&self) -> PathBuf {
+            let dir = self.world.scratch().join("loop dir");
+            fs::create_dir_all(&dir).expect("loop dir");
+            self.run()
+                .write(
+                    RUN_TSV,
+                    &render_pairs(&[
+                        ("epic", self.epic.to_owned()),
+                        ("session", "1".to_owned()),
+                        ("loop", dir.display().to_string()),
+                        ("loop_id", "20260101T000000Z".to_owned()),
+                    ]),
+                )
+                .expect("run.tsv");
+            dir
+        }
+
+        fn set(&self, amount: Option<&str>) -> Outcome {
+            tripwire_verb(&TripwireArgs {
+                run: self.run().dir.clone(),
+                set: amount.map(str::to_owned),
+            })
+            .expect("tripwire")
+        }
+
+        fn kept(&self) -> Option<String> {
+            fs::read_to_string(self.run().dir.join("tripped")).ok()
+        }
+
+        fn last_lines(&self) -> String {
+            self.run().read("trip-lines")
+        }
+
+        /// The epic's latest costs comment.
+        fn costs(&self) -> String {
+            self.world.forge.state().issues[self.epic]
+                .comments
+                .iter()
+                .rev()
+                .find(|comment| comment.body.contains("implement-epic:costs:"))
+                .map(|comment| comment.body.clone())
+                .expect("costs comment")
+        }
+    }
+
+    fn settings(await_seconds: u64) -> Settings {
+        Settings {
+            await_seconds,
+            await_poll: 5,
+            watch_seconds: 60,
+            ..Settings::default()
+        }
+    }
+
+    fn has(outcome: &Outcome, line: &str) -> bool {
+        outcome.lines.iter().any(|printed| printed == line)
+    }
+
+    fn last(outcome: &Outcome) -> Option<&str> {
+        outcome.lines.last().map(String::as_str)
+    }
+
+    /// The first trip kept; a later wait over it by another figure and an
+    /// unpriced checkpoint leave it.
+    fn trip_then_trip_again(session: &Session) {
+        let tripped = session.checkpoint();
+        assert_eq!(tripped.code, EXIT_TRIPWIRE, "{:?}", tripped.lines);
+        assert!(has(&tripped, "finished 3 25.00"), "{:?}", tripped.lines);
+        assert!(has(&tripped, "tripwire 20.00 tripped finished 25.00"));
+        let first = Some("tripped 20.00 finished 25.00\n".to_owned());
+        assert_eq!(session.kept(), first);
+        for step in STEPS {
+            session.owner(step, DOLLARS_25 / 5 * 6);
+        }
+        let waited = session.wait(&settings(150), false);
+        assert_eq!(waited.code, EXIT_TRIPWIRE, "{:?}", waited.lines);
+        assert!(has(&waited, "tripwire 20.00 tripped finished 30.00"));
+        assert_eq!(session.kept(), first);
+        session.unpriced_agent(true);
+        assert_eq!(session.checkpoint().code, EXIT_UNPRICED);
+        assert_eq!(session.kept(), first);
+        session.unpriced_agent(false);
+    }
+
+    /// `--set 40` keeps the limit for the loop, judges the last lines again
+    /// and removes the record.
+    fn set_forty(session: &Session) {
+        let dir = session.in_loop();
+        let set = session.set(Some("40"));
+        assert_eq!(set.code, 0, "{:?}", set.lines);
+        assert_eq!(
+            set.lines[0],
+            format!("limit 40.00 set {}", dir.join("tripwire").display())
+        );
+        assert_eq!(last(&set), Some("tripwire 40.00 ok"));
+        assert!(has(&set, "finished 3 30.00"), "{:?}", set.lines);
+        assert_eq!(session.kept(), None);
+        assert_eq!(
+            fs::read_to_string(dir.join("tripwire")).ok().as_deref(),
+            Some("40.00\n")
+        );
+        assert_eq!(session.run().read("tripwire"), "40.00\n");
+        let read = session.set(None);
+        assert_eq!(read.code, 0);
+        assert_eq!(last(&read), Some("tripwire 40.00 ok"));
+    }
+
+    /// Acceptance 1, 2, 3 and 13: the first trip is kept whole until
+    /// `--set 40`; the next checkpoint and its costs comment run at 40; a
+    /// limit under the averages trips again.
+    #[test]
+    fn the_first_trip_is_kept_until_the_operator_sets_a_limit() {
+        for kind in KINDS {
+            let session = Session::new(kind, Some(2), DOLLARS_25);
+            trip_then_trip_again(&session);
+            set_forty(&session);
+            let next = session.checkpoint();
+            assert_eq!(next.code, 0, "{:?}", next.lines);
+            assert!(has(&next, "tripwire 40.00 ok"));
+            let costs = session.costs();
+            assert!(costs.contains("\ntripwire 40.00 ok\n"), "{costs}");
+            let lower = session.set(Some("7.50"));
+            assert_eq!(lower.code, EXIT_TRIPWIRE, "{:?}", lower.lines);
+            assert_eq!(last(&lower), Some("tripwire 7.50 tripped finished 30.00"));
+        }
+    }
+
+    /// Acceptance 2: a wait and a checkpoint keeping their trips at once
+    /// leave one whole line, the first one's.
+    #[test]
+    fn two_trips_at_once_keep_one_whole_line() {
+        let session = Session::new(ForgeKind::GitHub, Some(2), DOLLARS_25);
+        let dir = session.run().dir.clone();
+        let lines = [
+            format!("tripped 20.00 finished {}", "2".repeat(4000)),
+            format!("tripped - unpriced: {}", "x".repeat(4000)),
+        ];
+        for _ in 0..50 {
+            let _ = fs::remove_file(dir.join("tripped"));
+            let barrier = Arc::new(Barrier::new(2));
+            let handles: Vec<_> = lines
+                .iter()
+                .cloned()
+                .map(|line| {
+                    let barrier = Arc::clone(&barrier);
+                    let run = Run { dir: dir.clone() };
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        keep_trip(&run, &line)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                assert_eq!(handle.join().expect("thread"), Ok(()));
+            }
+            let kept = fs::read_to_string(dir.join("tripped")).expect("kept");
+            assert!(
+                lines.iter().any(|line| kept == format!("{line}\n")),
+                "not one whole line: {} bytes",
+                kept.len()
+            );
+        }
+    }
+
+    /// Acceptance 4: a limit that is no positive dollar amount changes
+    /// nothing; `--set` before the first pricing prints the `limit` line
+    /// alone; reading before the first pricing can't tell.
+    #[test]
+    fn a_refused_limit_changes_nothing() {
+        let session = Session::new(ForgeKind::GitLab, Some(2), DOLLARS_25);
+        let dir = session.in_loop();
+        let read = session.set(None);
+        assert_eq!(read.code, 1, "{:?}", read.lines);
+        let once = session.set(Some("15"));
+        assert_eq!(once.code, 0);
+        assert_eq!(
+            once.lines,
+            [format!(
+                "limit 15.00 set {}",
+                dir.join("tripwire").display()
+            )]
+        );
+        fs::remove_file(dir.join("tripwire")).expect("loop limit");
+        fs::remove_file(session.run().dir.join("tripwire")).expect("run limit");
+        assert_eq!(session.checkpoint().code, EXIT_TRIPWIRE);
+        let kept = session.kept();
+        for amount in ["0", "ten", ""] {
+            let refused = session.set(Some(amount));
+            assert_eq!(refused.code, 1, "{amount}: {:?}", refused.lines);
+            assert!(!dir.join("tripwire").exists(), "{amount}");
+            assert!(!session.run().dir.join("tripwire").exists(), "{amount}");
+            assert_eq!(session.kept(), kept, "{amount}");
+        }
+    }
+
+    /// Acceptance 9: `watch --tripped` over the limit ends on its time and
+    /// on a hand-back, never with exit 3, and its figures grow.
+    #[test]
+    fn a_winding_down_wait_ends_on_its_time_or_a_hand_back() {
+        for kind in KINDS {
+            let session = Session::new(kind, Some(2), DOLLARS_25);
+            let step = session.run().dir.join("steps/s1");
+            fs::create_dir_all(&step).expect("step");
+            session.run().write("running", "s1\n").expect("running");
+            fs::write(
+                step.join("deadline"),
+                format!("{} 10\n", 1_000_000 + 100_000),
+            )
+            .expect("deadline");
+            let first = session.wait(&settings(150), true);
+            assert_eq!(
+                (first.code, first.lines),
+                (0, vec!["watch: waiting".to_owned()])
+            );
+            assert!(
+                session.last_lines().starts_with("spend 75.00\n"),
+                "{}",
+                session.last_lines()
+            );
+            assert_eq!(session.checkpoint().code, EXIT_TRIPWIRE);
+            assert!(
+                session.costs().contains("\nspend 75.00\n"),
+                "{}",
+                session.costs()
+            );
+            session.owner("s1", DOLLARS_25 * 2);
+            let second = session.wait(&settings(150), true);
+            assert_eq!(second.code, 0, "{:?}", second.lines);
+            assert!(
+                session.last_lines().starts_with("spend 100.00\n"),
+                "{}",
+                session.last_lines()
+            );
+            assert_eq!(session.checkpoint().code, EXIT_TRIPWIRE);
+            assert!(
+                session.costs().contains("\nspend 100.00\n"),
+                "{}",
+                session.costs()
+            );
+            assert_eq!(
+                session.kept().as_deref(),
+                Some("tripped 20.00 finished 25.00\n")
+            );
+            fs::write(step.join("handback.md"), "step: s1\n").expect("hand-back");
+            let back = session.wait(&settings(150), true);
+            assert_eq!((back.code, back.lines), (0, vec!["handback s1".to_owned()]));
+            // A plain wait ends on the trip.
+            fs::remove_file(step.join("handback.md")).expect("hand-back");
+            assert_eq!(session.wait(&settings(150), false).code, EXIT_TRIPWIRE);
+        }
+    }
+
+    /// Acceptance 10: a wait prices at its start and then every
+    /// `WATCH_SECONDS`: once in 10 seconds, three times in 150 (0, 60, 120).
+    #[test]
+    fn a_wait_prices_at_its_start_then_every_minute() {
+        let session = Session::new(ForgeKind::GitHub, Some(2), 1000);
+        for (seconds, times) in [(10, 1), (150, 3)] {
+            PRICINGS.with(|count| count.set(0));
+            let waited = session.wait(&settings(seconds), false);
+            assert_eq!(waited.code, 0, "{:?}", waited.lines);
+            assert_eq!(PRICINGS.with(std::cell::Cell::get), times, "{seconds} s");
+        }
+    }
+
+    /// Acceptance 11: a reformat step counts in no average; one that fell
+    /// back to an owner is an issue step and counts in `started` and
+    /// `finished`.
+    #[test]
+    fn a_reformat_step_counts_only_once_it_fell_back() {
+        let kinds = [StepKind::Issue, StepKind::Reformat, StepKind::Issue];
+        let session = Session::with_steps(ForgeKind::GitHub, Some(2), 1000, &kinds);
+        let mut table = session.run().table().expect("table");
+        table.get_mut("s3").expect("s3").note = "reformat: no green CI".to_owned();
+        session.run().save_table(&table).expect("table");
+        let priced = session.checkpoint();
+        assert!(has(&priced, "finished 2 -"), "{:?}", priced.lines);
+        assert!(
+            priced
+                .lines
+                .iter()
+                .any(|line| line.starts_with("started 2 "))
+        );
+        let all = Session::new(ForgeKind::GitHub, Some(2), 1000).checkpoint();
+        assert!(all.lines.iter().any(|line| line.starts_with("finished 3 ")));
+        assert!(all.lines.iter().any(|line| line.starts_with("started 3 ")));
+    }
+
+    /// Acceptance 12: protocol 1 keeps version 58's lines, an empty marker,
+    /// no `loop` line, no kept lines, and no pricing after the marker.
+    #[test]
+    fn protocol_one_keeps_version_58s_tripwire() {
+        for kind in KINDS {
+            let session = Session::new(kind, None, DOLLARS_25);
+            let priced = session.checkpoint();
+            assert!(has(&priced, "tripwire 20.00 tripped finished 25.00"));
+            assert!(!priced.lines.iter().any(|line| line.starts_with("loop ")));
+            assert_eq!(session.kept(), None);
+            // Version 58 waits a minute before its first pricing.
+            let waited = session.wait(&settings(150), false);
+            assert_eq!(waited.code, EXIT_TRIPWIRE, "{:?}", waited.lines);
+            assert_eq!(session.kept().as_deref(), Some("\n"));
+            PRICINGS.with(|count| count.set(0));
+            assert_eq!(session.wait(&settings(150), false).code, 0);
+            assert_eq!(PRICINGS.with(std::cell::Cell::get), 0);
+            assert!(!session.run().dir.join("trip-lines").exists());
+            let refused = tripwire_verb(&TripwireArgs {
+                run: session.run().dir.clone(),
+                set: Some("40".to_owned()),
+            });
+            assert!(refused.is_err());
+            assert!(!Path::new(&session.run().dir.join("tripwire")).exists());
+        }
+    }
+}
