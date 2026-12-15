@@ -7,7 +7,9 @@ mod audit_tests {
     use super::super::report::{Audit, Ending, EpicFacts, ending, evidence, normalize_anomaly};
     use super::super::*;
     use crate::implement_epic::blocks::compose_comments;
-    use crate::implement_epic::cost::{AgentRow, context_line, render_rows, transcript_line};
+    use crate::implement_epic::cost::{
+        AGENTS_HEADER, AgentRow, context_line, render_agents, render_rows, transcript_line,
+    };
     use crate::implement_epic::found::anomaly_entry;
     use crate::implement_epic::table::{Review, StateTable, Step, StepKind, StepState};
     use crate::implement_epic::waiting::log_line;
@@ -347,7 +349,7 @@ mod audit_tests {
         assert_eq!(costs.rows.len(), 4);
         assert_eq!(costs.rows[0].key, K1);
         assert_eq!(costs.rows[1].key, format!("{K1}.4"));
-        assert_eq!(costs.rows[1].cents, 300);
+        assert_eq!(costs.rows[1].cost, 30_000);
         assert_eq!(costs.driver[0].tokens, 90_000);
         assert_eq!(costs.context, Some((150_000, false)));
         assert!(matches!(costs.tripwire, Some(TripLine::Tripped { .. })));
@@ -370,6 +372,101 @@ mod audit_tests {
         assert_eq!(costs.transcript.as_deref(), Some("0b6fd1c2-aa"));
         let (_, bad) = parse_costs(&(text + "transcript ../x\n")).expect("costs");
         assert_eq!(bad, ["transcript ../x"]);
+    }
+
+    /// The session's costs as a protocol-2 checkpoint writes them: parts
+    /// separated by blank lines, the agents table first.
+    fn protocol_two(key: &str, session: u32, at: &str) -> String {
+        let rows = vec![
+            agent(
+                &session.to_string(),
+                "session",
+                &format!("session {session}"),
+                300,
+                at,
+            ),
+            agent("s1", "own", "s1 own", 200, at),
+        ];
+        let driver = agent("-", "other", "loop", 50, at);
+        let parts = [
+            render_agents(key, session, &rows, Some(&driver)),
+            format!("driver {at} 40 90000 5.50 1\n"),
+            context_line("1000", false) + "\n",
+            "prices read 2026-11-14\n".to_owned(),
+            "spend 5.50\n".to_owned(),
+            "tripwire 20.00 ok\n".to_owned(),
+        ];
+        parts.join("\n")
+    }
+
+    #[test]
+    fn both_costs_forms_read_by_column_name() {
+        let at = "2026-12-01T08:30:00Z";
+        let old = blocks(K1, 4, &[("s1", &[("own 1", "new")])], &[]).costs;
+        let (old, bad) = parse_costs(&old).expect("version 58");
+        assert!(bad.is_empty(), "{bad:?}");
+        let (new, bad) = parse_costs(&protocol_two(K1, 4, at)).expect("protocol 2");
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(new.rows.len(), 3);
+        assert_eq!(new.rows[1].key, format!("{K1}.4"));
+        assert_eq!((old.rows[1].cost, new.rows[1].cost), (30_000, 30_000));
+        assert_eq!(new.rows[1].column("cost"), "3.0000");
+        assert_eq!(old.rows[1].column("cost"), "3.00", "cents as written");
+        assert_eq!(new.rows[0].column("agent"), "loop");
+        assert_eq!(new.prices_read.as_deref(), Some("2026-11-14"));
+        assert_eq!(new.context, Some((1000, false)));
+        for name in AGENTS_HEADER.split('\t') {
+            if !ROWS_HEADER.split('\t').any(|old| old == name) {
+                assert_eq!(old.rows[1].column(name), "-", "{name} is unknown");
+            }
+        }
+        // A table or column the reader doesn't know is skipped.
+        let later =
+            protocol_two(K1, 4, at).replacen(AGENTS_HEADER, &format!("{AGENTS_HEADER}\tlater"), 1);
+        let widened: String = later
+            .lines()
+            .map(|line| {
+                if line.starts_with(K1) {
+                    format!("{line}\tx\n")
+                } else {
+                    format!("{line}\n")
+                }
+            })
+            .collect();
+        let text = format!("table later\nname\tvalue\nx\t1\n\n{widened}");
+        let (read, bad) = parse_costs(&text).expect("unknown parts skipped");
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(read.rows.len(), 3);
+        // An agents table lacking a column the audit reads is malformed.
+        let lacking = protocol_two(K1, 4, at).replace("\tdescription\t", "\tnote\t");
+        assert!(
+            parse_costs(&lacking)
+                .expect_err("malformed")
+                .contains("`description`")
+        );
+        assert!(parse_costs("driver 2026-12-01T08:30:00Z 1 1 0.10 0\n").is_err());
+    }
+
+    #[test]
+    fn an_epic_with_a_session_of_each_form_reports_no_fault() {
+        let mut comments = Vec::new();
+        post(
+            &mut comments,
+            K1,
+            &blocks(K1, 1, &[("s1", &[("own 1", "new")])], &[]),
+        );
+        let mut second = blocks(K2, 2, &[("s1", &[("own 2", "session")])], &[]);
+        second.costs = protocol_two(K2, 2, "2026-12-01T10:30:00Z");
+        post(&mut comments, K2, &second);
+        let gathered = gather(&comments);
+        let sessions = parse_sessions(&gathered);
+        for session in &sessions {
+            assert!(session.faults.is_empty(), "{:?}", session.faults);
+        }
+        assert_eq!(sessions[1].number, Some(2));
+        let report = render(&comments, &facts(true));
+        assert!(report.contains("Faults: 0."), "{report}");
+        assert!(report.contains("| owner | 1 | 10 | 2.00 |"), "{report}");
     }
 
     #[test]

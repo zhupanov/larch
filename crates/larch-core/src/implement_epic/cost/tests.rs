@@ -349,3 +349,277 @@ mod cost_tests {
         assert_eq!(rows[0].peak, 105_010);
     }
 }
+
+/// Protocol 2's agent rows (#9151): requests counted once, the 1-hour split,
+/// context bands, rewrites, ids, starts, notices, and 4-place dollars.
+#[cfg(test)]
+mod agent_rows_tests {
+    use super::super::*;
+    use serde_json::json;
+
+    fn v2(text: &str) -> Transcript {
+        parse_transcript_as(text, 2).expect("parse")
+    }
+
+    fn table() -> Pricing {
+        Pricing::Table(PriceTable::shipped().expect("shipped prices"))
+    }
+
+    fn line(ids: &Value, model: &str, usage: &Value) -> String {
+        let mut entry = json!({
+            "type": "assistant",
+            "timestamp": "2026-01-02T03:04:05.678Z",
+            "message": {"model": model, "usage": usage, "content": []}
+        });
+        for (key, at) in [("id", "/message"), ("requestId", ""), ("uuid", "")] {
+            if let Some(value) = ids.get(key) {
+                let target = entry.pointer_mut(at).expect("target");
+                target[key] = value.clone();
+            }
+        }
+        entry.to_string()
+    }
+
+    fn context(tokens: u64) -> Value {
+        json!({"input_tokens": tokens, "output_tokens": 1})
+    }
+
+    #[test]
+    fn a_request_counts_once_by_its_id() {
+        let usage = context(10);
+        let repeated = line(&json!({"id": "m1"}), "claude-opus-5-5", &usage);
+        let text = [repeated.clone(), repeated.clone(), repeated].join("\n");
+        assert_eq!(v2(&text).requests.len(), 1, "one message id");
+        for ids in [json!({"requestId": "r1"}), json!({"uuid": "u1"})] {
+            let one = line(&ids, "claude-opus-5-5", &usage);
+            let text = [one.clone(), one, "{\"type\": \"assist".to_owned()].join("\n");
+            let read = v2(&text);
+            assert_eq!(read.requests.len(), 1, "{ids}");
+        }
+        // Protocol 1 never falls back to the uuid.
+        let uuid_only = line(&json!({"uuid": "u1"}), "claude-opus-5-5", &usage);
+        assert_eq!(
+            parse_transcript(&uuid_only).expect("parse").requests.len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_synthetic_line_is_no_request() {
+        let text = line(&json!({"id": "s"}), "<synthetic>", &context(0));
+        assert!(v2(&text).requests.is_empty());
+        let rows = price_agents(
+            &[AgentFile {
+                id: "agent-x".to_owned(),
+                description: "a own".to_owned(),
+                tool_use: None,
+                transcript: text,
+            }],
+            &table(),
+        )
+        .expect("a synthetic line is never unpriced");
+        assert_eq!(rows[0].requests, 0);
+    }
+
+    #[test]
+    fn the_one_hour_write_is_what_the_five_minute_write_leaves() {
+        let split = json!({
+            "input_tokens": 0,
+            "cache_creation_input_tokens": 30_000,
+            "cache_creation": {"ephemeral_5m_input_tokens": 10_000, "ephemeral_1h_input_tokens": 0}
+        });
+        let request = &v2(&line(&json!({"id": "m"}), "claude-opus-5-5", &split)).requests[0];
+        assert_eq!((request.write_5m, request.write_1h), (10_000, 20_000));
+        let flat = json!({"cache_creation_input_tokens": 30_000});
+        let request = &v2(&line(&json!({"id": "m"}), "claude-opus-5-5", &flat)).requests[0];
+        assert_eq!((request.write_5m, request.write_1h), (30_000, 0));
+        assert_eq!(request.context(), 30_000);
+    }
+
+    fn agent(lines: &[String]) -> AgentRow {
+        let file = AgentFile {
+            id: "agent-a1".to_owned(),
+            description: "s1 own".to_owned(),
+            tool_use: None,
+            transcript: lines.join("\n"),
+        };
+        price_agents(&[file], &table()).expect("rows").remove(0)
+    }
+
+    #[test]
+    fn requests_fall_in_context_bands() {
+        let sizes = [
+            149_999, 150_000, 199_999, 200_000, 200_001, 249_999, 250_000,
+        ];
+        let lines: Vec<String> = sizes
+            .iter()
+            .enumerate()
+            .map(|(n, tokens)| {
+                line(
+                    &json!({"id": format!("m{n}")}),
+                    "claude-opus-5-5",
+                    &context(*tokens),
+                )
+            })
+            .collect();
+        let row = agent(&lines);
+        assert_eq!(row.bands, [1, 2, 3, 1]);
+        assert_eq!(row.over, 3, "200,001, 249,999 and 250,000");
+        assert_eq!(row.opening, Some(149_999));
+        assert_eq!(row.models.iter().collect::<Vec<_>>(), ["claude-opus-5-5"]);
+    }
+
+    fn rewrite_pair(written: u64) -> AgentRow {
+        let first = line(&json!({"id": "a"}), "claude-opus-5-5", &context(100_000));
+        let second = line(
+            &json!({"id": "b"}),
+            "claude-opus-5-5",
+            &json!({"input_tokens": 0, "cache_read_input_tokens": 40_000, "cache_creation_input_tokens": written}),
+        );
+        agent(&[first, second])
+    }
+
+    #[test]
+    fn a_rewrite_records_when_and_how_much() {
+        let row = rewrite_pair(25_000);
+        assert_eq!((row.rewrites, row.rewritten), (1, 25_000));
+        let rendered = render_agents("K", 1, &[row], None);
+        let cells = cells_of(&rendered);
+        assert_eq!(cells["written_at"], "2026-01-02T03:04:05Z/25000");
+        assert_eq!(cells["first"], "2026-01-02T03:04:05Z");
+        assert_eq!(cells["rewritten"], "25000");
+        let row = rewrite_pair(19_999);
+        assert_eq!((row.rewrites, row.rewritten), (0, 0));
+        assert_eq!(
+            cells_of(&render_agents("K", 1, &[row], None))["written_at"],
+            "-"
+        );
+    }
+
+    /// The first row of a rendered agents table by column name.
+    fn cells_of(rendered: &str) -> BTreeMap<String, String> {
+        let mut lines = rendered.lines();
+        assert_eq!(lines.next(), Some("table agents"));
+        assert_eq!(lines.next(), Some(AGENTS_HEADER));
+        let row = lines.next().expect("a row");
+        AGENTS_HEADER
+            .split('\t')
+            .zip(row.split('\t'))
+            .map(|(name, cell)| (name.to_owned(), cell.to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn ids_are_percent_encoded() {
+        assert_eq!(encode_id("msg_01!x"), "msg_01%21x");
+        assert_eq!(encode_id("-"), "%2D");
+        assert_eq!(encode_id("a-b.c_d~e"), "a-b.c_d~e");
+        assert_eq!(encode_id("é"), "%C3%A9");
+        let row = agent(&[line(
+            &json!({"id": "msg_01!x"}),
+            "claude-opus-5-5",
+            &context(1),
+        )]);
+        let cells = cells_of(&render_agents("K", 1, &[row], None));
+        assert_eq!(
+            (cells["first_id"].as_str(), cells["last_id"].as_str()),
+            ("msg_01%21x", "msg_01%21x")
+        );
+        assert_eq!(cells["agent"], "a1", "the id of agent-a1.jsonl");
+        let empty = cells_of(&render_agents("K", 1, &[AgentRow::default()], None));
+        for name in [
+            "model",
+            "first",
+            "last",
+            "opening",
+            "written_at",
+            "first_id",
+            "last_id",
+        ] {
+            assert_eq!(empty[name], "-", "{name}");
+        }
+    }
+
+    fn user(content: &str, meta: bool, origin: Option<&str>) -> String {
+        let mut entry = json!({"type": "user", "parentUuid": "p", "message": {"content": content}});
+        if meta {
+            entry["isMeta"] = json!(true);
+        }
+        if let Some(kind) = origin {
+            entry["origin"] = json!({"kind": kind});
+        }
+        entry.to_string()
+    }
+
+    const WAIT: &str = "<task-notification>\n<status>completed</status>\n<summary>Agent \"x\" is waiting on its own background work</summary>\n</task-notification>";
+    const DONE: &str =
+        "<task-notification>\n<summary>Agent \"x\" finished</summary>\n</task-notification>";
+
+    #[test]
+    fn starts_and_notices_count_by_what_a_line_means() {
+        let mut compact = json!({"type": "user", "isCompactSummary": true, "message": {"content": "This session is being continued"}});
+        let text = [
+            user("go", false, None),
+            user("resume", true, Some("coordinator")),
+            user("again", true, Some("coordinator")),
+            user(DONE, false, Some("task-notification")),
+            user("<system-reminder>x</system-reminder>", true, None),
+            compact.take().to_string(),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}).to_string(),
+            user("a peer", true, Some("peer")),
+        ]
+        .join("\n");
+        assert_eq!(v2(&text).starts, 3);
+        assert_eq!(v2(&text).notices, 0);
+        assert_eq!(v2(&user("hi", false, Some("human"))).starts, 1);
+        // Both forms the harness writes: a user line and a queued attachment.
+        let attachment = |prompt: &str| {
+            json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt, "origin": {"kind": "task-notification"}}})
+                .to_string()
+        };
+        let notices = [
+            user(WAIT, true, Some("task-notification")),
+            attachment(WAIT),
+            attachment(DONE),
+            user(WAIT, false, Some("peer")),
+        ]
+        .join("\n");
+        let read = v2(&notices);
+        assert_eq!((read.notices, read.starts), (2, 0));
+    }
+
+    #[test]
+    fn dollars_have_four_places_and_rows_sum_to_the_total() {
+        assert_eq!(dollars4(42_050_000_000), "0.0421");
+        assert_eq!(dollars4(42_049_999_999), "0.0420");
+        assert_eq!(dollars4(0), "0.0000");
+        assert_eq!(dollars4(12_345_678_900_000_000), "12345.6789");
+        assert_eq!(parse_dollars4("0.0421"), Some(421));
+        assert_eq!(parse_dollars4("3.00"), Some(30_000));
+        assert_eq!(parse_dollars4("0.00001"), None);
+        // 60 rows each 0.00005 short of rounding up: the sum stays within a cent.
+        let costs: Vec<u128> = (0..60).map(|n| 4_949_999_999 + n * 100_000_000).collect();
+        let exact: u128 = costs.iter().sum();
+        let rounded: u64 = costs
+            .iter()
+            .map(|cost| parse_dollars4(&dollars4(*cost)).expect("4 places"))
+            .sum();
+        let difference = (u128::from(rounded) * 100_000_000).abs_diff(exact);
+        assert!(difference < 10_000_000_000, "{difference}");
+    }
+
+    #[test]
+    fn protocol_one_keeps_version_58s_counts() {
+        let text = [
+            json!({"type": "user", "parentUuid": null, "message": {"content": "go"}}).to_string(),
+            user("resume", true, Some("coordinator")),
+            json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": DONE}})
+                .to_string(),
+        ]
+        .join("\n");
+        let read = parse_transcript(&text).expect("parse");
+        assert_eq!((read.starts, read.notices), (1, 1));
+        let read = v2(&text);
+        assert_eq!((read.starts, read.notices), (2, 0));
+    }
+}
