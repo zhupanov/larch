@@ -16,7 +16,7 @@ pub const TIMEOUT_SENTENCE: &str = "Run each local command in the foreground wit
 ///
 /// An Agent-tool agent's Bash calls each start in the session's directory, the
 /// operator's own checkout, so a build there writes and tests the wrong tree.
-pub const CLONE_CALL_SENTENCE: &str = "Each Bash call starts in the session's directory, not the clone, so start every build, test, or git call with `cd {{clone}} &&` and never build or test where a call starts; build output stays in the clone, with `CARGO_TARGET_DIR` unset or set to `{{clone}}/target`.";
+pub const CLONE_CALL_SENTENCE: &str = "Each Bash call starts in the session's directory, not the clone, so start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd {{clone}} &&` and never run one where a call starts; build output stays in the clone, with `CARGO_TARGET_DIR` unset or set to `{{clone}}/target`.";
 
 /// The reasons an owner with a predecessor may be started for.
 pub const OWNER_REASONS: [&str; 8] = [
