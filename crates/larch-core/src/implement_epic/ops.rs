@@ -251,6 +251,16 @@ pub fn apply(
 ) -> Result<Effect, String> {
     let mut copy = table.clone();
     let protocol = copy.protocol;
+    if protocol == 2 && *op == Op::Close {
+        // A split's issue stays open until every part has merged (#9165).
+        let left = super::split::unmerged_parts(&copy, name);
+        if !left.is_empty() {
+            return Err(format!(
+                "close refused: parts {} not merged",
+                left.join(",")
+            ));
+        }
+    }
     let step = copy.get_mut(name)?;
     transition(step, op)?;
     if protocol == 2 && *op == Op::Start && step.kind == StepKind::Skill {
