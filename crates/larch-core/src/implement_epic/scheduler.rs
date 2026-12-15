@@ -1,8 +1,17 @@
 //! The scheduler (section 7): a pure function of the run's state. It calls no
 //! API and prints action lines in table order, one `waiting` line per waiting
 //! row, then a verdict.
+//!
+//! Under protocol 2 (#9162) `land` also needs a free `blocked_by`, a skill
+//! step an earlier session left `doing` gets `close`, a `close` counts as an
+//! act unless the merged step's note says what it waits for, a drain counts
+//! only work that must still hand back, `done` needs an empty waiting list,
+//! and a skill step under way frees each project once its own PRs there
+//! merged. Protocol 1 is version 58's scheduler, unchanged.
 
-use super::table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow};
+use super::table::{
+    StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of, reference_step,
+};
 use std::collections::BTreeSet;
 
 /// Everything the scheduler reads.
@@ -17,7 +26,16 @@ pub struct Inputs<'a> {
     pub draining: bool,
     /// The run was marked as having no skill steps.
     pub no_skill_steps: bool,
+    /// Steps whose agent's hand-back is recorded, with no successor started
+    /// since (protocol 2's drain count).
+    pub handed_back: &'a [String],
+    /// Steps whose `script.lock` holder process is alive.
+    pub scripted: &'a [String],
 }
+
+/// A skill step's PR state in its `head` cell (protocol 2) that frees its
+/// project.
+const PR_MERGED: &str = "merged";
 
 /// The steps the waiting list holds: each row's `holds`, plus a person row's
 /// own step.
@@ -39,12 +57,65 @@ fn freed(table: &StateTable, items: &[String]) -> bool {
     items.iter().all(|item| table.freed(item))
 }
 
+/// The `blocked_by` items of `step` that are not free, as written.
+///
+/// Under protocol 2 a plain item naming a skill step under way is also free once
+/// every PR of that skill step in `step`'s issue's project merged
+/// ([`project_freed`]); protocol 1 frees an item only by
+/// [`StateTable::freed`].
+#[must_use]
+pub fn unfreed_blockers<'a>(table: &StateTable, step: &'a Step) -> Vec<&'a str> {
+    step.blocked_by
+        .iter()
+        .filter(|item| {
+            !(table.freed(item) || (table.protocol == 2 && project_freed(table, step, item)))
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+/// Whether the plain `blocked_by` item `item` of `step` names a skill step
+/// `doing` whose PRs in `step`'s issue's project, at least one, are all
+/// `merged` in its `head` cell, which lists each PR's state in `mr` order.
+fn project_freed(table: &StateTable, step: &Step, item: &str) -> bool {
+    let (name, agreed) = reference_step(item);
+    let Some(skill) = table.get(name) else {
+        return false;
+    };
+    if agreed || skill.kind != StepKind::Skill || skill.state != StepState::Doing {
+        return false;
+    }
+    let Some(project) = step.issue.as_deref().and_then(project_of) else {
+        return false;
+    };
+    let mut ours = skill
+        .mr
+        .iter()
+        .enumerate()
+        .filter(|(_, pr)| project_of(pr) == Some(project))
+        .peekable();
+    ours.peek().is_some()
+        && ours.all(|(index, _)| {
+            skill
+                .head
+                .get(index)
+                .is_some_and(|state| state == PR_MERGED)
+        })
+}
+
+/// Whether a merged step's note says what the session agent still waits for:
+/// `left: ` at its start or right after `; `.
+fn note_waits(note: &str) -> bool {
+    note.starts_with("left: ") || note.contains("; left: ")
+}
+
 /// Run the scheduler.
 ///
 /// # Errors
 /// Refuses a skill step in a run marked as having none.
 pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let table = inputs.table;
+    let v2 = table.protocol == 2;
     let held = held(inputs.waiting);
     let running: BTreeSet<&str> = inputs.running.iter().map(String::as_str).collect();
     let with_agent = table
@@ -66,21 +137,44 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         if running.contains(name) {
             continue;
         }
+        let blockers_free = if v2 {
+            unfreed_blockers(table, step).is_empty()
+        } else {
+            freed(table, &step.blocked_by)
+        };
         let context = StepContext {
-            ready: freed(table, &step.blocked_by) && !held.contains(name),
+            ready: blockers_free && !held.contains(name),
             held: held.contains(name),
-            landable: freed(table, &step.merge_after),
+            landable: freed(table, &step.merge_after) && (!v2 || blockers_free),
+            protocol: table.protocol,
         };
         if let Some(line) = action(step, context, inputs.draining, &mut slots) {
-            acted |= !line.starts_with("close ");
+            acted |= if v2 {
+                counts(step, &line)
+            } else {
+                !line.starts_with("close ")
+            };
             lines.push(line);
         }
     }
     for row in inputs.waiting {
         lines.push(waiting_line(row));
     }
-    lines.push(verdict(inputs, &running, acted));
+    lines.push(if v2 {
+        verdict_v2(inputs, &running, &held, acted)
+    } else {
+        verdict(inputs, &running, acted)
+    });
     Ok(lines)
+}
+
+/// Whether a protocol-2 action line is an act: every line but a `close` of a
+/// merged step whose note says what it waits for ([`note_waits`]); a skill
+/// step's `close` always counts.
+fn counts(step: &Step, line: &str) -> bool {
+    !line.starts_with("close ")
+        || step.kind == StepKind::Skill
+        || !(step.state == StepState::Merged && note_waits(&step.note))
 }
 
 /// Whether a step of this kind holds an agent while it runs.
@@ -93,6 +187,8 @@ struct StepContext {
     ready: bool,
     held: bool,
     landable: bool,
+    /// The run's protocol.
+    protocol: u8,
 }
 
 fn action(step: &Step, context: StepContext, draining: bool, slots: &mut usize) -> Option<String> {
@@ -100,6 +196,11 @@ fn action(step: &Step, context: StepContext, draining: bool, slots: &mut usize) 
     match step.state {
         StepState::Agreed if context.landable && !context.held => Some(format!("land {name}")),
         StepState::Merged if !context.held => Some(format!("close {name}")),
+        // An earlier session started it and nothing holds it now: the session
+        // agent reads its PRs, then closes it or starts its agent again.
+        StepState::Doing if context.protocol == 2 && step.kind == StepKind::Skill => {
+            (!context.held).then(|| format!("close {name}"))
+        }
         StepState::Todo | StepState::Doing | StepState::Review if context.ready => {
             start_line(step, draining, slots)
         }
@@ -164,6 +265,69 @@ fn verdict(inputs: Inputs<'_>, running: &BTreeSet<&str>, acted: bool) -> String 
     }
 }
 
+/// Protocol 2's verdict, in order: `done` or, with a row still open,
+/// `blocked`, once every step is finished; then `drain <n>`; `go` after an
+/// act; `wait` while work is under way; `blocked`. A run limit's `limit <n>`
+/// goes ahead of `drain`.
+fn verdict_v2(
+    inputs: Inputs<'_>,
+    running: &BTreeSet<&str>,
+    held: &BTreeSet<&str>,
+    acted: bool,
+) -> String {
+    if inputs
+        .table
+        .steps
+        .iter()
+        .all(|step| step.state.is_finished())
+    {
+        return if inputs.waiting.is_empty() {
+            "done"
+        } else {
+            "blocked"
+        }
+        .to_owned();
+    }
+    let under_way = under_way(inputs, running, held);
+    if inputs.draining {
+        format!("drain {under_way}")
+    } else if acted {
+        "go".to_owned()
+    } else if under_way > 0 {
+        "wait".to_owned()
+    } else {
+        "blocked".to_owned()
+    }
+}
+
+/// The steps whose work must still hand back before the session can end
+/// (protocol 2): on the running list, held by no waiting row, and either an
+/// issue or skill step `doing` or in `review` whose agent's hand-back is not
+/// recorded yet, or a reformat whose script's holder is alive. A chore's
+/// command runs inside the session agent's own call.
+fn under_way(inputs: Inputs<'_>, running: &BTreeSet<&str>, held: &BTreeSet<&str>) -> usize {
+    let listed = |list: &[String], name: &str| list.iter().any(|item| item == name);
+    inputs
+        .table
+        .steps
+        .iter()
+        .filter(|step| {
+            let name = step.name.as_str();
+            if !running.contains(name) || held.contains(name) {
+                return false;
+            }
+            match step.kind {
+                StepKind::Issue | StepKind::Skill => {
+                    matches!(step.state, StepState::Doing | StepState::Review)
+                        && !listed(inputs.handed_back, name)
+                }
+                StepKind::Reformat => listed(inputs.scripted, name),
+                StepKind::Chore | StepKind::Person => false,
+            }
+        })
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +354,8 @@ mod tests {
             agents,
             draining: false,
             no_skill_steps: false,
+            handed_back: &[],
+            scripted: &[],
         })
         .expect("next")
     }
@@ -303,6 +469,8 @@ mod tests {
             agents: 12,
             draining: true,
             no_skill_steps: false,
+            handed_back: &[],
+            scripted: &[],
         })
         .expect("drain");
         assert_eq!(drained, ["person p1", "land y", "drain 1"]);
@@ -318,6 +486,8 @@ mod tests {
             agents: 12,
             draining: false,
             no_skill_steps: true,
+            handed_back: &[],
+            scripted: &[],
         });
         assert!(result.is_err());
         assert_eq!(run(&table, &[], &[], 12), ["start s skill", "go"]);
@@ -372,5 +542,281 @@ mod tests {
             run(&table, &[author], &[], 12),
             ["waiting author o/r#12 s4 t -", "blocked"]
         );
+    }
+
+    // ---- Protocol 2 (#9162) ------------------------------------------------
+
+    fn v2(steps: Vec<Step>) -> StateTable {
+        let mut table = StateTable::new(steps);
+        table.protocol = 2;
+        table.validate().expect("valid");
+        table
+    }
+
+    fn on(mut step: Step, issue: Option<&str>) -> Step {
+        step.issue = issue.map(str::to_owned);
+        step
+    }
+
+    fn row(kind: WaitingKind, reference: &str, holds: &[&str]) -> WaitingRow {
+        WaitingRow {
+            kind,
+            reference: reference.to_owned(),
+            holds: holds.iter().map(|s| (*s).to_owned()).collect(),
+            since: "t".to_owned(),
+            why: "why".to_owned(),
+        }
+    }
+
+    /// A draining pass with the hand-backs recorded and the live scripts.
+    fn drain(
+        table: &StateTable,
+        waiting: &[WaitingRow],
+        running: &[&str],
+        handed_back: &[&str],
+        scripted: &[&str],
+    ) -> Vec<String> {
+        let owned =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
+        next(Inputs {
+            table,
+            waiting,
+            running: &owned(running),
+            agents: 12,
+            draining: true,
+            no_skill_steps: false,
+            handed_back: &owned(handed_back),
+            scripted: &owned(scripted),
+        })
+        .expect("drain")
+    }
+
+    #[test]
+    fn agreed_blockers_start_and_land_once_their_step_is_agreed() {
+        let mut s3 = step("s3", StepKind::Issue, StepState::Agreed, "-");
+        s3.merge_after = list("s1:agreed");
+        let mut table = v2(vec![
+            step("s1", StepKind::Issue, StepState::Review, "-"),
+            step("s2", StepKind::Issue, StepState::Todo, "s1:agreed"),
+            s3,
+        ]);
+        assert_eq!(run(&table, &[], &["s1"], 12), ["wait"]);
+        table.steps[0].state = StepState::Agreed;
+        assert_eq!(
+            run(&table, &[], &[], 12),
+            ["land s1", "start s2 issue", "land s3", "go"]
+        );
+    }
+
+    #[test]
+    fn land_waits_for_blocked_by_as_well_as_merge_after() {
+        let mut table = v2(vec![
+            step("s4", StepKind::Issue, StepState::Merged, "-"),
+            step("s5", StepKind::Issue, StepState::Agreed, "s4"),
+        ]);
+        assert_eq!(run(&table, &[], &[], 12), ["close s4", "land s5", "go"]);
+        table.steps[0].state = StepState::Review;
+        assert_eq!(run(&table, &[], &[], 12), ["review s4", "go"]);
+        assert_eq!(unfreed_blockers(&table, &table.steps[1]), ["s4"]);
+        table.protocol = 1;
+        assert_eq!(
+            run(&table, &[], &[], 12),
+            ["review s4", "land s5", "go"],
+            "protocol 1 checks only merge_after"
+        );
+    }
+
+    #[test]
+    fn a_close_waiting_on_its_note_is_no_act() {
+        let mut table = v2(vec![
+            step("s0", StepKind::Issue, StepState::Done, "-"),
+            step("s6", StepKind::Issue, StepState::Merged, "-"),
+        ]);
+        for (note, verdict) in [
+            ("", "go"),
+            ("left: the release notes", "blocked"),
+            ("fixed x; left: the docs", "blocked"),
+            ("left-overs", "go"),
+            ("see left: later", "go"),
+        ] {
+            table.steps[1].note = note.to_owned();
+            assert_eq!(run(&table, &[], &[], 12), ["close s6", verdict], "{note}");
+        }
+        table.steps[1].kind = StepKind::Skill;
+        table.steps[1].note = "left: the docs".to_owned();
+        assert_eq!(
+            run(&table, &[], &[], 12),
+            ["close s6", "go"],
+            "a skill step's close always counts"
+        );
+        table.protocol = 1;
+        table.steps[1].kind = StepKind::Issue;
+        table.steps[1].note.clear();
+        assert_eq!(run(&table, &[], &[], 12), ["close s6", "blocked"]);
+    }
+
+    #[test]
+    fn a_person_line_is_an_act() {
+        let table = v2(vec![step("p", StepKind::Person, StepState::Todo, "-")]);
+        assert_eq!(run(&table, &[], &[], 12), ["person p", "go"]);
+    }
+
+    #[test]
+    fn a_skill_step_left_doing_is_closed_not_started_again() {
+        let mut table = v2(vec![step("k1", StepKind::Skill, StepState::Doing, "-")]);
+        assert_eq!(run(&table, &[], &[], 12), ["close k1", "go"]);
+        assert_eq!(run(&table, &[], &["k1"], 12), ["wait"]);
+        let question = row(WaitingKind::Question, "q1", &["k1"]);
+        assert_eq!(
+            run(&table, std::slice::from_ref(&question), &[], 12),
+            ["waiting question q1 k1 t why", "blocked"]
+        );
+        table.protocol = 1;
+        assert_eq!(run(&table, &[], &[], 12), ["start k1 skill", "go"]);
+    }
+
+    #[test]
+    fn done_needs_an_empty_waiting_list() {
+        let mut table = v2(vec![
+            step("a", StepKind::Issue, StepState::Done, "-"),
+            step("b", StepKind::Issue, StepState::Dropped, "-"),
+        ]);
+        let question = row(WaitingKind::Question, "q1", &[]);
+        let open = std::slice::from_ref(&question);
+        assert_eq!(
+            run(&table, open, &[], 12),
+            ["waiting question q1 - t why", "blocked"]
+        );
+        assert_eq!(run(&table, &[], &[], 12), ["done"]);
+        assert_eq!(drain(&table, &[], &[], &[], &[]), ["done"]);
+        table.protocol = 1;
+        assert_eq!(
+            run(&table, open, &[], 12),
+            ["waiting question q1 - t why", "done"]
+        );
+    }
+
+    #[test]
+    fn a_drain_counts_only_work_that_must_hand_back() {
+        let mut table = v2(vec![
+            step("a", StepKind::Issue, StepState::Doing, "-"),
+            step("b", StepKind::Issue, StepState::Doing, "-"),
+            step("c", StepKind::Reformat, StepState::Doing, "-"),
+            step("d", StepKind::Issue, StepState::Review, "-"),
+            step("e", StepKind::Chore, StepState::Doing, "-"),
+        ]);
+        let approval = row(WaitingKind::Approval, "o/r#5", &["b"]);
+        let rows = std::slice::from_ref(&approval);
+        let held_line = "waiting approval o/r#5 b t why";
+        assert_eq!(
+            drain(&table, rows, &["a", "b", "c"], &[], &[]),
+            [held_line, "drain 1"]
+        );
+        assert_eq!(
+            drain(&table, rows, &["a", "b", "c"], &[], &["c"]),
+            [held_line, "drain 2"]
+        );
+        // A recorded hand-back with no successor, a step taken back into
+        // review with no owner on it, and a chore count for nothing.
+        assert_eq!(
+            drain(&table, rows, &["a", "b", "d", "e"], &["a", "d"], &[]),
+            [held_line, "drain 0"]
+        );
+        assert_eq!(
+            run(&table, rows, &["a", "b", "c", "d", "e"], 12),
+            [held_line, "wait"]
+        );
+        table.protocol = 1;
+        assert_eq!(
+            drain(&table, rows, &["a", "b", "c"], &[], &[]),
+            [held_line, "drain 3"],
+            "protocol 1 counts the running list"
+        );
+    }
+
+    /// A skill step `k` under way in two projects, and its dependents.
+    fn two_projects(change: char, head: &str) -> StateTable {
+        let mut skill = step("k", StepKind::Skill, StepState::Doing, "-");
+        skill.mr = list(&format!("acme/widgets{change}40,acme/gadgets{change}41"));
+        skill.head = list(head);
+        let mut later = on(
+            step("m", StepKind::Issue, StepState::Agreed, "-"),
+            Some("acme/widgets#9"),
+        );
+        later.merge_after = list("k");
+        v2(vec![
+            skill,
+            on(
+                step("w", StepKind::Issue, StepState::Todo, "k"),
+                Some("acme/widgets#7"),
+            ),
+            on(
+                step("g", StepKind::Issue, StepState::Todo, "k"),
+                Some("acme/gadgets#8"),
+            ),
+            on(step("n", StepKind::Issue, StepState::Todo, "k"), None),
+            later,
+            on(
+                step("l", StepKind::Issue, StepState::Agreed, "k"),
+                Some("acme/widgets#10"),
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_skill_step_under_way_frees_each_project_on_its_own() {
+        for change in ['#', '!'] {
+            let table = two_projects(change, "merged,open");
+            assert_eq!(
+                run(&table, &[], &["k"], 12),
+                ["start w issue", "land l", "go"],
+                "{change}"
+            );
+            assert_eq!(unfreed_blockers(&table, &table.steps[2]), ["k"]);
+            assert_eq!(
+                run(&two_projects(change, "merged,-"), &[], &["k"], 12),
+                ["start w issue", "land l", "go"]
+            );
+            assert_eq!(
+                run(&two_projects(change, "-"), &[], &["k"], 12),
+                ["wait"],
+                "nothing read yet"
+            );
+            assert_eq!(
+                run(&two_projects(change, "merged,merged"), &[], &["k"], 12),
+                ["start w issue", "start g issue", "land l", "go"]
+            );
+        }
+
+        // Two PRs in one project, one open: its steps wait.
+        let mut table = two_projects('#', "merged,merged");
+        table.steps[0].mr = list("acme/widgets#40,acme/widgets#42,acme/gadgets#41");
+        table.steps[0].head = list("merged,open,merged");
+        table.validate().expect("valid");
+        assert_eq!(run(&table, &[], &["k"], 12), ["start g issue", "go"]);
+
+        // An `:agreed` item and a finished skill step free as before.
+        table.steps[1].blocked_by = list("k:agreed");
+        assert_eq!(run(&table, &[], &["k"], 12), ["start g issue", "go"]);
+        table.steps[0].state = StepState::Merged;
+        table.steps[0].head.clear();
+        assert_eq!(
+            run(&table, &[], &["k"], 12),
+            [
+                "start w issue",
+                "start g issue",
+                "start n issue",
+                "land m",
+                "land l",
+                "go"
+            ]
+        );
+
+        // Protocol 1 starts nothing until the whole skill step merged, and
+        // lands on `merge_after` alone.
+        let mut table = two_projects('#', "-");
+        table.protocol = 1;
+        table.steps[0].head = list("merged,merged");
+        assert_eq!(run(&table, &[], &["k"], 12), ["land l", "go"]);
     }
 }
