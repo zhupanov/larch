@@ -166,11 +166,13 @@ fn is_list_item(text: &str) -> bool {
 }
 
 /// Whether `text` opens a list item that can interrupt a paragraph: a
-/// bullet, or an ordered item numbered 1, with some text after its marker.
+/// bullet, or an ordered item numbered 1, with some text after its marker,
+/// indented less than four columns (more makes it continuation text).
 fn interrupts_paragraph(text: &str) -> bool {
-    list_item(text).is_some_and(|(digits, after)| {
-        (digits.is_empty() || digits.parse::<u32>() == Ok(1)) && !after.trim().is_empty()
-    })
+    !is_indented(text)
+        && list_item(text).is_some_and(|(digits, after)| {
+            (digits.is_empty() || digits.parse::<u32>() == Ok(1)) && !after.trim().is_empty()
+        })
 }
 
 /// Whether `text` is indented four columns or more, as indented code is.

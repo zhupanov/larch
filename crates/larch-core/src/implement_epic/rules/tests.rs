@@ -113,12 +113,15 @@ mod rules_tests {
     fn a_setext_heading_ends_the_section() {
         let first = rule("land first");
         let second = rule("then merge");
-        // A list item that can't interrupt a paragraph carries it on.
+        // A list item that can't interrupt a paragraph, or one indented
+        // four columns or more, carries it on.
         for heading in [
             "Notes\n---",
             "Notes\nmore notes\n===  ",
             "Para\n2. item\n---",
             "Para\n* \n---",
+            "Para\n    - item\n---",
+            "Para\n    1. item\n---",
         ] {
             let body = format!("{}\n\n{heading}\n\n- done\n", section(&first));
             let written = insert_entry(&body, &second).expect("insert");
@@ -161,6 +164,7 @@ mod rules_tests {
         assert!(!is_list_item("-a") && !is_list_item("1234567890. d") && !is_list_item(". e"));
         assert!(interrupts_paragraph("* a") && interrupts_paragraph("01) b"));
         assert!(!interrupts_paragraph("2. c") && !interrupts_paragraph("- \t"));
+        assert!(!interrupts_paragraph("    - d") && !interrupts_paragraph("\t1. e"));
     }
 
     #[test]
