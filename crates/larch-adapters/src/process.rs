@@ -314,6 +314,11 @@ impl TokioProcessRunner {
                 return Err(error);
             }
         };
+        // Reap before draining, so a left-behind process that holds a pipe
+        // cannot keep the call open; the capture tasks keep what it wrote.
+        if interrupted.is_none() && request.reaps_group_on_exit() {
+            reap_left_behind(&mut child, request.shutdown_grace()).await;
+        }
         let (finished, cut_off) = finish_streams(&mut child, streams, &request, deadline).await;
         if cut_off {
             interrupted = interrupted.or(Some(ProcessErrorKind::TimedOut));
@@ -387,6 +392,9 @@ impl TokioProcessRunner {
                 return Err(error);
             }
         };
+        if interrupted.is_none() && request.reaps_group_on_exit() {
+            reap_left_behind(&mut child, request.shutdown_grace()).await;
+        }
         // File-routed output deliberately remains on disk. Keeping it out of this
         // bounded in-memory carrier lets policy watchers inspect long-running
         // streams without reopening an arbitrary spawn path.
@@ -955,6 +963,34 @@ async fn finish_streams(
         )),
         true,
     )
+}
+
+/// How often [`reap_left_behind`] checks whether the group has emptied.
+#[cfg(unix)]
+const REAP_POLL: Duration = Duration::from_millis(20);
+
+/// End what a normally exited leader left in its process group: TERM, up to
+/// `grace` for the group to empty, then KILL. Best effort, like the cleanup
+/// in [`finish_streams`].
+async fn reap_left_behind(child: &mut OwnedChild, grace: Duration) {
+    #[cfg(unix)]
+    {
+        if !child.process_tree.root_group_exists() {
+            return;
+        }
+        let _term = child.request_shutdown();
+        let deadline = time::Instant::now() + grace;
+        while child.process_tree.root_group_exists() && time::Instant::now() < deadline {
+            time::sleep(REAP_POLL).await;
+        }
+        // Once the group has emptied its number is free for reuse, so KILL
+        // only a group that still exists.
+        if child.process_tree.root_group_exists() {
+            let _kill = child.force_kill();
+        }
+    }
+    #[cfg(not(unix))]
+    let _unused = (child, grace);
 }
 
 async fn write_input(mut stdin: ChildStdin, input: Vec<u8>) -> io::Result<()> {

@@ -4,14 +4,16 @@
 //! `.meta.json` (description and the tool-use id that started it). Each
 //! request counts once, priced by its own model at list price, with 5-minute
 //! and 1-hour cache writes priced apart. An unpriced model, or a non-standard
-//! tier or speed, fails: nothing unpriced counts as free.
+//! tier or speed, fails: nothing unpriced counts as free. Under either
+//! protocol a `<synthetic>` line (Claude Code's placeholder for a failed
+//! request) is no request (#9335).
 //!
 //! Protocol 1 prices from the compiled-in [`PRICES`]; protocol 2 from the
 //! dated [`prices::PriceTable`], each transcript request at its model's
 //! `metered` row.
 //!
 //! Protocol 2 (#9151) also reads a transcript by stricter rules (a request's
-//! id falls back to `uuid`, `<synthetic>` lines are no requests, the 1-hour
+//! id falls back to `uuid`, the 1-hour
 //! write is what the 5-minute write leaves, starts and wait notices are
 //! counted by what each line means) and renders the agents as a named table.
 //! It prices the loop driver by session interval (#9158, [`driver`]).
@@ -254,7 +256,7 @@ fn read_assistant(
     let Some(usage) = message.get("usage") else {
         return Ok(());
     };
-    if two && message.get("model").and_then(Value::as_str) == Some(SYNTHETIC) {
+    if message.get("model").and_then(Value::as_str) == Some(SYNTHETIC) {
         return Ok(());
     }
     let id = message

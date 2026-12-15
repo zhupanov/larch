@@ -57,7 +57,8 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | `ROUND_LOCK_SECONDS` | 60 | protocol 2: how long a round command waits for a step's round lock; `0` tries once, fractions allowed |
 | `REVIEWERS` | unset (the shipped file) | a pins file read in place of `skills/implement-epic/reviewers.tsv`; a file that doesn't exist is refused |
 | `PROBE_SECONDS` | 30 | each reviewer probe command's limit, in seconds; a fraction such as `0.5` is allowed |
-| `GRACE_SECONDS` | 2 | seconds between a timed-out probe's TERM and its KILL; a fraction is allowed |
+| `CLI_SECONDS` | 900 | each reviewer call's limit, in seconds; a fraction such as `0.5` is allowed |
+| `GRACE_SECONDS` | 2 | seconds between a timed-out probe's or reviewer call's TERM and its KILL; a fraction is allowed |
 
 Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local command timeout 170 s through the Bash `timeout` parameter; CI wait 30 s poll, 7200 s limit, 2 infrastructure retries per job, 60 s no-CI probe; a slow job is more than 2 times and 120 s over the base branch's same-named job; landing 5 tries, lock poll 10 s, lock note every 300 s; an epic's write lock (protocol 2) waited for at most 300 s at a 1 s poll, and a changed body read at most 5 times; post-merge wait 3600 s; continuation at most 60 lines; a comment continues past 65,000 characters.
 
@@ -194,7 +195,7 @@ Under protocol 2 each issue step has a risk (#9171), which picks the reviewers o
 
 ## Agent cost rows
 
-Under protocol 1 the costs comment, its row header, and its counts are exactly version 58's. Under protocol 2 (#9151) each agent's row says more, and the comment is read by name.
+Under protocol 1 the costs comment, its row header, and its counts are exactly version 58's, except that a `<synthetic>` line is no request under both protocols (#9335). Under protocol 2 (#9151) each agent's row says more, and the comment is read by name.
 
 - **The comment's shape.** Its text is parts separated by one blank line. A table part is a line `table <name>`, then a tab-separated header, then its rows. Every other part is one tagged line whose first word says what it is: `driver`, `driver-interval`, `context`, `prices read`, `transcript`, and the price lines. A reader finds a table by its name and a column by its header name, and skips a table or column it doesn't know. A comment whose first line is version 58's row header is read as version 58's.
 - **`table agents`.** One row per agent, with columns `key`, `agent`, `item`, `role`, `model`, `requests`, `over_200k`, `peak`, `input`, `output`, `cache_read`, `write_5m`, `write_1h`, `rewrites`, `rewritten`, `starts`, `notices`, `first`, `last`, `cost`, `description`, `to_150k`, `to_200k`, `to_250k`, `past_250k`, `opening`, `written_at`, `first_id`, `last_id`.

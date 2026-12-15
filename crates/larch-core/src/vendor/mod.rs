@@ -11,6 +11,7 @@ mod envelope;
 mod external_agent;
 mod lifecycle;
 mod model_pins;
+pub mod panel;
 mod probe_cache;
 mod registry;
 mod review;
@@ -20,9 +21,10 @@ mod waterfall;
 
 pub use argv::{
     CodexEnvAuth, VendorArgv, VendorArgvError, VendorArgvErrorKind, build_claude_argv,
-    build_codex_argv, build_codex_resume_argv, build_codex_session_argv, build_cursor_argv,
-    build_cursor_create_chat_argv, build_cursor_resume_argv, codex_auth_args,
-    codex_env_auth_from_key, extract_model_from_argv, trust_config_arg,
+    build_claude_panel_argv, build_codex_argv, build_codex_resume_argv, build_codex_session_argv,
+    build_cursor_argv, build_cursor_ask_resume_argv, build_cursor_create_chat_argv,
+    build_cursor_resume_argv, codex_auth_args, codex_env_auth_from_key, extract_model_from_argv,
+    trust_config_arg,
 };
 pub use auth::{
     CURSOR_AUTH_MAX_ATTEMPTS, CURSOR_AUTH_RETRY_DELAY, CURSOR_KEYCHAIN_ACCOUNT,
