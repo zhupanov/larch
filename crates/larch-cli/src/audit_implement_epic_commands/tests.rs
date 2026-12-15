@@ -346,7 +346,9 @@ mod audit_implement_epic_tests {
             let summary = read(&world.out().join("summary.md"));
             assert!(summary.contains("has no closed fenced block"), "{summary}");
             assert!(
-                summary.contains("malformed: the first line is not the agent rows' header"),
+                summary.contains(
+                    "malformed: the first line is not version 58's agent rows' header, and no `table agents` part is there"
+                ),
                 "{summary}"
             );
             assert!(summary.contains("no timeline comment"), "{summary}");

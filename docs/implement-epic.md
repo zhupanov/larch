@@ -130,6 +130,26 @@ Protocol 2's review panel is pinned in `skills/implement-epic/reviewers.tsv`, a 
 - **The run's log.** With `--run`, each printed line is also appended to `<run>/reviewers.log` as `- <UTC time> <line>`.
 - **The typed result.** The probe is `larch_adapters::probe_panel`, which returns a `ReviewerProbe` per CLI: available or why not, the pinned models, the billing mode, and the newer models. Protocol 2's run admission and per-session report call it rather than parse the printed lines.
 
+## Agent cost rows
+
+Under protocol 1 the costs comment, its row header, and its counts are exactly version 58's. Under protocol 2 (#9151) each agent's row says more, and the comment is read by name.
+
+- **The comment's shape.** Its text is parts separated by one blank line. A table part is a line `table <name>`, then a tab-separated header, then its rows. Every other part is one tagged line whose first word says what it is: `driver`, `context`, `prices read`, `transcript`, and the price lines. A reader finds a table by its name and a column by its header name, and skips a table or column it doesn't know. A comment whose first line is version 58's row header is read as version 58's.
+- **`table agents`.** One row per agent, with columns `key`, `agent`, `item`, `role`, `model`, `requests`, `over_200k`, `peak`, `input`, `output`, `cache_read`, `write_5m`, `write_1h`, `rewrites`, `rewritten`, `starts`, `notices`, `first`, `last`, `cost`, `description`, `to_150k`, `to_200k`, `to_250k`, `past_250k`, `opening`, `written_at`, `first_id`, `last_id`.
+  - `agent` is the `<id>` of the agent's `agent-<id>.jsonl`, or `loop` for the loop driver. `model` lists the distinct models of its requests, sorted and comma-separated.
+  - `first` and `last` are UTC to the second (`2026-01-02T03:04:05Z`). `cost` is dollars with exactly 4 decimals, the exact cost rounded half up at the fourth place.
+  - `to_150k`, `to_200k`, `to_250k`, and `past_250k` count its requests by context: under 150,000 (the fixer limit), to under 200,000, to under 250,000 (the hand-back limit), and 250,000 or more. `opening` is its first request's context.
+  - `rewritten` sums what its rewrites wrote, and `written_at` lists each as `<time>/<tokens>` (`-/<tokens>` with no time).
+  - `first_id` and `last_id` are its first and last request's ids, percent-encoded: every byte but ASCII letters, digits, and `- . _ ~` as `%XX`, and an id of `-` alone as `%2D`.
+  - A column with nothing to say is `-`.
+- **A request.** An assistant line with a `message.usage` object, unless its model is `<synthetic>`. Its id is `message.id`, else `requestId`, else `uuid`, and a repeated id counts once. A line that is not JSON is skipped.
+- **Tokens.** With `w` the `cache_creation_input_tokens`: when `usage.cache_creation` is an object, `write_5m` is its `ephemeral_5m_input_tokens` and `write_1h` is what is left of `w`; otherwise all of `w` is `write_5m`. A request's context is its input, cache reads, and `w`.
+- **A rewrite.** A request after the first that wrote at least 20,000 tokens while reading under half the previous request's context from the cache.
+- **Starts.** A user line whose content is a string counts when it is `isMeta` with origin kind `coordinator` (the starter resuming the agent), or when it is not `isMeta`, not a compact summary, and has no origin kind or `human`. Reminders, task notifications, and a compacted context's summary count nothing.
+- **Notices.** A line whose origin kind marks a background task notice and whose `<summary>` ends `is waiting on its own background work`. Claude Code writes it as a user line or as a queued attachment, and both count.
+- **Sums.** The tripwire's averages, the session's spend, and the price lines use the exact costs, so rounding a row never moves a trip.
+- **The audit.** `/audit-implement-epic` reads both forms by column name. A version-58 row's new columns read `-`, its cost the cents as written. An agents table lacking a column the audit reads is malformed.
+
 ## Blocks in the epic
 
 Only bounded blocks live in the epic body. A checkpoint rewrites only these blocks, keeps every other byte, and proves the write keeps the shared description contract with `/epic`'s proposal block (`check_shared_description_write`, writer `ImplementEpic`).
@@ -147,7 +167,7 @@ Only bounded blocks live in the epic body. A checkpoint rewrites only these bloc
 | `continuation` | body | the last session's `continue.md`; removed when the epic closes |
 | `timeline` | comment per session | the session's step logs |
 | `anomalies` | comment per session | the session's `anomalies.md` |
-| `costs` | comment per session | the loop driver's row (key `<session key>`), the session's agent rows (key `<session key>.<n>`), driver lines, the session agent's `context <tokens> <ok\|over>` line, under protocol 2 the `prices read <YYYY-MM-DD>` line, and the price lines (`spend`, `finished`, `started`, `skills`, `tripwire`) when the checkpoint priced the tripwire |
+| `costs` | comment per session | the loop driver's row (key `<session key>`), the session's agent rows (key `<session key>.<n>`), driver lines, the session agent's `context <tokens> <ok\|over>` line, under protocol 2 the `prices read <YYYY-MM-DD>` line, and the price lines (`spend`, `finished`, `started`, `skills`, `tripwire`) when the checkpoint priced the tripwire; under protocol 2 the rows are `table agents` and every part is separated by a blank line (see [Agent cost rows](#agent-cost-rows)) |
 
 Each per-session comment starts with `<!-- implement-epic:<name>:<session key> -->`, holds its text in a fence longer than any backtick run inside it, is edited in place at each checkpoint, and continues in `<!-- implement-epic:<name>:<session key>:2 -->` and so on. Round files on PRs are trusted from any account with write access, so a run can change operator or token (section 4.5). The per-session epic comments are matched by marker among comments by accounts with write access on GitHub; on GitLab, where larch reads no group membership, only the run account's epic notes count. Both rules fail closed. The first checkpoint replaces the plan's own first table whose first column is `Step`.
 

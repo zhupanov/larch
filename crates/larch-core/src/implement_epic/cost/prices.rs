@@ -268,22 +268,28 @@ fn parse_row(line: &str) -> Result<(String, Billing, Rate), String> {
 
 /// A non-negative decimal in micro-units.
 fn decimal(text: &str) -> Option<u64> {
+    fixed_point(text, PLACES)
+}
+
+/// A non-negative decimal with at most `places` decimals, in units of
+/// `10^-places`. A `.` with no digits after it is refused.
+pub(super) fn fixed_point(text: &str, places: usize) -> Option<u64> {
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
     if whole.is_empty()
         || !digits(whole)
         || !digits(fraction)
-        || fraction.len() > PLACES
+        || fraction.len() > places
         || (text.contains('.') && fraction.is_empty())
     {
         return None;
     }
-    let micro = format!("{fraction:0<PLACES$}").parse::<u64>().ok()?;
+    let part = format!("{fraction:0<places$}").parse::<u64>().ok()?;
     whole
         .parse::<u64>()
         .ok()?
-        .checked_mul(MICRO)?
-        .checked_add(micro)
+        .checked_mul(10_u64.checked_pow(u32::try_from(places).ok()?)?)?
+        .checked_add(part)
 }
 
 #[cfg(test)]
