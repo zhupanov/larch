@@ -113,7 +113,10 @@ mod risk_tests {
     }
 
     fn the_panel_follows_the_last_risk(kind: ForgeKind) {
-        let world = world(kind, &[("s1", ""), ("s2", ""), ("s3", ""), ("s5", "")]);
+        let world = world(
+            kind,
+            &[("s1", ""), ("s2", ""), ("s3", ""), ("s5", ""), ("s6", "")],
+        );
         let run = &world.run;
         log(run, "s1", "risk", "easy docs only").expect("easy");
         assert_eq!(
@@ -138,6 +141,10 @@ mod risk_tests {
         // Rule 5: no risk line, no panel.
         assert_eq!(panel(run, "s5", &[]), Err(no_risk("s5")));
         assert!(!run.dir.join("steps/s5").exists(), "panel writes nothing");
+        // A log that exists but cannot be read is an error, not "no risk".
+        fs::create_dir_all(run.dir.join("steps/s6/log.md")).expect("log dir");
+        let error = panel(run, "s6", &[]).expect_err("unreadable log");
+        assert!(error.contains("steps/s6/log.md: "), "{error}");
         // Acceptance 5: the last risk line counts.
         log(run, "s1", "risk", "hard it grew").expect("hard");
         assert_eq!(

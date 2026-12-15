@@ -579,8 +579,8 @@ pub fn log(args: &LogArgs) -> Verb {
 /// `--add` reviewer once.
 ///
 /// # Errors
-/// Refuses a reviewer the pins file does not list, and a step with no risk
-/// line.
+/// Refuses a reviewer the pins file does not list, a step with no risk
+/// line, and a log that exists but cannot be read.
 pub fn panel(args: &PanelArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let added = if args.add.is_empty() {
@@ -595,9 +595,14 @@ pub fn panel(args: &PanelArgs) -> Verb {
     if !larch_core::implement_epic::is_token(&args.step) {
         return Err(format!("`{}` is not a step name", args.step));
     }
-    // Read only: a step with no directory has no log, and so no risk.
-    let log = fs::read_to_string(run.dir.join("steps").join(&args.step).join("log.md"))
-        .unwrap_or_default();
+    // Read only: a step with no log has no risk; any other read failure is
+    // an error, not an absent risk.
+    let path = run.dir.join("steps").join(&args.step).join("log.md");
+    let log = match fs::read_to_string(&path) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
     let level = risk::last_risk(&log)
         .ok_or_else(|| risk::no_risk(&args.step))?
         .level;
