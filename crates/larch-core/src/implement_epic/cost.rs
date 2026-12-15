@@ -796,6 +796,83 @@ pub fn tripwire(rows: &[AgentRow], inputs: &TripInputs, limit: u64, minimum: u64
     }
 }
 
+/// Protocol 2's `loop <dollars>` line, put after `spend`: the loop
+/// driver's row counts in no average and not in `spend`.
+pub fn add_loop_line(lines: &mut Vec<String>, cost: u128) {
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("spend "))
+        .map_or(0, |index| index + 1);
+    let dollars = super::settings::dollars(cents(cost));
+    lines.insert(at, format!("loop {dollars}"));
+}
+
+/// The kept trip's line, `tripped <limit> <which> <figure>`, read from the
+/// tripwire's verdict line among `lines`.
+#[must_use]
+pub fn kept_trip_line(lines: &[String]) -> Option<String> {
+    lines.iter().find_map(
+        |line| match line.split(' ').collect::<Vec<_>>().as_slice() {
+            ["tripwire", limit, "tripped", which, figure] => {
+                Some(format!("tripped {limit} {which} {figure}"))
+            }
+            _ => None,
+        },
+    )
+}
+
+/// The kept trip's line for a session that could not be priced.
+#[must_use]
+pub fn unpriced_trip_line(why: &str) -> String {
+    format!("tripped - unpriced: {}", why.lines().next().unwrap_or(""))
+}
+
+/// The tripwire's lines judged again at `limit` cents from their own
+/// averages, pricing nothing: every line but the verdict kept, the verdict
+/// rewritten. `None` when the lines hold no averages.
+#[must_use]
+pub fn rejudge(lines: &[String], limit: u64) -> Option<Trip> {
+    let figure = |name: &str| {
+        lines.iter().find_map(|line| {
+            let mut words = line.split(' ');
+            if words.next() != Some(name) {
+                return None;
+            }
+            words.nth(1).map(super::settings::parse_dollars)
+        })
+    };
+    let finished = figure("finished")?;
+    let started = figure("started")??;
+    let skills = figure("skills")??;
+    let over = [
+        ("finished", finished.unwrap_or(0)),
+        ("started", started),
+        ("skills", skills),
+    ]
+    .into_iter()
+    .find(|(_, figure)| *figure > limit);
+    let dollars = super::settings::dollars;
+    let mut kept: Vec<String> = lines
+        .iter()
+        .filter(|line| !line.starts_with("tripwire "))
+        .cloned()
+        .collect();
+    kept.push(over.map_or_else(
+        || format!("tripwire {} ok", dollars(limit)),
+        |(which, figure)| {
+            format!(
+                "tripwire {} tripped {which} {}",
+                dollars(limit),
+                dollars(figure)
+            )
+        },
+    ));
+    Some(Trip {
+        lines: kept,
+        tripped: over.is_some(),
+    })
+}
+
 /// The costs block's line for the session agent's context at the checkpoint:
 /// `context <tokens> <ok|over>`, `over` when the session drains.
 #[must_use]
