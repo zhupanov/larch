@@ -592,7 +592,20 @@ impl IssueServiceStub {
     /// # Errors
     /// Returns the loopback bind or worker setup error.
     pub fn start_with_handler(
-        handler: impl FnMut(&StubRequest) -> HttpResponse + Send + 'static,
+        mut handler: impl FnMut(&StubRequest) -> HttpResponse + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_with_response_handler(move |request| {
+            IssueServiceResponse::Http(handler(request))
+        })
+    }
+
+    /// As [`Self::start_with_handler`], with `handler` free to drop a
+    /// request's connection instead of answering it.
+    ///
+    /// # Errors
+    /// Returns the loopback bind or worker setup error.
+    pub fn start_with_response_handler(
+        handler: impl FnMut(&StubRequest) -> IssueServiceResponse + Send + 'static,
     ) -> io::Result<Self> {
         Self::start_responder(Responder::Handler(Box::new(handler)))
     }
@@ -1054,7 +1067,7 @@ pub struct StubRequest {
 /// How the stub answers: a recorded queue, or a handler that models a service.
 enum Responder {
     Scripted(VecDeque<IssueServiceExchange>),
-    Handler(Box<dyn FnMut(&StubRequest) -> HttpResponse + Send>),
+    Handler(Box<dyn FnMut(&StubRequest) -> IssueServiceResponse + Send>),
 }
 
 impl Responder {
@@ -1118,7 +1131,7 @@ fn serve_issue_request(
                 path: request.path,
                 body: request.body,
             });
-            return write_issue_response(&mut socket, IssueServiceResponse::Http(response));
+            return write_issue_response(&mut socket, response);
         }
     };
     let exchange = exchanges.pop_front().ok_or_else(|| {

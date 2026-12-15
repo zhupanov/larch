@@ -140,6 +140,7 @@ pub struct VerifiedIssueMutation<P = GitHubRepositoryRef> {
 pub struct IssueMutationError {
     reason: &'static str,
     unreachable: bool,
+    denied: bool,
 }
 
 impl IssueMutationError {
@@ -149,6 +150,7 @@ impl IssueMutationError {
         Self {
             reason,
             unreachable: false,
+            denied: false,
         }
     }
 
@@ -160,6 +162,19 @@ impl IssueMutationError {
         Self {
             reason,
             unreachable: true,
+            denied: false,
+        }
+    }
+
+    /// Build a refusal whose underlying forge failure was a refusal of the
+    /// caller's rights (an authentication, permission, or scope refusal). The
+    /// reason token is unchanged for every existing consumer.
+    #[must_use]
+    pub const fn denied(reason: &'static str) -> Self {
+        Self {
+            reason,
+            unreachable: false,
+            denied: true,
         }
     }
 
@@ -173,6 +188,12 @@ impl IssueMutationError {
     #[must_use]
     pub const fn is_unreachable(&self) -> bool {
         self.unreachable
+    }
+
+    /// Return whether the underlying forge failure refused the caller's rights.
+    #[must_use]
+    pub const fn is_denied(&self) -> bool {
+        self.denied
     }
 }
 

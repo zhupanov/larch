@@ -3,6 +3,11 @@
 //! The loop directory keeps what links sessions: each session's brief and
 //! hand-back, the next continuation, the questions asked, and the answers.
 
+use super::binding::{Pace, epic_host, is_gitlab};
+use super::locks::{
+    EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, release_loop,
+    take_loop,
+};
 use super::{
     LoopAnswerArgs, LoopDirArgs, LoopStartArgs, Outcome, Verb,
     binding::{normalize_epic, with_forge},
@@ -10,14 +15,17 @@ use super::{
     watching::{agent_descriptions, driver_transcript, session_dir_of},
     write_atomic,
 };
+use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
     bindings::next_session,
     blocks, brief,
+    forge::ForgeKind,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
-    settings::{parse_protocol, protocol_setting},
+    settings::{Settings, loop_pid_setting, parse_protocol, protocol_setting},
     table::{WaitingKind, parse_waiting_for},
 };
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -64,11 +72,29 @@ pub fn session_template(root: &Path, protocol: u8) -> Result<PathBuf, String> {
 /// # Errors
 /// Refuses a `protocol` file holding anything but `1` or `2`, a malformed
 /// setting, or protocol 2 with no session brief.
+#[cfg(test)]
 pub fn pin_protocol(
     dir: &Path,
     root: &Path,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<(u8, PathBuf), String> {
+    let (protocol, template, new) = decide_protocol(dir, root, lookup)?;
+    if new {
+        write_atomic(&dir.join("protocol"), &format!("{protocol}\n"))?;
+    }
+    Ok((protocol, template))
+}
+
+/// [`pin_protocol`]'s decision, writing nothing: the protocol, its session
+/// brief, and whether the loop is new, so its pin is still to be written.
+///
+/// # Errors
+/// As [`pin_protocol`].
+pub fn decide_protocol(
+    dir: &Path,
+    root: &Path,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<(u8, PathBuf, bool), String> {
     let pin = dir.join("protocol");
     let (protocol, new) = if pin.exists() {
         let text = read(dir, "protocol");
@@ -88,10 +114,7 @@ pub fn pin_protocol(
         (protocol_setting(lookup)?, true)
     };
     let template = session_template(root, protocol)?;
-    if new {
-        write_atomic(&pin, &format!("{protocol}\n"))?;
-    }
-    Ok((protocol, template))
+    Ok((protocol, template, new))
 }
 
 /// `loop-start`'s `steps` line for the epic `body`: `steps none` only when
@@ -112,40 +135,235 @@ pub fn steps_line(body: &str, protocol: u8) -> Result<String, String> {
 /// Fails on a forge or file error.
 pub fn start(args: &LoopStartArgs) -> Verb {
     let epic = normalize_epic(&args.epic)?;
-    let dir = args
-        .scratch
-        .join("implement-epic")
-        .join(format!("loop-{}", epic.replace(['/', '#', '&', '!'], "-")));
-    fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let root =
         env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
-    let (protocol, template_path) =
-        pin_protocol(&dir, Path::new(&root), |name| env::var(name).ok())?;
+    let lookup = |name: &str| env::var(name).ok();
+    let lines = start_loop(
+        &LoopPlace {
+            scratch: &args.scratch,
+            epic: &epic,
+            root: Path::new(&root),
+        },
+        args.continuation.as_deref(),
+        &|| driver_transcript(args.transcript.as_deref()),
+        &lookup,
+        &Pace::real(),
+        &Signals,
+    )?;
+    Ok(Outcome::ok(lines))
+}
+
+/// How a protocol-2 `loop-start` learns it is asked to stop.
+pub trait Stops {
+    /// Start catching the signals that stop it.
+    ///
+    /// # Errors
+    /// Fails when they cannot be caught.
+    fn watch(&self) -> Result<(), String>;
+    fn stopped(&self) -> bool;
+}
+
+/// `TERM`, `INT` and `HUP`.
+struct Signals;
+
+impl Stops for Signals {
+    fn watch(&self) -> Result<(), String> {
+        watch_stops()
+    }
+
+    fn stopped(&self) -> bool {
+        STOPPED.load(Ordering::SeqCst)
+    }
+}
+
+/// Set when a signal asks a protocol-2 `loop-start` to stop.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Catch `TERM`, `INT` and `HUP` from here on, so a `loop-start` holding the
+/// loop's lock puts it back before it ends.
+fn watch_stops() -> Result<(), String> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (ready, registered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok(runtime) = LarchRuntime::current_thread() else {
+            let _ = ready.send(false);
+            return;
+        };
+        runtime.block_on(async move {
+            let (Ok(mut terminate), Ok(mut interrupt), Ok(mut hangup)) = (
+                signal(SignalKind::terminate()),
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::hangup()),
+            ) else {
+                let _ = ready.send(false);
+                return;
+            };
+            let _ = ready.send(true);
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+                _ = hangup.recv() => {}
+            }
+            STOPPED.store(true, Ordering::SeqCst);
+        });
+    });
+    if registered.recv() == Ok(true) {
+        Ok(())
+    } else {
+        Err("loop-start cannot catch its stop signals".to_owned())
+    }
+}
+
+/// Where a loop starts: its scratch directory, its epic, and the plugin root.
+pub struct LoopPlace<'a> {
+    pub scratch: &'a Path,
+    pub epic: &'a str,
+    pub root: &'a Path,
+}
+
+/// The loop directory of `epic` under `scratch`.
+#[must_use]
+pub fn loop_dir(scratch: &Path, epic: &str) -> PathBuf {
+    scratch
+        .join("implement-epic")
+        .join(format!("loop-{}", epic.replace(['/', '#', '&', '!'], "-")))
+}
+
+/// The epic's locks, as the settings read through `lookup` place them.
+fn epic_locks(
+    epic: &str,
+    owned: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<EpicLocks, String> {
+    let settings = Settings::from_lookup(lookup)?;
+    let kind = if is_gitlab(epic) {
+        ForgeKind::GitLab
+    } else {
+        ForgeKind::GitHub
+    };
+    Ok(EpicLocks::new(
+        &lock_dir(&settings, owned),
+        kind,
+        &epic_host(epic)?,
+        epic,
+    ))
+}
+
+/// The loop's process: `LOOP_PID`, else the nearest ancestor that is no
+/// shell or wrapper.
+///
+/// # Errors
+/// Refuses a malformed setting, or an ancestor chain larch cannot read.
+pub fn loop_process(
+    lookup: &dyn Fn(&str) -> Option<String>,
+    processes: &dyn Processes,
+) -> Result<u32, String> {
+    loop_pid_setting(lookup)?.map_or_else(|| find_loop_process(std::process::id(), processes), Ok)
+}
+
+/// `loop-start` (section 19). Under protocol 2 the loop's lock is taken,
+/// under the epic's write lock, before anything is written to the loop
+/// directory, and put back when the start fails or is stopped before its
+/// prompt. Under protocol 2, `transcript` finds the loop driver's
+/// transcript before anything is taken or written.
+///
+/// # Errors
+/// Fails on a forge or file error, a transcript not found, or a live loop of
+/// the epic.
+pub fn start_loop(
+    site: &LoopPlace,
+    given: Option<&Path>,
+    transcript: &dyn Fn() -> Result<PathBuf, String>,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    pace: &Pace,
+    stops: &dyn Stops,
+) -> Result<Vec<String>, String> {
+    let dir = loop_dir(site.scratch, site.epic);
+    let (protocol, template_path, new) = decide_protocol(&dir, site.root, lookup)?;
     let transcript = if protocol == 2 {
-        Some(driver_transcript(args.transcript.as_deref())?)
+        Some(transcript()?)
     } else {
         None
     };
-    write_atomic(&dir.join("epic"), &format!("{epic}\n"))?;
-    let steps = with_forge(&epic, async |forge, _| {
+    let taken = if protocol == 2 {
+        let processes = SystemProcesses::new();
+        let own = loop_process(lookup, &processes)?;
+        let locks = epic_locks(site.epic, site.scratch, lookup)?;
+        stops.watch()?;
+        Some(take_loop(
+            pace,
+            &locks,
+            &LoopStart {
+                epic: site.epic,
+                dir: &dir,
+                own,
+                processes: &processes,
+                stopped: &|| stops.stopped(),
+            },
+        )?)
+    } else {
+        None
+    };
+    let result = begin(
+        site,
+        &dir,
+        protocol,
+        new,
+        &template_path,
+        transcript.as_deref(),
+        given,
+        stops,
+    );
+    if result.is_err()
+        && let Some(taken) = &taken
+    {
+        taken.put_back(pace)?;
+    }
+    result
+}
+
+/// Everything `loop-start` does once the loop's lock is settled.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each input is one part of the loop's start"
+)]
+fn begin(
+    site: &LoopPlace,
+    dir: &Path,
+    protocol: u8,
+    new: bool,
+    template_path: &Path,
+    transcript: Option<&Path>,
+    given: Option<&Path>,
+    stops: &dyn Stops,
+) -> Result<Vec<String>, String> {
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    if new {
+        write_atomic(&dir.join("protocol"), &format!("{protocol}\n"))?;
+    }
+    write_atomic(&dir.join("epic"), &format!("{}\n", site.epic))?;
+    let counts = with_forge(site.epic, async |forge, _| {
         let view = forge
-            .read_epic(&epic)
+            .read_epic(site.epic)
             .await
             .map_err(|error| error.to_string())?;
         steps_line(&view.body, protocol)
     })?;
-    let template = read_file(&template_path)?;
+    let template = read_file(template_path)?;
     let lines = prepare(
-        &dir,
+        dir,
         protocol,
-        &epic,
-        transcript.as_deref(),
-        args.continuation.as_deref(),
-        &steps,
+        site.epic,
+        transcript,
+        given,
+        &counts,
         &template,
-        &args.scratch,
+        site.scratch,
     )?;
-    Ok(Outcome::ok(lines))
+    if stops.stopped() {
+        return Err("stopped before printing the prompt: the loop's lock is put back".to_owned());
+    }
+    Ok(lines)
 }
 
 /// Everything `start` does after reading the epic.
@@ -321,7 +539,36 @@ pub fn conclude(dir: &Path) -> Result<Vec<String>, String> {
 }
 
 pub fn end(args: &LoopDirArgs) -> Verb {
-    Ok(Outcome::ok(conclude(&args.dir)?))
+    let lookup = |name: &str| env::var(name).ok();
+    Ok(Outcome::ok(end_loop(&args.dir, &lookup, &Pace::real())?))
+}
+
+/// `loop-end` (section 19). Under protocol 2 every end but `start` lets go
+/// of the loop's lock when it holds this loop's process.
+///
+/// # Errors
+/// Fails on a file error, or when the lock can't be let go.
+pub fn end_loop(
+    dir: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    pace: &Pace,
+) -> Result<Vec<String>, String> {
+    let pinned = read(dir, "protocol");
+    if pinned.strip_suffix('\n').unwrap_or(&pinned) != "2" {
+        return conclude(dir);
+    }
+    let epic = read(dir, "epic").trim().to_owned();
+    let locks = epic_locks(&epic, dir, lookup)?;
+    let own = loop_process(lookup, &SystemProcesses::new())?;
+    let lines = conclude(dir)?;
+    let goes_on = lines
+        .first()
+        .and_then(|line| line.split_whitespace().next())
+        == Some("start");
+    if !goes_on {
+        release_loop(pace, &locks, &epic, own)?;
+    }
+    Ok(lines)
 }
 
 /// Record one answer verbatim.
