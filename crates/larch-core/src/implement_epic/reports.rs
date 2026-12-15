@@ -9,6 +9,7 @@
 //! lines are read, and only against the fixed forms below.
 
 use super::{is_token, table::Column, table::is_issue_ref, table::one_line};
+use crate::env_file::{ParseOptions, parse_single_kv_row};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -98,7 +99,8 @@ pub fn parse_follow_ups(value: &str) -> Result<Vec<FollowUp>, String> {
     value
         .split(',')
         .map(|item| {
-            let (issue, kind) = item.trim().split_once('=').ok_or_else(form)?;
+            let row = parse_single_kv_row(item.trim(), ParseOptions::legacy()).ok_or_else(form)?;
+            let (issue, kind) = (row.key(), row.value());
             if !is_issue_ref(issue) || !is_kind(kind) {
                 return Err(form());
             }
