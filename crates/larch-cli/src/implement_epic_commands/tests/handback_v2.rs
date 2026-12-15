@@ -564,13 +564,26 @@ mod handback_v2_tests {
             }));
             assert!(brief[0].starts_with("brief "), "{brief:?}");
             let pr2 = format!("{}{}12", n.app, n.change);
-            std::fs::write(
-                run.step_dir("s2").expect("dir").join("handback.md"),
-                format!(
-                    "step: s2\nverdict: escalate\nmr: {pr2}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 3\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-4.md 1\nfound: none\n"
-                ),
-            )
-            .expect("handback");
+            let handback = format!(
+                "step: s2\nverdict: escalate\nmr: {pr2}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 3\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-4.md 1\nfound: none\n"
+            );
+            let handback_file = run.step_dir("s2").expect("dir").join("handback.md");
+            // #9328: a `note:` line is refused whole, naming the step log.
+            let state = std::fs::read_to_string(run.dir.join("state.tsv")).expect("state");
+            std::fs::write(&handback_file, format!("{handback}note: CI was red once\n"))
+                .expect("handback");
+            let refusal = steps::record(&StepOnlyArgs {
+                run: run.dir.clone(),
+                step: "s2".to_owned(),
+            })
+            .map(|_| ())
+            .expect_err("a note line is refused");
+            assert!(refusal.contains("`log --phase note`"), "{refusal}");
+            assert_eq!(
+                std::fs::read_to_string(run.dir.join("state.tsv")).expect("state"),
+                state
+            );
+            std::fs::write(&handback_file, handback).expect("handback");
             let recorded = lines(steps::record(&StepOnlyArgs {
                 run: run.dir.clone(),
                 step: "s2".to_owned(),
