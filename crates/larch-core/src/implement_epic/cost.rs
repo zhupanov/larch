@@ -953,5 +953,279 @@ pub fn render_agents(
     text
 }
 
+/// Protocol 2's session table (#9152).
+pub const SESSION_TABLE: &str = "table session";
+
+/// The session table's header.
+pub const SESSION_HEADER: &str = "session\tfirst\tlast\tskill\trequests\tover_200k\twritten_again\tdriver\tagents\ttotal\tsteps_finished\taverage_finished\tsteps_started\taverage_started\ttargets_counted\taverage_skills\tnote";
+
+/// Protocol 2's checkpoints table.
+pub const CHECKPOINTS_TABLE: &str = "table checkpoints";
+
+/// The checkpoints table's header.
+pub const CHECKPOINTS_HEADER: &str = "session\ttime\trequests\tcontext\tdollars\tfinished";
+
+/// Protocol 2's drains table.
+pub const DRAINS_TABLE: &str = "table drains";
+
+/// The drains table's header.
+pub const DRAINS_HEADER: &str = "session\ttime\tcontext";
+
+/// Seconds between two kept checkpoint lines.
+pub const CHECKPOINT_SPACING: i64 = 600;
+
+/// The tripwire's six figures for the session row: steps finished and their
+/// average, steps started and theirs, skill targets counted and theirs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StepFigures(pub [String; 6]);
+
+impl Default for StepFigures {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| "-".to_owned()))
+    }
+}
+
+impl StepFigures {
+    /// Read the figures from the tripwire's `finished`, `started` and
+    /// `skills` lines; a figure a line lacks is `-`.
+    #[must_use]
+    pub fn from_trip(lines: &[String]) -> Self {
+        let mut figures = Self::default();
+        for (index, name) in ["finished", "started", "skills"].into_iter().enumerate() {
+            let words = lines.iter().find_map(|line| {
+                let rest = line.strip_prefix(name)?.strip_prefix(' ')?;
+                let mut words = rest.split(' ');
+                Some((words.next()?.to_owned(), words.next()?.to_owned()))
+            });
+            if let Some((count, average)) = words {
+                figures.0[index * 2] = count;
+                figures.0[index * 2 + 1] = average;
+            }
+        }
+        figures
+    }
+}
+
+/// Check a checkpoint note: one line, no tab, no `|`.
+///
+/// # Errors
+/// Names what the note breaks.
+pub fn check_note(note: &str) -> Result<(), String> {
+    if note.contains(['\n', '\r']) {
+        return Err("a note is one line".to_owned());
+    }
+    if note.contains('\t') || note.contains('|') {
+        return Err("a note holds no tab and no `|`".to_owned());
+    }
+    Ok(())
+}
+
+fn summary_row(
+    session: &str,
+    rows: &[&AgentRow],
+    driver: u128,
+    skill: &str,
+    figures: &StepFigures,
+    note: &str,
+) -> String {
+    let first = rows
+        .iter()
+        .filter(|row| !row.first.is_empty())
+        .map(|row| to_second(&row.first))
+        .filter(|time| time != "-")
+        .min()
+        .unwrap_or_else(|| "-".to_owned());
+    let last = rows
+        .iter()
+        .filter(|row| !row.last.is_empty())
+        .map(|row| to_second(&row.last))
+        .filter(|time| time != "-")
+        .max()
+        .unwrap_or_else(|| "-".to_owned());
+    let total: u128 = rows.iter().map(|row| row.cost).sum();
+    let mut cells = vec![
+        session.to_owned(),
+        first,
+        last,
+        skill.to_owned(),
+        rows.iter()
+            .map(|row| row.requests)
+            .sum::<usize>()
+            .to_string(),
+        rows.iter().map(|row| row.over).sum::<usize>().to_string(),
+        rows.iter().map(|row| row.rewrites).sum::<u32>().to_string(),
+        dollars4(driver),
+        dollars4(total.saturating_sub(driver)),
+        dollars4(total),
+    ];
+    cells.extend(figures.0.iter().cloned());
+    cells.push(if note.is_empty() {
+        "-".to_owned()
+    } else {
+        note.to_owned()
+    });
+    cells.join("\t")
+}
+
+/// Render the session table: the session's row keyed `<key>.<session>`
+/// (`driver` the session agent's cost, described `session_agent`), then the
+/// loop driver's row keyed `<key>` and noted `loop driver`.
+#[must_use]
+#[allow(clippy::too_many_arguments)] // the session row's sources
+pub fn render_session(
+    key: &str,
+    session: u32,
+    rows: &[AgentRow],
+    loop_driver: Option<&AgentRow>,
+    session_agent: &str,
+    skill: &str,
+    figures: &StepFigures,
+    note: &str,
+) -> String {
+    let all: Vec<&AgentRow> = rows.iter().collect();
+    let own: u128 = rows
+        .iter()
+        .filter(|row| row.description == session_agent)
+        .map(|row| row.cost)
+        .sum();
+    let mut text = format!("{SESSION_TABLE}\n{SESSION_HEADER}\n");
+    text.push_str(&summary_row(
+        &format!("{key}.{session}"),
+        &all,
+        own,
+        skill,
+        figures,
+        note,
+    ));
+    text.push('\n');
+    let driver: Vec<&AgentRow> = loop_driver.into_iter().collect();
+    let cost: u128 = driver.iter().map(|row| row.cost).sum();
+    text.push_str(&summary_row(
+        key,
+        &driver,
+        cost,
+        "-",
+        &StepFigures::default(),
+        "loop driver",
+    ));
+    text.push('\n');
+    text
+}
+
+/// One line of the checkpoints table, without its session cell.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckpointLine {
+    pub time: String,
+    pub requests: usize,
+    pub context: u64,
+    pub dollars: String,
+    pub finished: usize,
+}
+
+impl CheckpointLine {
+    /// The line as stored: its five cells, tab-separated.
+    #[must_use]
+    pub fn render(&self) -> String {
+        format!(
+            "{}\t{}\t{}\t{}\t{}",
+            self.time, self.requests, self.context, self.dollars, self.finished
+        )
+    }
+
+    /// Read a stored line back.
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let [time, requests, context, dollars, finished] = cells.as_slice() else {
+            return None;
+        };
+        super::parse_utc(time)?;
+        Some(Self {
+            time: (*time).to_owned(),
+            requests: requests.parse().ok()?,
+            context: context.parse().ok()?,
+            dollars: (*dollars).to_owned(),
+            finished: finished.parse().ok()?,
+        })
+    }
+}
+
+/// Thin a session's checkpoint lines by each line's own time.
+///
+/// Two lines of the same second keep the later; from the first line, a line
+/// is kept when it is [`CHECKPOINT_SPACING`] seconds or more after the last
+/// kept line; the last line is always kept.
+#[must_use]
+pub fn thin(lines: &[CheckpointLine]) -> Vec<CheckpointLine> {
+    let mut timed: Vec<(i64, CheckpointLine)> = Vec::new();
+    for line in lines {
+        let Some(second) = super::parse_utc(&line.time) else {
+            continue;
+        };
+        timed.retain(|(at, _)| *at != second);
+        timed.push((second, line.clone()));
+    }
+    timed.sort_by_key(|(at, _)| *at);
+    let mut kept: Vec<(i64, CheckpointLine)> = Vec::new();
+    for (at, line) in &timed {
+        if kept
+            .last()
+            .is_none_or(|(last, _)| at - last >= CHECKPOINT_SPACING)
+        {
+            kept.push((*at, line.clone()));
+        }
+    }
+    if let Some(last) = timed.last()
+        && kept.last().map(|(at, _)| *at) != Some(last.0)
+    {
+        kept.push(last.clone());
+    }
+    kept.into_iter().map(|(_, line)| line).collect()
+}
+
+/// Render the checkpoints table for `session` (`<key>.<n>`).
+#[must_use]
+pub fn render_checkpoints(session: &str, lines: &[CheckpointLine]) -> String {
+    let mut text = format!("{CHECKPOINTS_TABLE}\n{CHECKPOINTS_HEADER}\n");
+    for line in lines {
+        let _ = writeln!(text, "{session}\t{}", line.render());
+    }
+    text
+}
+
+/// Read a `draining` record: `<time>\t<context>`; an empty or older record
+/// gives none.
+#[must_use]
+pub fn parse_drain(record: &str) -> Option<(String, u64)> {
+    let line = record.lines().next()?.trim_end();
+    let (time, context) = line.split_once('\t')?;
+    super::parse_utc(time)?;
+    Some((time.to_owned(), context.parse().ok()?))
+}
+
+/// Render the drains table, or nothing when the record holds no drain.
+#[must_use]
+pub fn render_drains(session: &str, record: &str) -> Option<String> {
+    let (time, context) = parse_drain(record)?;
+    Some(format!(
+        "{DRAINS_TABLE}\n{DRAINS_HEADER}\n{session}\t{time}\t{context}\n"
+    ))
+}
+
+/// The costs line `record-session` adds: `recorded-late <UTC time>`, so a
+/// reader can tell a session recorded from its transcripts afterwards.
+#[must_use]
+pub fn recorded_late_line(time: &str) -> String {
+    format!("recorded-late {time}")
+}
+
+/// Read a [`recorded_late_line`] back: its time.
+#[must_use]
+pub fn parse_recorded_late_line(line: &str) -> Option<String> {
+    let time = line.strip_prefix("recorded-late ")?;
+    super::parse_utc(time)?;
+    Some(time.to_owned())
+}
+
 #[cfg(test)]
 mod tests;

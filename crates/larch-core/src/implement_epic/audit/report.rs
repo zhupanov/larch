@@ -68,7 +68,8 @@ pub struct EpicFacts {
 /// 3. `tripwire`: the costs block records a tripped tripwire.
 /// 4. `drained`: the costs block records the session agent over its context
 ///    limit, or (for a block with no `context` line) its last driver line
-///    shows at least `driver_context` tokens.
+///    shows at least `driver_context` tokens, or its drains table holds the
+///    session's drain.
 /// 5. `blocked`: anything else. A later session started, so this one stopped
 ///    on questions; or it is the last one, of an open epic: blocked, denied,
 ///    or still running.
@@ -110,6 +111,15 @@ pub fn ending(
                 )
             }),
     };
+    let drained = drained.or_else(|| {
+        let drain = costs?.drains.first()?;
+        let at = |name: &str| drain.get(name).map_or("-", String::as_str);
+        Some(format!(
+            "the drains table records {} tokens at {}",
+            at("context"),
+            at("time")
+        ))
+    });
     if let Some(why) = drained {
         return (Ending::Drained, why);
     }
@@ -396,7 +406,46 @@ fn render_session(text: &mut String, session: &Session, end: Ending, why: &str) 
         let _ = writeln!(text, "- Fault in {}: {}", fault.block, cell(&fault.why));
     }
     if let Some(costs) = &session.costs {
+        render_summary(text, &session.key, costs);
         render_roles(text, &session.key, costs);
+    }
+}
+
+/// The session's summary row (protocol 2), its drain, and whether
+/// `record-session` recorded it, when the costs block holds them.
+fn render_summary(text: &mut String, key: &str, costs: &super::Costs) {
+    if let Some(row) = costs.session_row(key) {
+        let at = |name: &str| cell(row.get(name).map_or("-", String::as_str));
+        let _ = writeln!(
+            text,
+            "- Summary row: {} to {}, {} requests ({} over 200k, {} written again), session agent {} USD, other agents {} USD, total {} USD; steps finished {} (average {}), started {} (average {}), skill targets {} (average {}); skill {}; note: {}",
+            at("first"),
+            at("last"),
+            at("requests"),
+            at("over_200k"),
+            at("written_again"),
+            at("driver"),
+            at("agents"),
+            at("total"),
+            at("steps_finished"),
+            at("average_finished"),
+            at("steps_started"),
+            at("average_started"),
+            at("targets_counted"),
+            at("average_skills"),
+            at("skill"),
+            at("note")
+        );
+    }
+    if let Some(drain) = costs.drains.first() {
+        let at = |name: &str| cell(drain.get(name).map_or("-", String::as_str));
+        let _ = writeln!(text, "- Drain: {} tokens at {}", at("context"), at("time"));
+    }
+    if let Some(time) = &costs.recorded_late {
+        let _ = writeln!(
+            text,
+            "- Recorded late: {time}, by `record-session` from its transcripts"
+        );
     }
 }
 

@@ -14,6 +14,7 @@ mod merge_in;
 mod own_closes;
 mod prices;
 mod protocol;
+mod record_session;
 mod resume;
 mod rows;
 mod tables_v2;
@@ -212,7 +213,7 @@ pub const fn names(kind: ForgeKind) -> Names {
 mod protocol_tests {
     use super::super::{
         Run,
-        looping::{pin_protocol, prepare, session_template},
+        looping::{pin_protocol, prepare, read_template, session_template},
     };
     use std::{collections::BTreeMap, fs, path::Path};
 
@@ -360,6 +361,58 @@ mod protocol_tests {
             session_template(root.path(), 2),
             Ok(references.join("v2/session.md"))
         );
+    }
+
+    #[test]
+    fn protocol_two_fills_the_plugin_root_into_the_session_brief() {
+        let root = Path::new("/tmp/x/larch/58.1.0");
+        let temp = tempfile::tempdir().expect("tmp");
+        let template = temp.path().join("session.md");
+        fs::write(
+            &template,
+            "Session {{session}}: `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic loop-end`.\n",
+        )
+        .expect("template");
+        for (protocol, shown) in [(1, "${CLAUDE_PLUGIN_ROOT}"), (2, "/tmp/x/larch/58.1.0")] {
+            let dir = tempfile::tempdir().expect("tmp");
+            let text = read_template(&template, protocol, root).expect("template");
+            prepare(
+                dir.path(),
+                protocol,
+                "o/r#1",
+                None,
+                None,
+                "steps none",
+                &text,
+                dir.path(),
+            )
+            .expect("prepare");
+            let brief = fs::read_to_string(dir.path().join("session-1-brief.md")).expect("brief");
+            assert_eq!(
+                brief,
+                format!("Session 1: `\"{shown}/scripts/larch.sh\" implement-epic loop-end`.\n")
+            );
+            assert_eq!(
+                larch_core::implement_epic::brief::lint_filled(&brief).is_empty(),
+                protocol == 2
+            );
+        }
+        let refused = read_template(&template, 2, Path::new("/tmp/x\"y")).expect_err("refused");
+        assert!(refused.contains("/tmp/x\"y"), "{refused}");
+    }
+
+    #[test]
+    fn a_protocol_two_start_refuses_a_bad_root_before_it_pins() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = temp.path().join("a b");
+        let references = root.join("skills/implement-epic/references/v2");
+        fs::create_dir_all(&references).expect("references");
+        fs::write(references.join("session.md"), V2_TEMPLATE).expect("v2 brief");
+        let dir = temp.path().join("loop");
+        fs::create_dir(&dir).expect("loop");
+        let refused = pin_protocol(&dir, &root, lookup(Some("2"))).expect_err("refused");
+        assert!(refused.contains("a b"), "{refused}");
+        assert!(!dir.join("protocol").exists());
     }
 
     #[test]

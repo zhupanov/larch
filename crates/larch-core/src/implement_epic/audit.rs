@@ -23,8 +23,9 @@ pub mod report;
 
 use super::blocks::{COMMENT_NAMES, parse_comment, parse_marker};
 use super::cost::{
-    AGENTS_HEADER, AGENTS_TABLE, ROWS_HEADER, TripLine, parse_context_line, parse_dollars4,
-    parse_prices_read_line, parse_transcript_line, parse_trip_line,
+    AGENTS_HEADER, AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, ROWS_HEADER, SESSION_TABLE,
+    TripLine, parse_context_line, parse_dollars4, parse_prices_read_line, parse_recorded_late_line,
+    parse_transcript_line, parse_trip_line,
 };
 use super::forge::Comment;
 use super::table::one_line;
@@ -309,6 +310,50 @@ pub struct Costs {
     pub transcript: Option<String>,
     /// The date of the prices the checkpoint used (protocol 2).
     pub prices_read: Option<String>,
+    /// Protocol 2's `table session` rows, each by column name.
+    pub session: Vec<BTreeMap<String, String>>,
+    /// Protocol 2's `table checkpoints` rows, each by column name.
+    pub checkpoints: Vec<BTreeMap<String, String>>,
+    /// Protocol 2's `table drains` rows, each by column name.
+    pub drains: Vec<BTreeMap<String, String>>,
+    /// When `record-session` recorded the session from its transcripts.
+    pub recorded_late: Option<String>,
+}
+
+impl Costs {
+    /// The session's own row of `table session`, keyed `<key>.<n>`.
+    #[must_use]
+    pub fn session_row(&self, key: &str) -> Option<&BTreeMap<String, String>> {
+        let prefix = format!("{key}.");
+        self.session.iter().find(|row| {
+            row.get("session")
+                .is_some_and(|session| session.starts_with(&prefix))
+        })
+    }
+}
+
+/// Read a named table part's rows by its header's column names; a row whose
+/// cell count is not the header's is bad.
+fn named_rows(part: &[&str], bad: &mut Vec<String>) -> Vec<BTreeMap<String, String>> {
+    let header: Vec<&str> = part
+        .first()
+        .map_or_default(|line| line.split('\t').collect());
+    let mut rows = Vec::new();
+    for line in part.iter().skip(1) {
+        let cells: Vec<&str> = line.split('\t').collect();
+        if cells.len() == header.len() {
+            rows.push(
+                header
+                    .iter()
+                    .zip(cells)
+                    .map(|(name, cell)| ((*name).to_owned(), cell.to_owned()))
+                    .collect(),
+            );
+        } else {
+            bad.push((*line).to_owned());
+        }
+    }
+    rows
 }
 
 /// The columns both row forms carry that the audit reads.
@@ -433,7 +478,18 @@ pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
         while let Some(next) = lines.next_if(|next| !next.trim().is_empty()) {
             part.push(next);
         }
-        if format!("table {name}") != AGENTS_TABLE {
+        let table = format!("table {name}");
+        let slot = match table.as_str() {
+            SESSION_TABLE => Some(&mut costs.session),
+            CHECKPOINTS_TABLE => Some(&mut costs.checkpoints),
+            DRAINS_TABLE => Some(&mut costs.drains),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            *slot = named_rows(&part, &mut bad);
+            continue;
+        }
+        if table != AGENTS_TABLE {
             continue;
         }
         agents = true;
@@ -460,7 +516,7 @@ pub fn parse_costs(text: &str) -> Result<(Costs, Vec<String>), String> {
 }
 
 /// Read one line outside the agent rows: a driver, context, tripwire,
-/// transcript, or prices line; any other is bad.
+/// transcript, prices, or `recorded-late` line; any other is bad.
 fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
     if line.trim().is_empty() || PRICE_PREFIXES.iter().any(|p| line.starts_with(p)) {
         return;
@@ -475,6 +531,8 @@ fn tagged_line(line: &str, costs: &mut Costs, bad: &mut Vec<String>) {
         costs.transcript = Some(id.to_owned());
     } else if let Some(date) = parse_prices_read_line(line) {
         costs.prices_read = Some(date);
+    } else if let Some(time) = parse_recorded_late_line(line) {
+        costs.recorded_late = Some(time);
     } else {
         bad.push(line.to_owned());
     }

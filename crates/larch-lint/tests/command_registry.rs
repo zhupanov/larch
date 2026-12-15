@@ -208,3 +208,40 @@ fn migration_issue_audit_checks_registry_and_plan_evidence() {
             "migration-issue-command-drift issue=#7661 command=fixture run",
         ));
 }
+
+#[test]
+fn every_implement_epic_clap_verb_needs_a_registry_row() {
+    let row = |verb: &str| {
+        format!(
+            "\n[[commands]]\ndomain = \"implement-epic\"\nverb = \"{verb}\"\nmachine_stdout = false\nowner = \"rust\"\nplanning_issue = 9152\nmigration_issue = 9152\n"
+        )
+    };
+    let source = b"pub enum ImplementEpicCommand {\n    /// Default kebab-case name.\n    StartRun(StartRunArgs),\n    #[command(name = \"record-session\")]\n    RecordSession(RecordSessionArgs),\n}\n";
+
+    let missing = TempRepo::new();
+    let mut registry = command_row("rust", None);
+    registry.push_str(&row("start-run"));
+    prepare(&missing, &registry);
+    missing.write("crates/larch-cli/src/implement_epic_commands.rs", source);
+    missing.commit_all();
+    TempRepo::command_from(missing.path())
+        .args(["rule", "command-registry"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "command-registry-row-missing implement-epic record-session",
+        ))
+        .stdout(predicate::str::contains("implement-epic start-run").not());
+
+    let complete = TempRepo::new();
+    registry.push_str(&row("record-session"));
+    prepare(&complete, &registry);
+    complete.write("crates/larch-cli/src/implement_epic_commands.rs", source);
+    complete.commit_all();
+    TempRepo::command_from(complete.path())
+        .args(["rule", "command-registry"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+}
