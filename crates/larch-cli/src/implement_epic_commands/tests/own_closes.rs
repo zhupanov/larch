@@ -59,17 +59,19 @@ mod own_closes_tests {
         }
     }
 
-    /// An epic with children `#2` to `#7`, closed: s2 merged and closed by
+    /// An epic with children `#2` to `#8`, closed: s2 merged and closed by
     /// its PR; s3 doing and running, closed by its owner's landing; s4 doing,
     /// not running, closed by s2's PR; s5 in review, closed by its own merged
     /// PR; s6 agreed, its landing holding the project's lock; s7 doing and
-    /// running, closed by a person.
+    /// running, closed by a person; s8 in review and running with its PR
+    /// still open, closed by a person. A forge names only a merged change
+    /// as a closer, so s8's open PR is none.
     fn fixture(kind: ForgeKind, protocol: u8) -> (World, Vec<Closer>) {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_project(n.app);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
-        for number in 2..=7 {
+        for number in 2..=8 {
             let reference = issue(kind, number);
             world
                 .forge
@@ -92,6 +94,10 @@ mod own_closes_tests {
             merged(&world, &pr(kind, 52)),
         ];
         let person = Closer::Other(Some("alice".to_owned()));
+        let open = pr(kind, 53);
+        world
+            .forge
+            .add_change(&open, &format!("{open}-branch"), "abc1234");
         let mut steps = Vec::new();
         for (step, number, state, mr, closer) in [
             ("s2", 2, StepState::Merged, Some(50), &closers[0]),
@@ -100,6 +106,7 @@ mod own_closes_tests {
             ("s5", 5, StepState::Review, Some(52), &closers[2]),
             ("s6", 6, StepState::Agreed, None, &closers[0]),
             ("s7", 7, StepState::Doing, None, &person),
+            ("s8", 8, StepState::Review, Some(53), &person),
         ] {
             let reference = issue(kind, number);
             let mut row = Step::new(step, StepKind::Issue, Some(&reference));
@@ -113,7 +120,7 @@ mod own_closes_tests {
             .run
             .save_table(&StateTable::new(steps))
             .expect("table");
-        world.run.write("running", "s3\ns7\n").expect("running");
+        world.run.write("running", "s3\ns7\ns8\n").expect("running");
         let locks = lock_dir(
             &crate::implement_epic_commands::Run::settings().expect("settings"),
             &world.run.dir,
@@ -160,10 +167,11 @@ mod own_closes_tests {
                 s(6)
             ),
             format!("differs s7 {} closed, step is doing", s(7)),
+            format!("differs s8 {} closed, step is review", s(8)),
         ] {
             assert!(synced.contains(&line), "{line}: {synced:?}");
         }
-        for number in [2, 3, 5, 6, 7] {
+        for number in [2, 3, 5, 6, 7, 8] {
             assert!(!world.forge.state().issues[&s(number)].open, "{number}");
             assert!(comments(&world, &s(number)).is_empty(), "{number}");
         }
@@ -177,14 +185,18 @@ mod own_closes_tests {
                 "Reopened: {c50} closed this issue through a closing keyword, but step `s4` of the epic is doing."
             )]
         );
-        // A person's close is a question, even while the owner runs.
+        // A person's close is a question, even while the owner runs, and
+        // while the step's PR is open.
         let waiting = world.run.waiting().expect("waiting");
-        assert_eq!(waiting.len(), 1, "{waiting:?}");
-        assert!(
-            waiting[0]
-                .why
-                .starts_with(&format!("{} was closed by a person", s(7)))
-        );
+        assert_eq!(waiting.len(), 2, "{waiting:?}");
+        for (entry, number) in waiting.iter().zip([7, 8]) {
+            assert!(
+                entry
+                    .why
+                    .starts_with(&format!("{} was closed by a person", s(number))),
+                "{waiting:?}"
+            );
+        }
 
         // s3's owner hands back merged; post-merge runs; the step closes
         // with no reopen.
