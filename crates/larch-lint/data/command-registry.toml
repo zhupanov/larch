@@ -6354,6 +6354,15 @@ clean_install_test = "clean-install-implement-epic-record"
 
 [[commands]]
 domain = "implement-epic"
+verb = "stop-jobs"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9174
+migration_issue = 9174
+clean_install_test = "clean-install-implement-epic-stop-jobs"
+
+[[commands]]
+domain = "implement-epic"
 verb = "check-worker"
 machine_stdout = false
 owner = "rust"

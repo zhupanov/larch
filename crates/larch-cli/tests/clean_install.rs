@@ -1551,6 +1551,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "record",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-stop-jobs",
+        "implement-epic",
+        "stop-jobs",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-check-worker",
         "implement-epic",
         "check-worker",
