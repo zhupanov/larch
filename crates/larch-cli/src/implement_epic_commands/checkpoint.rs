@@ -726,7 +726,7 @@ async fn guard(
     }
 }
 
-/// The refusal after five reads that each found the body changed.
+/// The refusal after 5 tries of which at least one found the body changed.
 pub const CHANGED_FIVE_TIMES: &str = "the epic's description changed between the read and the write, 5 times: the epic is left as it is; run it again";
 
 /// The refusal after 5 tries whose writes each failed on a server error or
