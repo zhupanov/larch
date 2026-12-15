@@ -447,9 +447,25 @@ fn builtins(
 }
 
 pub fn brief(args: &BriefArgs) -> Verb {
+    brief_at(args, std::env::var("CLAUDE_PLUGIN_ROOT").ok().as_deref())
+}
+
+/// `brief` with the plugin `root` `scripts/larch.sh` exports: under protocol
+/// 2 it replaces every `${CLAUDE_PLUGIN_ROOT}` of the filled brief.
+///
+/// # Errors
+/// Under protocol 2, refuses a missing root or one a brief cannot quote.
+pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     let run = Run::open(&args.run)?;
     let role =
         brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
+    let root = if run.protocol()? == 2 {
+        let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
+        brief::check_root(root)?;
+        Some(root)
+    } else {
+        None
+    };
     let template = read_file(&args.template)?;
     let table = run.table()?;
     let step = table
@@ -509,7 +525,10 @@ pub fn brief(args: &BriefArgs) -> Verb {
         let clone = super::cleaning::new_clone_dir(&dir, role.word())?;
         values.insert("clone".to_owned(), clone.display().to_string());
     }
-    let filled = brief::fill(&template, &values, &["context", "findings"])?;
+    let mut filled = brief::fill(&template, &values, &["context", "findings"])?;
+    if let Some(root) = root {
+        filled = brief::fill_root(&filled, root)?;
+    }
     let suffix = if number > 1 {
         format!("-{number}")
     } else {

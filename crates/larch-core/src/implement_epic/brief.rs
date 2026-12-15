@@ -195,6 +195,44 @@ pub fn fill(
     Ok(output)
 }
 
+/// The variable the shipped briefs write their `larch.sh` commands with.
+pub const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}";
+
+/// Refuse a plugin root that would break a brief's `"<root>/scripts/larch.sh"`
+/// command out of one shell word: one holding `"`, `$`, a backtick, a
+/// backslash, or a line break.
+///
+/// # Errors
+/// Names the root.
+pub fn check_root(root: &str) -> Result<(), String> {
+    if root.contains(['"', '$', '`', '\\', '\n', '\r']) {
+        return Err(format!(
+            "the plugin root `{root}` holds a quote, `$`, a backtick, a backslash, or a line break: a brief cannot quote it"
+        ));
+    }
+    Ok(())
+}
+
+/// Replace every [`PLUGIN_ROOT`] of a filled protocol-2 brief with the
+/// absolute plugin `root`, since its agents' Bash has no such variable.
+///
+/// # Errors
+/// As [`check_root`].
+pub fn fill_root(text: &str, root: &str) -> Result<String, String> {
+    check_root(root)?;
+    Ok(text.replace(PLUGIN_ROOT, root))
+}
+
+/// Lint a filled protocol-2 brief: it holds no [`PLUGIN_ROOT`].
+#[must_use]
+pub fn lint_filled(text: &str) -> Vec<String> {
+    if text.contains(PLUGIN_ROOT) {
+        vec![format!("a filled protocol-2 brief holds `{PLUGIN_ROOT}`")]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The one-line Agent prompt that points at a brief file.
 #[must_use]
 pub fn prompt_line(brief_path: &str) -> String {
@@ -364,6 +402,40 @@ mod tests {
                 lint(role, &stripped).len() == 1,
                 "{name} must fail without the sentence"
             );
+        }
+    }
+
+    #[test]
+    fn protocol_two_fills_the_plugin_root_into_every_command() {
+        let root = "/tmp/x/larch/58.1.0";
+        let mut literal = 0;
+        for (_, name, text) in SHIPPED {
+            if text.contains(PLUGIN_ROOT) {
+                literal += 1;
+                assert_eq!(lint_filled(text).len(), 1, "{name}");
+            }
+            let filled = fill_root(text, root).expect("fill");
+            assert_eq!(lint_filled(&filled), Vec::<String>::new(), "{name}");
+        }
+        assert!(literal >= 2, "owner.md and session.md hold the literal");
+        assert_eq!(
+            fill_root(
+                "`\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic land`",
+                root
+            )
+            .as_deref(),
+            Ok("`\"/tmp/x/larch/58.1.0/scripts/larch.sh\" implement-epic land`")
+        );
+        for bad in [
+            "/tmp/x\"y",
+            "/tmp/$x",
+            "/tmp/`x`",
+            "/tmp/x\\y",
+            "/tmp/x\ny",
+            "/tmp/x\ry",
+        ] {
+            let error = fill_root(PLUGIN_ROOT, bad).expect_err(bad);
+            assert!(error.contains(bad), "{error}");
         }
     }
 

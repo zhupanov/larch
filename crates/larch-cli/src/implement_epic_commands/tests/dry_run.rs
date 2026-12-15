@@ -749,6 +749,58 @@ mod dry_run_tests {
     }
 
     #[test]
+    fn protocol_two_briefs_carry_the_plugin_root_and_protocol_one_the_variable() {
+        const ROOT: &str = "/tmp/x/larch/58.1.0";
+        for protocol in [1, 2] {
+            let fixture = Fixture::setup(ForgeKind::GitHub);
+            let run = &fixture.world.run;
+            if protocol == 2 {
+                run.write("protocol", "2\n").expect("protocol");
+            }
+            let draft = run.dir.join("draft.tsv");
+            std::fs::write(&draft, fixture.draft()).expect("draft");
+            lines(steps::draft(&DraftArgs {
+                run: run.dir.clone(),
+                file: draft,
+                no_skill_steps: false,
+            }));
+            let template = run.dir.join("owner.md");
+            std::fs::write(
+                &template,
+                "Run `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic log`.\n{{land_line}}\n",
+            )
+            .expect("template");
+            let mut args = brief_args(&fixture, "owner", &template, None);
+            args.values.clear();
+            let root = if protocol == 2 {
+                for bad in ["/tmp/x\"y", "/tmp/$x"] {
+                    let refused = steps::brief_at(&args, Some(bad)).expect_err("refused");
+                    assert!(refused.contains(bad), "{refused}");
+                }
+                assert!(steps::brief_at(&args, None).is_err(), "no root");
+                ROOT
+            } else {
+                "${CLAUDE_PLUGIN_ROOT}"
+            };
+            let printed = lines(steps::brief_at(&args, Some(ROOT)));
+            let text = std::fs::read_to_string(printed[0].strip_prefix("brief ").expect("path"))
+                .expect("brief");
+            assert_eq!(
+                text,
+                format!(
+                    "Run `\"{root}/scripts/larch.sh\" implement-epic log`.\nYou land this step: `\"{root}/scripts/larch.sh\" implement-epic land --run {} --step s1`.\n",
+                    run.dir.display()
+                ),
+                "protocol {protocol}"
+            );
+            assert_eq!(
+                larch_core::implement_epic::brief::lint_filled(&text).is_empty(),
+                protocol == 2
+            );
+        }
+    }
+
+    #[test]
     fn a_scripted_job_holds_its_step_only_while_it_runs() {
         let fixture = Fixture::setup(ForgeKind::GitLab);
         let run = &fixture.world.run;

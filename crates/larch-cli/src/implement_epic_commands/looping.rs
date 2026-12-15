@@ -61,6 +61,23 @@ pub fn session_template(root: &Path, protocol: u8) -> Result<PathBuf, String> {
     }
 }
 
+/// The session brief template at `path`. Under protocol 2, every
+/// `${CLAUDE_PLUGIN_ROOT}` is replaced with the plugin `root`, since the
+/// session agent's Bash has no such variable.
+///
+/// # Errors
+/// Fails on a file error, or under protocol 2 a root a brief cannot quote.
+pub fn read_template(path: &Path, protocol: u8, root: &Path) -> Result<String, String> {
+    let template = read_file(path)?;
+    if protocol != 2 {
+        return Ok(template);
+    }
+    let root = root
+        .to_str()
+        .ok_or_else(|| format!("the plugin root `{}` is not UTF-8", root.display()))?;
+    brief::fill_root(&template, root)
+}
+
 /// Decide the loop's protocol and find its session brief under the plugin
 /// `root`, before anything else is written into `dir`.
 ///
@@ -349,7 +366,7 @@ fn begin(
             .map_err(|error| error.to_string())?;
         steps_line(&view.body, protocol)
     })?;
-    let template = read_file(template_path)?;
+    let template = read_template(template_path, protocol, site.root)?;
     let lines = prepare(
         dir,
         protocol,
