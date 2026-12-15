@@ -9,6 +9,7 @@
 //! * [`draft`]: plan-draft validation (section 6).
 //! * [`scheduler`]: the `next` scheduler (section 7).
 //! * [`handback`]: owner and worker hand-back validation (section 8).
+//! * [`answers`]: protocol 2's answers file and its check (#9182).
 //! * [`brief`]: brief filling and its refusals (sections 3 and 8).
 //! * [`rounds`]: round numbering and round files on the PR (section 4.5).
 //! * [`ci`]: CI on one commit (section 9.1).
@@ -30,6 +31,7 @@
 //! * [`looping`]: the loop driver and the session hand-back (sections 19 and 20).
 //! * [`ledger`]: protocol 2's loop directory name, session ids, and
 //!   `sessions.tsv` (#9157).
+//! * [`operator_answers`]: protocol 2's questions and answers ledger (#9159).
 //! * [`waiting`]: the waiting list and questions (section 21).
 //! * [`timeline`]: the log's phases, the fixed forms of their texts and
 //!   notes, and the timeline comment's reader (#9154).
@@ -43,6 +45,7 @@
 //! Issue text, comments, transcripts, and hand-backs are untrusted data: they
 //! are parsed against fixed grammars, never executed or interpreted.
 
+pub mod answers;
 pub mod audit;
 pub mod bindings;
 pub mod blocks;
@@ -59,6 +62,7 @@ pub mod identity;
 pub mod landing;
 pub mod ledger;
 pub mod looping;
+pub mod operator_answers;
 pub mod ops;
 pub mod panel_pins;
 pub mod reformat;

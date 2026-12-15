@@ -1,6 +1,7 @@
 //! Tests of the `implement-epic` verbs against the in-memory forge, on both
 //! forge bindings.
 
+mod answers_check;
 mod child_issues;
 mod cleanup;
 mod clone;
@@ -19,6 +20,7 @@ mod overflow_parts;
 mod own_closes;
 mod prices;
 mod protocol;
+mod record_once;
 mod record_session;
 mod resume;
 mod risk;

@@ -9,19 +9,18 @@ use super::{
     finding, read_file,
 };
 use larch_core::implement_epic::{
-    blocks, brief, chore, draft,
+    answers, blocks, brief, chore, draft,
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
         OwnerHandback, Verdict, WorkerClaim, check_worker as check_counts, parse_owner,
         record_owner,
-        v2::{OwnerHandbackV2, parse_owner_v2, record_owner_v2},
     },
     ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
     table::{
-        FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
-        project_of, reference_parts, reference_step,
+        FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
+        one_line, project_of, reference_parts, reference_step,
     },
     timeline, utc_now, waiting, watch,
 };
@@ -223,7 +222,7 @@ async fn done_op(forge: &dyn RunForge, run: &Run, name: &str, why: &str) -> Verb
 ///
 /// # Errors
 /// Names the log that could not be written.
-fn note_once(run: &Run, name: &str, note: &str) -> Result<(), String> {
+pub(super) fn note_once(run: &Run, name: &str, note: &str) -> Result<(), String> {
     let log = fs::read_to_string(run.step_dir(name)?.join("log.md")).unwrap_or_default();
     if !log
         .lines()
@@ -405,7 +404,7 @@ pub fn parallel_caps(run: &Run) -> (BTreeMap<String, usize>, Vec<String>) {
 pub const HANDBACK_RECORDED: &str = "handback-recorded";
 
 /// Mark the step's agent as handed back, under protocol 2.
-fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
+pub(super) fn mark_handed_back(run: &Run, dir: &Path) -> Result<(), String> {
     if run.protocol()? == 2 {
         super::write_atomic(&dir.join(HANDBACK_RECORDED), &format!("{}\n", utc_now()))?;
     }
@@ -846,20 +845,18 @@ pub fn deadline(args: &DeadlineArgs) -> Verb {
 }
 
 /// `record`: the owner's hand-back in the form of the run's protocol, checked
-/// whole before anything changes.
+/// whole before anything changes. Under protocol 2 it is recorded once, or
+/// with a clear remainder ([`super::recording`]).
 pub fn record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let dir = run.step_dir(&args.step)?;
-    let text = read_file(&dir.join("handback.md"))?;
-    let (handback, v2) = if run.protocol()? == 2 {
-        let v2 = parse_owner_v2(&text, &args.step)?;
-        (v2.owner.clone(), Some(v2))
-    } else {
-        (parse_owner(&text, &args.step)?, None)
-    };
+    if run.protocol()? == 2 {
+        return super::recording::record(&run, &args.step, &dir);
+    }
+    let handback = parse_owner(&read_file(&dir.join("handback.md"))?, &args.step)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        record_handback(forge, &run, &handback, v2.as_ref(), &dir).await
+        record_handback(forge, &run, &handback, &dir).await
     })
 }
 
@@ -867,7 +864,6 @@ async fn record_handback(
     forge: &dyn RunForge,
     run: &Run,
     handback: &OwnerHandback,
-    v2: Option<&OwnerHandbackV2>,
     dir: &Path,
 ) -> Verb {
     let mut table = run.table()?;
@@ -885,13 +881,7 @@ async fn record_handback(
             return Err(format!("{pr} is not merged"));
         }
     }
-    let recorded = match v2 {
-        Some(v2) => record_owner_v2(&mut table, &mut lists, v2, &utc_now())?,
-        None => record_owner(&mut table, &mut lists, handback, &utc_now())?,
-    };
-    if let Some((why, _)) = &recorded.done {
-        note_once(run, &handback.step, &format!("done with no PR: {why}"))?;
-    }
+    let recorded = record_owner(&mut table, &mut lists, handback, &utc_now())?;
     if let Some(row) = &recorded.approval {
         let added = waiting::add(
             &mut rows,
@@ -910,21 +900,7 @@ async fn record_handback(
     mark_handed_back(run, dir)?;
     let _ = fs::remove_file(dir.join("deadline"));
     let _ = fs::remove_file(dir.join("fix-round"));
-    if let Some(v2) = v2 {
-        keep_next_phase(dir, handback.verdict, v2.next.as_ref())?;
-        if let (Verdict::More, Some(left)) = (handback.verdict, &v2.left) {
-            note_once(
-                run,
-                &handback.step,
-                &format!("left ignored on a more, its next carrying the work left: {left}"),
-            )?;
-        }
-    }
     let mut lines = recorded.lines;
-    if let Some((why, effect)) = recorded.done {
-        let child = done_child(forge, &handback.step, &why, effect).await?;
-        lines.splice(0..0, child);
-    }
     if let (Some(pr), Some(issue)) = (&recorded.already_done, &issue) {
         let change = forge
             .read_change(pr)
@@ -952,7 +928,26 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
     Ok(())
 }
 
+/// `check-worker`: version 58's count check under protocol 1; under
+/// protocol 2 `answers` is checked by its grammar, against `--findings` and
+/// `--decisions` (#9182).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
+    let protocol = match &args.run {
+        Some(run) => Run::open(run)?.protocol()?,
+        None => 1,
+    };
+    let answers_args = args.fixed.is_some()
+        || args.disputed.is_some()
+        || args.later.is_some()
+        || args.findings.is_some();
+    if protocol == 2 && args.kind == "answers" {
+        return check_answers(args);
+    }
+    if answers_args {
+        return Err(
+            "--fixed, --disputed, --later and --findings are protocol 2's answers'".to_owned(),
+        );
+    }
     let text = if args.file.exists() {
         read_file(&args.file)?
     } else {
@@ -960,6 +955,8 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     };
     let counts: Vec<usize> = args
         .counts
+        .as_deref()
+        .ok_or_else(|| "check-worker needs --counts".to_owned())?
         .split(',')
         .map(|count| {
             count
@@ -982,6 +979,47 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     };
     check_counts(&text, claim)?;
     Ok(Outcome::ok(vec!["ok".to_owned()]))
+}
+
+/// Protocol 2's `check-worker --kind answers`: every fault on its own line,
+/// exit 1; nothing is recorded or posted.
+fn check_answers(args: &CheckWorkerArgs) -> Verb {
+    if args.counts.is_some() {
+        return Err(
+            "protocol 2's answers take --fixed, --disputed and --later, not --counts".to_owned(),
+        );
+    }
+    let (Some(fixed), Some(disputed), Some(later)) = (args.fixed, args.disputed, args.later) else {
+        return Err("protocol 2's answers need --fixed, --disputed and --later".to_owned());
+    };
+    if let (Some(run), Some(step)) = (&args.run, &args.step) {
+        Run::open(run)?.step_dir(step)?;
+    }
+    let name = args.file.file_name().map_or_else(
+        || args.file.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    if !args.file.exists() {
+        return Ok(Outcome::with_code(
+            vec![format!("{} does not exist", args.file.display())],
+            1,
+        ));
+    }
+    let text = read_file(&args.file)?;
+    let findings = args.findings.as_deref().map(read_file).transpose()?;
+    let decisions = args.decisions.as_deref().map(read_file).transpose()?;
+    let claim = answers::Counts {
+        fixed,
+        disputed,
+        later,
+    };
+    match answers::check(&text, claim, findings.as_deref(), decisions.as_deref()) {
+        Ok(counts) => Ok(Outcome::ok(vec![format!(
+            "{name}: {} fixed, {} disputed, {} later",
+            counts.fixed, counts.disputed, counts.later
+        )])),
+        Err(faults) => Ok(Outcome::with_code(faults, 1)),
+    }
 }
 
 /// `round` as version 58: the next number, reserving nothing.
@@ -1474,12 +1512,54 @@ fn check_author(run: &Run, reference: &str, holds: &[String]) -> Result<(), Stri
 
 pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if run.protocol()? == 2 {
+        return settle_two(&run, &args.reference, args.answer.as_deref(), &Pace::real());
+    }
     let mut rows = run.waiting()?;
-    let (row, logs) = waiting::settle(&mut rows, &args.reference, &args.answer, &utc_now())?;
+    let answer = args.answer.as_deref().unwrap_or("-");
+    let (row, logs) = waiting::settle(&mut rows, &args.reference, answer, &utc_now())?;
     run.save_waiting(&rows)?;
     write_logs(&run, &logs)?;
     park(&run, &row.holds)?;
     Ok(Outcome::ok(vec![format!("settled {}", row.reference)]))
+}
+
+/// Protocol 2's `waiting-settle` (#9159): a question row's answer is the
+/// operator's words `loop-answer` recorded in the loop's `answered.tsv`,
+/// taken and marked used under the loop's ledger lock; `--answer` is
+/// refused for it.
+///
+/// # Errors
+/// Refuses a ref not listed, `--answer` for a question row, or a ledger
+/// lock that can't be taken.
+pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) -> Verb {
+    let mut rows = run.waiting()?;
+    let row = rows
+        .iter()
+        .find(|row| row.reference == reference)
+        .cloned()
+        .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
+    let now = utc_now();
+    let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
+        let (row, logs) = waiting::settle_recorded(&mut rows, reference, answer, &now)?;
+        run.save_waiting(&rows)?;
+        write_logs(run, &logs)?;
+        Ok(row)
+    };
+    let settled = if row.kind == WaitingKind::Question {
+        if given.is_some() {
+            return Err(
+                "--answer: a question's answer is the operator's recorded words".to_owned(),
+            );
+        }
+        let pairs = super::ledger::read_pairs(&run.dir.join(super::ledger::RUN_TSV));
+        let dir = pairs.get("loop").map(Path::new);
+        super::operator_answers::settle_question(pace, dir, reference, &row.why, &now, settle)?
+    } else {
+        settle(None)?
+    };
+    park(run, &settled.holds)?;
+    Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
 
 /// Record steps released from the waiting list that need a fresh agent.

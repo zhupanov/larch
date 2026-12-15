@@ -1021,6 +1021,9 @@ pub async fn checkpoint_with(
             .filter(|line| !line.starts_with("driver ")),
     );
     lines.extend(run.waiting()?.iter().map(waiting_line));
+    if run.protocol()? == 2 {
+        lines.extend(super::recording::unrecorded_lines(run, &run.table()?));
+    }
     if exit == 0 && run.exists("tripped") {
         exit = EXIT_TRIPWIRE;
     }
@@ -1214,6 +1217,22 @@ fn under_way(run: &Run, step: &str) -> Result<bool, String> {
     }))
 }
 
+/// Whether a comment of the run's account on `target` carries `marker` as
+/// one of its lines.
+///
+/// # Errors
+/// Fails on a forge error reading the account or the comments.
+pub(super) async fn marked_by_run(
+    forge: &dyn RunForge,
+    target: &str,
+    marker: &str,
+) -> Result<bool, larch_core::implement_epic::forge::Failure> {
+    let account = forge.current_user().await?;
+    Ok(forge.comments(target).await?.iter().any(|comment| {
+        comment.author == account.login && comment.body.lines().any(|line| line == marker)
+    }))
+}
+
 /// Record that the forge refused found `issue` as a child for its limit of
 /// children, and say so once on the epic. The comment goes first, so a sync
 /// that fails to post it tries the add, and the comment, again.
@@ -1223,19 +1242,9 @@ pub(super) async fn unadopt(
     epic: &str,
     issue: &str,
 ) -> Result<(), String> {
-    let account = forge
-        .current_user()
+    let posted = marked_by_run(forge, epic, &sync::unadopted_marker(issue))
         .await
         .map_err(|error| error.to_string())?;
-    let marker = sync::unadopted_marker(issue);
-    let posted = forge
-        .comments(epic)
-        .await
-        .map_err(|error| error.to_string())?
-        .iter()
-        .any(|comment| {
-            comment.author == account.login && comment.body.lines().any(|line| line == marker)
-        });
     if !posted {
         forge
             .post_comment(epic, &sync::unadopted_comment(issue))

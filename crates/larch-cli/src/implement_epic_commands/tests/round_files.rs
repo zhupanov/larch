@@ -274,6 +274,28 @@ mod round_files_tests {
         }
     }
 
+    // #9182 acceptance 8: an answers comment out of its form is skipped.
+    #[test]
+    fn the_first_answers_comment_in_form_counts() {
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            own(&world, &pr, "answers-2.md", "## 1. maybe\n");
+            own(&world, &pr, "answers-2.md", "## 1. fixed in abc1234\n");
+            let fetched = lines(round_fetch(&fetch_args(&world, &[])));
+            assert!(
+                fetched
+                    .iter()
+                    .any(|line| line.starts_with("skipped answers-2.md comment ")
+                        && line.ends_with(": not in its file's form")),
+                "{fetched:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(dir(&world).join("answers-2.md")).expect("answers"),
+                "## 1. fixed in abc1234\n"
+            );
+        }
+    }
+
     // Acceptance 5.
     #[test]
     fn a_vote_takes_its_marker_and_never_a_ballot_after_the_count() {
