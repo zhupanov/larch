@@ -3,7 +3,9 @@
 //!
 //! Under the step's record lock, a hand-back recorded whole and not written
 //! since is a replay and changes nothing. Otherwise the moves of
-//! [`recording::moves`] are walked in order and saved as each is made. A
+//! [`recording::moves`] are walked in order. Each local move reads the run's
+//! state afresh and saves it at once, under the run's state lock, so a
+//! `record` of another step made meanwhile is kept. A
 //! forge failure stops the walk with the moves made kept, the deadline off,
 //! an `unrecorded` file and exit 3; a run again makes only the moves left. A
 //! refusal keeps the moves made and the deadline, and exits 1. Moves to
@@ -25,7 +27,7 @@ use larch_core::implement_epic::{
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     ops::{Effect, RunLists},
-    table::{StateTable, StepState, WaitingRow},
+    table::{StateTable, StepState},
     utc_now, waiting,
 };
 use std::{
@@ -40,21 +42,24 @@ pub const RECORDED: &str = "recorded.tsv";
 /// A step's mark of a `record` a forge failure stopped: its line.
 pub const UNRECORDED: &str = "unrecorded";
 const RECORD_LOCK: &str = "record.lock";
-/// How long a `record` waits for another `record` of the same step.
+/// The run's lock around each read, change and save of its state by `record`.
+const STATE_LOCK: &str = "state.lock";
+/// How long a `record` waits for another `record` of the same step, or of
+/// any step for the run's state.
 const RECORD_LOCK_SECONDS: u64 = 120;
 
-/// The step's record lock, let go when dropped.
+/// A step's record lock or the run's state lock, let go when dropped.
 struct RecordLock {
     path: PathBuf,
     line: String,
 }
 
 impl RecordLock {
-    /// Take `dir`'s record lock, waiting while a live process holds it.
-    fn take(dir: &Path, step: &str) -> Result<Self, String> {
-        let path = dir.join(RECORD_LOCK);
+    /// Take the lock at `path` for `kind` (`record` or `state`), waiting
+    /// while a live process holds it.
+    fn take(path: PathBuf, kind: &str, step: &str) -> Result<Self, String> {
         let line = format!(
-            "{} record {step} {}\n",
+            "{} {kind} {step} {}\n",
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         );
@@ -63,7 +68,7 @@ impl RecordLock {
             if Instant::now() >= deadline {
                 let holder = fs::read_to_string(&path).unwrap_or_default();
                 return Err(format!(
-                    "the record lock {} is held by {}: nothing was recorded",
+                    "the {kind} lock {} is held by {}: nothing more was recorded",
                     path.display(),
                     holder.trim()
                 ));
@@ -93,7 +98,7 @@ enum Stop {
 /// # Errors
 /// Refuses a hand-back that fails its checks, and a move the state refuses.
 pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
-    let _lock = RecordLock::take(dir, step)?;
+    let _lock = RecordLock::take(dir.join(RECORD_LOCK), "record", step)?;
     let file = dir.join("handback.md");
     let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let resolved =
@@ -122,9 +127,6 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
         run,
         dir,
         handback,
-        lists: run.lists(),
-        rows: run.waiting()?,
-        table,
         done,
         effect: None,
         commit: None,
@@ -168,9 +170,6 @@ struct Walk<'a> {
     run: &'a Run,
     dir: &'a Path,
     handback: OwnerHandbackV2,
-    table: StateTable,
-    lists: RunLists,
-    rows: Vec<WaitingRow>,
     /// The step was `done` before this run: its forge steps were made.
     done: bool,
     /// What the closing move of an `already-done` asks of its issue.
@@ -206,9 +205,11 @@ impl Walk<'_> {
         }
         match next {
             Move::Approval => {
+                let _lock = self.state_lock().map_err(Stop::Refused)?;
+                let mut rows = self.run.waiting().map_err(Stop::Refused)?;
                 let row = recording::approval(&self.handback, &utc_now());
                 let added = waiting::add(
-                    &mut self.rows,
+                    &mut rows,
                     row.kind,
                     &row.reference,
                     &row.holds,
@@ -218,7 +219,7 @@ impl Walk<'_> {
                 )
                 .map_err(Stop::Refused)?;
                 write_logs(self.run, &added.logs).map_err(Stop::Refused)?;
-                self.run.save_waiting(&self.rows).map_err(Stop::Refused)
+                self.run.save_waiting(&rows).map_err(Stop::Refused)
             }
             Move::LogWhy(why) => {
                 self.closing_effect()?;
@@ -269,19 +270,45 @@ impl Walk<'_> {
                 self.lines.extend(effect.kept);
                 Ok(())
             }
-            _ => {
-                recording::make(&mut self.table, &mut self.lists, &self.handback, next)
-                    .map_err(Stop::Refused)?;
-                self.run.save_table(&self.table).map_err(Stop::Refused)?;
-                self.run.save_lists(&self.lists).map_err(Stop::Refused)
-            }
+            _ => self
+                .afresh(|table, lists, handback| {
+                    recording::make(table, lists, handback, next).map(|_| ())
+                })
+                .map_err(Stop::Refused),
         }
     }
 
-    /// Check the closing move of an `already-done` before any forge call.
+    /// The run's state lock, held while its state is read, changed and saved.
+    fn state_lock(&self) -> Result<RecordLock, String> {
+        RecordLock::take(
+            self.run.dir.join(STATE_LOCK),
+            "state",
+            &self.handback.owner.step,
+        )
+    }
+
+    /// Under the state lock, read the table and lists as they are now,
+    /// `change` them, and save them at once: what another `record` saved
+    /// meanwhile is kept. Nothing is saved on a fault.
+    fn afresh<T>(
+        &self,
+        change: impl FnOnce(&mut StateTable, &mut RunLists, &OwnerHandbackV2) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _lock = self.state_lock()?;
+        let mut table = self.run.table()?;
+        let mut lists = self.run.lists();
+        let made = change(&mut table, &mut lists, &self.handback)?;
+        self.run.save_table(&table)?;
+        self.run.save_lists(&lists)?;
+        Ok(made)
+    }
+
+    /// Check the closing move of an `already-done` before any forge call,
+    /// from the state as it is now.
     fn closing_effect(&mut self) -> Result<(), Stop> {
+        let table = self.run.table().map_err(Stop::Refused)?;
         self.effect = Some(
-            recording::closing_effect(&self.table, &self.lists, &self.handback)
+            recording::closing_effect(&table, &self.run.lists(), &self.handback)
                 .map_err(Stop::Refused)?,
         );
         Ok(())
@@ -312,9 +339,7 @@ impl Walk<'_> {
     /// session's lines, and the record line.
     fn finish(mut self, record: &RecordLine) -> Verb {
         let owner = self.handback.owner.clone();
-        let lines = recording::finish(&mut self.table, &mut self.lists, &self.handback)?;
-        self.run.save_table(&self.table)?;
-        self.run.save_lists(&self.lists)?;
+        let lines = self.afresh(recording::finish)?;
         mark_handed_back(self.run, self.dir)?;
         let _ = fs::remove_file(self.dir.join("deadline"));
         let _ = fs::remove_file(self.dir.join("fix-round"));

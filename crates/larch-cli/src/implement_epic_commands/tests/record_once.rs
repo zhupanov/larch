@@ -13,6 +13,7 @@ mod record_once_tests {
         forge::{ChangeState, FailureKind, ForgeKind},
         table::{StateTable, Step, StepKind, StepState},
     };
+    use larch_test_support::CallHook;
     use std::{fmt::Write as _, fs, path::PathBuf, time::SystemTime};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -450,6 +451,45 @@ mod record_once_tests {
             a_failed_close(kind);
             a_lost_list_and_an_open_pr(kind);
             a_done_why(kind);
+        }
+    }
+
+    /// A `record` of another step made while an `already-done`'s forge
+    /// steps are under way is kept: each later move reads the state afresh.
+    fn another_record_meanwhile(kind: ForgeKind) {
+        let world = world(kind);
+        let s2 = issue(kind, 2);
+        write(&world, "s3", &form(kind, "s3", "agreed", &[]));
+        write(&world, "s2", &already_done(kind, "nothing to change"));
+        let run = world.run.dir.clone();
+        world.forge.state().before.insert(
+            "set_status".to_owned(),
+            CallHook(Box::new(move || {
+                let s3 = std::thread::spawn(move || lines(record_file(&Run { dir: run }, "s3")))
+                    .join()
+                    .expect("thread");
+                assert_eq!(s3, ["next agreed"]);
+            })),
+        );
+        assert_eq!(
+            lines(record(&world, "s2")),
+            [
+                format!("status {s2} done"),
+                "found a stale doc".to_owned(),
+                "next already-done".to_owned()
+            ]
+        );
+        assert_eq!(row(&world, "s2").state, StepState::Done);
+        assert_eq!(row(&world, "s3").state, StepState::Agreed);
+        assert_eq!(world.run.lists().running, ["s4"]);
+        replays(&world, "s3", "agreed");
+        assert_eq!(row(&world, "s3").state, StepState::Agreed);
+    }
+
+    #[test]
+    fn a_record_of_another_step_meanwhile_is_kept_on_both_forges() {
+        for kind in KINDS {
+            another_record_meanwhile(kind);
         }
     }
 

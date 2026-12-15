@@ -211,6 +211,19 @@ pub struct FakeState {
     /// `watched`, as `read <bool>` or `write <bool>`.
     pub watch: Option<std::path::PathBuf>,
     pub watched: Vec<String>,
+    /// One-shot hooks by operation name, each run as that operation starts,
+    /// before its checks and with the state unlocked: another process acting
+    /// while the call is under way.
+    pub before: BTreeMap<String, CallHook>,
+}
+
+/// A hook [`FakeState::before`] runs once.
+pub struct CallHook(pub Box<dyn FnOnce() + Send>);
+
+impl std::fmt::Debug for CallHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CallHook")
+    }
 }
 
 /// The fake forge.
@@ -346,6 +359,10 @@ impl FakeRunForge {
     }
 
     fn check(&self, operation: &str) -> Result<(), Failure> {
+        let hook = self.state().before.remove(operation);
+        if let Some(CallHook(hook)) = hook {
+            hook();
+        }
         let (denied, failing) = {
             let mut state = self.state();
             if let Some(refusal) = state
