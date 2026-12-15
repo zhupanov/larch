@@ -8,9 +8,9 @@ mod audit_tests {
     use super::super::*;
     use crate::implement_epic::blocks::compose_comments;
     use crate::implement_epic::cost::{
-        AGENTS_HEADER, AgentRow, CheckpointLine, StepFigures, context_line, recorded_late_line,
-        render_agents, render_checkpoints, render_drains, render_rows, render_session,
-        transcript_line,
+        AGENTS_HEADER, AgentRow, CheckpointLine, Skills, StepFigures, context_line,
+        recorded_late_line, render_agents, render_checkpoints, render_drains, render_rows,
+        render_session, transcript_line,
     };
     use crate::implement_epic::found::anomaly_entry;
     use crate::implement_epic::table::{Review, StateTable, Step, StepKind, StepState};
@@ -473,7 +473,10 @@ mod audit_tests {
                 &rows,
                 Some(&driver),
                 &format!("session {session}"),
-                "-",
+                Skills {
+                    session: "-",
+                    loop_driver: "-",
+                },
                 &figures,
                 "gave up s4",
             ),

@@ -19,9 +19,11 @@ mod looping;
 mod record_session;
 mod reports;
 mod reviewers;
+mod round_files;
 mod rows;
 mod scripted;
 mod steps;
+pub mod version;
 mod watching;
 
 pub use rows::RowsArgs;
@@ -74,14 +76,24 @@ pub enum ImplementEpicCommand {
     /// Check a worker hand-back's counts against its file (section 8.2).
     #[command(name = "check-worker")]
     CheckWorker(CheckWorkerArgs),
-    /// Print the next round number of a step directory (section 4.5).
+    /// Print the next round number of a step directory (section 4.5); under
+    /// protocol 2 fetch, then reserve it under the step's round lock.
     Round(RoundArgs),
-    /// Post a final round file on the step's first PR (section 4.5).
+    /// Post a round file on a PR of the step (section 4.5).
     #[command(name = "round-post")]
     RoundPost(RoundPostArgs),
-    /// Restore round files from the step's first PR (section 4.5).
+    /// Restore round files from the step's PRs (section 4.5).
     #[command(name = "round-fetch")]
-    RoundFetch(StepOnlyArgs),
+    RoundFetch(RoundFetchArgs),
+    /// Protocol 2: make one reviewer's file the one comment of it that counts.
+    #[command(name = "round-adopt")]
+    RoundAdopt(RoundAdoptArgs),
+    /// Protocol 2: count the step's review rounds and reserve the next, up to 3.
+    #[command(name = "round-review")]
+    RoundReview(RoundFetchArgs),
+    /// Protocol 2: count the step's review rounds, reserving nothing.
+    #[command(name = "round-count")]
+    RoundCount(RoundFetchArgs),
     /// Make a fresh clone of a step for one agent (#9169).
     Clone(CloneArgs),
     /// Wait for CI on one commit (section 9.1).
@@ -122,8 +134,12 @@ pub enum ImplementEpicCommand {
     Move(MoveArgs),
     /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 14).
     Anomaly(AnomalyArgs),
-    /// Measure an agent's last-request context (section 15).
+    /// Measure an agent's last-request context (section 15); under protocol 2,
+    /// `--step` measures the step's owner and logs the reading (#9170).
     Context(ContextArgs),
+    /// Protocol 2: an owner's foreground `bgjob` wait, with its context
+    /// reading at a job's first wait (#9170).
+    Wait(JobWaitArgs),
     /// Price the session and check the tripwire (section 16).
     Price(PriceArgs),
     /// Write the run's state into the epic and sync its children (section 17).
@@ -385,8 +401,16 @@ pub struct CheckWorkerArgs {
 
 #[derive(Args)]
 pub struct RoundArgs {
-    #[arg(long)]
-    dir: PathBuf,
+    /// A step directory: version 58's form, which reserves nothing.
+    #[arg(long, required_unless_present = "run", conflicts_with_all = ["run", "step", "prs"])]
+    dir: Option<PathBuf>,
+    #[arg(long, requires = "step")]
+    run: Option<PathBuf>,
+    #[arg(long, requires = "run")]
+    step: Option<String>,
+    /// PRs of the step the state does not list yet, comma-separated.
+    #[arg(long, value_delimiter = ',', requires = "run")]
+    prs: Vec<String>,
 }
 
 #[derive(Args)]
@@ -398,8 +422,37 @@ pub struct RoundPostArgs {
     /// The file's name in the step directory.
     #[arg(long)]
     file: String,
+    /// What the file is; protocol 1 needs it, protocol 2 says it from the name.
     #[arg(long)]
-    what: String,
+    what: Option<String>,
+    /// Protocol 2: the PR to post on.
+    #[arg(long)]
+    pr: Option<String>,
+}
+
+#[derive(Args)]
+pub struct RoundFetchArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// Protocol 2: PRs of the step the state does not list yet, comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    prs: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct RoundAdoptArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The PR whose comments settle the file.
+    #[arg(long)]
+    pr: String,
+    /// The reviewer's file's name in the step directory.
+    #[arg(long)]
+    file: String,
 }
 
 #[derive(Args)]
@@ -523,13 +576,32 @@ pub struct AnomalyArgs {
 pub struct ContextArgs {
     #[arg(long)]
     run: PathBuf,
-    #[arg(long)]
-    description: String,
+    /// The agent's description.
+    #[arg(long, required_unless_present = "step", conflicts_with = "step")]
+    description: Option<String>,
+    /// Protocol 2: measure this step's owner, and log the reading as the
+    /// step's `context` note.
+    #[arg(long, conflicts_with = "driver")]
+    step: Option<String>,
     #[arg(long)]
     transcripts: Option<PathBuf>,
     /// Measure against `DRIVER_CONTEXT` instead of `CONTEXT`.
     #[arg(long)]
     driver: bool,
+}
+
+#[derive(Args)]
+pub struct JobWaitArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The step whose owner waits; its directory is the job's tmpdir.
+    #[arg(long)]
+    step: String,
+    /// The `bgjob` job's step name.
+    #[arg(long)]
+    job: String,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -705,9 +777,12 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Deadline(args) => steps::deadline(&args),
         C::Record(args) => steps::record(&args),
         C::CheckWorker(args) => steps::check_worker(&args),
-        C::Round(args) => steps::round(&args.dir),
-        C::RoundPost(args) => steps::round_post(&args),
-        C::RoundFetch(args) => steps::round_fetch(&args),
+        C::Round(args) => round_files::round(&args),
+        C::RoundPost(args) => round_files::round_post(&args),
+        C::RoundFetch(args) => round_files::round_fetch(&args),
+        C::RoundAdopt(args) => round_files::round_adopt(&args),
+        C::RoundReview(args) => round_files::round_review(&args),
+        C::RoundCount(args) => round_files::round_count(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Land(args) => landing::land_verb(&args),
@@ -725,6 +800,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Move(args) => steps::move_out(&args),
         C::Anomaly(args) => steps::anomaly(&args),
         C::Context(args) => watching::context(&args),
+        C::Wait(args) => watching::job_wait(&args),
         C::Price(args) => watching::price(&args),
         C::Checkpoint(args) => checkpoint::checkpoint_verb(&args),
         C::RecordSession(args) => record_session::record_session(&args),

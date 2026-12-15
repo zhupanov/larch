@@ -3,8 +3,8 @@
 
 use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
-    LogArgs, MoveArgs, Outcome, PanelArgs, RoundPostArgs, Run, SetArgs, SplitArgs, StepArgs,
-    StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, SetArgs, SplitArgs,
+    StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
     read_file,
 };
@@ -12,7 +12,7 @@ use larch_core::implement_epic::{
     blocks, brief, chore, draft,
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
-    handback::{WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
+    handback::{Verdict, WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
     ops::{ChildStatus, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, skill_step,
     table::{
@@ -358,9 +358,22 @@ fn fix_round(dir: &Path) -> Option<u32> {
         .ok()
 }
 
-fn start_line(step: &Step, round: u32, fix_round: Option<u32>) -> String {
+fn start_line(step: &Step, round: u32, fix_round: Option<u32>, protocol: u8) -> String {
     let pr = step.mr.first().map_or("-", String::as_str);
     let head = step.head.first().map_or("-", String::as_str);
+    if protocol == 2 {
+        // Protocol 2's owner makes each round's fixes itself.
+        if let Some(fix) = fix_round {
+            return format!(
+                "Agreed at {head}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (merge the default branch in on a conflict)."
+            );
+        }
+        if step.state == StepState::Agreed {
+            return format!(
+                "Agreed at {head}, then red or in conflict: round {round} is next, its fix on those findings first."
+            );
+        }
+    }
     if let Some(fix) = fix_round {
         return format!(
             "Agreed at {head}, then red or in conflict at landing: start a fixer at round {fix} with findings-{fix}.md (merge the default branch in on a conflict)."
@@ -424,6 +437,7 @@ fn builtins(
     description: &str,
     (round, next): (u32, u32),
     context: Option<&str>,
+    protocol: u8,
 ) -> [(&'static str, String); 14] {
     let context_line = context.map_or_else(String::new, |text| {
         format!("\n**Context**: {}", one_line(text))
@@ -459,7 +473,10 @@ fn builtins(
             "note_line",
             format!("**The step's note**: {note}{context_line}"),
         ),
-        ("start_line", start_line(step, next, fix_round(dir))),
+        (
+            "start_line",
+            start_line(step, next, fix_round(dir), protocol),
+        ),
         ("land_line", land_line(run, step)),
     ]
 }
@@ -510,22 +527,14 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
             }
         }
     }
+    let protocol = run.protocol()?;
+    let names = super::file_names(&dir);
     let (number, own_line) = if role == brief::Role::Owner {
-        let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
-        let predecessor = step.state != StepState::Todo;
-        let (number, line) =
-            brief::owner_reason(&log, predecessor, args.why.as_deref(), &utc_now())?;
-        (number, Some(line))
+        owner_number(args, step, &dir, &names, protocol, &template, &mut values)?
     } else {
         (args.number.unwrap_or(1), None)
     };
     let description = brief::description(&args.step, role, number);
-    let names: Vec<String> = fs::read_dir(&dir).map_or_default(|entries| {
-        entries
-            .filter_map(Result::ok)
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect()
-    });
     let next = rounds::next_round(names.iter().map(String::as_str));
     let round = if role.is_worker() {
         args.number.unwrap_or(next)
@@ -539,6 +548,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         &description,
         (round, next),
         context.as_deref(),
+        protocol,
     ) {
         if template.contains(&format!("{{{{{key}}}}}")) {
             let value = match root {
@@ -576,6 +586,135 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         "model opus".to_owned(),
         format!("prompt {}", brief::prompt_line(&path.display().to_string())),
     ]))
+}
+
+/// A new owner's number and its `own` log line, by the run's protocol.
+/// Under protocol 2 a `next-phase` file's start line also fills
+/// `{{start_line}}`, and a `--set start_line` is refused.
+///
+/// # Errors
+/// Refuses a reason the protocol refuses, a `--set start_line` beside a
+/// `next-phase` file, and a `next-phase` file that does not parse.
+fn owner_number(
+    args: &BriefArgs,
+    step: &Step,
+    dir: &Path,
+    names: &[String],
+    protocol: u8,
+    template: &str,
+    values: &mut BTreeMap<String, String>,
+) -> Result<(u32, Option<String>), String> {
+    let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
+    if protocol != 2 {
+        let predecessor = step.state != StepState::Todo;
+        let (number, line) =
+            brief::owner_reason(&log, predecessor, args.why.as_deref(), &utc_now())?;
+        return Ok((number, Some(line)));
+    }
+    let (number, line, start) = owner_v2(step, dir, names, &log, args.why.as_deref())?;
+    if let Some(start) = start {
+        if values.contains_key("start_line") {
+            return Err(format!(
+                "the start line comes from {} under --why more: drop --set start_line",
+                dir.join("next-phase").display()
+            ));
+        }
+        if template.contains("{{start_line}}") {
+            values.insert("start_line".to_owned(), start);
+        }
+    }
+    Ok((number, line))
+}
+
+/// Protocol 2's new owner: its number, its `own` note when it has a reason,
+/// and the start line a `next-phase` file gives it.
+///
+/// # Errors
+/// Refuses a reason that breaks its form, a missing one for an owner with a
+/// predecessor, and a `next-phase` file that does not parse.
+fn owner_v2(
+    step: &Step,
+    dir: &Path,
+    names: &[String],
+    log: &str,
+    why: Option<&str>,
+) -> Result<(u32, Option<String>, Option<String>), String> {
+    let briefs: Vec<(u32, &str)> = names
+        .iter()
+        .filter_map(|name| brief::owner_brief_number(name).map(|n| (n, name.as_str())))
+        .collect();
+    let predecessor =
+        step.state != StepState::Todo || !briefs.is_empty() || brief::logged_work(log);
+    let reason = brief::owner_reason_v2(why, predecessor)?;
+    let numbers: Vec<u32> = briefs.iter().map(|(n, _)| *n).collect();
+    let number = brief::owners_seen(log, &numbers) + 1;
+    let word = reason.as_deref().and_then(|why| why.split(' ').next());
+    let start = next_phase_start(dir, word, &briefs, step)?;
+    let line = reason.map(|reason| {
+        timeline::line(
+            &utc_now(),
+            "note",
+            &timeline::Own { number, reason }.to_string(),
+        )
+    });
+    Ok((number, line, start))
+}
+
+/// Protocol 2: the start line a `next-phase` file gives a new owner started
+/// `--why more`, or `--why stale` when the file is newer than every other
+/// owner's brief in the step directory; `None` without one.
+///
+/// # Errors
+/// Names a `next-phase` file that does not parse.
+fn next_phase_start(
+    dir: &Path,
+    why: Option<&str>,
+    briefs: &[(u32, &str)],
+    step: &Step,
+) -> Result<Option<String>, String> {
+    let path = dir.join("next-phase");
+    let Ok(written) = fs::metadata(&path).and_then(|meta| meta.modified()) else {
+        return Ok(None);
+    };
+    let counts = match why {
+        Some("more") => true,
+        Some("stale") => briefs.iter().all(|(_, name)| {
+            fs::metadata(dir.join(name))
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|brief| written > brief)
+        }),
+        _ => false,
+    };
+    if !counts {
+        return Ok(None);
+    }
+    let next = brief::NextPhase::parse_file(&read_file(&path)?)
+        .map_err(|why| format!("{}: {why}", path.display()))?;
+    Ok(Some(next.start_line(
+        &dir.display().to_string(),
+        &step.mr,
+        &step.head,
+    )))
+}
+
+/// Keep the phase a `more` hand-back names for the step's next owner in
+/// `<step dir>/next-phase` (the phase on line 1, its advice on line 2), and
+/// remove the file for any other hand-back, so no later owner reads a phase
+/// gone by.
+///
+/// # Errors
+/// Names the file that could not be written or removed.
+#[cfg_attr(not(test), allow(dead_code))] // the hand-back leaf (#9172) calls it from `record`
+pub fn keep_next_phase(
+    dir: &Path,
+    verdict: Verdict,
+    next: Option<&brief::NextPhase>,
+) -> Result<(), String> {
+    let path = dir.join("next-phase");
+    match next {
+        Some(next) if verdict == Verdict::More => super::write_atomic(&path, &next.render_file()),
+        _ => larch_adapters::remove_file_if_present(&path),
+    }
 }
 
 pub fn log(args: &LogArgs) -> Verb {
@@ -755,6 +894,7 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     Ok(Outcome::ok(vec!["ok".to_owned()]))
 }
 
+/// `round` as version 58: the next number, reserving nothing.
 pub fn round(dir: &Path) -> Verb {
     let names: Vec<String> = fs::read_dir(dir)
         .map_err(|error| format!("{}: {error}", dir.display()))?
@@ -773,13 +913,18 @@ fn first_pr(run: &Run, step: &str) -> Result<String, String> {
         .ok_or_else(|| format!("step `{step}` has no PR"))
 }
 
+/// `round-post` under protocol 1, as version 58.
 pub fn round_post(args: &RoundPostArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if !rounds::is_round_file_name(&args.file) {
         return Err(format!("`{}` is not a round file name", args.file));
     }
+    let what = args
+        .what
+        .as_deref()
+        .ok_or_else(|| "round-post needs --what under protocol 1".to_owned())?;
     let content = read_file(&run.step_dir(&args.step)?.join(&args.file))?;
-    let body = rounds::compose_comment(&args.step, &args.file, &args.what, &content)?;
+    let body = rounds::compose_comment(&args.step, &args.file, what, &content)?;
     let pr = first_pr(&run, &args.step)?;
     with_forge(&run.epic(), async |forge, _| {
         forge
@@ -790,7 +935,8 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
     })
 }
 
-pub fn round_fetch(args: &StepOnlyArgs) -> Verb {
+/// `round-fetch` under protocol 1, as version 58: the first PR only.
+pub fn round_fetch(args: &RoundFetchArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let pr = first_pr(&run, &args.step)?;
     let dir = run.step_dir(&args.step)?;

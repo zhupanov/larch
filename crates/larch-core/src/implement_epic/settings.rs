@@ -3,7 +3,7 @@
 //! the default, and a malformed value is refused rather than guessed.
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 18] = [
+pub const SETTINGS: [(&str, &str); 21] = [
     ("AGENTS", "12"),
     ("TRIPWIRE", "20"),
     ("TRIPWIRE_STEPS", "3"),
@@ -19,9 +19,12 @@ pub const SETTINGS: [(&str, &str); 18] = [
     ("PROTOCOL", "1"),
     ("LOOP_PID", "-"),
     ("PRICES", "-"),
+    ("ROUND_LOCK_SECONDS", "60"),
     ("REVIEWERS", "-"),
     ("PROBE_SECONDS", "30"),
     ("GRACE_SECONDS", "2"),
+    ("FIXER_CONTEXT", "150000"),
+    ("HANDBACK_CONTEXT", "250000"),
 ];
 
 /// The environment prefix of every setting.
@@ -240,6 +243,50 @@ pub fn reviewers_setting(lookup: impl Fn(&str) -> Option<String>) -> Option<Stri
         .filter(|text| !text.is_empty())
 }
 
+/// Protocol 2's two limits on a step owner's context, in tokens.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ContextTiers {
+    /// From here a fresh fixer makes each later round's fixes.
+    pub fixer: u64,
+    /// From here the owner finishes what is in hand and hands back `more`.
+    pub hand_back: u64,
+}
+
+/// Read `FIXER_CONTEXT` (default 150000) and `HANDBACK_CONTEXT` (default
+/// 250000).
+///
+/// Kept apart from [`Settings`] because only protocol 2 reads them: a
+/// version-58 run's `CONTEXT` never moves them, and a malformed one fails no
+/// protocol-1 verb.
+///
+/// # Errors
+/// Refuses a value that is not a whole number of tokens above 0, and a fixer
+/// limit not below the hand-back limit.
+pub fn context_tiers(lookup: impl Fn(&str) -> Option<String>) -> Result<ContextTiers, String> {
+    let read = |name: &str, default: u64| {
+        lookup(&format!("{ENV_PREFIX}{name}"))
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .map_or(Ok(default), |text| {
+                text.parse::<u64>()
+                    .ok()
+                    .filter(|number| *number > 0)
+                    .ok_or_else(|| format!("{ENV_PREFIX}{name} must be a positive integer"))
+            })
+    };
+    let tiers = ContextTiers {
+        fixer: read("FIXER_CONTEXT", 150_000)?,
+        hand_back: read("HANDBACK_CONTEXT", 250_000)?,
+    };
+    if tiers.fixer >= tiers.hand_back {
+        return Err(format!(
+            "{ENV_PREFIX}FIXER_CONTEXT ({}) must be below {ENV_PREFIX}HANDBACK_CONTEXT ({})",
+            tiers.fixer, tiers.hand_back
+        ));
+    }
+    Ok(tiers)
+}
+
 /// A number of seconds above 0 as a setting gave it, fractions allowed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Seconds {
@@ -289,6 +336,27 @@ pub fn probe_limits(lookup: impl Fn(&str) -> Option<String>) -> Result<ProbeLimi
         probe: read("PROBE_SECONDS", "30")?,
         grace: read("GRACE_SECONDS", "2")?,
     })
+}
+
+/// How long a protocol-2 round command waits for a step's round lock, in
+/// seconds: `ROUND_LOCK_SECONDS`, unset or blank meaning 60; `0` tries once.
+///
+/// Kept apart from [`Settings`] because only the round commands read it.
+///
+/// # Errors
+/// Refuses anything but a number of seconds, 0 or more.
+pub fn round_lock_seconds_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<f64, String> {
+    lookup(&format!("{ENV_PREFIX}ROUND_LOCK_SECONDS"))
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .map_or(Ok(60.0), |text| {
+            text.parse::<f64>()
+                .ok()
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+                .ok_or_else(|| {
+                    format!("{ENV_PREFIX}ROUND_LOCK_SECONDS must be a number of seconds, 0 or more")
+                })
+        })
 }
 
 /// The loop's process from `LOOP_PID`: `None` when unset or blank, so larch
@@ -367,7 +435,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 18);
+        assert_eq!(SETTINGS.len(), 21);
     }
 
     #[test]
@@ -470,6 +538,54 @@ mod tests {
     }
 
     #[test]
+    fn context_tiers_default_and_refuse_a_fixer_limit_not_below_the_hand_back_limit() {
+        assert_eq!(
+            context_tiers(lookup(&[])),
+            Ok(ContextTiers {
+                fixer: 150_000,
+                hand_back: 250_000
+            })
+        );
+        assert_eq!(
+            context_tiers(lookup(&[
+                ("FIXER_CONTEXT", "100000"),
+                ("HANDBACK_CONTEXT", " ")
+            ])),
+            Ok(ContextTiers {
+                fixer: 100_000,
+                hand_back: 250_000
+            })
+        );
+        assert_eq!(
+            context_tiers(lookup(&[("FIXER_CONTEXT", "250000")])),
+            Err(format!(
+                "{ENV_PREFIX}FIXER_CONTEXT (250000) must be below {ENV_PREFIX}HANDBACK_CONTEXT (250000)"
+            ))
+        );
+        for (name, value) in [
+            ("FIXER_CONTEXT", "x"),
+            ("FIXER_CONTEXT", "0"),
+            ("HANDBACK_CONTEXT", "-1"),
+            ("HANDBACK_CONTEXT", "2.5e5"),
+        ] {
+            assert_eq!(
+                context_tiers(lookup(&[(name, value)])),
+                Err(format!("{ENV_PREFIX}{name} must be a positive integer")),
+                "{name}={value}"
+            );
+        }
+        // `CONTEXT` is protocol 1's alone, and no other verb reads the tiers.
+        assert_eq!(
+            context_tiers(lookup(&[("CONTEXT", "90000")])).map(|tiers| tiers.hand_back),
+            Ok(250_000)
+        );
+        assert_eq!(
+            Settings::from_lookup(lookup(&[("FIXER_CONTEXT", "x")])),
+            Ok(Settings::default())
+        );
+    }
+
+    #[test]
     fn loop_pid_setting_takes_a_process_id() {
         assert_eq!(loop_pid_setting(lookup(&[])), Ok(None));
         assert_eq!(loop_pid_setting(lookup(&[("LOOP_PID", " ")])), Ok(None));
@@ -488,6 +604,29 @@ mod tests {
             Settings::from_lookup(lookup(&[("LOOP_PID", "x")])),
             Ok(Settings::default())
         );
+    }
+
+    #[test]
+    fn round_lock_seconds_take_a_number_of_seconds() {
+        assert_eq!(round_lock_seconds_setting(lookup(&[])), Ok(60.0));
+        assert_eq!(
+            round_lock_seconds_setting(lookup(&[("ROUND_LOCK_SECONDS", "0.2")])),
+            Ok(0.2)
+        );
+        assert_eq!(
+            round_lock_seconds_setting(lookup(&[("ROUND_LOCK_SECONDS", "0")])),
+            Ok(0.0)
+        );
+        assert_eq!(
+            round_lock_seconds_setting(lookup(&[("ROUND_LOCK_SECONDS", "100000")])),
+            Ok(100_000.0)
+        );
+        for value in ["x", "-1", "inf", "NaN"] {
+            assert!(
+                round_lock_seconds_setting(lookup(&[("ROUND_LOCK_SECONDS", value)])).is_err(),
+                "{value}"
+            );
+        }
     }
 
     #[test]

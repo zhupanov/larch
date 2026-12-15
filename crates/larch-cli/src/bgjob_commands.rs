@@ -199,19 +199,24 @@ pub fn wait(arguments: &[OsString]) -> ExitCode {
     if requests_help(arguments) {
         return help("usage: bgjob wait --step STEP [--tmpdir PATH] [--max-wait-s SECONDS]");
     }
+    let (output, code) = wait_output(arguments);
+    print!("{output}");
+    ExitCode::from(code)
+}
+
+/// One `bgjob wait` as it prints: its stdout and its exit code.
+pub fn wait_output(arguments: &[OsString]) -> (String, u8) {
+    let failed = |detail: &str| (format!("BGJOB_ERROR={detail}\n"), 2);
     let parsed = match parse_wait(arguments) {
         Ok(parsed) => parsed,
-        Err(token) => return error(token),
+        Err(token) => return failed(token),
     };
     if parsed.max_wait_s > BGJOB_WAIT_MAX_CHUNK_S {
-        return error(&format!("max-wait-too-large MAX={BGJOB_WAIT_MAX_CHUNK_S}"));
+        return failed(&format!("max-wait-too-large MAX={BGJOB_WAIT_MAX_CHUNK_S}"));
     }
     match wait_once(&parsed) {
-        Ok(output) => {
-            print!("{output}");
-            ExitCode::SUCCESS
-        }
-        Err(message) => error(&message),
+        Ok(output) => (output, 0),
+        Err(message) => failed(&message),
     }
 }
 

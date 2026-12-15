@@ -6,8 +6,10 @@ use super::{
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
     locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
+    looping::loop_skill,
     read_file,
     steps::{add_question, epic_and_children, park, post_comment_once, step_op},
+    version::Identity,
     watching::{
         EXIT_TRIPWIRE, EXIT_UNPRICED, SessionCosts, driver_transcript, pricing, run_transcript,
         session_costs, trip_inputs,
@@ -17,7 +19,7 @@ use larch_core::implement_epic::{
     bindings::transcript_id,
     blocks::{self, DurableState},
     cost::{
-        CheckpointLine, Pricing, StepFigures, agent_id, check_note, context_line, dollars4,
+        CheckpointLine, Pricing, Skills, StepFigures, agent_id, check_note, context_line, dollars4,
         measure, prices_read_line, render_agents, render_checkpoints, render_drains, render_rows,
         render_session, thin, transcript_line, tripwire,
     },
@@ -181,7 +183,11 @@ async fn compose_body(
         changes.insert(0, "first checkpoint".to_owned());
     }
     let mut updated = blocks::write_block(&base, "plan", Some(&blocks::render_plan(&rows)))?;
-    let mut content = blocks::render_state_for(&state, protocol);
+    let mut content = if protocol == 2 {
+        blocks::render_state_written(&state, &Identity::running().version)
+    } else {
+        blocks::render_state_for(&state, protocol)
+    };
     if let Some(line) = writer {
         content = format!("{line}\n{content}");
     }
@@ -458,7 +464,11 @@ fn protocol_two_text(
 ) -> (String, Option<String>) {
     let (session, key) = run.session();
     let rows = &found.rows;
-    let mut tagged = vec![context_line(&point.context.to_string(), over)];
+    let identity = Identity::running();
+    let mut tagged = vec![
+        context_line(&point.context.to_string(), over),
+        identity.line(),
+    ];
     let binding = protocol_two_costs(run, &key, rows, pricing, &found.dir, &mut tagged);
     tagged.extend(lines.iter().skip(1).cloned());
     let mut points: Vec<CheckpointLine> = run
@@ -479,7 +489,10 @@ fn protocol_two_text(
             rows,
             found.driver.as_ref(),
             &format!("session {session}"),
-            "-",
+            Skills {
+                session: &identity.version,
+                loop_driver: &loop_skill(&run.dir, &run.epic()),
+            },
             &StepFigures::from_trip(lines),
             note.unwrap_or("-"),
         ),

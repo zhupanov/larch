@@ -308,7 +308,8 @@ mod prices_tests {
             let measure = |context_tokens: u64| {
                 lines(context(&ContextArgs {
                     run: world.run.dir.clone(),
-                    description: "session 1".to_owned(),
+                    description: Some("session 1".to_owned()),
+                    step: None,
                     transcripts: Some(at_context(&world, context_tokens)),
                     driver: true,
                 }))

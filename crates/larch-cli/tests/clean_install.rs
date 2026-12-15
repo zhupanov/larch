@@ -1571,6 +1571,21 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "round-fetch",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-round-adopt",
+        "implement-epic",
+        "round-adopt",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-round-review",
+        "implement-epic",
+        "round-review",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-round-count",
+        "implement-epic",
+        "round-count",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-clone",
         "implement-epic",
         "clone",
@@ -1664,6 +1679,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-context",
         "implement-epic",
         "context",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-wait",
+        "implement-epic",
+        "wait",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-price",

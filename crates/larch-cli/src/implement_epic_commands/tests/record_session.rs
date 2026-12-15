@@ -11,7 +11,7 @@ mod record_session_tests {
         bindings::Binding,
         blocks::{comment_marker, compose_comments},
         cost::{
-            CheckpointLine, SESSION_HEADER, StepFigures, render_agents, render_checkpoints,
+            CheckpointLine, SESSION_HEADER, Skills, StepFigures, render_agents, render_checkpoints,
             render_session,
         },
         forge::{Comment, ForgeKind},
@@ -81,13 +81,25 @@ mod record_session_tests {
         block_on(world.dyn_forge().post_comment(epic, body)).expect("comment");
     }
 
-    /// What the session's last checkpoint recorded: its row (skill and step
-    /// figures), one checkpoint line, its context and tripwire lines.
+    /// What the session's last checkpoint recorded: its rows (skills and step
+    /// figures), one checkpoint line, its context, skill and tripwire lines.
     fn earlier_costs(world: &World, epic: &str) {
         let figures = StepFigures(["2", "1.5000", "3", "1.0000", "0", "-"].map(str::to_owned));
         let text = [
             render_agents(KEY, 1, &[], None),
-            render_session(KEY, 1, &[], None, "session 1", "skill-v1", &figures, "old"),
+            render_session(
+                KEY,
+                1,
+                &[],
+                None,
+                "session 1",
+                Skills {
+                    session: "skill-v1",
+                    loop_driver: "58.0.0",
+                },
+                &figures,
+                "old",
+            ),
             render_checkpoints(
                 &format!("{KEY}.1"),
                 &[CheckpointLine {
@@ -99,6 +111,7 @@ mod record_session_tests {
                 }],
             ),
             "context 1000 ok\n".to_owned(),
+            "skill 58.1.0 - -\n".to_owned(),
             "tripwire 20.00 ok\n".to_owned(),
         ]
         .join("\n");
@@ -186,8 +199,20 @@ mod record_session_tests {
                 )),
                 "{costs}"
             );
+            let driver_skill = costs
+                .lines()
+                .find(|line| {
+                    line.starts_with(&format!("{KEY}\t")) && line.ends_with("\tloop driver")
+                })
+                .and_then(|line| line.split('\t').nth(3));
+            assert_eq!(
+                driver_skill,
+                Some("58.0.0"),
+                "the loop driver's skill kept: {costs}"
+            );
             for line in [
                 "\ncontext 1000 ok\n",
+                "\nskill 58.1.0 - -\n",
                 "\ntripwire 20.00 ok\n",
                 "\nrecorded-late 20",
             ] {
