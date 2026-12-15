@@ -132,6 +132,8 @@ pub enum CiVerdict {
     Red,
     Manual,
     None,
+    /// Protocol 2: the change conflicts with its target, so no CI comes.
+    Conflict,
 }
 
 impl CiVerdict {
@@ -142,8 +144,16 @@ impl CiVerdict {
             Self::Red => "red",
             Self::Manual => "manual",
             Self::None => "none",
+            Self::Conflict => "conflict",
         }
     }
+}
+
+/// The line a protocol-2 wait ends with when the change at `url` conflicts
+/// with its target.
+#[must_use]
+pub fn conflict_line(url: &str) -> String {
+    format!("{} {url}", CiVerdict::Conflict.as_str())
 }
 
 /// What one look at the checks decided.
@@ -667,6 +677,7 @@ mod tests {
         assert_eq!(Conclusion::parse("odd"), None);
         assert_eq!(Conclusion::Cancelled.as_str(), "cancelled");
         assert_eq!(CiVerdict::Manual.as_str(), "manual");
+        assert_eq!(conflict_line("U"), "conflict U");
         assert_eq!(wall_seconds(&[]), 0);
     }
 
