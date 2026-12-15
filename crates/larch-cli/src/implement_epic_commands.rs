@@ -12,6 +12,7 @@ mod bindings;
 mod checkpoint;
 mod cleaning;
 mod clone;
+mod finding;
 mod gating;
 mod landing;
 mod locks;
@@ -501,14 +502,14 @@ pub struct WatchArgs {
     transcripts: Option<PathBuf>,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct FoundArgs {
     #[arg(long)]
     run: PathBuf,
     /// bug, work, or person.
     #[arg(long)]
     kind: String,
-    /// The step it was found in.
+    /// The step it was found in; under protocol 2 also `-` for none.
     #[arg(long)]
     step: String,
     #[arg(long)]
@@ -517,9 +518,30 @@ pub struct FoundArgs {
     title: String,
     #[arg(long)]
     body_file: PathBuf,
-    /// The merged step it is a bug of.
+    /// The merged step it is a bug of (protocol 1).
     #[arg(long)]
     bug_of: Option<String>,
+    /// Protocol 2, required: the merged step it is a bug of, or `none`.
+    #[arg(long)]
+    against: Option<String>,
+    /// Protocol 2: labels for a new issue, comma-separated (`bug` is added
+    /// once for a bug).
+    #[arg(long)]
+    labels: Option<String>,
+    /// Protocol 2: the new step's name, else `b<n>`, `w<n>` or `p<n>`.
+    #[arg(long)]
+    name: Option<String>,
+    /// Protocol 2: the new step's `blocked_by`, comma-separated steps, each
+    /// may be `<step>:agreed`.
+    #[arg(long)]
+    blocked_by: Option<String>,
+    /// Protocol 2: the new step's `merge_after`, as `--blocked-by`.
+    #[arg(long)]
+    merge_after: Option<String>,
+    /// Protocol 2: comment on this issue number of `--project`, open and with
+    /// exactly `--title`; no title search is made.
+    #[arg(long)]
+    issue: Option<u64>,
     /// Steps a person step holds.
     #[arg(long)]
     holds: Option<String>,

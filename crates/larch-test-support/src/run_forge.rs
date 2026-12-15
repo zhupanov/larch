@@ -7,7 +7,9 @@
 //! lives in its status widget. Scripts queue answers (CI snapshots, update,
 //! rebase, and merge results, merge statuses, approvals), and every mutation
 //! is logged in `calls`. Reads named in `failing` fail as a forge outage (a
-//! 502) would, and those in `fail_times` fail that many times first. A GitLab
+//! 502) would, and those in `fail_times` fail that many times first; any
+//! operation that checks its name can be scripted to refuse with a failure
+//! of any kind (`script_refusal`). A GitLab
 //! merge request's head pipeline, its commit's parents, the CI configuration
 //! and pipeline starts are scripted too; on GitHub the gating CI is the checks
 //! on the head. Comparisons, merge bases, blob ids, and raw contents are
@@ -173,6 +175,10 @@ pub struct FakeState {
     pub failing: BTreeSet<String>,
     /// Operation names that fail as a 502 this many more times.
     pub fail_times: BTreeMap<String, u32>,
+    /// Scripted refusals per operation name, of any kind (a child limit, a
+    /// timeout, a refusal whose text names a limit): each call pops one
+    /// before anything else is checked.
+    pub refusals: BTreeMap<String, VecDeque<Failure>>,
     /// GitLab pipelines by id.
     pub pipelines: BTreeMap<String, FakePipeline>,
     /// A merge request's head pipeline id, by change.
@@ -328,9 +334,25 @@ impl FakeRunForge {
             .insert(format!("{project}@{sha}"), snapshots.into());
     }
 
+    /// Refuse the next call of `operation` with a failure of `kind`.
+    pub fn script_refusal(&self, operation: &str, kind: FailureKind, detail: &str) {
+        self.state()
+            .refusals
+            .entry(operation.to_owned())
+            .or_default()
+            .push_back(Failure::new(kind, detail));
+    }
+
     fn check(&self, operation: &str) -> Result<(), Failure> {
         let (denied, failing) = {
             let mut state = self.state();
+            if let Some(refusal) = state
+                .refusals
+                .get_mut(operation)
+                .and_then(VecDeque::pop_front)
+            {
+                return Err(refusal);
+            }
             let counted = state.fail_times.get_mut(operation).is_some_and(|left| {
                 let fails = *left > 0;
                 *left = left.saturating_sub(1);
