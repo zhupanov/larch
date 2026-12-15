@@ -11,7 +11,9 @@ use super::super::{
     table::{StateTable, StepState, is_change_ref, is_sha},
     timeline::Risk,
 };
-use super::{OwnerHandback, Recorded, Verdict, check_landing, record_with, refs, split_keys};
+use super::{
+    OwnerHandback, Recorded, Verdict, check_landing, record_with, refs, split_keys, step_verdict,
+};
 
 /// The escalation kinds a protocol-2 owner may raise: no review item leaves
 /// the step, so `disputed` is not one of them.
@@ -232,14 +234,7 @@ fn optional_text(key: &str, value: &str) -> Result<Option<String>, String> {
 pub fn parse_owner_v2(text: &str, step: &str) -> Result<OwnerHandbackV2, String> {
     let (single, mut repeated) = split_keys(text, &SINGLE_KEYS, &REPEATED_KEYS)?;
     let get = |key: &str| single.get(key).map_or("", String::as_str);
-    if get("step") != step {
-        return Err(format!(
-            "the hand-back is for step `{}`, not `{step}`",
-            get("step")
-        ));
-    }
-    let verdict = Verdict::parse(get("verdict"))
-        .ok_or_else(|| format!("unknown verdict `{}`", get("verdict")))?;
+    let verdict = step_verdict(get("step"), get("verdict"), step)?;
     let escalate = repeated.remove("escalate").unwrap_or_default();
     for item in &escalate {
         match item.split_whitespace().next().unwrap_or("") {

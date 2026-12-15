@@ -174,6 +174,14 @@ fn optional_number(value: &str, key: &str) -> Result<Option<u32>, String> {
     }
 }
 
+/// Check a hand-back's `step` names `step` and parse its `verdict`.
+fn step_verdict(named: &str, verdict: &str, step: &str) -> Result<Verdict, String> {
+    if named != step {
+        return Err(format!("the hand-back is for step `{named}`, not `{step}`"));
+    }
+    Verdict::parse(verdict).ok_or_else(|| format!("unknown verdict `{verdict}`"))
+}
+
 /// Parse and validate an owner hand-back for `step`.
 ///
 /// # Errors
@@ -181,14 +189,7 @@ fn optional_number(value: &str, key: &str) -> Result<Option<u32>, String> {
 pub fn parse_owner(text: &str, step: &str) -> Result<OwnerHandback, String> {
     let (single, escalate, found) = key_values(text)?;
     let get = |key: &str| single.get(key).map_or("", String::as_str);
-    if get("step") != step {
-        return Err(format!(
-            "the hand-back is for step `{}`, not `{step}`",
-            get("step")
-        ));
-    }
-    let verdict = Verdict::parse(get("verdict"))
-        .ok_or_else(|| format!("unknown verdict `{}`", get("verdict")))?;
+    let verdict = step_verdict(get("step"), get("verdict"), step)?;
     for item in &escalate {
         let kind = item.split_whitespace().next().unwrap_or("");
         if !ESCALATION_KINDS.contains(&kind) {
