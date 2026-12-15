@@ -14,6 +14,7 @@ mod cleaning;
 mod clone;
 mod gating;
 mod landing;
+mod locks;
 mod looping;
 mod rows;
 mod scripted;

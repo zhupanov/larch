@@ -1066,13 +1066,12 @@ impl GitHubRunForge<'_> {
             }
             Err(error) => return Err(failure(FailureKind::Other, error.to_string())),
         };
-        match owner
-            .apply(self.cancellation, &AUTHORIZATION, &request)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(error) => Err(failure(FailureKind::Rejected, error.to_string())),
-        }
+        larch_core::implement_epic::forge::body_write_outcome(owner.apply(
+            self.cancellation,
+            &AUTHORIZATION,
+            &request,
+        ))
+        .await
     }
 
     async fn epic_children(&self, epic: &str) -> Result<Vec<Issue>, Failure> {
