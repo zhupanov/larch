@@ -498,6 +498,9 @@ pub struct CheckpointArgs {
     /// The epic closed: drop the continuation block.
     #[arg(long)]
     epic_closed: bool,
+    /// Protocol 2: one line for the session row's note (no tab, no `|`).
+    #[arg(long)]
+    note: Option<String>,
 }
 
 #[derive(Args)]

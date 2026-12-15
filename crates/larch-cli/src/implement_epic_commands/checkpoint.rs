@@ -17,8 +17,9 @@ use larch_core::implement_epic::{
     bindings::transcript_id,
     blocks::{self, DurableState},
     cost::{
-        Pricing, agent_id, context_line, measure, prices_read_line, render_agents, render_rows,
-        transcript_line, tripwire,
+        CheckpointLine, Pricing, StepFigures, agent_id, check_note, context_line, dollars4,
+        measure, prices_read_line, render_agents, render_checkpoints, render_drains, render_rows,
+        render_session, thin, transcript_line, tripwire,
     },
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
@@ -260,8 +261,10 @@ fn costs(
     settings: &Settings,
     transcripts: Option<&std::path::Path>,
     late: bool,
+    note: Option<&str>,
 ) -> (String, Vec<String>, u8) {
     let (session, key) = run.session();
+    let two = run.protocol() == Ok(2);
     let mut exit = 0;
     let priced = pricing(run, settings).and_then(|pricing| {
         session_costs(run, transcripts, &pricing).map(|found| (found, pricing))
@@ -300,8 +303,13 @@ fn costs(
     let tokens = words.next().unwrap_or("0");
     let requests = words.next().unwrap_or("0");
     let over = verdict == "hand-back";
-    if over {
-        let _ = run.write("draining", "\n");
+    if over && !(two && run.exists("draining")) {
+        let record = if two {
+            format!("{}\t{tokens}\n", utc_now())
+        } else {
+            "\n".to_owned()
+        };
+        let _ = run.write("draining", &record);
     }
     lines.insert(
         0,
@@ -319,6 +327,48 @@ fn costs(
         .max()
         .unwrap_or_default();
     let finished = larch_core::implement_epic::table::parse_list(&run.read("finished")).len();
+    if two {
+        let mut tagged = vec![context_line(tokens, over)];
+        let binding = protocol_two_costs(run, &key, &rows, &pricing, &dir, &mut tagged);
+        tagged.extend(lines.iter().skip(1).cloned());
+        let point = CheckpointLine {
+            time: larch_core::implement_epic::parse_utc(&last)
+                .map_or_else(utc_now, larch_core::implement_epic::utc_seconds),
+            requests: requests.parse().unwrap_or(0),
+            context: tokens.parse().unwrap_or(0),
+            dollars: dollars4(spent),
+            finished,
+        };
+        let mut points: Vec<CheckpointLine> = run
+            .read("checkpoint-lines")
+            .lines()
+            .filter_map(CheckpointLine::parse)
+            .collect();
+        points.push(point);
+        let points = thin(&points);
+        let stored: String = points.iter().map(|point| point.render() + "\n").collect();
+        let _ = run.write("checkpoint-lines", &stored);
+        let figures = StepFigures::from_trip(&lines);
+        let named = format!("{key}.{session}");
+        let mut parts = vec![
+            render_agents(&key, session, &rows, driver.as_ref()),
+            render_session(
+                &key,
+                session,
+                &rows,
+                driver.as_ref(),
+                &description,
+                "-",
+                &figures,
+                note.unwrap_or("-"),
+            ),
+            render_checkpoints(&named, &points),
+        ];
+        parts.extend(render_drains(&named, &run.read("draining")));
+        parts.extend(tagged.into_iter().map(|line| line + "\n"));
+        lines.extend(binding);
+        return (parts.join("\n"), lines, exit);
+    }
     let driver_line = format!(
         "driver {last} {requests} {tokens} {} {finished}",
         larch_core::implement_epic::settings::dollars(larch_core::implement_epic::cost::cents(
@@ -348,34 +398,19 @@ fn costs(
     // `/audit-implement-epic` can tell a drain or a tripped tripwire later.
     let mut tagged = history;
     tagged.push(context_line(tokens, over));
-    let two = run.protocol() == Ok(2);
-    let binding = if two {
-        protocol_two_costs(run, &key, &rows, &pricing, &dir, &mut tagged)
-    } else {
-        None
-    };
     tagged.extend(lines.iter().skip(1).cloned());
-    let costs_text = render_costs(two, &key, session, &rows, driver.as_ref(), tagged);
-    lines.extend(binding);
+    let costs_text = render_rows_text(&key, session, &rows, driver.as_ref(), tagged);
     (costs_text, lines, exit)
 }
 
-/// The costs comment's text. Protocol 1: version 58's rows, then a line
-/// each. Protocol 2: parts separated by one blank line, the agents table
-/// first, then each tagged line a part of its own.
-fn render_costs(
-    two: bool,
+/// Protocol 1's costs comment: version 58's rows, then a line each.
+fn render_rows_text(
     key: &str,
     session: u32,
     rows: &[larch_core::implement_epic::cost::AgentRow],
     driver: Option<&larch_core::implement_epic::cost::AgentRow>,
     tagged: Vec<String>,
 ) -> String {
-    if two {
-        let mut parts = vec![render_agents(key, session, rows, driver)];
-        parts.extend(tagged.into_iter().map(|line| line + "\n"));
-        return parts.join("\n");
-    }
     let mut text = render_rows(key, session, rows, driver);
     for line in tagged {
         text.push_str(&line);
@@ -555,7 +590,16 @@ pub async fn checkpoint(
     late: bool,
     epic_closed: bool,
 ) -> Result<Outcome, String> {
-    checkpoint_with(forge, &Pace::real(), run, transcripts, late, epic_closed).await
+    checkpoint_with(
+        forge,
+        &Pace::real(),
+        run,
+        transcripts,
+        late,
+        epic_closed,
+        None,
+    )
+    .await
 }
 
 /// Run one checkpoint (section 17), waiting for the epic's write lock on
@@ -571,11 +615,21 @@ pub async fn checkpoint_with(
     transcripts: Option<&std::path::Path>,
     late: bool,
     epic_closed: bool,
+    note: Option<&str>,
 ) -> Result<Outcome, String> {
+    if let Some(note) = note {
+        check_note(note)?;
+    }
+    if late && run.protocol()? == 2 {
+        return Err(
+            "checkpoint --late is protocol 1's: record a session that ended without its last checkpoint with `larch implement-epic record-session`"
+                .to_owned(),
+        );
+    }
     let settings = Run::settings()?;
     let epic = run.epic();
     let (_, key) = run.session();
-    let (costs_text, price_lines, mut exit) = costs(run, &settings, transcripts, late);
+    let (costs_text, price_lines, mut exit) = costs(run, &settings, transcripts, late, note);
     let (changes, notes) = if run.protocol()? == 2 {
         write_locked(forge, pace, run, &settings, epic_closed).await?
     } else {
@@ -693,6 +747,7 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
             args.transcripts.as_deref(),
             args.late,
             args.epic_closed,
+            args.note.as_deref(),
         )
         .await
     })

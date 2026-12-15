@@ -8,12 +8,13 @@ mod prices_tests {
     use crate::audit_implement_epic_commands::{CollectArgs, collect};
     use crate::implement_epic_commands::{
         PriceArgs,
-        checkpoint::checkpoint,
+        binding::Pace,
+        checkpoint::{checkpoint, checkpoint_with},
         watching::{EXIT_UNPRICED, price, price_table},
     };
     use larch_core::implement_epic::{
         blocks,
-        cost::{AGENTS_HEADER, ROWS_HEADER, prices::Billing},
+        cost::{AGENTS_HEADER, CHECKPOINTS_HEADER, ROWS_HEADER, SESSION_HEADER, prices::Billing},
         forge::ForgeKind,
         settings::Settings,
         table::{StateTable, Step, StepKind},
@@ -143,6 +144,67 @@ mod prices_tests {
             protocol_two_costs(ForgeKind::GitHub),
             protocol_two_costs(ForgeKind::GitLab)
         );
+    }
+
+    fn noted(world: &World, dir: &Path, late: bool, note: Option<&str>) -> Result<u8, String> {
+        block_on(checkpoint_with(
+            world.dyn_forge(),
+            &Pace::fake(0),
+            &world.run,
+            Some(dir),
+            late,
+            false,
+            note,
+        ))
+        .map(|outcome| outcome.code)
+    }
+
+    /// Protocol 2 (#9152): the session table carries the note, a checkpoint
+    /// line is added, a bad note or `--late` is refused with nothing written.
+    #[test]
+    fn protocol_two_session_row_and_note_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, Some(2));
+            let dir = transcripts(&world, "claude-haiku-5-5");
+            for bad in ["a|b", "a\tb", "a\nb"] {
+                assert!(noted(&world, &dir, false, Some(bad)).is_err());
+            }
+            let late = noted(&world, &dir, true, None).expect_err("late refused");
+            assert!(late.contains("record-session"), "{late}");
+            assert_eq!(costs_comment(&world, n.epic), None);
+            assert_eq!(noted(&world, &dir, false, Some("gave up s4")), Ok(0));
+            let costs = costs_comment(&world, n.epic).expect("costs comment");
+            assert!(
+                costs.contains(&format!("\ntable session\n{SESSION_HEADER}\n")),
+                "{costs}"
+            );
+            let row = |costs: &str, key_end: &str| {
+                costs
+                    .lines()
+                    .find(|line| {
+                        line.split('\t')
+                            .next()
+                            .is_some_and(|key| key.ends_with(key_end))
+                    })
+                    .map(str::to_owned)
+            };
+            let session = row(&costs, ".1").expect("the session row");
+            assert!(session.ends_with("\tgave up s4"), "{session}");
+            assert!(session.contains("\t2.5500\t0.0000\t2.5500\t"), "{session}");
+            assert!(
+                costs.contains(&format!("\ntable checkpoints\n{CHECKPOINTS_HEADER}\n")),
+                "{costs}"
+            );
+            assert!(
+                costs.contains("\t2026-01-01T00:01:00Z\t1\t100001\t2.5500\t0\n"),
+                "{costs}"
+            );
+            assert!(!costs.contains("table drains"), "{costs}");
+            assert_eq!(noted(&world, &dir, false, None), Ok(0));
+            let costs = costs_comment(&world, n.epic).expect("costs comment");
+            assert!(row(&costs, ".1").expect("row").ends_with("\t-"), "{costs}");
+        }
     }
 
     #[test]

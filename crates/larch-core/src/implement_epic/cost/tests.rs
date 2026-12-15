@@ -643,3 +643,142 @@ mod agent_rows_tests {
         assert_eq!((read.starts, read.notices), (2, 0));
     }
 }
+
+#[cfg(test)]
+mod session_tests {
+    use super::super::*;
+
+    fn priced(description: &str, cost: u128, requests: usize, first: &str, last: &str) -> AgentRow {
+        AgentRow {
+            id: format!("agent-{description}"),
+            description: description.to_owned(),
+            requests,
+            over: 1,
+            rewrites: 2,
+            first: first.to_owned(),
+            last: last.to_owned(),
+            cost,
+            ..AgentRow::default()
+        }
+    }
+
+    fn point(time: &str) -> CheckpointLine {
+        CheckpointLine {
+            time: time.to_owned(),
+            requests: 1,
+            context: 2,
+            dollars: "0.0000".to_owned(),
+            finished: 0,
+        }
+    }
+
+    #[test]
+    fn session_row_sums_its_agents() {
+        let unit = 1_000_000_000_000 / 10_000;
+        let rows = [
+            priced(
+                "session 3",
+                5 * unit,
+                4,
+                "2026-12-15T10:00:01.5Z",
+                "2026-12-15T10:30:00Z",
+            ),
+            priced(
+                "own 9152",
+                7 * unit,
+                3,
+                "2026-12-15T10:05:00Z",
+                "2026-12-15T10:40:00Z",
+            ),
+            priced(
+                "own 9153",
+                11 * unit,
+                2,
+                "2026-12-15T09:59:00Z",
+                "2026-12-15T10:20:00Z",
+            ),
+        ];
+        let driver = priced(
+            "loop",
+            3 * unit,
+            9,
+            "2026-12-15T09:00:00Z",
+            "2026-12-15T11:00:00Z",
+        );
+        let trip = vec![
+            "finished 2 1.50".to_owned(),
+            "started 3 -".to_owned(),
+            "skills 0 0.00".to_owned(),
+        ];
+        let figures = StepFigures::from_trip(&trip);
+        let text = render_session(
+            "K",
+            3,
+            &rows,
+            Some(&driver),
+            "session 3",
+            "-",
+            &figures,
+            "gave up s4",
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], SESSION_TABLE);
+        assert_eq!(lines[1], SESSION_HEADER);
+        assert_eq!(
+            lines[2],
+            "K.3\t2026-12-15T09:59:00Z\t2026-12-15T10:40:00Z\t-\t9\t3\t6\t0.0005\t0.0018\t0.0023\t2\t1.50\t3\t-\t0\t0.00\tgave up s4"
+        );
+        assert_eq!(
+            lines[3],
+            "K\t2026-12-15T09:00:00Z\t2026-12-15T11:00:00Z\t-\t9\t1\t2\t0.0003\t0.0000\t0.0003\t-\t-\t-\t-\t-\t-\tloop driver"
+        );
+    }
+
+    #[test]
+    fn thinning_follows_line_time() {
+        let times = ["10:00", "10:04", "10:11", "10:15", "10:30", "10:31"];
+        let lines: Vec<CheckpointLine> = times
+            .iter()
+            .map(|time| point(&format!("2026-12-15T{time}:00Z")))
+            .collect();
+        let mut kept = Vec::new();
+        for line in &lines {
+            kept.push(line.clone());
+            kept = thin(&kept);
+        }
+        let times: Vec<&str> = kept.iter().map(|line| &line.time[11..16]).collect();
+        assert_eq!(times, ["10:00", "10:11", "10:30", "10:31"]);
+        assert_eq!(thin(&lines), kept);
+        let mut same = point("2026-12-15T10:00:00Z");
+        same.requests = 9;
+        assert_eq!(thin(&[point("2026-12-15T10:00:00Z"), same.clone()]), [same]);
+    }
+
+    #[test]
+    fn notes_are_one_plain_line() {
+        assert!(check_note("a|b").is_err());
+        assert!(check_note("a\tb").is_err());
+        assert!(check_note("a\nb").is_err());
+        assert!(check_note("gave up s4").is_ok());
+    }
+
+    #[test]
+    fn drains_need_a_full_record() {
+        assert_eq!(render_drains("K.1", "\n"), None);
+        assert_eq!(render_drains("K.1", ""), None);
+        assert_eq!(
+            render_drains("K.1", "2026-12-15T10:00:00Z\t210000\n").as_deref(),
+            Some("table drains\nsession\ttime\tcontext\nK.1\t2026-12-15T10:00:00Z\t210000\n")
+        );
+    }
+
+    #[test]
+    fn checkpoint_lines_round_trip() {
+        let line = point("2026-12-15T10:00:00Z");
+        assert_eq!(CheckpointLine::parse(&line.render()), Some(line));
+        assert_eq!(
+            render_checkpoints("K.1", &[point("2026-12-15T10:00:00Z")]),
+            "table checkpoints\nsession\ttime\trequests\tcontext\tdollars\tfinished\nK.1\t2026-12-15T10:00:00Z\t1\t2\t0.0000\t0\n"
+        );
+    }
+}
