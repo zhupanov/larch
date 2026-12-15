@@ -990,13 +990,15 @@ mod loop_ledger_tests {
                 assert_eq!(answer(&looped, reference, "x"), Err(why.to_owned()));
             }
             assert!(answer(&looped, "q1", " \n").is_err());
+            assert_eq!(listing(&looped.dir()), before);
             // Answered under the same heading by hand, not in `answered.tsv`.
             fs::write(looped.dir().join("answered.tsv"), "").expect("emptied");
+            let emptied = listing(&looped.dir());
             assert_eq!(
                 answer(&looped, "q1", "x"),
                 Err("q1 is answered already".to_owned())
             );
-            assert_eq!(listing(&looped.dir()).len(), before.len());
+            assert_eq!(listing(&looped.dir()), emptied);
             fs::remove_file(looped.dir().join("answers.md")).expect("answers");
             let lock = looped.dir().join("ledger.lock");
             fs::write(&lock, format!("{} another writer\n", std::process::id())).expect("lock");
