@@ -314,12 +314,14 @@ impl TokioProcessRunner {
                 return Err(error);
             }
         };
+        // Reap before draining, so a left-behind process that holds a pipe
+        // cannot keep the call open; the capture tasks keep what it wrote.
+        if interrupted.is_none() && request.reaps_group_on_exit() {
+            reap_left_behind(&mut child, request.shutdown_grace()).await;
+        }
         let (finished, cut_off) = finish_streams(&mut child, streams, &request, deadline).await;
         if cut_off {
             interrupted = interrupted.or(Some(ProcessErrorKind::TimedOut));
-        }
-        if interrupted.is_none() && request.reaps_group_on_exit() {
-            reap_left_behind(&mut child, request.shutdown_grace()).await;
         }
         let captured_pair = match finished {
             Ok(captured) => captured,

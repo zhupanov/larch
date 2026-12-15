@@ -206,6 +206,26 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answe
 }
 
 #[test]
+fn a_left_behind_child_that_holds_a_pipe_never_times_out_an_answer() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    // A TERM-deaf child that keeps the CLI's standard output and error open.
+    let body = format!(
+        r#"if [ "$2" = create-chat ]; then echo '{CHAT}'; exit 0; fi
+sh -c 'trap "" TERM; sleep 30' </dev/null &
+echo $! > {left}
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"{CHAT}"}}'"#,
+        left = dir.join("left.pid").display(),
+    );
+    fake(&dir.join("bin"), "cursor", &body);
+    let (result, elapsed) = call(&dir, Cli::Cursor, &limits("30", "0.2"), &Cancellation::new());
+    assert_eq!(result.outcome, Outcome::Answered, "{result:?}");
+    assert_eq!(result.answer, "the answer");
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    assert!(wait_gone(&dir.join("left.pid")), "the left-behind child lives");
+}
+
+#[test]
 fn cursor_create_chat_that_prints_no_id_is_no_session() {
     let temp = tempfile::tempdir().expect("temp");
     let dir = temp.path().canonicalize().expect("canonical");
