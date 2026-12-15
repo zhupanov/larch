@@ -1771,6 +1771,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "rows",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-rule",
+        "implement-epic",
+        "rule",
+    ),
+    CleanInstallCase::new(
         "clean-install-audit-implement-epic-collect",
         "audit-implement-epic",
         "collect",

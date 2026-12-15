@@ -787,7 +787,7 @@ impl Written {
 /// the same name, numbers and hash is kept; any other part is posted, then
 /// read back by id and its hash checked. A failure leaves the body as it is
 /// and what was posted unlisted, for the cleanup.
-async fn post_parts(
+pub(super) async fn post_parts(
     forge: &dyn RunForge,
     epic: &str,
     plan: &FoldPlan,
@@ -838,7 +838,7 @@ async fn post_parts(
 /// those that begin with a part first line and pass the per-session
 /// comments' trust rule. A deletion that fails is a `part <id> left: <why>`
 /// line, and the next checkpoint tries again.
-async fn clean_parts(forge: &dyn RunForge, epic: &str, body: &str) -> Vec<String> {
+pub(super) async fn clean_parts(forge: &dyn RunForge, epic: &str, body: &str) -> Vec<String> {
     let listed: Vec<String> = match parts::listings(body) {
         Ok(listed) => listed.into_iter().map(|listing| listing.id).collect(),
         Err(why) => return vec![format!("parts left: {why}")],

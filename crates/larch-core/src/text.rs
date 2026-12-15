@@ -276,6 +276,18 @@ pub fn split_lines_keep_ends(text: &str) -> Vec<&str> {
 /// whitespace after it.
 #[must_use]
 pub fn balanced_fence_line_indices<S: AsRef<str>>(lines: &[S]) -> BTreeSet<usize> {
+    fence_scan(lines).0
+}
+
+/// Return the line of the fence opener no closer matches, if any: the text
+/// ends inside that fence. [`balanced_fence_line_indices`] fences nothing
+/// after it.
+#[must_use]
+pub fn unclosed_fence_line<S: AsRef<str>>(lines: &[S]) -> Option<usize> {
+    fence_scan(lines).1
+}
+
+fn fence_scan<S: AsRef<str>>(lines: &[S]) -> (BTreeSet<usize>, Option<usize>) {
     let mut fenced = BTreeSet::new();
     let mut stack: Vec<(usize, char, usize)> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -295,7 +307,7 @@ pub fn balanced_fence_line_indices<S: AsRef<str>>(lines: &[S]) -> BTreeSet<usize
             fenced.extend((open_index + 1)..index);
         }
     }
-    fenced
+    (fenced, stack.last().map(|&(open_index, ..)| open_index))
 }
 
 /// Match the Python fence-marker pattern against an already-stripped line: at
@@ -416,7 +428,10 @@ pub fn file_reference_alternatives(fold_extension_case: bool) -> [String; 4] {
     ]
 }
 
-const fn is_line_boundary(character: char) -> bool {
+/// Whether `character` ends a line for [`split_text_lines`] and
+/// [`split_lines_keep_ends`].
+#[must_use]
+pub const fn is_line_boundary(character: char) -> bool {
     matches!(
         character,
         '\n' | '\r'

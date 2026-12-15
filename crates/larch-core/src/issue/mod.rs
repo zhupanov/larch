@@ -83,10 +83,10 @@ pub use epic::{
     strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_epic, verify_graph_state,
 };
 pub use epic_description::{
-    DescriptionWriter, EPIC_PROPOSAL_BLOCK_MARKER, FOREIGN_BLOCK_CHANGED,
+    DescriptionBlock, DescriptionWriter, EPIC_PROPOSAL_BLOCK_MARKER, FOREIGN_BLOCK_CHANGED,
     IMPLEMENT_EPIC_MARKER_PREFIX, MALFORMED_EPIC_DESCRIPTION, NESTED_DESCRIPTION_BLOCKS,
-    check_shared_description_write, compose_gitlab_epic_description, epic_proposal_block,
-    has_implement_epic_marker, with_epic_proposal_block,
+    check_shared_description_write, compose_gitlab_epic_description, description_blocks,
+    epic_proposal_block, has_implement_epic_marker, with_epic_proposal_block,
 };
 pub use ground_truth::{
     ClassificationSource, CorpusFilter, CorpusScanStats, EvidenceIndex, EvidenceOrdering,
