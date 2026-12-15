@@ -812,7 +812,7 @@ mod tests {
     }
 
     /// The shipped skill and briefs, with the role each is linted as.
-    const SHIPPED: [(Role, &str, &str); 8] = [
+    const SHIPPED: [(Role, &str, &str); 9] = [
         (
             Role::Session,
             "SKILL.md",
@@ -853,6 +853,11 @@ mod tests {
             "skill-step.md",
             include_str!("../../../../skills/implement-epic/references/skill-step.md"),
         ),
+        (
+            Role::Skill,
+            "v2/skill-step.md",
+            include_str!("../../../../skills/implement-epic/references/v2/skill-step.md"),
+        ),
     ];
 
     #[test]
@@ -887,7 +892,10 @@ mod tests {
             let filled = fill_root(text, root).expect("fill");
             assert_eq!(lint_filled(&filled), Vec::<String>::new(), "{name}");
         }
-        assert!(literal >= 2, "owner.md and session.md hold the literal");
+        assert!(
+            literal >= 3,
+            "owner.md, session.md and v2/skill-step.md hold the literal"
+        );
         assert_eq!(
             fill_root(
                 "`\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic land`",

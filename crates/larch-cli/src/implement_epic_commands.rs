@@ -18,6 +18,7 @@ mod landing;
 mod locks;
 mod looping;
 mod record_session;
+mod reports;
 mod reviewers;
 mod round_files;
 mod rows;
@@ -123,6 +124,9 @@ pub enum ImplementEpicCommand {
     /// Record a skill step's hand-back (section 12).
     #[command(name = "skill-record")]
     SkillRecord(StepOnlyArgs),
+    /// Gather a skill step's reports into `reports.md`; wait for targets,
+    /// move an answered report aside, or record a relayed one (#9205).
+    Reports(ReportsArgs),
     /// The session agent's watcher wait (section 13).
     Watch(WatchArgs),
     /// File what a run found and make it a step (section 14).
@@ -198,6 +202,26 @@ pub struct ReviewersArgs {
     /// Also append each line to `<run>/reviewers.log` with its UTC time.
     #[arg(long)]
     run: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct ReportsArgs {
+    /// The skill step's directory, holding `reports/` and `reports.md`.
+    #[arg(long)]
+    step_dir: PathBuf,
+    /// Gather until each target has a report, at most `AWAIT_SECONDS`:
+    /// targets comma-separated, or `none`.
+    #[arg(long, conflicts_with_all = ["answered", "relayed"])]
+    wait: Option<String>,
+    /// Gather, then move this target's report aside before it is answered.
+    #[arg(long, conflicts_with = "relayed")]
+    answered: Option<String>,
+    /// Record the report of this target that came by message, from `--file`.
+    #[arg(long, requires = "file")]
+    relayed: Option<String>,
+    /// The relayed report's file.
+    #[arg(long, requires = "relayed")]
+    file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -792,6 +816,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::ReformatRecord(args) => scripted::reformat_record(&args),
         C::Chore(args) => scripted::chore(&args),
         C::SkillRecord(args) => steps::skill_record(&args),
+        C::Reports(args) => reports::reports(&args),
         C::Watch(args) => watching::watch(&args),
         C::Found(args) => steps::found(&args),
         C::Move(args) => steps::move_out(&args),

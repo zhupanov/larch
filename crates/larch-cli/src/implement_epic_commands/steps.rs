@@ -14,7 +14,7 @@ use larch_core::implement_epic::{
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{Verdict, WorkerClaim, check_worker as check_counts, parse_owner, record_owner},
     ops::{ChildStatus, Op, add_step, apply, set_field, shared_status},
-    risk, rounds, scheduler, skill_step,
+    reports, risk, rounds, scheduler, skill_step,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, list, one_line,
         project_of, reference_parts, reference_step,
@@ -990,26 +990,106 @@ fn log_anomaly(
 
 pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    let protocol = run.protocol()?;
     let dir = run.step_dir(&args.step)?;
     let text = read_file(&dir.join("handback.md"))?;
-    let handback = skill_step::parse(&text, &args.step)?;
+    let handback = skill_step::parse_for(&text, &args.step, protocol)?;
     let mut table = run.table()?;
     let mut lists = run.lists();
     let mut rows = run.waiting()?;
     let moved = run.moved()?;
-    let next = skill_step::record(
-        &mut table,
-        &mut lists,
-        &mut rows,
-        &moved,
-        &handback,
-        &utc_now(),
-    )?;
+    let mut lines = Vec::new();
+    let next = if protocol == 2 && handback.finished {
+        let prs: Vec<String> = handback
+            .merged
+            .iter()
+            .chain(&handback.waiting)
+            .cloned()
+            .collect();
+        let (states, read) = if prs.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            with_forge(&run.epic(), async |forge, _| {
+                Ok(read_pr_states(forge, &prs).await)
+            })?
+        };
+        lines.extend(read);
+        skill_step::record_read(
+            &mut table,
+            &mut lists,
+            &mut rows,
+            &moved,
+            &handback,
+            &states,
+            &utc_now(),
+        )?
+    } else {
+        skill_step::record(
+            &mut table,
+            &mut lists,
+            &mut rows,
+            &moved,
+            &handback,
+            &utc_now(),
+        )?
+    };
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
+    if protocol == 2 {
+        let row = handback.row(&skill_agent(&dir, &args.step));
+        let path = dir.join(reports::HANDBACK_LEDGER);
+        let ledger = fs::read_to_string(&path).unwrap_or_default();
+        super::write_atomic(
+            &path,
+            &reports::add_ledger_row(&ledger, &reports::HANDBACK_COLUMNS, &row[1..]),
+        )?;
+    }
     mark_handed_back(&run, &dir)?;
-    Ok(Outcome::ok(vec![next]))
+    lines.push(next);
+    Ok(Outcome::ok(lines))
+}
+
+/// Each PR's state as the forge gives it (`merged`, `open`, `closed`, or `-`
+/// when it cannot be read), and its `mr <PR> <state> <URL>` or
+/// `mr <PR> - <why>` line.
+async fn read_pr_states(forge: &dyn RunForge, prs: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut states = Vec::new();
+    let mut lines = Vec::new();
+    for pr in prs {
+        match forge.read_change(pr).await {
+            Ok(change) => {
+                let state = match change.state {
+                    ChangeState::Merged => "merged",
+                    ChangeState::Open => "open",
+                    ChangeState::Closed => "closed",
+                };
+                lines.push(format!("mr {pr} {state} {}", change.url));
+                states.push(state.to_owned());
+            }
+            Err(error) => {
+                lines.push(format!("mr {pr} - {}", one_line(&error.to_string())));
+                states.push("-".to_owned());
+            }
+        }
+    }
+    (states, lines)
+}
+
+/// The description of the skill step's latest agent: `<step> skill`, or
+/// `<step> skill <n>` for the highest `brief-skill-<n>.md` in its directory.
+fn skill_agent(dir: &Path, step: &str) -> String {
+    let number = super::file_names(dir)
+        .iter()
+        .filter_map(|name| {
+            name.strip_prefix("brief-skill-")?
+                .strip_suffix(".md")?
+                .parse::<u32>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(1);
+    brief::description(step, brief::Role::Skill, number)
 }
 
 pub fn found(args: &FoundArgs) -> Verb {
