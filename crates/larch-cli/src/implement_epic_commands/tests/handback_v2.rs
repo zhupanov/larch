@@ -550,6 +550,7 @@ mod handback_v2_tests {
                 context_file: None,
                 findings_file: None,
                 values: Vec::new(),
+                size: None,
             }));
             assert!(brief[0].starts_with("brief "), "{brief:?}");
             let pr2 = format!("{}{}12", n.app, n.change);

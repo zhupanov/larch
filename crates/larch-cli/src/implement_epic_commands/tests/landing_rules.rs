@@ -401,6 +401,7 @@ mod landing_rules_tests {
                     context_file: None,
                     findings_file: None,
                     values: Vec::new(),
+                    size: None,
                 },
             )
             .expect("brief");

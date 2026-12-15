@@ -552,6 +552,16 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         values.insert(key, value);
     }
     let context = args.context_file.as_deref().map(read_file).transpose()?;
+    let context = match args.size.as_deref() {
+        None => context,
+        Some(_) if run.protocol()? != 2 => {
+            return Err("brief --size is protocol 2's".to_owned());
+        }
+        Some(words) => {
+            let line = brief::size_line(words)?;
+            Some(context.map_or_else(|| format!("{line}\n"), |text| format!("{line}\n{text}")))
+        }
+    };
     let findings = args.findings_file.as_deref().map(read_file).transpose()?;
     for (key, text) in [("context", &context), ("findings", &findings)] {
         if let Some(text) = text {

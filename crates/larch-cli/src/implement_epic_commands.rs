@@ -382,6 +382,10 @@ pub struct BriefArgs {
     /// `key=value` fills.
     #[arg(long = "set")]
     values: Vec<String>,
+    /// Protocol 2: the plan's words for the step's size, written as the
+    /// `size:` line that opens `{{context}}`.
+    #[arg(long)]
+    size: Option<String>,
 }
 
 #[derive(Args)]
