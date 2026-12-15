@@ -12,6 +12,7 @@ mod bindings;
 mod checkpoint;
 mod cleaning;
 mod clone;
+mod gating;
 mod landing;
 mod looping;
 mod rows;
@@ -363,8 +364,13 @@ pub struct CiWaitArgs {
     run: PathBuf,
     #[arg(long)]
     pr: String,
+    /// The head commit; under protocol 2 its full 40-digit SHA.
     #[arg(long)]
     head: String,
+    /// Start the PR's CI once when its head has a CI configuration and no
+    /// pipeline (protocol 2 only).
+    #[arg(long)]
+    start: bool,
 }
 
 #[derive(Args)]

@@ -6,6 +6,7 @@ mod clone;
 mod dry_run;
 mod epic_homes;
 mod forge_rules;
+mod gating;
 mod landing_rules;
 mod merge_in;
 mod prices;

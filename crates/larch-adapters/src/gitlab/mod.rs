@@ -25,8 +25,8 @@ pub use issue_mutation::{
 };
 pub use rest::{
     GitLabHeadPipelineState, GitLabIssueCreate, GitLabIssuePage, GitLabIssueUpdate,
-    GitLabMergeOptions, GitLabMergeRequestCreate, GitLabMergeStatusWait, GitLabPoll,
-    GitLabRebaseOutcome,
+    GitLabMergeOptions, GitLabMergeRequestCreate, GitLabMergeStatusWait, GitLabPipelineStart,
+    GitLabPoll, GitLabRebaseOutcome,
 };
 pub use run_forge::GitLabRunForge;
 
