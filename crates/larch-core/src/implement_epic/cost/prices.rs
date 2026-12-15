@@ -6,6 +6,7 @@
 //! cost.
 
 use super::Request;
+use crate::implement_epic::table::data_file_rows;
 use std::collections::BTreeMap;
 
 /// The prices file the skill ships.
@@ -118,29 +119,15 @@ impl PriceTable {
     /// # Errors
     /// The faults, `; `-separated.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut faults = Vec::new();
         let mut read = None;
-        let mut header = false;
         let mut rows = BTreeMap::new();
-        for (index, line) in text.lines().enumerate() {
-            let number = index + 1;
-            if line.starts_with('#') {
-                if read.is_none() {
-                    read = read_date(line);
-                }
-                continue;
+        let (lines, mut faults) = data_file_rows(text, HEADER, |line| {
+            if read.is_none() {
+                read = read_date(line);
             }
-            if line.trim().is_empty() {
-                continue;
-            }
-            if !header {
-                header = true;
-                if line.trim_end_matches('\r') != HEADER {
-                    faults.push(format!("line {number}: the header is not `{HEADER}`"));
-                }
-                continue;
-            }
-            match parse_row(line.trim_end_matches('\r')) {
+        });
+        for (number, line) in lines {
+            match parse_row(line) {
                 Ok((model, billing, rate)) => {
                     if rows.insert((model.clone(), billing), rate).is_some() {
                         faults.push(format!(
@@ -151,9 +138,6 @@ impl PriceTable {
                 }
                 Err(why) => faults.push(format!("line {number}: {why}")),
             }
-        }
-        if !header {
-            faults.push(format!("no header: the file needs `{HEADER}`"));
         }
         if read.is_none() {
             faults.push(
