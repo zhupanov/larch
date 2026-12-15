@@ -801,6 +801,41 @@ mod dry_run_tests {
     }
 
     #[test]
+    fn protocol_two_keeps_the_variable_in_the_values_filled_into_a_brief() {
+        let fixture = Fixture::setup(ForgeKind::GitHub);
+        let run = &fixture.world.run;
+        run.write("protocol", "2\n").expect("protocol");
+        let draft = run.dir.join("draft.tsv");
+        std::fs::write(&draft, fixture.draft()).expect("draft");
+        lines(steps::draft(&DraftArgs {
+            run: run.dir.clone(),
+            file: draft,
+            no_skill_steps: false,
+        }));
+        let template = run.dir.join("fixer.md");
+        std::fs::write(
+            &template,
+            "Run `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\"`.\n{{findings}}{{extra}}\n",
+        )
+        .expect("template");
+        let findings = run.dir.join("findings.md");
+        let finding = "owner.md:27 passes `--template ${CLAUDE_PLUGIN_ROOT}/x` unquoted\n";
+        std::fs::write(&findings, finding).expect("findings");
+        let mut args = brief_args(&fixture, "fixer", &template, None);
+        args.findings_file = Some(findings);
+        args.values = vec!["extra=see ${CLAUDE_PLUGIN_ROOT}".to_owned()];
+        let printed = lines(steps::brief_at(&args, Some("/tmp/x/larch/58.1.0")));
+        let text = std::fs::read_to_string(printed[0].strip_prefix("brief ").expect("path"))
+            .expect("brief");
+        assert_eq!(
+            text,
+            format!(
+                "Run `\"/tmp/x/larch/58.1.0/scripts/larch.sh\"`.\n{finding}see ${{CLAUDE_PLUGIN_ROOT}}\n"
+            )
+        );
+    }
+
+    #[test]
     fn a_scripted_job_holds_its_step_only_while_it_runs() {
         let fixture = Fixture::setup(ForgeKind::GitLab);
         let run = &fixture.world.run;

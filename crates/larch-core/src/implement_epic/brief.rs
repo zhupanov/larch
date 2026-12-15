@@ -213,7 +213,7 @@ pub fn check_root(root: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Replace every [`PLUGIN_ROOT`] of a filled protocol-2 brief with the
+/// Replace every [`PLUGIN_ROOT`] of a protocol-2 brief template with the
 /// absolute plugin `root`, since its agents' Bash has no such variable.
 ///
 /// # Errors
@@ -223,7 +223,7 @@ pub fn fill_root(text: &str, root: &str) -> Result<String, String> {
     Ok(text.replace(PLUGIN_ROOT, root))
 }
 
-/// Lint a filled protocol-2 brief: it holds no [`PLUGIN_ROOT`].
+/// Lint a shipped template filled under protocol 2: it holds no [`PLUGIN_ROOT`].
 #[must_use]
 pub fn lint_filled(text: &str) -> Vec<String> {
     if text.contains(PLUGIN_ROOT) {

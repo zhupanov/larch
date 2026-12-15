@@ -451,7 +451,8 @@ pub fn brief(args: &BriefArgs) -> Verb {
 }
 
 /// `brief` with the plugin `root` `scripts/larch.sh` exports: under protocol
-/// 2 it replaces every `${CLAUDE_PLUGIN_ROOT}` of the filled brief.
+/// 2 it replaces every `${CLAUDE_PLUGIN_ROOT}` of the template and the land
+/// line, and leaves the values filled into them as they are.
 ///
 /// # Errors
 /// Under protocol 2, refuses a missing root or one a brief cannot quote.
@@ -467,6 +468,10 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         None
     };
     let template = read_file(&args.template)?;
+    let template = match root {
+        Some(root) => brief::fill_root(&template, root)?,
+        None => template,
+    };
     let table = run.table()?;
     let step = table
         .get(&args.step)
@@ -518,6 +523,10 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         context.as_deref(),
     ) {
         if template.contains(&format!("{{{{{key}}}}}")) {
+            let value = match root {
+                Some(root) if key == "land_line" => brief::fill_root(&value, root)?,
+                _ => value,
+            };
             values.entry(key.to_owned()).or_insert(value);
         }
     }
@@ -525,10 +534,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         let clone = super::cleaning::new_clone_dir(&dir, role.word())?;
         values.insert("clone".to_owned(), clone.display().to_string());
     }
-    let mut filled = brief::fill(&template, &values, &["context", "findings"])?;
-    if let Some(root) = root {
-        filled = brief::fill_root(&filled, root)?;
-    }
+    let filled = brief::fill(&template, &values, &["context", "findings"])?;
     let suffix = if number > 1 {
         format!("-{number}")
     } else {
