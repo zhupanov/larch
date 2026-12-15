@@ -57,6 +57,7 @@ mod epic_homes_tests {
             epic: epic.to_owned(),
             session: 1,
             protocol: 1,
+            transcript: None,
         }))
     }
 
@@ -148,6 +149,7 @@ mod epic_homes_tests {
                     epic: epic.to_owned(),
                     session: 1,
                     protocol: 1,
+                    transcript: None,
                 })
                 .expect_err(config);
                 assert!(

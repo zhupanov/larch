@@ -1107,6 +1107,14 @@ pointer or unavailable lease makes age-based cleanup fail closed. Retention is
 not a lock for an unknown or unreferenced stale session. Stale private session
 state can be deleted permanently when it passes those gates.
 
+`/implement-epic`'s `clean` deletes only the entries of a merged step's
+`steps/<step>/clones/` directories in the run directories of the same epic
+beside the current run. Those entries are the directories `brief` makes for
+workers and the `<step>-<n>` clones `clone` makes. It follows no symlink,
+refuses a step that is neither recorded as merged nor has every PR merged on
+the forge, and keeps any clone a running process works in, or every clone when
+it cannot read the processes.
+
 SessionStart maintenance hooks are fail-soft and non-blocking. They must not
 turn local paths, logs, or subprocess diagnostics into advisory instructions.
 Automated merge remains gated on validated pull-request state and green
@@ -1275,6 +1283,10 @@ Every accepted create uses the shared redacting issue owner and orphan rollback.
 - A leaf body line GitLab would run as a quick action is refused rather than escaped, so the stored body matches the persisted identity.
 - Each leaf becomes a child of the epic, and declared prerequisites become `is_blocked_by` links between leaves, through the epic interface's idempotent, read-back operations. An epic is never blocked on GitLab, so a declared edge to or from the epic is refused, except `epic <- direct leaf`, which the child relation owns.
 - The final read-back requires exactly the expected children, every resolved leaf's exact text, every declared link present and every removed one absent, no blocker on an independent new leaf, and no cycle.
+
+## Implement-epic transcripts
+
+Under protocol 2, `/implement-epic` reads and prices only Claude Code transcripts that larch found on the machine itself: the path given with `--transcript`, or the one `CLAUDE_CODE_SESSION_ID` names under `<config>/projects`. A run directory sits in scratch space and a binding in the user's state directory, so every transcript path read from either is checked at the point of use: a regular file, not a symbolic link, named `<id>.jsonl`, beneath `<config>/projects` once `..` and links in its directories are resolved. A tampered file therefore cannot make larch read and publish figures from an arbitrary file. Epic text and comments are never read for a path. The costs comment carries only the transcript's id, which names no local path. See [Transcripts](../implement-epic.md#transcripts).
 
 ## Implement-epic merge-in
 

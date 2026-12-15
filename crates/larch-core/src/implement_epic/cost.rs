@@ -5,7 +5,14 @@
 //! request counts once, priced by its own model at list price, with 5-minute
 //! and 1-hour cache writes priced apart. An unpriced model, or a non-standard
 //! tier or speed, fails: nothing unpriced counts as free.
+//!
+//! Protocol 1 prices from the compiled-in [`PRICES`]; protocol 2 from the
+//! dated [`prices::PriceTable`], each transcript request at its model's
+//! `metered` row.
 
+pub mod prices;
+
+use prices::{Billing, PriceTable};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -23,7 +30,7 @@ pub struct Price {
     pub write_1h_surcharge: Option<(u64, u64)>,
 }
 
-/// The initial price table (USD per million tokens, in micro-dollars).
+/// Protocol 1's price table (USD per million tokens, in micro-dollars).
 pub const PRICES: [(&str, Price); 4] = [
     (
         "claude-fable-5-2",
@@ -89,6 +96,29 @@ pub fn price_of(model: &str) -> Option<Price> {
         .map(|(_, price)| *price)
 }
 
+/// Which prices a command uses.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Pricing {
+    /// Protocol 1: [`PRICES`], with the 1-hour-write-only surcharge.
+    Compiled,
+    /// Protocol 2: a prices file, read once per command.
+    Table(PriceTable),
+}
+
+/// The costs block's line naming the date of the prices a checkpoint used.
+#[must_use]
+pub fn prices_read_line(date: &str) -> String {
+    format!("prices read {date}")
+}
+
+/// Read a [`prices_read_line`] back: its date.
+#[must_use]
+pub fn parse_prices_read_line(line: &str) -> Option<String> {
+    let date = line.strip_prefix("prices read ")?;
+    let shaped = date.len() == 10 && date.parse::<jiff::civil::Date>().is_ok();
+    shaped.then(|| date.to_owned())
+}
+
 /// One request's usage.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Request {
@@ -126,6 +156,18 @@ impl Request {
             + part(self.cache_read, price.cache_read)
             + part(self.write_5m, price.write_5m)
             + part(self.write_1h, write_1h))
+    }
+
+    /// The request's cost in picodollars under `pricing`: a transcript
+    /// request is priced at its model's `metered` row.
+    ///
+    /// # Errors
+    /// Names an unpriced model and its billing mode.
+    pub fn priced(&self, pricing: &Pricing) -> Result<u128, String> {
+        match pricing {
+            Pricing::Compiled => self.cost(),
+            Pricing::Table(table) => Ok(table.lookup(&self.model, Billing::Metered)?.cost(self)),
+        }
     }
 }
 
@@ -315,7 +357,7 @@ pub struct AgentRow {
 ///
 /// # Errors
 /// Fails on an unpriced model or a non-standard tier.
-pub fn price_agents(files: &[AgentFile]) -> Result<Vec<AgentRow>, String> {
+pub fn price_agents(files: &[AgentFile], pricing: &Pricing) -> Result<Vec<AgentRow>, String> {
     let mut rows = Vec::new();
     let mut starter_of = BTreeMap::new();
     for file in files {
@@ -323,7 +365,7 @@ pub fn price_agents(files: &[AgentFile]) -> Result<Vec<AgentRow>, String> {
         for tool_use in &transcript.started {
             starter_of.insert(tool_use.clone(), file.id.clone());
         }
-        rows.push(row(file, &transcript)?);
+        rows.push(row(file, &transcript, pricing)?);
     }
     for row in &mut rows {
         let tool_use = files
@@ -336,7 +378,7 @@ pub fn price_agents(files: &[AgentFile]) -> Result<Vec<AgentRow>, String> {
     Ok(rows)
 }
 
-fn row(file: &AgentFile, transcript: &Transcript) -> Result<AgentRow, String> {
+fn row(file: &AgentFile, transcript: &Transcript, pricing: &Pricing) -> Result<AgentRow, String> {
     let (item, role) = classify(&file.description);
     let mut row = AgentRow {
         id: file.id.clone(),
@@ -366,7 +408,7 @@ fn row(file: &AgentFile, transcript: &Transcript) -> Result<AgentRow, String> {
             row.rewrites += 1;
         }
         previous = Some(context);
-        row.cost += request.cost()?;
+        row.cost += request.priced(pricing)?;
         if row.first.is_empty() {
             row.first.clone_from(&request.time);
         }
@@ -551,6 +593,20 @@ pub fn parse_context_line(line: &str) -> Option<(u64, bool)> {
         }
         _ => None,
     }
+}
+
+/// Protocol 2's costs line naming the loop driver's transcript by its id,
+/// Claude Code's session id; it names no path.
+#[must_use]
+pub fn transcript_line(id: &str) -> String {
+    format!("transcript {id}")
+}
+
+/// Read a [`transcript_line`] back: the id.
+#[must_use]
+pub fn parse_transcript_line(line: &str) -> Option<&str> {
+    line.strip_prefix("transcript ")
+        .filter(|id| super::is_token(id))
 }
 
 /// A [`tripwire`] verdict line read back.

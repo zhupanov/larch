@@ -1,9 +1,17 @@
 //! The watcher (section 13), context measurement (section 15), and pricing
 //! with the tripwire (section 16), all read from Claude Code transcripts.
 
-use super::{ContextArgs, Outcome, PriceArgs, Run, Verb, WatchArgs, binding::Pace};
+use super::{
+    ContextArgs, Outcome, PriceArgs, Run, Verb, WatchArgs,
+    binding::Pace,
+    bindings::{env as env_var, read_binding},
+};
 use larch_core::implement_epic::{
-    cost::{AgentFile, AgentRow, TripInputs, measure, price_agents, session_rows, tripwire},
+    bindings::transcript_id,
+    cost::{
+        AgentFile, AgentRow, Pricing, TripInputs, measure, price_agents, prices::PriceTable,
+        session_rows, tripwire,
+    },
     settings::Settings,
     table::{StepKind, parse_list},
     watch::{Event, Owner, look},
@@ -50,16 +58,10 @@ fn description_of(meta: &Path) -> (String, Option<String>) {
     (text("description").unwrap_or_default(), text("toolUseId"))
 }
 
-/// Find the session directory whose `subagents/` holds an agent described
-/// `description`: the given one, or the newest under the current project.
-///
-/// # Errors
-/// Fails when no transcripts can be found.
-pub fn find_transcripts(given: Option<&Path>, description: &str) -> Result<PathBuf, String> {
-    if let Some(dir) = given {
-        return Ok(dir.to_path_buf());
-    }
-    let home = env::var("HOME").map_err(|_| "HOME is unset".to_owned())?;
+/// Protocol 1: the session directory whose `subagents/` holds an agent
+/// described `description`, the newest under the current project.
+fn find_newest(description: &str) -> Result<PathBuf, String> {
+    let home = env_var("HOME").ok_or_else(|| "HOME is unset".to_owned())?;
     let cwd = env::current_dir().map_err(|error| error.to_string())?;
     let project = Path::new(&home)
         .join(".claude/projects")
@@ -85,6 +87,164 @@ pub fn find_transcripts(given: Option<&Path>, description: &str) -> Result<PathB
     }
     best.map(|(_, path)| path)
         .ok_or_else(|| format!("no transcripts hold an agent described `{description}`"))
+}
+
+/// The Claude Code configuration directory: `CLAUDE_CONFIG_DIR` when set and
+/// non-empty, else `$HOME/.claude`.
+fn config_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = env_var("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = env_var("HOME")
+        .filter(|home| !home.is_empty())
+        .ok_or_else(|| "HOME is unset".to_owned())?;
+    Ok(Path::new(&home).join(".claude"))
+}
+
+/// Accept a transcript path only when it is a regular file, not a symbolic
+/// link, named `<id>.jsonl`, and lies beneath `<config>/projects` once `..`
+/// and links in its directories are resolved. The path, resolved.
+///
+/// # Errors
+/// Names the path and the rule it broke.
+pub fn check_transcript(path: &Path) -> Result<PathBuf, String> {
+    let root = config_dir()?.join("projects");
+    let refuse = |why: &str| format!("the transcript {} {why}", path.display());
+    let meta =
+        fs::symlink_metadata(path).map_err(|error| refuse(&format!("is unreadable: {error}")))?;
+    if meta.file_type().is_symlink() {
+        return Err(refuse(
+            "is a symbolic link; a transcript must be a regular file",
+        ));
+    }
+    if !meta.is_file() {
+        return Err(refuse("is not a regular file"));
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| transcript_id(name).is_some())
+        .ok_or_else(|| refuse("is not named <id>.jsonl"))?;
+    let outside = || {
+        refuse(&format!(
+            "lies outside the transcript root {}",
+            root.display()
+        ))
+    };
+    let resolved_root = fs::canonicalize(&root).map_err(|_| outside())?;
+    let parent = path
+        .parent()
+        .and_then(|parent| fs::canonicalize(parent).ok())
+        .filter(|parent| parent.starts_with(&resolved_root) && *parent != resolved_root)
+        .ok_or_else(outside)?;
+    Ok(parent.join(name))
+}
+
+/// The loop driver's transcript: `given`, else the one Claude Code names by
+/// `CLAUDE_CODE_SESSION_ID` under `<config>/projects/*/`, checked.
+///
+/// # Errors
+/// Fails with no transcript to find, none or two matching, or a path that
+/// breaks the rules of [`check_transcript`].
+pub fn driver_transcript(given: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(path) = given {
+        return check_transcript(path);
+    }
+    let Some(id) = env_var("CLAUDE_CODE_SESSION_ID").filter(|id| !id.is_empty()) else {
+        return Err(
+            "no transcript named, and no CLAUDE_CODE_SESSION_ID to find it by: pass --transcript"
+                .to_owned(),
+        );
+    };
+    let projects = config_dir()?.join("projects");
+    let pattern = projects.join("*").join(format!("{id}.jsonl"));
+    if transcript_id(&format!("{id}.jsonl")).is_none() {
+        return Err(format!("`{id}` is no Claude Code session id"));
+    }
+    let mut found: Vec<PathBuf> = fs::read_dir(&projects)
+        .map_err(|error| format!("{}: {error}", pattern.display()))?
+        .flatten()
+        .map(|entry| entry.path().join(format!("{id}.jsonl")))
+        .filter(|path| fs::symlink_metadata(path).is_ok())
+        .collect();
+    found.sort();
+    match found.as_slice() {
+        [] => Err(format!("no transcript matches {}", pattern.display())),
+        [one] => check_transcript(one),
+        many => Err(format!(
+            "{} transcripts match {}: {}",
+            many.len(),
+            pattern.display(),
+            many.iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        )),
+    }
+}
+
+/// A transcript's session directory: the path without `.jsonl`.
+#[must_use]
+pub fn session_dir_of(transcript: &Path) -> PathBuf {
+    transcript.with_extension("")
+}
+
+/// Protocol 2: the run's own `transcript` file, else the session's binding.
+///
+/// # Errors
+/// Fails when neither names a transcript or the path breaks the rules.
+pub fn run_transcript(run: &Run) -> Result<PathBuf, String> {
+    let written = run.read("transcript");
+    if !written.trim().is_empty() {
+        return check_transcript(Path::new(written.trim()));
+    }
+    let (_, key) = run.session();
+    match read_binding(&key, &run.epic())? {
+        Some(binding) => check_transcript(Path::new(&binding.transcript)),
+        None => Err(
+            "the transcript is unknown: the run has no transcript file and no binding names one"
+                .to_owned(),
+        ),
+    }
+}
+
+/// The session directory to read: `given` as an explicit local override;
+/// under protocol 2 the run's transcript; under protocol 1 the newest
+/// directory under the current project holding an agent described
+/// `description`.
+///
+/// # Errors
+/// Fails when no transcripts can be found or a path breaks the rules.
+pub fn find_transcripts(
+    run: &Run,
+    given: Option<&Path>,
+    description: &str,
+) -> Result<PathBuf, String> {
+    if let Some(dir) = given {
+        return Ok(dir.to_path_buf());
+    }
+    if run.protocol()? == 2 {
+        return run_transcript(run).map(|path| session_dir_of(&path));
+    }
+    find_newest(description)
+}
+
+/// The descriptions of every agent under a session directory, read from
+/// their `.meta.json` files alone.
+#[must_use]
+pub fn agent_descriptions(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir.join("subagents")).map_or_default(|entries| {
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".meta.json"))
+            })
+            .map(|path| description_of(&path).0)
+            .collect()
+    })
 }
 
 /// Read every agent's files under a session directory, plus the main
@@ -125,6 +285,40 @@ pub fn agent_files(dir: &Path) -> Vec<AgentFile> {
     files
 }
 
+/// A session's priced agents, the loop driver, and the session directory read.
+pub struct SessionCosts {
+    pub rows: Vec<AgentRow>,
+    pub driver: Option<AgentRow>,
+    pub dir: PathBuf,
+}
+
+/// The prices file: `PRICES` when set, else the shipped one.
+///
+/// # Errors
+/// Names a file that cannot be read, or every fault of one that does not parse.
+pub fn price_table(settings: &Settings) -> Result<PriceTable, String> {
+    match &settings.prices {
+        None => PriceTable::shipped().map_err(|why| format!("the shipped prices.tsv: {why}")),
+        Some(path) => {
+            let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+            PriceTable::parse(&text).map_err(|why| format!("{path}: {why}"))
+        }
+    }
+}
+
+/// The prices the run's protocol uses, read once per command: protocol 1
+/// the compiled-in table, protocol 2 the prices file.
+///
+/// # Errors
+/// Fails when the run's protocol or its prices file cannot be read.
+pub fn pricing(run: &Run, settings: &Settings) -> Result<Pricing, String> {
+    if run.protocol()? == 2 {
+        price_table(settings).map(Pricing::Table)
+    } else {
+        Ok(Pricing::Compiled)
+    }
+}
+
 /// Price the session's agents and the loop driver.
 ///
 /// # Errors
@@ -132,12 +326,17 @@ pub fn agent_files(dir: &Path) -> Vec<AgentFile> {
 pub fn session_costs(
     run: &Run,
     transcripts: Option<&Path>,
-) -> Result<(Vec<AgentRow>, Option<AgentRow>), String> {
+    pricing: &Pricing,
+) -> Result<SessionCosts, String> {
     let (session, _) = run.session();
-    let dir = find_transcripts(transcripts, &format!("session {session}"))?;
-    let rows = price_agents(&agent_files(&dir))?;
+    let dir = find_transcripts(run, transcripts, &format!("session {session}"))?;
+    let rows = price_agents(&agent_files(&dir), pricing)?;
     let driver = rows.iter().find(|row| row.id == "loop").cloned();
-    Ok((session_rows(&rows, session), driver))
+    Ok(SessionCosts {
+        rows: session_rows(&rows, session),
+        driver,
+        dir,
+    })
 }
 
 /// The tripwire inputs of this session.
@@ -175,8 +374,9 @@ pub fn price_session(
     run: &Run,
     transcripts: Option<&Path>,
     settings: &Settings,
+    pricing: &Pricing,
 ) -> Result<(Vec<String>, bool), String> {
-    let (rows, _) = session_costs(run, transcripts)?;
+    let rows = session_costs(run, transcripts, pricing)?.rows;
     let trip = tripwire(
         &rows,
         &trip_inputs(run),
@@ -187,9 +387,15 @@ pub fn price_session(
 }
 
 pub fn price(args: &PriceArgs) -> Verb {
-    let run = Run::open(&args.run)?;
     let settings = Run::settings()?;
-    match price_session(&run, args.transcripts.as_deref(), &settings) {
+    if args.date {
+        let table = price_table(&settings)?;
+        return Ok(Outcome::ok(vec![table.read_date().to_owned()]));
+    }
+    let run = Run::open(args.run.as_deref().ok_or("--run is required")?)?;
+    let priced = pricing(&run, &settings)
+        .and_then(|pricing| price_session(&run, args.transcripts.as_deref(), &settings, &pricing));
+    match priced {
         Ok((lines, tripped)) => Ok(Outcome::with_code(
             lines,
             if tripped { EXIT_TRIPWIRE } else { 0 },
@@ -206,8 +412,8 @@ pub fn context(args: &ContextArgs) -> Verb {
     } else {
         settings.context
     };
-    let dir = find_transcripts(args.transcripts.as_deref(), &args.description)?;
-    let rows = price_agents(&agent_files(&dir))?;
+    let dir = find_transcripts(&run, args.transcripts.as_deref(), &args.description)?;
+    let rows = price_agents(&agent_files(&dir), &pricing(&run, &settings)?)?;
     let line = measure(&rows, &args.description, limit)
         .ok_or_else(|| format!("no agent described `{}`", args.description))?;
     if args.driver && line.starts_with("hand-back") {
@@ -300,6 +506,7 @@ pub async fn watch_once(
 ) -> Result<Outcome, String> {
     let start = pace.now();
     let mut priced_at = start;
+    let pricing = pricing(run, settings);
     loop {
         let now = pace.now();
         let last_wake = run.read("last-wake").trim().parse().ok();
@@ -325,7 +532,11 @@ pub async fn watch_once(
         if now - priced_at >= i64::try_from(settings.watch_seconds).unwrap_or(60) {
             priced_at = now;
             if !run.exists("tripped") {
-                match price_session(run, transcripts, settings) {
+                let priced = pricing
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|pricing| price_session(run, transcripts, settings, pricing));
+                match priced {
                     Ok((lines, true)) => {
                         run.write("tripped", "\n")?;
                         return Ok(Outcome::with_code(lines, EXIT_TRIPWIRE));

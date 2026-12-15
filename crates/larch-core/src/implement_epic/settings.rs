@@ -3,7 +3,7 @@
 //! the default, and a malformed value is refused rather than guessed.
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 13] = [
+pub const SETTINGS: [(&str, &str); 14] = [
     ("AGENTS", "12"),
     ("TRIPWIRE", "20"),
     ("TRIPWIRE_STEPS", "3"),
@@ -17,6 +17,7 @@ pub const SETTINGS: [(&str, &str); 13] = [
     ("LAND_LOCKS", "$TMPDIR/implement-epic-locks.<uid>"),
     ("SKILL_BUGS_REPO", "-"),
     ("PROTOCOL", "1"),
+    ("PRICES", "-"),
 ];
 
 /// The environment prefix of every setting.
@@ -85,6 +86,9 @@ pub struct Settings {
     pub land_locks: Option<String>,
     /// `None` logs the skill's own bugs only.
     pub skill_bugs_repo: Option<String>,
+    /// A prices file in place of the shipped one (protocol 2); `None` keeps
+    /// the shipped file.
+    pub prices: Option<String>,
 }
 
 /// A merge method a landing may try.
@@ -131,6 +135,7 @@ impl Default for Settings {
             merge_method: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
             land_locks: None,
             skill_bugs_repo: None,
+            prices: None,
         }
     }
 }
@@ -180,6 +185,7 @@ impl Settings {
             merge_method,
             land_locks: value("LAND_LOCKS"),
             skill_bugs_repo: value("SKILL_BUGS_REPO"),
+            prices: value("PRICES"),
         })
     }
 }
@@ -264,7 +270,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 13);
+        assert_eq!(SETTINGS.len(), 14);
     }
 
     #[test]
@@ -275,6 +281,7 @@ mod tests {
             ("MERGE_METHOD", "merge, squash"),
             ("SKILL_BUGS_REPO", "me/bugs"),
             ("LAND_LOCKS", " "),
+            ("PRICES", "/x/prices.tsv"),
         ]))
         .expect("settings");
         assert_eq!(settings.agents, 3);
@@ -285,6 +292,7 @@ mod tests {
         );
         assert_eq!(settings.skill_bugs_repo.as_deref(), Some("me/bugs"));
         assert_eq!(settings.land_locks, None);
+        assert_eq!(settings.prices.as_deref(), Some("/x/prices.tsv"));
         for (name, value) in [
             ("AGENTS", "0"),
             ("AGENTS", "x"),
