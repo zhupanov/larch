@@ -18,12 +18,12 @@
 
 use larch_core::gitlab::GitLabCiConfigSource;
 use larch_core::implement_epic::{
-    ci::{self, Check, HeadPipeline},
+    ci::{self, ChangedFile, Check, HeadPipeline},
     forge::{
         AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-        Comment, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult, Mergeability,
-        Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge, RunFuture,
-        SourceClone, SquashPolicy, StartResult, UpdateResult,
+        Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
+        Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge,
+        RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
@@ -143,6 +143,13 @@ pub struct FakeState {
     pub changes: BTreeMap<String, FakeChange>,
     /// CI snapshots per `project@sha`: each read pops one, the last repeats.
     pub checks: BTreeMap<String, VecDeque<Vec<Check>>>,
+    /// The default branch's own CI per `project@sha`: each read pops one,
+    /// the last repeats; none scripted reads as `None`.
+    pub default_ci: BTreeMap<String, VecDeque<Option<DefaultCi>>>,
+    /// The files the change that landed a commit changed, per `project@sha`.
+    pub landed_files: BTreeMap<String, Vec<ChangedFile>>,
+    /// A failed job's repository-fetch error, per `project#job`.
+    pub checkout_errors: BTreeMap<String, String>,
     pub settings: BTreeMap<String, RepoSettings>,
     pub branches: BTreeMap<String, Branch>,
     pub tags: BTreeMap<String, Vec<String>>,
@@ -1219,9 +1226,69 @@ impl RunForge for FakeRunForge {
         boxed(Ok(snapshot.unwrap_or_default()))
     }
 
-    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, ()> {
+    /// The retried job's new id is `<job>-retried`.
+    fn retry_job<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>> {
         self.log(format!("retry {project} {job}"));
-        boxed(Ok(()))
+        boxed(
+            self.check("retry_job")
+                .map(|()| Some(format!("{job}-retried"))),
+        )
+    }
+
+    /// Logged as `default-ci <project> <commit> <pipeline id or ->`.
+    fn default_ci<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        _branch: &'a str,
+        pipeline: Option<&'a str>,
+    ) -> RunFuture<'a, Option<DefaultCi>> {
+        self.log(format!(
+            "default-ci {project} {commit} {}",
+            pipeline.unwrap_or("-")
+        ));
+        boxed(self.check("default_ci").map(|()| {
+            let mut state = self.state();
+            let queue = state
+                .default_ci
+                .entry(format!("{project}@{commit}"))
+                .or_default();
+            let read = if queue.len() > 1 {
+                queue.pop_front().flatten()
+            } else {
+                queue.front().cloned().flatten()
+            };
+            drop(state);
+            read
+        }))
+    }
+
+    fn landed_files<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        _branch: &'a str,
+    ) -> RunFuture<'a, Vec<ChangedFile>> {
+        boxed(self.check("landed_files").map(|()| {
+            self.state()
+                .landed_files
+                .get(&format!("{project}@{commit}"))
+                .cloned()
+                .unwrap_or_default()
+        }))
+    }
+
+    fn checkout_error<'a>(
+        &'a self,
+        project: &'a str,
+        job: &'a str,
+    ) -> RunFuture<'a, Option<String>> {
+        boxed(self.check("checkout_error").map(|()| {
+            self.state()
+                .checkout_errors
+                .get(&format!("{project}#{job}"))
+                .cloned()
+        }))
     }
 
     fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> RunFuture<'a, Gate> {

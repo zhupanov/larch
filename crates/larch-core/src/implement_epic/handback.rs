@@ -88,9 +88,18 @@ const SINGLE_KEYS: [&str; 12] = [
 type Fields = (BTreeMap<String, String>, Vec<String>, Vec<String>);
 
 /// Split `key: value` lines: single keys once each, `escalate` and `found`
-/// any number of times. Blank lines are skipped.
+/// any number of times. Blank lines are skipped. An owner's `note` or `next`
+/// line is refused with where such text goes instead.
 fn key_values(text: &str) -> Result<Fields, String> {
-    let (single, mut repeated) = split_keys(text, &SINGLE_KEYS, &["escalate", "found"])?;
+    let (single, mut repeated) =
+        split_keys(text, &SINGLE_KEYS, &["escalate", "found"]).map_err(|error| {
+            match error.as_str() {
+                "unknown key `note`" | "unknown key `next`" => {
+                    format!("{error}: put notes in the step log with `log --phase note`")
+                }
+                _ => error,
+            }
+        })?;
     let escalate = repeated.remove("escalate").unwrap_or_default();
     let found = repeated.remove("found").unwrap_or_default();
     Ok((single, escalate, found))

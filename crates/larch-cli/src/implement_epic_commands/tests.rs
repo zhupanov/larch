@@ -27,6 +27,7 @@ mod merge_in;
 mod operator_rules;
 mod overflow_parts;
 mod own_closes;
+mod post_merge_v2;
 mod prices;
 mod protocol;
 mod real_paths;
@@ -131,6 +132,7 @@ pub fn check(name: &str, conclusion: Conclusion) -> Check {
         completed: Some(60),
         url: format!("https://ci/{name}"),
         infra: None,
+        cause: None,
     }
 }
 
