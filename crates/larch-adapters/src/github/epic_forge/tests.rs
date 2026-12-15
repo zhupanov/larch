@@ -235,7 +235,7 @@ mod github_epic_forge_tests {
                     let urls: Vec<Value> = issue
                         .closer
                         .iter()
-                        .map(|url| json!({ "url": url }))
+                        .map(|url| json!({ "url": url, "merged": true }))
                         .collect();
                     json!({
                         "number": number,

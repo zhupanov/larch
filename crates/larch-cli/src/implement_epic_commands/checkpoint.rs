@@ -5,28 +5,31 @@ use super::{
     CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     bindings::record_agents,
-    locks::{EpicLocks, hold, lock_dir, unlock, write_line},
+    locks::{EpicLocks, alive, hold, lock_dir, unlock, write_line},
     read_file,
     steps::{add_question, epic_and_children, park, post_comment_once, step_op},
     watching::{
-        EXIT_TRIPWIRE, EXIT_UNPRICED, driver_transcript, pricing, run_transcript, session_costs,
-        trip_inputs,
+        EXIT_TRIPWIRE, EXIT_UNPRICED, SessionCosts, driver_transcript, pricing, run_transcript,
+        session_costs, trip_inputs,
     },
 };
 use larch_core::implement_epic::{
     bindings::transcript_id,
     blocks::{self, DurableState},
     cost::{
-        Pricing, agent_id, context_line, measure, prices_read_line, render_agents, render_rows,
-        transcript_line, tripwire,
+        CheckpointLine, Pricing, StepFigures, agent_id, check_note, context_line, dollars4,
+        measure, prices_read_line, render_agents, render_checkpoints, render_drains, render_rows,
+        render_session, thin, transcript_line, tripwire,
     },
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
     is_token,
+    landing::lock_pid,
     ops::{Op, shared_status},
     scheduler::waiting_line,
     settings::{Settings, limits},
     sync::{self, Child},
-    table::{StepState, WaitingKind, project_of},
+    table::{Step, StepState, WaitingKind, project_of},
+    timeline::Holder,
     utc_now, waiting,
 };
 use std::collections::BTreeMap;
@@ -200,7 +203,7 @@ async fn compose_body(
 }
 
 /// Write one session comment set (all its parts), editing in place.
-async fn write_comments(
+pub(super) async fn write_comments(
     forge: &dyn RunForge,
     epic: &str,
     name: &str,
@@ -260,8 +263,10 @@ fn costs(
     settings: &Settings,
     transcripts: Option<&std::path::Path>,
     late: bool,
+    note: Option<&str>,
 ) -> (String, Vec<String>, u8) {
     let (session, key) = run.session();
+    let two = run.protocol() == Ok(2);
     let mut exit = 0;
     let priced = pricing(run, settings).and_then(|pricing| {
         session_costs(run, transcripts, &pricing).map(|found| (found, pricing))
@@ -300,9 +305,7 @@ fn costs(
     let tokens = words.next().unwrap_or("0");
     let requests = words.next().unwrap_or("0");
     let over = verdict == "hand-back";
-    if over {
-        let _ = run.write("draining", "\n");
-    }
+    record_drain(run, two, tokens, over);
     lines.insert(
         0,
         format!("driver {tokens} {}", if over { "over" } else { "ok" }),
@@ -319,6 +322,13 @@ fn costs(
         .max()
         .unwrap_or_default();
     let finished = larch_core::implement_epic::table::parse_list(&run.read("finished")).len();
+    if two {
+        let point = checkpoint_point(&last, requests, tokens, spent, finished);
+        let found = SessionCosts { rows, driver, dir };
+        let (text, binding) = protocol_two_text(run, &found, &pricing, point, over, &lines, note);
+        lines.extend(binding);
+        return (text, lines, exit);
+    }
     let driver_line = format!(
         "driver {last} {requests} {tokens} {} {finished}",
         larch_core::implement_epic::settings::dollars(larch_core::implement_epic::cost::cents(
@@ -348,34 +358,98 @@ fn costs(
     // `/audit-implement-epic` can tell a drain or a tripped tripwire later.
     let mut tagged = history;
     tagged.push(context_line(tokens, over));
-    let two = run.protocol() == Ok(2);
-    let binding = if two {
-        protocol_two_costs(run, &key, &rows, &pricing, &dir, &mut tagged)
-    } else {
-        None
-    };
     tagged.extend(lines.iter().skip(1).cloned());
-    let costs_text = render_costs(two, &key, session, &rows, driver.as_ref(), tagged);
-    lines.extend(binding);
+    let costs_text = render_rows_text(&key, session, &rows, driver.as_ref(), tagged);
     (costs_text, lines, exit)
 }
 
-/// The costs comment's text. Protocol 1: version 58's rows, then a line
-/// each. Protocol 2: parts separated by one blank line, the agents table
-/// first, then each tagged line a part of its own.
-fn render_costs(
-    two: bool,
+/// The checkpoint's line: at the session agent's last request (now with
+/// none), its requests, context and cost so far, and the steps finished.
+fn checkpoint_point(
+    last: &str,
+    requests: &str,
+    tokens: &str,
+    spent: u128,
+    finished: usize,
+) -> CheckpointLine {
+    CheckpointLine {
+        time: larch_core::implement_epic::parse_utc(last)
+            .map_or_else(utc_now, larch_core::implement_epic::utc_seconds),
+        requests: requests.parse().unwrap_or(0),
+        context: tokens.parse().unwrap_or(0),
+        dollars: dollars4(spent),
+        finished,
+    }
+}
+
+/// Write the run's `draining` record: protocol 2 keeps the first drain's
+/// time and context, once; protocol 1 writes an empty record.
+fn record_drain(run: &Run, two: bool, tokens: &str, over: bool) {
+    if !over {
+        return;
+    }
+    if !two {
+        let _ = run.write("draining", "\n");
+    } else if !run.exists("draining") {
+        let _ = run.write("draining", &format!("{}\t{tokens}\n", utc_now()));
+    }
+}
+
+/// Protocol 2's costs comment: the agents, session, checkpoints and drains
+/// tables, then each tagged line a part of its own, parts separated by one
+/// blank line. The checkpoint's line is added to the run's thinned lines.
+/// Also gives the binding's refusal line, if any.
+fn protocol_two_text(
+    run: &Run,
+    found: &SessionCosts,
+    pricing: &Pricing,
+    point: CheckpointLine,
+    over: bool,
+    lines: &[String],
+    note: Option<&str>,
+) -> (String, Option<String>) {
+    let (session, key) = run.session();
+    let rows = &found.rows;
+    let mut tagged = vec![context_line(&point.context.to_string(), over)];
+    let binding = protocol_two_costs(run, &key, rows, pricing, &found.dir, &mut tagged);
+    tagged.extend(lines.iter().skip(1).cloned());
+    let mut points: Vec<CheckpointLine> = run
+        .read("checkpoint-lines")
+        .lines()
+        .filter_map(CheckpointLine::parse)
+        .collect();
+    points.push(point);
+    let points = thin(&points);
+    let stored: String = points.iter().map(|point| point.render() + "\n").collect();
+    let _ = run.write("checkpoint-lines", &stored);
+    let named = format!("{key}.{session}");
+    let mut parts = vec![
+        render_agents(&key, session, rows, found.driver.as_ref()),
+        render_session(
+            &key,
+            session,
+            rows,
+            found.driver.as_ref(),
+            &format!("session {session}"),
+            "-",
+            &StepFigures::from_trip(lines),
+            note.unwrap_or("-"),
+        ),
+        render_checkpoints(&named, &points),
+    ];
+    parts.extend(render_drains(&named, &run.read("draining")));
+    parts.extend(tagged.into_iter().map(|line| line + "\n"));
+    (parts.join("\n"), binding)
+}
+
+/// Protocol 1's costs comment: version 58's rows, then a line each.
+fn render_rows_text(
     key: &str,
     session: u32,
     rows: &[larch_core::implement_epic::cost::AgentRow],
     driver: Option<&larch_core::implement_epic::cost::AgentRow>,
     tagged: Vec<String>,
 ) -> String {
-    if two {
-        let mut parts = vec![render_agents(key, session, rows, driver)];
-        parts.extend(tagged.into_iter().map(|line| line + "\n"));
-        return parts.join("\n");
-    }
     let mut text = render_rows(key, session, rows, driver);
     for line in tagged {
         text.push_str(&line);
@@ -558,7 +632,16 @@ pub async fn checkpoint(
     late: bool,
     epic_closed: bool,
 ) -> Result<Outcome, String> {
-    checkpoint_with(forge, &Pace::real(), run, transcripts, late, epic_closed).await
+    checkpoint_with(
+        forge,
+        &Pace::real(),
+        run,
+        transcripts,
+        late,
+        epic_closed,
+        None,
+    )
+    .await
 }
 
 /// Run one checkpoint (section 17), waiting for the epic's write lock on
@@ -574,11 +657,21 @@ pub async fn checkpoint_with(
     transcripts: Option<&std::path::Path>,
     late: bool,
     epic_closed: bool,
+    note: Option<&str>,
 ) -> Result<Outcome, String> {
+    if let Some(note) = note {
+        check_note(note)?;
+    }
+    if late && run.protocol()? == 2 {
+        return Err(
+            "checkpoint --late is protocol 1's: record a session that ended without its last checkpoint with `larch implement-epic record-session`"
+                .to_owned(),
+        );
+    }
     let settings = Run::settings()?;
     let epic = run.epic();
     let (_, key) = run.session();
-    let (costs_text, price_lines, mut exit) = costs(run, &settings, transcripts, late);
+    let (costs_text, price_lines, mut exit) = costs(run, &settings, transcripts, late, note);
     let (changes, notes) = if run.protocol()? == 2 {
         write_locked(forge, pace, run, &settings, epic_closed).await?
     } else {
@@ -696,6 +789,7 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
             args.transcripts.as_deref(),
             args.late,
             args.epic_closed,
+            args.note.as_deref(),
         )
         .await
     })
@@ -723,13 +817,35 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
             Err(why) => lines.push(format!("differs {step} {issue} not repaired: {why}")),
         }
     }
+    let protocol = run.protocol()?;
     for (step, issue, state) in &plan.closed_early {
-        lines.push(format!("differs {step} {issue} closed, step is {state}"));
-        match forge
+        let closer = forge
             .closed_by(issue)
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        if protocol == 2
+            && let Some(row) = table.get(step)
         {
+            let change = match &closer {
+                Some(Closer::Change(pr)) => Some(pr.as_str()),
+                _ => None,
+            };
+            let own = match change {
+                Some(pr) => own_change(forge, row, pr).await,
+                None => false,
+            };
+            if sync::left_closed(*state, closer.as_ref(), own, under_way(run, step)?) {
+                lines.push(sync::left_closed_line(
+                    step,
+                    issue,
+                    change.unwrap_or("-"),
+                    *state,
+                ));
+                continue;
+            }
+        }
+        lines.push(format!("differs {step} {issue} closed, step is {state}"));
+        match closer {
             Some(Closer::Change(pr)) => {
                 let text = format!(
                     "Reopened: {pr} closed this issue through a closing keyword, but step `{step}` of the epic is {state}."
@@ -779,6 +895,47 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
     );
     lines.push(plan.children.line());
     Ok(lines)
+}
+
+/// Whether `closer`, the change that closed an issue, is one of `step`'s PRs
+/// and merged: the closer is the PR's reference, its page, or its global id.
+/// A PR the forge can't read is not the closer.
+async fn own_change(forge: &dyn RunForge, step: &Step, closer: &str) -> bool {
+    for pr in &step.mr {
+        if let Ok(change) = forge.read_change(pr).await
+            && change.state == ChangeState::Merged
+            && (change.reference == closer
+                || change.url == closer
+                || change.global_id.as_deref() == Some(closer))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `step`'s owner or a landing of it is under way: the step is on
+/// the run's `running` list, or a live process holds the step's
+/// `landing.lock` or a project's landing lock naming the step of this epic.
+fn under_way(run: &Run, step: &str) -> Result<bool, String> {
+    if run.lists().running.iter().any(|name| name == step) {
+        return Ok(true);
+    }
+    let epic = run.epic();
+    let ours = |path: &std::path::Path| {
+        let line = std::fs::read_to_string(path).unwrap_or_default();
+        Holder::of_lock_line(&line).is_some_and(|holder| holder.step == step && holder.epic == epic)
+            && lock_pid(&line).is_some_and(alive)
+    };
+    if ours(&run.dir.join("steps").join(step).join("landing.lock")) {
+        return Ok(true);
+    }
+    let dir = lock_dir(&Run::settings()?, &run.dir);
+    Ok(std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_name().to_string_lossy().ends_with(".lock") && ours(&entry.path())
+        })
+    }))
 }
 
 /// Record that the forge refused found `issue` as a child for its limit of
@@ -883,7 +1040,7 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
 pub fn reopen(args: &ReopenArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let step = args.person.as_deref().ok_or_else(|| {
-        "reopen needs --person <step>: a close by a PR's closing keyword is reopened by the checkpoint's sync, and a person's close needs the operator's word".to_owned()
+        "reopen needs --person <step>: under protocol 2 the checkpoint's sync leaves a step's own close by its PR closed and reopens any other PR's close, and a person's close needs the operator's word".to_owned()
     })?;
     with_forge(&run.epic(), async |forge, _| {
         reopen_issue(forge, &run, step).await

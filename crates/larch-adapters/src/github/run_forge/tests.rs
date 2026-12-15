@@ -1092,6 +1092,47 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn an_open_linked_pr_is_no_closer() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(closer_with_an_open_linked_pr());
+    }
+
+    async fn closer_with_an_open_linked_pr() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let mut closed = epic_issue();
+        closed["state"] = json!("closed");
+        // A person closed the issue while its open PR, with a closing
+        // keyword, is listed among its closure references: the closer is
+        // the person, not the PR.
+        let (service, _log) = scripted(vec![
+            ("GET", "/repos/o/r/issues/7", 200, closed),
+            (
+                "POST",
+                "/graphql",
+                200,
+                json!({"data": {"repository": {"issues": {
+                    "nodes": [{"number": 7, "closedByPullRequestsReferences": {
+                        "nodes": [{"url": "https://github.com/o/r/pull/8", "merged": false}],
+                        "pageInfo": {"hasNextPage": false}}}],
+                    "pageInfo": {"hasNextPage": false, "endCursor": null}
+                }}}}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/7/events",
+                200,
+                json!([{"event": "closed", "actor": {"login": "alice"}}]),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(
+            forge.closed_by("o/r#7").await.expect("closer"),
+            Some(Closer::Other(Some("alice".to_owned())))
+        );
+    }
+
+    #[test]
     fn the_gating_ci_is_the_heads_checks_and_no_start_is_sent() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

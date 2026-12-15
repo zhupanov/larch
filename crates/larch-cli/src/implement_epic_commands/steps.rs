@@ -447,10 +447,31 @@ fn builtins(
 }
 
 pub fn brief(args: &BriefArgs) -> Verb {
+    brief_at(args, std::env::var("CLAUDE_PLUGIN_ROOT").ok().as_deref())
+}
+
+/// `brief` with the plugin `root` `scripts/larch.sh` exports: under protocol
+/// 2 it replaces every `${CLAUDE_PLUGIN_ROOT}` of the template and the land
+/// line, and leaves the values filled into them as they are.
+///
+/// # Errors
+/// Under protocol 2, refuses a missing root or one a brief cannot quote.
+pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     let run = Run::open(&args.run)?;
     let role =
         brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
+    let root = if run.protocol()? == 2 {
+        let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
+        brief::check_root(root)?;
+        Some(root)
+    } else {
+        None
+    };
     let template = read_file(&args.template)?;
+    let template = match root {
+        Some(root) => brief::fill_root(&template, root)?,
+        None => template,
+    };
     let table = run.table()?;
     let step = table
         .get(&args.step)
@@ -502,6 +523,10 @@ pub fn brief(args: &BriefArgs) -> Verb {
         context.as_deref(),
     ) {
         if template.contains(&format!("{{{{{key}}}}}")) {
+            let value = match root {
+                Some(root) if key == "land_line" => brief::fill_root(&value, root)?,
+                _ => value,
+            };
             values.entry(key.to_owned()).or_insert(value);
         }
     }
