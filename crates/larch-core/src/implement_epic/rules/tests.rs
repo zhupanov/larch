@@ -131,17 +131,27 @@ mod rules_tests {
             );
             assert!(!holds(&after, &second).expect("after"));
         }
-        // A rule break after a blank line or a quote is no underline.
-        for rest in ["\n---\n\nNotes\n", "---\nNotes\n"] {
+        // A rule break after a blank line, a quote, a list item, indented
+        // code, or a paragraph a list item interrupts is no underline.
+        for rest in [
+            "\n---\n\nNotes\n",
+            "---\nNotes\n",
+            "\n- keep short\n---\n",
+            "\n    code\n---\n",
+            "\nPara\n- item\n---\n",
+        ] {
             let body = format!("{}\n{rest}", section(&first));
             let written = insert_entry(&body, &second).expect("insert");
             assert!(
                 written.ends_with(&format!("{}\n", second.join("\n"))),
                 "{written}"
             );
+            assert!(holds(&written, &second).expect("held"), "{written}");
         }
         assert!(is_underline("---") && is_underline("   =\t") && !is_underline("    ---"));
         assert!(!is_underline("-=-") && !is_underline("- -") && !is_underline(""));
+        assert!(is_list_item("- a") && is_list_item("12)\tb") && is_list_item("  * c"));
+        assert!(!is_list_item("-a") && !is_list_item("1234567890. d") && !is_list_item(". e"));
     }
 
     #[test]

@@ -145,6 +145,24 @@ fn is_quoted(text: &str) -> bool {
     text.trim_start().starts_with('>')
 }
 
+/// Whether `text` opens a list item: `-`, `+` or `*`, or up to nine digits
+/// and `.` or `)`, then a space or a tab.
+fn is_list_item(text: &str) -> bool {
+    let rest = text.trim_start();
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let marker = match rest.as_bytes().get(digits) {
+        Some(b'-' | b'+' | b'*') if digits == 0 => 1,
+        Some(b'.' | b')') if (1..=9).contains(&digits) => digits + 1,
+        _ => return false,
+    };
+    matches!(rest.as_bytes().get(marker), Some(b' ' | b'\t'))
+}
+
+/// Whether `text` is indented four columns or more, as indented code is.
+fn is_indented(text: &str) -> bool {
+    text.starts_with("    ") || text.trim_start_matches(' ').starts_with('\t')
+}
+
 /// Whether `text` could underline a setext heading: up to three spaces, a
 /// run of `=` or of `-`, then only spaces and tabs.
 fn is_underline(text: &str) -> bool {
@@ -216,29 +234,34 @@ impl<'a> Layout<'a> {
     }
 
     /// Whether line `index` is a visible line of a paragraph: not blank, not
-    /// quoted, no ATX heading.
+    /// quoted, no ATX heading, no list item.
     fn in_paragraph(&self, index: usize) -> bool {
         let text = self.texts[index];
-        self.visible(index) && !text.trim().is_empty() && !is_quoted(text) && !is_heading(text)
+        self.visible(index)
+            && !text.trim().is_empty()
+            && !is_quoted(text)
+            && !is_heading(text)
+            && !is_list_item(text)
     }
 
     /// Whether a setext heading begins at line `index`: a paragraph starts
-    /// there, after a blank line, a heading or a line that is not the epic's
-    /// own, and its lines run on to an underline.
+    /// there, not indented as code, after a blank line, a heading or a line
+    /// that is not the epic's own, and its lines run on to an underline.
     fn starts_setext(&self, index: usize) -> bool {
         let starts = index == 0
             || !self.visible(index - 1)
             || self.texts[index - 1].trim().is_empty()
             || is_heading(self.texts[index - 1]);
-        if !starts || !self.in_paragraph(index) {
+        if !starts || !self.in_paragraph(index) || is_indented(self.texts[index]) {
             return false;
         }
-        let mut next = index + 1;
-        while next < self.lines.len() && self.in_paragraph(next) {
-            if is_underline(self.texts[next]) {
+        for next in index + 1..self.lines.len() {
+            if self.visible(next) && is_underline(self.texts[next]) {
                 return true;
             }
-            next += 1;
+            if !self.in_paragraph(next) {
+                return false;
+            }
         }
         false
     }
