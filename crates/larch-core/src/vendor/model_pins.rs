@@ -179,6 +179,21 @@ fn cursor_model_line_re() -> &'static Regex {
     })
 }
 
+fn terminal_code_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])")
+            .expect("terminal code regex")
+    })
+}
+
+/// Remove terminal control sequences (colors, cursor moves, titles) from CLI
+/// output, so a colored line reads as its text.
+#[must_use]
+pub fn strip_terminal_codes(text: &str) -> String {
+    terminal_code_re().replace_all(text, "").into_owned()
+}
+
 /// Parse `cursor agent models` stdout with a pinned grammar.
 ///
 /// Returns the set of model ids, or `None` when the output is unparseable
@@ -188,9 +203,10 @@ fn cursor_model_line_re() -> &'static Regex {
 /// trailing `Tip:` usage footer, are informational CLI text and are skipped,
 /// so new vendor wording cannot void an otherwise valid list. Skipping never
 /// reports a pin as present: an id counts only when its own line matches.
+/// Terminal color codes are removed first.
 #[must_use]
 pub fn parse_cursor_model_list(stdout: &str) -> Option<std::collections::BTreeSet<String>> {
-    let ids: std::collections::BTreeSet<String> = stdout
+    let ids: std::collections::BTreeSet<String> = strip_terminal_codes(stdout)
         .lines()
         .filter_map(|line| cursor_model_line_re().captures(line.trim()))
         .map(|captures| captures[1].to_owned())
@@ -367,6 +383,19 @@ mod tests {
         assert!(parse_cursor_model_list("Available models\nnot a model line\n").is_none());
         assert!(parse_cursor_model_list("Available models\n\n").is_none());
         assert!(parse_cursor_model_list("").is_none());
+    }
+
+    #[test]
+    fn parse_cursor_model_list_reads_colored_lines() {
+        let parsed = parse_cursor_model_list(&format!(
+            "\x1b[1m{CURSOR_MODEL_LIST_HEADER}\x1b[0m\n\x1b[32m{CURSOR_DEFAULT_MODEL}\x1b[0m - \x1b[2mdefault\x1b[0m\n"
+        ))
+        .expect("a colored list parses");
+        assert!(parsed.contains(CURSOR_DEFAULT_MODEL));
+        assert_eq!(
+            super::strip_terminal_codes("\x1b]0;title\x07a\x1b[38;5;2mb\x1b[m"),
+            "ab"
+        );
     }
 
     #[test]

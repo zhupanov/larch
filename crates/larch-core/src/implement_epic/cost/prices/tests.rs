@@ -24,31 +24,13 @@ mod price_table_tests {
     }
 
     /// The Codex and Cursor models the shipped `reviewers.tsv` pins, read by
-    /// column name. Until that file ships (#9176) they are the pins it will
-    /// ship.
+    /// the one pins parser.
     fn reviewer_pins() -> Vec<String> {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../skills/implement-epic/reviewers.tsv"
-        );
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return vec!["gpt-6.3-astra".to_owned(), "composer-2.5".to_owned()];
-        };
-        let mut lines = text
-            .lines()
-            .filter(|line| !line.starts_with('#') && !line.trim().is_empty());
-        let header: Vec<&str> = lines.next().expect("header").split('\t').collect();
-        let column = |name: &str| {
-            header
-                .iter()
-                .position(|cell| *cell == name)
-                .unwrap_or_else(|| panic!("reviewers.tsv has no `{name}` column"))
-        };
-        let (cli, model) = (column("cli"), column("model"));
-        lines
-            .map(|line| line.split('\t').collect::<Vec<_>>())
-            .filter(|cells| matches!(cells.get(cli), Some(&"codex" | &"cursor")))
-            .map(|cells| cells[model].to_owned())
+        use crate::implement_epic::panel_pins::{Cli, PanelPins};
+        let pins = PanelPins::shipped().expect("the shipped reviewers.tsv parses");
+        [Cli::Codex, Cli::Cursor]
+            .into_iter()
+            .flat_map(|cli| pins.models(cli))
             .collect()
     }
 

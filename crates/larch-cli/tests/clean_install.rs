@@ -1611,6 +1611,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-reviewers",
+        "implement-epic",
+        "reviewers",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-post-merge",
         "implement-epic",
         "post-merge",

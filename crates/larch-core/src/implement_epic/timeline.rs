@@ -444,32 +444,7 @@ impl Form for Risk {
 }
 
 /// A reviewer's command-line tool.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Cli {
-    Codex,
-    Cursor,
-    Opus,
-    Fable,
-}
-
-impl Cli {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Cursor => "cursor",
-            Self::Opus => "opus",
-            Self::Fable => "fable",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        [Self::Codex, Self::Cursor, Self::Opus, Self::Fable]
-            .into_iter()
-            .find(|cli| cli.as_str() == text)
-    }
-}
+pub use super::panel_pins::Cli;
 
 /// A panel seat: a CLI, or a stand-in written `<stand-in> for <cli>`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

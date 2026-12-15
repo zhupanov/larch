@@ -472,7 +472,36 @@ pub fn check_reviewers_with_environment(
     skip_cursor_probe: bool,
     env_map: &BTreeMap<String, String>,
 ) -> Result<larch_core::CheckReviewersResult, String> {
-    let caller = "agent check-reviewers";
+    with_reviewer_probe(
+        "agent check-reviewers",
+        skip_codex_probe,
+        skip_cursor_probe,
+        env_map,
+        |runtime, config, context| {
+            let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+            runtime.block_on(check_reviewers(
+                &runner,
+                config,
+                context,
+                &Cancellation::new(),
+            ))
+        },
+    )
+}
+
+/// Resolve the reviewer probe's inputs from this process (its runtime,
+/// directories, `PATH`, keys, and retry budgets) and run `probe` with them,
+/// so every reviewer probe reads its environment one way.
+///
+/// # Errors
+/// Names an input that could not be resolved, prefixed by `caller`.
+pub fn with_reviewer_probe<T>(
+    caller: &str,
+    skip_codex_probe: bool,
+    skip_cursor_probe: bool,
+    env_map: &BTreeMap<String, String>,
+    probe: impl FnOnce(&LarchRuntime, &CheckReviewersConfig, CheckReviewersContext<'_>) -> T,
+) -> Result<T, String> {
     let Ok(runtime) = LarchRuntime::current_thread() else {
         return Err(format!("{caller}: could not start the local runtime"));
     };
@@ -519,13 +548,7 @@ pub fn check_reviewers_with_environment(
         platform: platform_name(),
         env_map,
     };
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
-    Ok(runtime.block_on(check_reviewers(
-        &runner,
-        &config,
-        context,
-        &Cancellation::new(),
-    )))
+    Ok(probe(&runtime, &config, context))
 }
 
 fn degraded_tools_gate_command(arguments: &DegradedToolsGateArguments) -> ExitCode {
