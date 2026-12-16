@@ -55,7 +55,6 @@ pub trait Workspace: Send + Sync {
     /// Clone `branch` from `source_url`, check that it is at `head`, merge
     /// `target` fetched from `target_url` in, and push the branch without
     /// force.
-    #[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
     fn merge_target<'a>(
         &'a self,
         source_url: &'a str,
@@ -418,13 +417,10 @@ pub async fn merge_target(
 }
 
 /// The merge-in wait: a read every 10 s, up to 300 s.
-#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
 const MERGE_IN_POLL_SECONDS: u64 = 10;
-#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
 const MERGE_IN_LIMIT_SECONDS: u64 = 300;
 
 /// Why merging the target into a PR's branch failed.
-#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MergeInFailure {
     /// A check refused it; nothing was pushed.
@@ -468,7 +464,6 @@ pub fn merged_in_line(pr: &str, head: &str) -> String {
 ///
 /// # Errors
 /// Why it was not merged in.
-#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
 pub async fn merge_target_in(
     forge: &dyn RunForge,
     workspace: &dyn Workspace,

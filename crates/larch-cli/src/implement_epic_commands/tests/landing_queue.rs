@@ -320,6 +320,10 @@ mod landing_queue_tests {
             until("three tickets", || {
                 count_tickets(&tickets(&world, n.lib)) == 3
             });
+            let behind = format!(", behind the ticket of s1 of {}", world.run.epic());
+            until("s2's wait behind s1", || {
+                log(&world, "s2").contains(&behind)
+            });
             fs::remove_file(&held).expect("let go");
             for thread in threads {
                 assert!(last(&thread.join().expect("thread").expect("land")).starts_with("merged"));
@@ -327,14 +331,6 @@ mod landing_queue_tests {
             assert_eq!(
                 merges(&world),
                 [pr(kind, n.lib, 0), pr(kind, n.lib, 1), pr(kind, n.lib, 2)]
-            );
-            let text = log(&world, "s2");
-            assert!(
-                text.contains(&format!(
-                    ", behind the ticket of s1 of {}",
-                    world.run.epic()
-                )),
-                "{text}"
             );
             notes_parse(&world, "s2");
 

@@ -26,6 +26,7 @@ mod gating;
 mod handback_v2;
 mod landing_queue;
 mod landing_rules;
+mod landing_v2;
 mod limited_run;
 mod loop_driver;
 mod loop_ledger;

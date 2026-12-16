@@ -843,6 +843,17 @@ mod gating_tests {
                 "{lines:?}"
             );
             assert_eq!(world.run.read("state.tsv"), before);
+            let log = std::fs::read_to_string(world.run.dir.join("steps/s1/log.md")).expect("log");
+            let project = pr
+                .rsplit_once(['#', '!'])
+                .map_or("", |(project, _)| project);
+            for note in [
+                format!(" note: landing: asks for the lock of {project} as owner, asked "),
+                format!(" note: landing: takes the lock of {project} as owner, asked "),
+                format!(" merged: {pr} "),
+            ] {
+                assert!(log.contains(&note), "{note}\n{log}");
+            }
         }
     }
 
@@ -857,6 +868,16 @@ mod gating_tests {
             assert!(
                 owner_lands(&world, &[&pr, "other/repo#4"], &[HEAD, HEAD]).is_err(),
                 "two projects"
+            );
+            let mut table = world.run.table().expect("table");
+            let row = table.get_mut("s1").expect("s1");
+            row.mr = vec![pr.clone()];
+            row.head = vec![HEAD.to_owned()];
+            world.run.save_table(&table).expect("table");
+            let other = format!("{}8", &pr[..pr.len() - 1]);
+            assert!(
+                owner_lands(&world, &[&other], &[HEAD]).is_err(),
+                "PRs that differ from the state's"
             );
             assert!(
                 !world

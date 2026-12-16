@@ -7,19 +7,22 @@ use super::{
     gating::gated_wait,
     locks::{Taken, alive, lock_dir, take, try_lock, unlock},
     read_file,
-    scripted::{GitWorkspace, Workspace},
+    scripted::{GitWorkspace, MergeInFailure, Workspace, merge_target_in},
     steps::step_op,
 };
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
         Approvals, ChangeRequest, ChangeState, DefaultCi, FailureKind, ForgeKind, MergeResult,
-        Mergeability, RunForge, RunFuture, UpdateResult,
+        Mergeability, RebaseWait, RunForge, RunFuture, UpdateResult,
     },
+    identity::{StackResult, StepPr, stack_change},
     landing::{
-        Outcome as Landing, SETTLE_POLL_SECONDS, Settle, Ticket, ahead, check_given, lock_line,
-        lock_name, lock_pid, merge_methods, same_change, settle, ticket_holder, ticket_line,
-        tickets_name, wants_approvals,
+        AfterRebase, BringUp, KeptSquash, Outcome as Landing, SETTLE_POLL_SECONDS, Settle, Ticket,
+        after_rebase, ahead, bring_up, check_given, kept_commit_merged, kept_commit_methods,
+        kept_commit_project, kept_commit_squash, kept_commit_squash_step, lock_line, lock_name,
+        lock_pid, merge_methods, same_change, settle, ticket_holder, ticket_line, tickets_name,
+        wants_approvals,
     },
     ops::{Op, write_heads},
     reviewed::Verdict,
@@ -38,7 +41,6 @@ use std::{collections::BTreeMap, fs, path::Path};
 ///
 /// # Errors
 /// A forge read that failed.
-#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
 pub async fn settle_change(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -580,21 +582,27 @@ async fn wait_in_turn(
             }
         }
         if behind.is_none() {
-            match take(request.lock, request.line)? {
-                Taken::No => {}
-                Taken::Made => return Ok(Waited::Taken),
-                Taken::Over(dead) => {
-                    if let (Some(holder), Some(pid)) =
+            let taken = take(request.lock, request.line)?;
+            // A ticket that came before this one while the queue was read
+            // and the lock taken keeps its turn: the lock is let go again.
+            let overtaken = taken != Taken::No
+                && ahead(&queue(dir)?, own)
+                    .iter()
+                    .any(|ticket| alive(ticket.pid));
+            if overtaken {
+                unlock(request.lock, request.line);
+            } else if taken != Taken::No {
+                if let Taken::Over(dead) = taken
+                    && let (Some(holder), Some(pid)) =
                         (Holder::of_lock_line(&dead), lock_pid(&dead))
-                    {
-                        note(LandingNote::TakesOver {
-                            project: project.to_owned(),
-                            holder,
-                            pid,
-                        })?;
-                    }
-                    return Ok(Waited::Taken);
+                {
+                    note(LandingNote::TakesOver {
+                        project: project.to_owned(),
+                        holder,
+                        pid,
+                    })?;
                 }
+                return Ok(Waited::Taken);
             }
         }
         if placed.is_none() {
@@ -638,6 +646,10 @@ struct Lander<'a> {
     step: Step,
     settings: Settings,
     red: Vec<String>,
+    /// The run's protocol: 2 takes the protocol-2 forge calls (rule 11).
+    protocol: u8,
+    /// The merge commit of each PR of the step merged in this landing.
+    merged: BTreeMap<String, String>,
 }
 
 /// One PR's landing state.
@@ -812,7 +824,11 @@ impl Lander<'_> {
         base: &str,
         head: String,
     ) -> Result<Next, String> {
-        if !self
+        if self.protocol == 2 {
+            if let Some(end) = self.judge(attempt, &head).await {
+                return Ok(Next::Done(Some(end)));
+            }
+        } else if !self
             .same_change(project, base, &attempt.agreed, &head)
             .await?
         {
@@ -846,7 +862,11 @@ impl Lander<'_> {
         } else {
             self.settings.merge_method.clone()
         };
-        let methods = merge_methods(&order, &repo.methods, self.step.keeps_commits())
+        let kept = self.step.keeps_commits();
+        if self.protocol == 2 && kept {
+            return self.merge_kept(attempt, &order, &repo).await;
+        }
+        let methods = merge_methods(&order, &repo.methods, kept)
             .map_err(|why| why.trim_start_matches("blocked ").to_owned());
         let methods = match methods {
             Ok(methods) => methods,
@@ -956,6 +976,207 @@ impl Lander<'_> {
         }
     }
 
+    /// Read a change; under protocol 2 on GitLab, settle its merge status
+    /// first (rule 11). `Err` is the landing's end: an approval still owed,
+    /// or a change still not ready after it was marked ready.
+    async fn read_settled(
+        &self,
+        pr: &str,
+        marked_ready: bool,
+    ) -> Result<Result<ChangeRequest, Landing>, String> {
+        if self.protocol != 2 || self.forge.kind() != ForgeKind::GitLab {
+            return self
+                .forge
+                .read_change(pr)
+                .await
+                .map(Ok)
+                .map_err(|error| error.to_string());
+        }
+        let (change, settled) = settle_change(self.forge, self.pace, pr, marked_ready).await?;
+        Ok(match settled {
+            Settle::Approval(review) => Err(Landing::ReviewRequired {
+                pr: pr.to_owned(),
+                why: review.why,
+            }),
+            Settle::NotReady(why) => Err(Landing::Blocked(why)),
+            Settle::Settled | Settle::Again { .. } => Ok(change),
+        })
+    }
+
+    /// Judge a head that moved by its change's identity (rule 11): taken
+    /// when it makes the reviewed change, or, in a stack, the reviewed change
+    /// of an upper PR merged into it. `Some` ends the landing.
+    async fn judge(&self, attempt: &Attempt, head: &str) -> Option<Landing> {
+        let step: Vec<StepPr> = self
+            .step
+            .mr
+            .iter()
+            .zip(&self.step.head)
+            .map(|(pr, reviewed)| StepPr {
+                change: pr.clone(),
+                reviewed: reviewed.clone(),
+                merge_commit: self.merged.get(pr).cloned(),
+            })
+            .collect();
+        match stack_change(self.forge, &step, &attempt.pr, &attempt.agreed, head, None).await {
+            Ok(StackResult::Same | StackResult::Stacked(_)) => None,
+            Ok(StackResult::Differs) => Some(conflict(
+                attempt,
+                &format!("{head} doesn't make the reviewed change"),
+            )),
+            Err(error) => Some(Landing::Blocked(format!(
+                "{} {head}: its change can't be read: {error}",
+                attempt.pr
+            ))),
+        }
+    }
+
+    /// Bring a protocol-2 change's base up (rule 11): GitHub's update as
+    /// today; on GitLab the typed rebase for `need_rebase`, falling back to
+    /// merging the target in, and the merge-in at once for a stale base or
+    /// kept commits.
+    async fn bring_up(
+        &mut self,
+        attempt: &mut Attempt,
+        change: &ChangeRequest,
+    ) -> Result<Next, String> {
+        let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        let repo = self
+            .forge
+            .settings(&project)
+            .await
+            .map_err(|error| error.to_string())?;
+        // Only a merge-commit project has a stale base; another is behind
+        // because GitLab needs a rebase.
+        let stale = repo.methods == [MergeMethod::Merge];
+        match bring_up(self.forge.kind(), self.step.keeps_commits(), stale) {
+            BringUp::UpdateBranch => {
+                self.bring_base_in(attempt, &change.base, &change.branch)
+                    .await
+            }
+            BringUp::MergeIn => self.merge_target(attempt, &project, &change.base).await,
+            BringUp::Rebase => {
+                let mut timeouts = 0;
+                loop {
+                    let result = self
+                        .forge
+                        .rebase(&attempt.pr, &attempt.expected, RebaseWait::PROTOCOL_2)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    match after_rebase(&result) {
+                        AfterRebase::Adopt(head) => {
+                            return self.adopt(attempt, &project, &change.base, head).await;
+                        }
+                        AfterRebase::MergeIn => {
+                            return self.merge_target(attempt, &project, &change.base).await;
+                        }
+                        AfterRebase::Timeout(_) if timeouts == 0 => timeouts += 1,
+                        AfterRebase::Timeout(why) => {
+                            return Ok(Next::Done(Some(conflict(
+                                attempt,
+                                &format!("the rebase timed out twice: {why}"),
+                            ))));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Merge the target into the change's branch, from its source project,
+    /// and adopt the merged-in head as rule 11 judges it.
+    async fn merge_target(
+        &mut self,
+        attempt: &mut Attempt,
+        project: &str,
+        base: &str,
+    ) -> Result<Next, String> {
+        let heads = [attempt.agreed.clone(), attempt.expected.clone()];
+        match merge_target_in(self.forge, self.workspace, self.pace, &attempt.pr, &heads).await {
+            Ok(head) => self.adopt(attempt, project, base, head).await,
+            Err(MergeInFailure::Conflict { paths, .. }) => {
+                Ok(Next::Done(Some(conflict(attempt, &paths.join(" ")))))
+            }
+            Err(MergeInFailure::Refused(why) | MergeInFailure::Timeout(why)) => {
+                Ok(Next::Done(Some(Landing::Blocked(why))))
+            }
+            Err(MergeInFailure::Failed(why)) => Err(why),
+        }
+    }
+
+    /// Merge a protocol-2 change that keeps its commits (rule 11): on GitLab
+    /// the project's own method, the change's squash turned off at the
+    /// reviewed head and read again, and `squash=false`; GitHub's merge
+    /// commit alone.
+    async fn merge_kept(
+        &self,
+        attempt: &mut Attempt,
+        order: &[MergeMethod],
+        repo: &larch_core::implement_epic::forge::RepoSettings,
+    ) -> Result<Next, String> {
+        let kind = self.forge.kind();
+        if kind == ForgeKind::GitLab {
+            if let Err(line) = kept_commit_project(&attempt.pr, repo.squash) {
+                return Ok(Next::Done(Some(Landing::Blocked(line))));
+            }
+            let mut turned_off = false;
+            loop {
+                let change = self
+                    .forge
+                    .read_change(&attempt.pr)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                match kept_commit_squash_step(&attempt.pr, &change, turned_off) {
+                    KeptSquash::Merge => break,
+                    KeptSquash::TurnOff => {
+                        self.forge
+                            .set_squash(&attempt.pr, false)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        turned_off = true;
+                    }
+                    KeptSquash::Refuse(line) => {
+                        return Ok(Next::Done(Some(Landing::Blocked(line))));
+                    }
+                }
+            }
+        }
+        let methods = match kept_commit_methods(kind, order, &repo.methods) {
+            Ok(methods) => methods,
+            Err(why) => {
+                return Ok(Next::Done(Some(Landing::Blocked(
+                    why.trim_start_matches("blocked ").to_owned(),
+                ))));
+            }
+        };
+        for method in methods {
+            let result = self
+                .forge
+                .merge(
+                    &attempt.pr,
+                    &attempt.expected,
+                    method,
+                    kept_commit_squash(kind),
+                )
+                .await;
+            if matches!(result, Ok(MergeResult::MethodNotAllowed)) {
+                continue;
+            }
+            let squashed = match &result {
+                Ok(MergeResult::Merged { squash_commit, .. }) => squash_commit.clone(),
+                _ => None,
+            };
+            let end = self.merged(attempt, result)?;
+            if let Err(line) = kept_commit_merged(&attempt.pr, squashed.as_deref()) {
+                return Ok(Next::Done(Some(Landing::Blocked(line))));
+            }
+            return Ok(Next::Done(end).or_again());
+        }
+        Ok(Next::Done(Some(Landing::Blocked(
+            "no merge method was allowed".to_owned(),
+        ))))
+    }
+
     /// Land one PR: up to `TRIES` attempts.
     async fn land_one(&mut self, attempt: &mut Attempt) -> Result<Option<Landing>, String> {
         for _ in 0..limits::LANDING_TRIES {
@@ -970,12 +1191,40 @@ impl Lander<'_> {
         ))))
     }
 
+    /// Adopt a head the landing didn't expect: under protocol 2 as rule 11
+    /// judges it, under protocol 1 when it makes the same change. `Some`
+    /// ends the landing.
+    async fn unexpected(
+        &self,
+        attempt: &mut Attempt,
+        project: &str,
+        change: &ChangeRequest,
+    ) -> Option<Landing> {
+        if self.protocol == 2 {
+            if let Some(end) = self.judge(attempt, &change.head).await {
+                return Some(end);
+            }
+            attempt.expected.clone_from(&change.head);
+            return None;
+        }
+        let same = self
+            .same_change(project, &change.base, &attempt.agreed, &change.head)
+            .await;
+        match same {
+            Ok(true) => {
+                attempt.expected.clone_from(&change.head);
+                None
+            }
+            Ok(false) => Some(conflict(attempt, "someone pushed")),
+            Err(_) => Some(Landing::Blocked("the heads cannot be compared".to_owned())),
+        }
+    }
+
     async fn attempt(&mut self, attempt: &mut Attempt) -> Result<Next, String> {
-        let change = self
-            .forge
-            .read_change(&attempt.pr)
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut change = match self.read_settled(&attempt.pr, false).await? {
+            Ok(change) => change,
+            Err(end) => return Ok(Next::Done(Some(end))),
+        };
         match change.state {
             ChangeState::Merged => {
                 attempt.merge_commit = change.merge_commit;
@@ -990,19 +1239,10 @@ impl Lander<'_> {
             ChangeState::Open => {}
         }
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
-        if change.head != attempt.expected {
-            let same = self
-                .same_change(&project, &change.base, &attempt.agreed, &change.head)
-                .await;
-            match same {
-                Ok(true) => attempt.expected.clone_from(&change.head),
-                Ok(false) => return Ok(Next::Done(Some(conflict(attempt, "someone pushed")))),
-                Err(_) => {
-                    return Ok(Next::Done(Some(Landing::Blocked(
-                        "the heads cannot be compared".to_owned(),
-                    ))));
-                }
-            }
+        if change.head != attempt.expected
+            && let Some(end) = self.unexpected(attempt, &project, &change).await
+        {
+            return Ok(Next::Done(Some(end)));
         }
         if change.draft {
             if change.head != attempt.agreed && change.head != attempt.expected {
@@ -1015,6 +1255,12 @@ impl Lander<'_> {
                 .mark_ready(&attempt.pr)
                 .await
                 .map_err(|error| error.to_string())?;
+            if self.protocol == 2 && self.forge.kind() == ForgeKind::GitLab {
+                change = match self.read_settled(&attempt.pr, true).await? {
+                    Ok(change) => change,
+                    Err(end) => return Ok(Next::Done(Some(end))),
+                };
+            }
         }
         match change.mergeable {
             Mergeability::ReviewRequired(review) => Ok(Next::Done(Some(Landing::ReviewRequired {
@@ -1025,6 +1271,9 @@ impl Lander<'_> {
                 attempt,
                 "the forge reports a conflict",
             )))),
+            Mergeability::Behind if !change.queue && self.protocol == 2 => {
+                self.bring_up(attempt, &change).await
+            }
             Mergeability::Behind if !change.queue => {
                 self.bring_base_in(attempt, &change.base, &change.branch)
                     .await
@@ -1301,6 +1550,8 @@ async fn land_held(
         step: step.clone(),
         settings,
         red: Vec::new(),
+        protocol: table.protocol,
+        merged: BTreeMap::new(),
     };
     let mut heads = Vec::new();
     let mut outcome = None;
@@ -1319,6 +1570,9 @@ async fn land_held(
             .state;
         let end = lander.land_one(&mut attempt).await?;
         merged_any |= before != ChangeState::Merged && attempt.merge_commit.is_some();
+        if let Some(commit) = &attempt.merge_commit {
+            lander.merged.insert(pr.clone(), commit.clone());
+        }
         heads.push(format!(
             "head {pr} {} {}",
             attempt.expected,
@@ -1328,6 +1582,16 @@ async fn land_held(
             outcome = end;
             break;
         }
+    }
+    if let (2, Some(Landing::Conflict { pr, why })) = (table.protocol, &outcome) {
+        let note = LandingNote::Conflict {
+            pr: pr.clone(),
+            why: why.clone(),
+        };
+        run.log(
+            &name,
+            &timeline::line(&utc_now(), "note", &note.to_string()),
+        )?;
     }
     let last = outcome.unwrap_or(if merged_any {
         Landing::Merged
