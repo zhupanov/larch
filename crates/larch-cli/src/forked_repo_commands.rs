@@ -523,6 +523,7 @@ fn sync_fork(context: &SetupContext, effects: &GitEffects) -> Result<bool, Strin
                 url: upstream_https,
                 directory: Some(GitCliPath::new("upstream.git").map_err(text_error)?),
                 mirror: true,
+                shared: false,
             },
         )
         .map_err(git_error_detail)?;

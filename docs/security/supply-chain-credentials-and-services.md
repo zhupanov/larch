@@ -1059,6 +1059,15 @@ with a fixed `git diff --no-index` command. That child runs with no user or
 system Git configuration: `HOME` and `XDG_CONFIG_HOME` point at an empty
 directory, `GIT_CONFIG_NOSYSTEM=1`, and `GIT_CONFIG_GLOBAL=/dev/null`.
 
+`/implement-epic checks same` uses the same config-isolated runner. Its diffs
+run in the owner's clone with no user or system Git configuration. Its replay
+makes a throwaway `git clone --shared --no-checkout` of that clone in the system
+temporary directory and sets only local configuration there:
+`core.hooksPath=/dev/null` so no hook runs, rerere and commit signing off, and a
+fixed identity for the merge commit. The replay then checks out and merges in
+that clone, which is removed afterwards. The owner's clone is only read, never
+written.
+
 All product Git mutations and network porcelain use the closed typed `GitCli`
 adapter. Each method fixes its subcommand and validates refs, paths, remotes,
 refspecs, config keys, and option combinations. Treat Git-launched hooks,

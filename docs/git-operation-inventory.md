@@ -24,6 +24,12 @@ Issue #9147 adds the `no_index` option to `ExactDiffRequest` for
 `--no-index` rebuild arguments, runs under a policy with no user or system Git
 configuration, and adds no Git request family.
 
+Issue #9190 adds the `shared` option to `CloneRequest` for `implement-epic
+checks same`'s replay. It emits only the fixed `--shared --no-checkout`
+arguments, so a throwaway clone borrows the owner's clone's objects and checks
+nothing out, runs with no user or system Git configuration, and adds no Git
+request family.
+
 The rule `git-ownership` compares this block with live production Rust,
 skill, agent, hook, script, Makefile, and workflow surfaces. It also rejects
 direct installed-Git construction through aliases, qualified constructors, or
@@ -51,6 +57,7 @@ crates/larch-cli/src/epic_forge_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/clone.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/review_cli.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/rows.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/implement_epic_commands/same.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/scripted.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/analyze_bugs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/analyze_bugs_sweep.rs	gix-read	#7671	typed-read
