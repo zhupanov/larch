@@ -568,10 +568,10 @@ mod audit_tests {
     }
 
     /// #9183 acceptance 8: a protocol-2 costs comment with the panel's
-    /// `cli:` rows reads without fault, and the report counts them as panel
-    /// calls beside the agents.
+    /// `cli:` rows reads without fault, and the report gives each call's
+    /// role its own line beside the agents and counts its panel reviews.
     #[test]
-    fn panel_cli_rows_read_without_fault_and_count_as_panel_calls() {
+    fn panel_cli_rows_read_without_fault_and_count_by_their_own_role() {
         use crate::implement_epic::cost::cli::{USAGE_HEADER, parse_usage, price_usage};
         use crate::implement_epic::cost::prices::PriceTable;
         let at = "2026-12-01T10:30:00Z";
@@ -602,7 +602,23 @@ mod audit_tests {
         assert_eq!(sessions[0].number, Some(2));
         let report = render(&comments, &facts(true));
         assert!(report.contains("Faults: 0."), "{report}");
-        assert!(report.contains("| panel call | 2 | 2 | 4.00 |"), "{report}");
+        assert!(report.contains("| check-opus | 1 | 1 | 4.00 |"), "{report}");
+        assert!(
+            report.contains("| review-codex | 1 | 1 | 0.00 |"),
+            "{report}"
+        );
+        assert!(report.contains("| check-opus | 4.00 | 4.00 |"), "{report}");
+        assert!(
+            report.contains("| review-codex | 0.00 | 0.00 |"),
+            "{report}"
+        );
+        assert!(!report.contains("panel call"), "{report}");
+        // The Codex review counts as the step's one reviewer; the Opus
+        // check does not.
+        assert!(
+            report.contains("| s1 | 2 | disputed | 1 | 0 | 0 | 1 | `costs:"),
+            "{report}"
+        );
     }
 
     #[test]

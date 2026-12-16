@@ -524,7 +524,11 @@ mod prices_tests {
         let summary = std::fs::read_to_string(out.join("summary.md")).expect("summary");
         assert!(!summary.contains("match no writer's grammar"), "{summary}");
         assert!(
-            summary.contains("| panel call | 2 | 2 | 47.20 |"),
+            summary.contains("| check-opus | 1 | 1 | 47.20 |"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("| review-codex | 1 | 1 | 0.00 |"),
             "{summary}"
         );
         costs

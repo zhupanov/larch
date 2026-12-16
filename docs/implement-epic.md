@@ -228,7 +228,7 @@ Under protocol 2 (#9183) every reviewer call that ran a CLI has a costs row of i
   - `agent`, the four context bands, `opening`, `first_id` and `last_id` are `-`: a CLI call has no Claude Code transcript, is no Claude request, and has no context to band.
 - **Prices.** A row is priced at the prices table's row for its model and billing mode, as [Prices](#prices) says: a `subscription` row at 0, and a `metered` row at its list prices, 1-hour writes at their own rate and the long-context factor applied. A row whose model and mode have no row in the table is unpriced: `unpriced model <model> (<mode>): add its row to prices.tsv`, and the checkpoint exits 4, as for an unpriced Claude model.
 - **Malformed files.** A first line that is no known header (this one, or the same without `billing`), a row that can't be read, or a `cache_write_1h` above its `cache_write` fails the pricing with the file's path and line, the same way.
-- **The audit.** `/audit-implement-epic` reads the `cli:` rows beside the agents' rows and reports their roles as `panel call`.
+- **The audit.** `/audit-implement-epic` reads the `cli:` rows beside the agents' rows. Each call keeps its own role (`review-codex`, `check-opus`), so the per-session role table and "Cost by role" show each reviewer's cost on its own line, after the agents' roles. The "Reviewer agents" column of "Review rounds" counts a step's `review-<cli>` calls beside its reviewer agents.
 
 ## The session row, checkpoints and drains
 
