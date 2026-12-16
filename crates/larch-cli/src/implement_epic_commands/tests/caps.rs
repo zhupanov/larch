@@ -206,6 +206,58 @@ mod caps_tests {
         }
     }
 
+    /// #9190's outcome: a blocking finding the check after agreement raises
+    /// gets one last fix with no check, and what the owner finds short of it
+    /// is decided alone in that check's round, with no panel.
+    #[test]
+    fn decide_takes_the_check_after_agreement() {
+        const WHY: &str = "the fix is short and no check is left";
+        for kind in KINDS {
+            let (world, pr) = world(kind);
+            let step_dir = dir(&world);
+            for (name, text) in [
+                ("findings-1-codex.md", "## 1. blocking: a\n"),
+                (
+                    "findings-2.md",
+                    "heads: a\n## 1. blocking: the job ci failed\n",
+                ),
+                ("after-3.md", "after: 2\n"),
+                (
+                    "findings-3.md",
+                    "heads: b\nafter: 2\nsettled: 1\nlater: none\n## 2. blocking: z (new)\n",
+                ),
+            ] {
+                fs::write(step_dir.join(name), text).expect(name);
+            }
+            let decided = DecideArgs {
+                dir: step_dir.clone(),
+                round: 3,
+                finding: 2,
+                why: WHY.to_owned(),
+                pr: None,
+            };
+            assert_eq!(
+                lines(decide(&decided)),
+                [
+                    "wrote decided-3.md".to_owned(),
+                    format!("logged decided 3 2 {WHY}"),
+                    format!("posted {pr} decided-3.md"),
+                    format!("commented {pr}"),
+                    "decided 3 2".to_owned(),
+                ]
+            );
+            assert_eq!(
+                bodies(&world, &pr).last().map(String::as_str),
+                Some(
+                    format!(
+                        "Step s1: finding 2 of round 3 was decided by the step's owner alone, after the last fix after the check after agreement: {WHY}"
+                    )
+                    .as_str()
+                )
+            );
+        }
+    }
+
     #[test]
     fn decide_refuses_what_no_panel_kept_and_protocol_one() {
         for kind in KINDS {

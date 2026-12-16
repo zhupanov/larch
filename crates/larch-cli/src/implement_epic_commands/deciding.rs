@@ -1,5 +1,7 @@
 //! `decide` (#9189): under protocol 2, a finding the panel kept whose last
-//! fix is still short is decided by the step's owner alone, on record. The
+//! fix is still short, or a blocking finding of the check after agreement
+//! (#9190) whose unchecked last fix is short, is decided by the step's
+//! owner alone, on record. The
 //! decision goes into `decided-<q>.md`, posted as a round file, a comment
 //! on the step's first PR, and the step's log.
 
@@ -62,6 +64,7 @@ pub fn decide(args: &DecideArgs) -> Verb {
     let name = format!("decided-{}.md", args.round);
     let why = args.why.trim();
     let mut lines = Vec::new();
+    let after;
     {
         let _lock = RoundLock::take(&dir, &format!("decide of {step}"), seconds)?;
         let mut files = settle_files(&dir)?;
@@ -73,6 +76,7 @@ pub fn decide(args: &DecideArgs) -> Verb {
             Err(error) => return Err(format!("{}: {error}", dir.join(&name).display())),
         }
         let decision = caps::decide(&files, args.round, args.finding, why)?;
+        after = caps::is_after(&files, args.round);
         if decision.kept {
             lines.push(format!("kept {name}"));
         } else {
@@ -95,8 +99,13 @@ pub fn decide(args: &DecideArgs) -> Verb {
         lines.push(format!("logged decided {text}"));
     }
     let content = read_file(&dir.join(&name))?;
+    let last_fix = if after {
+        "the last fix after the check after agreement"
+    } else {
+        "the panel's last fix"
+    };
     let comment = format!(
-        "Step {step}: finding {} of round {} was decided by the step's owner alone, after the panel's last fix: {why}",
+        "Step {step}: finding {} of round {} was decided by the step's owner alone, after {last_fix}: {why}",
         args.finding, args.round
     );
     let posted = with_forge(&run.epic(), async |forge, _| {

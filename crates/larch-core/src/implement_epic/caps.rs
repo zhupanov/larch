@@ -177,21 +177,40 @@ pub struct Decision {
     pub kept: bool,
 }
 
+/// Whether round `round` is the check after agreement (#9190): an
+/// `after-<round>.md` naming a round, or a `findings-<round>.md` marked
+/// `after:`.
+#[must_use]
+pub fn is_after(files: &Files, round: u32) -> bool {
+    [format!("after-{round}.md"), format!("findings-{round}.md")]
+        .iter()
+        .any(|name| {
+            files
+                .get(name)
+                .and_then(|text| rounds::after_of(text))
+                .is_some()
+        })
+}
+
 /// Rule 7: finding `number` decided alone at round `round` for `why`.
 ///
 /// `round` is a panel round `p` that kept the finding (its triage raises it
 /// by `check-<number>` alone and its list holds it), with no check left, or
 /// a check round after such a panel whose `findings-<round>.md` holds the
-/// finding open (one of its [`check_rounds`]). A red pipeline's round, a
-/// conflict's, the check after agreement and any other list are refused.
-/// The decision is a heading `## <number>. <why>` added to
-/// `decided-<round>.md`; the same finding and words again change nothing.
+/// finding open (one of its [`check_rounds`]), or the check after agreement
+/// ([`is_after`]) whose `findings-<round>.md` holds the finding blocking,
+/// open or new: its last fix has no check, so what the owner finds short of
+/// it is decided alone (#9190). A red pipeline's round, a conflict's and
+/// any other list are refused. The decision is a heading
+/// `## <number>. <why>` added to `decided-<round>.md`; the same finding and
+/// words again change nothing.
 ///
 /// # Errors
 /// An empty or many-line `why`; a findings file missing or without the
-/// finding; a finding no panel kept; a round that is neither such a panel's
-/// list nor a check after it holding the finding open; the finding decided
-/// already with other words.
+/// finding; a check after agreement's finding that does not block; outside
+/// the check after agreement, a finding no panel kept, or a round that is
+/// neither such a panel's list nor a check after it holding the finding
+/// open; the finding decided already with other words.
 pub fn decide(files: &Files, round: u32, number: u32, why: &str) -> Result<Decision, String> {
     let why = why.trim();
     if why.is_empty() || why.chars().any(char::is_control) {
@@ -203,6 +222,17 @@ pub fn decide(files: &Files, round: u32, number: u32, why: &str) -> Result<Decis
         .ok_or_else(|| format!("there is no {findings}"))?;
     if !holds(text, number) {
         return Err(format!("{findings} holds no finding {number}"));
+    }
+    if is_after(files, round) {
+        let blocks = text
+            .lines()
+            .any(|line| rounds::finding_heading(line) == Some((number, true)));
+        if !blocks {
+            return Err(format!(
+                "finding {number} of the check after agreement in round {round} does not block: it is a `found` line, not decided alone"
+            ));
+        }
+        return record(files, round, number, why);
     }
     let kept: Vec<u32> = panel_rounds(files, number, round.saturating_add(1))
         .into_iter()
@@ -222,9 +252,15 @@ pub fn decide(files: &Files, round: u32, number: u32, why: &str) -> Result<Decis
         && check_rounds(files, number, round.saturating_add(1)).contains(&round);
     if !its_panel && !its_check {
         return Err(format!(
-            "round {round} is neither the list of a panel round that kept finding {number} nor a check after it holding the finding open: a red pipeline's round, a conflict's, the check after agreement and any other list take no decision"
+            "round {round} is neither the list of a panel round that kept finding {number}, nor a check after it holding the finding open, nor the check after agreement: a red pipeline's round, a conflict's and any other list take no decision"
         ));
     }
+    record(files, round, number, why)
+}
+
+/// [`decide`]'s heading `## <number>. <why>` added to `decided-<round>.md`,
+/// or the file kept when it holds that heading already.
+fn record(files: &Files, round: u32, number: u32, why: &str) -> Result<Decision, String> {
     let name = format!("decided-{round}.md");
     let there = files.get(&name).cloned().unwrap_or_default();
     let prefix = format!("## {number}. ");

@@ -119,11 +119,10 @@ mod caps_tests {
         dropped.insert("findings-5.md".to_owned(), "heads: c\n".to_owned());
         let fault = decide(&dropped, 7, 1, "x").expect_err("dropped");
         assert!(fault.contains("kept by no panel round"), "{fault}");
-        // After the panel: a red pipeline's round, the check after
-        // agreement, and a check holding the number only as a new finding.
+        // After the panel: a red pipeline's round, and a check holding the
+        // number only as a new finding.
         for (round, text) in [
             (8, "## 1. blocking: the job ci failed\n"),
-            (6, ""),
             (
                 8,
                 "heads: f\nsettled: 1\nlater: none\n## 1. blocking: z (new)\n",
@@ -141,6 +140,40 @@ mod caps_tests {
                 "{fault}"
             );
         }
+    }
+
+    /// #9190's outcome: what the owner finds short of the last fix after the
+    /// check after agreement it decides alone in that check's round, with
+    /// no panel, whether the check held the finding open or raised it; a
+    /// finding that doesn't block is a `found` line.
+    #[test]
+    fn the_check_after_agreement_takes_a_decision_on_a_blocking_finding() {
+        assert!(decide(&step(), 6, 1, "short, and no check left").is_ok());
+        let check = "heads: b\nafter: 2\nsettled: none\nlater: none\n## 1. blocking: the job ci failed (open after round 2)\n## 2. blocking: z (new)\n## 3. not blocking: y (new)\n";
+        let marked = files(&[
+            ("findings-1-codex.md", "## 1. blocking: a\n"),
+            ("findings-1.md", "heads: a\n## 1. blocking: a\n"),
+            ("findings-2.md", "## 1. blocking: the job ci failed\n"),
+            ("findings-3.md", check),
+        ]);
+        let mut named = marked.clone();
+        named.insert("after-3.md".to_owned(), "after: 2\n".to_owned());
+        named.insert("findings-3.md".to_owned(), check.replace("after: 2\n", ""));
+        for files in [&marked, &named] {
+            assert!(is_after(files, 3));
+            for number in [1, 2] {
+                assert!(decide(files, 3, number, "short").is_ok(), "{number}");
+            }
+            let fault = decide(files, 3, 3, "short").expect_err("not blocking");
+            assert!(
+                fault.contains("finding 3 of the check after agreement in round 3 does not block"),
+                "{fault}"
+            );
+        }
+        // The red pipeline's own round is no check after agreement.
+        assert!(!is_after(&marked, 2));
+        let fault = decide(&marked, 2, 1, "short").expect_err("red round");
+        assert!(fault.contains("kept by no panel round"), "{fault}");
     }
 
     #[test]
