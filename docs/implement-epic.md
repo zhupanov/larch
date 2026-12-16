@@ -525,7 +525,7 @@ fix <id> (<raisers>): <the fix>
 ```
 
 - **The fixes**, one a line: the triage's `<m>a`, `<m>b`, and so on; in round 2 also each round-1 `amend new` as `<m>.1.<party>`; and the owner's own `amend new` of round `k` as `<m>.<k>.owner`. A ballot may amend only an id listed under its item.
-- **The positions**, under the fixes: the owner's `why:` from the triage, and in round 2 each round-1 ballot, quoted. A quoted line starts with `> `, so it never reads as a heading or a fix line.
+- **The positions**, under the fixes: the owner's `why:` from the triage, and in round 2 each round-1 ballot, quoted. A quoted line starts with `>` and a space, so it never reads as a heading or a fix line.
 - **Posting.** The owner posts the thread with `round-post` on the step's first PR before any call, and again as it grows. For a thread, the latest comment of its name counts.
 
 **The owner votes first.** Before reading any other vote, the owner writes `<step dir>/vote-<n>-<k>-owner.md` in the vote form of [Protocol 2 review: triage and settle](#protocol-2-review-triage-and-settle): a `heads:` line with each PR's head, comma-separated, then one ballot per item. It posts the file. `review-cli --role discuss` refuses a call (exit 1) while that file is missing, so no reviewer's ballot comes before the owner's.
