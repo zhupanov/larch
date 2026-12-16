@@ -489,24 +489,41 @@ pub(super) async fn post_and_adopt(
     file: &str,
     seconds: f64,
 ) -> Vec<String> {
-    let local = match read_file(&dir.join(file)) {
-        Ok(local) => local,
-        Err(why) => return vec![format!("unposted {file} {why}")],
-    };
+    match read_file(&dir.join(file)) {
+        Ok(local) => post_text_and_adopt(forge, step, dir, pr, file, &local, seconds).await,
+        Err(why) => vec![format!("unposted {file} {why}")],
+    }
+}
+
+/// [`post_and_adopt`] of `local`, the file as the caller read it (#9181):
+/// a file linked at the path while the post runs is never posted, and the
+/// PR's answer is read back over it.
+pub(super) async fn post_text_and_adopt(
+    forge: &dyn RunForge,
+    step: &str,
+    dir: &Path,
+    pr: &str,
+    file: &str,
+    local: &str,
+    seconds: f64,
+) -> Vec<String> {
     let mut lines = Vec::new();
     let there = counting(forge, step, pr, file).await.ok().flatten();
     if there.is_some() {
         lines.push(format!("posted {file} there already"));
     } else {
-        let posted =
-            match rounds::compose_protocol_two_comment(step, file, &rounds::describe(file), &local)
-            {
-                Ok(body) => forge
-                    .post_comment(pr, &body)
-                    .await
-                    .map_err(|error| error.to_string()),
-                Err(why) => Err(why),
-            };
+        let posted = match rounds::compose_protocol_two_comment(
+            step,
+            file,
+            &rounds::describe(file),
+            local,
+        ) {
+            Ok(body) => forge
+                .post_comment(pr, &body)
+                .await
+                .map_err(|error| error.to_string()),
+            Err(why) => Err(why),
+        };
         lines.push(match posted {
             Ok(_) => format!("posted {file}"),
             Err(why) => format!("unposted {file} {why}"),
@@ -516,13 +533,14 @@ pub(super) async fn post_and_adopt(
         Some(text) => Ok(Some(text)),
         None => counting(forge, step, pr, file).await,
     };
-    lines.push(if rounds::is_vote(file) && rounds::is_marker_vote(&local) {
+    let current = fs::read_to_string(dir.join(file)).ok();
+    lines.push(if rounds::is_vote(file) && rounds::is_marker_vote(local) {
         format!("kept {file}")
     } else {
         match chosen {
             Err(why) => format!("unadopted {file} {why}"),
             Ok(None) => format!("unadopted {file} no comment of it counts on {pr}"),
-            Ok(Some(text)) if text == local => format!("same {file}"),
+            Ok(Some(text)) if current.as_deref() == Some(text.as_str()) => format!("same {file}"),
             Ok(Some(text)) => match write_unless_late(dir, file, &text, seconds) {
                 Ok(true) => format!("adopted {file}"),
                 Ok(false) => format!("unadopted {file} a later round was reserved since"),
