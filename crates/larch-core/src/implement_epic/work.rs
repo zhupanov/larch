@@ -28,8 +28,17 @@ pub const RESULT_FILE: &str = "result";
 pub const PRICED_FILE: &str = "priced-rows";
 
 /// The work directory's file naming each call whose usage row could not be
-/// written, one line each: the checkpoint stops on it as unpriced.
-pub const UNRECORDED_FILE: &str = "unrecorded";
+/// written, one line each: the checkpoint stops on it as unpriced. Not a
+/// step's `unrecorded`, a hand-back `record` left half made.
+pub const UNRECORDED_FILE: &str = "unrecorded-calls";
+
+/// The work directory's file a call holds while it runs.
+///
+/// It is taken before the call stages and given back once its usage row,
+/// or its [`UNRECORDED_FILE`] line, is written: `<pid> round <n> <cli>
+/// attempt <a>`. No further call or agent starts while it is there, and one
+/// whose process is gone is a call unpriced.
+pub const CALLING_FILE: &str = "calling";
 
 /// An agreed answer's one line.
 pub const AGREED: &str = "result: agreed";
@@ -122,6 +131,25 @@ pub fn parse_description(description: &str) -> Option<(&str, &str, u32)> {
         _ => return None,
     };
     (is_qref(qref) && check_role(role).is_ok() && number >= 1).then_some((qref, role, number))
+}
+
+/// Whether `<qref> <role>` also describes a step's agent: `qref` is a step
+/// of `steps` and `role` one of a step's agents' roles
+/// ([`super::cost::ROLES`]), as step `q6`'s reviewer is `q6 review`.
+#[must_use]
+pub fn is_step_agent(qref: &str, role: &str, steps: &[String]) -> bool {
+    super::cost::ROLES.contains(&role) && steps.iter().any(|step| step == qref)
+}
+
+/// A work agent's description read back under a state table of `steps`:
+/// as [`parse_description`], but a description a step's agent also has
+/// ([`is_step_agent`]) stays the step's.
+#[must_use]
+pub fn parse_description_in<'a>(
+    description: &'a str,
+    steps: &[String],
+) -> Option<(&'a str, &'a str, u32)> {
+    parse_description(description).filter(|(qref, role, _)| !is_step_agent(qref, role, steps))
 }
 
 /// The suffix of a numbered agent's files: none for the first.

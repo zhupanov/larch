@@ -11,11 +11,14 @@
 //! of the work waits for a checkpoint to price it.
 
 use super::{
-    CallSetup, End, Ended, Outcome, Posted, ReviewCliArgs, Run, STOPPED_EXIT, Session, Staged,
-    Stop, Target, Verb, Written, end_of, note_replaced, read_file, run_cli, unrecorded,
-    write_stage,
+    CallSetup, End, Ended, FAILED_EXIT, Outcome, Posted, ReviewCliArgs, Run, STOPPED_EXIT, Session,
+    Staged, Stop, Target, USAGE_FILE, Verb, Written, call_cli, count_call, end_of, note_replaced,
+    read_file, unrecorded, write_stage,
 };
-use crate::implement_epic_commands::{locks, work::priced_first, work::question};
+use crate::implement_epic_commands::{
+    locks,
+    work::{Calling, priced, priced_first, question},
+};
 use larch_core::{
     implement_epic::{
         panel_pins::{PanelPins, Role},
@@ -125,8 +128,9 @@ fn check(run: &Run, args: &ReviewCliArgs, pins: &PanelPins) -> Result<WorkCall, 
 ///
 /// # Errors
 /// Refuses, before anything is staged or started: every case [`check`]
-/// refuses, an ended work, a call or row of the work not priced yet, and a
-/// session the transport cannot resume.
+/// refuses, an ended work, a call of the work under way, a call or row of
+/// the work not priced yet, and a session the transport cannot resume.
+/// Fails, the call unpriced, when its CLI ran and its count was not kept.
 pub(super) async fn review_cli(
     run: &Run,
     args: &ReviewCliArgs,
@@ -152,12 +156,28 @@ pub(super) async fn review_cli(
         file: work::answer_name(request.round, request.cli.as_str()),
         seconds,
     };
-    if fs::symlink_metadata(target.path()).is_ok() {
-        return Ok(Outcome::ok(vec![format!("kept {}", target.file)]));
+    match fs::symlink_metadata(target.path()) {
+        Ok(meta) if meta.file_type().is_file() => {
+            return Ok(Outcome::ok(vec![format!("kept {}", target.file)]));
+        }
+        Ok(_) => {
+            let lines = vec![format!("failed {}", target.no_regular_file())];
+            return Ok(Outcome::with_code(lines, FAILED_EXIT));
+        }
+        Err(_) => {}
     }
     priced_first(run, &dir)?;
     let session = Session::of(&dir, &request)?;
     let handle = session.handle(request.cli)?;
+    // From here until its row is written the call holds the work, so no
+    // other call or agent of it starts before a checkpoint prices this one.
+    let calling = Calling::take(&dir, &call_line(&request))?;
+    let refused = |why: String| {
+        calling.release();
+        why
+    };
+    // A call that ended between the check and the hold.
+    priced(run, &dir).map_err(refused)?;
     let name = work::stage_name(request.round, request.cli.as_str(), request.attempt);
     let stage_dir = dir.join(&name);
     let mut files = inputs;
@@ -170,43 +190,87 @@ pub(super) async fn review_cli(
         heads: Vec::new(),
         check: None,
     };
-    write_stage(&staged.stage_dir, &staged.output_dir, &files)?;
+    write_stage(&staged.stage_dir, &staged.output_dir, &files).map_err(refused)?;
     let mut lines = vec![format!("staged {}", staged.stage_dir.display())];
     let mut stop = Stop::new(stop);
     if stop.arrived().await {
         staged.remove();
+        calling.release();
         lines.push("stopped".to_owned());
         return Ok(Outcome::with_code(lines, STOPPED_EXIT));
     }
-    let (called, counted, total) =
-        run_cli(&dir, &request, setup, &staged, handle.as_ref(), &mut stop).await?;
+    let called = call_cli(&dir, &request, setup, &staged, handle.as_ref(), &mut stop)
+        .await
+        .map_err(refused)?;
+    let (counted, total) = count_call(&dir, &request, &called, &staged).inspect_err(|why| {
+        // The CLI ran: a call with no row is unpriced, and the hold stays
+        // unless that is written down.
+        if keep_unrecorded(&dir, &request, &format!("unrecorded {USAGE_FILE} {why}")) {
+            calling.release();
+        }
+    })?;
     let ended = Ended {
         session: &session,
         called: &called,
         counted,
         total,
     };
-    Ok(answer(&request, &staged, &target, &ended, &mut stop, lines).await)
+    let end = Answered {
+        staged: &staged,
+        target: &target,
+        ended: &ended,
+        calling: &calling,
+    };
+    Ok(answer(&request, &end, &mut stop, lines).await)
 }
 
-/// Check the answer, write it, and record the call's usage row; a stop
-/// that arrived meanwhile is taken after the row. Nothing is posted.
+/// A call's `calling` line past its process id: its round, CLI and attempt.
+fn call_line(request: &super::Request) -> String {
+    format!(
+        "round {} {} attempt {}",
+        request.round_text,
+        request.cli.as_str(),
+        request.attempt
+    )
+}
+
+/// What a call that ran ends with: its stage, its answer's file, the call,
+/// and its hold on the work.
+struct Answered<'a> {
+    staged: &'a Staged,
+    target: &'a Target,
+    ended: &'a Ended<'a>,
+    calling: &'a Calling,
+}
+
+/// Check the answer, write it, and record the call's usage row, then give
+/// the hold back; a stop that arrived meanwhile is taken after the row.
+/// Nothing is posted.
 async fn answer<F: Future<Output = ()>>(
     request: &super::Request,
-    staged: &Staged,
-    target: &Target,
-    ended: &Ended<'_>,
+    end: &Answered<'_>,
     stop: &mut Stop<F>,
     mut lines: Vec<String>,
 ) -> Outcome {
+    let Answered {
+        staged,
+        target,
+        ended,
+        calling,
+    } = *end;
     let session = ended.session;
     let end = end_of(request, ended, target, &mut lines, |id| {
         write(target, session, id, &ended.called.result.answer)
     });
     let status = end.status(staged);
-    if let Some(line) = unrecorded(&target.dir, request, ended, status) {
-        keep_unrecorded(&target.dir, request, &line);
+    let recorded = unrecorded(&target.dir, request, ended, status).is_none_or(|line| {
+        let kept = keep_unrecorded(&target.dir, request, &line);
         lines.push(line);
+        kept
+    });
+    // A call neither its row nor its line names keeps the work held.
+    if recorded {
+        calling.release();
     }
     if let End::Written(_, id) = &end {
         note_replaced(request, target, session, id, &mut lines);
@@ -215,37 +279,32 @@ async fn answer<F: Future<Output = ()>>(
     end.outcome(stopped, Posted::Done, &target.file, lines)
 }
 
-/// Check the answer's grammar, link a first call's session file into place,
-/// then the answer file: written, or kept when another call's was there
+/// Link a first call's session file into place, so a retry resumes it
+/// even after a malformed answer, then check the answer's grammar and
+/// write the answer file: written, or kept when another call's was there
 /// first.
 ///
 /// # Errors
 /// A malformed answer, or a file that could not be written.
 fn write(target: &Target, session: &Session, id: &str, answer: &str) -> Result<Written, String> {
-    let position = work::parse_answer(answer).map_err(|why| format!("malformed answer: {why}"))?;
     if session.resume.is_none() {
         target.link_session(&session.file, id)?;
     }
+    let position = work::parse_answer(answer).map_err(|why| format!("malformed answer: {why}"))?;
     let made = locks::create(&target.path(), &work::answer_text(&position))
         .map_err(|why| format!("the file could not be written: {why}"))?;
     Ok(if made { Written::Wrote } else { Written::Kept })
 }
 
 /// Name a call whose usage row could not be written in the work's
-/// `unrecorded` file, so the checkpoint stops on it as unpriced.
-fn keep_unrecorded(dir: &Path, request: &super::Request, line: &str) {
+/// `unrecorded-calls` file, so the checkpoint stops on it as unpriced.
+/// Whether the line was written.
+fn keep_unrecorded(dir: &Path, request: &super::Request, line: &str) -> bool {
     let path = dir.join(work::UNRECORDED_FILE);
-    let _ = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-        .and_then(|mut file| {
-            writeln!(
-                file,
-                "round {} {} attempt {}: {line}",
-                request.round_text,
-                request.cli.as_str(),
-                request.attempt
-            )
-        });
+        .and_then(|mut file| writeln!(file, "{}: {line}", call_line(request)))
+        .is_ok()
 }

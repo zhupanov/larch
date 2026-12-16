@@ -2,18 +2,24 @@
 //! agents' briefs, the checkpoint each further call or agent waits for, and
 //! the tally of its panel's rounds. `review-cli --work` makes the calls.
 
-use super::{BriefArgs, Outcome, Run, Verb, WorkRoundArgs, read_file, write_atomic};
+use super::{BriefArgs, Outcome, Run, Verb, WorkRoundArgs, locks, read_file, write_atomic};
 use larch_core::implement_epic::{
     brief,
     cost::{
         AgentRow,
         cli::{USAGE_FILE, UsageRow, parse_usage},
     },
+    landing::lock_pid,
     panel_pins::Cli,
     table::{WaitingKind, WaitingRow},
     work::{self, Position, Rule},
 };
-use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 /// The question row `qref` names in the run's waiting list.
 ///
@@ -42,13 +48,71 @@ pub(super) fn usage_rows(dir: &Path) -> Result<Vec<UsageRow>, String> {
     }
 }
 
+/// A call's hold on its work, its `calling` file: taken before the call
+/// stages, given back once its usage row or its `unrecorded-calls` line is
+/// written. Left behind by a call that ended otherwise, it keeps the work
+/// from any further call or agent, and the checkpoint reads it as a call
+/// unpriced.
+pub(super) struct Calling {
+    path: PathBuf,
+    line: String,
+}
+
+impl Calling {
+    /// Take the work's hold for one call, never past another's.
+    ///
+    /// # Errors
+    /// Another call holds it, or the file could not be written.
+    pub(super) fn take(dir: &Path, line: &str) -> Result<Self, String> {
+        let path = dir.join(work::CALLING_FILE);
+        let line = format!("{} {line}\n", std::process::id());
+        if !locks::create(&path, &line)? {
+            return Err(under_way(&fs::read_to_string(&path).unwrap_or_default()));
+        }
+        Ok(Self { path, line })
+    }
+
+    /// Give the hold back.
+    pub(super) fn release(&self) {
+        locks::unlock(&self.path, &self.line);
+    }
+}
+
+fn under_way(line: &str) -> String {
+    format!(
+        "a call of the work is under way or ended with no usage row (calling: {}); no further call or agent starts until its row is written and a checkpoint prices it",
+        line.trim()
+    )
+}
+
+/// A call's `calling` line whose process is gone: the call ended with
+/// neither its usage row nor its `unrecorded-calls` line.
+#[must_use]
+pub(super) fn left_calling(dir: &Path) -> Option<String> {
+    let held = fs::read_to_string(dir.join(work::CALLING_FILE)).ok()?;
+    let gone = !lock_pid(&held).is_some_and(locks::alive);
+    gone.then(|| held.trim().to_owned())
+}
+
 /// Refuse a further call or agent of the work until every paid call is
-/// priced: while a call has no usage row, or while the last checkpoint has
-/// not priced every row of its `cli-usage.tsv`.
+/// priced: while a call holds the work, while a call has no usage row, or
+/// while the last checkpoint has not priced every row of its
+/// `cli-usage.tsv`.
 ///
 /// # Errors
 /// Says what is unpriced and that `checkpoint` runs first.
 pub(super) fn priced_first(run: &Run, dir: &Path) -> Result<(), String> {
+    if let Ok(line) = fs::read_to_string(dir.join(work::CALLING_FILE)) {
+        return Err(under_way(&line));
+    }
+    priced(run, dir)
+}
+
+/// [`priced_first`] past the hold, for the call that holds it.
+///
+/// # Errors
+/// As [`priced_first`].
+pub(super) fn priced(run: &Run, dir: &Path) -> Result<(), String> {
     if let Ok(text) = fs::read_to_string(dir.join(work::UNRECORDED_FILE))
         && let Some(line) = text.lines().find(|line| !line.trim().is_empty())
     {
@@ -92,7 +156,8 @@ pub(super) fn mark_priced(run: &Run, rows: &[AgentRow]) {
 ///
 /// # Errors
 /// Refuses protocol 1, `--step` beside it, a `qref` that is no question of
-/// the waiting list, a role a step takes, the step-only options, a work with
+/// the waiting list, a role a step takes, a role a step of the question's
+/// name gives its own agent, the step-only options, a work with
 /// a call unpriced, a successor whose predecessor left no file, and a
 /// template that leaves a value or a successor's line unused.
 pub fn brief(run: &Run, args: &BriefArgs, qref: &str, root: Option<&str>) -> Verb {
@@ -115,6 +180,14 @@ pub fn brief(run: &Run, args: &BriefArgs, qref: &str, root: Option<&str>) -> Ver
     }
     let row = question(run, qref)?;
     work::check_role(&args.role)?;
+    // A step named like the question describes its own agents so too.
+    if work::is_step_agent(qref, &args.role, &super::watching::step_names(run)?) {
+        return Err(format!(
+            "--role `{}`: step {qref}'s own agent is described `{}` too; give the work another role",
+            args.role,
+            work::description(qref, &args.role, 1)
+        ));
+    }
     let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
     let number = args.number.unwrap_or(1);
     if number == 0 {
@@ -191,7 +264,8 @@ pub fn brief(run: &Run, args: &BriefArgs, qref: &str, root: Option<&str>) -> Ver
 }
 
 /// A reviewer's position in a round: its answer file's, else out when its
-/// retry failed.
+/// retry failed. A stopped retry is the session's stop, not the reviewer's
+/// failure: it is run again.
 ///
 /// # Errors
 /// Names an answer file out of form, and a reviewer that has not answered
@@ -203,14 +277,21 @@ fn position(dir: &Path, round: u32, cli: Cli, rows: &[UsageRow]) -> Result<Posit
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(format!("{name}: {error}")),
     }
-    let retried = rows.iter().any(|row| {
-        row.reviewer == cli
-            && row.round == round.to_string()
-            && row.attempt == "2"
-            && !matches!(row.status.as_str(), "ok" | "kept")
-    });
-    if retried {
+    let retry = |status: &str| {
+        rows.iter().any(|row| {
+            row.reviewer == cli
+                && row.round == round.to_string()
+                && row.attempt == "2"
+                && row.status == status
+        })
+    };
+    if retry("failed") {
         Ok(Position::Out)
+    } else if retry("stopped") {
+        Err(format!(
+            "{} has not answered round {round}: its retry stopped; run attempt 2 again",
+            cli.as_str()
+        ))
     } else {
         Err(format!(
             "{} has not answered round {round}: {name} is not there and its retry has not failed",

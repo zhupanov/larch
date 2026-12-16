@@ -10,8 +10,8 @@ use larch_core::implement_epic::{
     bindings::transcript_id,
     cost::{
         AgentFile, AgentRow, Pricing, Trip, TripInputs, add_loop_line, agent_id, cli,
-        kept_trip_line, measure, measure_tiered, owner_reading, price_agents, prices::PriceTable,
-        rejudge, session_root, session_rows, tripwire, unpriced_trip_line,
+        kept_trip_line, measure, measure_tiered, owner_reading, price_agents_in,
+        prices::PriceTable, rejudge, session_root, session_rows, tripwire, unpriced_trip_line,
     },
     is_token,
     settings::{Settings, context_tiers, dollars, parse_dollars},
@@ -325,6 +325,20 @@ pub fn pricing(run: &Run, settings: &Settings) -> Result<Pricing, String> {
     }
 }
 
+/// The names of the run's steps, so a step's agent whose description a
+/// work's would also have stays the step's (#9184).
+///
+/// # Errors
+/// A state table that cannot be read.
+pub fn step_names(run: &Run) -> Result<Vec<String>, String> {
+    Ok(run
+        .table()?
+        .steps
+        .into_iter()
+        .map(|step| step.name)
+        .collect())
+}
+
 /// Price the session's agents and the loop driver; under protocol 2 also
 /// the panel's CLI calls of the run's steps.
 ///
@@ -338,7 +352,7 @@ pub fn session_costs(
 ) -> Result<SessionCosts, String> {
     let (session, _) = run.session();
     let dir = find_transcripts(run, transcripts, &format!("session {session}"))?;
-    let rows = price_agents(&agent_files(&dir), pricing)?;
+    let rows = price_agents_in(&agent_files(&dir), pricing, &step_names(run)?)?;
     let driver = rows.iter().find(|row| row.id == "loop").cloned();
     let mut rows = session_rows(&rows, session);
     rows.extend(cli_costs(run, pricing)?);
@@ -351,8 +365,9 @@ pub fn session_costs(
 /// counts its calls. Protocol 1 has none.
 ///
 /// # Errors
-/// Names a usage file that cannot be read or parsed, with its line, and a
-/// row whose model and billing mode have no price.
+/// Names a usage file that cannot be read or parsed, with its line, a row
+/// whose model and billing mode have no price, and a work's call with no
+/// row.
 pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<Vec<AgentRow>, String> {
     let Pricing::Table(table) = pricing else {
         return Ok(Vec::new());
@@ -371,16 +386,29 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<Vec<AgentRow>, String> 
     dirs.sort();
     let mut rows = Vec::new();
     for dir in dirs {
-        // A work's call whose row could not be written stops the pricing
-        // (#9184).
-        let unrecorded = dir.join(larch_core::implement_epic::work::UNRECORDED_FILE);
-        if let Ok(text) = fs::read_to_string(&unrecorded)
-            && let Some(line) = text.lines().find(|line| !line.trim().is_empty())
-        {
-            return Err(format!(
-                "{}: a call has no usage row: {line}",
-                unrecorded.display()
-            ));
+        // A work's call whose row could not be written, or that ended with
+        // neither its row nor that said, stops the pricing (#9184).
+        let is_work = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(larch_core::implement_epic::work::is_key);
+        if is_work {
+            let unrecorded = dir.join(larch_core::implement_epic::work::UNRECORDED_FILE);
+            if let Ok(text) = fs::read_to_string(&unrecorded)
+                && let Some(line) = text.lines().find(|line| !line.trim().is_empty())
+            {
+                return Err(format!(
+                    "{}: a call has no usage row: {line}",
+                    unrecorded.display()
+                ));
+            }
+            if let Some(line) = super::work::left_calling(&dir) {
+                return Err(format!(
+                    "{}: a call ended with no usage row: {line}",
+                    dir.join(larch_core::implement_epic::work::CALLING_FILE)
+                        .display()
+                ));
+            }
         }
         let path = dir.join(cli::USAGE_FILE);
         let text = match fs::read_to_string(&path) {
@@ -641,9 +669,10 @@ pub fn context(args: &ContextArgs) -> Verb {
         settings.context
     };
     let dir = find_transcripts(&run, args.transcripts.as_deref(), description)?;
-    let rows = price_agents(&agent_files(&dir), &pricing(&run, &settings)?)?;
+    let steps = step_names(&run)?;
+    let rows = price_agents_in(&agent_files(&dir), &pricing(&run, &settings)?, &steps)?;
     let line = if protocol == 2 && !args.driver {
-        measure_tiered(&rows, description, context_tiers(env_var)?, limit)
+        measure_tiered(&rows, description, context_tiers(env_var)?, limit, &steps)
     } else {
         measure(&rows, description, limit)
     }
@@ -678,7 +707,11 @@ pub fn owner_context(run: &Run, step: &str, transcripts: Option<&Path>) -> Resul
     let tiers = context_tiers(env_var)?;
     let settings = Run::settings()?;
     let dir = find_transcripts(run, transcripts, &format!("{step} own"))?;
-    let rows = price_agents(&agent_files(&dir), &pricing(run, &settings)?)?;
+    let rows = price_agents_in(
+        &agent_files(&dir),
+        &pricing(run, &settings)?,
+        &step_names(run)?,
+    )?;
     // The run's own session agent, as `checkpoint` finds it: only the
     // owners it started count.
     let starter = session_root(&rows, run.session().0).map(|row| agent_id(&row.id));

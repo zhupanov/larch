@@ -1931,14 +1931,14 @@ pub fn check_continuation_for(
     if let Ok(canonical) = std::fs::canonicalize(root) {
         roots.push(canonical.display().to_string());
     }
-    let mut steps: Vec<String> = run
+    // A work outside steps (#9184) is named by its key, whatever the run
+    // holds: a new run has no directory of it before it is carried.
+    let steps: Vec<String> = run
         .table()?
         .steps
         .into_iter()
         .map(|step| step.name)
         .collect();
-    // A work outside steps is carried like a step (#9184).
-    steps.extend(run.work_keys());
     let named = larch_core::implement_epic::continuation::check(text, &roots, &steps)?;
     if held {
         held_to_run(run, &named)?;
@@ -1947,8 +1947,9 @@ pub fn check_continuation_for(
 }
 
 /// Protocol 2's rule 4: a continuation written in its run names every step
-/// under way and every hand-back recorded since the last checkpoint, and is
-/// written only once no owner the session started is still working.
+/// under way, every work outside steps not ended (#9184), and every
+/// hand-back recorded since the last checkpoint, and is written only once
+/// no owner the session started is still working.
 ///
 /// # Errors
 /// Names every such step in one message.
@@ -1994,6 +1995,20 @@ fn held_to_run(
             faults.push(format!(
                 "{}'s hand-back was recorded after the last checkpoint and is not named",
                 step.name
+            ));
+        }
+    }
+    // A work with no `result` yet has its sessions, answers and files of
+    // what is left to carry.
+    for key in run.work_keys() {
+        let dir = run.dir.join("steps").join(&key);
+        let ended = dir
+            .join(larch_core::implement_epic::work::RESULT_FILE)
+            .exists();
+        if !ended && !is_named(&key, true) {
+            faults.push(format!(
+                "work {key} is under way and its directory {} is not named",
+                dir.display()
             ));
         }
     }

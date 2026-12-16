@@ -487,6 +487,24 @@ async fn run_cli<F: Future<Output = ()>>(
     handle: Option<&VendorSessionHandle>,
     stop: &mut Stop<F>,
 ) -> Result<(Called, Counted, Option<String>), String> {
+    let called = call_cli(dir, request, setup, staged, handle, stop).await?;
+    let (counted, total) = count_call(dir, request, &called, staged)?;
+    Ok((called, counted, total))
+}
+
+/// Call the CLI, resuming `handle` from a Codex thread's baseline kept in
+/// `dir`.
+///
+/// # Errors
+/// A request the transport refuses before anything runs.
+async fn call_cli<F: Future<Output = ()>>(
+    dir: &Path,
+    request: &Request,
+    setup: &CallSetup<'_>,
+    staged: &Staged,
+    handle: Option<&VendorSessionHandle>,
+    stop: &mut Stop<F>,
+) -> Result<Called, String> {
     let codex_baseline = match handle {
         Some(handle) if request.cli == Cli::Codex => {
             thread_baseline(dir, handle.session_id(), None)
@@ -497,10 +515,24 @@ async fn run_cli<F: Future<Output = ()>>(
         session: handle,
         codex_baseline,
     };
-    let called = call(request, setup, staged, &call_with, stop).await?;
-    let counted = count(dir, request, &called, None);
+    call(request, setup, staged, &call_with, stop).await
+}
+
+/// Count a call's tokens and keep a Codex total: its count and its total
+/// file.
+///
+/// # Errors
+/// A Codex total that cannot be written, the staging directory then
+/// removed: the CLI ran, and the call has no row.
+fn count_call(
+    dir: &Path,
+    request: &Request,
+    called: &Called,
+    staged: &Staged,
+) -> Result<(Counted, Option<String>), String> {
+    let counted = count(dir, request, called, None);
     let total = keep_total(dir, request, &counted).inspect_err(|_| staged.remove())?;
-    Ok((called, counted, total))
+    Ok((counted, total))
 }
 
 /// What a call's resume takes: the session and a Codex thread's baseline.

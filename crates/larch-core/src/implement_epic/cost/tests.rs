@@ -138,7 +138,22 @@ mod cost_tests {
             ("session 4", "4", "session"),
         ] {
             assert_eq!(
-                classify_v2(description),
+                classify_v2(description, &[]),
+                (item.to_owned(), role.to_owned()),
+                "{description}"
+            );
+        }
+        // A step named `q6` keeps its reviewer `q6 review[ n]`; a work role
+        // no step's agent takes is still the work's.
+        let steps = ["q6".to_owned()];
+        for (description, item, role) in [
+            ("q6 review", "q6", "review"),
+            ("q6 review 2", "q6", "review"),
+            ("q6 rewrite", "@q6", "rewrite"),
+            ("q7 review", "@q7", "review"),
+        ] {
+            assert_eq!(
+                classify_v2(description, &steps),
                 (item.to_owned(), role.to_owned()),
                 "{description}"
             );
@@ -737,7 +752,7 @@ mod agent_rows_tests {
         ] {
             let rows = [read_row("a", "s4 own 2", "t1", None, tokens)];
             assert_eq!(
-                measure_tiered(&rows, "s4 own 2", TIERS, 150_000),
+                measure_tiered(&rows, "s4 own 2", TIERS, 150_000, &[]),
                 Some(format!("{verdict} {tokens} 7"))
             );
             assert_eq!(tier(tokens, TIERS).as_str(), verdict);
@@ -745,19 +760,26 @@ mod agent_rows_tests {
         // A fixer keeps today's two verdicts against `CONTEXT`.
         let rows = [read_row("f", "s4 fix 2", "t1", None, 160_000)];
         assert_eq!(
-            measure_tiered(&rows, "s4 fix 2", TIERS, 150_000).as_deref(),
+            measure_tiered(&rows, "s4 fix 2", TIERS, 150_000, &[]).as_deref(),
             Some("hand-back 160000 7")
         );
-        assert_eq!(measure_tiered(&rows, "s4 own", TIERS, 1), None);
+        assert_eq!(measure_tiered(&rows, "s4 own", TIERS, 1, &[]), None);
         // A work agent (#9184) reads against the hand-back limit alone: no
         // fixer tier, whatever `CONTEXT` is.
         for (tokens, verdict) in [(160_000, "go-on"), (250_000, "hand-back")] {
             let rows = [read_row("w", "q6 review 2", "t1", None, tokens)];
             assert_eq!(
-                measure_tiered(&rows, "q6 review 2", TIERS, 150_000),
+                measure_tiered(&rows, "q6 review 2", TIERS, 150_000, &[]),
                 Some(format!("{verdict} {tokens} 7"))
             );
         }
+        // Step `q6`'s reviewer `q6 review 2` is read against `CONTEXT`, as
+        // any other step agent is, never as the work's.
+        let rows = [read_row("r", "q6 review 2", "t1", None, 160_000)];
+        assert_eq!(
+            measure_tiered(&rows, "q6 review 2", TIERS, 150_000, &["q6".to_owned()]).as_deref(),
+            Some("hand-back 160000 7")
+        );
         assert_eq!(owner_step("s4 own"), Some("s4"));
         assert_eq!(owner_step("s4 own 12"), Some("s4"));
         for other in [

@@ -8,14 +8,14 @@ use super::{
     bindings::read_binding,
     checkpoint::write_comments,
     loop_driver::{LoopRow, recorded_late},
-    watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of},
+    watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of, step_names},
 };
 use larch_core::implement_epic::{
     audit::{Costs, gather, is_session_key, parse_costs},
     bindings::transcript_id,
     cost::{
         AgentRow, CheckpointLine, Pricing, Skills, StepFigures, cents, check_note,
-        cli::recorded_row, parse_context_line, parse_drain, parse_trip_line, price_agents,
+        cli::recorded_row, parse_context_line, parse_drain, parse_trip_line, price_agents_in,
         prices_read_line, recorded_late_line, render_agents, render_checkpoints, render_drains,
         render_session, session_rows, transcript_line,
     },
@@ -232,7 +232,9 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     let table = price_table(&Run::settings()?)?;
     let read_date = table.read_date().to_owned();
     let pricing = Pricing::Table(table);
-    let all = match price_agents(&agent_files(&session_dir_of(&transcript)), &pricing) {
+    let files = agent_files(&session_dir_of(&transcript));
+    let steps = run.as_ref().map_or_else(|| Ok(Vec::new()), step_names)?;
+    let all = match price_agents_in(&files, &pricing, &steps) {
         Ok(rows) => rows,
         Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
     };

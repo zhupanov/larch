@@ -51,18 +51,23 @@ mod work_outside_tests {
     }
 
     fn setup(kind: ForgeKind, protocol: u8) -> Setup {
+        setup_with(kind, protocol, "q6")
+    }
+
+    /// As [`setup`], with the run's one step named `step`.
+    fn setup_with(kind: ForgeKind, protocol: u8, step: &str) -> Setup {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_project(n.app);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
         world
             .forge
-            .add_issue(&format!("{}#2", n.app), "The step q6", "Do q6.\n");
+            .add_issue(&format!("{}#2", n.app), "The step", "Do it.\n");
         let run = &world.run;
         run.write("protocol", &format!("{protocol}\n"))
             .expect("protocol");
         run.save_table(&StateTable::new(vec![Step::new(
-            "q6",
+            step,
             StepKind::Issue,
             Some(&format!("{}#2", n.app)),
         )]))
@@ -285,6 +290,36 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             }
         }
 
+        /// Each agent row of the last costs comment on `epic`: its item,
+        /// role and description.
+        fn charged(&self, epic: &str) -> Vec<(String, String, String)> {
+            let costs = self.world.forge.state().issues[epic]
+                .comments
+                .iter()
+                .rev()
+                .find(|comment| comment.body.contains("implement-epic:costs:"))
+                .map(|comment| comment.body.clone())
+                .expect("a costs comment");
+            let column = |name: &str| {
+                AGENTS_HEADER
+                    .split('\t')
+                    .position(|column| column == name)
+                    .expect("a column")
+            };
+            costs
+                .lines()
+                .map(|line| line.split('\t').collect::<Vec<_>>())
+                .filter(|cells| cells.len() == AGENTS_HEADER.split('\t').count())
+                .map(|cells| {
+                    (
+                        cells[column("item")].to_owned(),
+                        cells[column("role")].to_owned(),
+                        cells[column("description")].to_owned(),
+                    )
+                })
+                .collect()
+        }
+
         fn statuses(&self) -> Vec<String> {
             fs::read_to_string(self.dir().join(cli::USAGE_FILE))
                 .unwrap_or_default()
@@ -310,7 +345,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     #[test]
     fn a_works_briefs_and_context() {
         for kind in KINDS {
-            let setup = setup(kind, 2);
+            let setup = setup_with(kind, 2, "s1");
             let lines = steps::brief_at(&setup.brief_args(Some("q6"), "", "review"), Some(ROOT))
                 .expect("brief")
                 .lines;
@@ -346,13 +381,21 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 let error = steps::brief_at(&args, Some(ROOT)).expect_err(why);
                 assert!(error.contains(why), "{error}");
             }
-            // The step named q6 keeps its own directory.
-            let mut own = setup.brief_args(None, "q6", "owner");
+            // A step named q6 keeps its own directory, and its own reviewer
+            // `q6 review`: the work takes another role.
+            let named = setup_with(kind, 2, "q6");
+            let error = steps::brief_at(&named.brief_args(Some("q6"), "", "review"), Some(ROOT))
+                .expect_err("step q6's reviewer is `q6 review`");
+            assert!(error.contains("give the work another role"), "{error}");
+            steps::brief_at(&named.brief_args(Some("q6"), "", "rewrite"), Some(ROOT))
+                .expect("another role");
+            assert!(named.dir().join("rewrite-brief.md").is_file());
+            let mut own = named.brief_args(None, "q6", "owner");
             fs::write(&own.template, "Own {{step}}.\n").expect("template");
             own.work = None;
             steps::brief_at(&own, Some(ROOT)).expect("the step's brief");
-            assert!(setup.world.run.dir.join("steps/q6/brief-own.md").is_file());
-            assert!(!setup.dir().join("brief-own.md").exists());
+            assert!(named.world.run.dir.join("steps/q6/brief-own.md").is_file());
+            assert!(!named.dir().join("brief-own.md").exists());
 
             // A successor needs its predecessor's file of what is left.
             let mut second = setup.brief_args(Some("q6"), "", "review");
@@ -454,37 +497,16 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             assert!(error.contains("has ended: agreed 2"), "{error}");
             assert_eq!(setup.statuses(), ["ok", "ok", "ok", "ok"]);
 
-            let costs = setup.world.forge.state().issues[n.epic]
-                .comments
-                .iter()
-                .rev()
-                .find(|comment| comment.body.contains("implement-epic:costs:"))
-                .map(|comment| comment.body.clone())
-                .expect("a costs comment");
-            let column = |name: &str| {
-                AGENTS_HEADER
-                    .split('\t')
-                    .position(|column| column == name)
-                    .expect("a column")
-            };
-            let charged: Vec<(String, String, String)> = costs
-                .lines()
-                .map(|line| line.split('\t').collect::<Vec<_>>())
-                .filter(|cells| cells.len() == AGENTS_HEADER.split('\t').count())
-                .filter(|cells| cells[column("item")] == "@q6")
-                .map(|cells| {
-                    (
-                        cells[0].to_owned(),
-                        cells[column("role")].to_owned(),
-                        cells[column("description")].to_owned(),
-                    )
-                })
+            let charged: Vec<(String, String, String)> = setup
+                .charged(n.epic)
+                .into_iter()
+                .filter(|(item, _, _)| item == "@q6")
                 .collect();
             assert!(
                 charged
                     .iter()
                     .any(|(_, role, description)| role == "rewrite" && description == "q6 rewrite"),
-                "{charged:?}\n{costs}"
+                "{charged:?}"
             );
             for description in [
                 "@q6 review codex",
@@ -498,6 +520,30 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 );
             }
             assert_eq!(read(&setup.dir(), "priced-rows"), "4\n");
+        }
+    }
+
+    /// Behavior 2: a step named like the question keeps its own reviewer,
+    /// `q6 review`, in the costs; the work's agent of another role is the
+    /// work's.
+    #[test]
+    fn a_step_named_like_the_question_keeps_its_reviewer() {
+        for kind in KINDS {
+            let n = names(kind);
+            let setup = setup(kind, 2);
+            setup.agent("w1", "q6 rewrite", 5_000, Some("t-work"), None);
+            setup.agent("r1", "q6 review", 3_000, Some("t-work"), None);
+            setup.answered("codex", 1);
+            let charged = setup.charged(n.epic);
+            for (item, role, description) in [
+                ("q6", "review", "q6 review"),
+                ("@q6", "rewrite", "q6 rewrite"),
+            ] {
+                assert!(
+                    charged.contains(&(item.to_owned(), role.to_owned(), description.to_owned())),
+                    "{description}: {charged:?}"
+                );
+            }
         }
     }
 
@@ -629,6 +675,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let setup = setup(kind, 2);
             let outcome = setup.call(&setup.args("codex", 1, 1)).expect("first");
             assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            assert!(!setup.dir().join("calling").exists(), "the hold given back");
             let error = setup
                 .call(&setup.args("cursor", 1, 1))
                 .expect_err("unpriced");
@@ -652,6 +699,87 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let outcome = setup.call(&setup.args("cursor", 1, 1)).expect("kept");
             assert_eq!(outcome.lines, ["kept answer-1-cursor.md"]);
         }
+    }
+
+    /// Acceptance 7: a call under way holds the work, so a second call and
+    /// an agent's brief started meanwhile are refused; once its process is
+    /// gone with neither its row nor that said, the call is unpriced.
+    #[test]
+    fn a_call_under_way_holds_the_work() {
+        for kind in KINDS {
+            let setup = setup(kind, 2);
+            fs::create_dir_all(setup.dir()).expect("dir");
+            let calling = setup.dir().join("calling");
+            fs::write(
+                &calling,
+                format!("{} round 1 cursor attempt 1\n", std::process::id()),
+            )
+            .expect("calling");
+            let error = setup
+                .call(&setup.args("codex", 1, 1))
+                .expect_err("under way");
+            assert!(error.contains("a call of the work is under way"), "{error}");
+            assert!(!setup.record.with_extension("args").exists(), "no CLI ran");
+            assert!(!setup.dir().join("stage-1-codex-1").exists());
+            let error = steps::brief_at(&setup.brief_args(Some("q6"), "", "rewrite"), Some(ROOT))
+                .expect_err("no agent either");
+            assert!(error.contains("under way"), "{error}");
+            // A live call is priced by a later checkpoint.
+            let (lines, code) = setup.checkpoint();
+            assert_eq!(code, 0, "{lines:?}");
+            fs::write(&calling, "2147483646 round 1 cursor attempt 1\n").expect("gone");
+            let (lines, code) = setup.checkpoint();
+            assert_eq!(code, EXIT_UNPRICED, "{lines:?}");
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains("a call ended with no usage row")),
+                "{lines:?}"
+            );
+        }
+    }
+
+    /// An answer path that is no regular file fails the call, exit 2, as a
+    /// step's does, and calls nothing.
+    #[test]
+    fn an_answer_path_that_is_no_file_fails() {
+        let setup = setup(ForgeKind::GitHub, 2);
+        fs::create_dir_all(setup.dir().join("answer-1-codex.md")).expect("a directory");
+        let outcome = setup.call(&setup.args("codex", 1, 1)).expect("a call");
+        assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+        assert!(
+            last(&outcome).contains("is no regular file"),
+            "{:?}",
+            outcome.lines
+        );
+        assert!(!setup.record.with_extension("args").exists(), "no CLI ran");
+    }
+
+    /// A stopped retry is the session's stop, not the reviewer's failure:
+    /// the round waits for it to run again, and only a failed retry is out.
+    #[test]
+    fn a_stopped_retry_counts_no_reviewer_out() {
+        let setup = setup(ForgeKind::GitLab, 2);
+        setup.answered("cursor", 1);
+        let path = setup.dir().join(cli::USAGE_FILE);
+        let at = "2026-01-01T00:02:00Z";
+        let row = |attempt: u8, status: &str| {
+            format!(
+                "@q6\treview\t1\tcodex\t{attempt}\tgpt-6.3-astra\t6\t4\t0\t3\t0\t9\t{at}\t{at}\t{status}\t0\tsubscription\n"
+            )
+        };
+        let mut text = read(&setup.dir(), cli::USAGE_FILE);
+        text.push_str(&row(1, "failed"));
+        text.push_str(&row(2, "stopped"));
+        fs::write(&path, &text).expect("usage");
+        let error = setup.round(1, "all", false).expect_err("a stopped retry");
+        assert!(error.contains("its retry stopped"), "{error}");
+        text.push_str(&row(2, "failed"));
+        fs::write(&path, &text).expect("usage");
+        assert_eq!(
+            setup.round(1, "all", false).expect("round 1"),
+            ["answer codex out", "answer cursor agreed", "agreed 1"]
+        );
     }
 
     /// Acceptance 8: a metered call with no price stops the checkpoint, exit
@@ -703,6 +831,16 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 setup.checkpoint();
             }
             assert_eq!(setup.statuses(), ["failed", "failed"]);
+            // The first call's session was kept despite its malformed
+            // answer, so the retry resumed it.
+            let args = fs::read_to_string(setup.record.with_extension("args")).expect("args");
+            assert!(
+                args.lines()
+                    .last()
+                    .expect("a call")
+                    .starts_with(&format!("exec resume {THREAD} ")),
+                "{args}"
+            );
             let error = setup.round(1, "all", false).expect_err("cursor not yet");
             assert!(error.contains("cursor has not answered round 1"), "{error}");
             setup.answered("cursor", 1);
@@ -717,9 +855,20 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     #[test]
     fn a_call_with_no_row_is_unpriced() {
         let setup = setup(ForgeKind::GitHub, 2);
+        // A step's own `unrecorded`, a hand-back `record` left half made, is
+        // no call of a work.
+        let step = setup.world.run.dir.join("steps/q6");
+        fs::create_dir_all(&step).expect("step dir");
+        fs::write(
+            step.join("unrecorded"),
+            "unrecorded q6: the forge was down\n",
+        )
+        .expect("step's");
+        let (lines, code) = setup.checkpoint();
+        assert_ne!(code, EXIT_UNPRICED, "{lines:?}");
         fs::create_dir_all(setup.dir()).expect("dir");
         fs::write(
-            setup.dir().join("unrecorded"),
+            setup.dir().join("unrecorded-calls"),
             "round 1 codex attempt 1: unrecorded cli-usage.tsv disk full\n",
         )
         .expect("unrecorded");
