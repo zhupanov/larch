@@ -174,6 +174,14 @@ impl<'a> Room<'a> {
         self.spare
     }
 
+    /// Whether every step paid for is `done`, `dropped` or `merged`.
+    #[must_use]
+    pub fn paid_finished(&self) -> bool {
+        self.spent
+            .iter()
+            .all(|name| self.table.get(name).is_none_or(finished))
+    }
+
     /// A step the limit counts and has not paid for: `todo`, no chore or
     /// person step, not counted.
     #[must_use]
@@ -455,6 +463,12 @@ mod tests {
         steps.steps[1].state = StepState::Todo;
         assert_eq!(next(&steps, Some(2), &draining), ["drain 0"]);
         assert_eq!(next(&steps, Some(2), &counted), ["start bb issue", "go"]);
+
+        // A counted step given up and held by a question: blocked, not limit.
+        assert_eq!(
+            next(&steps, Some(2), &held),
+            ["waiting question q1 bb t which?", "blocked"]
+        );
     }
 
     #[test]

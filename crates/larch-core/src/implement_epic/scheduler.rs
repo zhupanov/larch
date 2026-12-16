@@ -356,7 +356,7 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         lines.push(waiting_line(row));
     }
     let limited = room.as_ref().and_then(|room| {
-        let reached = (room.spare() == 0 || room.held) && !drain_held;
+        let reached = (room.spare() == 0 || room.held) && !drain_held && room.paid_finished();
         inputs.limit.filter(|_| reached).map(|limit| limit.n)
     });
     lines.push(if v2 {
@@ -481,8 +481,9 @@ fn verdict(inputs: Inputs<'_>, running: &BTreeSet<&str>, acted: bool) -> String 
 /// `blocked`.
 ///
 /// `limited` is the limit's `n` when the pass found it reached: nothing left
-/// of it, or a step held for want of room, and no step held back only by a
-/// drain. `limit <n>` prints then when no step is `doing`, `review` or
+/// of it, or a step held for want of room, every counted step `done`,
+/// `dropped` or `merged`, and no step held back only by a drain. `limit <n>`
+/// prints then when no step is `doing`, `review` or
 /// `agreed`, the pass did nothing, and no agent is under way.
 fn verdict_v2(
     inputs: Inputs<'_>,
