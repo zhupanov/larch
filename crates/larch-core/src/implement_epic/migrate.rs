@@ -9,6 +9,7 @@
 
 use super::ci::full_sha;
 use super::handback::{OwnerHandback, Verdict};
+use super::rounds::{after_of, is_check};
 use super::table::{FoundRow, Review, Step, StepKind, StepState, WaitingKind, WaitingRow};
 
 /// Whether `text` is a short head: 7 to 39 hexadecimal digits (rule 8).
@@ -111,8 +112,69 @@ pub const fn send_back_to_review(step: &mut Step) {
 /// finding heading counts one.
 #[must_use]
 pub fn counts_review_round(findings: &str) -> bool {
-    let headings: Vec<&str> = findings
-        .lines()
+    let headings: Vec<&str> = finding_titles(findings).collect();
+    headings.is_empty() || !headings.iter().all(|title| recorder_finding(title))
+}
+
+/// A migrated step's version-58 review rounds (rule 10): each
+/// `findings-<n>.md` that is no protocol-2 round's file and
+/// [`counts_review_round`]. `read` gives a file's text.
+///
+/// A round is protocol 2's when it has a reviewer's
+/// `findings-<n>-<reviewer>.md`, a `triage-<n>.md` or an `after-<n>.md`, or
+/// when its `findings-<n>.md` is a check's, is marked `after:`, or is a red
+/// pipeline's or a conflict's list: every finding `blocking: the job …` or
+/// `blocking: a conflict with …`.
+#[must_use]
+pub fn version_58_rounds(names: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<u32> {
+    let has = |name: &str| names.iter().any(|other| other == name);
+    let mut ran = std::collections::BTreeSet::new();
+    for name in names {
+        let Some(number) = name
+            .strip_prefix("findings-")
+            .and_then(|rest| rest.strip_suffix(".md"))
+            .and_then(|number| number.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let reviewer = format!("findings-{number}-");
+        if has(&format!("triage-{number}.md"))
+            || has(&format!("after-{number}.md"))
+            || names.iter().any(|other| {
+                other
+                    .strip_prefix(&reviewer)
+                    .and_then(|rest| rest.strip_suffix(".md"))
+                    .is_some_and(|reviewer| !reviewer.is_empty())
+            })
+        {
+            continue;
+        }
+        let text = read(name).unwrap_or_default();
+        if !is_check(&text)
+            && after_of(&text).is_none()
+            && !protocol_two_list(&text)
+            && counts_review_round(&text)
+        {
+            ran.insert(number);
+        }
+    }
+    ran.into_iter().collect()
+}
+
+/// Whether every finding of a findings file is a red job's or a conflict's
+/// in protocol 2's words, and it has one.
+fn protocol_two_list(text: &str) -> bool {
+    let titles: Vec<&str> = finding_titles(text).collect();
+    !titles.is_empty()
+        && titles.iter().all(|title| {
+            title.starts_with("blocking: the job ")
+                || title.starts_with("blocking: a conflict with ")
+        })
+}
+
+/// The titles of a findings file's numbered headings, `## <i>. <title>`.
+fn finding_titles(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
         .filter_map(|line| line.strip_prefix("## "))
         .filter_map(|rest| {
             let (number, title) = rest.split_once(". ")?;
@@ -121,8 +183,6 @@ pub fn counts_review_round(findings: &str) -> bool {
                 .all(|byte| byte.is_ascii_digit())
                 .then_some(title)
         })
-        .collect();
-    headings.is_empty() || !headings.iter().all(|title| recorder_finding(title))
 }
 
 fn recorder_finding(title: &str) -> bool {

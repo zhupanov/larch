@@ -132,6 +132,51 @@ fn recorder_only_findings_files_count_no_round() {
 }
 
 #[test]
+fn version_58_rounds_are_findings_files_of_no_protocol_two_round() {
+    let files: Vec<(&str, &str)> = vec![
+        (
+            "findings-1.md",
+            "heads: abc\nread: a.rs\n## 1. blocking: off by one\n",
+        ),
+        ("answers-1.md", "## 1. fixed in abcdef1\n"),
+        (
+            "findings-2.md",
+            "## 1. blocking: CI failed after agreement\nred\n",
+        ),
+        ("findings-3.md", "heads: abc\nread: a.rs\n"),
+        ("findings-4-codex.md", "## 1. blocking: x\n"),
+        ("findings-4.md", "heads: abc\n## 1. blocking: x\n"),
+        ("findings-5.md", "settled: 1\nlater: none\n"),
+        ("findings-6.md", "## 1. blocking: the job lint failed\n-\n"),
+        ("triage-7.md", "reviewers: codex\n"),
+        ("findings-7.md", "heads: abc\n## 1. blocking: kept\n"),
+        ("after-8.md", "after: 6\n"),
+        ("findings-8.md", "## 1. blocking: y\n"),
+        ("findings-9.md", "after: 6\n## 1. blocking: y\n"),
+        (
+            "findings-10.md",
+            "## 1. blocking: a conflict with main at landing: a.rs\n",
+        ),
+    ];
+    let names: Vec<String> = files.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let read = |name: &str| {
+        files
+            .iter()
+            .find(|(file, _)| *file == name)
+            .map(|(_, text)| (*text).to_owned())
+    };
+    assert_eq!(version_58_rounds(&names, read), [1, 3]);
+    assert_eq!(
+        super::super::rounds::cap_rounds(&names, read, false),
+        [4, 5]
+    );
+    assert_eq!(
+        super::super::rounds::cap_rounds(&names, read, true),
+        [1, 3, 4, 5]
+    );
+}
+
+#[test]
 fn found_titles_take_the_first_hundred_characters() {
     let long = "x".repeat(150);
     let title = found_title("s1", &long);

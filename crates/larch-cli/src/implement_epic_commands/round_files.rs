@@ -10,7 +10,7 @@
 use super::{
     Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb,
     binding::{is_gitlab, with_forge},
-    bindings, file_names, locks, read_file, steps, write_atomic,
+    bindings, checkpoint, file_names, locks, read_file, steps, write_atomic,
 };
 use larch_core::implement_epic::{
     caps::REVIEW_CAP, forge::RunForge, rounds, settings::round_lock_seconds_setting,
@@ -38,6 +38,8 @@ struct Context {
     dir: PathBuf,
     /// The state's PRs of the step, then the given ones not already listed.
     prs: Vec<String>,
+    /// The run's migration line names the step (#9141).
+    migrated: bool,
 }
 
 impl Context {
@@ -57,6 +59,7 @@ impl Context {
             step: step.to_owned(),
             dir: run.step_dir(step)?,
             prs,
+            migrated: checkpoint::migrated(run, step),
         })
     }
 }
@@ -230,10 +233,16 @@ fn reserve(context: &Context) -> Result<u32, String> {
     }
 }
 
-/// The review rounds that ran, from the step directory's files.
-fn review_rounds(dir: &Path) -> Vec<u32> {
+/// The review rounds that count toward the step's cap, from the step
+/// directory's files: a migrated step's version-58 rounds too (#9141).
+fn review_rounds(context: &Context) -> Vec<u32> {
+    let dir = &context.dir;
     let names = file_names(dir);
-    rounds::review_rounds(&names, |name| fs::read_to_string(dir.join(name)).ok())
+    rounds::cap_rounds(
+        &names,
+        |name| fs::read_to_string(dir.join(name)).ok(),
+        context.migrated,
+    )
 }
 
 fn joined(numbers: &[u32]) -> String {
@@ -486,7 +495,7 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
         &format!("round-review of {}", args.step),
         seconds,
     )?;
-    let ran = review_rounds(&context.dir);
+    let ran = review_rounds(&context);
     if ran.len() >= REVIEW_CAP {
         drop(lock);
         lines.push(format!(
@@ -506,7 +515,7 @@ pub fn round_review(args: &RoundFetchArgs) -> Verb {
 pub fn round_count(args: &RoundFetchArgs) -> Verb {
     let (run, context) = protocol_two(&args.run, &args.step, &args.prs, "round-count")?;
     let mut lines = with_forge(&run.epic(), async |forge, _| fetch(forge, &context).await)?;
-    let ran = review_rounds(&context.dir);
+    let ran = review_rounds(&context);
     lines.push(format!(
         "reviews {} of {REVIEW_CAP}: {}",
         ran.len(),

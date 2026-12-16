@@ -586,6 +586,61 @@ mod round_files_tests {
         }
     }
 
+    // #9141, rule 10: a migrated step's version-58 findings files on its
+    // PRs count toward its cap, the recorder's own and another account's
+    // none.
+    #[test]
+    fn a_migrated_steps_version_58_findings_count_toward_the_cap() {
+        let last = |outcome: Result<Outcome, String>| lines(outcome).pop().unwrap_or_default();
+        for kind in KINDS {
+            let (world, pr, _) = world(kind);
+            let v58 = "heads: abcdef1\nread: src/lib.rs\n## 1. blocking: off by one\n";
+            own(&world, &pr, "findings-1.md", v58);
+            own(
+                &world,
+                &pr,
+                "findings-2.md",
+                "## 1. blocking: CI failed after agreement\nfailed lint\n",
+            );
+            comment(&world, &pr, "mallory", "findings-3.md", v58);
+            assert_eq!(
+                last(round_count(&fetch_args(&world, &[]))),
+                "reviews 0 of 3: none"
+            );
+            assert!(!dir(&world).join("findings-3.md").exists());
+            world
+                .run
+                .write(
+                    "migrated",
+                    "Migrated from protocol 1 at 2026-12-16T00:00:00Z: s1\n",
+                )
+                .expect("migrated");
+            assert_eq!(
+                last(round_count(&fetch_args(&world, &[]))),
+                "reviews 1 of 3: 1"
+            );
+            own(&world, &pr, "findings-4-codex.md", "## 1. blocking: b\n");
+            own(
+                &world,
+                &pr,
+                "findings-5.md",
+                "## 1. blocking: the job lint failed\n-\n",
+            );
+            let reviewed = lines(round_review(&fetch_args(&world, &[])));
+            assert_eq!(
+                reviewed[reviewed.len() - 2..],
+                ["review 3 of 3".to_owned(), "round 6".to_owned()]
+            );
+            own(&world, &pr, "findings-6-codex.md", "## 1. blocking: c\n");
+            let capped = round_review(&fetch_args(&world, &[])).expect("capped");
+            assert_eq!(capped.code, 3);
+            assert_eq!(
+                capped.lines.last().map(String::as_str),
+                Some("capped 3: review rounds 1,4,6")
+            );
+        }
+    }
+
     // Acceptance 10.
     #[test]
     fn the_round_lock_waits_reclaims_and_never_takes_what_is_no_lock() {

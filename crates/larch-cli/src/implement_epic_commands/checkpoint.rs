@@ -282,6 +282,15 @@ fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
 /// A protocol-2 run's copy of the state block's migration line (#9141).
 pub(super) const MIGRATED_FILE: &str = "migrated";
 
+/// Whether the run's migration line names `step` (#9141, rule 10): its
+/// version-58 round files count toward its cap of review rounds.
+pub(super) fn migrated(run: &Run, step: &str) -> bool {
+    let line = run.read(MIGRATED_FILE);
+    larch_core::implement_epic::migrate::migrated_steps(Some(line.trim()))
+        .iter()
+        .any(|name| name == step)
+}
+
 pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
     let limit = if run.protocol()? == 2 {
         run.limit()?.map(|limit| StateLimit {

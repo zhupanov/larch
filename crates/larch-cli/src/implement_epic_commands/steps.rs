@@ -1237,8 +1237,9 @@ fn check_compiled(dir: &Path, round: u32, kind: &str) -> Verb {
     if run.protocol()? != 2 || kind != "compiled" {
         return Err(KINDS.to_owned());
     }
-    let compiled =
-        compiled::check(round, &settle_files(dir)?).map_err(|faults| faults.join("; "))?;
+    let migrated = super::checkpoint::migrated(&run, step);
+    let compiled = compiled::check(round, &settle_files(dir)?, migrated)
+        .map_err(|faults| faults.join("; "))?;
     for note in &compiled.notes {
         note_once(&run, step, note)?;
     }
@@ -1403,9 +1404,12 @@ pub(super) fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, Strin
 }
 
 /// `settle` (#9185): read the round's triage, findings and vote files in
-/// one scan of the step directory, then tally them.
+/// one scan of the step directory, then tally them. A step the run's
+/// migration line names counts its version-58 rounds toward its cap (#9141).
 pub fn settle(args: &SettleArgs) -> Verb {
-    tally::settle(args.round, &settle_files(&args.dir)?)
+    let migrated =
+        step_of(&args.dir).is_ok_and(|(run, step)| super::checkpoint::migrated(&run, &step));
+    tally::settle(args.round, &settle_files(&args.dir)?, migrated)
         .map(Outcome::ok)
         .map_err(|faults| faults.join("; "))
 }
