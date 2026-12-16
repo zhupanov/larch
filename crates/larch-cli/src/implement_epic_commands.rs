@@ -60,7 +60,7 @@ use larch_core::implement_epic::{
     },
 };
 use std::{
-    env, fs,
+    fs,
     io::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -1506,12 +1506,17 @@ impl Run {
         })
     }
 
-    /// The run's settings.
+    /// The run's settings. A test reads only its thread's test environment,
+    /// never the machine's, so its defaults hold on every machine.
     ///
     /// # Errors
     /// Names a malformed setting.
     pub fn settings() -> Result<Settings, String> {
-        Settings::from_lookup(|name| env::var(name).ok())
+        #[cfg(test)]
+        let lookup = bindings::test_var;
+        #[cfg(not(test))]
+        let lookup = |name: &str| std::env::var(name).ok();
+        Settings::from_lookup(lookup)
     }
 }
 

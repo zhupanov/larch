@@ -27,8 +27,8 @@ thread_local! {
     static TEST_LOCKS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Keep this thread's locks in `dir` when no `LAND_LOCKS` setting names one,
-/// so tests never share the machine's lock directory.
+/// Keep this thread's locks in `dir`, whatever `LAND_LOCKS` names, so tests
+/// never share the machine's lock directory.
 #[cfg(test)]
 pub fn set_test_locks(dir: Option<PathBuf>) {
     TEST_LOCKS.with(|slot| *slot.borrow_mut() = dir);
@@ -40,16 +40,16 @@ fn uid(path: &Path) -> u32 {
     fs::metadata(path).map_or(0, |metadata| metadata.uid())
 }
 
-/// The machine-wide lock directory: `LAND_LOCKS`, else
+/// The machine-wide lock directory: a test's own directory, `LAND_LOCKS`, else
 /// `$TMPDIR/implement-epic-locks.<uid>` (`/tmp` when `TMPDIR` is unset), the
 /// uid read from `owned`, a directory this user made.
 pub(super) fn lock_dir(settings: &Settings, owned: &Path) -> PathBuf {
-    if let Some(dir) = &settings.land_locks {
-        return PathBuf::from(dir);
-    }
     #[cfg(test)]
     if let Some(dir) = TEST_LOCKS.with(|slot| slot.borrow().clone()) {
         return dir;
+    }
+    if let Some(dir) = &settings.land_locks {
+        return PathBuf::from(dir);
     }
     let base = std::env::var("TMPDIR")
         .ok()
