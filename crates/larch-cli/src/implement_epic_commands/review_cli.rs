@@ -546,11 +546,7 @@ fn record_usage(
     status: &str,
 ) -> Result<(), String> {
     let path = dir.join(USAGE);
-    match locks::link_whole(&path, USAGE_HEADER)? {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    }
+    locks::create(&path, USAGE_HEADER)?;
     let usage = &called.result.usage;
     let row = [
         request.step.clone(),

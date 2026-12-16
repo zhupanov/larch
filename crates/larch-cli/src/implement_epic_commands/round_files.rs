@@ -228,15 +228,6 @@ pub(super) struct RoundLock {
     line: String,
 }
 
-/// Create `path` holding `line`, whole. Returns whether it was made.
-fn create(path: &Path, line: &str) -> Result<bool, String> {
-    match locks::link_whole(path, line)? {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
-}
-
 /// The text of a lock whose process is gone. An entry that is no regular
 /// file, or names no process, is no lock and is never taken.
 fn dead_holder(path: &Path) -> Option<String> {
@@ -265,7 +256,7 @@ fn reclaim(dir: &Path, path: &Path, dead: &str) -> Result<bool, String> {
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     );
-    if !create(&reclaim, &line)? {
+    if !locks::create(&reclaim, &line)? {
         if let Some(stale) = dead_holder(&reclaim) {
             release(&reclaim, &stale);
         }
@@ -294,7 +285,7 @@ impl RoundLock {
             .ok()
             .and_then(|wait| Instant::now().checked_add(wait));
         loop {
-            if create(&path, &line)? {
+            if locks::create(&path, &line)? {
                 return Ok(Self { path, line });
             }
             if let Some(dead) = dead_holder(&path)
