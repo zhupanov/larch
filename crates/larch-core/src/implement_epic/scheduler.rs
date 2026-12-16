@@ -744,6 +744,30 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(run(&table, &[], &[], 12), ["start s skill", "go"]);
+
+        // Under protocol 2 the refusal still names the first skill step in
+        // table order, though a `doing` step comes first in the slot pass.
+        let mut table = StateTable::new(vec![
+            step("s1", StepKind::Skill, StepState::Todo, "-"),
+            step("s2", StepKind::Skill, StepState::Doing, "-"),
+        ]);
+        table.protocol = 2;
+        let result = next(Inputs {
+            table: &table,
+            waiting: &[],
+            running: &[],
+            agents: 12,
+            draining: false,
+            no_skill_steps: true,
+            handed_back: &[],
+            scripted: &[],
+            caps: &BTreeMap::new(),
+            limit: None,
+        });
+        assert_eq!(
+            result,
+            Err("step `s1` is a skill step in a run with none".to_owned())
+        );
     }
 
     #[test]
@@ -895,6 +919,25 @@ mod tests {
         assert_eq!(
             run(&table, &[], &[], 2),
             ["start t1 issue", "start x issue", "go"]
+        );
+
+        // Within the `review` group and the `doing` group the table's earlier
+        // row takes the slot.
+        let table = v2(vec![
+            step("t", StepKind::Issue, StepState::Todo, "-"),
+            step("r1", StepKind::Issue, StepState::Review, "-"),
+            step("r2", StepKind::Issue, StepState::Review, "-"),
+        ]);
+        assert_eq!(run(&table, &[], &[], 1), ["review r1", "go"]);
+        let table = v2(vec![
+            step("t", StepKind::Issue, StepState::Todo, "-"),
+            step("g1", StepKind::Issue, StepState::Doing, "-"),
+            step("r", StepKind::Issue, StepState::Review, "-"),
+            step("g2", StepKind::Issue, StepState::Doing, "-"),
+        ]);
+        assert_eq!(
+            run(&table, &[], &[], 2),
+            ["start g1 issue", "review r", "go"]
         );
 
         // The table version 58 pins: under protocol 2 `review c` and the
