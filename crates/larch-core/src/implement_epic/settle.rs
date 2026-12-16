@@ -39,7 +39,8 @@ const fn severity_word(blocking: bool) -> &'static str {
     if blocking { "blocking" } else { "not blocking" }
 }
 
-fn severity(text: &str) -> Option<bool> {
+/// A ballot's or an item's severity: `blocking` (true) or `not blocking`.
+pub(crate) fn severity(text: &str) -> Option<bool> {
     match text.trim() {
         "blocking" => Some(true),
         "not blocking" => Some(false),
@@ -394,12 +395,44 @@ fn end_path(
     }
 }
 
+/// A ballot's kind, the one grammar of a vote file's ballot heads, which
+/// `settle` tallies and `review-cli` writes.
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum Choice {
+pub(crate) enum Choice {
     Keep,
     Drop,
     Amend(String),
     New,
+}
+
+/// Why a ballot's head is no [`Choice`]: a bare `amend`, or no kind at all.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NoChoice {
+    BareAmend,
+    NoKind,
+}
+
+/// A ballot heading's head, the text after `## <m>. ` and before its
+/// first `:`: `keep`, `drop`, `amend new`, or `amend <fix id>`, the id one
+/// word.
+pub(crate) fn choice(head: &str) -> Result<Choice, NoChoice> {
+    match head.trim() {
+        "keep" => Ok(Choice::Keep),
+        "drop" => Ok(Choice::Drop),
+        "amend new" => Ok(Choice::New),
+        "amend" => Err(NoChoice::BareAmend),
+        other => match other.strip_prefix("amend ").map(str::trim) {
+            Some(id) if !id.contains(char::is_whitespace) => Ok(Choice::Amend(id.to_owned())),
+            _ => Err(NoChoice::NoKind),
+        },
+    }
+}
+
+/// The value of the first of `lines` that starts with `key`, trimmed.
+pub(crate) fn value<'a>(lines: &[&'a str], key: &str) -> Option<&'a str> {
+    lines
+        .iter()
+        .find_map(|line| line.strip_prefix(key).map(str::trim))
 }
 
 #[derive(Clone, Debug)]
@@ -433,9 +466,9 @@ fn none_of(text: &str) -> Option<(&str, bool)> {
 
 /// A vote file's or a compiled list's sections; lines before the first
 /// heading are in none.
-pub(crate) fn sections(text: &str) -> Vec<Section<'_>> {
-    let mut sections: Vec<Section<'_>> = Vec::new();
-    for line in text.lines() {
+pub(crate) fn sections<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<Section<'a>> {
+    let mut sections: Vec<Section<'a>> = Vec::new();
+    for line in lines {
         if line.starts_with("## ") {
             sections.push(Section {
                 heading: line,
@@ -463,7 +496,7 @@ fn parse_vote(
     ground: &Ground<'_>,
     faults: &mut Vec<String>,
 ) -> Vote {
-    let sections = sections(text);
+    let sections = sections(text.lines());
     if let Some((why, more)) = none_of(text) {
         if party == OWNER {
             faults.push(format!(
@@ -525,29 +558,19 @@ fn parse_ballot(
     section: &Section<'_>,
     faults: &mut Vec<String>,
 ) -> Option<Ballot> {
-    let head = rest.split_once(':').map_or(rest, |(head, _)| head).trim();
-    let choice = match head {
-        "keep" => Choice::Keep,
-        "drop" => Choice::Drop,
-        "amend new" => Choice::New,
-        "amend" => {
+    let head = rest.split_once(':').map_or(rest, |(head, _)| head);
+    let choice = match choice(head) {
+        Ok(choice) => choice,
+        Err(NoChoice::BareAmend) => {
             faults.push(format!("{file}: item {m}'s amend names no alternative"));
             return None;
         }
-        _ => {
-            let Some(id) = head.strip_prefix("amend ") else {
-                faults.push(no_kind(file, section.heading));
-                return None;
-            };
-            Choice::Amend(id.trim().to_owned())
+        Err(NoChoice::NoKind) => {
+            faults.push(no_kind(file, section.heading));
+            return None;
         }
     };
-    let value = |key: &str| {
-        section
-            .lines
-            .iter()
-            .find_map(|line| line.strip_prefix(key).map(str::trim))
-    };
+    let value = |key: &str| value(&section.lines, key);
     let blocking = match value("severity:") {
         None => {
             faults.push(format!("{file}: item {m}'s ballot has no `severity:` line"));

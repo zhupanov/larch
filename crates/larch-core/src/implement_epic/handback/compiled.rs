@@ -251,7 +251,7 @@ pub fn check(round: u32, files: &BTreeMap<String, String>) -> Result<Compiled, V
         .map(|item| (item.number, item))
         .collect();
     let mut seen = BTreeSet::new();
-    for section in sections(list) {
+    for section in sections(list.lines()) {
         check_heading(&section, &items, &mut seen, &mut faults);
     }
     let mut blocking = 0;

@@ -6,7 +6,11 @@
 //! whole, and the file each answer is written as. The CLI calls the
 //! reviewer, takes the round lock, writes the file and posts it.
 
-use super::{is_token, panel_pins::Role};
+use super::{
+    is_token,
+    panel_pins::Role,
+    settle::{Choice, choice, sections, severity, value},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The line that opens an answer.
@@ -461,23 +465,12 @@ fn check(body: &[&str], last: &str, ground: &CheckGround<'_>) -> Result<Vec<Stri
     Ok(lines)
 }
 
-/// A ballot's kind.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Choice {
-    Keep,
-    Drop,
-    Amend(String),
-    New,
-}
-
-impl Choice {
-    /// Its counts: keep, drop, amend.
-    const fn counts(&self) -> [u32; 3] {
-        match self {
-            Self::Keep => [1, 0, 0],
-            Self::Drop => [0, 1, 0],
-            Self::Amend(_) | Self::New => [0, 0, 1],
-        }
+/// A ballot kind's counts: keep, drop, amend.
+const fn choice_counts(choice: &Choice) -> [u32; 3] {
+    match choice {
+        Choice::Keep => [1, 0, 0],
+        Choice::Drop => [0, 1, 0],
+        Choice::Amend(_) | Choice::New => [0, 0, 1],
     }
 }
 
@@ -512,17 +505,7 @@ fn ballot_heading(line: &str) -> Result<(u32, Choice, String), String> {
         });
     };
     let (head, reason) = rest.split_once(':').unwrap_or((rest, ""));
-    let choice = match head.trim() {
-        "keep" => Choice::Keep,
-        "drop" => Choice::Drop,
-        "amend new" => Choice::New,
-        other => match other.strip_prefix("amend ") {
-            Some(id) if !id.trim().is_empty() && !id.trim().contains(' ') => {
-                Choice::Amend(id.trim().to_owned())
-            }
-            _ => return Err(no_kind()),
-        },
-    };
+    let choice = choice(head).map_err(|_| no_kind())?;
     let heading = if reason.trim().is_empty() {
         format!("## {item}. {}: {NO_REASON}", head.trim())
     } else {
@@ -534,38 +517,28 @@ fn ballot_heading(line: &str) -> Result<(u32, Choice, String), String> {
 /// A vote's ballots, the lines above the first, and the faults of their
 /// headings.
 fn ballots<'a>(lines: &[&'a str], faults: &mut Vec<String>) -> (Vec<&'a str>, Vec<Ballot<'a>>) {
-    let mut above = Vec::new();
-    let mut ballots: Vec<Ballot<'a>> = Vec::new();
-    let mut lost = false;
-    for line in lines {
-        if line.starts_with("## ") {
-            match ballot_heading(line) {
-                Ok((item, choice, heading)) => {
-                    ballots.push(Ballot {
-                        item,
-                        choice,
-                        heading,
-                        lines: Vec::new(),
-                        counts: Vec::new(),
-                    });
-                    lost = false;
-                }
-                Err(fault) => {
-                    faults.push(fault);
-                    lost = true;
-                }
+    let above = lines
+        .iter()
+        .take_while(|line| !line.starts_with("## "))
+        .copied()
+        .collect();
+    let mut ballots = Vec::new();
+    for section in sections(lines.iter().copied()) {
+        match ballot_heading(section.heading) {
+            Ok((item, choice, heading)) => {
+                let (counts, lines) = section
+                    .lines
+                    .into_iter()
+                    .partition(|line| vote_counts(line).is_some());
+                ballots.push(Ballot {
+                    item,
+                    choice,
+                    heading,
+                    lines,
+                    counts,
+                });
             }
-        } else if let Some(ballot) = ballots.last_mut() {
-            if lost {
-                continue;
-            }
-            if vote_counts(line).is_some() {
-                ballot.counts.push(line);
-            } else {
-                ballot.lines.push(line);
-            }
-        } else if !lost {
-            above.push(*line);
+            Err(fault) => faults.push(fault),
         }
     }
     (above, ballots)
@@ -574,13 +547,8 @@ fn ballots<'a>(lines: &[&'a str], faults: &mut Vec<String>) -> (Vec<&'a str>, Ve
 /// A ballot's `severity:`, and an `amend new`'s `fix:`.
 fn ballot_lines(ballot: &Ballot<'_>, faults: &mut Vec<String>) {
     let item = ballot.item;
-    let value = |key: &str| {
-        ballot
-            .lines
-            .iter()
-            .find_map(|line| line.strip_prefix(key).map(str::trim))
-    };
-    if !matches!(value("severity:"), Some("blocking" | "not blocking")) {
+    let value = |key: &str| value(&ballot.lines, key);
+    if value("severity:").and_then(severity).is_none() {
         faults.push(format!(
             "item {item}'s ballot has no `severity: blocking` or `severity: not blocking` line"
         ));
@@ -612,23 +580,25 @@ pub fn vote_in_form(text: &str) -> bool {
 /// A discussion thread's items, each with the fix ids listed under it.
 fn thread_items(thread: &str) -> BTreeMap<u32, BTreeSet<String>> {
     let mut items: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
-    let mut current = None;
-    for line in thread.lines() {
-        if line.starts_with("## ") {
-            current = line
-                .strip_prefix("## ")
-                .and_then(|rest| rest.split_once(". "))
-                .and_then(|(item, _)| plain(item));
-            if let Some(item) = current {
-                items.entry(item).or_default();
-            }
-        } else if let (Some(item), Some(rest)) = (current, line.strip_prefix("fix ")) {
+    for section in sections(thread.lines()) {
+        let Some(item) = section.heading[3..]
+            .split_once(". ")
+            .and_then(|(item, _)| plain(item))
+        else {
+            continue;
+        };
+        let ids = items.entry(item).or_default();
+        for rest in section
+            .lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("fix "))
+        {
             let id: String = rest
                 .chars()
                 .take_while(|character| !matches!(character, ' ' | '(' | ':'))
                 .collect();
             if !id.is_empty() {
-                items.entry(item).or_default().insert(id);
+                ids.insert(id);
             }
         }
     }
@@ -732,7 +702,7 @@ fn own_counts<'a>(
                 "item {item}'s ballot has no counts line, where other ballots have one"
             )),
             [line] => {
-                let want = ballot.choice.counts();
+                let want = choice_counts(&ballot.choice);
                 if vote_counts(line) != Some(want) {
                     faults.push(format!(
                         "item {item}'s counts line `{}` is not its ballot's: want keep: {} drop: {} amend: {}",
@@ -774,7 +744,7 @@ fn vote(body: &[&str], last: &str, ground: &VoteGround<'_>) -> Result<Vec<String
                 ballot.item
             ));
         }
-        for (total, one) in tally.iter_mut().zip(ballot.choice.counts()) {
+        for (total, one) in tally.iter_mut().zip(choice_counts(&ballot.choice)) {
             *total += one;
         }
     }
