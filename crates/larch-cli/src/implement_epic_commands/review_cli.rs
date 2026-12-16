@@ -323,10 +323,13 @@ pub async fn review_cli(
     };
     let mut session = Session::of(&target.dir, &request)?;
     let mut lines = Vec::new();
-    if let Err(why) = session.confirm(forge, &request, &target, &mut lines).await {
-        lines.push(format!("failed {why}"));
-        return Ok(Outcome::with_code(lines, FAILED_EXIT));
-    }
+    let handle = match session.confirm(forge, &request, &target, &mut lines).await {
+        Ok(handle) => handle,
+        Err(why) => {
+            lines.push(format!("failed {why}"));
+            return Ok(Outcome::with_code(lines, FAILED_EXIT));
+        }
+    };
     match fs::symlink_metadata(target.path()) {
         Ok(meta) if meta.file_type().is_file() => {
             match target.post(forge, &request, &session, &mut lines).await {
@@ -350,7 +353,7 @@ pub async fn review_cli(
     }
     let read = read_step(forge, run, &request).await?;
     let staged = stage(run, &request, &read).await?;
-    let called = call(&request, setup, &staged, &session, stop).await?;
+    let called = call(&request, setup, &staged, handle.as_ref(), stop).await?;
     answer(forge, &request, &staged, &target, &session, &called, lines).await
 }
 
@@ -369,7 +372,8 @@ impl Session {
     /// after its session was lost; `session-<cli>.md` on a first call.
     ///
     /// # Errors
-    /// Refuses a session file that holds no valid id.
+    /// Refuses a session file that holds no valid id, or one the CLI's
+    /// transport cannot resume.
     fn of(dir: &Path, request: &Request) -> Result<Self, String> {
         let cli = request.cli.as_str();
         let names = file_names(dir);
@@ -394,6 +398,7 @@ impl Session {
                 held: Some(id),
             });
         }
+        vendor_handle(request.cli, &file, &id)?;
         Ok(Self {
             file,
             resume: Some(id.clone()),
@@ -404,36 +409,30 @@ impl Session {
 
     /// The transport's handle of the session resumed.
     fn handle(&self, cli: Cli) -> Result<Option<VendorSessionHandle>, String> {
-        let vendor = match cli {
-            Cli::Codex => "codex",
-            Cli::Cursor => "cursor",
-            Cli::Opus | Cli::Fable => "claude",
-        };
         self.resume
             .as_deref()
-            .map(|id| {
-                VendorSessionHandle::create(vendor, id)
-                    .map_err(|error| format!("{} holds no {vendor} session: {error}", self.file))
-            })
+            .map(|id| vendor_handle(cli, &self.file, id))
             .transpose()
     }
 
     /// Before a resumed call given `--post` calls the CLI: read the PR's
     /// session; post the local one where the PR has none and read it back,
-    /// or adopt the PR's.
+    /// or adopt the PR's. The transport's handle of the session the call
+    /// resumes, if any.
     ///
     /// # Errors
-    /// The comments unread, or the session not posted or not read back:
-    /// nothing resumed, no CLI called.
+    /// The comments unread, the session not posted or not read back, or
+    /// the PR's an id the transport cannot resume, never written over the
+    /// local file: nothing resumed, no CLI called.
     async fn confirm(
         &mut self,
         forge: &dyn RunForge,
         request: &Request,
         target: &Target,
         lines: &mut Vec<String>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<VendorSessionHandle>, String> {
         let (Some(local), Some(pr)) = (self.resume.clone(), &request.post) else {
-            return Ok(());
+            return self.handle(request.cli);
         };
         let there = counting(forge, &request.step, pr, &self.file)
             .await
@@ -449,14 +448,31 @@ impl Session {
                 .map_err(|why| format!("{} {why}", self.file))?,
             SessionChoice::Resume => local,
             SessionChoice::Adopt(id) => {
+                vendor_handle(request.cli, &format!("the PR's {}", self.file), &id)?;
                 write_atomic(&target.dir.join(&self.file), &format!("{id}\n"))?;
                 lines.push(format!("adopted {}", self.file));
                 id
             }
         };
         self.resume = Some(id);
-        Ok(())
+        self.handle(request.cli)
     }
+}
+
+/// The transport's handle of `id`, the session `file` of `cli` holds;
+/// `file` may name the PR's comment of it.
+///
+/// # Errors
+/// Refuses an id the transport cannot resume, such as a Codex or Claude id
+/// that is no UUID.
+fn vendor_handle(cli: Cli, file: &str, id: &str) -> Result<VendorSessionHandle, String> {
+    let vendor = match cli {
+        Cli::Codex => "codex",
+        Cli::Cursor => "cursor",
+        Cli::Opus | Cli::Fable => "claude",
+    };
+    VendorSessionHandle::create(vendor, id)
+        .map_err(|error| format!("{file} holds `{id}`, no {vendor} session: {error}"))
 }
 
 /// The reviewer's file of the call in the step directory.
@@ -1289,10 +1305,9 @@ async fn call(
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
-    session: &Session,
+    handle: Option<&VendorSessionHandle>,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<Called, String> {
-    let handle = session.handle(request.cli)?;
     let line = prompt(
         &staged.stage_dir.display().to_string(),
         &request.clone.display().to_string(),
@@ -1303,7 +1318,7 @@ async fn call(
         effort: &request.effort,
         workdir: &request.clone,
         prompt: &line,
-        session: handle.as_ref(),
+        session: handle,
         limits: setup.limits,
         output_dir: &staged.output_dir,
         environment: setup.environment,

@@ -2392,6 +2392,48 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         }
     }
 
+    /// A session id the transport cannot resume is refused before anything
+    /// is staged or posted: a local one exits 1; the PR's is not adopted,
+    /// exit 2, the local file kept.
+    #[test]
+    fn a_session_the_transport_cannot_resume_is_refused_first() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            setup.step_file("session-codex.md", "thread-1\n");
+            let error = setup.call(&args).expect_err("no codex session");
+            assert!(
+                error.contains("session-codex.md holds `thread-1`, no codex session"),
+                "{error}"
+            );
+            assert!(setup.bodies(&pr).is_empty(), "nothing posted");
+
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            setup.own_comment(&pr, "session-codex.md", "abcd1234\n");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).starts_with(
+                    "failed the PR's session-codex.md holds `abcd1234`, no codex session"
+                ),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "session-codex.md"),
+                format!("{THREAD}\n")
+            );
+            assert_eq!(setup.bodies(&pr).len(), 1, "nothing posted");
+            assert!(!setup.started(), "no CLI started");
+            assert!(setup.statuses().is_empty(), "no row");
+            assert!(!clone.join(".git/scratch").exists(), "nothing staged");
+            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+        }
+    }
+
     /// #9181 acceptance 8: a writer record that cannot be written fails
     /// the call with no answer, and its session is kept for the retry.
     #[test]
