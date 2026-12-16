@@ -1046,7 +1046,9 @@ impl Holder {
         Self::parse(rest)
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    /// The holder `<step> of <epic>` names.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
         let (name, epic) = text.split_once(" of ")?;
         Some(Self {
             step: step(name)?,

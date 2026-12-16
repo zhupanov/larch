@@ -5,7 +5,7 @@ use super::{
     CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
     binding::{Pace, with_forge},
     gating::gated_wait,
-    locks::{lock_dir, try_lock, unlock},
+    locks::{Taken, alive, lock_dir, take, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, Workspace},
     steps::step_op,
@@ -17,15 +17,16 @@ use larch_core::implement_epic::{
         Mergeability, RunForge, RunFuture, UpdateResult,
     },
     landing::{
-        Outcome as Landing, SETTLE_POLL_SECONDS, Settle, check_given, lock_line, lock_name,
-        merge_methods, same_change, settle, wants_approvals,
+        Outcome as Landing, SETTLE_POLL_SECONDS, Settle, Ticket, ahead, check_given, lock_line,
+        lock_name, lock_pid, merge_methods, same_change, settle, ticket_holder, ticket_line,
+        tickets_name, wants_approvals,
     },
     ops::{Op, write_heads},
     reviewed::Verdict,
     settings::{MergeMethod, Settings, limits},
-    table::{Step, StepState, project_of},
-    timeline::{self, Holder, LandingNote},
-    utc_now, waiting,
+    table::{Step, StepKind, StepState, project_of},
+    timeline::{self, Holder, LandingNote, RequestKey, Stop, Waiter},
+    utc_now, utc_seconds, waiting,
 };
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -252,64 +253,380 @@ pub(super) fn queued_commit(change: &ChangeRequest) -> String {
         .unwrap_or_else(|| change.head.clone())
 }
 
-/// Hold the machine-wide lock of one repository, logging a note every 5
-/// minutes while waiting. Under protocol 2 the wait is a `landing: waits`
-/// note when it starts and a `landing: still waits` note every 5 minutes, so
-/// a `wait` line always means CI; under protocol 1 it is version 58's
-/// `wait: landing lock held by ...` every 5 minutes.
-async fn acquire(
+/// Hold the machine-wide lock of one repository under protocol 1, logging
+/// version 58's `wait: landing lock held by ...` every 5 minutes while
+/// waiting. No ticket is taken: the lock goes to whichever landing polls
+/// first.
+async fn acquire_v58(
     pace: &Pace,
     run: &Run,
     step: &str,
-    project: &str,
     path: &Path,
     line: &str,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let protocol = run.protocol()?;
-    let start = pace.now();
-    let mut noted = start;
-    let mut waits_noted = false;
+    let mut noted = pace.now();
     while !try_lock(path, line)? {
-        let holder = || fs::read_to_string(path).unwrap_or_default();
-        let note_due =
-            pace.now() - noted >= i64::try_from(limits::LOCK_NOTE_SECONDS).unwrap_or(300);
-        if protocol == 2 {
-            let note = match Holder::of_lock_line(&holder()) {
-                Some(holder) if !waits_noted => Some(LandingNote::Waits {
-                    project: project.to_owned(),
-                    holder,
-                    behind: None,
-                }),
-                Some(holder) if note_due => Some(LandingNote::StillWaits {
-                    project: project.to_owned(),
-                    holder,
-                    behind: None,
-                    seconds: u64::try_from(pace.now() - start).unwrap_or(0),
-                }),
-                _ => None,
-            };
-            if let Some(note) = note {
-                noted = pace.now();
-                waits_noted = true;
-                run.log(step, &timeline::line(&utc_now(), "note", &note.to_string()))?;
-            }
-        } else if note_due {
+        if pace.now() - noted >= i64::try_from(limits::LOCK_NOTE_SECONDS).unwrap_or(300) {
             noted = pace.now();
+            let holder = fs::read_to_string(path).unwrap_or_default();
             run.log(
                 step,
                 &waiting::log_line(
                     &utc_now(),
                     "wait",
-                    &format!("landing lock held by {}", holder().trim()),
+                    &format!("landing lock held by {}", holder.trim()),
                 ),
             )?;
         }
         pace.sleep(limits::LOCK_POLL_SECONDS).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static TEST_STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Option<&'static str>>>>> =
+        const { std::cell::RefCell::new(None) };
+    static TEST_POLL_MILLIS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Land this thread's steps as process `pid`, so one test runs several
+/// landings of one project.
+#[cfg(test)]
+pub fn set_test_pid(pid: Option<u32>) {
+    TEST_PID.with(|slot| slot.set(pid));
+}
+
+/// Stop this thread's waiting landings by the signal `stop` names, once set.
+#[cfg(test)]
+pub fn set_test_stop(stop: Option<std::sync::Arc<std::sync::Mutex<Option<&'static str>>>>) {
+    TEST_STOP.with(|slot| *slot.borrow_mut() = stop);
+}
+
+/// Make each of this thread's lock polls also take `millis` of real time.
+#[cfg(test)]
+pub fn set_test_poll_millis(millis: u64) {
+    TEST_POLL_MILLIS.with(|slot| slot.set(millis));
+}
+
+/// The landing's process: its pid names its locks and its ticket.
+fn own_pid() -> u32 {
+    #[cfg(test)]
+    if let Some(pid) = TEST_PID.with(std::cell::Cell::get) {
+        return pid;
+    }
+    std::process::id()
+}
+
+/// What stops a protocol-2 landing: `HUP`, `INT` or `TERM`.
+enum Stops {
+    #[cfg_attr(test, allow(dead_code))] // tests catch no signal
+    Signals {
+        hangup: tokio::signal::unix::Signal,
+        interrupt: tokio::signal::unix::Signal,
+        terminate: tokio::signal::unix::Signal,
+    },
+    #[cfg(test)]
+    Test(std::sync::Arc<std::sync::Mutex<Option<&'static str>>>),
+    Never,
+}
+
+impl Stops {
+    /// Catch the stop signals from here on; none when they cannot be caught.
+    /// Tests catch none and read the stop `set_test_stop` gives instead.
+    fn catch() -> Self {
+        #[cfg(test)]
+        {
+            TEST_STOP
+                .with(|slot| slot.borrow().clone())
+                .map_or(Self::Never, Self::Test)
+        }
+        #[cfg(not(test))]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            match (
+                signal(SignalKind::hangup()),
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::terminate()),
+            ) {
+                (Ok(hangup), Ok(interrupt), Ok(terminate)) => Self::Signals {
+                    hangup,
+                    interrupt,
+                    terminate,
+                },
+                _ => Self::Never,
+            }
+        }
+    }
+
+    /// The signal that stops the landing, when it comes; never for a test's
+    /// stop, which only a wait reads.
+    async fn next(&mut self) -> &'static str {
+        match self {
+            Self::Signals {
+                hangup,
+                interrupt,
+                terminate,
+            } => {
+                tokio::select! {
+                    _ = hangup.recv() => "HUP",
+                    _ = interrupt.recv() => "INT",
+                    _ = terminate.recv() => "TERM",
+                }
+            }
+            #[cfg(test)]
+            Self::Test(_) => std::future::pending().await,
+            Self::Never => std::future::pending().await,
+        }
+    }
+
+    /// Sleep one lock poll; the signal that came meanwhile, if one did.
+    async fn pause(&mut self, pace: &Pace) -> Option<&'static str> {
+        #[cfg(test)]
+        {
+            let millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
+            if millis > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(millis));
+            }
+            if let Self::Test(stop) = self {
+                pace.sleep(limits::LOCK_POLL_SECONDS).await;
+                return *stop
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+        tokio::select! {
+            () = pace.sleep(limits::LOCK_POLL_SECONDS) => None,
+            signal = self.next() => Some(signal),
+        }
+    }
+}
+
+/// A lock request under protocol 2: who asks, for which lock, and how.
+struct Request<'a> {
+    step: &'a str,
+    epic: &'a str,
+    run_dir: &'a Path,
+    project: &'a str,
+    lock: &'a Path,
+    /// The queue's directory beside the lock.
+    tickets: &'a Path,
+    line: &'a str,
+    pid: u32,
+    waiter: Waiter,
+}
+
+/// A ticket this landing put in its project's queue, removed when dropped:
+/// on the take, and on any end while waiting.
+struct Placed {
+    path: std::path::PathBuf,
+}
+
+impl Drop for Placed {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Put `ticket` in the queue `dir`, whole: written to a file of this
+/// landing's own, then renamed into place.
+fn place(dir: &Path, ticket: Ticket, line: &str) -> Result<Placed, String> {
+    let name = ticket.name();
+    let temporary = dir.join(format!(".{name}.new-{}", uuid::Uuid::new_v4().simple()));
+    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    let path = dir.join(&name);
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "the landing queue can't be written: {}: {error}",
+            path.display()
+        ));
+    }
+    Ok(Placed { path })
+}
+
+/// The tickets in the queue `dir`. A queue that can't be listed is asked
+/// again, up to 5 tries, and never read as empty.
+fn queue(dir: &Path) -> Result<Vec<Ticket>, String> {
+    let mut last = String::new();
+    for _ in 0..5 {
+        let listed = fs::create_dir_all(dir).and_then(|()| fs::read_dir(dir));
+        match listed {
+            Ok(entries) => {
+                return Ok(entries
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| Ticket::parse(&entry.file_name().to_string_lossy()))
+                    .collect());
+            }
+            Err(error) => last = error.to_string(),
+        }
+    }
+    Err(format!(
+        "the landing queue {} can't be listed after 5 tries: {last}",
+        dir.display()
+    ))
+}
+
+/// The ticket asked at `seconds` by `pid`. A clock that can't be read
+/// names no ticket.
+fn ticket_at(seconds: i64, pid: u32) -> Result<Ticket, String> {
+    let asked = u64::try_from(seconds)
+        .map_err(|_| format!("the clock can't be read ({seconds}): no ticket is named"))?;
+    Ok(Ticket { asked, pid })
+}
+
+/// How a wait in the queue ended.
+enum Waited {
+    Taken,
+    Stopped(&'static str),
+}
+
+/// Hold the machine-wide lock of one repository under protocol 2, in the
+/// order the landings asked for it: `asks` before the first try, a ticket in
+/// the queue while it must wait, the `waits` note when it starts and a
+/// `still waits` note every 5 minutes, and `takes` or `gives up` at the end.
+/// A `wait` line always means CI.
+async fn acquire(
+    pace: &Pace,
+    run: &Run,
+    request: &Request<'_>,
+    stops: &mut Stops,
+) -> Result<(), String> {
+    let asked = pace.now();
+    let key = RequestKey {
+        project: request.project.to_owned(),
+        waiter: request.waiter,
+        asked: utc_seconds(asked),
+        pid: request.pid,
+    };
+    let note = |note: LandingNote| {
+        run.log(
+            request.step,
+            &timeline::line(&utc_now(), "note", &note.to_string()),
+        )
+    };
+    note(LandingNote::Asks(key.clone()))?;
+    let waited = wait_in_turn(pace, request, asked, stops, &note).await;
+    let seconds = u64::try_from(pace.now() - asked).unwrap_or(0);
+    match waited {
+        Ok(Waited::Taken) => note(LandingNote::Takes { key, seconds }),
+        Ok(Waited::Stopped(signal)) => {
+            note(LandingNote::GivesUp {
+                key,
+                seconds,
+                stop: Stop::Signal(signal.to_owned()),
+            })?;
+            Err(format!("stopped by {signal}"))
+        }
+        Err(why) => {
+            let _ = note(LandingNote::GivesUp {
+                key,
+                seconds,
+                stop: Stop::Exit(1),
+            });
+            Err(why)
+        }
+    }
+}
+
+async fn wait_in_turn(
+    pace: &Pace,
+    request: &Request<'_>,
+    asked: i64,
+    stops: &mut Stops,
+    note: &(dyn Fn(LandingNote) -> Result<(), String> + Sync),
+) -> Result<Waited, String> {
+    let project = request.project;
+    let dir = request.tickets;
+    let ticket_text = ticket_line(
+        request.pid,
+        request.step,
+        request.epic,
+        &request.run_dir.display().to_string(),
+    );
+    let mut own = ticket_at(asked, request.pid)?;
+    let mut placed: Option<Placed> = None;
+    let mut noted = asked;
+    let mut waits_noted = false;
+    loop {
+        let tickets = queue(dir)?;
+        if placed.is_some() && !tickets.contains(&own) {
+            note(LandingNote::TicketGone {
+                project: project.to_owned(),
+            })?;
+            own = ticket_at(pace.now(), request.pid)?;
+            placed = Some(place(dir, own, &ticket_text)?);
+            continue;
+        }
+        let mut behind = None;
+        for other in ahead(&tickets, own) {
+            let path = dir.join(other.name());
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            let holder = ticket_holder(&text).and_then(Holder::parse);
+            if alive(other.pid) {
+                behind = behind.or(Some(holder));
+            } else if fs::remove_file(&path).is_ok()
+                && let Some(holder) = holder
+            {
+                note(LandingNote::PassesOver {
+                    project: project.to_owned(),
+                    holder,
+                    pid: other.pid,
+                })?;
+            }
+        }
+        if behind.is_none() {
+            match take(request.lock, request.line)? {
+                Taken::No => {}
+                Taken::Made => return Ok(Waited::Taken),
+                Taken::Over(dead) => {
+                    if let (Some(holder), Some(pid)) =
+                        (Holder::of_lock_line(&dead), lock_pid(&dead))
+                    {
+                        note(LandingNote::TakesOver {
+                            project: project.to_owned(),
+                            holder,
+                            pid,
+                        })?;
+                    }
+                    return Ok(Waited::Taken);
+                }
+            }
+        }
+        if placed.is_none() {
+            placed = Some(place(dir, own, &ticket_text)?);
+        }
+        let holder = Holder::of_lock_line(&fs::read_to_string(request.lock).unwrap_or_default());
+        let note_due =
+            pace.now() - noted >= i64::try_from(limits::LOCK_NOTE_SECONDS).unwrap_or(300);
+        let behind = behind.flatten();
+        let wait = match holder {
+            Some(holder) if !waits_noted => Some(LandingNote::Waits {
+                project: project.to_owned(),
+                holder,
+                behind,
+            }),
+            Some(holder) if note_due => Some(LandingNote::StillWaits {
+                project: project.to_owned(),
+                holder,
+                behind,
+                seconds: u64::try_from(pace.now() - asked).unwrap_or(0),
+            }),
+            _ => None,
+        };
+        if let Some(wait) = wait {
+            noted = pace.now();
+            waits_noted = true;
+            note(wait)?;
+        }
+        if let Some(signal) = stops.pause(pace).await {
+            return Ok(Waited::Stopped(signal));
+        }
+    }
 }
 
 /// One landing's context.
@@ -806,6 +1123,7 @@ pub async fn land_given(
         .ok_or_else(|| format!("no step `{name}`"))?
         .clone();
     let mut step = row.clone();
+    let given_any = given.is_some();
     if let Some((prs, heads)) = given {
         check_given(table.protocol, row.state, &row.mr, &prs, &heads)?;
         step.mr = prs;
@@ -838,8 +1156,15 @@ pub async fn land_given(
             Landing::Blocked(format!("merge_after {}", unmet.join(","))).line(name),
         ]);
     }
+    let waiter = if given_any {
+        Waiter::Owner
+    } else if step.kind == StepKind::Reformat {
+        Waiter::Reformat
+    } else {
+        Waiter::Driver
+    };
     let dir = run.step_dir(name)?;
-    let line = lock_line(std::process::id(), name, &run.epic());
+    let line = lock_line(own_pid(), name, &run.epic());
     let step_lock = dir.join("landing.lock");
     if !try_lock(&step_lock, &line)? {
         return Ok(vec![
@@ -855,7 +1180,7 @@ pub async fn land_given(
     };
     let result = match gate {
         Some(blocked) => Ok(vec![blocked.line(name)]),
-        None => land_locked(forge, pace, run, workspace, &row, step, &line).await,
+        None => land_locked(forge, pace, run, workspace, &row, step, &line, waiter).await,
     };
     unlock(&step_lock, &line);
     result
@@ -875,6 +1200,7 @@ async fn reviewed_gate(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<L
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the landing's context and its request
 async fn land_locked(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -883,6 +1209,7 @@ async fn land_locked(
     row: &Step,
     step: Step,
     line: &str,
+    waiter: Waiter,
 ) -> Result<Vec<String>, String> {
     let settings = Run::settings()?;
     let first = step.mr.first().cloned().ok_or("the step has no PR")?;
@@ -897,9 +1224,35 @@ async fn land_locked(
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("forge");
-    let lock = lock_dir(&settings, &run.dir).join(lock_name(host, &project));
-    acquire(pace, run, &step.name, &project, &lock, line).await?;
-    let result = land_held(forge, pace, run, workspace, row, step, settings).await;
+    let locks = lock_dir(&settings, &run.dir);
+    let lock = locks.join(lock_name(host, &project));
+    if run.protocol()? != 2 {
+        acquire_v58(pace, run, &step.name, &lock, line).await?;
+        let result = land_held(forge, pace, run, workspace, row, step, settings).await;
+        unlock(&lock, line);
+        return result;
+    }
+    let tickets = locks.join(tickets_name(host, &project));
+    let epic = run.epic();
+    let name = step.name.clone();
+    let request = Request {
+        step: &name,
+        epic: &epic,
+        run_dir: &run.dir,
+        project: &project,
+        lock: &lock,
+        tickets: &tickets,
+        line,
+        pid: own_pid(),
+        waiter,
+    };
+    let mut stops = Stops::catch();
+    acquire(pace, run, &request, &mut stops).await?;
+    // A stop signal after the take ends the landing, and the lock is let go.
+    let result = tokio::select! {
+        result = land_held(forge, pace, run, workspace, row, step, settings) => result,
+        signal = stops.next() => Err(format!("stopped by {signal}")),
+    };
     unlock(&lock, line);
     result
 }

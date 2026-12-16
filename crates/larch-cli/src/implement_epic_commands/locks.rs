@@ -87,29 +87,61 @@ pub(super) fn create(path: &Path, line: &str) -> Result<bool, String> {
     }
 }
 
-/// Try once to take `path`: create it, or take it over from a dead holder by
-/// an atomic rename. Returns whether this process now holds it.
+/// What one try at a lock did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Taken {
+    /// A live holder holds it.
+    No,
+    /// It was free and is now made.
+    Made,
+    /// It was taken over from this dead holder's line.
+    Over(String),
+}
+
+/// Try once to take `path`: create it, or take it over from a dead holder.
+/// Returns whether this process now holds it.
 pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
+    Ok(take(path, line)? != Taken::No)
+}
+
+/// Try once to take `path`, and say how: made, or taken over from the dead
+/// holder whose line it held.
+pub(super) fn take(path: &Path, line: &str) -> Result<Taken, String> {
     match link_whole(path, line)? {
-        Ok(()) => return Ok(true),
+        Ok(()) => return Ok(Taken::Made),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(format!("{}: {error}", path.display())),
     }
     let holder = fs::read_to_string(path).unwrap_or_default();
     if lock_pid(&holder).is_some_and(alive) {
-        return Ok(false);
+        return Ok(Taken::No);
     }
-    // Take over a dead holder's lock: only one process renames it away, and
-    // every process then competes again to create it.
-    let stale = path.with_extension(format!("stale-{}", std::process::id()));
+    take_over(path, &holder, line)
+}
+
+/// Take over the lock at `path` from the dead holder whose line `read` was.
+/// Only one process renames it away. A lock that no longer holds `read` is a
+/// successor's, read late: it is linked back without replacing anything, and
+/// never removed.
+pub(super) fn take_over(path: &Path, read: &str, line: &str) -> Result<Taken, String> {
+    let stale = path.with_extension(format!(
+        "stale-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
     if fs::rename(path, &stale).is_ok() {
-        if lock_pid(&fs::read_to_string(&stale).unwrap_or_default()).is_some_and(alive) {
-            let _ = fs::rename(&stale, path);
-            return Ok(false);
+        let moved = fs::read_to_string(&stale).unwrap_or_default();
+        if moved != read {
+            let _ = fs::hard_link(&stale, path);
+            let _ = fs::remove_file(&stale);
+            return Ok(Taken::No);
         }
         let _ = fs::remove_file(&stale);
     }
-    Ok(link_whole(path, line)?.is_ok())
+    Ok(match link_whole(path, line)? {
+        Ok(()) => Taken::Over(read.to_owned()),
+        Err(_) => Taken::No,
+    })
 }
 
 /// Remove a lock only when this holder holds it.
