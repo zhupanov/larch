@@ -368,8 +368,8 @@ mod audit_tests {
     }
 
     /// #9354: a session that tripped on an average ends naming that
-    /// average per step; one that tripped on a step's own cost names the
-    /// step, as the tripwire table does.
+    /// average per step; one that tripped on a step's or a work's own cost
+    /// names the step or the work, as the tripwire table does.
     #[test]
     fn a_tripwire_ending_names_an_average_or_a_step() {
         let base = blocks(K1, 4, &[("s1", &[("own 1", "new")])], &[]).costs;
@@ -396,6 +396,13 @@ mod audit_tests {
             (
                 Ending::Tripwire,
                 "the tripwire tripped: step s2 cost 21.00 USD".to_owned()
+            )
+        );
+        assert_eq!(
+            tripped("tripwire 20.00 tripped @q6 21.00"),
+            (
+                Ending::Tripwire,
+                "the tripwire tripped: work @q6 cost 21.00 USD".to_owned()
             )
         );
     }

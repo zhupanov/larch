@@ -62,10 +62,12 @@ pub struct EpicFacts {
 }
 
 /// A tripped verdict's figure in words: an average per step, or under
-/// protocol 2 a step's own cost (#9354).
+/// protocol 2 a step's or a work's own cost (#9354).
 fn trip_words(which: &str, figure: &str) -> String {
     if ["finished", "started", "skills"].contains(&which) {
         format!("{which} average {figure} USD per step")
+    } else if crate::implement_epic::work::is_key(which) {
+        format!("work {which} cost {figure} USD")
     } else {
         format!("step {which} cost {figure} USD")
     }
