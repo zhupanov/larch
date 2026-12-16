@@ -137,6 +137,7 @@ mod transcript_tests {
             transcript: None,
             session_id: None,
             loop_dir: None,
+            limit: None,
         });
         assert_eq!(refused, Err(NONE.to_owned()));
         assert!(!world.scratch().join("two").exists());
@@ -202,6 +203,7 @@ mod transcript_tests {
             transcript: None,
             session_id: None,
             loop_dir: None,
+            limit: None,
         }));
         let run = PathBuf::from(started[0].strip_prefix("run ").expect("run"));
         let written = fs::read_to_string(run.join("transcript")).expect("transcript file");

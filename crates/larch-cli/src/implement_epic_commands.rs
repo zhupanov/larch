@@ -25,12 +25,14 @@ mod locks;
 mod loop_driver;
 mod looping;
 mod operator_answers;
+mod panel_briefs;
 mod record_session;
 mod recording;
 mod replying;
 mod reports;
 mod review_cli;
 mod reviewers;
+mod reviewing;
 mod round_files;
 mod rows;
 mod rule;
@@ -165,6 +167,17 @@ pub enum ImplementEpicCommand {
     /// again with the same finding and words changes nothing; other words
     /// for a decided finding are refused.
     Decide(DecideArgs),
+    /// Protocol 2: whether a step's review ran and agreed to the heads it is
+    /// about to land (#9191).
+    ///
+    /// Reads the step's round files, only those this run wrote or fetched
+    /// from the step's PRs as the run's own account's comments, its
+    /// `cli-usage.tsv`, and the forge where a landed head is not one a review
+    /// or check read. Prints one tab-separated line: `reviewed <step> <how>`
+    /// (exit 0) or `blocked no review of <head>: <why>` (exit 4). Exits 1,
+    /// the reason on stderr, for a step that is none of the run's, heads
+    /// that don't match the PRs in number, and a forge read that fails.
+    Reviewed(ReviewedArgs),
     /// Make a fresh clone of a step for one agent (#9169).
     Clone(CloneArgs),
     /// Stage a step for one reviewer call and call it (#9179).
@@ -449,6 +462,10 @@ pub struct StartRunArgs {
     /// Protocol 2: the loop directory, as `loop-start` printed it.
     #[arg(long = "loop", requires = "session_id")]
     loop_dir: Option<PathBuf>,
+    /// Protocol 2: the limited run's `<n>/<since>`, as `loop-start`
+    /// printed its `limit` line (#9161).
+    #[arg(long)]
+    limit: Option<String>,
 }
 
 #[derive(Args)]
@@ -528,7 +545,8 @@ pub struct BriefArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
-    /// owner, implementer, reviewer, fixer, checker, or skill.
+    /// owner, implementer, reviewer, fixer, checker, or skill; under
+    /// protocol 2 also discuss.
     #[arg(long)]
     role: String,
     #[arg(long)]
@@ -555,6 +573,10 @@ pub struct BriefArgs {
     /// `size:` line that opens `{{context}}`.
     #[arg(long)]
     size: Option<String>,
+    /// Protocol 2: the reviewer CLI (`codex`, `cursor`, `opus` or `fable`)
+    /// a review's, discussion vote's or check's brief is for.
+    #[arg(long)]
+    reviewer: Option<String>,
 }
 
 #[derive(Args)]
@@ -695,6 +717,28 @@ pub struct RoundFetchArgs {
     /// Protocol 2: PRs of the step the state does not list yet, comma-separated.
     #[arg(long, value_delimiter = ',')]
     prs: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct ReviewedArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The step's PRs in the state's order, comma-separated.
+    #[arg(long, value_delimiter = ',', required = true)]
+    prs: Vec<String>,
+    /// One head per PR, comma-separated: 40 hexadecimal digits, or `-` for a
+    /// merged PR.
+    #[arg(long, value_delimiter = ',', required = true)]
+    heads: Vec<String>,
+    /// One merge commit per PR, comma-separated, `-` for none (the default).
+    #[arg(long, value_delimiter = ',')]
+    merged: Vec<String>,
+    /// Fetch the step's round files from all its PRs first when its files
+    /// show no review or hold files carried from an earlier run directory.
+    #[arg(long)]
+    fetch: bool,
 }
 
 #[derive(Args)]
@@ -1110,6 +1154,9 @@ pub struct LoopStartArgs {
     /// by `CLAUDE_CODE_SESSION_ID`.
     #[arg(long)]
     transcript: Option<PathBuf>,
+    /// Protocol 2: start a limited run of at most this many steps (#9161).
+    #[arg(long)]
+    limit: Option<String>,
 }
 
 #[derive(Args)]
@@ -1197,6 +1244,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Settle(args) => steps::settle(&args),
         C::Checks(args) => checks::checks(&args),
         C::Decide(args) => deciding::decide(&args),
+        C::Reviewed(args) => reviewing::reviewed(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
@@ -1241,6 +1289,11 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Table(args) => cost_table::table_verb(&args),
     }
 }
+
+/// A limited run's `<n>/<since>` (#9161), in the run and the loop directory.
+pub const LIMIT_FILE: &str = "limit";
+/// The steps a limited run has counted, one per line (#9161).
+pub const COUNTED_FILE: &str = "counted";
 
 /// One session's run directory.
 #[derive(Clone, Debug)]
@@ -1364,6 +1417,28 @@ impl Run {
         self.write("started", &render_list(&lists.started))?;
         self.write("finished", &render_list(&lists.finished))?;
         self.write("running", &render_list(&lists.running))
+    }
+
+    /// The run's limit (protocol 2, #9161): its `limit` file, `<n>/<since>`,
+    /// or `None` for a run with no limit.
+    ///
+    /// # Errors
+    /// Refuses a `limit` file of another form.
+    pub fn limit(&self) -> Result<Option<larch_core::implement_epic::limit::RunLimit>, String> {
+        let text = self.read(LIMIT_FILE);
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        larch_core::implement_epic::limit::RunLimit::parse(text)
+            .map(Some)
+            .map_err(|why| format!("{}: {why}", self.dir.join(LIMIT_FILE).display()))
+    }
+
+    /// The steps a limited run has counted, in the order counted.
+    #[must_use]
+    pub fn counted(&self) -> Vec<String> {
+        parse_list(&self.read(COUNTED_FILE))
     }
 
     /// The step's directory, created on demand, as its real path: a step

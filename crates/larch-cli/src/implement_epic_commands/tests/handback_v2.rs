@@ -136,6 +136,7 @@ mod handback_v2_tests {
     fn record(world: &World, step: &str, text: &str) -> Result<Outcome, String> {
         let dir = world.run.step_dir(step).expect("dir");
         std::fs::write(dir.join("handback.md"), text).expect("handback");
+        super::super::reviewed_for(&dir, text);
         steps::record(&StepOnlyArgs {
             run: world.run.dir.clone(),
             step: step.to_owned(),
@@ -603,6 +604,7 @@ mod handback_v2_tests {
                 findings_file: None,
                 values: Vec::new(),
                 size: None,
+                reviewer: None,
             }));
             assert!(brief[0].starts_with("brief "), "{brief:?}");
             let pr2 = format!("{}{}12", n.app, n.change);

@@ -60,6 +60,7 @@ mod epic_homes_tests {
             transcript: None,
             session_id: None,
             loop_dir: None,
+            limit: None,
         }))
     }
 
@@ -154,6 +155,7 @@ mod epic_homes_tests {
                     transcript: None,
                     session_id: None,
                     loop_dir: None,
+                    limit: None,
                 })
                 .expect_err(config);
                 assert!(

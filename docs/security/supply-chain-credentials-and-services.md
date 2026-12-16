@@ -209,8 +209,10 @@ executable. Every selected producer runs lifecycle start/finalize through
 repository, and runs the findings-classification contract before the stable
 `rust-coverage` check can pass. In full mode, the parallel
 `rust-full-lcov-tool` job installs the exact pinned Ubuntu LCOV package. It
-archives only files owned by that package and the dependencies installed or
-updated by the same transaction. It rejects unsafe package paths, verifies the
+refreshes package indexes and installs from the runner's Ubuntu archive source
+alone, so a third-party repository on the runner image can neither supply the
+package nor fail the job. It archives only files owned by that package and the
+dependencies installed or updated by the same transaction. It rejects unsafe package paths, verifies the
 extracted LCOV 2.0 runtime, and uploads its archive, package inventory,
 exact-version metadata, and SHA-256 manifest under the fixed coverage prefix.
 

@@ -110,6 +110,7 @@ mod resume_tests {
             transcript: None,
             session_id: None,
             loop_dir: None,
+            limit: None,
         }));
         assert!(started.contains(&"state none".to_owned()), "{started:?}");
         let run_dir = started[0].strip_prefix("run ").expect("run line");
@@ -126,6 +127,7 @@ mod resume_tests {
             transcript: None,
             session_id: None,
             loop_dir: None,
+            limit: None,
         }));
         let second_dir = second[0].strip_prefix("run ").expect("run line");
         assert_eq!(

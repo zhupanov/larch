@@ -131,6 +131,7 @@ mod reply_left_tests {
     fn write_handback(world: &World, name: &str, text: &str) {
         let path = dir(world, name).join("handback.md");
         fs::write(&path, text).expect("handback");
+        super::super::reviewed_for(&dir(world, name), text);
         fs::File::options()
             .write(true)
             .open(&path)
@@ -202,6 +203,7 @@ mod reply_left_tests {
         assert_eq!(row(&world, "s4").state, StepState::Review);
 
         // 1: in form, with no handback.md: written unchanged and recorded.
+        super::super::reviewed_for(&dir(&world, "s4"), &agreed);
         assert_eq!(
             lines(record(&world, "s4", Some(&agreed))),
             ["form s4 agreed", "next agreed"]

@@ -1799,4 +1799,146 @@ mod github_run_forge_tests {
         assert_eq!(forge.ci_pipelines("o/r#5").await.expect("none"), []);
         assert_eq!(log.lock().expect("log").len(), before, "nothing is sent");
     }
+
+    #[test]
+    fn the_gate_s_commit_reads_use_the_documented_routes_and_refuse_partial_answers() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(commit_reads());
+    }
+
+    async fn commit_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/commits/abc1234/pulls?per_page=100&page=1",
+                200,
+                json!([{"number": 5, "base": {"repo": {"full_name": "o/r"}}}, {"number": 6}]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/bad/pulls",
+                200,
+                json!([{"title": "no number"}]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/obj/pulls",
+                200,
+                json!({"number": 5}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/abc1234",
+                200,
+                json!({"sha": "abc1234ff", "parents": [{"sha": "p1"}, {"sha": "p2"}]}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/root",
+                200,
+                json!({"sha": "root00", "parents": []}),
+            ),
+            ("GET", "/repos/o/r/commits/list", 200, json!([{"sha": "x"}])),
+            (
+                "GET",
+                "/repos/o/r/commits/none",
+                200,
+                json!({"parents": []}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(
+            forge.commit_changes("o/r", "abc1234").await.expect("pulls"),
+            ["o/r#5", "o/r#6"]
+        );
+        assert!(
+            forge.commit_changes("o/r", "bad").await.is_err(),
+            "an entry with no number"
+        );
+        assert!(forge.commit_changes("o/r", "obj").await.is_err(), "no list");
+        assert_eq!(
+            forge.commit("o/r", "abc1234").await.expect("commit"),
+            Commit {
+                id: "abc1234ff".to_owned(),
+                parents: vec!["p1".to_owned(), "p2".to_owned()],
+            }
+        );
+        assert_eq!(
+            forge.commit("o/r", "root").await.expect("root").parents,
+            Vec::<String>::new()
+        );
+        assert!(forge.commit("o/r", "list").await.is_err(), "not one object");
+        assert!(forge.commit("o/r", "none").await.is_err(), "no id");
+        assert_eq!(
+            forge.commit("o/r", "gone").await.expect_err("missing").kind,
+            FailureKind::NotFound
+        );
+        let sent = log.lock().expect("log").clone();
+        assert!(
+            sent.iter().all(|line| line.starts_with("GET ")),
+            "reads alone: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn the_gate_s_commit_comparison_reads_every_page_and_refuses_partial_answers() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(compare_reads());
+    }
+
+    async fn compare_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let first: Vec<Value> = (0..100)
+            .map(|index| json!({"sha": format!("c{index}")}))
+            .collect();
+        let (service, _) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/compare/main...h1?per_page=100&page=1",
+                200,
+                json!({"total_commits": 101, "commits": first}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/compare/main...h1?per_page=100&page=2",
+                200,
+                json!({"total_commits": 101, "commits": [{"sha": "c100"}]}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/compare/main...bare",
+                200,
+                json!({"files": []}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/compare/main...noid",
+                200,
+                json!({"commits": [{"sha": ""}]}),
+            ),
+            ("GET", "/repos/o/r/compare/main...list", 200, json!([])),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let between = forge
+            .commits_between("o/r", "main", "h1")
+            .await
+            .expect("paged");
+        assert_eq!(between.len(), 101);
+        assert_eq!(between.last().map(String::as_str), Some("c100"));
+        assert!(
+            forge.commits_between("o/r", "main", "bare").await.is_err(),
+            "no commits list"
+        );
+        assert!(
+            forge.commits_between("o/r", "main", "noid").await.is_err(),
+            "an entry with no id"
+        );
+        assert!(
+            forge.commits_between("o/r", "main", "list").await.is_err(),
+            "not one object"
+        );
+    }
 }

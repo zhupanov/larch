@@ -353,6 +353,7 @@ mod caps_tests {
                     findings_file: None,
                     values: Vec::new(),
                     size: None,
+                    reviewer: None,
                 },
                 Some("/tmp/x/larch/58.1.0"),
             )

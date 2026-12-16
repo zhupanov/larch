@@ -64,7 +64,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             fs::write(references.join("session.md"), "Session {{session}}.\n").expect("v1");
             fs::write(
                 references.join("v2/session.md"),
-                "Session {{session}} {{id}} of loop {{loop_id}}; panel {{panel}}; {{transcript}}.\n",
+                "Session {{session}} {{id}} of loop {{loop_id}}; panel {{panel}}; limit {{limit}}; {{transcript}}.\n",
             )
             .expect("v2");
             let transcript = world.claude_session(ID);
@@ -76,11 +76,11 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             }
         }
 
-        fn scratch(&self) -> PathBuf {
+        pub(in crate::implement_epic_commands::tests) fn scratch(&self) -> PathBuf {
             self.world.scratch().join("s")
         }
 
-        fn dir(&self) -> PathBuf {
+        pub(in crate::implement_epic_commands::tests) fn dir(&self) -> PathBuf {
             v2_loop_dir(&self.scratch(), HOST, self.epic)
         }
 
@@ -95,6 +95,18 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             down: &[&str],
             given: Option<&Path>,
         ) -> Result<Vec<String>, String> {
+            self.start_limited(scratch, protocol, down, given, None)
+        }
+
+        /// `loop-start`, with `--limit` when `limit` is given (#9161).
+        pub(in crate::implement_epic_commands::tests) fn start_limited(
+            &self,
+            scratch: &Path,
+            protocol: Option<&str>,
+            down: &[&str],
+            given: Option<&Path>,
+            limit: Option<&str>,
+        ) -> Result<Vec<String>, String> {
             let pid = std::process::id().to_string();
             let lookup = |name: &str| match name {
                 "LARCH_IMPLEMENT_EPIC_PROTOCOL" => protocol.map(str::to_owned),
@@ -107,6 +119,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     epic: self.epic,
                     root: self.root.path(),
                     workdir: scratch,
+                    limit,
                 },
                 given,
                 &|| Ok(self.transcript.clone()),
@@ -134,6 +147,17 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
 
         /// Session `n`'s run, as `start-run` makes it for the id `id`.
         pub(in crate::implement_epic_commands::tests) fn run(&self, n: u32, id: &str) -> PathBuf {
+            self.run_limited(n, id, None).0
+        }
+
+        /// Session `n`'s run with `start-run --limit` when `limit` is given
+        /// (#9161), and the lines `start-run` printed.
+        pub(in crate::implement_epic_commands::tests) fn run_limited(
+            &self,
+            n: u32,
+            id: &str,
+            limit: Option<&str>,
+        ) -> (PathBuf, Vec<String>) {
             let printed = lines(start_run(&StartRunArgs {
                 scratch: self.scratch(),
                 epic: self.epic.to_owned(),
@@ -142,8 +166,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 transcript: Some(self.transcript.clone()),
                 session_id: Some(id.to_owned()),
                 loop_dir: Some(self.dir()),
+                limit: limit.map(str::to_owned),
             }));
-            PathBuf::from(printed[0].strip_prefix("run ").expect("run line"))
+            let run = PathBuf::from(printed[0].strip_prefix("run ").expect("run line"));
+            (run, printed)
         }
 
         /// Hand back session `n` from `run` with `verdict`.
@@ -711,6 +737,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     transcript: Some(looped.transcript.clone()),
                     session_id: None,
                     loop_dir: None,
+                    limit: None,
                 }));
                 let run = PathBuf::from(printed[0].strip_prefix("run ").expect("run line"));
                 fs::write(run.join("protocol"), protocol).expect("protocol");
@@ -900,6 +927,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 transcript: Some(looped.transcript.clone()),
                 session_id: Some("20260102T030405Z-9f3a".to_owned()),
                 loop_dir: Some(v2_loop_dir(&other, HOST, looped.epic)),
+                limit: None,
             }));
             let elsewhere = PathBuf::from(elsewhere[0].strip_prefix("run ").expect("run line"));
             waiting(&elsewhere, "Another loop's question?");

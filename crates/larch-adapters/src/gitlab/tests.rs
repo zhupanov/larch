@@ -3351,4 +3351,98 @@ mod gitlab_tests {
         );
         harness.finish();
     }
+
+    #[test]
+    fn the_gate_s_commit_reads_use_the_documented_rest_paths_and_refuse_partial_answers() {
+        use larch_core::implement_epic::forge::{Commit, FailureKind, RunForge};
+        let commit = format!("{P}/repository/commits/abc1234");
+        let compare = |to: &str| format!("{P}/repository/compare?from=main&to={to}");
+        let harness = Harness::new(
+            vec![
+                Exchange::new(
+                    "GET",
+                    &format!("{commit}/merge_requests?per_page=100"),
+                    200,
+                    r#"[{"iid":5,"state":"opened","target_branch":"main"},{"iid":6,"state":"merged","target_branch":"a"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &format!("{commit}/merge_requests?per_page=100"),
+                    200,
+                    r#"[{"state":"opened","target_branch":"main"}]"#,
+                ),
+                Exchange::new(
+                    "GET",
+                    &commit,
+                    200,
+                    r#"{"id":"abc1234ff","parent_ids":["p1","p2"]}"#,
+                ),
+                Exchange::new("GET", &commit, 200, r#"[{"id":"abc1234ff"}]"#),
+                Exchange::new(
+                    "GET",
+                    &compare("h1"),
+                    200,
+                    r#"{"commits":[{"id":"c1"},{"id":"c2"}],"diffs":[]}"#,
+                ),
+                Exchange::new("GET", &compare("bare"), 200, r#"{"diffs":[]}"#),
+                Exchange::new(
+                    "GET",
+                    &compare("noid"),
+                    200,
+                    r#"{"commits":[{"title":"x"}]}"#,
+                ),
+            ],
+            &["glpat-one"],
+        );
+        let forge = GitLabRunForge::new(
+            &harness.client,
+            larch_core::gitlab::GitLabLifecycleConfig::default(),
+            &NeverCancelled,
+        );
+        let project = "group/sub/project";
+        assert_eq!(
+            harness
+                .run(RunForge::commit_changes(&forge, project, "abc1234"))
+                .expect("merge requests"),
+            ["group/sub/project!5", "group/sub/project!6"]
+        );
+        assert!(
+            harness
+                .run(RunForge::commit_changes(&forge, project, "abc1234"))
+                .is_err(),
+            "an entry with no iid"
+        );
+        assert_eq!(
+            harness
+                .run(RunForge::commit(&forge, project, "abc1234"))
+                .expect("commit"),
+            Commit {
+                id: "abc1234ff".to_owned(),
+                parents: vec!["p1".to_owned(), "p2".to_owned()],
+            }
+        );
+        assert!(
+            harness
+                .run(RunForge::commit(&forge, project, "abc1234"))
+                .is_err(),
+            "not one object"
+        );
+        assert_eq!(
+            harness
+                .run(RunForge::commits_between(&forge, project, "main", "h1"))
+                .expect("commits"),
+            ["c1", "c2"]
+        );
+        let bare = harness
+            .run(RunForge::commits_between(&forge, project, "main", "bare"))
+            .expect_err("no commits list");
+        assert_eq!(bare.kind, FailureKind::Other);
+        assert!(
+            harness
+                .run(RunForge::commits_between(&forge, project, "main", "noid"))
+                .is_err(),
+            "a commit with no id"
+        );
+        harness.finish();
+    }
 }
