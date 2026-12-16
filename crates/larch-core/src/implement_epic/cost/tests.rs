@@ -1104,16 +1104,20 @@ mod tripwire_tests {
         assert_eq!(none.lines[6], "tripwire 1.00 ok");
     }
 
-    /// #9354: a reviewer's own call and its substitute call in one round
-    /// share a `cli:` key; their start times keep both, so the second
-    /// call's cost decides the verdict.
+    /// #9354: a reviewer's own check call and its substitute call (`--for`,
+    /// a check's only) in one round share a `cli:` key; their start times
+    /// keep both, so the second call's cost decides the verdict.
     #[test]
     fn calls_that_share_a_key_count_apart_by_their_start() {
         let rows = vec![row("agent-a", "a", "own", 5)];
-        let key = "cli:a:review:1:codex:1:ok";
+        let key = "cli:a:check:1:codex:1:ok";
+        let check = |first: &str, dollars: u128| CarriedRow {
+            role: "check-codex".to_owned(),
+            ..call(key, "a", first, dollars)
+        };
         let mut steps = StepInputs {
             steps: owned(&["a"]),
-            carried: vec![call(key, "a", "2026-01-01T00:01:00Z", 6)],
+            carried: vec![check("2026-01-01T00:01:00Z", 6)],
             partial: false,
         };
         let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
@@ -1121,9 +1125,7 @@ mod tripwire_tests {
             trip.lines.last().map(String::as_str),
             Some("tripwire 20.00 ok")
         );
-        steps
-            .carried
-            .push(call(key, "a", "2026-01-01T00:01:07Z", 10));
+        steps.carried.push(check("2026-01-01T00:01:07Z", 10));
         let read = parse_carried(&render_carried(&steps.carried));
         assert_eq!(read.len(), 2, "{read:?}");
         steps.carried = read;
@@ -1133,7 +1135,7 @@ mod tripwire_tests {
             Some("tripwire 20.00 tripped a 21.00")
         );
         // The same call carried twice, or held live too, counts once.
-        let mut live = row("-", "a", "review-codex", 6);
+        let mut live = row("-", "a", "check-codex", 6);
         live.cli_key = Some(key.to_owned());
         live.first = "2026-01-01T00:01:00.250Z".to_owned();
         live.last = live.first.clone();
