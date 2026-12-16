@@ -459,6 +459,37 @@ mod landing_v2_tests {
     }
 
     #[test]
+    fn github_merges_the_target_in_when_update_branch_is_unavailable() {
+        let moved = sha('f');
+        let landing = behind(ForgeKind::GitHub, &moved);
+        let pr = landing.pr("7");
+        landing.change(&moved, 4, &["one", "two"]);
+        landing
+            .world
+            .forge
+            .state()
+            .updates
+            .insert(pr.clone(), [UpdateResult::Unavailable].into());
+        // The unguarded merge-in of protocol 1 fails this workspace.
+        let workspace = MergeIn {
+            forge: landing.world.forge.clone(),
+            pr: pr.clone(),
+            result: MergedTarget::Pushed(moved.clone()),
+        };
+        let lines = landing.land_with(&workspace);
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        assert!(
+            landing
+                .calls()
+                .iter()
+                .any(|call| call.starts_with(&format!("merge {pr} {moved} "))),
+            "{:?}",
+            landing.calls()
+        );
+        landing.notes_parse();
+    }
+
+    #[test]
     fn gitlab_keeps_commits_with_squash_off_and_settles_a_stale_approval() {
         let landing = Landing::new(ForgeKind::GitLab, &[("7", "feature", "main", &sha('a'))]);
         let pr = landing.pr("7");

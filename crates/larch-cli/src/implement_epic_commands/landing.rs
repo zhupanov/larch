@@ -789,6 +789,12 @@ impl Lander<'_> {
                         "the base does not merge cleanly",
                     ))));
                 }
+                // Under protocol 2 the fallback is the guarded merge-in: from
+                // the source project, at a head it knows, never a default
+                // branch, judged by rule 11.
+                UpdateResult::Unavailable if self.protocol == 2 => {
+                    return self.merge_target(attempt, &project, change_base).await;
+                }
                 UpdateResult::Unavailable => {
                     let settings = self
                         .forge
