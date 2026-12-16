@@ -645,8 +645,9 @@ fn installed_cursor_ask_mode_resume_keeps_history() {
     let dir = temp.path().canonicalize().expect("canonical");
     // The operator's own Cursor login and configuration: under a private
     // `CURSOR_CONFIG_DIR`, `create-chat` prints its id and never exits. A
-    // usable `CURSOR_API_KEY` goes to the child, as the panel's own
-    // credential lookup prefers it to the keychain login.
+    // usable `CURSOR_API_KEY` goes to the child, as the review panel's
+    // `call_environment` (larch-cli `implement_epic_commands/review_cli.rs`)
+    // passes it through.
     let credential = std::env::var("CURSOR_API_KEY")
         .ok()
         .as_deref()
@@ -695,7 +696,12 @@ fn installed_cursor_ask_mode_resume_keeps_history() {
     assert_ne!(
         first.outcome,
         Outcome::NotLoggedIn,
-        "cursor is not logged in: {first:?}"
+        "{}: {first:?}",
+        if credential.is_some() {
+            "CURSOR_API_KEY was rejected"
+        } else {
+            "cursor is not logged in"
+        }
     );
     assert_eq!(first.outcome, Outcome::Answered, "{first:?}");
     let chat = VendorSessionHandle::create("cursor", first.session_id.as_deref().expect("chat"))
