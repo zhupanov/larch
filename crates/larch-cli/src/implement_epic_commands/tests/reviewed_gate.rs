@@ -1,7 +1,8 @@
 //! The `reviewed` gate (#9191) through the CLI on both fake forges: the
 //! verb's line and exit status, `record` and `land` gated by it, a carried
-//! review fetched by `record`, a capped fix taken to its landing, a comment
-//! by another account, a forge read that fails, and protocol 1 unchanged.
+//! review fetched by `record` and carried non-round files that ask for no
+//! fetch, a capped fix taken to its landing, a comment by another account, a
+//! forge read that fails, and protocol 1 unchanged.
 #[cfg(test)]
 mod reviewed_gate_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
@@ -296,6 +297,32 @@ mod reviewed_gate_tests {
             assert_eq!(gate.state(), StepState::Agreed);
             let carried = fs::read_to_string(gate.dir().join("carried")).expect("carried");
             assert_eq!(carried, "", "{carried}");
+        }
+    }
+
+    /// Carried files that are no round or session file ask for no fetch: once
+    /// a fetch replaced the carried round file, a later `record` of the step
+    /// carrying a hand-back and a log reads no forge.
+    #[test]
+    fn carried_non_round_files_ask_for_no_fetch_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Review, &head);
+            reviewed_at(&gate.dir(), &head);
+            gate.file("carried", "findings-1.md\nhandback.md\nlog.md\n");
+            gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
+            assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+            let carried = fs::read_to_string(gate.dir().join("carried")).expect("carried");
+            assert_eq!(carried, "handback.md\nlog.md\n");
+            let mut table = gate.world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").state = StepState::Review;
+            gate.world.run.save_table(&table).expect("save");
+            // A fetch would read these first: failing, they stop any fetch.
+            for read in ["current_user", "comments"] {
+                gate.world.forge.state().failing.insert(read.to_owned());
+            }
+            assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+            assert_eq!(gate.state(), StepState::Agreed);
         }
     }
 

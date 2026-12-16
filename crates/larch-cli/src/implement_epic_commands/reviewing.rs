@@ -31,11 +31,7 @@ fn trusted_files(dir: &Path) -> Files {
     let carried = round_files::read_carried(dir);
     file_names(dir)
         .into_iter()
-        .filter(|name| {
-            rounds::is_round_file_name(name)
-                && (rounds::round_of_any(name).is_some() || name.starts_with("session-"))
-                && !carried.contains(name)
-        })
+        .filter(|name| round_files::is_counted(name) && !carried.contains(name))
         .filter_map(|name| {
             let text = fs::read_to_string(dir.join(&name)).ok()?;
             Some((name, text))
@@ -44,9 +40,9 @@ fn trusted_files(dir: &Path) -> Files {
 }
 
 /// Judge `step` landing `heads` on `prs`. With `fetch`, a step whose files
-/// show no review, or that holds carried copies, has its round files fetched
-/// from all its PRs first; a marked comment by another account is skipped,
-/// said on stderr and logged.
+/// show no review, or that holds carried copies of round or session files,
+/// has its round files fetched from all its PRs first; a marked comment by
+/// another account is skipped, said on stderr and logged.
 ///
 /// # Errors
 /// A forge read that fails, or a step directory that cannot be read.
@@ -64,7 +60,7 @@ pub(super) async fn gate(
         let files = trusted_files(&dir);
         let names: Vec<String> = files.keys().cloned().collect();
         let ran = rounds::review_rounds(&names, |name| files.get(name).cloned());
-        if ran.is_empty() || !round_files::read_carried(&dir).is_empty() {
+        if ran.is_empty() || round_files::carries_counted(&dir) {
             let lines = round_files::fetch_step(forge, run, &step.name, prs).await?;
             for line in lines.iter().filter(|line| line.starts_with("skipped ")) {
                 eprintln!("{line}");

@@ -521,13 +521,14 @@ fn gate_reads_forge(run: &Run, table: &StateTable, handback: &OwnerHandbackV2) -
     })
 }
 
-/// Whether the issue step `row` holds round files the continuation carried
-/// in and no fetch replaced: they count for nothing until fetched.
+/// Whether the issue step `row` holds round or session files the
+/// continuation carried in and no fetch replaced: they count for nothing
+/// until fetched. Other carried files ask for no fetch.
 fn carries(run: &Run, row: &Step) -> bool {
     row.kind == StepKind::Issue
         && run
             .step_dir(&row.name)
-            .is_ok_and(|dir| !round_files::read_carried(&dir).is_empty())
+            .is_ok_and(|dir| round_files::carries_counted(&dir))
 }
 
 fn forge_of(forge: Option<&dyn RunForge>) -> Result<&dyn RunForge, Stop> {
