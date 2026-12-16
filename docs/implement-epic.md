@@ -1604,7 +1604,7 @@ This runs with no clone and no model request. It uses a 30 s poll and a 2 h limi
 - **manual**: no failure, and a run waits on an environment approval.
 - `<url>` is the PR's checks page, and `<seconds>` the wall time from the first check's start to the last one's end.
 - A "job" in the `failed`, `retried` and `slow` lines is a check run, matched by workflow and job name.
-- **Infrastructure failures are retried**, up to 2 times per job (runner lost, system failure, timeout, a source-fetch failure or a container action's image build failure before the script ran). Only when every failed job is of this kind; one code failure makes the run red as it is.
+- **Infrastructure failures are retried**, up to 2 times per job (runner lost, system failure, a source-fetch failure or a container action's image build failure before the script ran). Only when every failed job is of this kind; one code failure makes the run red as it is.
 - **No CI**: after 60 s the head has no check run and no status, and the base branch requires no status check. Report `none`.
 - Output:
   - `green|manual|red <status> <url> <seconds>`, or `none - - -`;
