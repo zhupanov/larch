@@ -461,7 +461,7 @@ mod panel_answer_tests {
 
     #[test]
     fn every_check_fault_is_named() {
-        let cases: [(&[&str], &str); 9] = [
+        let cases: [(&[&str], &str); 11] = [
             (
                 &[
                     "settled: 2,4",
@@ -534,6 +534,24 @@ mod panel_answer_tests {
                 ],
                 "`settled:` names 7, which is no finding checked",
             ),
+            (
+                &[
+                    "settled: 2,5",
+                    "later: none",
+                    "## 4. blocking: b (open after round 1)",
+                    "blocking: 1   not blocking: 0",
+                ],
+                "open finding 4 is blocking, but was given not blocking: an open finding keeps its severity",
+            ),
+            (
+                &[
+                    "settled: 2,4,5",
+                    "later: none",
+                    "## 3. blocking: z (open after round 1)",
+                    "blocking: 1   not blocking: 0",
+                ],
+                "finding 3 is headed `(open after round …)`, but it is no finding checked",
+            ),
         ];
         for (lines, want) in cases {
             let result = check_with(lines, None);
@@ -558,6 +576,43 @@ mod panel_answer_tests {
             ends.contains("ends with neither `(open after round <r>)` nor `(new)`"),
             "{ends}"
         );
+    }
+
+    /// #9188: a written check file is checked by the same grammar, its
+    /// counts given apart.
+    #[test]
+    fn a_written_check_is_checked_with_its_counts() {
+        let ground = CheckGround {
+            findings: FINDINGS,
+            highest: 9,
+            checked_by: None,
+        };
+        let file = format!(
+            "heads: {A},{B}\nchecked by: codex\nsettled: 4\nlater: 5\n## 2. blocking: a (open after round 1)\n## 10. not blocking: d (new)\n"
+        );
+        assert_eq!(check_written(&file, &ground, 1, 1), Ok(()));
+        let faults = check_written(&file, &ground, 2, 1).expect_err("counts");
+        assert_eq!(
+            faults,
+            [
+                "counts blocking: 2 not blocking: 1 differ from the headings, blocking: 1 not blocking: 1"
+            ]
+        );
+        let faults =
+            check_written("settled: 2,4,5\nlater: none\n", &ground, 0, 0).expect_err("no heads");
+        assert_eq!(
+            faults,
+            ["no heads line: the file's first line is `settled: 2,4,5`"]
+        );
+        let faults = check_written(
+            &format!("heads: {A}\nsettled: 2\nlater: 4\n## 5. blocking: c (open after round 1)\n"),
+            &ground,
+            1,
+            0,
+        )
+        .expect_err("severity");
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].contains("keeps its severity"), "{faults:?}");
     }
 
     #[test]
