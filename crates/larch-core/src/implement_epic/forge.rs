@@ -46,6 +46,10 @@ pub enum FailureKind {
     /// The forge refused to add a child because the epic is at its limit of
     /// children (GitHub's 100 sub-issues). GitLab never returns it.
     ChildLimit,
+    /// The forge refused to add a child because the issue already has
+    /// another parent (GitHub's one parent per sub-issue). GitLab never
+    /// returns it.
+    OtherParent,
     Other,
 }
 
@@ -75,6 +79,7 @@ impl fmt::Display for Failure {
             FailureKind::Conflict => "conflict",
             FailureKind::Timeout => "timeout",
             FailureKind::ChildLimit => "child limit",
+            FailureKind::OtherParent => "another parent",
             FailureKind::Other => "failed",
         };
         write!(
