@@ -131,9 +131,11 @@ pub struct Room<'a> {
 impl<'a> Room<'a> {
     /// The pass's room: `n` less the counted steps and the fresh ones on the
     /// running list (a scripted job started before its count), less the room
-    /// each of those not finished, and each step under way (`doing`, `review`
-    /// or `agreed`) counted or not, needs to merge, when it fits: a step whose
-    /// owed steps don't fit reserves none, and they cost as fresh steps.
+    /// each of those not finished needs to merge, then the room each other
+    /// step under way (`doing`, `review` or `agreed`) needs, when it fits: an
+    /// uncounted step whose owed steps don't fit reserves none, and they cost
+    /// as fresh steps. The counted steps come first, since their owed steps
+    /// fitted when they started, so no uncounted step takes their room.
     #[must_use]
     pub fn new(
         table: &'a StateTable,
@@ -154,25 +156,16 @@ impl<'a> Room<'a> {
             }
         }
         let mut spare = n.saturating_sub(room.spent.len());
-        let under_way = table.steps.iter().filter(|step| {
-            matches!(
-                step.state,
-                StepState::Doing | StepState::Review | StepState::Agreed
-            )
-        });
-        let owing: BTreeSet<&str> = room
+        let owing: Vec<&'a Step> = room
             .spent
             .iter()
-            .copied()
-            .chain(under_way.map(|step| step.name.as_str()))
+            .filter_map(|name| table.get(name))
+            .chain(table.steps.iter().filter(|step| {
+                under_way(step) && !room.spent.contains(step.name.as_str())
+            }))
+            .filter(|step| !finished(step))
             .collect();
-        for name in owing {
-            let Some(step) = table.get(name) else {
-                continue;
-            };
-            if finished(step) {
-                continue;
-            }
+        for step in owing {
             let owed = room.owed(step);
             if owed.len() <= spare {
                 spare -= owed.len();
@@ -257,6 +250,13 @@ fn entries(step: &Step) -> impl Iterator<Item = &str> {
         .iter()
         .chain(&step.blocked_by)
         .map(String::as_str)
+}
+
+const fn under_way(step: &Step) -> bool {
+    matches!(
+        step.state,
+        StepState::Doing | StepState::Review | StepState::Agreed
+    )
 }
 
 const fn finished(step: &Step) -> bool {
@@ -456,6 +456,30 @@ mod tests {
         assert_eq!(
             next(&over, Some(2), &earlier),
             ["start p issue", "start q issue", "go"]
+        );
+        // A counted step's room comes first: an uncounted step under way that
+        // sorts before it does not take it.
+        let mut shared = table(vec![
+            with(step("a", StepKind::Issue, StepState::Doing), "-", "q"),
+            with(step("c", StepKind::Issue, StepState::Doing), "-", "x"),
+            with(todo("x"), "w", "-"),
+            step("w", StepKind::Issue, StepState::Doing),
+            todo("q"),
+        ]);
+        let counted_c = Pass {
+            counted: &["c"],
+            running: &["a", "c", "w"],
+            ..PASS
+        };
+        assert_eq!(
+            next(&shared, Some(2), &counted_c),
+            ["wait"],
+            "x is reserved for c, so q is held"
+        );
+        shared.steps[3].state = StepState::Done;
+        assert_eq!(
+            next(&shared, Some(2), &counted_c),
+            ["start x issue", "go"]
         );
     }
 
