@@ -378,6 +378,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                     "refused with --step",
                 ),
                 (setup.brief_args(Some("q6"), "", "own"), "a step's role"),
+                (
+                    BriefArgs {
+                        reviewer: Some("codex".to_owned()),
+                        ..setup.brief_args(Some("q6"), "", "review")
+                    },
+                    "--reviewer is a step's, not the work's",
+                ),
             ] {
                 let error = steps::brief_at(&args, Some(ROOT)).expect_err(why);
                 assert!(error.contains(why), "{error}");

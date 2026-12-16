@@ -151,6 +151,21 @@ pub(super) fn mark_priced(run: &Run, rows: &[AgentRow]) {
     }
 }
 
+/// Refuse the options only a step's brief takes.
+fn refuse_step_options(args: &BriefArgs) -> Result<(), String> {
+    for (given, name) in [
+        (args.why.is_some(), "--why"),
+        (args.findings_file.is_some(), "--findings-file"),
+        (args.size.is_some(), "--size"),
+        (args.reviewer.is_some(), "--reviewer"),
+    ] {
+        if given {
+            return Err(format!("{name} is a step's, not the work's"));
+        }
+    }
+    Ok(())
+}
+
 /// `brief --work <qref>`: a work agent's brief, written to
 /// `steps/@<qref>/<role>-brief[-<n>].md`, and its Agent line.
 ///
@@ -169,15 +184,7 @@ pub fn brief(run: &Run, args: &BriefArgs, qref: &str, root: Option<&str>) -> Ver
     if !args.step.is_empty() {
         return Err("brief --work is refused with --step: give one of them".to_owned());
     }
-    for (given, name) in [
-        (args.why.is_some(), "--why"),
-        (args.findings_file.is_some(), "--findings-file"),
-        (args.size.is_some(), "--size"),
-    ] {
-        if given {
-            return Err(format!("{name} is a step's, not the work's"));
-        }
-    }
+    refuse_step_options(args)?;
     let row = question(run, qref)?;
     work::check_role(&args.role)?;
     // A step named like the question describes its own agents so too.
