@@ -9,7 +9,12 @@
 //! forge failure stops the walk with the moves made kept, the deadline off,
 //! an `unrecorded` file and exit 3; a run again makes only the moves left. A
 //! refusal keeps the moves made and the deadline, and exits 1. Moves to
-//! `review`, `agreed` and `merged` call no forge.
+//! `review` and `merged` call no forge. The move to `agreed` first runs the
+//! `reviewed` gate (#9191), which reads the forge only where a head is not
+//! one a review or check read, or where the continuation carried round files
+//! in (those it fetches from the step's PRs first, as `round-fetch` does): a
+//! `blocked` gate refuses the move and leaves the step in `review`, and a
+//! forge read that fails stops the walk as any forge failure does.
 
 use super::{
     Outcome, Run, Verb,
@@ -17,6 +22,7 @@ use super::{
     checkpoint::marked_by_run,
     locks::{try_lock, unlock},
     replying::stop_step_jobs,
+    reviewing, round_files,
     steps::{keep_next_phase, mark_handed_back, note_once},
     write_atomic,
 };
@@ -29,7 +35,8 @@ use larch_core::implement_epic::{
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     ops::{Effect, RunLists},
-    table::{StateTable, StepState},
+    reviewed::Verdict as Gate,
+    table::{StateTable, Step, StepKind, StepState},
     utc_now,
 };
 use std::{
@@ -168,7 +175,11 @@ fn record_anew(
         commit: None,
         lines: Vec::new(),
     };
-    let stopped = if !done && moves.iter().any(Move::calls_forge) {
+    // The move to `agreed` reads the forge only when the step's files leave
+    // its gate open.
+    let forge = moves.iter().any(Move::calls_forge)
+        || (moves.contains(&Move::Agreed) && gate_reads_forge(run, &table, &walk.handback));
+    let stopped = if !done && forge {
         with_forge(&run.epic(), async |forge, _| {
             Ok(walk.all(Some(forge), &moves).await)
         })?
@@ -290,6 +301,15 @@ impl Walk<'_> {
                     .map(|_| ())
                     .map_err(Stop::Refused)
             }
+            Move::Agreed => {
+                if let Some(line) = self.gate(forge).await? {
+                    return Err(Stop::Refused(line));
+                }
+                self.afresh(|table, lists, handback| {
+                    recording::make(table, lists, handback, next).map(|_| ())
+                })
+                .map_err(Stop::Refused)
+            }
             Move::LogWhy(why) => {
                 self.closing_effect()?;
                 note_once(self.run, &step, &format!("done with no PR: {why}"))
@@ -345,6 +365,44 @@ impl Walk<'_> {
                 })
                 .map_err(Stop::Refused),
         }
+    }
+
+    /// The `reviewed` gate before the move to `agreed`, on the step's PRs
+    /// and heads as the fields left them: the `blocked` line, or `None` to
+    /// make the move. A step already past `review` is left to the move. A
+    /// step holding carried round files has them fetched from its PRs first.
+    async fn gate(&self, forge: Option<&dyn RunForge>) -> Result<Option<String>, Stop> {
+        let step = &self.handback.owner.step;
+        let table = self.run.table().map_err(Stop::Refused)?;
+        let Some(row) = table.get(step).filter(|row| row.state == StepState::Review) else {
+            return Ok(None);
+        };
+        let merged = reviewing::merged_of(row.mr.len(), &self.handback.owner.merged);
+        let unread = |why: String| Stop::Failed(format!("its review unread: {why}"));
+        let carried = carries(self.run, row);
+        let local = if carried {
+            None
+        } else {
+            reviewing::local(self.run, row, &row.mr, &row.head, &merged).map_err(unread)?
+        };
+        let verdict = match local {
+            Some(verdict) => verdict,
+            None => reviewing::gate(
+                forge_of(forge)?,
+                self.run,
+                row,
+                &row.mr,
+                &row.head,
+                &merged,
+                carried,
+            )
+            .await
+            .map_err(unread)?,
+        };
+        Ok(match verdict {
+            Gate::Reviewed(_) => None,
+            blocked @ Gate::Blocked { .. } => Some(blocked.line(step)),
+        })
     }
 
     /// The run's state lock, held while its state is read, changed and saved.
@@ -447,6 +505,30 @@ impl Walk<'_> {
         self.lines.extend(lines);
         Ok(Outcome::ok(self.lines))
     }
+}
+
+/// Whether the `reviewed` gate before `agreed` must read the forge for the
+/// hand-back's PRs and heads.
+fn gate_reads_forge(run: &Run, table: &StateTable, handback: &OwnerHandbackV2) -> bool {
+    let owner = &handback.owner;
+    table.get(&owner.step).is_none_or(|row| {
+        let merged = reviewing::merged_of(owner.mr.len(), &owner.merged);
+        carries(run, row)
+            || !matches!(
+                reviewing::local(run, row, &owner.mr, &owner.head, &merged),
+                Ok(Some(_))
+            )
+    })
+}
+
+/// Whether the issue step `row` holds round or session files the
+/// continuation carried in and no fetch replaced: they count for nothing
+/// until fetched. Other carried files ask for no fetch.
+fn carries(run: &Run, row: &Step) -> bool {
+    row.kind == StepKind::Issue
+        && run
+            .step_dir(&row.name)
+            .is_ok_and(|dir| round_files::carries_counted(&dir))
 }
 
 fn forge_of(forge: Option<&dyn RunForge>) -> Result<&dyn RunForge, Stop> {

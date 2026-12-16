@@ -35,7 +35,7 @@ use larch_core::{
         },
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-            Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+            Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
             Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
             cached_account,
@@ -1214,6 +1214,33 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
     }
 }
 
+/// The commit ids of a GitLab compare: no commits list, or a commit with no
+/// id, fails the call.
+///
+/// # Errors
+/// Says what the answer lacks.
+pub fn compare_commits(compare: GitLabCompare) -> Result<Vec<String>, Failure> {
+    let commits = compare.commits.ok_or_else(|| {
+        Failure::new(
+            FailureKind::Other,
+            "the GitLab compare sent no commits list",
+        )
+    })?;
+    commits
+        .into_iter()
+        .map(|commit| {
+            if commit.id.is_empty() {
+                Err(Failure::new(
+                    FailureKind::Other,
+                    "a GitLab compare commit has no id",
+                ))
+            } else {
+                Ok(commit.id)
+            }
+        })
+        .collect()
+}
+
 /// A compare answer as a comparison. A timed-out compare's diffs are
 /// partial and an answer with no `diffs` is incomplete: both are errors.
 ///
@@ -1992,6 +2019,49 @@ impl GitLabRunForge<'_> {
             .commit_tags(&project(project_path)?, sha, self.cancellation)
             .await
             .map_err(|error| failure(&error))
+    }
+
+    async fn commit_changes(&self, project_path: &str, sha: &str) -> Result<Vec<String>, Failure> {
+        Ok(self
+            .client
+            .commit_merge_requests(&project(project_path)?, sha, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?
+            .into_iter()
+            .map(|request| format!("{project_path}!{}", request.iid))
+            .collect())
+    }
+
+    async fn commit(&self, project_path: &str, sha: &str) -> Result<Commit, Failure> {
+        let commit = self
+            .client
+            .commit(&project(project_path)?, sha, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        if commit.id.is_empty() {
+            return Err(Failure::new(
+                FailureKind::Other,
+                "the GitLab commit has no id",
+            ));
+        }
+        Ok(Commit {
+            id: commit.id,
+            parents: commit.parent_ids.unwrap_or_default(),
+        })
+    }
+
+    async fn commits_between(
+        &self,
+        project_path: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<String>, Failure> {
+        let compare = self
+            .client
+            .compare(&project(project_path)?, from, to, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        compare_commits(compare)
     }
 
     async fn current_user(&self) -> Result<Account, Failure> {

@@ -22,7 +22,7 @@ use larch_core::{
         },
         forge::{
             AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-            Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+            Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
             MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
             Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
             cached_account,
@@ -142,6 +142,87 @@ fn repository(project: &str) -> Result<GitHubRepositoryRef, Failure> {
 
 fn route(repository: &GitHubRepositoryRef, rest: &str) -> String {
     format!("/repos/{}/{}/{rest}", repository.owner(), repository.name())
+}
+
+/// The PRs of one page of a commit's pull requests, as references in their
+/// base repository: an answer that is no list, or an entry with no number,
+/// fails.
+fn commit_pulls(project: &str, value: &Value) -> Result<Vec<String>, Failure> {
+    let list = value.as_array().ok_or_else(|| {
+        failure(
+            FailureKind::Other,
+            "a commit's pull requests answer is no list",
+        )
+    })?;
+    list.iter()
+        .map(|pull| {
+            let number = pull.get("number").and_then(Value::as_u64).ok_or_else(|| {
+                failure(FailureKind::Other, "a commit's pull request has no number")
+            })?;
+            let repository = pull
+                .pointer("/base/repo/full_name")
+                .and_then(Value::as_str)
+                .unwrap_or(project);
+            Ok(format!("{repository}#{number}"))
+        })
+        .collect()
+}
+
+/// A commit answer: exactly one object with its `sha`, and its parents' ids.
+fn commit_view(value: &Value) -> Result<Commit, Failure> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| failure(FailureKind::Other, "a commit answer is no object"))?;
+    let id = object
+        .get("sha")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| failure(FailureKind::Other, "a commit answer has no sha"))?;
+    let parents = match object.get("parents").and_then(Value::as_array) {
+        None => Vec::new(),
+        Some(parents) => parents
+            .iter()
+            .map(|parent| {
+                parent
+                    .get("sha")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| failure(FailureKind::Other, "a commit's parent has no sha"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    Ok(Commit {
+        id: id.to_owned(),
+        parents,
+    })
+}
+
+/// One page of a comparison's commits, and its `total_commits`: an answer
+/// that is no object, has no commits list, or has an entry with no sha fails.
+fn compare_commits(value: &Value) -> Result<(Vec<String>, Option<usize>), Failure> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| failure(FailureKind::Other, "a comparison answer is no object"))?;
+    let commits = object
+        .get("commits")
+        .and_then(Value::as_array)
+        .ok_or_else(|| failure(FailureKind::Other, "a comparison has no commits list"))?;
+    let ids = commits
+        .iter()
+        .map(|commit| {
+            commit
+                .get("sha")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| failure(FailureKind::Other, "a comparison's commit has no sha"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let total = object
+        .get("total_commits")
+        .and_then(Value::as_u64)
+        .and_then(|total| usize::try_from(total).ok());
+    Ok((ids, total))
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -2097,6 +2178,55 @@ impl GitHubRunForge<'_> {
             .filter(|tag| tag.pointer("/commit/sha").and_then(Value::as_str) == Some(sha))
             .map(|tag| text(tag, "name"))
             .collect())
+    }
+
+    async fn commit_changes(&self, project: &str, sha: &str) -> Result<Vec<String>, Failure> {
+        let route = format!("/repos/{project}/commits/{sha}/pulls");
+        let mut changes = Vec::new();
+        for page in 1..=PAGES {
+            let value = self
+                .get(&format!("{route}?per_page=100&page={page}"))
+                .await?;
+            let batch = commit_pulls(project, &value)?;
+            let full = batch.len() == 100;
+            changes.extend(batch);
+            if !full {
+                return Ok(changes);
+            }
+        }
+        Err(failure(
+            FailureKind::Other,
+            format!("{route} lists more than {} PRs", PAGES * 100),
+        ))
+    }
+
+    async fn commit(&self, project: &str, sha: &str) -> Result<Commit, Failure> {
+        commit_view(&self.get(&format!("/repos/{project}/commits/{sha}")).await?)
+    }
+
+    async fn commits_between(
+        &self,
+        project: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<String>, Failure> {
+        let route = format!("/repos/{project}/compare/{from}...{to}");
+        let mut ids = Vec::new();
+        for page in 1..=PAGES {
+            let value = self
+                .get(&format!("{route}?per_page=100&page={page}"))
+                .await?;
+            let (batch, total) = compare_commits(&value)?;
+            let short = batch.len() < 100;
+            ids.extend(batch);
+            if short || total.is_some_and(|total| ids.len() >= total) {
+                return Ok(ids);
+            }
+        }
+        Err(failure(
+            FailureKind::Other,
+            format!("{route} lists more than {} commits", PAGES * 100),
+        ))
     }
 
     async fn current_user(&self) -> Result<Account, Failure> {

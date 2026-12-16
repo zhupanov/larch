@@ -1,0 +1,468 @@
+//! The `reviewed` gate (#9191) through the CLI on both fake forges: the
+//! verb's line and exit status, `record` and `land` gated by it, a carried
+//! review fetched by `record` and carried non-round files that ask for no
+//! fetch, a capped fix taken to its landing, a comment by another account, a
+//! forge read that fails, and protocol 1 unchanged.
+#[cfg(test)]
+mod reviewed_gate_tests {
+    use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
+    use crate::implement_epic_commands::{
+        Outcome, ReviewedArgs, StepOnlyArgs, landing::land, reviewing::reviewed, steps,
+    };
+    use larch_core::implement_epic::{
+        ci::Conclusion,
+        forge::{Comment, ForgeKind},
+        identity::{CompareFile, Comparison, Patch},
+        rounds::compose_comment,
+        table::{StateTable, Step, StepKind, StepState},
+    };
+    use std::fs;
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    const READ: &str = "its heads read by a review or check, nothing blocking open";
+
+    /// A full SHA of one repeated hex digit.
+    fn sha(digit: char) -> String {
+        digit.to_string().repeat(40)
+    }
+
+    /// One protocol-2 step `s1` in `state` on one PR at `head`.
+    struct Gate {
+        world: World,
+        project: String,
+        pr: String,
+    }
+
+    impl Gate {
+        fn new(kind: ForgeKind, state: StepState, head: &str) -> Self {
+            Self::of(kind, state, head, true)
+        }
+
+        /// A protocol-2 run, or with `two` false a protocol-1 run.
+        fn of(kind: ForgeKind, state: StepState, head: &str, two: bool) -> Self {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            if two {
+                world.run.write("protocol", "2\n").expect("protocol");
+            }
+            world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+            let project = format!("{}-gate", n.lib);
+            let pr = format!("{project}{}7", n.change);
+            world.forge.add_project(&project);
+            world.forge.add_change(&pr, "feature", head);
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{project}#2")));
+            step.state = state;
+            step.mr = vec![pr.clone()];
+            step.head = vec![head.to_owned()];
+            world
+                .run
+                .save_table(&StateTable::new(vec![step]))
+                .expect("table");
+            let gate = Self { world, project, pr };
+            gate.green(head);
+            gate
+        }
+
+        fn dir(&self) -> std::path::PathBuf {
+            self.world.run.step_dir("s1").expect("dir")
+        }
+
+        fn file(&self, name: &str, text: &str) {
+            fs::write(self.dir().join(name), text).expect("file");
+        }
+
+        /// A green pipeline at `head`.
+        fn green(&self, head: &str) {
+            self.world.forge.state().contents.insert(
+                format!("{}:{head}:.gitlab-ci.yml", self.project),
+                b"test: {}".to_vec(),
+            );
+            self.world.forge.script_checks(
+                &self.project,
+                head,
+                vec![vec![check("test", Conclusion::Success)]],
+            );
+        }
+
+        /// Three review rounds at `read`, a fourth's panel finding answered
+        /// `fixed in <fix>`, the fix a commit on `read`.
+        fn capped(&self, read: &str, fix: &str) {
+            reviewed_at(&self.dir(), read);
+            self.file(
+                "findings-1.md",
+                &format!("heads: {read}\n\n## 1. blocking: a bug\n\nx\nsettled: accepted\n"),
+            );
+            for m in [2, 3] {
+                let open = format!("\n## 1. blocking: a bug (open after round {m})\n\nx\n");
+                self.file(
+                    &format!("findings-{m}-codex.md"),
+                    &format!("heads: {read}\nsettled: none\nlater: none\n{open}"),
+                );
+                self.file(
+                    &format!("findings-{m}.md"),
+                    &format!("settled: none\nlater: none\nheads: {read}\n{open}"),
+                );
+            }
+            self.file("triage-4.md", "reviewers: codex\n");
+            self.file(
+                "findings-4.md",
+                &format!("heads: {read}\n\n## 1. blocking: a bug\n\nx\nsettled: majority\n"),
+            );
+            self.file("answers-4.md", &format!("## 1. fixed in {fix}\n"));
+            self.world
+                .forge
+                .state()
+                .parents
+                .insert(format!("{}@{fix}", self.project), vec![read.to_owned()]);
+        }
+
+        /// The change `head` makes against the PR's target: one line.
+        fn change(&self, head: &str, line: &str) {
+            self.world.forge.state().comparisons.insert(
+                format!("{}:main...{head}", self.project),
+                Comparison {
+                    merge_base: None,
+                    files: vec![CompareFile {
+                        old_path: "src/x.rs".to_owned(),
+                        new_path: "src/x.rs".to_owned(),
+                        old_mode: "100644".to_owned(),
+                        new_mode: "100644".to_owned(),
+                        new: false,
+                        deleted: false,
+                        renamed: false,
+                        patch: Patch::Text(format!("@@ -1 +1 @@\n-old\n+{line}\n").into_bytes()),
+                        blob: None,
+                    }],
+                },
+            );
+        }
+
+        fn verb(&self, head: &str, fetch: bool) -> Result<Outcome, String> {
+            reviewed(&ReviewedArgs {
+                run: self.world.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: vec![self.pr.clone()],
+                heads: vec![head.to_owned()],
+                merged: Vec::new(),
+                fetch,
+            })
+        }
+
+        /// The owner hands back `agreed` at `head`, and `record` runs.
+        fn record(&self, head: &str) -> Result<Outcome, String> {
+            self.file(
+                "handback.md",
+                &format!(
+                    "step: s1\nverdict: agreed\nmr: {}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: -\nrounds: 4\nblocking: 1\nother: 0\ncapped: 1\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n",
+                    self.pr
+                ),
+            );
+            steps::record(&StepOnlyArgs {
+                run: self.world.run.dir.clone(),
+                step: "s1".to_owned(),
+            })
+        }
+
+        fn land(&self) -> Vec<String> {
+            block_on(land(
+                self.world.dyn_forge(),
+                &self.world.pace,
+                &self.world.run,
+                &FakeWorkspace::default(),
+                "s1",
+            ))
+            .expect("land")
+        }
+
+        fn state(&self) -> StepState {
+            self.world
+                .run
+                .table()
+                .expect("table")
+                .get("s1")
+                .expect("s1")
+                .state
+        }
+
+        /// A marked comment holding `file` on the step's PR by `author`.
+        fn comment(&self, author: &str, file: &str, content: &str) {
+            let mut state = self.world.forge.state();
+            state.next_number += 1;
+            let id = state.next_number.to_string();
+            state
+                .changes
+                .get_mut(&self.pr)
+                .expect("pr")
+                .comments
+                .push(Comment {
+                    id,
+                    author: author.to_owned(),
+                    trusted: true,
+                    body: compose_comment("s1", file, "x", content).expect("body"),
+                    created_at: String::new(),
+                    system: false,
+                });
+        }
+    }
+
+    #[test]
+    fn the_verb_prints_one_line_and_its_exit_status_on_both_forges() {
+        for kind in KINDS {
+            let gate = Gate::new(kind, StepState::Review, &sha('a'));
+            let blocked = gate.verb(&sha('a'), false).expect("blocked");
+            assert_eq!(blocked.code, 4);
+            assert_eq!(
+                blocked.lines,
+                [format!(
+                    "blocked\tno review of {}: no review round ran: no reviewer's findings-<n>-<reviewer>.md and no check's findings-<n>.md",
+                    sha('a')
+                )]
+            );
+            reviewed_at(&gate.dir(), &sha('a'));
+            assert_eq!(
+                lines(gate.verb(&sha('a'), false)),
+                [format!("reviewed\ts1\t{READ}")]
+            );
+            // Upper case reads as the same head.
+            assert_eq!(gate.verb(&sha('A'), false).expect("upper").code, 0);
+            for (args, why) in [
+                ("s9", "`s9` is none of the run's steps"),
+                ("two heads", "--heads names 2 heads for 1 PRs"),
+                ("short", "no full SHA"),
+            ] {
+                let mut verb = ReviewedArgs {
+                    run: gate.world.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    prs: vec![gate.pr.clone()],
+                    heads: vec![sha('a')],
+                    merged: Vec::new(),
+                    fetch: false,
+                };
+                match args {
+                    "s9" => verb.step = "s9".to_owned(),
+                    "two heads" => verb.heads.push(sha('b')),
+                    _ => verb.heads = vec!["abc1234".to_owned()],
+                }
+                let error = reviewed(&verb).expect_err(args);
+                assert!(error.contains(why), "{args}: {error}");
+            }
+            fs::remove_file(gate.world.run.dir.join("protocol")).expect("protocol 1");
+            let error = gate.verb(&sha('a'), false).expect_err("protocol 1");
+            assert!(error.contains("protocol 2"), "{error}");
+        }
+    }
+
+    #[test]
+    fn record_leaves_an_unreviewed_step_in_review_on_both_forges() {
+        for kind in KINDS {
+            let gate = Gate::new(kind, StepState::Review, &sha('a'));
+            let refused = gate.record(&sha('a')).expect_err("no review");
+            assert!(
+                refused.starts_with(&format!("blocked\tno review of {}: ", sha('a'))),
+                "{refused}"
+            );
+            assert_eq!(gate.state(), StepState::Review);
+            reviewed_at(&gate.dir(), &sha('a'));
+            assert_eq!(lines(gate.record(&sha('a'))), ["next agreed"]);
+            assert_eq!(gate.state(), StepState::Agreed);
+        }
+    }
+
+    /// A review the continuation carried in counts for nothing until fetched:
+    /// `record` fetches it from the step's PRs itself, so the run's own
+    /// comments there record `agreed` and the carried list empties.
+    #[test]
+    fn record_fetches_a_carried_review_and_agrees_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Review, &head);
+            reviewed_at(&gate.dir(), &head);
+            gate.file(
+                "carried",
+                "findings-1-codex.md\nfindings-1.md\nsession-codex.md\n",
+            );
+            let refused = gate.record(&head).expect_err("nothing on the PR");
+            assert!(
+                refused.starts_with(&format!(
+                    "blocked\tno review of {head}: no review round ran"
+                )),
+                "{refused}"
+            );
+            assert_eq!(gate.state(), StepState::Review);
+            let review = format!("heads: {head}\n\n## 1. not blocking: a nit\n\ntext\n");
+            gate.comment("run-bot", "findings-1-codex.md", &review);
+            gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
+            gate.comment("run-bot", "session-codex.md", "thread-0123456789\n");
+            assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+            assert_eq!(gate.state(), StepState::Agreed);
+            let carried = fs::read_to_string(gate.dir().join("carried")).expect("carried");
+            assert_eq!(carried, "", "{carried}");
+        }
+    }
+
+    /// Carried files that are no round or session file ask for no fetch: once
+    /// a fetch replaced the carried round file, a later `record` of the step
+    /// carrying a hand-back and a log reads no forge.
+    #[test]
+    fn carried_non_round_files_ask_for_no_fetch_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Review, &head);
+            reviewed_at(&gate.dir(), &head);
+            gate.file("carried", "findings-1.md\nhandback.md\nlog.md\n");
+            gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
+            assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+            let carried = fs::read_to_string(gate.dir().join("carried")).expect("carried");
+            assert_eq!(carried, "handback.md\nlog.md\n");
+            let mut table = gate.world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").state = StepState::Review;
+            gate.world.run.save_table(&table).expect("save");
+            // A fetch would read these first: failing, they stop any fetch.
+            for read in ["current_user", "comments"] {
+                gate.world.forge.state().failing.insert(read.to_owned());
+            }
+            assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+            assert_eq!(gate.state(), StepState::Agreed);
+        }
+    }
+
+    /// Acceptance 9: a capped fix taken through `record` and `land`, and a
+    /// later push refused.
+    #[test]
+    fn a_capped_fix_is_agreed_and_landed_and_refused_after_a_later_push_on_both_forges() {
+        for kind in KINDS {
+            let (read, fix, later) = (sha('a'), sha('f'), sha('9'));
+            let gate = Gate::new(kind, StepState::Review, &fix);
+            gate.capped(&read, &fix);
+            assert_eq!(lines(gate.record(&fix)), ["next agreed"]);
+            assert_eq!(gate.state(), StepState::Agreed);
+            assert_eq!(
+                lines(gate.verb(&fix, true)),
+                ["reviewed\ts1\tits 3 review rounds ran, the cap"]
+            );
+            assert_eq!(gate.land().last().map(String::as_str), Some("merged s1"));
+
+            // The same step agreed, then a push after the last fix.
+            let gate = Gate::new(kind, StepState::Review, &fix);
+            gate.capped(&read, &fix);
+            assert_eq!(lines(gate.record(&fix)), ["next agreed"]);
+            gate.change(&fix, "the fix");
+            gate.change(&later, "something else");
+            let blocked = gate.verb(&later, true).expect("blocked");
+            assert_eq!(blocked.code, 4, "{:?}", blocked.lines);
+            assert!(
+                blocked.lines[0].contains("a push after the last fix"),
+                "{:?}",
+                blocked.lines
+            );
+            let mut table = gate.world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").head = vec![later.clone()];
+            gate.world.run.save_table(&table).expect("save");
+            gate.world
+                .forge
+                .state()
+                .changes
+                .get_mut(&gate.pr)
+                .expect("pr")
+                .head
+                .clone_from(&later);
+            gate.green(&later);
+            let landed = gate.land();
+            let last = landed.last().expect("line");
+            assert!(
+                last.starts_with(&format!("blocked no review of {later}: ")),
+                "{landed:?}"
+            );
+            assert!(last.contains("a push after the last fix"), "{landed:?}");
+            assert_eq!(gate.state(), StepState::Agreed);
+        }
+    }
+
+    /// Acceptance 12: a findings comment by another account is skipped and
+    /// logged, and the gate blocks as if it were absent; the run's own is
+    /// fetched and counts.
+    #[test]
+    fn a_comment_by_another_account_is_skipped_and_logged_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Agreed, &head);
+            gate.file("session-codex.md", "thread-0123456789\n");
+            let review = format!("heads: {head}\n\n## 1. not blocking: a nit\n\ntext\n");
+            gate.comment("mallory", "findings-1-codex.md", &review);
+            gate.comment("mallory", "findings-1.md", &format!("heads: {head}\n"));
+            let blocked = gate.verb(&head, true).expect("blocked");
+            assert_eq!(blocked.code, 4, "{:?}", blocked.lines);
+            assert!(
+                blocked.lines[0].contains("no review round ran"),
+                "{:?}",
+                blocked.lines
+            );
+            assert!(!gate.dir().join("findings-1-codex.md").exists());
+            let log = fs::read_to_string(gate.dir().join("log.md")).expect("log");
+            assert!(
+                log.contains("skipped findings-1-codex.md comment ")
+                    && log.contains("by mallory, not the run's own account"),
+                "{log}"
+            );
+            let landed = gate.land();
+            assert!(
+                landed
+                    .last()
+                    .expect("line")
+                    .starts_with(&format!("blocked no review of {head}: no review round ran")),
+                "{landed:?}"
+            );
+
+            gate.comment("run-bot", "findings-1-codex.md", &review);
+            gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
+            assert_eq!(
+                lines(gate.verb(&head, true)),
+                [format!("reviewed\ts1\t{READ}")]
+            );
+        }
+    }
+
+    /// Acceptance 13: a forge read that fails exits 1, and `land` says the
+    /// review is unread.
+    #[test]
+    fn a_forge_read_that_fails_exits_one_and_land_blocks_on_both_forges() {
+        for kind in KINDS {
+            let (read, fix) = (sha('a'), sha('f'));
+            let gate = Gate::new(kind, StepState::Agreed, &fix);
+            gate.capped(&read, &fix);
+            gate.world.forge.state().failing.insert("commit".to_owned());
+            let error = gate.verb(&fix, true).expect_err("unread");
+            let landed = gate.land();
+            assert_eq!(
+                landed.last(),
+                Some(&format!("blocked its review unread: {error}")),
+                "{landed:?}"
+            );
+            assert_eq!(gate.state(), StepState::Agreed);
+        }
+    }
+
+    /// Acceptance 15: a protocol-1 run records an agreed hand-back with no
+    /// review files, and lands, as before.
+    #[test]
+    fn protocol_one_records_and_lands_with_no_gate_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::of(kind, StepState::Review, &head, false);
+            gate.file(
+                "handback.md",
+                &format!(
+                    "step: s1\nverdict: agreed\nmr: {}\nhead: {head}\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n",
+                    gate.pr
+                ),
+            );
+            let recorded = lines(steps::record(&StepOnlyArgs {
+                run: gate.world.run.dir.clone(),
+                step: "s1".to_owned(),
+            }));
+            assert_eq!(recorded.last().map(String::as_str), Some("next agreed"));
+            assert_eq!(gate.state(), StepState::Agreed);
+            assert_eq!(gate.land().last().map(String::as_str), Some("merged s1"));
+        }
+    }
+}
