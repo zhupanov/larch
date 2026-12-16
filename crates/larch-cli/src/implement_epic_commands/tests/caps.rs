@@ -4,10 +4,10 @@
 mod caps_tests {
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{
-        CheckWorkerArgs, DecideArgs, RoundFetchArgs,
+        BriefArgs, CheckWorkerArgs, DecideArgs, RoundFetchArgs,
         deciding::decide,
         round_files::{round_count, round_review},
-        steps::check_worker,
+        steps::{brief_at, check_worker},
     };
     use larch_core::implement_epic::{
         forge::{Comment, ForgeKind},
@@ -262,6 +262,59 @@ mod caps_tests {
         assert_eq!(
             refused.lines,
             ["answer 1 is `later` on a panel's kept finding: its last fix is answered `fixed`"]
+        );
+    }
+
+    /// Acceptance 1 for a fixer: `brief --role fixer` refuses a `later`
+    /// decision on a panel round's list, and takes the same decisions on a
+    /// round that is no panel's.
+    #[test]
+    fn a_fixer_brief_refuses_a_later_decision_on_a_panels_kept_finding() {
+        const LIST: &str =
+            "heads: c\n## 1. not blocking: a\nFix 1a: fix a\nsettled: agreed in round 1\n";
+        let (world, _) = world(ForgeKind::GitHub);
+        kept_and_short(&world);
+        let step_dir = dir(&world);
+        fs::write(
+            step_dir.join("log.md"),
+            "- 2026-01-02T00:00:00Z note: context fixer 150000 2: s1 own\n",
+        )
+        .expect("log");
+        let template = world.scratch().join("fix.md");
+        fs::write(&template, "Fix {{step}} round {{round}}.\n").expect("template");
+        let brief = |round: u32| {
+            fs::write(step_dir.join(format!("findings-{round}.md")), LIST).expect("list");
+            fs::write(
+                step_dir.join(format!("decisions-{round}.md")),
+                "## 1. later: a rewrite the issue rules out\n",
+            )
+            .expect("decisions");
+            brief_at(
+                &BriefArgs {
+                    run: world.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    role: "fixer".to_owned(),
+                    template: template.clone(),
+                    why: None,
+                    number: Some(round),
+                    context_file: None,
+                    findings_file: None,
+                    values: Vec::new(),
+                    size: None,
+                },
+                Some("/tmp/x/larch/58.1.0"),
+            )
+        };
+        let refused = brief(5).expect_err("panel round");
+        assert!(
+            refused.contains("decision 1 is `later` on a panel's kept finding"),
+            "{refused}"
+        );
+        assert!(!step_dir.join("brief-fix-5.md").exists());
+        let taken = lines(brief(8));
+        assert_eq!(
+            taken[0],
+            format!("brief {}", step_dir.join("brief-fix-8.md").display())
         );
     }
 }
