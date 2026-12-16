@@ -11,6 +11,7 @@ pub mod binding;
 mod bindings;
 mod carrying;
 mod checkpoint;
+mod checks;
 mod cleaning;
 mod clone;
 mod cost_table;
@@ -145,6 +146,10 @@ pub enum ImplementEpicCommand {
     /// and `due discuss 1`, `due discuss 2` or `due compile`. Exits 1 with
     /// every fault found and nothing on stdout when a file is out of form.
     Settle(SettleArgs),
+    /// Protocol 2: the checks of a round of fixes (#9188): `plan` gives each
+    /// finding to its raisers, `substitute` names who checks for a failed
+    /// reviewer, and `merge` makes the round's findings file of the checks.
+    Checks(checks::ChecksArgs),
     /// Make a fresh clone of a step for one agent (#9169).
     Clone(CloneArgs),
     /// Stage a step for one reviewer call and call it (#9179).
@@ -564,7 +569,7 @@ pub struct DeadlineArgs {
 
 /// The arguments of `check-worker`'s other forms, which clap refuses with
 /// protocol 2's `--kind compiled --dir --round`.
-const COMPILED_CONFLICTS: [&str; 9] = [
+const COMPILED_CONFLICTS: [&str; 12] = [
     "file",
     "counts",
     "run",
@@ -574,6 +579,9 @@ const COMPILED_CONFLICTS: [&str; 9] = [
     "later",
     "findings",
     "decisions",
+    "blocking",
+    "not_blocking",
+    "only",
 ];
 
 #[derive(Args)]
@@ -581,7 +589,7 @@ pub struct CheckWorkerArgs {
     /// The worker's file: findings and answers.
     #[arg(long, required_unless_present = "dir", conflicts_with_all = ["dir", "round"])]
     file: Option<PathBuf>,
-    /// findings or answers; under protocol 2 also compiled.
+    /// findings or answers; under protocol 2 also compiled and checked.
     #[arg(long)]
     kind: String,
     /// The claimed counts, comma-separated: version 58's form, and protocol
@@ -612,12 +620,23 @@ pub struct CheckWorkerArgs {
     disputed: Option<usize>,
     #[arg(long)]
     later: Option<usize>,
-    /// Protocol 2's `answers`: the findings file they answer.
+    /// Protocol 2's `answers`: the findings file they answer; `checked`:
+    /// the findings file checked, in its step directory.
     #[arg(long)]
     findings: Option<PathBuf>,
     /// Protocol 2's `answers`: the owner's decisions a fixer's answers follow.
     #[arg(long, requires = "findings")]
     decisions: Option<PathBuf>,
+    /// Protocol 2's `checked`: the claimed blocking count.
+    #[arg(long)]
+    blocking: Option<u32>,
+    /// Protocol 2's `checked`: the claimed not-blocking count.
+    #[arg(long)]
+    not_blocking: Option<u32>,
+    /// Protocol 2's `checked`: the findings the check was given,
+    /// comma-separated.
+    #[arg(long)]
+    only: Option<String>,
 }
 
 #[derive(Args)]
@@ -1140,6 +1159,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::RoundReview(args) => round_files::round_review(&args),
         C::RoundCount(args) => round_files::round_count(&args),
         C::Settle(args) => steps::settle(&args),
+        C::Checks(args) => checks::checks(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),

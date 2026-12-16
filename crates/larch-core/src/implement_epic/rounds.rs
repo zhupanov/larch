@@ -481,6 +481,9 @@ pub fn describe(name: &str) -> String {
                 party.join("-")
             )
         }
+        ["outage", n, thread] => {
+            format!("Panel outage in discussion {thread} of round {n}")
+        }
         ["answers", n] => format!("Answers of round {n}"),
         ["decided", n] => format!("Findings decided alone at round {n}"),
         ["after", m] => format!("The check after agreement, round {m}"),
@@ -813,6 +816,10 @@ mod tests {
         assert_eq!(
             describe("vote-4-1-claude-b.md"),
             "Vote of claude-b on discussion 1 of round 4"
+        );
+        assert_eq!(
+            describe("outage-2-1.md"),
+            "Panel outage in discussion 1 of round 2"
         );
         assert_eq!(describe("odd.md"), "Round file odd.md");
         assert!(is_adoptable("findings-2-codex.md"));

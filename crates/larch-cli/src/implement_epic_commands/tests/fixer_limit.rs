@@ -518,6 +518,9 @@ mod fixer_limit_tests {
             later: None,
             findings: None,
             decisions: None,
+            blocking: None,
+            not_blocking: None,
+            only: None,
         });
         assert_eq!(lines(checked), vec!["ok"]);
         for refused in [

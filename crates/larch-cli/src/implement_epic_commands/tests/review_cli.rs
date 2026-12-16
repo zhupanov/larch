@@ -3,16 +3,18 @@
 //! fake Codex and Cursor.
 #[cfg(test)]
 mod review_cli_tests {
-    use super::super::{World, block_on, names};
+    use super::super::{World, block_on, lines, names};
     use crate::{
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
-            Outcome, ReviewCliArgs, RoundFetchArgs, Run,
+            LogArgs, Outcome, PanelArgs, ReviewCliArgs, RoundFetchArgs, RoundPostArgs, Run,
+            SettleArgs,
             binding::set_test_forge,
             bindings::set_test_var,
             clone::clone_step,
             review_cli::{CallSetup, review_cli, review_cli_verb},
-            round_files::round_fetch,
+            round_files::{round_fetch, round_post},
+            steps,
         },
     };
     use larch_adapters::forge::GitLabOrigin;
@@ -769,6 +771,13 @@ fi
             fs::write(&thread, "## 1. accepted: x\n").expect("thread");
             let mut args = setup.args(&clone, "discuss", "1-2");
             args.thread = Some(thread);
+            let error = setup.call(&args).expect_err("the owner votes first");
+            assert!(
+                error.contains("the owner votes first: vote-1-2-owner.md"),
+                "{error}"
+            );
+            assert!(!setup.started(), "no CLI started");
+            setup.step_file("vote-1-2-owner.md", "## 1. keep: x\nseverity: blocking\n");
             setup.call(&args).expect("vote");
             let dir = stage(&clone, "review-discuss-1-2-codex-1");
             assert_eq!(read(&dir, "thread.md"), "## 1. accepted: x\n");
@@ -1341,6 +1350,10 @@ fi
             self.answer(&format!("{}\n{ballots}\n{counts}", self.heads_line()));
             let mut args = self.args(clone, "discuss", round);
             args.thread = Some(thread);
+            let owner = self.dir().join(format!("vote-{round}-owner.md"));
+            if !owner.exists() {
+                fs::write(owner, "## 1. keep: k\nseverity: blocking\n").expect("owner");
+            }
             let name = format!("vote-{round}-codex.md");
             let _ = fs::remove_file(self.dir().join(name));
             self.outcome(&args)
@@ -1462,6 +1475,84 @@ fi
                     setup.heads_line()
                 ))
             );
+        }
+    }
+
+    /// #9188 acceptance 4: each fault of a check's grammar fails the call
+    /// with exit 2 and writes nothing; the retry's good answer is written.
+    #[test]
+    fn every_fault_of_a_check_fails_and_the_retry_is_written() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            setup.step_file("triage-1.md", "## 4. accepted: a\n");
+            let mut args = setup.args(&clone, "check", "2");
+            args.findings = Some(setup.findings("## 1. blocking: one\n## 2. not blocking: two\n"));
+            args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            let heads = setup.heads_line();
+            let cases = [
+                (
+                    "settled: 2\nlater: none\nblocking: 0   not blocking: 0",
+                    "finding 1 checked has no disposition",
+                ),
+                (
+                    "settled: 1,2\nlater: 2\nblocking: 0   not blocking: 0",
+                    "finding 2 is given two dispositions",
+                ),
+                (
+                    "settled: 2\nlater: 1\nblocking: 0   not blocking: 0",
+                    "`later:` holds finding 1, which is blocking",
+                ),
+                (
+                    "settled: 2\nlater: none\n## 1. not blocking: one (open after round 1)\nblocking: 0   not blocking: 1",
+                    "an open finding keeps its severity",
+                ),
+                (
+                    "settled: 1,2\nlater: none\n## 3. blocking: x (open after round 1)\nblocking: 1   not blocking: 0",
+                    "finding 3 is headed `(open after round …)`, but it is no finding checked",
+                ),
+                (
+                    "settled: 1,2\nlater: none\n## 4. blocking: x (new)\nblocking: 1   not blocking: 0",
+                    "new finding 4 is at or below the staged highest, 4",
+                ),
+                (
+                    "settled: 1,2\nlater: none\n## 5. blocking: x\nblocking: 1   not blocking: 0",
+                    "ends with neither",
+                ),
+                (
+                    "settled: 1,2\nlater: none\n## 5. blocking: x (new)\n## 5. blocking: y (new)\nblocking: 2   not blocking: 0",
+                    "finding 5 has two headings",
+                ),
+                (
+                    "later: none\nsettled: 1\nsettled: 2\nblocking: 0   not blocking: 0",
+                    "two `settled:` lines",
+                ),
+                (
+                    "settled: 1,2\nblocking: 0   not blocking: 0",
+                    "no `later:` line",
+                ),
+                (
+                    "settled: all\nlater: none\nblocking: 0   not blocking: 0",
+                    "`settled: all` is neither `none` nor numbers",
+                ),
+                (
+                    "settled: 1,2\nlater: none\nblocking: 1   not blocking: 0",
+                    "differ from the headings",
+                ),
+            ];
+            for (body, why) in cases {
+                setup.answer(&format!("{heads}\n{body}"));
+                let outcome = setup.outcome(&args);
+                assert_eq!(outcome.code, 2, "{why}: {:?}", outcome.lines);
+                assert!(last(&outcome).starts_with("failed "), "{why}");
+                assert!(last(&outcome).contains(why), "{why}: {:?}", outcome.lines);
+                assert!(!setup.dir().join("findings-2-codex.md").exists(), "{why}");
+            }
+            args.attempt = Some("2".to_owned());
+            setup.answer(&format!(
+                "{heads}\nsettled: 2\nlater: none\n## 1. blocking: one (open after round 1)\n## 5. not blocking: more (new)\nblocking: 1   not blocking: 1"
+            ));
+            assert_eq!(last(&setup.outcome(&args)), "wrote findings-2-codex.md");
         }
     }
 
@@ -2634,6 +2725,473 @@ fi
             );
             assert!(!setup.started());
             assert_eq!(setup.bodies(&pr), before);
+        }
+    }
+
+    // Discussion: threads, votes and the panel's calls (#9186).
+
+    impl Setup {
+        /// Review round 1's files and triage: item 1 contested, raised by
+        /// Codex's finding 1; Cursor found nothing.
+        fn contested(&self) {
+            let heads = self.heads_line();
+            self.step_file(
+                "findings-1-codex.md",
+                &format!("{heads}\n## 1. blocking: wrong\nsrc/a.rs:1\n"),
+            );
+            self.step_file("findings-1-cursor.md", &format!("{heads}\nresult: none\n"));
+            self.step_file(
+                "triage-1.md",
+                &format!(
+                    "{heads}\nreviewers: codex cursor\n## 1. contested: wrong\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): check it\nwhy: line 1 checks it already\n"
+                ),
+            );
+        }
+
+        /// `settle` on review round 1.
+        fn settle(&self) -> Result<Vec<String>, String> {
+            steps::settle(&SettleArgs {
+                dir: self.dir(),
+                round: 1,
+            })
+            .map(|outcome| outcome.lines)
+        }
+
+        /// `round-post` of a step file on the first PR.
+        fn round_post(&self, file: &str) -> Vec<String> {
+            lines(round_post(&RoundPostArgs {
+                run: self.run.dir.clone(),
+                step: "s1".to_owned(),
+                file: file.to_owned(),
+                what: None,
+                pr: Some(self.prs[0].clone()),
+            }))
+        }
+
+        /// `log` one line of the step's timeline.
+        fn log(&self, phase: &str, text: &str) {
+            lines(steps::log(&LogArgs {
+                run: self.run.dir.clone(),
+                step: "s1".to_owned(),
+                phase: phase.to_owned(),
+                text: text.to_owned(),
+            }));
+        }
+
+        /// The step log's last line, after its time.
+        fn last_log(&self) -> String {
+            let log = read(&self.dir(), "log.md");
+            let line = log.lines().last().expect("a line");
+            line.splitn(3, ' ').nth(2).expect("text").to_owned()
+        }
+
+        /// `cli`'s vote of discussion `round` on the step's thread file.
+        fn vote_call(&self, clone: &Path, cli: &str, round: &str, attempt: &str) -> Outcome {
+            let mut args = ReviewCliArgs {
+                cli: Some(cli.to_owned()),
+                attempt: Some(attempt.to_owned()),
+                ..self.args(clone, "discuss", round)
+            };
+            args.thread = Some(self.dir().join(format!("discuss-{round}.md")));
+            self.outcome(&args)
+        }
+
+        /// A CLI that fails every call with `why` on its error output.
+        fn failing(&self, binary: &str, why: &str) {
+            let path = self.bin.join(binary);
+            fs::write(
+                &path,
+                format!("#!/bin/sh\ncat >/dev/null\necho '{why}' >&2\nexit 1\n"),
+            )
+            .expect("failing CLI");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+    }
+
+    /// The round-1 thread of [`Setup::contested`]: the item, its fix, and
+    /// the owner's reason from the triage.
+    const THREAD_1: &str =
+        "## 1. wrong\nfix 1a (codex-1): check it\n> owner, triage: line 1 checks it already\n";
+
+    /// #9186 acceptance 1: the thread is posted, the owner votes before any
+    /// call (a call before is refused), both reviewers vote in their calls,
+    /// `settle` decides after the first round, and the `discuss` and
+    /// `settled` lines are logged.
+    #[test]
+    fn one_contested_item_settles_in_its_first_round() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let pr = setup.prs[0].clone();
+            setup.contested();
+            assert_eq!(
+                setup.settle().expect("settle").last().map(String::as_str),
+                Some("due discuss 1")
+            );
+            setup.step_file("discuss-1-1.md", THREAD_1);
+            assert_eq!(
+                setup.round_post("discuss-1-1.md"),
+                [format!("posted {pr} discuss-1-1.md")]
+            );
+            let (codex, cursor) = (setup.clone(), setup.clone());
+            let early = ReviewCliArgs {
+                thread: Some(setup.dir().join("discuss-1-1.md")),
+                ..setup.args(&codex, "discuss", "1-1")
+            };
+            let error = setup.call(&early).expect_err("the owner votes first");
+            assert!(error.contains("the owner votes first"), "{error}");
+            assert!(!setup.started(), "no CLI started");
+
+            let heads = setup.heads_line();
+            setup.step_file(
+                "vote-1-1-owner.md",
+                &format!("{heads}\n## 1. keep: line 1 reads no input\nseverity: blocking\n"),
+            );
+            setup.round_post("vote-1-1-owner.md");
+            let mut codex_vote = ReviewCliArgs {
+                post: Some(pr.clone()),
+                ..early
+            };
+            codex_vote.clone = Some(codex);
+            let outcome = setup.outcome(&codex_vote);
+            assert_eq!(
+                last(&outcome),
+                "wrote vote-1-1-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            setup.fake_cursor(&format!(
+                "{heads}\n## 1. drop: line 1 checks it\nseverity: not blocking\nkeep: 0   drop: 1   amend: 0"
+            ));
+            let cursor_vote = ReviewCliArgs {
+                cli: Some("cursor".to_owned()),
+                clone: Some(cursor),
+                ..codex_vote
+            };
+            let outcome = setup.outcome(&cursor_vote);
+            assert_eq!(
+                last(&outcome),
+                "wrote vote-1-1-cursor.md",
+                "{:?}",
+                outcome.lines
+            );
+            for file in [
+                "discuss-1-1.md",
+                "vote-1-1-owner.md",
+                "vote-1-1-codex.md",
+                "vote-1-1-cursor.md",
+            ] {
+                assert_eq!(setup.on_pr(&pr, file), 1, "{file}");
+            }
+
+            let settled = setup.settle().expect("settle");
+            assert_eq!(
+                settled,
+                [
+                    "item\t1\tfix\t1a\tblocking\tagreed 1",
+                    "settled accepted 0 agreed 1 majority 0 tie 0 dropped 0 open 0",
+                    "due compile"
+                ]
+            );
+            setup.log("discuss", "1-1 parties owner,codex,cursor");
+            assert_eq!(setup.last_log(), "discuss: 1-1 parties owner,codex,cursor");
+            setup.log("settled", &settled[1]);
+            assert_eq!(setup.last_log(), format!("settled: {}", settled[1]));
+        }
+    }
+
+    /// #9186 acceptances 2, 3 and 4: a reviewer failing twice is no party,
+    /// its `none:` file posted and never overwritten by a later ballot; the
+    /// split item goes to a second round whose thread lists the first
+    /// round's `amend new` as `1.1.codex` and quotes each ballot; an amend
+    /// the votes cannot name fails for a retry, which writes the vote.
+    #[test]
+    #[allow(clippy::too_many_lines)] // Both rounds of one split item stay one scenario.
+    fn a_split_item_goes_to_a_second_round() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let pr = setup.prs[0].clone();
+            setup.contested();
+            setup.step_file("discuss-1-1.md", THREAD_1);
+            setup.round_post("discuss-1-1.md");
+            let heads = setup.heads_line();
+            setup.step_file(
+                "vote-1-1-owner.md",
+                "## 1. keep: line 1 reads no input\nseverity: blocking\n",
+            );
+            let (codex, cursor) = (setup.clone(), setup.clone());
+            setup.answer(&format!(
+                "{heads}\n## 1. amend new: narrower\nseverity: not blocking\nfix: check only the first line\nkeep: 0   drop: 0   amend: 1"
+            ));
+            let outcome = setup.vote_call(&codex, "codex", "1-1", "1");
+            assert_eq!(
+                last(&outcome),
+                "wrote vote-1-1-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            setup.failing("cursor", "cursor: service down");
+            for attempt in ["1", "2"] {
+                let outcome = setup.vote_call(&cursor, "cursor", "1-1", attempt);
+                assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+                assert!(last(&outcome).starts_with("failed "), "{:?}", outcome.lines);
+            }
+            let none = "none: cursor failed twice: exit 1: cursor: service down\n";
+            setup.step_file("vote-1-1-cursor.md", none);
+            assert_eq!(
+                setup.round_post("vote-1-1-cursor.md"),
+                [format!("posted {pr} vote-1-1-cursor.md")]
+            );
+            setup.own_comment(
+                &pr,
+                "vote-1-1-cursor.md",
+                &format!("{heads}\n## 1. drop: late\nseverity: not blocking\n"),
+            );
+            let fetched = lines(round_fetch(&RoundFetchArgs {
+                run: setup.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: vec![pr],
+            }));
+            assert!(
+                fetched.contains(&"kept vote-1-1-cursor.md".to_owned()),
+                "{fetched:?}"
+            );
+            setup.fake_cursor(&format!(
+                "{heads}\n## 1. drop: late\nseverity: not blocking\nkeep: 0   drop: 1   amend: 0"
+            ));
+            let outcome = setup.vote_call(&cursor, "cursor", "1-1", "2");
+            assert_eq!(
+                last(&outcome),
+                "kept vote-1-1-cursor.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(read(&setup.dir(), "vote-1-1-cursor.md"), none);
+            assert_eq!(
+                setup.settle().expect("settle"),
+                [
+                    "item\t1\topen\t-\t-\topen",
+                    "settled accepted 0 agreed 0 majority 0 tie 0 dropped 0 open 1",
+                    "due discuss 2"
+                ]
+            );
+
+            setup.step_file(
+                "discuss-1-2.md",
+                "## 1. wrong\nfix 1a (codex-1): check it\nfix 1.1.codex (codex): check only the first line\n> owner, round 1: keep: line 1 reads no input; severity: blocking\n> codex, round 1: amend new: narrower; severity: not blocking; fix: check only the first line\n> cursor, round 1: none: cursor failed twice\n",
+            );
+            setup.round_post("discuss-1-2.md");
+            setup.step_file(
+                "vote-1-2-owner.md",
+                "## 1. keep: line 1 reads no input\nseverity: blocking\n",
+            );
+            setup.answer(&format!(
+                "{heads}\n## 1. amend 1.1.cursor: theirs\nseverity: not blocking\nkeep: 0   drop: 0   amend: 1"
+            ));
+            let outcome = setup.vote_call(&codex, "codex", "1-2", "1");
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(last(&outcome).contains("1.1.cursor"), "{:?}", outcome.lines);
+            setup.answer(&format!(
+                "{heads}\n## 1. amend 1.1.codex: still narrower\nseverity: not blocking\nkeep: 0   drop: 0   amend: 1"
+            ));
+            let outcome = setup.vote_call(&codex, "codex", "1-2", "2");
+            assert_eq!(
+                last(&outcome),
+                "wrote vote-1-2-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            setup.fake_cursor(&format!(
+                "{heads}\n## 1. keep: line 1 reads no input\nseverity: blocking\nkeep: 1   drop: 0   amend: 0"
+            ));
+            let outcome = setup.vote_call(&cursor, "cursor", "1-2", "1");
+            assert_eq!(
+                last(&outcome),
+                "wrote vote-1-2-cursor.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                setup.settle().expect("settle"),
+                [
+                    "item\t1\tfix\t1.1.codex\tblocking\tagreed 2",
+                    "settled accepted 0 agreed 1 majority 0 tie 0 dropped 0 open 0",
+                    "due compile"
+                ]
+            );
+        }
+    }
+
+    /// #9186 acceptance 5: with every reviewer `none:`, `settle` calls for
+    /// the Opus stand-in, whose ballots count; with its file `none:` too,
+    /// the open item settles fix, and an outage file posted on the PR names
+    /// the item and why each call failed.
+    #[test]
+    fn a_round_no_reviewer_votes_in_gets_the_opus_stand_in() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let pr = setup.prs[0].clone();
+            setup.contested();
+            setup.step_file("discuss-1-1.md", THREAD_1);
+            setup.step_file(
+                "vote-1-1-owner.md",
+                "## 1. keep: line 1 reads no input\nseverity: blocking\n",
+            );
+            setup.step_file("vote-1-1-codex.md", "none: codex timed out twice\n");
+            setup.step_file("vote-1-1-cursor.md", "none: cursor not logged in\n");
+            let due = setup.settle().expect("settle");
+            assert_eq!(
+                due,
+                [
+                    "item\t1\topen\t-\t-\topen",
+                    "outage 1 opus due",
+                    "settled accepted 0 agreed 0 majority 0 tie 0 dropped 0 open 1",
+                    "due discuss 1"
+                ]
+            );
+
+            let heads = setup.heads_line();
+            let opus = setup.clone();
+            setup.fake_claude(
+                OPUS,
+                &format!("{heads}\n## 1. keep: it reads no input\nseverity: blocking\nkeep: 1   drop: 0   amend: 0"),
+            );
+            let outcome = setup.vote_call(&opus, "opus", "1-1", "1");
+            assert_eq!(
+                last(&outcome),
+                "wrote vote-1-1-opus.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                setup.settle().expect("settle"),
+                [
+                    "item\t1\tfix\t1a\tblocking\tagreed 1",
+                    "outage 1 opus voted",
+                    "settled accepted 0 agreed 1 majority 0 tie 0 dropped 0 open 0",
+                    "due compile"
+                ]
+            );
+
+            fs::remove_file(setup.dir().join("vote-1-1-opus.md")).expect("rewind");
+            setup.claude_script("echo 'API Error: 500 Internal server error' >&2\nexit 1\n");
+            for attempt in ["1", "2"] {
+                let outcome = setup.vote_call(&opus, "opus", "1-1", attempt);
+                assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            }
+            setup.step_file(
+                "vote-1-1-opus.md",
+                "none: opus failed twice: API Error: 500\n",
+            );
+            assert_eq!(
+                setup.settle().expect("settle"),
+                [
+                    "item\t1\tfix\t1a\tblocking\ttie",
+                    "outage 1 fix",
+                    "settled accepted 0 agreed 0 majority 0 tie 1 dropped 0 open 0",
+                    "due compile"
+                ]
+            );
+            setup.step_file(
+                "outage-1-1.md",
+                "outage 1 fix\nitems: 1\ncodex: codex timed out twice\ncursor: cursor not logged in\nopus: opus failed twice: API Error: 500\n",
+            );
+            assert_eq!(
+                setup.round_post("outage-1-1.md"),
+                [format!("posted {pr} outage-1-1.md")]
+            );
+            let body = setup
+                .bodies(&pr)
+                .into_iter()
+                .find(|body| body.contains("outage-1-1.md"))
+                .expect("the outage comment");
+            assert!(
+                body.contains("Panel outage in discussion 1 of round 1")
+                    && body.contains("items: 1")
+                    && body.contains("opus: opus failed twice"),
+                "{body}"
+            );
+        }
+    }
+
+    /// #9186 acceptances 7 and 8: with Codex and Cursor each failing after
+    /// its retry, Opus reviews an easy step, and the `review` line names it
+    /// once for each CLI; with all three failing nothing is reviewed or
+    /// settled (the `stuck no-reviewer` hand-back is `handback_v2`'s case).
+    #[test]
+    fn opus_reviews_an_easy_step_when_codex_and_cursor_are_out() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            setup.log("risk", "easy one line in one file");
+            assert_eq!(
+                lines(steps::panel(&PanelArgs {
+                    run: setup.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    add: Vec::new(),
+                })),
+                ["panel codex cursor"]
+            );
+            let clone = setup.clone();
+            setup.failing("codex", "codex: service down");
+            setup.failing("cursor", "cursor: service down");
+            for cli in ["codex", "cursor"] {
+                for attempt in ["1", "2"] {
+                    let args = ReviewCliArgs {
+                        cli: Some(cli.to_owned()),
+                        attempt: Some(attempt.to_owned()),
+                        ..setup.args(&clone, "review", "1")
+                    };
+                    let outcome = setup.outcome(&args);
+                    assert_eq!(outcome.code, 2, "{cli}: {:?}", outcome.lines);
+                }
+            }
+            setup.fake_claude(
+                OPUS,
+                &format!(
+                    "{}\nresult: none\nblocking: 0   not blocking: 0",
+                    setup.heads_line()
+                ),
+            );
+            let opus = ReviewCliArgs {
+                cli: Some("opus".to_owned()),
+                ..setup.args(&clone, "review", "1")
+            };
+            let outcome = setup.outcome(&opus);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-1-opus.md",
+                "{:?}",
+                outcome.lines
+            );
+            let line = "1 ran opus for codex,opus for cursor failed codex,cursor";
+            setup.log("review", line);
+            assert_eq!(setup.last_log(), format!("review: {line}"));
+
+            setup.claude_script("echo 'API Error: 500 Internal server error' >&2\nexit 1\n");
+            for cli in ["codex", "cursor", "opus"] {
+                for attempt in ["1", "2"] {
+                    let args = ReviewCliArgs {
+                        cli: Some(cli.to_owned()),
+                        attempt: Some(attempt.to_owned()),
+                        ..setup.args(&clone, "review", "2")
+                    };
+                    let outcome = setup.outcome(&args);
+                    assert_eq!(outcome.code, 2, "{cli}: {:?}", outcome.lines);
+                }
+            }
+            let written: Vec<String> = fs::read_dir(setup.dir())
+                .expect("dir")
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("findings-2"))
+                .collect();
+            assert!(written.is_empty(), "{written:?}");
+            assert!(
+                steps::settle(&SettleArgs {
+                    dir: setup.dir(),
+                    round: 2
+                })
+                .is_err()
+            );
         }
     }
 

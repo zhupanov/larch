@@ -1606,6 +1606,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "settle",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-checks",
+        "implement-epic",
+        "checks",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-clone",
         "implement-epic",
         "clone",

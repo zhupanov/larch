@@ -45,6 +45,9 @@ mod answers_check_tests {
             later: Some(counts[2]),
             findings: Some(file(world, "findings-2.md", FINDINGS)),
             decisions: None,
+            blocking: None,
+            not_blocking: None,
+            only: None,
         }
     }
 
@@ -138,6 +141,9 @@ mod answers_check_tests {
                 later: None,
                 findings: None,
                 decisions: None,
+                blocking: None,
+                not_blocking: None,
+                only: None,
             };
             assert_eq!(lines(check_worker(&v58)), vec!["ok"]);
             let protocol_two_form = CheckWorkerArgs {
@@ -153,6 +159,9 @@ mod answers_check_tests {
                 later: Some(0),
                 findings: Some(write("findings-2.md", FINDINGS)),
                 decisions: None,
+                blocking: None,
+                not_blocking: None,
+                only: None,
             };
             assert!(check_worker(&protocol_two_form).is_err());
             // #9302: an empty findings file is no review; one with its
@@ -170,6 +179,9 @@ mod answers_check_tests {
                 later: None,
                 findings: None,
                 decisions: None,
+                blocking: None,
+                not_blocking: None,
+                only: None,
             };
             let empty = check_worker(&findings("")).expect_err("an empty file is refused");
             assert!(empty.contains("no `heads:` line"), "{empty}");
@@ -200,6 +212,9 @@ mod answers_check_tests {
             later: None,
             findings: None,
             decisions: None,
+            blocking: None,
+            not_blocking: None,
+            only: None,
         };
         assert_eq!(lines(check_worker(&empty)), vec!["ok"]);
     }

@@ -115,6 +115,30 @@ mod timeline_tests {
         }
     }
 
+    /// #9186 acceptance 8: a review Opus ran alone, standing in for each
+    /// failed CLI, names it once per CLI and parses back seat by seat.
+    #[test]
+    fn a_review_outage_line_parses_back_with_each_stand_in() {
+        let text = "1 ran opus for codex,opus for cursor failed codex,cursor";
+        let Text::Review(review) = round_trip("review", text) else {
+            panic!("{text}: not a review");
+        };
+        let seat = |cli, stands_for| Seat { cli, stands_for };
+        assert_eq!(review.round, 1);
+        assert_eq!(
+            review.ran,
+            [
+                seat(Cli::Opus, Some(Cli::Codex)),
+                seat(Cli::Opus, Some(Cli::Cursor))
+            ]
+        );
+        assert_eq!(
+            review.failed,
+            [seat(Cli::Codex, None), seat(Cli::Cursor, None)]
+        );
+        assert_eq!(check(2, "review", text), Ok(Some(Text::Review(review))));
+    }
+
     /// `ci-wait` prints `-` seconds when the forge reports no duration, and a
     /// `pipeline` line copies that first line.
     #[test]
