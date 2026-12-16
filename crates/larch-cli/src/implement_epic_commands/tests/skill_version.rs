@@ -297,6 +297,7 @@ mod skill_version_tests {
                 epic,
                 root,
                 workdir,
+                limit: None,
             },
             None,
             &|| Ok(scratch.join("driver.jsonl")),

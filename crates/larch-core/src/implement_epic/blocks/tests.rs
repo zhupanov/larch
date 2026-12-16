@@ -67,6 +67,7 @@ mod blocks_tests {
             found: Vec::new(),
             moved: Vec::new(),
             no_skill_steps: true,
+            limit: None,
         };
         let rendered = render_state(&state);
         assert!(rendered.starts_with("Skill steps: none\n\n```state.tsv\n"));
