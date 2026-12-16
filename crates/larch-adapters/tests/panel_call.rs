@@ -625,20 +625,22 @@ fn a_cli_that_cannot_start_fails_and_keeps_its_session() {
     assert!(reason.contains("spawn") && !reason.contains("signal"), "{reason}");
 }
 
-/// Acceptance 10: a resumed ask-mode chat keeps its history. Runs against
-/// the installed Cursor under the operator's own login, and is skipped,
-/// saying so, where Cursor or its login is missing.
+/// Acceptance 10: a resumed ask-mode chat keeps its history. A live-smoke
+/// test against the installed Cursor under the operator's own login: ignored
+/// by default, it runs only with `LARCH_LIVE_CURSOR=1`, and once opted in it
+/// fails where Cursor or its login is missing.
 #[test]
+#[ignore = "requires LARCH_LIVE_CURSOR=1, an installed cursor and its login"]
 fn installed_cursor_ask_mode_resume_keeps_history() {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    if !std::env::split_paths(&path).any(|dir| dir.join("cursor").is_file()) {
-        eprintln!("skipped: cursor is not installed");
+    if std::env::var("LARCH_LIVE_CURSOR").as_deref() != Ok("1") {
         return;
     }
-    let Some(home) = std::env::var_os("HOME") else {
-        eprintln!("skipped: HOME is not set");
-        return;
-    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    assert!(
+        std::env::split_paths(&path).any(|dir| dir.join("cursor").is_file()),
+        "cursor is not installed on PATH"
+    );
+    let home = std::env::var_os("HOME").expect("HOME is set");
     let temp = tempfile::tempdir().expect("temp");
     let dir = temp.path().canonicalize().expect("canonical");
     // The operator's own Cursor login and configuration: under a private
@@ -690,10 +692,11 @@ fn installed_cursor_ask_mode_resume_keeps_history() {
         None,
         "first",
     );
-    if first.outcome == Outcome::NotLoggedIn {
-        eprintln!("skipped: cursor is not logged in");
-        return;
-    }
+    assert_ne!(
+        first.outcome,
+        Outcome::NotLoggedIn,
+        "cursor is not logged in: {first:?}"
+    );
     assert_eq!(first.outcome, Outcome::Answered, "{first:?}");
     let chat = VendorSessionHandle::create("cursor", first.session_id.as_deref().expect("chat"))
         .expect("chat handle");
