@@ -6,8 +6,8 @@
 //! while in progress, `[DONE]` once closed as completed.
 
 use super::{
-    GitHubEpicForge, IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService,
-    collect_bounded_response,
+    BodyError, GitHubEpicForge, IssueMutationOwner, LiveMutationRequest, OctocrabGitHubService,
+    collect_capped_response,
 };
 use larch_core::{
     DONE_PREFIX, GitHubActionsError, GitHubActionsErrorKind, GitHubCloseReason,
@@ -687,7 +687,8 @@ impl<'a> GitHubRunForge<'a> {
             .ok_or_else(|| failure(FailureKind::Other, "response too large"))
     }
 
-    /// [`Self::exchange`], with `None` for an answer past the response cap.
+    /// [`Self::exchange`], with `None` for an answer past the response cap. A
+    /// body that cannot be read is a failure that names the route.
     async fn exchange_capped(
         &self,
         method: Method,
@@ -706,8 +707,13 @@ impl<'a> GitHubRunForge<'a> {
             }
             .map_err(|error| error.to_string())?;
             let status = response.status().as_u16();
-            let bytes = collect_bounded_response(response, limit).await.ok();
-            Ok::<_, String>(bytes.map(|bytes| (status, bytes)))
+            match collect_capped_response(response, limit).await {
+                Ok(bytes) => Ok(Some((status, bytes))),
+                Err(BodyError::TooLarge) => Ok(None),
+                Err(BodyError::Read) => {
+                    Err(format!("{route}: the response body could not be read"))
+                }
+            }
         };
         let Some((status, bytes)) = self
             .service
