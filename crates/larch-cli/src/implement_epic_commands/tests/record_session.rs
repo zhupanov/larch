@@ -9,12 +9,13 @@ mod record_session_tests {
     };
     use larch_core::implement_epic::{
         bindings::Binding,
-        blocks::{comment_marker, compose_comments},
+        blocks::{self, DurableState, comment_marker, compose_comments},
         cost::{
-            AgentRow, CheckpointLine, Driver, SESSION_HEADER, Skills, StepFigures, render_agents,
-            render_checkpoints, render_session,
+            AGENTS_HEADER, AgentRow, CheckpointLine, Driver, SESSION_HEADER, Skills, StepFigures,
+            render_agents, render_checkpoints, render_session,
         },
         forge::{Comment, ForgeKind},
+        table::{StateTable, Step, StepKind},
     };
     use serde_json::json;
     use std::{collections::BTreeSet, fs, path::PathBuf};
@@ -330,6 +331,100 @@ mod record_session_tests {
                 Some("48.2000"),
                 "{costs}"
             );
+        }
+    }
+
+    /// #9184: with `--key` and no run directory, a step's agent stays the
+    /// step's by the state table the run kept in the epic: step `q6`'s
+    /// reviewer `q6 review` is charged to `q6`, a `q6 rewrite` to `@q6`.
+    #[test]
+    fn a_key_keeps_a_steps_agent_by_the_epics_state_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let epic = n.epic;
+            let (world, transcript) = world(kind, "claude-haiku-5-5");
+            let state = DurableState {
+                table: StateTable::new(vec![Step::new(
+                    "q6",
+                    StepKind::Issue,
+                    Some(&format!("{}#2", n.app)),
+                )]),
+                ..DurableState::default()
+            };
+            let content = blocks::render_state_for(&state, 2);
+            world.forge.state().issues.get_mut(epic).expect("epic").body =
+                blocks::write_block("Plan.\n", "state", Some(&content)).expect("body");
+            let subagents = transcript.with_extension("").join("subagents");
+            let call = json!({
+                "type": "assistant",
+                "message": {"content": [{"type": "tool_use", "name": "Agent", "id": "t-work"}]}
+            });
+            let session = subagents.join("agent-a1.jsonl");
+            let text = fs::read_to_string(&session).expect("session") + &format!("{call}\n");
+            fs::write(&session, text).expect("the session's Agent call");
+            for (id, description) in [("r1", "q6 review"), ("w1", "q6 rewrite")] {
+                let request = json!({
+                    "type": "assistant",
+                    "timestamp": "2026-01-01T00:05:00Z",
+                    "message": {
+                        "id": format!("m-{id}"),
+                        "model": "claude-haiku-5-5",
+                        "content": [],
+                        "usage": {"input_tokens": 0, "output_tokens": 10},
+                    },
+                });
+                fs::write(
+                    subagents.join(format!("agent-{id}.jsonl")),
+                    format!("{request}\n"),
+                )
+                .expect("agent");
+                fs::write(
+                    subagents.join(format!("agent-{id}.meta.json")),
+                    json!({"description": description, "toolUseId": "t-work"}).to_string(),
+                )
+                .expect("meta");
+            }
+            write_binding(&Binding {
+                epic: epic.to_owned(),
+                loop_dir: world.scratch().join("loop").display().to_string(),
+                session: KEY.to_owned(),
+                number: 1,
+                transcript: transcript.display().to_string(),
+                transcript_id: ID.to_owned(),
+                loop_id: None,
+                launched: None,
+                agents: Vec::new(),
+            })
+            .expect("binding");
+            lines(record_session(&args(epic, None, Some(KEY))));
+            let costs = marked(&world, epic, "costs", KEY);
+            assert_eq!(costs.len(), 1);
+            let column = |name: &str| {
+                AGENTS_HEADER
+                    .split('\t')
+                    .position(|column| column == name)
+                    .expect("a column")
+            };
+            let charged: Vec<(String, String, String)> = costs[0]
+                .body
+                .lines()
+                .map(|line| line.split('\t').collect::<Vec<_>>())
+                .filter(|cells| cells.len() == AGENTS_HEADER.split('\t').count())
+                .map(|cells| {
+                    (
+                        cells[column("item")].to_owned(),
+                        cells[column("role")].to_owned(),
+                        cells[column("description")].to_owned(),
+                    )
+                })
+                .collect();
+            for (item, role, description) in [
+                ("q6", "review", "q6 review"),
+                ("@q6", "rewrite", "q6 rewrite"),
+            ] {
+                let row = (item.to_owned(), role.to_owned(), description.to_owned());
+                assert!(charged.contains(&row), "{description}: {charged:?}");
+            }
         }
     }
 
