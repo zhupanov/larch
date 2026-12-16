@@ -728,6 +728,7 @@ mod gating_tests {
             .run
             .save_table(&StateTable::new(vec![step]))
             .expect("table");
+        super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), HEAD);
         // The landing reads the PR clean twice, then its CI wait reads a
         // conflict.
         reads(
@@ -773,6 +774,7 @@ mod gating_tests {
             .run
             .save_table(&StateTable::new(vec![step]))
             .expect("table");
+        super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), HEAD);
         let lines = block_on(land(
             world.dyn_forge(),
             &world.pace,

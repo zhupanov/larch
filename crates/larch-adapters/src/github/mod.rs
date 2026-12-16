@@ -41,7 +41,7 @@ pub use run_forge::GitHubRunForge;
 use crate::forge::refuse_unported_forge;
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, HeaderName};
-use http_body_util::{BodyExt, Limited};
+use http_body_util::{BodyExt, LengthLimitError, Limited};
 use jiff::Timestamp;
 use larch_core::{
     ExternalProcessRunner, GitHubToken, GitHubTransportPolicy, ProcessCancellation,
@@ -507,6 +507,24 @@ pub(crate) async fn collect_bounded_response(
     response: GitHubRawResponse,
     cap: usize,
 ) -> Result<Vec<u8>, ()> {
+    collect_capped_response(response, cap).await.map_err(|_| ())
+}
+
+/// Why a capped GitHub response body could not be collected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BodyError {
+    /// The body passes the cap.
+    TooLarge,
+    /// The body could not be read.
+    Read,
+}
+
+/// [`collect_bounded_response`], telling a body past the cap apart from one
+/// that could not be read.
+pub(crate) async fn collect_capped_response(
+    response: GitHubRawResponse,
+    cap: usize,
+) -> Result<Vec<u8>, BodyError> {
     if response
         .headers()
         .get(CONTENT_LENGTH)
@@ -514,13 +532,22 @@ pub(crate) async fn collect_bounded_response(
         .and_then(|value| value.parse::<usize>().ok())
         .is_some_and(|length| length > cap)
     {
-        return Err(());
+        return Err(BodyError::TooLarge);
     }
     Limited::new(response.into_body(), cap)
         .collect()
         .await
         .map(|body| body.to_bytes().to_vec())
-        .map_err(|_| ())
+        .map_err(|error| body_error(error.as_ref()))
+}
+
+/// A body past the cap when `error` is the cap's own error, else a read fault.
+fn body_error(error: &(dyn Error + Send + Sync + 'static)) -> BodyError {
+    if error.is::<LengthLimitError>() {
+        BodyError::TooLarge
+    } else {
+        BodyError::Read
+    }
 }
 
 #[cfg(test)]
@@ -528,6 +555,19 @@ mod tests {
     use super::*;
     use crate::runtime::{Cancellation, LarchRuntime};
     use larch_core::{GitHubResponseLimits, GitHubService};
+
+    #[test]
+    fn only_the_caps_own_error_counts_as_a_body_past_the_cap() {
+        let runtime = LarchRuntime::new().expect("runtime");
+        let error = runtime
+            .block_on(
+                Limited::new(http_body_util::Full::new(Bytes::from_static(b"12345")), 2).collect(),
+            )
+            .expect_err("the body passes the cap");
+        assert_eq!(body_error(error.as_ref()), BodyError::TooLarge);
+        let reset: Box<dyn Error + Send + Sync> = "connection reset".into();
+        assert_eq!(body_error(reset.as_ref()), BodyError::Read);
+    }
 
     fn configured_service(runtime: &LarchRuntime) -> OctocrabGitHubService {
         runtime.block_on(async {

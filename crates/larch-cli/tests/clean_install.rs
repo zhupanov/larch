@@ -1616,6 +1616,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "decide",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-reviewed",
+        "implement-epic",
+        "reviewed",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-clone",
         "implement-epic",
         "clone",
@@ -1659,6 +1664,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "clean-install-implement-epic-table",
         "implement-epic",
         "table",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-work-round",
+        "implement-epic",
+        "work-round",
     ),
     CleanInstallCase::new(
         "clean-install-implement-epic-post-merge",

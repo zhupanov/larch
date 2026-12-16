@@ -214,6 +214,24 @@ mod cli_cost_tests {
         assert!(!is_cli_role("own-codex"));
     }
 
+    /// A work outside steps (#9184) keeps its rows under item `@<qref>`; any
+    /// other name that is no step's is still refused.
+    #[test]
+    fn a_work_row_is_charged_to_its_work() {
+        let rows =
+            parse_usage("u", &file(&[row(&[("step", "@q6"), ("round", "2")])])).expect("parses");
+        assert_eq!(rows[0].key(), "cli:@q6:review:2:codex:1:ok");
+        assert_eq!(rows[0].description(), "@q6 review 2 codex");
+        let priced = price_usage(&rows, &shipped()).expect("priced");
+        assert_eq!(priced[0].item, "@q6");
+        for bad in ["@s1", "@q06", "@"] {
+            assert!(
+                parse_usage("u", &file(&[row(&[("step", bad)])])).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
     /// Acceptance 5: a `cli:` row fills every column of the agents table.
     #[test]
     fn a_cli_row_renders_every_column_of_the_agents_table() {

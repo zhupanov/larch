@@ -118,7 +118,8 @@ pub(super) async fn comments_of(
     Ok(comments)
 }
 
-fn read_carried(dir: &Path) -> Vec<String> {
+/// The names the continuation carried into `dir` and no fetch replaced.
+pub(super) fn read_carried(dir: &Path) -> Vec<String> {
     fs::read_to_string(dir.join(CARRIED))
         .unwrap_or_default()
         .lines()
@@ -126,6 +127,20 @@ fn read_carried(dir: &Path) -> Vec<String> {
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// Whether the `reviewed` gate counts a file of this name once trusted: a
+/// protocol-2 round file or a session file.
+pub(super) fn is_counted(name: &str) -> bool {
+    rounds::is_round_file_name(name)
+        && (rounds::round_of_any(name).is_some() || name.starts_with("session-"))
+}
+
+/// Whether the continuation carried into `dir` a file the gate counts and no
+/// fetch replaced it: only then has a fetch something to replace. Carried
+/// hand-backs, logs and other files never count, so they ask for no fetch.
+pub(super) fn carries_counted(dir: &Path) -> bool {
+    read_carried(dir).iter().any(|name| is_counted(name))
 }
 
 /// Rule 6: write each chosen file the directory lacks, replace a carried
@@ -171,6 +186,18 @@ async fn fetch(forge: &dyn RunForge, context: &Context) -> Result<Vec<String>, S
     }
     lines.extend(results);
     Ok(lines)
+}
+
+/// Fetch `step`'s round files from the state's PRs of the step and `prs`,
+/// as `round-fetch` does: its lines, `skipped` ones first.
+pub(super) async fn fetch_step(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    prs: &[String],
+) -> Result<Vec<String>, String> {
+    let context = Context::new(run, step, prs)?;
+    fetch(forge, &context).await
 }
 
 /// Reserve the next round by creating `round-<n>` exclusively, under the

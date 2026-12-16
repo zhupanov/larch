@@ -823,9 +823,21 @@ jobs:
           dpkg-query --show --showformat='${binary:Package}\t${Version}\t${Status}\n' \
             | awk -F '\t' '$3 == "install ok installed" { print $1 "\t" $2 }' \
             | LC_ALL=C sort -u > "$package_before"
-          sudo apt-get update
+          # LCOV comes from the Ubuntu archive alone. Refresh only that source,
+          # so an outage in a third-party repo on the runner image (such as
+          # packages.microsoft.com) cannot fail this job.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          no_source_parts="$RUNNER_TEMP/lcov-apt-no-source-parts"
+          test -f "$ubuntu_sources"
+          mkdir -p "$no_source_parts"
+          ubuntu_only=(
+            -o Dir::Etc::sourcelist="$ubuntu_sources"
+            -o Dir::Etc::sourceparts="$no_source_parts"
+          )
+          sudo apt-get "${ubuntu_only[@]}" update
           sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
-            apt-get install --yes --no-install-recommends "lcov=$LCOV_PACKAGE_VERSION"
+            apt-get "${ubuntu_only[@]}" install --yes --no-install-recommends \
+            "lcov=$LCOV_PACKAGE_VERSION"
           test "$(dpkg-query --show --showformat='${Version}' lcov)" = "$LCOV_PACKAGE_VERSION"
           dpkg-query --show --showformat='${binary:Package}\t${Version}\t${Status}\n' \
             | awk -F '\t' '$3 == "install ok installed" { print $1 "\t" $2 }' \

@@ -146,6 +146,7 @@ mod record_once_tests {
     fn write(world: &World, step: &str, text: &str) {
         let path = dir(world, step).join("handback.md");
         fs::write(&path, text).expect("handback");
+        super::super::reviewed_for(&dir(world, step), text);
         fs::File::options()
             .write(true)
             .open(&path)

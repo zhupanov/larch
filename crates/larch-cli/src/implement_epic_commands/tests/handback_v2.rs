@@ -136,6 +136,7 @@ mod handback_v2_tests {
     fn record(world: &World, step: &str, text: &str) -> Result<Outcome, String> {
         let dir = world.run.step_dir(step).expect("dir");
         std::fs::write(dir.join("handback.md"), text).expect("handback");
+        super::super::reviewed_for(&dir, text);
         steps::record(&StepOnlyArgs {
             run: world.run.dir.clone(),
             step: step.to_owned(),
@@ -595,6 +596,7 @@ mod handback_v2_tests {
             let brief = lines(steps::brief(&BriefArgs {
                 run: run.dir.clone(),
                 step: "s2".to_owned(),
+                work: None,
                 role: "owner".to_owned(),
                 template,
                 why: Some("other".to_owned()),

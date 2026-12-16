@@ -166,6 +166,67 @@ mod cost_table_tests {
         );
     }
 
+    /// Work outside steps (#9184) gets its own row, `@<qref>`, after the
+    /// steps, its agents and its CLI calls together; it is no step's and
+    /// no shared cost.
+    #[test]
+    fn a_work_outside_steps_is_its_own_item() {
+        let key = "K";
+        let rows = vec![
+            row("K.1", "s1", "own", 30_000, &[]),
+            row("K.2", "@q6", "review", 12_000, &[]),
+            row(
+                "cli:@q6:review:1:codex:1:ok",
+                "@q6",
+                "review-codex",
+                3_000,
+                &[("input", "2000"), ("cache_read", "0"), ("output", "1000")],
+            ),
+            row("K.3", "-", "other", 1_000, &[]),
+        ];
+        let inputs = Inputs {
+            own: key.to_owned(),
+            sessions: vec![Charged {
+                key: key.to_owned(),
+                rows,
+                ..Charged::default()
+            }],
+            started: vec!["s1".to_owned()],
+            steps: vec![step("s1", Some(100)), step("q6", None)],
+            ..Inputs::default()
+        };
+        let lines = render(&inputs);
+        let cells = |label: &str| -> Vec<String> {
+            lines
+                .iter()
+                .find(|line| line.starts_with(&format!("{label}  ")))
+                .expect(label)
+                .split("  ")
+                .filter(|cell| !cell.is_empty())
+                .map(|cell| cell.trim().to_owned())
+                .collect()
+        };
+        let work = cells("@q6");
+        assert_eq!(
+            work[..6],
+            ["@q6", "-", "-", "work", "-", "1.50"],
+            "{work:?}"
+        );
+        assert_eq!(work.last().map(String::as_str), Some("-"));
+        assert_eq!(work[work.len() - 2], "2/0/1");
+        // The step named q6 is not charged the work's cost.
+        assert!(
+            !lines.iter().any(|line| line.starts_with("q6  ")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            cells("shared: charged to no step"),
+            ["shared: charged to no step", "0.10"]
+        );
+        // The mean is the steps' alone: s1's 3.00.
+        assert_eq!(cells("mean")[2], "3.00");
+    }
+
     /// Whole-transcript loop rows fold by transcript: the same `first`, and
     /// the same `first_id` when both rows have one. Interval rows sum.
     #[test]

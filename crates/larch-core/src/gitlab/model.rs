@@ -621,6 +621,10 @@ pub struct GitLabCompare {
     /// The comparison timed out and its diffs are partial.
     #[serde(default)]
     pub compare_timeout: bool,
+    /// The commits of `to` not in its merge base with `from`; absent when
+    /// GitLab sent no list.
+    #[serde(default)]
+    pub commits: Option<Vec<GitLabCommit>>,
 }
 
 /// `GET projects/:id/repository/files/:path?ref=`.

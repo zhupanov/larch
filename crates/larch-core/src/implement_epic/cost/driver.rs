@@ -323,7 +323,7 @@ pub fn interval(
         tool_use: None,
         transcript: String::new(),
     };
-    let mut row = super::row(&file, &transcript, pricing)?;
+    let mut row = super::row(&file, &transcript, pricing, &[])?;
     "-".clone_into(&mut row.item);
     ROLE.clone_into(&mut row.role);
     Ok(Interval {

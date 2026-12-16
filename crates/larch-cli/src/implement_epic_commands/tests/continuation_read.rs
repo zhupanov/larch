@@ -6,6 +6,7 @@ mod continuation_read_tests {
     use crate::implement_epic_commands::{
         Run, StartRunArgs, carrying,
         checkpoint::{checkpoint, start_run},
+        steps::check_continuation_for,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -61,6 +62,75 @@ mod continuation_read_tests {
         format!(
             "step: s3\nverdict: agreed\nmr: acme/tools#30\nhead: {HEAD}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
         )
+    }
+
+    /// A work outside steps (#9184) is carried into a new run, which has no
+    /// directory of it yet; its run's calls and their counts are not.
+    #[test]
+    fn carries_a_works_directory_into_a_new_run() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let r1 = run_dir(&root, "r1", EPIC, StepState::Todo);
+        let r2 = run_dir(&root, "r2", EPIC, StepState::Todo);
+        let work = r1.dir.join("steps/@q6");
+        let kept = ["answer-1-codex.md", "review-left.md", "session-codex.md"];
+        for rel in kept {
+            put(&work, rel, rel);
+        }
+        let never = [
+            "calling",
+            "cli-usage.tsv",
+            "priced-rows",
+            "unrecorded-calls",
+        ];
+        for rel in never {
+            put(&work, rel, "never");
+        }
+        assert!(!r2.dir.join("steps/@q6").exists());
+        let lines = read(
+            &r2,
+            &continuation(&[format!("{}/r1/steps/@q6", root.display())]),
+        )
+        .expect("read");
+        assert_eq!(
+            lines,
+            vec![
+                format!("continuation {}", r2.dir.join("continued.md").display()),
+                format!("carried 3 {}", r1.dir.display()),
+            ]
+        );
+        let own = r2.dir.join("steps/@q6");
+        for rel in kept {
+            assert_eq!(fs::read_to_string(own.join(rel)).expect("carried"), rel);
+        }
+        for rel in never {
+            assert!(!own.join(rel).exists(), "{rel}");
+        }
+        // A work the earlier run has no directory of is refused.
+        let error = read(
+            &r2,
+            &continuation(&[format!("{}/r1/steps/@q7", root.display())]),
+        )
+        .expect_err("no work q7 in r1");
+        assert!(error.contains("records no such step"), "{error}");
+    }
+
+    /// A work not ended (#9184) is under way: a continuation written in its
+    /// run names its directory, until the work has its `result`.
+    #[test]
+    fn a_work_under_way_is_held_to_its_run() {
+        let temp = tempfile::tempdir().expect("tmp");
+        let root = fs::canonicalize(temp.path()).expect("root");
+        let r1 = run_dir(&root, "r1", EPIC, StepState::Todo);
+        let work = r1.dir.join("steps/@q6");
+        put(&work, "session-codex.md", "a session");
+        let error = check_continuation_for(&r1, &continuation(&[]), true)
+            .expect_err("the work is not named");
+        assert!(error.contains("work @q6 is under way"), "{error}");
+        let named = continuation(&[format!("{}/r1/steps/@q6", root.display())]);
+        check_continuation_for(&r1, &named, true).expect("named");
+        put(&work, "result", "agreed 1\n");
+        check_continuation_for(&r1, &continuation(&[]), true).expect("ended");
     }
 
     #[test]
@@ -204,6 +274,7 @@ mod continuation_read_tests {
             "abc/1\t/x\tagreed\t2020-01-01T00:00:00.000000000Z\n"
         );
         // Replayed, the hand-back is recorded and the step is agreed.
+        super::super::reviewed_at(&own, HEAD);
         let recorded =
             crate::implement_epic_commands::recording::record(&r2, "s3", &own).expect("record");
         assert_eq!(recorded.code, 0, "{:?}", recorded.lines);

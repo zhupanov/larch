@@ -463,9 +463,9 @@ impl From<GitHubOperationError> for EpicForgeError {
             }
             GitHubOperationError::RateLimited => EpicForgeErrorKind::RateLimited,
             GitHubOperationError::AmbiguousMutation => EpicForgeErrorKind::Ambiguous,
-            GitHubOperationError::Malformed(_) | GitHubOperationError::GraphqlErrors => {
-                EpicForgeErrorKind::MalformedResponse
-            }
+            GitHubOperationError::Malformed(_)
+            | GitHubOperationError::RowPastBodyBound(_)
+            | GitHubOperationError::GraphqlErrors => EpicForgeErrorKind::MalformedResponse,
             GitHubOperationError::DependencyFeatureUnavailable
             | GitHubOperationError::SubIssueFeatureUnavailable => EpicForgeErrorKind::Unavailable,
             GitHubOperationError::SubIssuePreconditionFailed => EpicForgeErrorKind::Conflict,
