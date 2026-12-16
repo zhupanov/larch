@@ -12,7 +12,8 @@ use std::fmt::Write as _;
 /// A step that shows in this many sessions' timelines has stalled.
 pub const STALL_SESSIONS: usize = 3;
 
-/// The cost roles, in report order.
+/// The cost roles, in report order. A panel CLI call's role
+/// (`review-codex`, `check-opus`, ...) follows them, in name order.
 pub const ROLE_ORDER: [&str; 9] = [
     "loop driver",
     "session agent",
@@ -137,11 +138,16 @@ pub fn ending(
     }
 }
 
-/// The report role of an agent row.
+/// The report role of an agent row: a panel CLI call's `review-<cli>`,
+/// `discuss-<cli>` or `check-<cli>` row (#9183) keeps its own role, so each
+/// reviewer's cost shows on its own line.
 #[must_use]
-pub fn role_of(session_key: &str, key: &str, role: &str) -> &'static str {
+pub fn role_of<'a>(session_key: &str, key: &str, role: &'a str) -> &'a str {
     if key == session_key {
         return "loop driver";
+    }
+    if crate::implement_epic::cost::cli::is_cli_role(role) {
+        return role;
     }
     match role.strip_suffix("/sub").unwrap_or(role) {
         "session" => "session agent",
@@ -449,6 +455,17 @@ fn render_summary(text: &mut String, key: &str, costs: &super::Costs) {
     }
 }
 
+/// The roles of `by_role` in report order: `ROLE_ORDER`, then the panel
+/// CLI calls' roles in name order.
+fn in_report_order<'a, V>(by_role: &BTreeMap<&'a str, V>) -> Vec<&'a str> {
+    let mut roles: Vec<&str> = ROLE_ORDER
+        .into_iter()
+        .filter(|role| by_role.contains_key(role))
+        .collect();
+    roles.extend(by_role.keys().filter(|role| !ROLE_ORDER.contains(role)));
+    roles
+}
+
 /// The session's agents, turns, and cost by role.
 fn render_roles(text: &mut String, key: &str, costs: &super::Costs) {
     let mut by_role: BTreeMap<&str, (u64, u64, u64)> = BTreeMap::new();
@@ -461,7 +478,7 @@ fn render_roles(text: &mut String, key: &str, costs: &super::Costs) {
         slot.2 += row.cost;
     }
     text.push_str("\n| Role | Agents | Turns | Cost (USD) |\n|---|---|---|---|\n");
-    for role in ROLE_ORDER {
+    for role in in_report_order(&by_role) {
         if let Some((agents, turns, cost)) = by_role.get(role) {
             let _ = writeln!(
                 text,
@@ -775,12 +792,14 @@ impl Audit<'_> {
             .map_or_else(|| "-".to_owned(), |row| row.state.as_str().to_owned())
     }
 
-    /// Reviewer agents per step, and the sessions they ran in.
+    /// Reviewer agents and panel review calls per step, and the sessions
+    /// they ran in.
     fn reviewers(&self) -> BTreeMap<String, (u64, Vec<String>)> {
         let mut reviewers: BTreeMap<String, (u64, Vec<String>)> = BTreeMap::new();
         for session in self.sessions {
             for row in session.costs.iter().flat_map(|costs| &costs.rows) {
-                if role_of(&session.key, &row.key, &row.role) == "reviewer" {
+                let role = role_of(&session.key, &row.key, &row.role);
+                if role == "reviewer" || role.starts_with("review-") {
                     let slot = reviewers.entry(row.item.clone()).or_default();
                     slot.0 += 1;
                     let id = block_id("costs", &session.key);
@@ -981,7 +1000,7 @@ impl Audit<'_> {
         };
         text.push_str("\n### Cost by role (USD)\n\n");
         text.push_str(&header.replace("{}", "Role"));
-        for role in ROLE_ORDER {
+        for role in in_report_order(&by_role) {
             if let Some(costs) = by_role.get(role) {
                 text.push_str(&row(role, costs));
             }

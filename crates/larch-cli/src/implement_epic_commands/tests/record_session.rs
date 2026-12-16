@@ -11,13 +11,13 @@ mod record_session_tests {
         bindings::Binding,
         blocks::{comment_marker, compose_comments},
         cost::{
-            CheckpointLine, Driver, SESSION_HEADER, Skills, StepFigures, render_agents,
+            AgentRow, CheckpointLine, Driver, SESSION_HEADER, Skills, StepFigures, render_agents,
             render_checkpoints, render_session,
         },
         forge::{Comment, ForgeKind},
     };
     use serde_json::json;
-    use std::{fs, path::PathBuf};
+    use std::{collections::BTreeSet, fs, path::PathBuf};
 
     const ID: &str = "0b6fd1c2";
     const KEY: &str = "20260101T000000Z";
@@ -81,12 +81,13 @@ mod record_session_tests {
         block_on(world.dyn_forge().post_comment(epic, body)).expect("comment");
     }
 
-    /// What the session's last checkpoint recorded: its rows (skills and step
-    /// figures), one checkpoint line, its context, skill and tripwire lines.
-    fn earlier_costs(world: &World, epic: &str) {
+    /// What the session's last checkpoint recorded: its `agents` rows, its
+    /// session row (skills and step figures), one checkpoint line, its
+    /// context, skill and tripwire lines.
+    fn earlier_costs(world: &World, epic: &str, agents: &[AgentRow]) {
         let figures = StepFigures(["2", "1.5000", "3", "1.0000", "0", "-"].map(str::to_owned));
         let text = [
-            render_agents(KEY, 1, &[], None),
+            render_agents(KEY, 1, agents, None),
             render_session(
                 KEY,
                 1,
@@ -168,7 +169,7 @@ mod record_session_tests {
                     "A1. the session died\nWhere: run\nInstead: a checkpoint\nFiled as: -\n",
                 )
                 .expect("anomalies");
-            earlier_costs(&world, epic);
+            earlier_costs(&world, epic, &[]);
             for part in compose_comments("anomalies", KEY, "A1. stale\n") {
                 post(&world, epic, &part);
             }
@@ -273,6 +274,65 @@ mod record_session_tests {
         }
     }
 
+    /// #9183: with `--key` and no run directory, the `cli:` rows the
+    /// session's last checkpoint recorded are kept as they were, and their
+    /// cost counts in the session's total.
+    #[test]
+    fn a_key_keeps_the_recorded_cli_rows_on_both_forges() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let epic = names(kind).epic;
+            let (world, transcript) = world(kind, "claude-haiku-5-5");
+            write_binding(&Binding {
+                epic: epic.to_owned(),
+                loop_dir: world.scratch().join("loop").display().to_string(),
+                session: KEY.to_owned(),
+                number: 1,
+                transcript: transcript.display().to_string(),
+                transcript_id: ID.to_owned(),
+                loop_id: None,
+                launched: None,
+                agents: Vec::new(),
+            })
+            .expect("binding");
+            let at = "2026-01-01T00:02:00Z";
+            let cli = AgentRow {
+                id: "-".to_owned(),
+                cli_key: Some("cli:s1:check:2:opus:1:ok".to_owned()),
+                description: "s1 check 2 opus".to_owned(),
+                item: "s1".to_owned(),
+                role: "check-opus".to_owned(),
+                requests: 1,
+                peak: 6_000_000,
+                input: 1_000_000,
+                output: 1_000_000,
+                cache_read: 1_000_000,
+                write_5m: 3_000_000,
+                write_1h: 1_000_000,
+                starts: 1,
+                first: at.to_owned(),
+                last: at.to_owned(),
+                // $47.20 in picodollars.
+                cost: 47_200_000_000_000,
+                models: BTreeSet::from(["claude-opus-5-5".to_owned()]),
+                ..AgentRow::default()
+            };
+            earlier_costs(&world, epic, std::slice::from_ref(&cli));
+            let printed = lines(record_session(&args(epic, None, Some(KEY))));
+            assert_eq!(printed, [format!("recorded {KEY} 48.20 {epic}")]);
+            let costs = marked(&world, epic, "costs", KEY);
+            assert_eq!(costs.len(), 1, "edited in place");
+            let costs = &costs[0].body;
+            let agents = render_agents(KEY, 1, std::slice::from_ref(&cli), None);
+            let row = agents.lines().nth(2).expect("the cli row");
+            assert!(costs.contains(&format!("\n{row}\n")), "{row} in {costs}");
+            assert_eq!(
+                session_row(costs, KEY).split('\t').nth(9),
+                Some("48.2000"),
+                "{costs}"
+            );
+        }
+    }
+
     /// Acceptance 7: an unpriced transcript exits 1 with `price`'s message
     /// and leaves the epic's comments as they were.
     #[test]
@@ -280,7 +340,7 @@ mod record_session_tests {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let epic = names(kind).epic;
             let (world, transcript) = world(kind, "claude-mystery-1");
-            earlier_costs(&world, epic);
+            earlier_costs(&world, epic, &[]);
             let before = comments(&world, epic);
             let mut given = args(epic, None, Some(KEY));
             given.transcript = Some(transcript);

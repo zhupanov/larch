@@ -8,16 +8,16 @@ use super::{
     bindings::read_binding,
     checkpoint::write_comments,
     loop_driver::{LoopRow, recorded_late},
-    watching::{agent_files, check_transcript, price_table, session_dir_of},
+    watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of},
 };
 use larch_core::implement_epic::{
     audit::{Costs, gather, is_session_key, parse_costs},
     bindings::transcript_id,
     cost::{
         AgentRow, CheckpointLine, Pricing, Skills, StepFigures, cents, check_note,
-        parse_context_line, parse_drain, parse_trip_line, price_agents, prices_read_line,
-        recorded_late_line, render_agents, render_checkpoints, render_drains, render_session,
-        session_rows, transcript_line,
+        cli::recorded_row, parse_context_line, parse_drain, parse_trip_line, price_agents,
+        prices_read_line, recorded_late_line, render_agents, render_checkpoints, render_drains,
+        render_session, session_rows, transcript_line,
     },
     forge::Comment,
     settings::dollars,
@@ -236,7 +236,7 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         Ok(rows) => rows,
         Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
     };
-    let rows = session_rows(&all, args.session);
+    let mut rows = session_rows(&all, args.session);
     if rows.is_empty() {
         return Err(format!(
             "no agent described `session {}` in {}",
@@ -244,18 +244,32 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
             transcript.display()
         ));
     }
+    // Protocol 2's panel CLI calls of the run's steps, as a checkpoint
+    // prices them (#9183).
+    if let Some(run) = run.as_ref().filter(|run| run.protocol() == Ok(2)) {
+        match cli_costs(run, &pricing) {
+            Ok(cli) => rows.extend(cli),
+            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+        }
+    }
     let transcript_id = transcript
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(transcript_id)
         .map(str::to_owned);
-    let spent = dollars(cents(rows.iter().map(|row| row.cost).sum()));
     with_forge(&epic, async |forge, pace| {
         let comments = forge
             .comments(&epic)
             .await
             .map_err(|error| error.to_string())?;
         let earlier = earlier_costs(&comments, &key)?;
+        // With no run directory the panel's CLI calls can't be read again:
+        // keep the `cli:` rows the session's last checkpoint recorded.
+        if run.is_none() {
+            let recorded = earlier.iter().flat_map(|(costs, _)| &costs.rows);
+            rows.extend(recorded.filter_map(recorded_row));
+        }
+        let spent = dollars(cents(rows.iter().map(|row| row.cost).sum()));
         let driver = match recorded_late(
             run.as_ref(),
             &epic,
