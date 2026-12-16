@@ -230,7 +230,7 @@ mod caps_tests {
                 fs::write(step_dir.join(name), text).expect(name);
             }
             let decided = DecideArgs {
-                dir: step_dir.clone(),
+                dir: step_dir,
                 round: 3,
                 finding: 2,
                 why: WHY.to_owned(),
