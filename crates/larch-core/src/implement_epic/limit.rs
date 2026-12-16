@@ -123,6 +123,9 @@ pub struct Room<'a> {
     table: &'a StateTable,
     spent: BTreeSet<&'a str>,
     reserved: BTreeSet<&'a str>,
+    /// The uncounted steps under way whose owed steps didn't fit: none can
+    /// merge within the limit.
+    stranded: BTreeSet<&'a str>,
     spare: usize,
     /// A step was held for want of room this pass.
     pub held: bool,
@@ -134,8 +137,9 @@ impl<'a> Room<'a> {
     /// each of those not finished needs to merge, then the room each other
     /// step under way (`doing`, `review` or `agreed`) needs, when it fits: an
     /// uncounted step whose owed steps don't fit reserves none, and they cost
-    /// as fresh steps. The counted steps come first, since their owed steps
-    /// fitted when they started, so no uncounted step takes their room.
+    /// as fresh steps; it is stranded, unable to merge within the limit. The
+    /// counted steps come first, since their owed steps fitted when they
+    /// started, so no uncounted step takes their room.
     #[must_use]
     pub fn new(
         table: &'a StateTable,
@@ -147,6 +151,7 @@ impl<'a> Room<'a> {
             table,
             spent: counted.iter().map(String::as_str).collect(),
             reserved: BTreeSet::new(),
+            stranded: BTreeSet::new(),
             spare: 0,
             held: false,
         };
@@ -160,9 +165,12 @@ impl<'a> Room<'a> {
             .spent
             .iter()
             .filter_map(|name| table.get(name))
-            .chain(table.steps.iter().filter(|step| {
-                under_way(step) && !room.spent.contains(step.name.as_str())
-            }))
+            .chain(
+                table
+                    .steps
+                    .iter()
+                    .filter(|step| under_way(step) && !room.spent.contains(step.name.as_str())),
+            )
             .filter(|step| !finished(step))
             .collect();
         for step in owing {
@@ -170,6 +178,8 @@ impl<'a> Room<'a> {
             if owed.len() <= spare {
                 spare -= owed.len();
                 room.reserved.extend(owed);
+            } else if !room.spent.contains(step.name.as_str()) {
+                room.stranded.insert(step.name.as_str());
             }
         }
         room.spare = spare;
@@ -188,6 +198,16 @@ impl<'a> Room<'a> {
         self.spent
             .iter()
             .all(|name| self.table.get(name).is_none_or(finished))
+    }
+
+    /// Whether a step under way can still merge within the limit: one
+    /// `doing`, `review` or `agreed` that is not stranded.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.table
+            .steps
+            .iter()
+            .any(|step| under_way(step) && !self.stranded.contains(step.name.as_str()))
     }
 
     /// A step the limit counts and has not paid for: `todo`, no chore or
@@ -457,8 +477,42 @@ mod tests {
             next(&over, Some(2), &earlier),
             ["start p issue", "start q issue", "go"]
         );
-        // A counted step's room comes first: an uncounted step under way that
-        // sorts before it does not take it.
+    }
+
+    #[test]
+    fn a_step_stranded_by_the_limit_ends_the_run_at_it() {
+        // s, under way and uncounted, can't have both p and q under a limit
+        // of 1: once p is finished and no agent is under way, the run ends at
+        // its limit.
+        let mut stranded = table(vec![
+            with(step("s", StepKind::Issue, StepState::Doing), "-", "p, q"),
+            todo("p"),
+            todo("q"),
+        ]);
+        stranded.steps[1].state = StepState::Done;
+        let p_counted = Pass {
+            counted: &["p"],
+            running: &["s"],
+            ..PASS
+        };
+        assert_eq!(next(&stranded, Some(1), &p_counted), ["wait"]);
+        stranded.steps[0].state = StepState::Agreed;
+        let idle = Pass {
+            running: &[],
+            ..p_counted
+        };
+        assert_eq!(next(&stranded, Some(1), &idle), ["limit 1"]);
+        assert_eq!(
+            next(&stranded, Some(2), &idle),
+            ["start q issue", "go"],
+            "with room for q, s is not stranded"
+        );
+    }
+
+    #[test]
+    fn a_counted_steps_room_comes_before_an_uncounted_steps() {
+        // a, under way and uncounted, sorts before counted c but does not
+        // take the room c needs for x.
         let mut shared = table(vec![
             with(step("a", StepKind::Issue, StepState::Doing), "-", "q"),
             with(step("c", StepKind::Issue, StepState::Doing), "-", "x"),
@@ -477,10 +531,7 @@ mod tests {
             "x is reserved for c, so q is held"
         );
         shared.steps[3].state = StepState::Done;
-        assert_eq!(
-            next(&shared, Some(2), &counted_c),
-            ["start x issue", "go"]
-        );
+        assert_eq!(next(&shared, Some(2), &counted_c), ["start x issue", "go"]);
     }
 
     #[test]
