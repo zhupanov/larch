@@ -2,7 +2,7 @@
 //! (section 9).
 
 use super::{
-    CiWaitArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, StepOnlyArgs, Verb,
+    CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
     binding::{Pace, with_forge},
     gating::gated_wait,
     locks::{lock_dir, try_lock, unlock},
@@ -17,8 +17,8 @@ use larch_core::implement_epic::{
         Mergeability, RunForge, RunFuture, UpdateResult,
     },
     landing::{
-        Outcome as Landing, SETTLE_POLL_SECONDS, Settle, lock_line, lock_name, merge_methods,
-        same_change, settle, wants_approvals,
+        Outcome as Landing, SETTLE_POLL_SECONDS, Settle, check_given, lock_line, lock_name,
+        merge_methods, same_change, settle, wants_approvals,
     },
     ops::{Op, write_heads},
     reviewed::Verdict,
@@ -775,6 +775,7 @@ fn conflict(attempt: &Attempt, why: &str) -> Landing {
 ///
 /// # Errors
 /// Fails on a forge or file error before any outcome.
+#[cfg(test)]
 pub async fn land(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -782,12 +783,34 @@ pub async fn land(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
+    land_given(forge, pace, run, workspace, name, None).await
+}
+
+/// Land a step, under protocol 2 with the PRs and heads its owner gives
+/// (`--prs`, `--heads`) when `given`: then the step may be `doing`, `review`
+/// or `agreed`, and no table is written. A refused `given` is an error.
+///
+/// # Errors
+/// Fails on refused arguments, or a forge or file error before any outcome.
+pub async fn land_given(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    workspace: &dyn Workspace,
+    name: &str,
+    given: Option<(Vec<String>, Vec<String>)>,
+) -> Result<Vec<String>, String> {
     let table = run.table()?;
-    let step = table
+    let row = table
         .get(name)
         .ok_or_else(|| format!("no step `{name}`"))?
         .clone();
-    if step.state != StepState::Agreed {
+    let mut step = row.clone();
+    if let Some((prs, heads)) = given {
+        check_given(table.protocol, row.state, &row.mr, &prs, &heads)?;
+        step.mr = prs;
+        step.head = heads;
+    } else if step.state != StepState::Agreed {
         return Ok(vec![
             Landing::Blocked(format!("{name} is {}", step.state)).line(name),
         ]);
@@ -832,7 +855,7 @@ pub async fn land(
     };
     let result = match gate {
         Some(blocked) => Ok(vec![blocked.line(name)]),
-        None => land_locked(forge, pace, run, workspace, step, &line).await,
+        None => land_locked(forge, pace, run, workspace, &row, step, &line).await,
     };
     unlock(&step_lock, &line);
     result
@@ -857,6 +880,7 @@ async fn land_locked(
     pace: &Pace,
     run: &Run,
     workspace: &dyn Workspace,
+    row: &Step,
     step: Step,
     line: &str,
 ) -> Result<Vec<String>, String> {
@@ -875,7 +899,7 @@ async fn land_locked(
         .unwrap_or("forge");
     let lock = lock_dir(&settings, &run.dir).join(lock_name(host, &project));
     acquire(pace, run, &step.name, &project, &lock, line).await?;
-    let result = land_held(forge, pace, run, workspace, step, settings).await;
+    let result = land_held(forge, pace, run, workspace, row, step, settings).await;
     unlock(&lock, line);
     result
 }
@@ -885,18 +909,36 @@ async fn land_held(
     pace: &Pace,
     run: &Run,
     workspace: &dyn Workspace,
+    row: &Step,
     step: Step,
     settings: Settings,
 ) -> Result<Vec<String>, String> {
     let name = step.name.clone();
-    let now = run.table()?.get(&name).cloned();
+    let table = run.table()?;
+    let now = table.get(&name).cloned();
     if now
         .as_ref()
-        .is_none_or(|now| now.state != step.state || now.mr != step.mr || now.head != step.head)
+        .is_none_or(|now| now.state != row.state || now.mr != row.mr || now.head != row.head)
     {
         return Ok(vec![
             Landing::Blocked("the step changed".to_owned()).line(&name),
         ]);
+    }
+    // Protocol 2 checks `merge_after` again under the lock: a blocker can be
+    // added, or taken back from `agreed`, while the landing waited.
+    if table.protocol == 2 {
+        let unmet: Vec<&str> = now
+            .as_ref()
+            .map_or(&[][..], |now| now.merge_after.as_slice())
+            .iter()
+            .filter(|item| !table.freed(item))
+            .map(String::as_str)
+            .collect();
+        if !unmet.is_empty() {
+            return Ok(vec![
+                Landing::Blocked(format!("merge_after {}", unmet.join(","))).line(&name),
+            ]);
+        }
     }
     let mut lander = Lander {
         forge,
@@ -945,10 +987,12 @@ async fn land_held(
     Ok(lines)
 }
 
-pub fn land_verb(args: &StepOnlyArgs) -> Verb {
+pub fn land_verb(args: &LandArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    let given = (!args.prs.is_empty() || !args.heads.is_empty())
+        .then(|| (args.prs.clone(), args.heads.clone()));
     with_forge(&run.epic(), async |forge, pace| {
-        let lines = land(forge, pace, &run, &GitWorkspace, &args.step).await?;
+        let lines = land_given(forge, pace, &run, &GitWorkspace, &args.step, given).await?;
         Ok(Outcome::ok(lines))
     })
 }

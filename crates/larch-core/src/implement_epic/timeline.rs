@@ -1381,7 +1381,10 @@ fn parse_landing_end(rest: &str) -> Option<LandingNote> {
     if rest.starts_with("finds ") {
         return take!(
             rest,
-            ["finds its ticket for the lock of ", " gone, and takes another"],
+            [
+                "finds its ticket for the lock of ",
+                " gone, and takes another"
+            ],
             |p| Some(LandingNote::TicketGone {
                 project: project(p)?
             })

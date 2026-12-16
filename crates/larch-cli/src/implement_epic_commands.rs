@@ -187,7 +187,7 @@ pub enum ImplementEpicCommand {
     #[command(name = "ci-wait")]
     CiWait(CiWaitArgs),
     /// Land a step's PRs at their agreed heads (section 9.3).
-    Land(StepOnlyArgs),
+    Land(LandArgs),
     /// Record a landing's outcome (section 9.3).
     #[command(name = "land-record")]
     LandRecord(LandRecordArgs),
@@ -398,6 +398,21 @@ pub struct StepOnlyArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
+}
+
+#[derive(Args)]
+pub struct LandArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// Protocol 2: the step's PRs, in order, when its owner lands it before
+    /// the state records them. Comes with `--heads`.
+    #[arg(long, value_delimiter = ',')]
+    prs: Vec<String>,
+    /// Protocol 2: the agreed head of each `--prs` PR, 40 hex, in the same order.
+    #[arg(long, value_delimiter = ',')]
+    heads: Vec<String>,
 }
 
 #[derive(Args)]
