@@ -459,9 +459,22 @@ mod panel_answer_tests {
         );
     }
 
+    /// Checks each case's lines; an empty `want` expects the check to pass.
+    fn assert_check_faults(cases: &[(&[&str], &str)]) {
+        for (lines, want) in cases {
+            let result = check_with(lines, None);
+            if want.is_empty() {
+                assert!(result.is_ok(), "{result:?}");
+            } else {
+                let error = result.expect_err(want);
+                assert!(error.contains(want), "{error}");
+            }
+        }
+    }
+
     #[test]
-    fn every_check_fault_is_named() {
-        let cases: [(&[&str], &str); 11] = [
+    fn every_check_fault_of_dispositions_is_named() {
+        assert_check_faults(&[
             (
                 &[
                     "settled: 2,4",
@@ -508,6 +521,12 @@ mod panel_answer_tests {
                 ],
                 "counts blocking: 1 not blocking: 0 differ",
             ),
+        ]);
+    }
+
+    #[test]
+    fn every_check_fault_of_headings_is_named() {
+        assert_check_faults(&[
             (
                 &[
                     "later: none",
@@ -552,16 +571,7 @@ mod panel_answer_tests {
                 ],
                 "finding 3 is headed `(open after round …)`, but it is no finding checked",
             ),
-        ];
-        for (lines, want) in cases {
-            let result = check_with(lines, None);
-            if want.is_empty() {
-                assert!(result.is_ok(), "{result:?}");
-            } else {
-                let error = result.expect_err(want);
-                assert!(error.contains(want), "{error}");
-            }
-        }
+        ]);
         let ends = check_with(
             &[
                 "settled: 4,5",
