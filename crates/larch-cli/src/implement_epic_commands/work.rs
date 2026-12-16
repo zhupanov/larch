@@ -260,7 +260,8 @@ pub fn brief(run: &Run, args: &BriefArgs, qref: &str, root: Option<&str>) -> Ver
     let filled = brief::fill(&template, &values, &["context"])?;
     let path = dir.join(work::brief_name(&args.role, number));
     write_atomic(&path, &filled)?;
-    Ok(Outcome::ok(super::steps::brief_lines(&path, &description)))
+    let lines = super::steps::brief_lines(&path, &description, true);
+    Ok(Outcome::ok(lines))
 }
 
 /// A reviewer's position in a round: its answer file's, else out when its

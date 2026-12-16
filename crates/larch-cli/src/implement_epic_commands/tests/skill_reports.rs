@@ -557,6 +557,7 @@ mod skill_reports_tests {
                     findings_file: None,
                     values: Vec::new(),
                     size: None,
+                    reviewer: None,
                 },
                 Some("/tmp/larch"),
             )

@@ -375,6 +375,7 @@ mod scheduler_v2_tests {
                 findings_file: None,
                 values: Vec::new(),
                 size: None,
+                reviewer: None,
             },
             Some("/tmp/larch"),
         ))
@@ -606,6 +607,7 @@ mod scheduler_v2_tests {
                 transcript: None,
                 session_id: None,
                 loop_dir: None,
+                limit: None,
             }));
             let dir = std::path::PathBuf::from(started[0].strip_prefix("run ").expect("run"));
             let saved = std::fs::read_to_string(dir.join(PARALLEL_TSV)).expect("saved");

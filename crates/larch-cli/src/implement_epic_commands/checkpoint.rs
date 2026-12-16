@@ -34,6 +34,7 @@ use larch_core::implement_epic::{
     is_token,
     landing::lock_pid,
     ledger,
+    limit::{RunLimit, StateLimit},
     ops::{Op, shared_status},
     reports::{
         HANDBACK_COLUMNS, HANDBACK_LEDGER, REPORT_COLUMNS, REPORT_LEDGER, SkillSteps, parse_ledger,
@@ -54,6 +55,7 @@ fn compact(now: &str) -> String {
 
 pub fn start_run(args: &StartRunArgs) -> Verb {
     let epic = normalize_epic(&args.epic)?;
+    let limit = run_limit(args)?;
     with_forge(&epic, async |forge, _| {
         let view = forge
             .read_epic(&epic)
@@ -118,6 +120,7 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             format!("run {}", dir.display()),
             format!("epic {epic} {}", forge.kind().as_str()),
         ];
+        let kept = loaded.as_ref().and_then(|read| read.state.limit.clone());
         match loaded {
             Some(read) => {
                 let state = read.state;
@@ -126,6 +129,9 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
                 lines.push("state loaded".to_owned());
             }
             None => lines.push("state none".to_owned()),
+        }
+        if let Some(limit) = &limit {
+            lines.push(keep_limit(&run, limit, kept)?);
         }
         match blocks::read_block(&view.body, "continuation") {
             Some(text) => {
@@ -139,23 +145,67 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         }
         // Written whole and last: a directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {
-            let loop_id = std::fs::read_to_string(loop_dir.join("loop")).unwrap_or_default();
-            run.write(
-                RUN_TSV,
-                &render_pairs(&[
-                    ("epic", epic.clone()),
-                    ("session", args.session.to_string()),
-                    ("id", key),
-                    ("loop", loop_dir.display().to_string()),
-                    ("loop_id", or_dash(loop_id.trim())),
-                    ("protocol", args.protocol.to_string()),
-                    ("agent", format!("session {}", args.session)),
-                    ("started", utc_now()),
-                ]),
-            )?;
+            write_run_tsv(&run, args, &epic, &key, loop_dir, limit.as_ref())?;
         }
         Ok(Outcome::ok(lines))
     })
+}
+
+/// `start-run --limit <n>/<since>` (#9161), refused under protocol 1.
+fn run_limit(args: &StartRunArgs) -> Result<Option<RunLimit>, String> {
+    args.limit
+        .as_deref()
+        .map(|value| {
+            if args.protocol == 2 {
+                RunLimit::parse(value)
+            } else {
+                Err("refused --limit needs protocol 2".to_owned())
+            }
+        })
+        .transpose()
+}
+
+/// The run's `run.tsv`, key-tab-value, with a limited run's `limit`.
+fn write_run_tsv(
+    run: &Run,
+    args: &StartRunArgs,
+    epic: &str,
+    key: &str,
+    loop_dir: &std::path::Path,
+    limit: Option<&RunLimit>,
+) -> Result<(), String> {
+    let loop_id = std::fs::read_to_string(loop_dir.join("loop")).unwrap_or_default();
+    let mut pairs = vec![
+        ("epic", epic.to_owned()),
+        ("session", args.session.to_string()),
+        ("id", key.to_owned()),
+        ("loop", loop_dir.display().to_string()),
+        ("loop_id", or_dash(loop_id.trim())),
+        ("protocol", args.protocol.to_string()),
+        ("agent", format!("session {}", args.session)),
+        ("started", utc_now()),
+    ];
+    pairs.extend(limit.map(|limit| ("limit", limit.render())));
+    run.write(RUN_TSV, &render_pairs(&pairs))
+}
+
+/// Keep a limited run's limit in `run` (#9161): its `limit` file, and its
+/// `counted` list from the state block's limit line of the same `<since>`;
+/// a line of another `<since>` counts nothing. The `limit` line it prints.
+fn keep_limit(run: &Run, limit: &RunLimit, kept: Option<StateLimit>) -> Result<String, String> {
+    let counted = kept
+        .filter(|kept| kept.limit.since == limit.since)
+        .map_or_else(Vec::new, |kept| kept.started);
+    run.write(super::LIMIT_FILE, &format!("{}\n", limit.render()))?;
+    run.write(
+        super::COUNTED_FILE,
+        &larch_core::implement_epic::table::render_list(&counted),
+    )?;
+    Ok(format!(
+        "limit\t{} steps, {} started",
+        limit.n,
+        counted.len()
+    ))
 }
 
 fn or_dash(text: &str) -> String {
@@ -224,12 +274,21 @@ fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
 }
 
 pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
+    let limit = if run.protocol()? == 2 {
+        run.limit()?.map(|limit| StateLimit {
+            limit,
+            started: run.counted(),
+        })
+    } else {
+        None
+    };
     Ok(DurableState {
         table: run.table()?,
         waiting: run.waiting()?,
         found: run.found()?,
         moved: run.moved()?,
         no_skill_steps: run.exists("no-skill-steps"),
+        limit,
     })
 }
 

@@ -35,6 +35,7 @@ mod set_builtins_tests {
                 findings_file: fixer.then_some(findings),
                 values: values.to_vec(),
                 size: None,
+                reviewer: None,
             },
             None,
         )?;

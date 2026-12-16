@@ -298,6 +298,7 @@ mod cleanup_tests {
             findings_file: None,
             values: Vec::new(),
             size: None,
+            reviewer: None,
         };
         let dir = world.run.step_dir("s1").expect("dir");
         for (role, clone) in [

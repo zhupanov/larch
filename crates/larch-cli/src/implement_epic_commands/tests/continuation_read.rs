@@ -361,6 +361,7 @@ mod continuation_read_tests {
                 transcript: Some(transcript),
                 session_id: None,
                 loop_dir: None,
+                limit: None,
             }));
             let run = Run::open(Path::new(
                 printed[0].strip_prefix("run ").expect("run line"),

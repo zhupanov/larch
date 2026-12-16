@@ -287,6 +287,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 findings_file: None,
                 values: Vec::new(),
                 size: None,
+                reviewer: None,
             }
         }
 

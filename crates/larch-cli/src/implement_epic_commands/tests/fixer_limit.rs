@@ -86,6 +86,7 @@ mod fixer_limit_tests {
                 findings_file: None,
                 values: Vec::new(),
                 size: None,
+                reviewer: None,
             },
             Some(ROOT),
         )
@@ -501,6 +502,7 @@ mod fixer_limit_tests {
                 findings_file: Some(findings.clone()),
                 values: vec!["heads=-".to_owned()],
                 size: None,
+                reviewer: None,
             }));
             assert_eq!(brief[0], format!("brief {}", step_dir.join(file).display()));
         }

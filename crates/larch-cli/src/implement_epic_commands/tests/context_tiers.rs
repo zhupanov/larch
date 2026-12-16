@@ -380,6 +380,7 @@ mod context_tier_tests {
             findings_file: None,
             values: set.iter().map(|value| (*value).to_owned()).collect(),
             size: None,
+            reviewer: None,
         };
         let outcome = steps::brief_at(&args, Some("/tmp/x/larch/58.1.0"))?;
         let path = outcome.lines[0].strip_prefix("brief ").expect("brief line");
@@ -593,6 +594,7 @@ mod context_tier_tests {
                 findings_file: None,
                 values: set.iter().map(|value| (*value).to_owned()).collect(),
                 size: None,
+                reviewer: None,
             })
         };
         assert_eq!(
@@ -661,6 +663,7 @@ mod context_tier_tests {
                 findings_file: None,
                 values: Vec::new(),
                 size: size.map(str::to_owned),
+                reviewer: None,
             };
             let brief = world.run.dir.join("steps/s4/brief-own.md");
             let result = steps::brief_at(&args, Some("/tmp/x/larch/58.1.0"))
