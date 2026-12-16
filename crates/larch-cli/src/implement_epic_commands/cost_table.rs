@@ -209,7 +209,7 @@ pub fn table_lines(run: &Run, all: bool) -> Result<Vec<String>, String> {
             inputs.sessions.push(Charged {
                 key: key.clone(),
                 rows: costs.rows.clone(),
-                floor: (*key != own).then(|| floor(costs, timeline)).flatten(),
+                floor: all.then(|| floor(costs, timeline)).flatten(),
                 whole_loop: costs.driver_interval.is_none(),
             });
         }

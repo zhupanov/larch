@@ -291,8 +291,9 @@ mod cost_table_tests {
     /// PRs and a fixer started twice for round 1; s2 with no risk line and a
     /// PR the forge gives no size for; a reformat no session charged; s4
     /// charged in two sessions. The run is session 3's, which can't be
-    /// priced now (no transcripts) and reads its comment.
-    fn fixture(kind: ForgeKind, own_comment: bool, late: bool) -> World {
+    /// priced now (no transcripts) and reads its comment. `late` and
+    /// `own_late` log a line after session 2's or session 3's comment ends.
+    fn fixture(kind: ForgeKind, own_comment: bool, late: bool, own_late: bool) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
@@ -349,13 +350,11 @@ mod cost_table_tests {
         }
         post(&world, n.epic, "timeline", K2, &timeline);
         post(&world, n.epic, "costs", K2, &costs_two());
-        post(
-            &world,
-            n.epic,
-            "timeline",
-            K3,
-            "### s4\n- 2026-01-03T01:00:00Z risk: moderate two files\n",
-        );
+        let mut own_timeline = "### s4\n- 2026-01-03T01:00:00Z risk: moderate two files\n".to_owned();
+        if own_late {
+            own_timeline.push_str("- 2026-01-03T03:00:00Z note: after the checkpoint\n");
+        }
+        post(&world, n.epic, "timeline", K3, &own_timeline);
         if own_comment {
             post(&world, n.epic, "costs", K3, &costs_three());
         }
@@ -399,7 +398,7 @@ per 1,000 lines, the shared in                                         283.50";
     #[test]
     fn the_table_over_every_session_prints_exactly_on_both_forges() {
         for kind in KINDS {
-            let world = fixture(kind, true, false);
+            let world = fixture(kind, true, false, false);
             let printed = lines(table_verb(&TableArgs {
                 run: world.run.dir.clone(),
                 all: true,
@@ -419,7 +418,7 @@ per 1,000 lines, the shared in                                         283.50";
     #[test]
     fn version_58_loop_rows_count_the_newest_once() {
         for kind in KINDS {
-            let world = fixture(kind, true, false);
+            let world = fixture(kind, true, false, false);
             post(&world, names(kind).epic, "costs", K0, &costs_zero());
             let printed = table_lines(&world.run, true).expect("table");
             assert!(
@@ -439,7 +438,7 @@ per 1,000 lines, the shared in                                         283.50";
     #[test]
     fn one_session_leaves_out_a_step_only_an_earlier_session_worked() {
         for kind in KINDS {
-            let world = fixture(kind, true, false);
+            let world = fixture(kind, true, false, false);
             let printed = table_lines(&world.run, false).expect("table");
             assert_eq!(
                 printed[0],
@@ -463,7 +462,7 @@ per 1,000 lines, the shared in                                         283.50";
     #[test]
     fn unknown_dollars_are_dashes_and_floors_are_named() {
         for kind in KINDS {
-            let world = fixture(kind, false, false);
+            let world = fixture(kind, false, false, false);
             let printed = table_lines(&world.run, true).expect("table");
             assert!(
                 printed[0].contains(&format!(
@@ -476,7 +475,7 @@ per 1,000 lines, the shared in                                         283.50";
             // s4 is out of the dollars' mean: (11.30 + 2.00) / 2.
             assert_eq!(cells(&printed, "mean")[2], "6.65");
 
-            let world = fixture(kind, true, true);
+            let world = fixture(kind, true, true, false);
             let printed = table_lines(&world.run, true).expect("table");
             assert!(
                 // The floor clause comes before the `no cost recorded` one.
@@ -488,13 +487,24 @@ per 1,000 lines, the shared in                                         283.50";
             assert_eq!(cells(&printed, "mean")[2], "-");
             assert_eq!(cells(&printed, "mean, the shared in")[1], "-");
             assert_eq!(cells(&printed, "per 1,000 lines")[1], "-");
+
+            // The run's own session, read from its comment, is a floor too.
+            let world = fixture(kind, true, false, true);
+            let printed = table_lines(&world.run, true).expect("table");
+            assert!(
+                printed[0].contains(&format!("; session {K3} to its last checkpoint (2026-01-03T02:00:00Z): the dollars of steps s4 at least those shown (+)")),
+                "{}",
+                printed[0]
+            );
+            assert_eq!(cells(&printed, "s4")[5], "4.00+");
+            assert_eq!(cells(&printed, "s1")[5], "11.30");
         }
     }
 
     #[test]
     fn a_run_with_no_state_or_an_unreadable_costs_comment_is_refused() {
         for kind in KINDS {
-            let world = fixture(kind, true, false);
+            let world = fixture(kind, true, false, false);
             world.run.write("state.tsv", "").expect("state");
             assert!(table_lines(&world.run, true).is_err());
             assert!(
@@ -502,7 +512,7 @@ per 1,000 lines, the shared in                                         283.50";
                     .starts_with("Each step's cost: none, ")
             );
 
-            let world = fixture(kind, true, false);
+            let world = fixture(kind, true, false, false);
             post(
                 &world,
                 names(kind).epic,
