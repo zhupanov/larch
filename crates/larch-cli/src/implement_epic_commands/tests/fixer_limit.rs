@@ -77,6 +77,7 @@ mod fixer_limit_tests {
             &BriefArgs {
                 run: world.run.dir.clone(),
                 step: "s4".to_owned(),
+                work: None,
                 role: "fixer".to_owned(),
                 template,
                 why: None,
@@ -491,6 +492,7 @@ mod fixer_limit_tests {
             let brief = lines(steps::brief(&BriefArgs {
                 run: run.dir.clone(),
                 step: step.clone(),
+                work: None,
                 role: "fixer".to_owned(),
                 template: template.clone(),
                 why: None,

@@ -1661,6 +1661,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "table",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-work-round",
+        "implement-epic",
+        "work-round",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-post-merge",
         "implement-epic",
         "post-merge",

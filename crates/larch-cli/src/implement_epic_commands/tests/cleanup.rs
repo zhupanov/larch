@@ -289,6 +289,7 @@ mod cleanup_tests {
         let brief = |role: &str| BriefArgs {
             run: world.run.dir.clone(),
             step: "s1".to_owned(),
+            work: None,
             role: role.to_owned(),
             template: template.clone(),
             why: None,

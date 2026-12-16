@@ -434,7 +434,13 @@ fn costs(
     let two = run.protocol() == Ok(2);
     let mut exit = 0;
     let (rows, driver, dir, pricing, loop_row) = match price_all(run, settings, transcripts, now) {
-        Ok((found, pricing, loop_row)) => (found.rows, found.driver, found.dir, pricing, loop_row),
+        Ok((found, pricing, loop_row)) => {
+            if two {
+                // Each work's next call or agent waits for this (#9184).
+                super::work::mark_priced(run, &found.rows);
+            }
+            (found.rows, found.driver, found.dir, pricing, loop_row)
+        }
         Err(why) => {
             if two {
                 let _ = super::watching::keep_priced(run, &Err(why.clone()));

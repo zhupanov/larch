@@ -345,6 +345,7 @@ mod caps_tests {
                 &BriefArgs {
                     run: world.run.dir.clone(),
                     step: "s1".to_owned(),
+                    work: None,
                     role: "fixer".to_owned(),
                     template: template.clone(),
                     why: None,

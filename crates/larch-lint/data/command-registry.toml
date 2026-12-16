@@ -6847,6 +6847,15 @@ planning_issue = 9156
 migration_issue = 9156
 clean_install_test = "clean-install-implement-epic-table"
 
+[[commands]]
+domain = "implement-epic"
+verb = "work-round"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9184
+migration_issue = 9184
+clean_install_test = "clean-install-implement-epic-work-round"
+
 [[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"

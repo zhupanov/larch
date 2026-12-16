@@ -366,6 +366,7 @@ mod scheduler_v2_tests {
             &BriefArgs {
                 run: world.run.dir.clone(),
                 step: step.to_owned(),
+                work: None,
                 role: "owner".to_owned(),
                 template,
                 why: Some("more".to_owned()),

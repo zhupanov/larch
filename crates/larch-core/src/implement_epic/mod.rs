@@ -99,6 +99,7 @@ pub mod timeline;
 pub mod version;
 pub mod waiting;
 pub mod watch;
+pub mod work;
 
 /// The current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
 #[must_use]

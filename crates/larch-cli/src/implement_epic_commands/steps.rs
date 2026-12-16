@@ -316,7 +316,7 @@ pub async fn epic_and_children(
 }
 
 /// Split one `key=value` argument through the shared KV codec.
-fn pair(text: &str) -> Result<(String, String), String> {
+pub(super) fn pair(text: &str) -> Result<(String, String), String> {
     larch_core::parse_single_kv_row(text, larch_core::ParseOptions::legacy())
         .map(|row| (row.key().to_owned(), row.value().to_owned()))
         .ok_or_else(|| format!("`{text}` is not `key=value`"))
@@ -626,6 +626,9 @@ pub fn brief(args: &BriefArgs) -> Verb {
 /// Under protocol 2, refuses a missing root or one a brief cannot quote.
 pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     let run = Run::open(&args.run)?;
+    if let Some(qref) = &args.work {
+        return super::work::brief(&run, args, qref, root);
+    }
     let role =
         brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
     let root = if run.protocol()? == 2 {
@@ -721,12 +724,18 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
         run.save_lists(&lists)?;
     }
-    Ok(Outcome::ok(vec![
+    Ok(Outcome::ok(brief_lines(&path, &description)))
+}
+
+/// What `brief` prints for an agent: its brief, description, model and
+/// one-line Agent prompt.
+pub(super) fn brief_lines(path: &Path, description: &str) -> Vec<String> {
+    vec![
         format!("brief {}", path.display()),
         format!("description {description}"),
         "model opus".to_owned(),
         format!("prompt {}", brief::prompt_line(&path.display().to_string())),
-    ]))
+    ]
 }
 
 /// Puts the given context and findings texts into `values` for the slots
@@ -1922,12 +1931,14 @@ pub fn check_continuation_for(
     if let Ok(canonical) = std::fs::canonicalize(root) {
         roots.push(canonical.display().to_string());
     }
-    let steps: Vec<String> = run
+    let mut steps: Vec<String> = run
         .table()?
         .steps
         .into_iter()
         .map(|step| step.name)
         .collect();
+    // A work outside steps is carried like a step (#9184).
+    steps.extend(run.work_keys());
     let named = larch_core::implement_epic::continuation::check(text, &roots, &steps)?;
     if held {
         held_to_run(run, &named)?;

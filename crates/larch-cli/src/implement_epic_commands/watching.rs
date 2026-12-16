@@ -371,6 +371,17 @@ pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<Vec<AgentRow>, String> 
     dirs.sort();
     let mut rows = Vec::new();
     for dir in dirs {
+        // A work's call whose row could not be written stops the pricing
+        // (#9184).
+        let unrecorded = dir.join(larch_core::implement_epic::work::UNRECORDED_FILE);
+        if let Ok(text) = fs::read_to_string(&unrecorded)
+            && let Some(line) = text.lines().find(|line| !line.trim().is_empty())
+        {
+            return Err(format!(
+                "{}: a call has no usage row: {line}",
+                unrecorded.display()
+            ));
+        }
         let path = dir.join(cli::USAGE_FILE);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,

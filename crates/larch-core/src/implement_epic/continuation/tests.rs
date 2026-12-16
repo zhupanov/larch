@@ -101,6 +101,21 @@ mod continuation_tests {
         assert_eq!(paths("an epic.patch-free line, a patch."), Ok(Vec::new()));
     }
 
+    /// A work outside steps (#9184) is named like a step, by its key, when
+    /// the run has it.
+    #[test]
+    fn a_work_is_named_by_its_key() {
+        let roots = ["/root".to_owned()];
+        let steps = ["s3".to_owned(), "@q6".to_owned()];
+        let named = check_paths("Carry /root/r1/steps/@q6/review-left.md.\n", &roots, &steps)
+            .expect("a work's file");
+        assert_eq!(named[0].step, "@q6");
+        assert_eq!(named[0].path, "review-left.md");
+        for bad in ["/root/r1/steps/@q7/a", "/root/r1/steps/@s3/a"] {
+            assert!(check_paths(bad, &roots, &steps).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn some_files_are_never_carried() {
         for name in [
@@ -115,6 +130,7 @@ mod continuation_tests {
             "grant.tsv",
             "pid",
             "owner.pid",
+            "priced-rows",
         ] {
             assert!(never_carried(name), "{name}");
         }

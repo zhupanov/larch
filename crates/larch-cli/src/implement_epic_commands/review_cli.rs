@@ -70,6 +70,8 @@ use std::{
     time::Instant,
 };
 
+mod work;
+
 /// Most bytes of one diff kept; a longer one is refused, never cut.
 const DIFF_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -231,6 +233,50 @@ impl Request {
     }
 }
 
+/// `--cli`: the reviewer.
+///
+/// # Errors
+/// Refuses a missing one and one that is no CLI.
+fn cli_of(args: &ReviewCliArgs) -> Result<Cli, String> {
+    let text = required(args.cli.as_ref(), "cli")?;
+    Cli::parse(text).ok_or_else(|| format!("--cli `{text}` is no CLI (codex, cursor, opus, fable)"))
+}
+
+/// `--attempt`: 1, or 2 for the one retry.
+///
+/// # Errors
+/// Refuses a missing one and any other value.
+fn attempt_of(args: &ReviewCliArgs) -> Result<u8, String> {
+    match required(args.attempt.as_ref(), "attempt")?.as_str() {
+        "1" => Ok(1),
+        "2" => Ok(2),
+        other => Err(format!("--attempt `{other}` is neither 1 nor 2")),
+    }
+}
+
+/// A check's own options: whether each was given, and its name.
+const fn check_options(args: &ReviewCliArgs) -> [(bool, &'static str); 5] {
+    [
+        (args.findings.is_some(), "--findings"),
+        (args.answers.is_some(), "--answers"),
+        (args.before.is_some(), "--before"),
+        (args.only.is_some(), "--only"),
+        (args.for_cli.is_some(), "--for"),
+    ]
+}
+
+/// Refuse the first option given of `options`, each whether it was given
+/// and its name, as `why` says.
+///
+/// # Errors
+/// `why` of the first option given.
+fn refuse_given(options: &[(bool, &str)], why: impl Fn(&str) -> String) -> Result<(), String> {
+    options
+        .iter()
+        .find(|(given, _)| *given)
+        .map_or(Ok(()), |(_, name)| Err(why(name)))
+}
+
 /// Check every argument and read the files it names.
 ///
 /// # Errors
@@ -245,19 +291,13 @@ fn check_args(
 ) -> Result<Request, String> {
     let text = |value: Option<&String>, name: &str| required(value, name).cloned();
     let step = text(args.step.as_ref(), "step")?;
-    let cli_text = text(args.cli.as_ref(), "cli")?;
-    let cli = Cli::parse(&cli_text)
-        .ok_or_else(|| format!("--cli `{cli_text}` is no CLI (codex, cursor, opus, fable)"))?;
+    let cli = cli_of(args)?;
     let role_text = text(args.role.as_ref(), "role")?;
     let role = Role::parse(&role_text)
         .ok_or_else(|| format!("--role `{role_text}` is no role (review, discuss, check)"))?;
     let round_text = text(args.round.as_ref(), "round")?;
     let round = parse_round(role, &round_text)?;
-    let attempt = match text(args.attempt.as_ref(), "attempt")?.as_str() {
-        "1" => 1,
-        "2" => 2,
-        other => return Err(format!("--attempt `{other}` is neither 1 nor 2")),
-    };
+    let attempt = attempt_of(args)?;
     let prs = parse_prs(&text(args.prs.as_ref(), "prs")?, forge.kind())?;
     if let (Some(post), Some(first)) = (&args.post, prs.first())
         && post != first
@@ -275,16 +315,10 @@ fn check_args(
         })
         .transpose()?;
     let check = role == Role::Check;
-    for (given, name) in [
-        (args.findings.is_some(), "--findings"),
-        (args.answers.is_some(), "--answers"),
-        (args.before.is_some(), "--before"),
-        (args.only.is_some(), "--only"),
-        (args.for_cli.is_some(), "--for"),
-    ] {
-        if given && !check {
-            return Err(format!("{name} is a check's, not a {role_text}'s"));
-        }
+    if !check {
+        refuse_given(&check_options(args), |name| {
+            format!("{name} is a check's, not a {role_text}'s")
+        })?;
     }
     if args.thread.is_some() && role != Role::Discuss {
         return Err(format!("--thread is a vote's, not a {role_text}'s"));
@@ -364,6 +398,9 @@ pub async fn review_cli(
         return Err("review-cli is protocol 2's; this run is protocol 1".to_owned());
     }
     let seconds = round_lock_seconds_setting(bindings::env)?;
+    if args.work.is_some() || args.inputs.is_some() {
+        return work::review_cli(run, args, setup, seconds, stop).await;
+    }
     let request = check_args(args, forge, setup.pins)?;
     named_step(&run.table()?, &request.step)?;
     let target = Target {
@@ -417,19 +454,15 @@ pub async fn review_cli(
         lines.push("stopped".to_owned());
         return Ok(Outcome::with_code(lines, STOPPED_EXIT));
     }
-    let codex_baseline = match &handle {
-        Some(handle) if request.cli == Cli::Codex => {
-            thread_baseline(&target.dir, handle.session_id(), None)
-        }
-        _ => PanelUsage::default(),
-    };
-    let call_with = CallWith {
-        session: handle.as_ref(),
-        codex_baseline,
-    };
-    let called = call(&request, setup, &staged, &call_with, &mut stop).await?;
-    let counted = count(&target.dir, &request, &called, None);
-    let total = keep_total(&target.dir, &request, &counted).inspect_err(|_| staged.remove())?;
+    let (called, counted, total) = run_cli(
+        &target.dir,
+        &request,
+        setup,
+        &staged,
+        handle.as_ref(),
+        &mut stop,
+    )
+    .await?;
     let ended = Ended {
         session: &session,
         called: &called,
@@ -437,6 +470,37 @@ pub async fn review_cli(
         total,
     };
     answer(forge, &request, &staged, &target, &ended, &mut stop, lines).await
+}
+
+/// Call the CLI, resuming `handle` from a Codex thread's baseline kept in
+/// `dir`, count its tokens and keep a Codex total: the call, its count and
+/// its total file.
+///
+/// # Errors
+/// A request the transport refuses, and a Codex total that cannot be
+/// written, the staging directory then removed.
+async fn run_cli<F: Future<Output = ()>>(
+    dir: &Path,
+    request: &Request,
+    setup: &CallSetup<'_>,
+    staged: &Staged,
+    handle: Option<&VendorSessionHandle>,
+    stop: &mut Stop<F>,
+) -> Result<(Called, Counted, Option<String>), String> {
+    let codex_baseline = match handle {
+        Some(handle) if request.cli == Cli::Codex => {
+            thread_baseline(dir, handle.session_id(), None)
+        }
+        _ => PanelUsage::default(),
+    };
+    let call_with = CallWith {
+        session: handle,
+        codex_baseline,
+    };
+    let called = call(request, setup, staged, &call_with, stop).await?;
+    let counted = count(dir, request, &called, None);
+    let total = keep_total(dir, request, &counted).inspect_err(|_| staged.remove())?;
+    Ok((called, counted, total))
 }
 
 /// What a call's resume takes: the session and a Codex thread's baseline.
@@ -1155,40 +1219,11 @@ async fn answer<F: Future<Output = ()>>(
     let session = ended.session;
     lines.push(format!("staged {}", staged.stage_dir.display()));
     let result = &called.result;
-    let end = match &result.outcome {
-        CallOutcome::Answered => {
-            lines.push(format!(
-                "answered {} {}",
-                request.cli.as_str(),
-                result.session_id.as_deref().unwrap_or("-")
-            ));
-            let id = result
-                .session_id
-                .as_deref()
-                .filter(|id| panel_sessions::is_session_id(id));
-            let written = match (&called.unwritten, id) {
-                (Some(why), _) => Err(why.clone()),
-                (None, None) => Err(format!("{} reported no session id", request.cli.as_str())),
-                (None, Some(id)) => {
-                    let writer = Writer::new(request.cli.as_str(), id);
-                    write_answer(request, staged, target, session, &writer, &result.answer)
-                        .map(|written| (written, id.to_owned()))
-                }
-            };
-            written.map_or_else(End::Failed, |(written, id)| End::Written(written, id))
-        }
-        CallOutcome::Stopped => End::Stopped,
-        CallOutcome::SessionLost => End::Failed(mark_lost(request, target, session)),
-        other => End::Failed(transport_reason(other, request.cli)),
-    };
-    let status = match &end {
-        End::Written(written, _) => written.status(),
-        End::Failed(_) => {
-            staged.remove();
-            "failed"
-        }
-        End::Stopped => "stopped",
-    };
+    let end = end_of(request, ended, target, &mut lines, |id| {
+        let writer = Writer::new(request.cli.as_str(), id);
+        write_answer(request, staged, target, session, &writer, &result.answer)
+    });
+    let status = end.status(staged);
     lines.extend(unrecorded(&target.dir, request, ended, status));
     // A stop that arrived since the CLI ended is taken here, after the row;
     // one that arrives during a post is taken once the post is done.
@@ -1207,42 +1242,110 @@ async fn answer<F: Future<Output = ()>>(
             replaces: session.replaces.clone(),
             held: session.held.clone(),
         };
-        if let Some(old) = &session.replaces
-            && target.dir.join(&session.file).is_file()
-        {
-            let _ = fs::remove_file(
-                target
-                    .dir
-                    .join(panel_sessions::lost_file(request.cli.as_str())),
-            );
-            lines.push(panel_sessions::replaces_line(&session.file, id, old));
-        }
+        note_replaced(request, target, &session, id, &mut lines);
         if !stopped {
             posted = target.post(forge, request, &session, &mut lines).await;
             stopped = stop.arrived().await;
         }
     }
-    match end {
-        End::Written(written, _) if !stopped => match posted {
-            Posted::Done => {
-                lines.push(format!("{} {}", written.word(), target.file));
-                Ok(Outcome::ok(lines))
+    Ok(end.outcome(stopped, posted, &target.file, lines))
+}
+
+/// How an answered call ended: its file written, kept or late by `write`
+/// with the session id the CLI reported, or failed; any other outcome as
+/// the transport classed it, a lost session marked. Pushes the `answered`
+/// line.
+fn end_of(
+    request: &Request,
+    ended: &Ended<'_>,
+    target: &Target,
+    lines: &mut Vec<String>,
+    write: impl FnOnce(&str) -> Result<Written, String>,
+) -> End {
+    let called = ended.called;
+    let result = &called.result;
+    match &result.outcome {
+        CallOutcome::Answered => {
+            lines.push(format!(
+                "answered {} {}",
+                request.cli.as_str(),
+                result.session_id.as_deref().unwrap_or("-")
+            ));
+            let id = result
+                .session_id
+                .as_deref()
+                .filter(|id| panel_sessions::is_session_id(id));
+            let written = match (&called.unwritten, id) {
+                (Some(why), _) => Err(why.clone()),
+                (None, None) => Err(format!("{} reported no session id", request.cli.as_str())),
+                (None, Some(id)) => write(id).map(|written| (written, id.to_owned())),
+            };
+            written.map_or_else(End::Failed, |(written, id)| End::Written(written, id))
+        }
+        CallOutcome::Stopped => End::Stopped,
+        CallOutcome::SessionLost => End::Failed(mark_lost(request, target, ended.session)),
+        other => End::Failed(transport_reason(other, request.cli)),
+    }
+}
+
+impl End {
+    /// The call's usage status; a failed call's staging directory removed.
+    fn status(&self, staged: &Staged) -> &'static str {
+        match self {
+            Self::Written(written, _) => written.status(),
+            Self::Failed(_) => {
+                staged.remove();
+                "failed"
             }
-            // Written or kept in a session not the PR's: the retry answers
-            // in the PR's.
-            Posted::SetAside(why) | Posted::Failed(why) => {
+            Self::Stopped => "stopped",
+        }
+    }
+
+    /// The call's last line and exit, once posted as `posted` says.
+    fn outcome(self, stopped: bool, posted: Posted, file: &str, mut lines: Vec<String>) -> Outcome {
+        match self {
+            Self::Written(written, _) if !stopped => match posted {
+                Posted::Done => {
+                    lines.push(format!("{} {file}", written.word()));
+                    Outcome::ok(lines)
+                }
+                // Written or kept in a session not the PR's: the retry
+                // answers in the PR's.
+                Posted::SetAside(why) | Posted::Failed(why) => {
+                    lines.push(format!("failed {why}"));
+                    Outcome::with_code(lines, FAILED_EXIT)
+                }
+            },
+            Self::Failed(why) if !stopped => {
                 lines.push(format!("failed {why}"));
-                Ok(Outcome::with_code(lines, FAILED_EXIT))
+                Outcome::with_code(lines, FAILED_EXIT)
             }
-        },
-        End::Failed(why) if !stopped => {
-            lines.push(format!("failed {why}"));
-            Ok(Outcome::with_code(lines, FAILED_EXIT))
+            _ => {
+                lines.push("stopped".to_owned());
+                Outcome::with_code(lines, STOPPED_EXIT)
+            }
         }
-        _ => {
-            lines.push("stopped".to_owned());
-            Ok(Outcome::with_code(lines, STOPPED_EXIT))
-        }
+    }
+}
+
+/// A new session that replaced a lost one, once its file is in place:
+/// the lost mark removed and the `replaces` line pushed.
+fn note_replaced(
+    request: &Request,
+    target: &Target,
+    session: &Session,
+    id: &str,
+    lines: &mut Vec<String>,
+) {
+    if let Some(old) = &session.replaces
+        && target.dir.join(&session.file).is_file()
+    {
+        let _ = fs::remove_file(
+            target
+                .dir
+                .join(panel_sessions::lost_file(request.cli.as_str())),
+        );
+        lines.push(panel_sessions::replaces_line(&session.file, id, old));
     }
 }
 
@@ -1431,10 +1534,15 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
     })
 }
 
-/// Where a call was staged, and what its answer is checked against.
+/// Where a call was staged, where its CLI runs with what prompt, and what
+/// its answer is checked against.
 struct Staged {
     stage_dir: PathBuf,
     output_dir: PathBuf,
+    /// The CLI's working directory: the reviewer's clone of a step, a
+    /// work's staging directory.
+    workdir: PathBuf,
+    prompt: String,
     heads: Vec<Option<String>>,
     check: Option<Checked>,
 }
@@ -1511,9 +1619,15 @@ async fn stage(run: &Run, request: &Request, read: &StepRead) -> Result<Staged, 
         .next()
         .ok_or("no open PR")?
         .clone();
+    let stage_dir = scratch.join(&name);
     let staged = Staged {
-        stage_dir: scratch.join(&name),
+        prompt: prompt(
+            &stage_dir.display().to_string(),
+            &request.clone.display().to_string(),
+        ),
+        stage_dir,
         output_dir: scratch.join(output_name(&name)),
+        workdir: request.clone.clone(),
         heads,
         check,
     };
@@ -1572,16 +1686,12 @@ async fn call<F: Future<Output = ()>>(
     with: &CallWith<'_>,
     stop: &mut Stop<F>,
 ) -> Result<Called, String> {
-    let line = prompt(
-        &staged.stage_dir.display().to_string(),
-        &request.clone.display().to_string(),
-    );
     let call = PanelCall {
         cli: request.cli,
         model: &request.model,
         effort: &request.effort,
-        workdir: &request.clone,
-        prompt: &line,
+        workdir: &staged.workdir,
+        prompt: &staged.prompt,
         session: with.session,
         limits: setup.limits,
         output_dir: &staged.output_dir,

@@ -41,6 +41,7 @@ mod steps;
 pub mod version;
 mod waitlist;
 mod watching;
+mod work;
 
 pub use rows::RowsArgs;
 
@@ -302,6 +303,37 @@ pub enum ImplementEpicCommand {
     Table(TableArgs),
     /// Print a step's review panel from the last risk line of its log (#9171).
     Panel(PanelArgs),
+    /// Protocol 2: tally one round of a work outside steps (#9184).
+    ///
+    /// Reads each named reviewer's `answer-<round>-<cli>.md` in
+    /// `steps/@<qref>/`; a reviewer with none whose retry failed is out and
+    /// counts for no one. Prints `answer <cli> agreed|open <k>|out` per
+    /// reviewer, then `agreed <round>`, `open <round> next <round + 1>`, or
+    /// at round 3 `capped 3 question <ref>` after adding the points still
+    /// open, with each reviewer's position, as a question (`capped 3
+    /// operator` with `--cap-rule`). An ended work prints `ended <how>`.
+    #[command(name = "work-round")]
+    WorkRound(WorkRoundArgs),
+}
+
+#[derive(Args)]
+pub struct WorkRoundArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The operator's question the work answers, `q<n>`.
+    #[arg(long)]
+    work: String,
+    #[arg(long)]
+    round: u32,
+    /// The reviewers the operator named, comma-separated.
+    #[arg(long)]
+    reviewers: String,
+    /// The operator's agreement rule: all, all-but-one or majority.
+    #[arg(long, default_value = "all")]
+    rule: String,
+    /// The operator said what happens at the cap: add no question.
+    #[arg(long)]
+    cap_rule: bool,
 }
 
 #[derive(Args)]
@@ -526,8 +558,12 @@ pub struct AddArgs {
 pub struct BriefArgs {
     #[arg(long)]
     run: PathBuf,
-    #[arg(long)]
+    #[arg(long, required_unless_present = "work", default_value = "")]
     step: String,
+    /// Protocol 2: the operator's question (`q<n>`) whose work outside
+    /// steps the agent does, in place of `--step` (#9184).
+    #[arg(long)]
+    work: Option<String>,
     /// owner, implementer, reviewer, fixer, checker, or skill.
     #[arg(long)]
     role: String,
@@ -809,6 +845,13 @@ pub struct ReviewCliArgs {
     /// The PR the reviewer's file is posted on.
     #[arg(long)]
     post: Option<String>,
+    /// Protocol 2: the operator's question (`q<n>`) whose work outside
+    /// steps the call reviews, in place of `--step` (#9184).
+    #[arg(long)]
+    work: Option<String>,
+    /// The work's inputs, comma-separated files, staged beside `brief.md`.
+    #[arg(long)]
+    inputs: Option<String>,
 }
 
 #[derive(Args)]
@@ -1238,6 +1281,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),
+        C::WorkRound(args) => work::work_round(&args),
         C::Table(args) => cost_table::table_verb(&args),
     }
 }
@@ -1378,6 +1422,47 @@ impl Run {
         let dir = self.dir.join("steps").join(step);
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         real_dir(&dir)
+    }
+
+    /// The directory of a work outside steps (#9184), `steps/@<qref>`,
+    /// created on demand, as its real path.
+    ///
+    /// # Errors
+    /// Refuses a `qref` that is no question's ref.
+    pub fn work_dir(&self, qref: &str) -> Result<PathBuf, String> {
+        if !larch_core::implement_epic::work::is_qref(qref) {
+            return Err(format!("`{qref}` is no question's ref (q<n>)"));
+        }
+        let dir = self
+            .dir
+            .join("steps")
+            .join(larch_core::implement_epic::work::key(qref));
+        fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        real_dir(&dir)
+    }
+
+    /// A step's directory, or a work's by its key `@<qref>`.
+    ///
+    /// # Errors
+    /// As [`Run::step_dir`] and [`Run::work_dir`].
+    pub fn item_dir(&self, name: &str) -> Result<PathBuf, String> {
+        larch_core::implement_epic::work::qref_of(name)
+            .map_or_else(|| self.step_dir(name), |qref| self.work_dir(qref))
+    }
+
+    /// The keys of the run's works outside steps: each `steps/@<qref>`
+    /// directory, sorted.
+    #[must_use]
+    pub fn work_keys(&self) -> Vec<String> {
+        let steps = self.dir.join("steps");
+        let mut keys: Vec<String> = file_names(&steps)
+            .into_iter()
+            .filter(|name| {
+                larch_core::implement_epic::work::is_key(name) && steps.join(name).is_dir()
+            })
+            .collect();
+        keys.sort();
+        keys
     }
 
     /// Append one line to a step's `log.md`, or the run's own `log.md` for `-`.

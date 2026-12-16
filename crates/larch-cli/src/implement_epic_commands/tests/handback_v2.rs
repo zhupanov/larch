@@ -595,6 +595,7 @@ mod handback_v2_tests {
             let brief = lines(steps::brief(&BriefArgs {
                 run: run.dir.clone(),
                 step: "s2".to_owned(),
+                work: None,
                 role: "owner".to_owned(),
                 template,
                 why: Some("other".to_owned()),

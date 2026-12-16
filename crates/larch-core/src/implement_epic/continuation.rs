@@ -138,7 +138,9 @@ fn parse_path(word: &str, roots: &[String], steps: &[String]) -> Result<Named, S
     let [run_dir, "steps", step, inner @ ..] = segments.as_slice() else {
         return Err("it is not `<run root>/<run dir>/steps/<step>[/<path>]`".to_owned());
     };
-    if !is_token(step) || !steps.iter().any(|name| name == step) {
+    // A work outside steps (#9184) is carried like a step, by its key.
+    let named = is_token(step) || super::work::is_key(step);
+    if !named || !steps.iter().any(|name| name == step) {
         return Err(format!("`{step}` is not a step of the state table"));
     }
     Ok(Named {
@@ -152,7 +154,7 @@ fn parse_path(word: &str, roots: &[String], steps: &[String]) -> Result<Named, S
 ///
 /// Lists them in the order the text first names them. `roots` are the spellings
 /// of this machine's run root (as given and canonical); `steps` are the
-/// state table's step names.
+/// state table's step names and the run's work keys (`@<qref>`).
 ///
 /// # Errors
 /// Quotes the first word that names a step file badly, with its line.
@@ -195,6 +197,8 @@ pub fn never_carried(name: &str) -> bool {
             name,
             "deadline" | "stopped" | "carried" | "cli-usage.tsv" | "pid"
         )
+        // Counts this run's own usage rows, which are never carried (#9184).
+        || name == super::work::PRICED_FILE
         || ["lift", "binding", "grant"]
             .iter()
             .any(|prefix| name.starts_with(prefix))

@@ -151,6 +151,7 @@ mod real_paths_tests {
                 &BriefArgs {
                     run: run_link,
                     step: "s1".to_owned(),
+                    work: None,
                     role: "owner".to_owned(),
                     template,
                     why: None,

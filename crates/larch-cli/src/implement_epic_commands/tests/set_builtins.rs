@@ -26,6 +26,7 @@ mod set_builtins_tests {
             &BriefArgs {
                 run: world.run.dir.clone(),
                 step: "s1".to_owned(),
+                work: None,
                 role: role.to_owned(),
                 template,
                 why: None,
