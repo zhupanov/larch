@@ -675,13 +675,25 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         .iter()
         .position(|step| text(step, "conclusion") == "failure");
     let failed_name = failed.map(|index| text(&steps[index], "name"));
+    // GitHub builds container action images right after `Set up job`, ahead
+    // of every workflow step. Only a `Build ...` step in that leading block
+    // is GitHub's; one after it, checkout included, is a step of the job's own.
+    let lead = steps
+        .iter()
+        .take_while(|step| {
+            let name = text(step, "name");
+            name.trim().eq_ignore_ascii_case("set up job") || github_action_build(&name)
+        })
+        .count();
     let ran_before = failed.is_some_and(|index| {
-        steps[..index].iter().any(|step| {
+        if failed_name.as_deref().is_some_and(github_action_build) {
+            return index >= lead;
+        }
+        steps[..index].iter().skip(lead).any(|step| {
             let name = text(step, "name").to_ascii_lowercase();
             text(step, "conclusion") == "success"
                 && name != "set up job"
                 && !name.contains("checkout")
-                && !github_action_build(&name)
         })
     });
     let failure = matches!(state, CheckState::Done(conclusion) if !conclusion.passed());

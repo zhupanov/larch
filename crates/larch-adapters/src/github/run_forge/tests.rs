@@ -387,6 +387,27 @@ mod github_run_forge_tests {
             default_job_check("ci", &image, &[]).infra.as_deref(),
             Some("action-image")
         );
+        let named = json!({"id": 9, "name": "web", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run actions/checkout@v4", "conclusion": "success"},
+            {"name": "Build web/app@v2", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            job_check("ci", &named, &[]).infra,
+            None,
+            "a workflow step named like an image build after checkout is the code's"
+        );
+        let after = json!({"id": 10, "name": "web", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run actions/checkout@v4", "conclusion": "success"},
+            {"name": "Build web/app@v2", "conclusion": "success"},
+            {"name": "Run actions/checkout@v4", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            job_check("ci", &after, &[]).infra,
+            None,
+            "a workflow step named like an image build is a step of the job's own"
+        );
     }
 
     #[test]
