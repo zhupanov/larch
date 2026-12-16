@@ -25,6 +25,7 @@ mod locks;
 mod loop_driver;
 mod looping;
 mod operator_answers;
+mod panel_briefs;
 mod record_session;
 mod recording;
 mod replying;
@@ -449,6 +450,10 @@ pub struct StartRunArgs {
     /// Protocol 2: the loop directory, as `loop-start` printed it.
     #[arg(long = "loop", requires = "session_id")]
     loop_dir: Option<PathBuf>,
+    /// Protocol 2: the limited run's `<n>/<since>`, as `loop-start`
+    /// printed its `limit` line (#9161).
+    #[arg(long)]
+    limit: Option<String>,
 }
 
 #[derive(Args)]
@@ -528,7 +533,8 @@ pub struct BriefArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
-    /// owner, implementer, reviewer, fixer, checker, or skill.
+    /// owner, implementer, reviewer, fixer, checker, or skill; under
+    /// protocol 2 also discuss.
     #[arg(long)]
     role: String,
     #[arg(long)]
@@ -555,6 +561,10 @@ pub struct BriefArgs {
     /// `size:` line that opens `{{context}}`.
     #[arg(long)]
     size: Option<String>,
+    /// Protocol 2: the reviewer CLI (`codex`, `cursor`, `opus` or `fable`)
+    /// a review's, discussion vote's or check's brief is for.
+    #[arg(long)]
+    reviewer: Option<String>,
 }
 
 #[derive(Args)]
@@ -1110,6 +1120,9 @@ pub struct LoopStartArgs {
     /// by `CLAUDE_CODE_SESSION_ID`.
     #[arg(long)]
     transcript: Option<PathBuf>,
+    /// Protocol 2: start a limited run of at most this many steps (#9161).
+    #[arg(long)]
+    limit: Option<String>,
 }
 
 #[derive(Args)]
@@ -1242,6 +1255,11 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     }
 }
 
+/// A limited run's `<n>/<since>` (#9161), in the run and the loop directory.
+pub const LIMIT_FILE: &str = "limit";
+/// The steps a limited run has counted, one per line (#9161).
+pub const COUNTED_FILE: &str = "counted";
+
 /// One session's run directory.
 #[derive(Clone, Debug)]
 pub struct Run {
@@ -1364,6 +1382,28 @@ impl Run {
         self.write("started", &render_list(&lists.started))?;
         self.write("finished", &render_list(&lists.finished))?;
         self.write("running", &render_list(&lists.running))
+    }
+
+    /// The run's limit (protocol 2, #9161): its `limit` file, `<n>/<since>`,
+    /// or `None` for a run with no limit.
+    ///
+    /// # Errors
+    /// Refuses a `limit` file of another form.
+    pub fn limit(&self) -> Result<Option<larch_core::implement_epic::limit::RunLimit>, String> {
+        let text = self.read(LIMIT_FILE);
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        larch_core::implement_epic::limit::RunLimit::parse(text)
+            .map(Some)
+            .map_err(|why| format!("{}: {why}", self.dir.join(LIMIT_FILE).display()))
+    }
+
+    /// The steps a limited run has counted, in the order counted.
+    #[must_use]
+    pub fn counted(&self) -> Vec<String> {
+        parse_list(&self.read(COUNTED_FILE))
     }
 
     /// The step's directory, created on demand, as its real path: a step

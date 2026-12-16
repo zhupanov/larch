@@ -121,6 +121,7 @@ struct StartArguments {
     budget_s: Option<i64>,
     log_dir: String,
     owner_pid: String,
+    clone_path: String,
     sentinels: Vec<String>,
     merge_result_env: String,
     terminal_stdout_key: String,
@@ -165,7 +166,7 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
     }
     if requests_help(arguments) {
         return help(
-            "usage: bgjob start --step STEP [--tmpdir PATH] --budget-s SECONDS [--terminal-stdout-key KEY] [options] -- COMMAND...",
+            "usage: bgjob start --step STEP [--tmpdir PATH] --budget-s SECONDS [--clone-path DIR] [--terminal-stdout-key KEY] [options] -- COMMAND...",
         );
     }
     let parsed = match parse_start(arguments) {
@@ -536,6 +537,8 @@ fn daemon_arguments(spec: &JobSpec) -> Vec<OsString> {
         spec.budget_s.to_string().into(),
         "--log-dir".into(),
         spec.log_dir.clone().into(),
+        "--clone-path".into(),
+        spec.clone_path.clone().into(),
     ];
     for sentinel in &spec.sentinel_paths {
         arguments.push("--sentinel".into());
@@ -628,7 +631,10 @@ fn owner_identity_from_env(explicit: &str) -> Result<OwnerIdentity, BgjobError> 
 fn build_spec(parsed: &StartArguments, owner: OwnerIdentity) -> Result<JobSpec, BgjobError> {
     let step = validate_slug(&parsed.step, "step")?;
     let tmpdir = checked_dir(Path::new(&parsed.tmpdir), "tmpdir", true)?;
-    let clone_path = env::current_dir().map_err(|error| BgjobError::Io(error.to_string()))?;
+    let clone_path = match parsed.clone_path.as_str() {
+        "" => env::current_dir().map_err(|error| BgjobError::Io(error.to_string()))?,
+        raw => checked_dir(Path::new(raw), "clone-path", true)?,
+    };
     let run_id = resolve_run_id(&parsed.run_id, &tmpdir, &clone_path);
     let log_dir_argument = (!parsed.log_dir.is_empty()).then(|| PathBuf::from(&parsed.log_dir));
     let (log_dir, _, _) = log_paths(&tmpdir, log_dir_argument.as_deref(), &step)?;
@@ -652,6 +658,7 @@ fn build_spec(parsed: &StartArguments, owner: OwnerIdentity) -> Result<JobSpec, 
         budget_s: parsed.budget_s.unwrap_or_default(),
         command: parsed.command.clone(),
         run_id,
+        clone_path,
         owner,
         sentinel_paths,
         merge_result_env,
@@ -759,6 +766,10 @@ fn parse_start(arguments: &[OsString]) -> Result<StartArguments, String> {
             }
             "--owner-pid" => {
                 parsed.owner_pid =
+                    take_option_value(&values, &mut index, inline, "missing-option-argument")?;
+            }
+            "--clone-path" => {
+                parsed.clone_path =
                     take_option_value(&values, &mut index, inline, "missing-option-argument")?;
             }
             "--merge-result-env" => {
@@ -1159,7 +1170,7 @@ fn register_startup(
         run_id: spec.run_id.clone(),
         tmpdir: spec.tmpdir.clone(),
         log_dir: spec.log_dir.clone(),
-        clone_path: env::current_dir().map_err(|error| one_line(&error))?,
+        clone_path: spec.clone_path.clone(),
         daemon: daemon_identity,
         child: child_identity.clone(),
         // The worker itself never execs: it remains the durable group leader
@@ -2033,11 +2044,12 @@ fn stop_entry(entry: &RegistryEntry, grace: Duration, caller: &str, reason: &str
 #[cfg(test)]
 mod tests {
     use super::{
-        CAFFEINATE_PATH, MIN_POLL_SLEEP, StartArguments, WaitArguments, daemon_arguments,
-        dead_rows, done_rows, finish_start, inherited_owner, one_line, open_verified_log,
-        owner_from_rows, owner_rows, parse_start, parse_wait, parse_write_merge_result_env,
-        poll_sleep, read_completed_result, read_merge_text, read_result, remove_result_residue,
-        validate_worker_program_with_path, wait_rows, wall_epoch, worker_command_for, write_result,
+        CAFFEINATE_PATH, MIN_POLL_SLEEP, StartArguments, WaitArguments, build_spec,
+        daemon_arguments, dead_rows, done_rows, finish_start, inherited_owner, one_line,
+        open_verified_log, owner_from_rows, owner_rows, parse_start, parse_wait,
+        parse_write_merge_result_env, poll_sleep, read_completed_result, read_merge_text,
+        read_result, remove_result_residue, validate_worker_program_with_path, wait_rows,
+        wall_epoch, worker_command_for, write_result,
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
@@ -2045,6 +2057,7 @@ mod tests {
         ordered_rows, render_rows, validate_merge_result_env,
     };
     use std::{
+        env,
         ffi::{OsStr, OsString},
         fs,
         path::{Path, PathBuf},
@@ -2073,6 +2086,7 @@ mod tests {
             budget_s: 10,
             command: vec!["/bin/echo".to_owned(), "hello".to_owned()],
             run_id: "run-1".to_owned(),
+            clone_path: tmpdir.to_path_buf(),
             owner: OwnerIdentity {
                 recorded: Some(owner()),
             },
@@ -2351,6 +2365,48 @@ mod tests {
             .expect("command separator");
         assert_eq!(&rendered[separator + 1..], ["/bin/echo", "hello"]);
         assert!(!daemon_arguments(&job).contains(&OsString::from("--owner-pid")));
+    }
+
+    #[test]
+    fn clone_path_names_the_registry_key_and_defaults_to_the_launch_directory() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let tmpdir = sandbox.path().canonicalize().expect("tmpdir");
+        let step_dir = tmpdir.join("steps").join("s1");
+        fs::create_dir_all(&step_dir).expect("step dir");
+        let launch = |extra: &[&str]| {
+            let tmpdir = tmpdir.display().to_string();
+            let mut values = vec![
+                "--step",
+                "demo-step",
+                "--tmpdir",
+                &tmpdir,
+                "--budget-s",
+                "5",
+            ];
+            values.extend_from_slice(extra);
+            values.extend_from_slice(&["--", "/bin/echo", "hello"]);
+            let parsed = parse_start(&arguments(&values)).expect("parsed start arguments");
+            build_spec(&parsed, OwnerIdentity { recorded: None })
+        };
+
+        let step = step_dir.display().to_string();
+        let named = launch(&["--clone-path", &step]).expect("spec with clone path");
+        assert_eq!(named.clone_path, step_dir);
+        let replayed: Vec<String> = daemon_arguments(&named)
+            .into_iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        let at = replayed
+            .iter()
+            .position(|value| value == "--clone-path")
+            .expect("replayed clone path");
+        assert_eq!(replayed[at + 1], step);
+
+        let unnamed = launch(&[]).expect("spec without clone path");
+        assert_eq!(unnamed.clone_path, env::current_dir().expect("cwd"));
+
+        let missing = tmpdir.join("missing").display().to_string();
+        assert!(launch(&["--clone-path", &missing]).is_err());
     }
 
     #[test]

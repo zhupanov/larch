@@ -26,7 +26,7 @@ Every helper below is `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <
 
 ## 1. Start
 
-Run `start-run --scratch {{scratch}} --epic {{epic}} --session {{session}} --protocol {{protocol}} --session-id {{id}} --loop {{loop}} --transcript {{transcript}}`. It refuses a closed epic. Bind `RUN` from its `run` line.
+Run `start-run --scratch {{scratch}} --epic {{epic}} --session {{session}} --protocol {{protocol}} --session-id {{id}} --loop {{loop}} --transcript {{transcript}}`, adding `--limit {{limit}}` when the limit is not `none`. It refuses a closed epic. Bind `RUN` from its `run` line.
 
 ## 2. Plan or resume
 
@@ -56,13 +56,14 @@ A continuation's Instructions and a waiting row's why that rest on a rule quote 
 - `chore <step>`: `chore`; on a refusal nothing was done and a question row holds the step. After the actions, close the step with `step close` once its Done-when holds.
 - `reformat <step>`: start each scripted job once; while it runs, its `script.lock` holds the step (no agent slot) and `next` does not print it again; recording a `held ...` output changes nothing. `reformat-do`, then `reformat-record --file <its output>`: `next check <step>` run `reformat-check` and `reformat-record` again; `next land <step>` land it; `fallback <step> <why>` the step is now an issue step (in review with its PR, else todo) for the next `next`; `held <ref> ...` a question row holds it.
 - `post-merge` prints `pipeline <verdict> ...`: a red on the default branch is a bug of the step (`found --kind bug --bug-of <step>`).
-- Verdicts: `go` act; `wait` watch; `blocked` end blocked; `drain <n>` wait for hand-backs and landings, then end with `next` at `drain 0`; `done` finish.
+- A limited run (the limit is not `none`): run `step start <step>` before `reformat-do` too. Once a pass's `step start`s are made, run `checkpoint` before their Agent calls. When that checkpoint begins a drain, run `step give-up` for each of those steps and make no Agent call for them: their count stays, and the next session starts them at no further cost. Fewer steps left than the agents' cap is no reason to wind down early.
+- Verdicts: `go` act; `wait` watch; `blocked` end blocked; `limit <n>` end with `limit`; `drain <n>` wait for hand-backs and landings, then end with `next` at `drain 0`; `done` finish.
 
 ## 4. Watch
 
 While agents work, wait only with `watch --run $RUN` (Bash `timeout` 170000). Exit 0 `watch: waiting`: wait again with no reads. `handback <step>`: record it. Exit 3: the tripwire tripped; start no agent, wind down with `tripwire`. Exit 4: the session cannot be priced; wind down. Exit 5 `late <step> ...`: stop that owner with TaskStop and start a new one with `--why stale`.
 
-Long helpers (`land`, `ci-wait`, `post-merge`, `reformat-do`, `reformat-check`) run through `LARCH_CLAUDE_PID="$PPID" larch.sh bgjob start --step <name> --tmpdir <step dir> --budget-s 7500 -- ...` and `bgjob wait --max-wait-s 150`, as `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md` says.
+Long helpers (`land`, `ci-wait`, `post-merge`, `reformat-do`, `reformat-check`) run through `LARCH_CLAUDE_PID="$PPID" larch.sh bgjob start --step <name> --tmpdir <step dir> --clone-path <step dir> --budget-s 7500 -- ...` and `bgjob wait --max-wait-s 150`, as `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md` says. `--clone-path` keeps the job's registry row off the operator checkout, so the job does not deny `run_in_background` to the run's other agents.
 
 ## 5. One step's hand-back
 
@@ -80,7 +81,7 @@ Run `checkpoint` after every hand-back, every merge, every change of the waiting
 
 ```text
 session: {{session}}
-verdict: <next|done|blocked|tripwire|denied>
+verdict: <next|done|blocked|tripwire|denied|limit>
 run: <run dir>
 continuation: <path|none>
 summary: <path|none>

@@ -23,6 +23,7 @@ use larch_core::implement_epic::{
     blocks, brief,
     forge::ForgeKind,
     ledger::loop_key,
+    limit::parse_count,
     looping::{End, answer_entry, decide_end, end_lines, parse_session},
     panel_pins::ReviewerProbe,
     settings::{
@@ -183,6 +184,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             epic: &epic,
             root: Path::new(&root),
             workdir: &workdir,
+            limit: args.limit.as_deref(),
         },
         args.continuation.as_deref(),
         &|| driver_transcript(args.transcript.as_deref()),
@@ -278,6 +280,8 @@ pub struct LoopPlace<'a> {
     pub epic: &'a str,
     pub root: &'a Path,
     pub workdir: &'a Path,
+    /// `--limit <n>` as given: a new limited run starts here (#9161).
+    pub limit: Option<&'a str>,
 }
 
 /// The loop directory of `epic` under `scratch`.
@@ -367,7 +371,8 @@ pub fn loop_process(
 ///
 /// # Errors
 /// Fails on a forge or file error, a transcript not found, a closed epic, a
-/// panel that can't review, or a live loop of the epic.
+/// panel that can't review, or a live loop of the epic; refuses a `--limit`
+/// that is no number of steps, or one under protocol 1.
 pub fn start_loop(
     site: &LoopPlace,
     given: Option<&Path>,
@@ -377,6 +382,7 @@ pub fn start_loop(
     stops: &dyn Stops,
     probe: &dyn Fn() -> Result<Vec<ReviewerProbe>, String>,
 ) -> Result<Vec<String>, String> {
+    let limit = site.limit.map(parse_count).transpose()?;
     // The loop's paths are real, as the run's are; nothing is created yet.
     let scratch = super::real_path(site.scratch)?;
     let site = &LoopPlace {
@@ -392,6 +398,7 @@ pub fn start_loop(
     })?;
     let host = epic_host(site.epic)?;
     match ledger::locate(site.scratch, &host, site.epic, &body, lookup)? {
+        Located::One(_) if limit.is_some() => Err("refused --limit needs protocol 2".to_owned()),
         Located::One(dir) => {
             let (protocol, template_path, new) = decide_protocol(&dir, site.root, lookup)?;
             debug_assert_eq!(protocol, 1, "protocol 2 has its own directory");
@@ -410,6 +417,7 @@ pub fn start_loop(
                 new_loop,
                 key: &loop_key(&host, site.epic),
                 body: &body,
+                limit,
             };
             start_two(site, &two, given, transcript, lookup, pace, stops, probe)
         }
@@ -423,6 +431,8 @@ struct Two<'a> {
     new_loop: bool,
     key: &'a str,
     body: &'a str,
+    /// `--limit <n>`: a new limited run starts at this session.
+    limit: Option<usize>,
 }
 
 /// Protocol 2's `loop-start` once its loop is found. Its session brief,
@@ -483,6 +493,7 @@ fn start_two(
                 panel,
                 skill: &|first| skill_line(site, two.dir, two.body, first),
                 stopped: &|| stops.stopped(),
+                limit: two.limit,
             },
             pace,
             &locks,

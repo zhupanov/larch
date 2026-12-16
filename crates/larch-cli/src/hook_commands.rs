@@ -1978,6 +1978,33 @@ mod tests {
     }
 
     #[test]
+    fn background_guard_keys_on_the_job_clone_path_not_the_launch_directory() {
+        // An epic run's job records its step directory as `CLONE_PATH`, so an
+        // agent whose calls start in the operator checkout is not denied by
+        // it, while a call in the job's own directory still is.
+        let temporary = TempDir::new().expect("temporary root");
+        let checkout = temporary.path().join("checkout");
+        let step_dir = temporary.path().join("run").join("steps").join("s1");
+        let registry = temporary.path().join("registry");
+        for directory in [&checkout, &step_dir, &registry] {
+            fs::create_dir_all(directory).expect("directory");
+        }
+        fs::write(
+            registry.join("run-land-s1.env"),
+            format!("CLONE_PATH={}\n", step_dir.display()),
+        )
+        .expect("registry row");
+        assert_eq!(
+            deny_run_in_background_reason(&background_payload(&checkout, "cargo test"), &registry),
+            None
+        );
+        let reason =
+            deny_run_in_background_reason(&background_payload(&step_dir, "cargo test"), &registry)
+                .expect("same-directory deny");
+        assert!(reason.contains("run-land-s1.env"), "{reason}");
+    }
+
+    #[test]
     fn background_guard_preserves_wait_carveout_and_registry_fail_closed_behavior() {
         let temporary = TempDir::new().expect("temporary root");
         let clone = temporary.path().join("clone");
