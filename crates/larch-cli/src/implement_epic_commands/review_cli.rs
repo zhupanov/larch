@@ -333,6 +333,7 @@ pub async fn review_cli(
         ),
         seconds,
     };
+    owner_voted(&target.dir, &request)?;
     let mut session = Session::of(&target.dir, &request)?;
     let mut lines = Vec::new();
     let handle = match session.confirm(forge, &request, &target, &mut lines).await {
@@ -367,6 +368,26 @@ pub async fn review_cli(
     let staged = stage(run, &request, &read).await?;
     let called = call(&request, setup, &staged, handle.as_ref(), stop).await?;
     answer(forge, &request, &staged, &target, &session, &called, lines).await
+}
+
+/// The owner votes first (#9186): a vote's call is refused while the step
+/// directory holds no `vote-<n>-<k>-owner.md` regular file, so the owner's
+/// ballot never follows a reviewer's.
+///
+/// # Errors
+/// Names the owner's vote file a discussion call is missing.
+fn owner_voted(dir: &Path, request: &Request) -> Result<(), String> {
+    if request.role != Role::Discuss {
+        return Ok(());
+    }
+    let owner = format!("vote-{}-owner.md", request.round_text);
+    if fs::symlink_metadata(dir.join(&owner)).is_ok_and(|meta| meta.file_type().is_file()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the owner votes first: {owner} is not in the step directory"
+        ))
+    }
 }
 
 /// The calling reviewer's session in the step (#9181): its file, the id a
