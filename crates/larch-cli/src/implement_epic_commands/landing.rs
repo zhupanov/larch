@@ -1388,6 +1388,10 @@ pub async fn land_given(
         step.mr = prs;
         step.head = heads;
     } else if step.state != StepState::Agreed {
+        // Protocol 2 refuses it (rule 2); protocol 1 keeps version 58's line.
+        if table.protocol == 2 {
+            return Err(format!("{name} is {}, not agreed", step.state));
+        }
         return Ok(vec![
             Landing::Blocked(format!("{name} is {}", step.state)).line(name),
         ]);

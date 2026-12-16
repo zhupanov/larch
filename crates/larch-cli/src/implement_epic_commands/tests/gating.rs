@@ -863,6 +863,17 @@ mod gating_tests {
             let (world, pr) = owners(kind, StepState::Todo, &[]);
             assert!(owner_lands(&world, &[&pr], &[HEAD]).is_err(), "todo");
             let (world, pr) = owners(kind, StepState::Review, &[]);
+            assert_eq!(
+                block_on(land(
+                    world.dyn_forge(),
+                    &world.pace,
+                    &world.run,
+                    &FakeWorkspace::default(),
+                    "s1",
+                )),
+                Err("s1 is review, not agreed".to_owned()),
+                "no PRs given and not agreed"
+            );
             assert!(owner_lands(&world, &[&pr], &[]).is_err(), "no heads");
             assert!(owner_lands(&world, &[&pr], &["abc"]).is_err(), "short head");
             assert!(

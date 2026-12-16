@@ -362,8 +362,8 @@ mod handback_v2_tests {
     }
 
     /// #9188 acceptance 7: a check round that no checker and no
-    /// substitute could run is escalated `stuck no-reviewer`, and the
-    /// landing gate blocks the step.
+    /// substitute could run is escalated `stuck no-reviewer`, and `land`
+    /// refuses the step, which is not `agreed`.
     #[test]
     fn a_round_nobody_checked_is_stuck_and_never_lands() {
         for kind in KINDS {
@@ -390,12 +390,11 @@ mod handback_v2_tests {
                 &world.run,
                 &FakeWorkspace::default(),
                 "s3",
-            ))
-            .expect("land");
+            ));
             assert!(
                 landed
-                    .last()
-                    .is_some_and(|line| line.starts_with("blocked ")),
+                    .as_ref()
+                    .is_err_and(|why| why.ends_with(", not agreed")),
                 "{landed:?}"
             );
         }
