@@ -1445,6 +1445,64 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_comment_page_too_large_to_read_is_read_again_in_smaller_pages() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comments_in_smaller_pages());
+    }
+
+    /// Page 1 of 100 passes the 2 MiB response limit, as #9138's epic does
+    /// (#9356): it is read again in pages of 50, then 25, which go on from
+    /// where the larger pages stopped.
+    async fn comments_in_smaller_pages() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let large = json!([{"body": "x".repeat(2 * 1024 * 1024)}]);
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=1",
+                200,
+                large.clone(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=1",
+                200,
+                comment_rows(1, 50),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=2",
+                200,
+                large,
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=25&page=3",
+                200,
+                comment_rows(51, 25),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=25&page=4",
+                200,
+                comment_rows(76, 3),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let comments = forge.comments("o/r#5").await.expect("comments");
+        assert!(
+            comments
+                .iter()
+                .zip(1..)
+                .all(|(comment, id)| comment.id == id.to_string()),
+            "every comment once, oldest first"
+        );
+        assert_eq!(comments.len(), 78);
+        assert_eq!(log.lock().expect("log").len(), 5);
+    }
+
+    #[test]
     fn a_comment_is_read_and_deleted_by_id_on_the_epic_only() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
@@ -1596,6 +1654,28 @@ mod github_run_forge_tests {
             child_limit(denied.clone(), &parent(SUB_ISSUE_LIMIT)),
             denied
         );
+    }
+
+    #[test]
+    fn a_sub_issue_add_refused_for_its_parent_is_another_parent() {
+        let route = "/repos/o/r/issues/1/sub_issues";
+        let errors = json!({
+            "message": "Validation Failed",
+            "errors": [{"resource": "Issue", "code": "custom", "field": "sub_issue_id", "message": "Sub issue may only have one parent"}],
+            "status": "422"
+        });
+        let refused = other_parent(status_failure(422, &errors, route), &errors);
+        assert_eq!(refused.kind, FailureKind::OtherParent);
+        let message = json!({"message": "Sub issue may only have one parent"});
+        assert_eq!(
+            other_parent(status_failure(422, &message, route), &message).kind,
+            FailureKind::OtherParent
+        );
+        let plain = json!({"message": "Validation Failed", "errors": [{"code": "custom"}]});
+        let rejected = status_failure(422, &plain, route);
+        assert_eq!(other_parent(rejected.clone(), &plain), rejected);
+        let denied = status_failure(403, &message, route);
+        assert_eq!(other_parent(denied.clone(), &message), denied);
     }
 
     #[test]

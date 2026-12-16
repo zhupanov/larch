@@ -305,6 +305,31 @@ pub fn child_limit(refusal: Failure, parent: &Value) -> Failure {
     }
 }
 
+/// A refused sub-issue add, typed as another parent when GitHub's refusal
+/// (`body`) says a sub-issue may only have one parent, in its message or in
+/// one of its errors' messages.
+#[must_use]
+pub fn other_parent(refusal: Failure, body: &Value) -> Failure {
+    let says = |value: &Value| {
+        value
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| {
+                message
+                    .to_ascii_lowercase()
+                    .contains("only have one parent")
+            })
+    };
+    let errors = body.get("errors").and_then(Value::as_array);
+    if refusal.kind == FailureKind::Rejected
+        && (says(body) || errors.is_some_and(|errors| errors.iter().any(says)))
+    {
+        Failure::new(FailureKind::OtherParent, refusal.detail)
+    } else {
+        refusal
+    }
+}
+
 /// The login of the actor of the last `closed` event, from an issue's
 /// events oldest first.
 #[must_use]
@@ -827,7 +852,7 @@ impl<'a> GitHubRunForge<'a> {
         self.json(Method::Get, route, None).await
     }
 
-    /// Read every page of a list route (`per_page=100`), at most `PAGES`.
+    /// Read every page of a list route, at most `PAGES` pages of 100.
     async fn pages(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
         Ok(self.paged(route, key).await?.0)
     }
@@ -1482,18 +1507,15 @@ impl GitHubRunForge<'_> {
         let (repository, number) = parts(epic)?;
         let id = self.issue_id(issue).await?;
         let body = json!({"sub_issue_id": id});
-        let refusal = match self
-            .json(
-                Method::Post,
-                &route(&repository, &format!("issues/{number}/sub_issues")),
-                Some(&body),
-            )
-            .await
-        {
-            Ok(_) => return Ok(()),
-            Err(refusal) if refusal.kind == FailureKind::Rejected => refusal,
-            Err(other) => return Err(other),
-        };
+        let path = route(&repository, &format!("issues/{number}/sub_issues"));
+        let (status, value) = self.exchange(Method::Post, &path, Some(&body)).await?;
+        if (200..300).contains(&status) {
+            return Ok(());
+        }
+        let refusal = other_parent(status_failure(status, &value, &path), &value);
+        if refusal.kind != FailureKind::Rejected {
+            return Err(refusal);
+        }
         match self
             .get(&route(&repository, &format!("issues/{number}")))
             .await
