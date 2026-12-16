@@ -1266,10 +1266,11 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
 /// issue the epic's marker comment records as no child is not tried again
 /// (#9356); the comments are read only when there is an add to try, and a
 /// failed read tries every add. A child-limit or another-parent refusal is
-/// marked once and asks nothing; any other refusal asks.
+/// marked once and asks nothing, and one the forge fails to mark is tried
+/// again at the next sync; any other refusal asks.
 ///
 /// # Errors
-/// Fails when the refusal can't be marked or the question can't be added.
+/// Fails when the found rows or a question can't be written.
 async fn adopt_all(
     forge: &dyn RunForge,
     run: &Run,
@@ -1296,11 +1297,8 @@ async fn adopt_all(
                     .first()
                     .map_or_else(|| "-".to_owned(), |step| step.name.clone());
                 if let Some(not_child) = NotChild::of(why.kind) {
-                    unadopt(forge, run, &epic, issue, not_child).await?;
-                    lines.push(format!(
-                        "differs {step} {issue} not adopted: {}",
-                        not_child.as_str()
-                    ));
+                    let unmarked = unadopt(forge, run, &epic, issue, not_child).await?;
+                    lines.push(not_adopted_line(&step, issue, not_child, unmarked));
                     continue;
                 }
                 lines.push(format!("differs {step} {issue} not adopted: {why}"));
@@ -1309,6 +1307,21 @@ async fn adopt_all(
         }
     }
     Ok(())
+}
+
+/// The line of `issue`, which the forge will not make a child (`why`), and
+/// why the epic was not marked, if it was not.
+pub(super) fn not_adopted_line(
+    step: &str,
+    issue: &str,
+    why: NotChild,
+    unmarked: Option<String>,
+) -> String {
+    let line = format!("differs {step} {issue} not adopted: {}", why.as_str());
+    match unmarked {
+        Some(error) => format!("{line}; not marked: {error}"),
+        None => line,
+    }
 }
 
 /// Whether `closer`, the change that closed an issue, is one of `step`'s PRs
@@ -1390,33 +1403,39 @@ pub(super) async fn unadopted_marks(
 /// Record that the forge will not make `issue` a child (`why`), and say so
 /// once on the epic, so no later sync tries the add again (#9356). A found
 /// row refused for the child limit also gets `adopt` `no: child limit`.
-/// The comment goes first, so a sync that fails to post it tries the add,
-/// and the comment, again.
+/// The comment goes first. A forge error reading the epic's comments or
+/// posting the mark is returned, not raised: nothing is recorded, and the
+/// next sync tries the add, and the mark, again.
+///
+/// # Errors
+/// Fails when the found rows can't be read or saved.
 pub(super) async fn unadopt(
     forge: &dyn RunForge,
     run: &Run,
     epic: &str,
     issue: &str,
     why: NotChild,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let mut found = run.found()?;
     let is_found = found.iter().any(|row| row.issue == issue);
-    let posted = marked_by_run(forge, epic, &sync::unadopted_marker(issue))
-        .await
-        .map_err(|error| error.to_string())?;
-    if !posted {
-        forge
+    let posted = match marked_by_run(forge, epic, &sync::unadopted_marker(issue)).await {
+        Ok(posted) => posted,
+        Err(error) => return Ok(Some(error.to_string())),
+    };
+    if !posted
+        && let Err(error) = forge
             .post_comment(epic, &sync::unadopted_comment(issue, why, is_found))
             .await
-            .map_err(|error| error.to_string())?;
+    {
+        return Ok(Some(error.to_string()));
     }
     if why != NotChild::ChildLimit || !is_found {
-        return Ok(());
+        return Ok(None);
     }
     for row in found.iter_mut().filter(|row| row.issue == issue) {
         row.child_limit = true;
     }
-    run.save_found(&found)
+    run.save_found(&found).map(|()| None)
 }
 
 /// Reopen the issue of `step`, which a person or a push closed while the
@@ -1753,8 +1772,9 @@ pub(super) fn web_host(kind: ForgeKind, url: &str) -> String {
 }
 
 /// Protocol 2's done summary (#9156): every repository with a child issue
-/// or with a PR of a `merged` or `done` step, and the found issues the forge
-/// refused to make children for its child limit.
+/// or with a PR of a `merged` or `done` step, and the found and plan issues
+/// the forge refused to make children for its child limit that are still
+/// no child (#9356).
 async fn summarize_two(
     forge: &dyn RunForge,
     run: &Run,
@@ -1793,6 +1813,7 @@ async fn summarize_two(
             limited.push(issue);
         }
     }
+    limited.retain(|issue| !children.iter().any(|child| &child.reference == issue));
     let mut not_children = Vec::new();
     for reference in &limited {
         let issue = forge

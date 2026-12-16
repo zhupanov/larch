@@ -6,13 +6,13 @@ use super::{
     LogArgs, MoveArgs, Outcome, PanelArgs, RoundFetchArgs, RoundPostArgs, Run, RunArgs, SetArgs,
     SettleArgs, SplitArgs, StepArgs, StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
     binding::{Pace, is_gitlab, with_forge},
-    checkpoint::{durable, session_start},
+    checkpoint::{durable, not_adopted_line, session_start, unadopt},
     finding, named_step, read_file, read_optional_file,
     version::Identity,
 };
 use larch_core::implement_epic::{
     answers, blocks, brief, caps, chore, draft,
-    forge::{ChangeState, RunForge},
+    forge::{ChangeState, Failure, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
         OwnerHandback, Verdict, WorkerClaim, check_review_evidence, check_worker as check_counts,
@@ -20,6 +20,7 @@ use larch_core::implement_epic::{
     },
     ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
+    sync::NotChild,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
         one_line, project_of, reference_parts, reference_step,
@@ -145,13 +146,19 @@ pub fn split(args: &SplitArgs) -> Verb {
             .create_issue(&args.project, &args.title, &body, &[])
             .await
             .map_err(|error| error.to_string())?;
-        forge
-            .add_child(&epic, &issue)
-            .await
-            .map_err(|error| error.to_string())?;
+        // The issue is recorded first, so a failed add leaves no orphan for
+        // a rerun to file again; child sync tries the add again.
         set_field(&mut table, &args.step, "issue", &issue, false)?;
         run.save_table(&table)?;
-        Ok(Outcome::ok(vec![format!("split {} {issue}", args.step)]))
+        let mut lines = vec![format!("split {} {issue}", args.step)];
+        if let Err(error) = forge.add_child(&epic, &issue).await {
+            let Some(why) = NotChild::of(error.kind) else {
+                return Err(error.to_string());
+            };
+            let unmarked = unadopt(forge, &run, &epic, &issue, why).await?;
+            lines.push(not_adopted_line(&args.step, &issue, why, unmarked));
+        }
+        Ok(Outcome::ok(lines))
     })
 }
 
@@ -1574,6 +1581,44 @@ fn refuse_protocol_two_options(args: &FoundArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// The line of protocol 1's `found` whose add of `issue` the forge
+/// refused. A refusal for the child limit or another parent marks the epic
+/// once and asks nothing (#9356); an issue already a child needs no line;
+/// any other refusal asks, holding `step`.
+///
+/// # Errors
+/// Fails when the found rows or the question can't be written.
+async fn refused_add(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    issue: &str,
+    error: &Failure,
+) -> Result<Option<String>, String> {
+    let epic = run.epic();
+    if let Some(why) = NotChild::of(error.kind) {
+        let child = if why == NotChild::ChildLimit {
+            finding::a_child(forge, &epic, issue).await
+        } else {
+            Ok(false)
+        };
+        match child {
+            Ok(true) => return Ok(None),
+            Ok(false) => {
+                let unmarked = unadopt(forge, run, &epic, issue, why).await?;
+                return Ok(Some(not_adopted_line(step, issue, why, unmarked)));
+            }
+            Err(_) => {}
+        }
+    }
+    add_question(
+        run,
+        &[step.to_owned()],
+        &format!("{issue} not adopted: {error}"),
+    )?;
+    Ok(Some(format!("differs {step} {issue} not adopted: {error}")))
+}
+
 /// `found` under protocol 1, as version 58 files.
 async fn file_found(
     forge: &dyn RunForge,
@@ -1607,21 +1652,14 @@ async fn file_found(
             .await
             .map_err(|error| error.to_string())?
     };
-    if let Err(error) = forge.add_child(&epic, &issue).await {
-        add_question(
-            run,
-            std::slice::from_ref(&args.step),
-            &format!("{issue} not adopted: {error}"),
-        )?;
-        lines.push(format!(
-            "differs {} {issue} not adopted: {error}",
-            args.step
-        ));
-    }
+    let refused = forge.add_child(&epic, &issue).await.err();
     let mut found_rows = run.found()?;
     if !found_rows.iter().any(|row| row.issue == issue) {
         found_rows.push(FoundRow::new(&issue, &args.step, args.bug_of.as_deref()));
         run.save_found(&found_rows)?;
+    }
+    if let Some(error) = refused {
+        lines.extend(refused_add(forge, run, &args.step, &issue, &error).await?);
     }
     if !table.sharing(&issue).is_empty() {
         lines.push(format!("found {} {issue} -", args.kind));

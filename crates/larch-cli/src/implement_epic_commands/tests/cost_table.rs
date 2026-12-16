@@ -620,6 +620,13 @@ per 1,000 lines, the shared in                                         283.50";
             assert!(refused.is_err(), "{refused:?}");
             assert!(world.forge.state().issues[n.epic].open);
             assert!(!world.run.exists("summary.md"));
+            // A marked issue that is a child now is not listed (#9356).
+            let child = format!("{}#2", n.app);
+            block_on(world.dyn_forge().post_comment(
+                n.epic,
+                &unadopted_comment(&child, NotChild::ChildLimit, false),
+            ))
+            .expect("comment");
 
             let printed = lines(finish(&FileArgs {
                 run: world.run.dir.clone(),

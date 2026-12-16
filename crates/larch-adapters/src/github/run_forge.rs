@@ -46,6 +46,13 @@ use std::{
 const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 /// Pages read from a paginated list.
 const PAGES: usize = 10;
+/// The page sizes a list is read with, largest first. Each divides the one
+/// before, so a smaller size goes on where a larger one stopped. A page too
+/// large to read is asked again at the next size: one page of 100 of an
+/// epic's comments can pass the response limit (#9356).
+const PAGE_SIZES: [usize; 5] = [100, 50, 25, 5, 1];
+/// The detail of a response refused for passing the body limit.
+const TOO_LARGE: &str = "response too large";
 /// The most changed files GitHub lists in a comparison.
 const COMPARE_FILES: usize = 300;
 /// The most sub-issues a GitHub issue may have.
@@ -712,7 +719,7 @@ impl<'a> GitHubRunForge<'a> {
             let status = response.status().as_u16();
             let bytes = collect_bounded_response(response, limit)
                 .await
-                .map_err(|()| "response too large".to_owned())?;
+                .map_err(|()| TOO_LARGE.to_owned())?;
             Ok::<_, String>((status, bytes))
         };
         let (status, bytes) = self
@@ -747,7 +754,7 @@ impl<'a> GitHubRunForge<'a> {
         self.json(Method::Get, route, None).await
     }
 
-    /// Read every page of a list route (`per_page=100`), at most `PAGES`.
+    /// Read every page of a list route, at most `PAGES` pages of 100.
     async fn pages(&self, route: &str, key: Option<&str>) -> Result<Vec<Value>, Failure> {
         Ok(self.paged(route, key).await?.0)
     }
@@ -765,17 +772,32 @@ impl<'a> GitHubRunForge<'a> {
         Ok(items)
     }
 
-    /// The rows of up to `PAGES` pages, and whether the last was full.
+    /// The rows of up to `PAGES` pages of 100, and whether the last was
+    /// full. A page too large to read is read again in smaller pages
+    /// ([`PAGE_SIZES`]).
     async fn paged(&self, route: &str, key: Option<&str>) -> Result<(Vec<Value>, bool), Failure> {
         let separator = if route.contains('?') { '&' } else { '?' };
+        let mut sizes = PAGE_SIZES.iter().copied();
+        let mut size = sizes.next().unwrap_or(1);
         let mut items = Vec::new();
-        for page in 1..=PAGES {
-            let value = self
-                .get(&format!("{route}{separator}per_page=100&page={page}"))
-                .await?;
+        while items.len() < PAGES * 100 {
+            let page = items.len() / size + 1;
+            let value = match self
+                .get(&format!("{route}{separator}per_page={size}&page={page}"))
+                .await
+            {
+                Ok(value) => value,
+                Err(refusal)
+                    if refusal.kind == FailureKind::Other && refusal.detail == TOO_LARGE =>
+                {
+                    size = sizes.next().ok_or(refusal)?;
+                    continue;
+                }
+                Err(refusal) => return Err(refusal),
+            };
             let list = key.map_or(&value, |key| value.get(key).unwrap_or(&Value::Null));
             let batch = list.as_array().cloned().unwrap_or_default();
-            let full = batch.len() == 100;
+            let full = batch.len() == size;
             items.extend(batch);
             if !full {
                 return Ok((items, false));

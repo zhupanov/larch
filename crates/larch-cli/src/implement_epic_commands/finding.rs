@@ -244,9 +244,9 @@ pub(super) async fn adopt(
         Err(why) if why.kind == FailureKind::ChildLimit => {
             match a_child(forge, &epic, issue).await {
                 Ok(true) => return adopted(run, issue).map(|()| None),
-                Ok(false) => match unadopt(forge, run, &epic, issue, NotChild::ChildLimit).await {
-                    Ok(()) => return Ok(Some(format!("adopt\t{issue}\t{ADOPT_CHILD_LIMIT}"))),
-                    Err(error) => error,
+                Ok(false) => match unadopt(forge, run, &epic, issue, NotChild::ChildLimit).await? {
+                    None => return Ok(Some(format!("adopt\t{issue}\t{ADOPT_CHILD_LIMIT}"))),
+                    Some(error) => error,
                 },
                 Err(error) => error,
             }
