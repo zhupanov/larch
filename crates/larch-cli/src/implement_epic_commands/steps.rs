@@ -1075,8 +1075,9 @@ pub(super) fn write_logs(run: &Run, logs: &[waiting::LogLine]) -> Result<(), Str
 /// `check-worker`: version 58's count check under protocol 1, where a
 /// `findings` file must also carry its review's `heads:` and `read:` lines
 /// (#9302); under protocol 2 `answers` is checked by its grammar, against
-/// `--findings` and `--decisions` (#9182), and `--kind compiled` checks a
-/// round's compiled list against the tally (#9187).
+/// `--findings` and `--decisions` (#9182), `--kind compiled` checks a
+/// round's compiled list against the tally (#9187), and `--kind checked` a
+/// reviewer's check of a round of fixes (#9188).
 pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
     let Some(file) = &args.file else {
         let (Some(dir), Some(round)) = (&args.dir, args.round) else {
@@ -1084,6 +1085,14 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
         };
         return check_compiled(dir, round, &args.kind);
     };
+    if args.kind == "checked" {
+        return super::checks::check_checked(args, file);
+    }
+    if args.blocking.is_some() || args.not_blocking.is_some() || args.only.is_some() {
+        return Err(
+            "--blocking, --not-blocking and --only are protocol 2's --kind checked".to_owned(),
+        );
+    }
     let protocol = match &args.run {
         Some(run) => Run::open(run)?.protocol()?,
         None => 1,
@@ -1137,24 +1146,15 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
 }
 
 /// The refusal of a kind protocol 1 does not know, as version 58 words it.
-const KINDS: &str = "findings takes 2 counts and answers 3";
+pub(super) const KINDS: &str = "findings takes 2 counts and answers 3";
 
 /// `check-worker --kind compiled --dir <step dir> --round <n>` (protocol 2):
 /// check `findings-<n>.md` against the tally of `settle`, then append the
 /// round's records to the step's log, each once. The run is the step
 /// directory's `<run>/steps/<step>`.
 fn check_compiled(dir: &Path, round: u32, kind: &str) -> Verb {
-    let no_step = || format!("{} is no step directory of a run", dir.display());
-    let step = dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(no_step)?;
-    let run = dir
-        .parent()
-        .filter(|steps| steps.file_name().is_some_and(|name| name == "steps"))
-        .and_then(Path::parent)
-        .ok_or_else(no_step)?;
-    let run = Run::open(run).map_err(|_| no_step())?;
+    let (run, step) = step_of(dir)?;
+    let step = step.as_str();
     if run.protocol()? != 2 || kind != "compiled" {
         return Err(KINDS.to_owned());
     }
@@ -1167,6 +1167,25 @@ fn check_compiled(dir: &Path, round: u32, kind: &str) -> Verb {
         "findings-{round}.md: {} blocking, {} not blocking",
         compiled.blocking, compiled.not_blocking
     )]))
+}
+
+/// The run and step of a step directory, `<run>/steps/<step>`.
+///
+/// # Errors
+/// Refuses a directory that is no step directory of a run.
+pub(super) fn step_of(dir: &Path) -> Result<(Run, String), String> {
+    let no_step = || format!("{} is no step directory of a run", dir.display());
+    let step = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(no_step)?;
+    let run = dir
+        .parent()
+        .filter(|steps| steps.file_name().is_some_and(|name| name == "steps"))
+        .and_then(Path::parent)
+        .ok_or_else(no_step)?;
+    let run = Run::open(run).map_err(|_| no_step())?;
+    Ok((run, step.to_owned()))
 }
 
 /// Append `text` to the step's log as a `note`, unless a note of that text
@@ -1212,13 +1231,10 @@ fn check_answers(args: &CheckWorkerArgs, file: &Path) -> Verb {
         || file.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    if !file.exists() {
-        return Ok(Outcome::with_code(
-            vec![format!("{} does not exist", file.display())],
-            1,
-        ));
-    }
-    let text = read_file(file)?;
+    let text = match read_worker_file(file)? {
+        Ok(text) => text,
+        Err(missing) => return Ok(missing),
+    };
     let findings = args.findings.as_deref().map(read_file).transpose()?;
     let decisions = args.decisions.as_deref().map(read_file).transpose()?;
     let claim = answers::Counts {
@@ -1235,6 +1251,18 @@ fn check_answers(args: &CheckWorkerArgs, file: &Path) -> Verb {
     }
 }
 
+/// The text of a file `check-worker` checks, or, when it is missing, the
+/// exit-1 outcome that says so.
+pub(super) fn read_worker_file(file: &Path) -> Result<Result<String, Outcome>, String> {
+    if !file.exists() {
+        return Ok(Err(Outcome::with_code(
+            vec![format!("{} does not exist", file.display())],
+            1,
+        )));
+    }
+    read_file(file).map(Ok)
+}
+
 /// `round` as version 58: the next number, reserving nothing.
 pub fn round(dir: &Path) -> Verb {
     let names: Vec<String> = fs::read_dir(dir)
@@ -1248,7 +1276,7 @@ pub fn round(dir: &Path) -> Verb {
 }
 
 /// The files `settle` reads, by name, in one scan of the step directory.
-fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+pub(super) fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
     for entry in fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
         let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;

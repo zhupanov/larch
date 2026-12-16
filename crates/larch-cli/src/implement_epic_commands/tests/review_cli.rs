@@ -1478,6 +1478,84 @@ fi
         }
     }
 
+    /// #9188 acceptance 4: each fault of a check's grammar fails the call
+    /// with exit 2 and writes nothing; the retry's good answer is written.
+    #[test]
+    fn every_fault_of_a_check_fails_and_the_retry_is_written() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            setup.step_file("triage-1.md", "## 4. accepted: a\n");
+            let mut args = setup.args(&clone, "check", "2");
+            args.findings = Some(setup.findings("## 1. blocking: one\n## 2. not blocking: two\n"));
+            args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            let heads = setup.heads_line();
+            let cases = [
+                (
+                    "settled: 2\nlater: none\nblocking: 0   not blocking: 0",
+                    "finding 1 checked has no disposition",
+                ),
+                (
+                    "settled: 1,2\nlater: 2\nblocking: 0   not blocking: 0",
+                    "finding 2 is given two dispositions",
+                ),
+                (
+                    "settled: 2\nlater: 1\nblocking: 0   not blocking: 0",
+                    "`later:` holds finding 1, which is blocking",
+                ),
+                (
+                    "settled: 2\nlater: none\n## 1. not blocking: one (open after round 1)\nblocking: 0   not blocking: 1",
+                    "an open finding keeps its severity",
+                ),
+                (
+                    "settled: 1,2\nlater: none\n## 3. blocking: x (open after round 1)\nblocking: 1   not blocking: 0",
+                    "finding 3 is headed `(open after round …)`, but it is no finding checked",
+                ),
+                (
+                    "settled: 1,2\nlater: none\n## 4. blocking: x (new)\nblocking: 1   not blocking: 0",
+                    "new finding 4 is at or below the staged highest, 4",
+                ),
+                (
+                    "settled: 1,2\nlater: none\n## 5. blocking: x\nblocking: 1   not blocking: 0",
+                    "ends with neither",
+                ),
+                (
+                    "settled: 1,2\nlater: none\n## 5. blocking: x (new)\n## 5. blocking: y (new)\nblocking: 2   not blocking: 0",
+                    "finding 5 has two headings",
+                ),
+                (
+                    "later: none\nsettled: 1\nsettled: 2\nblocking: 0   not blocking: 0",
+                    "two `settled:` lines",
+                ),
+                (
+                    "settled: 1,2\nblocking: 0   not blocking: 0",
+                    "no `later:` line",
+                ),
+                (
+                    "settled: all\nlater: none\nblocking: 0   not blocking: 0",
+                    "`settled: all` is neither `none` nor numbers",
+                ),
+                (
+                    "settled: 1,2\nlater: none\nblocking: 1   not blocking: 0",
+                    "differ from the headings",
+                ),
+            ];
+            for (body, why) in cases {
+                setup.answer(&format!("{heads}\n{body}"));
+                let outcome = setup.outcome(&args);
+                assert_eq!(outcome.code, 2, "{why}: {:?}", outcome.lines);
+                assert!(last(&outcome).starts_with("failed "), "{why}");
+                assert!(last(&outcome).contains(why), "{why}: {:?}", outcome.lines);
+                assert!(!setup.dir().join("findings-2-codex.md").exists(), "{why}");
+            }
+            args.attempt = Some("2".to_owned());
+            setup.answer(&format!(
+                "{heads}\nsettled: 2\nlater: none\n## 1. blocking: one (open after round 1)\n## 5. not blocking: more (new)\nblocking: 1   not blocking: 1"
+            ));
+            assert_eq!(last(&setup.outcome(&args)), "wrote findings-2-codex.md");
+        }
+    }
+
     /// Acceptance 7: each fault of a scripted answer, and a failed CLI, is
     /// `failed <why>` with exit 2, its staging directory removed, and a
     /// usage row `failed`.

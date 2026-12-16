@@ -23,6 +23,9 @@ mod compiled_tests {
             later: None,
             findings: None,
             decisions: None,
+            blocking: None,
+            not_blocking: None,
+            only: None,
         })
         .map(|outcome| outcome.lines)
     }
@@ -199,6 +202,9 @@ mod compiled_tests {
                 later: None,
                 findings: None,
                 decisions: None,
+                blocking: None,
+                not_blocking: None,
+                only: None,
             })
             .map(|outcome| outcome.lines)
         };

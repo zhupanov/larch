@@ -57,6 +57,7 @@ pub mod audit;
 pub mod bindings;
 pub mod blocks;
 pub mod brief;
+pub mod checks;
 pub mod chore;
 pub mod ci;
 pub mod clone;

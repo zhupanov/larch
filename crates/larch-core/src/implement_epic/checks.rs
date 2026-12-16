@@ -1,0 +1,522 @@
+//! Checks of fixes under protocol 2 (#9188).
+//!
+//! Each round of fixes is checked by the reviewers that raised its findings,
+//! each in its own session. [`plan`] gives each finding of `findings-<n>.md`
+//! to its raisers among the reviewers given, [`substitute`] names who checks
+//! for a reviewer whose check failed, and [`merge`] makes the round's
+//! `findings-<m>.md` of the reviewers' `findings-<m>-<reviewer>.md`. All
+//! three are pure: they read only the step directory's files they are given,
+//! by name.
+
+use super::rounds;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A step directory's round files, by name.
+pub type Files = BTreeMap<String, String>;
+
+/// A number written plainly: digits with no leading zero, 1 or more.
+fn plain(text: &str) -> Option<u32> {
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// `## <k>. …`: its number.
+fn numbered(line: &str) -> Option<u32> {
+    plain(line.strip_prefix("## ")?.split_once(". ")?.0)
+}
+
+/// The lines of section `k` of a numbered file, its heading first.
+fn section(text: &str, k: u32) -> Option<Vec<&str>> {
+    let mut lines = None;
+    for line in text.lines() {
+        match numbered(line) {
+            Some(number) if number == k => lines = Some(vec![line]),
+            Some(_) if lines.is_some() => break,
+            Some(_) => {}
+            None => {
+                if let Some(lines) = lines.as_mut() {
+                    lines.push(line);
+                }
+            }
+        }
+    }
+    lines
+}
+
+/// A comma-separated list of names, blanks dropped.
+fn names(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn add_all(into: &mut Vec<String>, names: Vec<String>) {
+    for name in names {
+        if !into.contains(&name) {
+            into.push(name);
+        }
+    }
+}
+
+/// Who raised finding `k` of `findings-<round>.md`, in order: its own
+/// `raised by:` line (a merged check's file); else its triage item's
+/// `raised:` ids in `triage-<round>.md`, a panel item's `check-<i>` read as
+/// the raisers of finding `i` in the latest earlier `findings-<x>.md` that
+/// has it; else none.
+fn raisers(files: &Files, round: u32, k: u32) -> Vec<String> {
+    if let Some(line) = files
+        .get(&format!("findings-{round}.md"))
+        .and_then(|text| section(text, k))
+        .and_then(|lines| {
+            lines[1..]
+                .iter()
+                .find_map(|line| line.strip_prefix("raised by:"))
+        })
+    {
+        return names(line);
+    }
+    let Some(ids) = files
+        .get(&format!("triage-{round}.md"))
+        .and_then(|text| section(text, k))
+        .and_then(|lines| {
+            lines[1..]
+                .iter()
+                .find_map(|line| line.strip_prefix("raised:"))
+        })
+    else {
+        return Vec::new();
+    };
+    let mut raised = Vec::new();
+    for id in names(ids) {
+        let Some((who, i)) = id.rsplit_once('-') else {
+            continue;
+        };
+        let Some(i) = plain(i) else {
+            continue;
+        };
+        if who == "check" {
+            let earlier = files
+                .iter()
+                .filter_map(|(name, text)| {
+                    let x = plain(name.strip_prefix("findings-")?.strip_suffix(".md")?)?;
+                    (x < round && section(text, i).is_some()).then_some(x)
+                })
+                .max();
+            if let Some(x) = earlier {
+                add_all(&mut raised, raisers(files, x, i));
+            }
+        } else {
+            add_all(&mut raised, vec![who.to_owned()]);
+        }
+    }
+    raised
+}
+
+/// Refuse no reviewer, a name that is not lowercase letters, and a name
+/// given twice.
+fn check_reviewers(reviewers: &[String]) -> Result<(), String> {
+    if reviewers.is_empty() {
+        return Err("no reviewer given".to_owned());
+    }
+    let mut seen = BTreeSet::new();
+    for reviewer in reviewers {
+        if reviewer.is_empty() || !reviewer.bytes().all(|byte| byte.is_ascii_lowercase()) {
+            return Err(format!(
+                "`{reviewer}` is no reviewer's name: lowercase letters only"
+            ));
+        }
+        if !seen.insert(reviewer.as_str()) {
+            return Err(format!("reviewer {reviewer} is named twice"));
+        }
+    }
+    Ok(())
+}
+
+/// One reviewer's share of a check round: the findings it checks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Share {
+    pub reviewer: String,
+    pub numbers: Vec<u32>,
+}
+
+impl Share {
+    /// `<reviewer> <numbers, comma-separated>`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!("{} {}", self.reviewer, list(&self.numbers))
+    }
+}
+
+/// Numbers comma-separated, or `none`.
+fn list(numbers: &[u32]) -> String {
+    if numbers.is_empty() {
+        return "none".to_owned();
+    }
+    numbers
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// `checks plan`: who checks each finding of `findings-<round>.md`.
+///
+/// Each finding goes to each of `reviewers` (the first review's, in the
+/// panel's order) that raised it, and one raised by none of them to the
+/// first. One share per reviewer that checks any, in the reviewers' order.
+///
+/// # Errors
+/// Refuses a reviewer named twice or not in lowercase letters, a missing
+/// `findings-<round>.md`, and one with no finding to check.
+pub fn plan(round: u32, reviewers: &[String], files: &Files) -> Result<Vec<Share>, String> {
+    check_reviewers(reviewers)?;
+    let name = format!("findings-{round}.md");
+    let text = files
+        .get(&name)
+        .ok_or_else(|| format!("the step has no {name}"))?;
+    let numbers: Vec<u32> = text
+        .lines()
+        .filter_map(rounds::finding_heading)
+        .map(|(number, _)| number)
+        .collect();
+    if numbers.is_empty() {
+        return Err(format!("{name} holds no finding to check"));
+    }
+    let mut shares: Vec<Share> = reviewers
+        .iter()
+        .map(|reviewer| Share {
+            reviewer: reviewer.clone(),
+            numbers: Vec::new(),
+        })
+        .collect();
+    for k in numbers {
+        let raised = raisers(files, round, k);
+        let mut given = false;
+        for share in &mut shares {
+            if raised.contains(&share.reviewer) {
+                share.numbers.push(k);
+                given = true;
+            }
+        }
+        if !given {
+            shares[0].numbers.push(k);
+        }
+    }
+    Ok(shares
+        .into_iter()
+        .filter(|share| !share.numbers.is_empty())
+        .collect())
+}
+
+/// `checks substitute`: who checks in place of a failed reviewer.
+///
+/// `failed[0]` is a reviewer whose check failed after its retry, the later
+/// names substitutes that failed too. The substitute is the next of
+/// `reviewers` (in the panel's order) after `failed[0]`, wrapping to the
+/// first, that is not in `failed`; `None` when no reviewer is left.
+///
+/// # Errors
+/// Refuses a reviewer named twice or not in lowercase letters, no failed
+/// reviewer, and a failed one not among the reviewers.
+pub fn substitute(failed: &[String], reviewers: &[String]) -> Result<Option<String>, String> {
+    check_reviewers(reviewers)?;
+    let Some(first) = failed.first() else {
+        return Err("no failed reviewer given".to_owned());
+    };
+    for name in failed {
+        if !reviewers.contains(name) {
+            return Err(format!("failed reviewer `{name}` is none of the reviewers"));
+        }
+    }
+    let start = reviewers
+        .iter()
+        .position(|reviewer| reviewer == first)
+        .unwrap_or_default();
+    Ok((1..=reviewers.len())
+        .map(|step| &reviewers[(start + step) % reviewers.len()])
+        .find(|reviewer| !failed.contains(reviewer))
+        .cloned())
+}
+
+/// One finding of a check file: its number, severity, whether it is new,
+/// and its lines, its heading first and any `raised by:` line dropped.
+struct Section<'a> {
+    number: u32,
+    blocking: bool,
+    new: bool,
+    lines: Vec<&'a str>,
+}
+
+/// One reviewer's `findings-<m>-<reviewer>.md`.
+struct CheckFile<'a> {
+    name: String,
+    /// Who checked: its `checked by:` reviewer for a substitute's, else the
+    /// reviewer.
+    checker: String,
+    heads: &'a str,
+    settled: BTreeSet<u32>,
+    later: BTreeSet<u32>,
+    sections: Vec<Section<'a>>,
+}
+
+impl CheckFile<'_> {
+    fn open(&self) -> impl Iterator<Item = &Section<'_>> {
+        self.sections.iter().filter(|section| !section.new)
+    }
+}
+
+/// `settled:` or `later:`'s value: `none` or numbers.
+fn numbers(text: &str) -> Option<BTreeSet<u32>> {
+    let text = text.trim();
+    if text == "none" {
+        return Some(BTreeSet::new());
+    }
+    text.split(',').map(|part| plain(part.trim())).collect()
+}
+
+fn parse_check<'a>(name: String, reviewer: &str, text: &'a str) -> Result<CheckFile<'a>, String> {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let heads = lines
+        .next()
+        .and_then(|line| line.strip_prefix("heads:"))
+        .map(str::trim)
+        .ok_or_else(|| format!("{name} has no `heads:` line first"))?;
+    let mut checker = reviewer.to_owned();
+    let mut settled = None;
+    let mut later = None;
+    let mut sections: Vec<Section<'a>> = Vec::new();
+    for line in text
+        .lines()
+        .skip_while(|line| !line.starts_with("heads:"))
+        .skip(1)
+    {
+        if let Some(number) = numbered(line) {
+            let (_, blocking) = rounds::finding_heading(line)
+                .ok_or_else(|| format!("{name}'s `{line}` is a heading of neither kind"))?;
+            sections.push(Section {
+                number,
+                blocking,
+                new: line.trim_end().ends_with("(new)"),
+                lines: vec![line],
+            });
+            continue;
+        }
+        if let Some(section) = sections.last_mut() {
+            if !line.starts_with("raised by:") {
+                section.lines.push(line);
+            }
+            continue;
+        }
+        let take = |key: &str, slot: &mut Option<BTreeSet<u32>>| -> Result<(), String> {
+            if let Some(rest) = line.strip_prefix(key) {
+                if slot.is_some() {
+                    return Err(format!("{name} has two `{key}` lines"));
+                }
+                *slot =
+                    Some(numbers(rest).ok_or_else(|| {
+                        format!("{name}'s `{line}` is neither `none` nor numbers")
+                    })?);
+            }
+            Ok(())
+        };
+        take("settled:", &mut settled)?;
+        take("later:", &mut later)?;
+        if let Some(rest) = line.strip_prefix("checked by:") {
+            rest.trim().clone_into(&mut checker);
+        }
+    }
+    for section in &mut sections {
+        while section
+            .lines
+            .last()
+            .is_some_and(|line| line.trim().is_empty())
+        {
+            section.lines.pop();
+        }
+    }
+    let (Some(settled), Some(later)) = (settled, later) else {
+        return Err(format!("{name} has no `settled:` and `later:` lines"));
+    };
+    Ok(CheckFile {
+        name,
+        checker,
+        heads,
+        settled,
+        later,
+        sections,
+    })
+}
+
+/// The highest finding number of the step's findings and triage files
+/// before round `into`, `0` for none.
+fn highest_before(files: &Files, into: u32) -> u32 {
+    files
+        .iter()
+        .filter(|(name, _)| {
+            (name.starts_with("findings-") || name.starts_with("triage-"))
+                && rounds::round_of_any(name).is_some_and(|round| round < into)
+        })
+        .flat_map(|(_, text)| text.lines().filter_map(numbered))
+        .max()
+        .unwrap_or(0)
+}
+
+/// A merged check round's file and its counts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Merged {
+    /// `findings-<into>.md`'s text.
+    pub text: String,
+    pub blocking: u32,
+    pub not_blocking: u32,
+    /// The file is there already with this text.
+    pub kept: bool,
+}
+
+/// Where the checkers of one finding leave it.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Left {
+    Settled,
+    Later,
+    Open,
+}
+
+/// Check each planned reviewer's file against its share, and that all give
+/// the same heads.
+fn check_files(shares: &[Share], checks: &[CheckFile<'_>]) -> Result<(), String> {
+    for (share, file) in shares.iter().zip(checks) {
+        if let Some(other) = checks.first().filter(|first| first.heads != file.heads) {
+            return Err(format!(
+                "{} and {} give different heads, {} and {}",
+                other.name, file.name, other.heads, file.heads
+            ));
+        }
+        let open: Vec<u32> = file.open().map(|section| section.number).collect();
+        let disposed = file.settled.iter().chain(&file.later).chain(&open);
+        if let Some(k) = disposed.clone().find(|k| !share.numbers.contains(k)) {
+            return Err(format!(
+                "{} checks finding {k}, which `checks plan` gave not to {}",
+                file.name, share.reviewer
+            ));
+        }
+        for k in &share.numbers {
+            match disposed.clone().filter(|given| *given == k).count() {
+                0 => return Err(format!("{} gives finding {k} no disposition", file.name)),
+                1 => {}
+                _ => return Err(format!("{} gives finding {k} two dispositions", file.name)),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `checks merge`: `findings-<into>.md` of each planned reviewer's
+/// `findings-<into>-<reviewer>.md` for the findings of `findings-<round>.md`.
+///
+/// Its heads are the files' shared ones; `settled:` the findings every
+/// checker of it settles; `later:` those some checker leaves for later and
+/// none holds open; then each finding any checker holds open, a blocking
+/// checker's text where they differ, else the first's; then each new
+/// finding, numbered past the step's highest before round `into`, in the
+/// reviewers' order, then each file's. Under every heading, `raised by:`
+/// names the open finding's checkers or the new finding's reviewer (a
+/// substitute's file's `checked by:` reviewer).
+///
+/// # Errors
+/// Refuses every case of [`plan`]'s, a planned reviewer's file missing,
+/// files of different heads, a file checking a finding `plan` gave not to
+/// it, a given finding with no disposition or two, and a `findings-<into>.md`
+/// there with other text.
+pub fn merge(round: u32, into: u32, reviewers: &[String], files: &Files) -> Result<Merged, String> {
+    let shares = plan(round, reviewers, files)?;
+    let mut checks = Vec::with_capacity(shares.len());
+    for share in &shares {
+        let name = format!("findings-{into}-{}.md", share.reviewer);
+        let text = files
+            .get(&name)
+            .ok_or_else(|| format!("planned reviewer {} has no {name}", share.reviewer))?;
+        checks.push(parse_check(name, &share.reviewer, text)?);
+    }
+    check_files(&shares, &checks)?;
+    let given: BTreeSet<u32> = shares
+        .iter()
+        .flat_map(|share| share.numbers.iter().copied())
+        .collect();
+    let mut left: BTreeMap<u32, Left> = BTreeMap::new();
+    let mut open: BTreeMap<u32, (Vec<String>, &Section<'_>)> = BTreeMap::new();
+    for k in &given {
+        let mut state = Left::Settled;
+        for file in &checks {
+            if file.later.contains(k) && state == Left::Settled {
+                state = Left::Later;
+            }
+            if let Some(section) = file.open().find(|section| section.number == *k) {
+                state = Left::Open;
+                let entry = open.entry(*k).or_insert_with(|| (Vec::new(), section));
+                if !entry.0.contains(&file.checker) {
+                    entry.0.push(file.checker.clone());
+                }
+                if section.blocking && !entry.1.blocking {
+                    entry.1 = section;
+                }
+            }
+        }
+        left.insert(*k, state);
+    }
+    let pick = |want: Left| -> Vec<u32> {
+        left.iter()
+            .filter(|(_, state)| **state == want)
+            .map(|(k, _)| *k)
+            .collect()
+    };
+    let mut lines = vec![
+        format!("heads: {}", checks[0].heads),
+        format!("settled: {}", list(&pick(Left::Settled))),
+        format!("later: {}", list(&pick(Left::Later))),
+    ];
+    let (mut blocking, mut not_blocking) = (0, 0);
+    let mut count = |section: &Section<'_>| {
+        if section.blocking {
+            blocking += 1;
+        } else {
+            not_blocking += 1;
+        }
+    };
+    for (checkers, section) in open.values() {
+        count(section);
+        lines.push(section.lines[0].to_owned());
+        lines.push(format!("raised by: {}", checkers.join(", ")));
+        lines.extend(section.lines[1..].iter().map(|line| (*line).to_owned()));
+    }
+    let mut next = highest_before(files, into);
+    for file in &checks {
+        for section in file.sections.iter().filter(|section| section.new) {
+            count(section);
+            next += 1;
+            let (_, rest) = section.lines[0].split_once(". ").unwrap_or_default();
+            lines.push(format!("## {next}. {rest}"));
+            lines.push(format!("raised by: {}", file.checker));
+            lines.extend(section.lines[1..].iter().map(|line| (*line).to_owned()));
+        }
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    let name = format!("findings-{into}.md");
+    let kept = match files.get(&name) {
+        Some(there) if *there == text => true,
+        Some(_) => return Err(format!("{name} is there with other text")),
+        None => false,
+    };
+    Ok(Merged {
+        text,
+        blocking,
+        not_blocking,
+        kept,
+    })
+}
+
+#[cfg(test)]
+mod tests;

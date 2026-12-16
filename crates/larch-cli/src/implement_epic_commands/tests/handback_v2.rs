@@ -3,9 +3,11 @@
 //! hand-back recorded as before on a resumed version-58 fixture.
 #[cfg(test)]
 mod handback_v2_tests {
-    use super::super::{World, lines, names, v58_fixtures::v58_fixture_tests};
+    use super::super::{
+        FakeWorkspace, World, block_on, lines, names, v58_fixtures::v58_fixture_tests,
+    };
     use crate::implement_epic_commands::{
-        BriefArgs, Outcome, Run, StepOnlyArgs, checkpoint::start_run, steps,
+        BriefArgs, Outcome, Run, StepOnlyArgs, checkpoint::start_run, landing::land, steps,
     };
     use larch_core::implement_epic::{
         forge::{ChangeState, ForgeKind},
@@ -355,6 +357,46 @@ mod handback_v2_tests {
         for kind in KINDS {
             next_escalations_and_heads(kind);
             counts_and_agreement(kind);
+        }
+    }
+
+    /// #9188 acceptance 7: a check round that no checker and no
+    /// substitute could run is escalated `stuck no-reviewer`, and the
+    /// landing gate blocks the step.
+    #[test]
+    fn a_round_nobody_checked_is_stuck_and_never_lands() {
+        for kind in KINDS {
+            let world = world(kind);
+            let stuck = form(
+                kind,
+                "s3",
+                "escalate",
+                &[
+                    ("escalate", "stuck no-reviewer codex cursor and opus failed"),
+                    ("blocking", "-"),
+                ],
+            );
+            assert_eq!(
+                lines(record(&world, "s3", &stuck)),
+                [
+                    "escalate stuck no-reviewer codex cursor and opus failed",
+                    "next escalate"
+                ]
+            );
+            let landed = block_on(land(
+                world.dyn_forge(),
+                &world.pace,
+                &world.run,
+                &FakeWorkspace::default(),
+                "s3",
+            ))
+            .expect("land");
+            assert!(
+                landed
+                    .last()
+                    .is_some_and(|line| line.starts_with("blocked ")),
+                "{landed:?}"
+            );
         }
     }
 
