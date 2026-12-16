@@ -6453,6 +6453,15 @@ clean_install_test = "clean-install-implement-epic-settle"
 
 [[commands]]
 domain = "implement-epic"
+verb = "checks"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9188
+migration_issue = 9188
+clean_install_test = "clean-install-implement-epic-checks"
+
+[[commands]]
+domain = "implement-epic"
 verb = "clone"
 machine_stdout = false
 owner = "rust"

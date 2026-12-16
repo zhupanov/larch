@@ -369,13 +369,14 @@ fn preamble(lines: &[&str], faults: &mut Vec<String>) -> Preamble {
 }
 
 /// A check's headings: each finding open or new, numbered past the one
-/// before. Returns the open numbers and the headings' counts.
+/// before. Returns the open numbers, each with whether its heading is
+/// blocking, and the headings' counts.
 fn check_headings(
     lines: &[&str],
     highest: u32,
     faults: &mut Vec<String>,
-) -> (BTreeSet<u32>, (u32, u32)) {
-    let mut open = BTreeSet::new();
+) -> (BTreeMap<u32, bool>, (u32, u32)) {
+    let mut open = BTreeMap::new();
     let mut headings = (0, 0);
     let mut last = 0;
     for line in lines.iter().filter(|line| line.starts_with("## ")) {
@@ -402,7 +403,7 @@ fn check_headings(
         last = last.max(number);
         match ending(text) {
             Some(Ending::Open) => {
-                open.insert(number);
+                open.insert(number, blocking);
             }
             Some(Ending::New) if number <= highest => faults.push(format!(
                 "new finding {number} is at or below the staged highest, {highest}"
@@ -415,6 +416,37 @@ fn check_headings(
         }
     }
     (open, headings)
+}
+
+const fn severity_name(blocking: bool) -> &'static str {
+    if blocking { "blocking" } else { "not blocking" }
+}
+
+/// A check's file as `review-cli` wrote it, `findings-<m>-<cli>.md` (#9188):
+/// its `heads:` line, then the check's grammar against `ground`, with
+/// `blocking` and `not_blocking` the counts its dropped counts line gave.
+///
+/// # Errors
+/// Names every fault, each on its own.
+pub fn check_written(
+    text: &str,
+    ground: &CheckGround<'_>,
+    blocking: u32,
+    not_blocking: u32,
+) -> Result<(), Vec<String>> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
+    let start = lines.iter().position(|line| !line.trim().is_empty());
+    let Some(first) = start.filter(|start| lines[*start].starts_with("heads:")) else {
+        return Err(vec![format!(
+            "no heads line: the file's first line is `{}`",
+            clip(start.map_or("", |start| lines[start]))
+        )]);
+    };
+    let counts = format!("blocking: {blocking}   not blocking: {not_blocking}");
+    check(&lines[first + 1..], &counts, ground).map(drop)
 }
 
 /// Rule 5: `settled:` and `later:`, then each open and new finding.
@@ -436,11 +468,25 @@ fn check(body: &[&str], last: &str, ground: &CheckGround<'_>) -> Result<Vec<Stri
             ));
         }
     }
+    for (number, blocking) in &open {
+        match findings.get(number) {
+            None => faults.push(format!(
+                "finding {number} is headed `(open after round …)`, but it is no finding checked"
+            )),
+            Some(given) if given != blocking => faults.push(format!(
+                "open finding {number} is {}, but was given {}: an open finding keeps its severity",
+                severity_name(*blocking),
+                severity_name(*given)
+            )),
+            Some(_) => {}
+        }
+    }
     for (number, blocking) in &findings {
-        let given = [&lists.settled, &lists.later, &open]
+        let given = [&lists.settled, &lists.later]
             .iter()
             .filter(|set| set.contains(number))
-            .count();
+            .count()
+            + usize::from(open.contains_key(number));
         if given == 0 {
             faults.push(format!(
                 "finding {number} checked has no disposition: give it in `settled:`, `later:` or open"
