@@ -9,7 +9,7 @@ mod cost_table_tests {
     };
     use crate::implement_epic_commands::{
         FileArgs, Run, TableArgs,
-        checkpoint::{finish, finish_epic},
+        checkpoint::{finish, finish_epic, web_host},
         cost_table::{done_lines, table_lines, table_verb},
     };
     use larch_core::implement_epic::{
@@ -607,6 +607,31 @@ per 1,000 lines, the shared in                                         283.50";
                     n.epic, n.app, n.lib
                 )
             );
+        }
+    }
+
+    /// A GitLab group epic's host is its URL up to `/groups/`, a relative
+    /// URL root kept; any other URL's is its scheme and host.
+    #[test]
+    fn the_web_host_keeps_gitlabs_url_root() {
+        for (kind, url, host) in [
+            (
+                ForgeKind::GitLab,
+                "https://gitlab.example.com/groups/g/sub/-/epics/1",
+                "https://gitlab.example.com",
+            ),
+            (
+                ForgeKind::GitLab,
+                "https://h.example/gitlab/groups/g/-/epics/1",
+                "https://h.example/gitlab",
+            ),
+            (
+                ForgeKind::GitHub,
+                "https://github.com/o/widgets/issues/12",
+                "https://github.com",
+            ),
+        ] {
+            assert_eq!(web_host(kind, url), host, "{url}");
         }
     }
 

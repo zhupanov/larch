@@ -1683,7 +1683,7 @@ fn summarize(
 
 /// The web URL of the forge's host the epic lives on: GitLab's up to its
 /// `/groups/`, else the URL's scheme and host.
-fn web_host(kind: ForgeKind, url: &str) -> String {
+pub(super) fn web_host(kind: ForgeKind, url: &str) -> String {
     if kind == ForgeKind::GitLab
         && let Some((host, _)) = url.split_once("/groups/")
     {
