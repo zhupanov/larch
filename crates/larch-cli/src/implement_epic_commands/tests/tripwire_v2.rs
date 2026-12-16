@@ -685,6 +685,63 @@ mod tripwire_v2_tests {
         }
     }
 
+    /// #9354: an earlier session with a timeline and no costs comment (it
+    /// stopped before a priced checkpoint) spent what no row shows, so the
+    /// carry is marked partial.
+    #[test]
+    fn a_session_with_no_costs_comment_marks_the_carry_partial() {
+        for kind in KINDS {
+            let first = first_session(kind);
+            let (_, key) = first.run().session();
+            let (_, second, transcripts) = second_session(&first);
+            let mut copy = first.world.forge.state().issues[first.epic]
+                .comments
+                .iter()
+                .find(|comment| {
+                    comment
+                        .body
+                        .contains(&format!("implement-epic:costs:{key}"))
+                })
+                .cloned()
+                .expect("costs comment");
+            copy.id = "timeline-only".to_owned();
+            copy.body = larch_core::implement_epic::blocks::compose_comments(
+                "timeline",
+                "20251229T000000Z",
+                "- 2025-12-29T00:00:00Z started\n",
+            )
+            .remove(0);
+            first
+                .world
+                .forge
+                .state()
+                .issues
+                .get_mut(first.epic)
+                .expect("epic")
+                .comments
+                .push(copy);
+            let carried = block_on(carry_costs(
+                first.world.dyn_forge(),
+                first.epic,
+                &second,
+                "20261231T000000Z",
+            ));
+            let missing = "carried unread session 20251229T000000Z: no costs comment";
+            assert_eq!(
+                carried,
+                ["carried 5 rows of 1 sessions", missing],
+                "{carried:?}"
+            );
+            assert_eq!(second.read(CARRIED_PARTIAL_FILE), format!("{missing}\n"));
+            let partial = price_second(&first, &second, &transcripts);
+            assert!(
+                has(&partial, "steps 1 s2 21.00 partial"),
+                "{:?}",
+                partial.lines
+            );
+        }
+    }
+
     /// Acceptance 12: protocol 1 keeps version 58's lines, an empty marker,
     /// no `loop` line, no kept lines, and no pricing after the marker.
     #[test]

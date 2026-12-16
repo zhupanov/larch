@@ -159,7 +159,8 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
 /// costs comments of other sessions that may count toward a step, for the
 /// tripwire to total each step's own cost across the run's sessions. A
 /// comment that can't be read is named and left out, a row that can't be
-/// read is counted, and a failed read keeps nothing. Its lines: `carried
+/// read is counted, a session with a timeline and no costs comment is
+/// named, and a failed read keeps nothing. Its lines: `carried
 /// <rows> rows of <sessions> sessions`, then one `carried unread <why>`
 /// line for each fault. The run's `carried-partial` mark holds the faults,
 /// and is empty only when every row was carried.
@@ -204,6 +205,17 @@ pub(super) async fn carry_costs(
         .filter(|(session, _)| *session != key)
     {
         let Some(joined) = blocks.get("costs") else {
+            // A session with a timeline and no costs comment (one that
+            // stopped before a priced checkpoint) spent what no row shows;
+            // an unreadable costs comment is named above.
+            let unreadable = gathered.faults.iter().any(|fault| {
+                fault.block == "costs" && fault.unreadable && fault.session == *session
+            });
+            if blocks.contains_key("timeline") && !unreadable {
+                lines.push(format!(
+                    "carried unread session {session}: no costs comment"
+                ));
+            }
             continue;
         };
         let costs = match larch_core::implement_epic::audit::parse_costs(&joined.text) {
