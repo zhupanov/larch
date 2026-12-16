@@ -329,6 +329,7 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
     }
     let mut table = vec![COLUMNS.map(str::to_owned).to_vec()];
     let mut figures_by_step = Vec::new();
+    let mut no_cost = Vec::new();
     for &step in &steps {
         let mut figures = Figures::default();
         for session in &inputs.sessions {
@@ -347,7 +348,7 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
             Dollars::Known
         };
         if figures.rows == 0 && !unpriced {
-            clauses.push(format!(
+            no_cost.push(format!(
                 "no cost recorded for step {} (its dollars -)",
                 step.name
             ));
@@ -376,6 +377,7 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
             ));
         }
     }
+    clauses.extend(no_cost);
     let shared = shared_rows(inputs, &names, steps.len(), &mut table);
     summary_rows(&figures_by_step, shared, &mut table);
     let which = if inputs.all {
