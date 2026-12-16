@@ -1015,4 +1015,122 @@ mod tripwire_tests {
         );
         assert!(rejudge(&owned(&["tripwire - unpriced x"]), 100).is_none());
     }
+
+    fn row(id: &str, item: &str, role: &str, dollars: u128) -> AgentRow {
+        AgentRow {
+            id: id.to_owned(),
+            item: item.to_owned(),
+            role: role.to_owned(),
+            cost: dollars * 1_000_000_000_000,
+            ..AgentRow::default()
+        }
+    }
+
+    fn carried(key: &str, agent: &str, item: &str, role: &str, dollars: u128) -> CarriedRow {
+        CarriedRow {
+            key: key.to_owned(),
+            agent: agent.to_owned(),
+            item: item.to_owned(),
+            role: role.to_owned(),
+            cost: dollars * 1_000_000_000_000,
+        }
+    }
+
+    #[test]
+    fn each_step_is_limited_by_its_own_cost() {
+        let rows = vec![
+            row("agent-root", "1", "session", 90),
+            row("agent-a", "a", "own", 5),
+            row("agent-b", "b", "own", 4),
+            row("agent-k", "k", "skill", 2),
+            row("agent-x", "-", "other", 7),
+        ];
+        let inputs = TripInputs {
+            started: owned(&["a", "b", "c", "d"]),
+            finished: owned(&["e", "f"]),
+            skill_targets: 1,
+            ..TripInputs::default()
+        };
+        let mut steps = StepInputs {
+            steps: owned(&["a", "b", "e", "f"]),
+            carried: vec![
+                carried("k0.1", "old-e", "e", "fix", 12),
+                carried("k0.1", "old-f", "f", "check", 3),
+                carried("k0.1", "a", "a", "own", 5),
+                carried("k0.1", "old-root", "1", "session", 50),
+            ],
+        };
+        let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
+        assert_eq!(
+            trip.lines,
+            [
+                "spend 108.00",
+                "session 90.00",
+                "finished 2 -",
+                "started 4 26.50",
+                "skills 1 0.66",
+                "steps 4 e 12.00",
+                "tripwire 20.00 ok",
+            ]
+        );
+        assert!(!trip.tripped);
+        steps
+            .carried
+            .push(carried("k0.1", "old-b", "b", "review", 17));
+        let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
+        assert!(trip.tripped);
+        assert_eq!(trip.lines[5], "steps 4 b 21.00");
+        assert_eq!(trip.lines[6], "tripwire 20.00 tripped b 21.00");
+        let none = step_tripwire(&[], &TripInputs::default(), &StepInputs::default(), 100, 3);
+        assert_eq!(none.lines[5], "steps 0 - -");
+        assert_eq!(none.lines[6], "tripwire 1.00 ok");
+    }
+
+    #[test]
+    fn carried_rows_round_trip_once_each() {
+        let call = carried("cli:a:review:1:codex:1:ok", "-", "a", "review-codex", 1);
+        let rows = vec![
+            call.clone(),
+            call,
+            carried("k.1", "x", "a", "own", 2),
+            carried("k.2", "x", "a", "own", 2),
+            carried("k.1", "-", "b", "own", 3),
+            carried("k.2", "-", "b", "own", 3),
+        ];
+        let read = parse_carried(&render_carried(&rows));
+        assert_eq!(read.len(), 4, "{read:?}");
+        assert_eq!(read[0].cost, 1_000_000_000_000);
+        assert_eq!(parse_carried("key\tother\n"), Vec::new());
+        assert!(may_count("a", "own"));
+        assert!(!may_count("-", "other"));
+        assert!(!may_count("1", "session"));
+        assert!(!may_count("-", "loop"));
+    }
+
+    #[test]
+    fn rejudge_reads_the_costliest_step_at_a_new_limit() {
+        let lines = owned(&[
+            "spend 75.00",
+            "session 10.00",
+            "finished 3 25.00",
+            "started 3 25.00",
+            "skills 0 0.00",
+            "steps 3 s2 21.00",
+            "tripwire 20.00 tripped s2 21.00",
+        ]);
+        let trip = rejudge(&lines, 2_200).expect("figures");
+        assert!(!trip.tripped);
+        assert_eq!(trip.lines.len(), 7);
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 22.00 ok")
+        );
+        let trip = rejudge(&lines, 2_000).expect("figures");
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 20.00 tripped s2 21.00")
+        );
+        let none = owned(&["skills 0 0.00", "steps 0 - -", "tripwire 1.00 ok"]);
+        assert!(!rejudge(&none, 100).expect("figures").tripped);
+    }
 }

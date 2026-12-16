@@ -1495,7 +1495,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let printed = looped.end();
             assert_eq!(
                 printed[1],
-                "tripped\t20.00\tunread: its averages are under the limit, as last priced"
+                "tripped\t20.00\tunread: its figures are under the limit, as last priced"
             );
             assert!(printed[2].starts_with("raise\t"), "{printed:?}");
 

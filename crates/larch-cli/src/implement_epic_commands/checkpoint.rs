@@ -25,9 +25,10 @@ use larch_core::implement_epic::{
         parts::{self, FoldPlan, Listing},
     },
     cost::{
-        CheckpointLine, Pricing, Skills, StepFigures, agent_id, check_note, context_line, dollars4,
-        driver::DRIVER_TSV, measure, prices_read_line, render_agents, render_checkpoints,
-        render_drains, render_rows, render_session, thin, transcript_line,
+        CARRIED_FILE, CarriedRow, CheckpointLine, Pricing, Skills, StepFigures, agent_id,
+        check_note, context_line, dollars4, driver::DRIVER_TSV, may_count, measure,
+        prices_read_line, render_agents, render_carried, render_checkpoints, render_drains,
+        render_rows, render_session, thin, transcript_line,
     },
     draft,
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
@@ -133,6 +134,9 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         if let Some(limit) = &limit {
             lines.push(keep_limit(&run, limit, kept)?);
         }
+        if args.protocol == 2 {
+            lines.extend(carry_costs(forge, &epic, &run, &key).await);
+        }
         match blocks::read_block(&view.body, "continuation") {
             Some(text) => {
                 run.write("continuation-epic.md", &text)?;
@@ -149,6 +153,90 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         }
         Ok(Outcome::ok(lines))
     })
+}
+
+/// Protocol 2 (#9354): keep in the run every row of the epic's trusted
+/// costs comments of other sessions that may count toward a step, for the
+/// tripwire to total each step's own cost across the run's sessions. A
+/// comment that can't be read is named and left out; a failed read keeps
+/// nothing. Its lines: `carried <rows> rows of <sessions> sessions`, then
+/// one `carried unread <why>` line for each fault.
+pub(super) async fn carry_costs(
+    forge: &dyn RunForge,
+    epic: &str,
+    run: &Run,
+    key: &str,
+) -> Vec<String> {
+    let comments = match forge.comments(epic).await {
+        Ok(comments) => comments,
+        Err(error) => {
+            return vec![format!(
+                "carried unread {}",
+                one_line_of(&error.to_string())
+            )];
+        }
+    };
+    let gathered = larch_core::implement_epic::audit::gather(&comments);
+    let mut lines = Vec::new();
+    let mut rows = Vec::new();
+    let mut sessions = 0;
+    for fault in gathered
+        .faults
+        .iter()
+        .filter(|fault| fault.block == "costs" && fault.unreadable && fault.session != key)
+    {
+        lines.push(format!(
+            "carried unread session {}: {}",
+            fault.session,
+            one_line_of(&fault.why)
+        ));
+    }
+    for (session, blocks) in gathered
+        .sessions
+        .iter()
+        .filter(|(session, _)| *session != key)
+    {
+        let Some(joined) = blocks.get("costs") else {
+            continue;
+        };
+        let costs = match larch_core::implement_epic::audit::parse_costs(&joined.text) {
+            Ok((costs, _)) => costs,
+            Err(why) => {
+                lines.push(format!(
+                    "carried unread session {session}: {}",
+                    one_line_of(&why)
+                ));
+                continue;
+            }
+        };
+        sessions += 1;
+        rows.extend(
+            costs
+                .rows
+                .into_iter()
+                .filter(|row| may_count(&row.item, &row.role))
+                .map(|row| CarriedRow {
+                    agent: row.column("agent").to_owned(),
+                    key: row.key,
+                    item: row.item,
+                    role: row.role,
+                    // Ten-thousandths of a dollar as picodollars.
+                    cost: u128::from(row.cost) * 100_000_000,
+                }),
+        );
+    }
+    let text = render_carried(&rows);
+    let count = text.lines().count().saturating_sub(1);
+    if let Err(why) = run.write(CARRIED_FILE, &text) {
+        lines.push(format!("carried unread {}", one_line_of(&why)));
+        return lines;
+    }
+    lines.insert(0, format!("carried {count} rows of {sessions} sessions"));
+    lines
+}
+
+fn one_line_of(text: &str) -> String {
+    larch_core::implement_epic::table::one_line(text)
 }
 
 /// `start-run --limit <n>/<since>` (#9161), refused under protocol 1.

@@ -939,8 +939,13 @@ impl Audit<'_> {
         for session in self.sessions {
             let verdict = match session.costs.as_ref().and_then(|c| c.tripwire.as_ref()) {
                 Some(TripLine::Ok) => "ok".to_owned(),
-                Some(TripLine::Tripped { which, figure }) => {
+                Some(TripLine::Tripped { which, figure })
+                    if ["finished", "started", "skills"].contains(&which.as_str()) =>
+                {
                     format!("tripped: {which} average {figure} USD")
+                }
+                Some(TripLine::Tripped { which, figure }) => {
+                    format!("tripped: step {which} cost {figure} USD")
                 }
                 None => "not recorded".to_owned(),
             };

@@ -9,9 +9,10 @@ use super::{
 use larch_core::implement_epic::{
     bindings::transcript_id,
     cost::{
-        AgentFile, AgentRow, Pricing, Trip, TripInputs, add_loop_line, agent_id, cli,
-        kept_trip_line, measure, measure_tiered, owner_reading, price_agents, prices::PriceTable,
-        rejudge, session_root, session_rows, tripwire, unpriced_trip_line,
+        AgentFile, AgentRow, CARRIED_FILE, Pricing, StepInputs, Trip, TripInputs, add_loop_line,
+        agent_id, cli, kept_trip_line, measure, measure_tiered, owner_reading, parse_carried,
+        price_agents, prices::PriceTable, rejudge, session_root, session_rows, step_tripwire,
+        tripwire, unpriced_trip_line,
     },
     is_token,
     settings::{Settings, context_tiers, dollars, parse_dollars},
@@ -410,6 +411,23 @@ pub fn trip_inputs(run: &Run) -> TripInputs {
     }
 }
 
+/// Protocol 2's step inputs of this session (#9354): the steps whose own
+/// cost is limited, and the earlier sessions' rows `start-run` carried.
+#[must_use]
+pub fn step_inputs(run: &Run) -> StepInputs {
+    let table = run.table().unwrap_or_default();
+    let steps = table
+        .steps
+        .iter()
+        .filter(|step| !matches!(step.kind, StepKind::Skill | StepKind::Reformat))
+        .map(|step| step.name.clone())
+        .collect();
+    StepInputs {
+        steps,
+        carried: parse_carried(&run.read(CARRIED_FILE)),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// How many times this thread priced a session, for the tests of a
@@ -446,14 +464,22 @@ pub fn price_session(
 
 /// The tripwire over the session's `rows` at the run's limit, with
 /// protocol 2's `loop` line when `loop_cost` is given; its lines kept.
+/// Protocol 1 judges version 58's averages; protocol 2 each step's own
+/// cost across the run's sessions (#9354).
 #[must_use]
 pub fn judge(run: &Run, settings: &Settings, rows: &[AgentRow], loop_cost: Option<u128>) -> Trip {
-    let mut trip = tripwire(
-        rows,
-        &trip_inputs(run),
-        limit_cents(run, settings),
-        settings.tripwire_steps,
-    );
+    let limit = limit_cents(run, settings);
+    let mut trip = if run.protocol() == Ok(2) {
+        step_tripwire(
+            rows,
+            &trip_inputs(run),
+            &step_inputs(run),
+            limit,
+            settings.tripwire_steps,
+        )
+    } else {
+        tripwire(rows, &trip_inputs(run), limit, settings.tripwire_steps)
+    };
     if let Some(cost) = loop_cost {
         add_loop_line(&mut trip.lines, cost);
     }

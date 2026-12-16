@@ -41,7 +41,7 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | Setting | Default | Meaning |
 |---|---|---|
 | `AGENTS` | 12 | steps with an agent at once |
-| `TRIPWIRE` | 20 | USD per step, for any average |
+| `TRIPWIRE` | 20 | USD per step: under protocol 1 for any average, under protocol 2 for each child issue's own cost |
 | `TRIPWIRE_STEPS` | 3 | minimum count for each average |
 | `DRIVER_CONTEXT` | 200000 | tokens before the session drains |
 | `CONTEXT` | 150000 | tokens before an agent hands back `more`; under protocol 2, every agent but a step owner |
@@ -351,7 +351,7 @@ Only bounded blocks live in the epic body. A checkpoint rewrites only these bloc
 | `continuation` | body | the last session's `continue.md`; removed when the epic closes |
 | `timeline` | comment per session | the session's step logs (see [Timeline](#timeline)) |
 | `anomalies` | comment per session | the session's `anomalies.md` |
-| `costs` | comment per session | the loop driver's row (key `<session key>`), the session's agent rows (key `<session key>.<n>`), driver lines, the session agent's `context <tokens> <ok\|over>` line, under protocol 2 the `skill <version> <projection> <source>`, `prices read <YYYY-MM-DD>`, and `driver-interval <loop id> <from> <to>` lines, and the price lines (`spend`, under protocol 2 `loop`, `finished`, `started`, `skills`, `tripwire`) when the checkpoint priced the tripwire; under protocol 2 the rows are `table agents` and every part is separated by a blank line (see [Agent cost rows](#agent-cost-rows)) |
+| `costs` | comment per session | the loop driver's row (key `<session key>`), the session's agent rows (key `<session key>.<n>`), driver lines, the session agent's `context <tokens> <ok\|over>` line, under protocol 2 the `skill <version> <projection> <source>`, `prices read <YYYY-MM-DD>`, and `driver-interval <loop id> <from> <to>` lines, and the price lines (`spend`, under protocol 2 `loop` and `session`, `finished`, `started`, `skills`, under protocol 2 `steps`, `tripwire`) when the checkpoint priced the tripwire; under protocol 2 the rows are `table agents` and every part is separated by a blank line (see [Agent cost rows](#agent-cost-rows)) |
 
 Each per-session comment starts with `<!-- implement-epic:<name>:<session key> -->`, holds its text in a fence longer than any backtick run inside it, is edited in place at each checkpoint, and continues in `<!-- implement-epic:<name>:<session key>:2 -->` and so on. Round files on PRs are trusted from any account with write access, so a run can change operator or token (section 4.5). The per-session epic comments are matched by marker among comments by accounts with write access on GitHub; on GitLab, where larch reads no group membership, only the run account's epic notes count. Both rules fail closed. The first checkpoint replaces the plan's own first table whose first column is `Step`.
 
@@ -1805,12 +1805,29 @@ It exits 3 when it trips, and 1 (saying why) when it can't tell. Going on takes 
 **Protocol 2 (#9155).** These rules hold for a run of protocol 2; under protocol 1 `price`, `watch` and `checkpoint` behave as in version 58.
 
 - **The limit** is the run's own (its `tripwire` file) when set, else `TRIPWIRE`, else 20.
-- **`tripwire --run <dir> --set <dollars>`** writes the run's limit, writes it into the run's loop directory's `tripwire` file when the run belongs to a loop, removes the run's kept trip, and prints `limit <dollars> set` followed by `<loop directory>/tripwire` when it kept it there. When the session has been priced it then prints the tripwire's lines judged again at the new limit, from the last pricing's averages, and exits 3 when they still trip. A limit that is no positive dollar amount exits 1 with nothing changed. Without `--set` it prints the last pricing's lines, exit 3 when they trip and 1 before any pricing.
+- **What it limits (#9354): each child issue's own cost.** The tripwire totals each step's own cost: the agent rows and the panel's CLI rows whose item is the step, across every session of the run. A skill step is judged by the `skills` average as before, and a reformat step that never fell back counts toward nothing. It trips when any step's total passes the limit, and names the costliest such step: `tripwire <limit> tripped <step> <total>`. Else it trips when the `skills` average passes the limit. The `finished` and `started` averages are still printed and fill the session row's cells, but they no longer trip it.
+- **Rows that count toward no step.** The session agent's rows (role `session`) print on their own line, `session <dollars>`, after `spend` and the `loop` line, as the loop driver's `loop` line does. Neither counts toward any step. Nor does a row of no step (item `-`).
+- **Earlier sessions' rows.** `start-run` reads the epic's trusted costs comments and keeps, in `<run>/carried-costs.tsv` (header `key agent item role cost`, the cost in dollars to 4 places), every row of another session whose item is not `-` and whose role is not `session` or `loop`. It prints `carried <rows> rows of <sessions> sessions`. A costs comment it can't read prints `carried unread session <key>: <why>` and is left out; a failed read prints `carried unread <why>` and keeps no file. A row counts once: a `cli:` row by its key, an agent's row by its agent, and this session's row wins over a carried one. A session recorded late after `start-run` counts from the next session's start.
+- **Its lines.** Under protocol 2 the lines are:
+
+  ```text
+  spend <$>
+  loop <$>
+  session <$>
+  finished <steps> <avg|->
+  started <n> <avg>
+  skills <n> <avg>
+  steps <n> <costliest step> <$>
+  tripwire <limit> ok | tripwire <limit> tripped <step|skills> <figure>
+  ```
+
+  `steps` counts the steps with any cost and names the costliest, the first in the state table's order on a tie. With no step's cost it reads `steps 0 - -`.
+- **`tripwire --run <dir> --set <dollars>`** writes the run's limit, writes it into the run's loop directory's `tripwire` file when the run belongs to a loop, removes the run's kept trip, and prints `limit <dollars> set` followed by `<loop directory>/tripwire` when it kept it there. When the session has been priced it then prints the tripwire's lines judged again at the new limit, from the last pricing's figures (the `steps` line's total and the `skills` average; lines priced before #9354, with no `steps` line, by their three averages), and exits 3 when they still trip. A limit that is no positive dollar amount exits 1 with nothing changed. Without `--set` it prints the last pricing's lines, exit 3 when they trip and 1 before any pricing.
 - **The loop line.** A checkpoint or a wait prints `loop <dollars>` after `spend` when the session has a loop driver's row. It counts in no average and not in `spend`.
 - **The kept trip.** A wait or checkpoint that trips or cannot price the session creates the run's `tripped` record exclusively, holding `tripped <limit> <which> <figure>` or `tripped - unpriced: <first line of the reason>`. Later prices leave it as it is until `tripwire --set` removes it. A checkpoint exits 3 while it exists.
 - **Waits.** A `watch` wait prices at its start and then every `WATCH_SECONDS`, and keeps pricing after a trip. `watch --tripped` ends neither on a trip nor on an unpriced session, only on a hand-back, a late owner, or its time.
 - **Kept for the loop.** `loop-start` reads the loop directory's `tripwire` file and prints `tripwire <dollars>`, or `tripwire none` without one, and passes it as the brief's `{{tripwire}}`. The session agent sets it as its run's limit with `tripwire --run <run> --set <dollars>` right after `start-run`. The limit holds until the operator sets another, or the loop ends `done`, when `loop-end` removes the file.
-- **`loop-end` on a tripwire stop.** After `stop tripwire <why>` it prints, tab-separated, `tripped <limit> <which> <figure>` (the session's run's kept trip, its spaces as tabs; an unpriced trip keeps its words after `tripped -`), then `raise <command>`, the full command that sets a new limit for that run, each path single-quoted and `<dollars>` left for the operator, then the resume line. The run is the hand-back's when its `run.tsv` names this epic, session and session id, else the newest such run beside the loop's. With no kept trip it reads the run's last tripwire lines, pricing nothing: their `tripped` line when they trip, `tripped <limit> unread: its averages are under the limit, as last priced` when they don't, and `tripped - unread: <why>` when they can't be read. With no run of the session it prints `tripped - unread: no run of session <n>` and no `raise` line.
+- **`loop-end` on a tripwire stop.** After `stop tripwire <why>` it prints, tab-separated, `tripped <limit> <which> <figure>` (the session's run's kept trip, its spaces as tabs; an unpriced trip keeps its words after `tripped -`), then `raise <command>`, the full command that sets a new limit for that run, each path single-quoted and `<dollars>` left for the operator, then the resume line. The run is the hand-back's when its `run.tsv` names this epic, session and session id, else the newest such run beside the loop's. With no kept trip it reads the run's last tripwire lines, pricing nothing: their `tripped` line when they trip, `tripped <limit> unread: its figures are under the limit, as last priced` when they don't, and `tripped - unread: <why>` when they can't be read. With no run of the session it prints `tripped - unread: no run of session <n>` and no `raise` line.
 
 ### 17. Checkpoints
 

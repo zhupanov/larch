@@ -7,11 +7,12 @@ mod tripwire_v2_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
         Outcome, Run, TripwireArgs,
-        checkpoint::checkpoint,
+        checkpoint::{carry_costs, checkpoint},
         ledger::{RUN_TSV, render_pairs},
         watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_trip, tripwire_verb, watch_once},
     };
     use larch_core::implement_epic::{
+        cost::{CARRIED_FILE, CarriedRow, render_carried},
         forge::ForgeKind,
         settings::Settings,
         table::{StateTable, Step, StepKind},
@@ -129,6 +130,30 @@ mod tripwire_v2_tests {
             .expect("meta");
         }
 
+        /// The session agent, with one Opus request of `output` tokens
+        /// besides its Agent calls.
+        fn session_agent(&self, output: u64) {
+            let calls: Vec<serde_json::Value> = STEPS
+                .iter()
+                .map(|step| json!({"type": "tool_use", "name": "Agent", "id": format!("t-{step}")}))
+                .collect();
+            let request = json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:02:00Z",
+                "message": {
+                    "id": "m-root",
+                    "model": "claude-opus-5-5",
+                    "content": calls,
+                    "usage": {"input_tokens": 0, "output_tokens": output},
+                },
+            });
+            fs::write(
+                self.transcripts.join("subagents/agent-root.jsonl"),
+                format!("{request}\n"),
+            )
+            .expect("session agent");
+        }
+
         /// An agent of a model no price file names.
         fn unpriced_agent(&self, on: bool) {
             let path = self.transcripts.join("subagents/agent-x.jsonl");
@@ -240,15 +265,16 @@ mod tripwire_v2_tests {
         let tripped = session.checkpoint();
         assert_eq!(tripped.code, EXIT_TRIPWIRE, "{:?}", tripped.lines);
         assert!(has(&tripped, "finished 3 25.00"), "{:?}", tripped.lines);
-        assert!(has(&tripped, "tripwire 20.00 tripped finished 25.00"));
-        let first = Some("tripped 20.00 finished 25.00\n".to_owned());
+        assert!(has(&tripped, "steps 3 s1 25.00"), "{:?}", tripped.lines);
+        assert!(has(&tripped, "tripwire 20.00 tripped s1 25.00"));
+        let first = Some("tripped 20.00 s1 25.00\n".to_owned());
         assert_eq!(session.kept(), first);
         for step in STEPS {
             session.owner(step, DOLLARS_25 / 5 * 6);
         }
         let waited = session.wait(&settings(150), false);
         assert_eq!(waited.code, EXIT_TRIPWIRE, "{:?}", waited.lines);
-        assert!(has(&waited, "tripwire 20.00 tripped finished 30.00"));
+        assert!(has(&waited, "tripwire 20.00 tripped s1 30.00"));
         assert_eq!(session.kept(), first);
         session.unpriced_agent(true);
         assert_eq!(session.checkpoint().code, EXIT_UNPRICED);
@@ -295,7 +321,7 @@ mod tripwire_v2_tests {
             assert!(costs.contains("\ntripwire 40.00 ok\n"), "{costs}");
             let lower = session.set(Some("7.50"));
             assert_eq!(lower.code, EXIT_TRIPWIRE, "{:?}", lower.lines);
-            assert_eq!(last(&lower), Some("tripwire 7.50 tripped finished 30.00"));
+            assert_eq!(last(&lower), Some("tripwire 7.50 tripped s1 30.00"));
         }
     }
 
@@ -411,10 +437,7 @@ mod tripwire_v2_tests {
                 "{}",
                 session.costs()
             );
-            assert_eq!(
-                session.kept().as_deref(),
-                Some("tripped 20.00 finished 25.00\n")
-            );
+            assert_eq!(session.kept().as_deref(), Some("tripped 20.00 s1 25.00\n"));
             fs::write(step.join("handback.md"), "step: s1\n").expect("hand-back");
             let back = session.wait(&settings(150), true);
             assert_eq!((back.code, back.lines), (0, vec!["handback s1".to_owned()]));
@@ -458,6 +481,88 @@ mod tripwire_v2_tests {
         let all = Session::new(ForgeKind::GitHub, Some(2), 1000).checkpoint();
         assert!(all.lines.iter().any(|line| line.starts_with("finished 3 ")));
         assert!(all.lines.iter().any(|line| line.starts_with("started 3 ")));
+    }
+
+    /// #9354 acceptance 3: the session agent's rows print on their own
+    /// line and count toward no step, so a costly session agent with cheap
+    /// steps does not trip, though the `started` average passes the limit.
+    #[test]
+    fn the_session_agents_rows_count_toward_no_step() {
+        for kind in KINDS {
+            let session = Session::new(kind, Some(2), DOLLARS_25 / 5);
+            session.session_agent(DOLLARS_25 * 4);
+            let priced = session.checkpoint();
+            assert_eq!(priced.code, 0, "{:?}", priced.lines);
+            assert!(has(&priced, "session 100.00"), "{:?}", priced.lines);
+            assert!(has(&priced, "started 3 38.33"), "{:?}", priced.lines);
+            assert!(has(&priced, "steps 3 s1 5.00"), "{:?}", priced.lines);
+            assert!(has(&priced, "tripwire 20.00 ok"), "{:?}", priced.lines);
+            assert!(session.costs().contains("\nsession 100.00\n"));
+        }
+    }
+
+    /// #9354 acceptance 1 and 2: each step's total is its own rows across
+    /// sessions, each row once; the step that passes the limit trips the
+    /// tripwire, named with its figure, while the others stay under.
+    #[test]
+    fn a_step_trips_on_its_own_cost_across_sessions() {
+        for kind in KINDS {
+            let session = Session::new(kind, Some(2), DOLLARS_25 / 5);
+            session.session_agent(DOLLARS_25);
+            assert_eq!(session.checkpoint().code, 0);
+            let (_, key) = session.run().session();
+            // The session's own comment is not carried.
+            let own = block_on(carry_costs(
+                session.world.dyn_forge(),
+                session.epic,
+                session.run(),
+                &key,
+            ));
+            assert_eq!(own, ["carried 0 rows of 0 sessions"]);
+            // Read as another session's, its step rows are carried, and its
+            // session agent's row is not.
+            let carried = block_on(carry_costs(
+                session.world.dyn_forge(),
+                session.epic,
+                session.run(),
+                "20260102T000000Z",
+            ));
+            assert_eq!(carried, ["carried 3 rows of 1 sessions"]);
+            // This session holds the same rows: each counts once.
+            let again = session.checkpoint();
+            assert_eq!(again.code, 0, "{:?}", again.lines);
+            assert!(has(&again, "steps 3 s1 5.00"), "{:?}", again.lines);
+            // An earlier session's fixer of s2, and one CLI call of s3
+            // carried twice.
+            let mut rows = vec![CarriedRow {
+                key: "20251231T000000Z.1".to_owned(),
+                agent: "old-fix".to_owned(),
+                item: "s2".to_owned(),
+                role: "fix".to_owned(),
+                cost: 16 * 1_000_000_000_000,
+            }];
+            let call = CarriedRow {
+                key: "cli:s3:review:1:codex:1:ok".to_owned(),
+                agent: "-".to_owned(),
+                item: "s3".to_owned(),
+                role: "review-codex".to_owned(),
+                cost: 1_000_000_000_000,
+            };
+            rows.extend([call.clone(), call]);
+            session
+                .run()
+                .write(CARRIED_FILE, &render_carried(&rows))
+                .expect("carried");
+            let tripped = session.checkpoint();
+            assert_eq!(tripped.code, EXIT_TRIPWIRE, "{:?}", tripped.lines);
+            assert!(has(&tripped, "session 25.00"), "{:?}", tripped.lines);
+            assert!(has(&tripped, "steps 3 s2 21.00"), "{:?}", tripped.lines);
+            assert!(has(&tripped, "tripwire 20.00 tripped s2 21.00"));
+            assert_eq!(session.kept().as_deref(), Some("tripped 20.00 s2 21.00\n"));
+            let raised = session.set(Some("21.50"));
+            assert_eq!(raised.code, 0, "{:?}", raised.lines);
+            assert_eq!(last(&raised), Some("tripwire 21.50 ok"));
+        }
     }
 
     /// Acceptance 12: protocol 1 keeps version 58's lines, an empty marker,
