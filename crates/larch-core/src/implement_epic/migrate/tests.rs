@@ -1,0 +1,205 @@
+use super::*;
+
+const A: &str = "abcdef0123456789abcdef0123456789abcdef01";
+const B: &str = "abcdef0fffffffffffffffffffffffffffffffff";
+const C: &str = "1234567890123456789012345678901234567890";
+
+fn history() -> Vec<String> {
+    vec![A.to_owned(), B.to_owned(), C.to_owned()]
+}
+
+#[test]
+fn short_heads_are_seven_to_thirty_nine_hex_digits() {
+    assert!(is_short_head("abcdef0"));
+    assert!(is_short_head(&A[..39]));
+    assert!(!is_short_head("abcdef"));
+    assert!(!is_short_head(A));
+    assert!(!is_short_head("abcdefg"));
+}
+
+#[test]
+fn one_match_resolves_to_its_full_sha() {
+    assert_eq!(
+        resolve_head("ABCDEF01", &history()),
+        Ok(HeadResolution::Full(A.to_owned()))
+    );
+    assert_eq!(
+        head_question("abcdef01", "#5", &HeadResolution::Full(A.to_owned())),
+        None
+    );
+}
+
+#[test]
+fn several_or_no_matches_hold_the_step() {
+    let several = resolve_head("abcdef0", &history()).unwrap();
+    assert_eq!(
+        several,
+        HeadResolution::Several(vec![A.to_owned(), B.to_owned()])
+    );
+    assert_eq!(
+        head_question("abcdef0", "#5", &several).as_deref(),
+        Some(format!("head abcdef0 of #5 resolves to several: {A} {B}").as_str())
+    );
+    let none = resolve_head("9999999", &history()).unwrap();
+    assert_eq!(none, HeadResolution::None);
+    assert_eq!(
+        head_question("9999999", "#5", &none).as_deref(),
+        Some("head 9999999 of #5 resolves to none")
+    );
+}
+
+#[test]
+fn a_bad_short_head_or_history_entry_is_refused() {
+    assert!(resolve_head("abc", &history()).is_err());
+    assert!(resolve_head("abcdef0", &["abcdef0".to_owned()]).is_err());
+}
+
+fn agreed(kind: StepKind) -> Step {
+    let mut step = Step::new("s1", kind, Some("o/r#1"));
+    step.state = StepState::Agreed;
+    step.review = Review::Agreed;
+    step.mr = vec!["#5".to_owned()];
+    step.head = vec![A.to_owned()];
+    step.rounds = 2;
+    step
+}
+
+#[test]
+fn agreed_steps_move_by_kind() {
+    assert_eq!(
+        agreed_move(&agreed(StepKind::Issue), false),
+        Some(AgreedMove::BackToReview)
+    );
+    assert_eq!(
+        agreed_move(&agreed(StepKind::Issue), true),
+        Some(AgreedMove::Keep)
+    );
+    assert_eq!(
+        agreed_move(&agreed(StepKind::Reformat), false),
+        Some(AgreedMove::Keep)
+    );
+    assert_eq!(
+        agreed_move(&agreed(StepKind::Skill), false),
+        Some(AgreedMove::ForgeStates)
+    );
+    assert_eq!(
+        agreed_move(&agreed(StepKind::Chore), false),
+        Some(AgreedMove::Untouched)
+    );
+    assert_eq!(
+        agreed_move(&agreed(StepKind::Person), false),
+        Some(AgreedMove::Untouched)
+    );
+}
+
+#[test]
+fn a_disputed_or_unagreed_step_is_not_moved() {
+    let mut disputed = agreed(StepKind::Issue);
+    disputed.review = Review::Disputed;
+    assert_eq!(agreed_move(&disputed, false), None);
+    let mut merged = agreed(StepKind::Issue);
+    merged.state = StepState::Merged;
+    assert_eq!(agreed_move(&merged, false), None);
+}
+
+#[test]
+fn back_to_review_keeps_prs_heads_and_rounds() {
+    let mut step = agreed(StepKind::Issue);
+    send_back_to_review(&mut step);
+    assert_eq!(step.state, StepState::Review);
+    assert_eq!(step.review, Review::None);
+    assert_eq!(step.mr, vec!["#5".to_owned()]);
+    assert_eq!(step.head, vec![A.to_owned()]);
+    assert_eq!(step.rounds, 2);
+}
+
+#[test]
+fn recorder_only_findings_files_count_no_round() {
+    assert!(!counts_review_round(
+        "# Findings\n\n## 1. blocking: CI failed after agreement\n\nred\n"
+    ));
+    assert!(!counts_review_round(
+        "## 1. blocking: #12 conflicts at landing\n"
+    ));
+    assert!(!counts_review_round(
+        "## 1. blocking: CI failed after agreement\n## 2. blocking: CI failed after agreement\n"
+    ));
+    assert!(counts_review_round(
+        "## 1. blocking: CI failed after agreement\n## 2. blocking: off by one\n"
+    ));
+    assert!(counts_review_round("## 1. other: wording\n"));
+    assert!(counts_review_round("no findings\n"));
+}
+
+#[test]
+fn found_titles_take_the_first_hundred_characters() {
+    let long = "x".repeat(150);
+    let title = found_title("s1", &long);
+    assert_eq!(title, format!("s1: {}", "x".repeat(100)));
+    assert_eq!(found_title("s1", "  a bug  "), "s1: a bug");
+}
+
+#[test]
+fn the_migrated_line_names_steps_or_a_dash() {
+    assert_eq!(
+        migrated_line("2026-12-16T00:00:00Z", &["s1".to_owned(), "s2".to_owned()]),
+        "Migrated from protocol 1 at 2026-12-16T00:00:00Z: s1 s2"
+    );
+    assert_eq!(
+        migrated_line("2026-12-16T00:00:00Z", &[]),
+        "Migrated from protocol 1 at 2026-12-16T00:00:00Z: -"
+    );
+}
+
+#[test]
+fn lines_render_and_summarize() {
+    let lines = vec![
+        Line::Recorded {
+            step: "s1".into(),
+            verdict: "ready".into(),
+        },
+        Line::RecordedAlready { step: "s2".into() },
+        Line::Filed {
+            step: "s1".into(),
+            issue: "o/r#9".into(),
+        },
+        Line::Carried {
+            step: "s1".into(),
+            issue: "o/r#8".into(),
+        },
+        Line::Head {
+            step: "s3".into(),
+            pr: "#5".into(),
+            short: "abcdef01".into(),
+            full: A.into(),
+        },
+        Line::Held {
+            step: "s4".into(),
+            question: "q1".into(),
+            why: "head abcdef0 of #6 resolves to none".into(),
+        },
+        Line::Review { step: "s3".into() },
+        Line::Kept {
+            step: "s5".into(),
+            why: "disputed review".into(),
+        },
+    ];
+    let rendered: Vec<String> = lines.iter().map(Line::render).collect();
+    assert_eq!(
+        rendered,
+        vec![
+            "recorded s1 ready".to_owned(),
+            "recorded-already s2".to_owned(),
+            "filed s1 o/r#9".to_owned(),
+            "carried s1 o/r#8".to_owned(),
+            format!("head s3 #5 abcdef01 {A}"),
+            "held s4 q1 head abcdef0 of #6 resolves to none".to_owned(),
+            "review s3: agreed under protocol 1, no panel evidence".to_owned(),
+            "kept s5 disputed review".to_owned(),
+        ]
+    );
+    assert_eq!(
+        summary("/l/migration.md", &lines),
+        "migration\t/l/migration.md\t1\t1\t1"
+    );
+}

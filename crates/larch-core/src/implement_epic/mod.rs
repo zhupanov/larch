@@ -40,6 +40,7 @@
 //!   `sessions.tsv` (#9157).
 //! * [`limit`]: a limited run's forms, its state line, and the room the
 //!   scheduler keeps (#9161).
+//! * [`migrate`]: moving a protocol-1 epic to protocol 2 (#9141).
 //! * [`operator_answers`]: protocol 2's questions and answers ledger (#9159).
 //! * [`waiting`]: the waiting list and questions (section 21).
 //! * [`timeline`]: the log's phases, the fixed forms of their texts and
@@ -78,6 +79,7 @@ pub mod landing;
 pub mod ledger;
 pub mod limit;
 pub mod looping;
+pub mod migrate;
 pub mod operator_answers;
 pub mod ops;
 pub mod panel_answer;
