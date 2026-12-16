@@ -132,7 +132,8 @@ impl<'a> Room<'a> {
     /// The pass's room: `n` less the counted steps and the fresh ones on the
     /// running list (a scripted job started before its count), less the room
     /// each of those not finished, and each step under way (`doing`, `review`
-    /// or `agreed`) counted or not, needs to merge.
+    /// or `agreed`) counted or not, needs to merge, when it fits: a step whose
+    /// owed steps don't fit reserves none, and they cost as fresh steps.
     #[must_use]
     pub fn new(
         table: &'a StateTable,
@@ -173,8 +174,10 @@ impl<'a> Room<'a> {
                 continue;
             }
             let owed = room.owed(step);
-            spare = spare.saturating_sub(owed.len());
-            room.reserved.extend(owed);
+            if owed.len() <= spare {
+                spare -= owed.len();
+                room.reserved.extend(owed);
+            }
         }
         room.spare = spare;
         room
@@ -443,6 +446,17 @@ mod tests {
             ..PASS
         };
         assert_eq!(next(&resumed, Some(1), &earlier), ["start p issue", "go"]);
+        // One whose owed steps don't fit reserves none: they cost as fresh.
+        let over = table(vec![
+            with(step("s", StepKind::Issue, StepState::Doing), "-", "p, q"),
+            todo("p"),
+            todo("q"),
+        ]);
+        assert_eq!(next(&over, Some(1), &earlier), ["start p issue", "go"]);
+        assert_eq!(
+            next(&over, Some(2), &earlier),
+            ["start p issue", "start q issue", "go"]
+        );
     }
 
     #[test]
