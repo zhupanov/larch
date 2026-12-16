@@ -57,6 +57,9 @@ pub struct PanelCallResult {
     pub usage: PanelUsage,
     /// A resumed Codex thread's raw running total.
     pub codex_total: Option<PanelUsage>,
+    /// The Codex thread the call's tokens count against, whatever its
+    /// outcome: the one its stream reported, else the one it resumed (#9183).
+    pub codex_thread: Option<String>,
     pub billing: Billing,
     /// The call's standard output passed the runner's bound and was cut.
     /// Codex's usage is read from it and its `turn.completed` events come
@@ -103,6 +106,7 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         session_id: call.session.map(|handle| handle.session_id().to_owned()),
         usage: PanelUsage::default(),
         codex_total: None,
+        codex_thread: None,
         billing: billing(call.cli, call.codex_env_key),
         stdout_truncated: false,
     };
@@ -140,6 +144,9 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
     let (answer, reported, usage, error_result) =
         (read.answer, read.reported, read.usage, read.error_result);
     result.codex_total = read.codex_total;
+    if call.cli == Cli::Codex {
+        result.codex_thread.clone_from(&reported);
+    }
     result.usage = usage;
     result.stdout_truncated = ran.stdout_truncated;
     if ran.stopped {

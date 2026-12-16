@@ -685,7 +685,11 @@ fn protocol_two_costs(
     if let Some(id) = id {
         tagged.push(transcript_line(&id));
     }
-    let agents = rows.iter().map(|row| agent_id(&row.id));
+    // A panel CLI call's `cli:` row is no agent of the session.
+    let agents = rows
+        .iter()
+        .filter(|row| row.cli_key.is_none())
+        .map(|row| agent_id(&row.id));
     record_agents(key, &run.epic(), agents)
         .err()
         .map(|why| format!("binding refused {why}"))

@@ -1,0 +1,383 @@
+//! The panel's command-line calls in the costs under protocol 2 (#9183).
+//!
+//! Every reviewer call that ran a CLI leaves one row in its step's
+//! `cli-usage.tsv`, and each row becomes one `cli:` row of the session's
+//! agents table, priced at its model's row for the call's billing mode. A
+//! Codex call that resumes a thread reports the thread's running total, so
+//! each Codex call keeps that total in a file of its own (posted on the
+//! step's PR), and a resumed call counts only what it added to the highest
+//! total kept for its thread.
+//!
+//! Every function here is pure; the CLI owns the files and the forge.
+
+use super::{AgentRow, TEN_THOUSANDTH, prices::Billing, prices::PriceTable};
+use crate::implement_epic::{
+    audit::CostRow,
+    is_token,
+    panel_pins::{Cli, Role},
+};
+use crate::reviewer_panel::PanelUsage;
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A step's usage rows, one per call that ran a CLI.
+pub const USAGE_FILE: &str = "cli-usage.tsv";
+
+/// The usage file's header.
+pub const USAGE_HEADER: &str = "step\trole\tround\treviewer\tattempt\tmodel\tinput\tcache_read\tcache_write\toutput\treasoning\tseconds\tstart\tend\tstatus\tcache_write_1h\tbilling";
+
+/// The header of a usage file written before a row carried its billing
+/// mode.
+const OLD_HEADER: &str = "step\trole\tround\treviewer\tattempt\tmodel\tinput\tcache_read\tcache_write\toutput\treasoning\tseconds\tstart\tend\tstatus\tcache_write_1h";
+
+/// The statuses a call ends with.
+pub const STATUSES: [&str; 5] = ["ok", "failed", "late", "kept", "stopped"];
+
+/// The prefix of a CLI call's key in the agents table.
+pub const KEY_PREFIX: &str = "cli:";
+
+/// One row of a step's `cli-usage.tsv`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UsageRow {
+    pub step: String,
+    pub role: Role,
+    pub round: String,
+    pub reviewer: Cli,
+    pub attempt: String,
+    pub model: String,
+    pub usage: PanelUsage,
+    pub start: String,
+    pub end: String,
+    pub status: String,
+    pub billing: Billing,
+}
+
+impl UsageRow {
+    /// The row's key: `cli:<step>:<role>:<round>:<reviewer>:<attempt>:<status>`.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!(
+            "{KEY_PREFIX}{}:{}:{}:{}:{}:{}",
+            self.step,
+            self.role.as_str(),
+            self.round,
+            self.reviewer.as_str(),
+            self.attempt,
+            self.status
+        )
+    }
+
+    /// The cost row's role: `<role>-<reviewer>`.
+    #[must_use]
+    pub fn cost_role(&self) -> String {
+        cli_role(self.role, self.reviewer)
+    }
+
+    /// `<step> <role> [<k>] <reviewer>`: `<k>` a vote's discussion round, or
+    /// a check's or a later review's round; none for the first review.
+    #[must_use]
+    pub fn description(&self) -> String {
+        let k = match self.role {
+            Role::Discuss => self.round.split_once('-').map(|(_, k)| k.to_owned()),
+            Role::Review if self.round == "1" => None,
+            Role::Review | Role::Check => Some(self.round.clone()),
+        };
+        let mut words = vec![self.step.clone(), self.role.as_str().to_owned()];
+        words.extend(k);
+        words.push(self.reviewer.as_str().to_owned());
+        words.join(" ")
+    }
+}
+
+/// A CLI call's cost role: `review-codex`, `discuss-cursor`, `check-opus`.
+#[must_use]
+pub fn cli_role(role: Role, cli: Cli) -> String {
+    format!("{}-{}", role.as_str(), cli.as_str())
+}
+
+/// Whether `role` is a CLI call's cost role.
+#[must_use]
+pub fn is_cli_role(role: &str) -> bool {
+    role.split_once('-')
+        .is_some_and(|(role, cli)| Role::parse(role).is_some() && Cli::parse(cli).is_some())
+}
+
+/// Read a step's `cli-usage.tsv` by column name. `name` says which file it
+/// is in a fault.
+///
+/// # Errors
+/// Names the file and line of a first line that is no known header, a row
+/// it cannot read, and a `cache_write_1h` above its `cache_write`.
+pub fn parse_usage(name: &str, text: &str) -> Result<Vec<UsageRow>, String> {
+    let mut lines = text.lines().enumerate();
+    let header = lines.next().map_or("", |(_, line)| line);
+    if header != USAGE_HEADER && header != OLD_HEADER {
+        return Err(format!(
+            "{name} line 1: no usage header (`{}`)",
+            header.chars().take(80).collect::<String>()
+        ));
+    }
+    let columns: Vec<&str> = header.split('\t').collect();
+    let mut rows = Vec::new();
+    for (index, line) in lines {
+        let row =
+            parse_row(&columns, line).map_err(|why| format!("{name} line {}: {why}", index + 1))?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
+    let cells: Vec<&str> = line.split('\t').collect();
+    if cells.len() != columns.len() {
+        return Err(format!(
+            "{} fields where the header has {}",
+            cells.len(),
+            columns.len()
+        ));
+    }
+    let cell: BTreeMap<&str, &str> = columns.iter().copied().zip(cells).collect();
+    let get = |name: &str| cell.get(name).copied().unwrap_or("");
+    let number = |name: &str| {
+        get(name)
+            .parse::<u64>()
+            .map_err(|_| format!("{name} `{}` is no whole number", get(name)))
+    };
+    let step = get("step");
+    if !is_token(step) {
+        return Err(format!("step `{step}` is no step name"));
+    }
+    let role = Role::parse(get("role"))
+        .ok_or_else(|| format!("role `{}` is none of review, discuss, check", get("role")))?;
+    let reviewer = Cli::parse(get("reviewer")).ok_or_else(|| {
+        format!(
+            "reviewer `{}` is none of codex, cursor, opus, fable",
+            get("reviewer")
+        )
+    })?;
+    let round = get("round");
+    let round_shaped = !round.is_empty()
+        && round.split('-').count() <= 2
+        && round
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+    if !round_shaped {
+        return Err(format!("round `{round}` is no round"));
+    }
+    let attempt = get("attempt");
+    if attempt.is_empty() || !attempt.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("attempt `{attempt}` is no whole number"));
+    }
+    let model = get("model");
+    if model.is_empty() || model.contains(' ') {
+        return Err(format!("model `{model}` is no model"));
+    }
+    let status = get("status");
+    if !STATUSES.contains(&status) {
+        return Err(format!(
+            "status `{status}` is none of {}",
+            STATUSES.join(", ")
+        ));
+    }
+    let billing = match cell.get("billing") {
+        Some(text) => Billing::parse(text)
+            .ok_or_else(|| format!("billing `{text}` is neither subscription nor metered"))?,
+        None => reviewer.billing(false),
+    };
+    let usage = PanelUsage {
+        input: number("input")?,
+        cache_read: number("cache_read")?,
+        cache_write: number("cache_write")?,
+        cache_write_1h: number("cache_write_1h")?,
+        output: number("output")?,
+        reasoning: number("reasoning")?,
+    };
+    number("seconds")?;
+    if usage.cache_write_1h > usage.cache_write {
+        return Err(format!(
+            "cache_write_1h {} is above cache_write {}",
+            usage.cache_write_1h, usage.cache_write
+        ));
+    }
+    Ok(UsageRow {
+        step: step.to_owned(),
+        role,
+        round: round.to_owned(),
+        reviewer,
+        attempt: attempt.to_owned(),
+        model: model.to_owned(),
+        usage,
+        start: get("start").to_owned(),
+        end: get("end").to_owned(),
+        status: status.to_owned(),
+        billing,
+    })
+}
+
+/// Price each usage row as one `cli:` row of the agents table, at its
+/// model's row for its billing mode.
+///
+/// # Errors
+/// `model <model> (<mode>): add its row to prices.tsv` for a row whose model
+/// and mode have no row in `table`.
+pub fn price_usage(rows: &[UsageRow], table: &PriceTable) -> Result<Vec<AgentRow>, String> {
+    rows.iter().map(|row| price_row(row, table)).collect()
+}
+
+fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
+    let usage = &row.usage;
+    let request = super::Request {
+        id: String::new(),
+        model: row.model.clone(),
+        time: row.start.clone(),
+        input: usage.input,
+        output: usage.output,
+        cache_read: usage.cache_read,
+        write_5m: usage.cache_write - usage.cache_write_1h,
+        write_1h: usage.cache_write_1h,
+    };
+    let cost = table.lookup(&row.model, row.billing)?.cost(&request);
+    Ok(AgentRow {
+        id: "-".to_owned(),
+        cli_key: Some(row.key()),
+        description: row.description(),
+        item: row.step.clone(),
+        role: row.cost_role(),
+        requests: 1,
+        peak: usage.input + usage.cache_read + usage.cache_write,
+        input: usage.input,
+        output: usage.output,
+        cache_read: usage.cache_read,
+        write_5m: request.write_5m,
+        write_1h: request.write_1h,
+        starts: 1,
+        first: row.start.clone(),
+        last: row.end.clone(),
+        cost,
+        models: BTreeSet::from([row.model.clone()]),
+        ..AgentRow::default()
+    })
+}
+
+/// A `cli:` row of an earlier costs comment as the agents row it was
+/// written from, so a costs comment rewritten without the run's usage files
+/// keeps it, cost and all; `None` for any other row.
+#[must_use]
+pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {
+    fn number<T: std::str::FromStr + Default>(row: &CostRow, name: &str) -> T {
+        row.column(name).parse().unwrap_or_default()
+    }
+    if !row.key.starts_with(KEY_PREFIX) {
+        return None;
+    }
+    let models = match row.column("model") {
+        "-" => BTreeSet::new(),
+        models => models.split(',').map(str::to_owned).collect(),
+    };
+    Some(AgentRow {
+        id: "-".to_owned(),
+        cli_key: Some(row.key.clone()),
+        description: row.description.clone(),
+        item: row.item.clone(),
+        role: row.role.clone(),
+        requests: number(row, "requests"),
+        over: number(row, "over_200k"),
+        peak: number(row, "peak"),
+        input: number(row, "input"),
+        output: number(row, "output"),
+        cache_read: number(row, "cache_read"),
+        write_5m: number(row, "write_5m"),
+        write_1h: number(row, "write_1h"),
+        rewrites: number(row, "rewrites"),
+        rewritten: number(row, "rewritten"),
+        starts: number(row, "starts"),
+        notices: number(row, "notices"),
+        first: row.first.clone(),
+        last: row.last.clone(),
+        cost: u128::from(row.cost) * TEN_THOUSANDTH,
+        models,
+        ..AgentRow::default()
+    })
+}
+
+/// The one line of a Codex thread's total: `<thread id>` and its input,
+/// cache read, cache write, output and reasoning totals, tab-separated.
+#[must_use]
+pub fn total_line(thread: &str, total: &PanelUsage) -> String {
+    format!(
+        "{thread}\t{}\t{}\t{}\t{}\t{}",
+        total.input, total.cache_read, total.cache_write, total.output, total.reasoning
+    )
+}
+
+/// Read a total file back: its thread and totals. `None` for any other
+/// text.
+#[must_use]
+pub fn parse_total(text: &str) -> Option<(String, PanelUsage)> {
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let line = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let fields: Vec<&str> = line.split('\t').collect();
+    let [thread, input, cache_read, cache_write, output, reasoning] = fields.as_slice() else {
+        return None;
+    };
+    if !is_token(thread) {
+        return None;
+    }
+    Some((
+        (*thread).to_owned(),
+        PanelUsage {
+            input: input.parse().ok()?,
+            cache_read: cache_read.parse().ok()?,
+            cache_write: cache_write.parse().ok()?,
+            cache_write_1h: 0,
+            output: output.parse().ok()?,
+            reasoning: reasoning.parse().ok()?,
+        },
+    ))
+}
+
+/// A total file's name:
+/// `usage-<role>-<round>-codex-<attempt>[-for-<reviewer>]-<digest>.md`,
+/// `<digest>` the first 12 hex digits of the line's SHA-256, so two calls
+/// of one round and attempt keep two files.
+#[must_use]
+pub fn total_file_name(
+    role: Role,
+    round: &str,
+    attempt: u8,
+    for_reviewer: Option<Cli>,
+    line: &str,
+) -> String {
+    let digest = crate::hex_lower(&Sha256::digest(line.as_bytes()));
+    let substitute = for_reviewer.map_or_else(String::new, |cli| format!("-for-{}", cli.as_str()));
+    format!(
+        "usage-{}-{round}-codex-{attempt}{substitute}-{}.md",
+        role.as_str(),
+        &digest[..12]
+    )
+}
+
+/// A resumed call's baseline: field by field, the highest total kept for
+/// `thread` among `texts`, the total files' texts. Any other text is
+/// passed over.
+#[must_use]
+pub fn baseline<'a>(thread: &str, texts: impl IntoIterator<Item = &'a str>) -> PanelUsage {
+    let mut highest = PanelUsage::default();
+    for (id, total) in texts.into_iter().filter_map(parse_total) {
+        if id != thread {
+            continue;
+        }
+        highest.input = highest.input.max(total.input);
+        highest.cache_read = highest.cache_read.max(total.cache_read);
+        highest.cache_write = highest.cache_write.max(total.cache_write);
+        highest.output = highest.output.max(total.output);
+        highest.reasoning = highest.reasoning.max(total.reasoning);
+    }
+    highest
+}
+
+#[cfg(test)]
+mod tests;

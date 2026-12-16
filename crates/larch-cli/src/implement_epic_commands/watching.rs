@@ -9,9 +9,9 @@ use super::{
 use larch_core::implement_epic::{
     bindings::transcript_id,
     cost::{
-        AgentFile, AgentRow, Pricing, Trip, TripInputs, add_loop_line, agent_id, kept_trip_line,
-        measure, measure_tiered, owner_reading, price_agents, prices::PriceTable, rejudge,
-        session_root, session_rows, tripwire, unpriced_trip_line,
+        AgentFile, AgentRow, Pricing, Trip, TripInputs, add_loop_line, agent_id, cli,
+        kept_trip_line, measure, measure_tiered, owner_reading, price_agents, prices::PriceTable,
+        rejudge, session_root, session_rows, tripwire, unpriced_trip_line,
     },
     is_token,
     settings::{Settings, context_tiers, dollars, parse_dollars},
@@ -325,10 +325,12 @@ pub fn pricing(run: &Run, settings: &Settings) -> Result<Pricing, String> {
     }
 }
 
-/// Price the session's agents and the loop driver.
+/// Price the session's agents and the loop driver; under protocol 2 also
+/// the panel's CLI calls of the run's steps.
 ///
 /// # Errors
-/// Fails on an unpriced model or a non-standard tier.
+/// Fails on an unpriced model or a non-standard tier, and on a usage file
+/// that cannot be read.
 pub fn session_costs(
     run: &Run,
     transcripts: Option<&Path>,
@@ -338,11 +340,47 @@ pub fn session_costs(
     let dir = find_transcripts(run, transcripts, &format!("session {session}"))?;
     let rows = price_agents(&agent_files(&dir), pricing)?;
     let driver = rows.iter().find(|row| row.id == "loop").cloned();
-    Ok(SessionCosts {
-        rows: session_rows(&rows, session),
-        driver,
-        dir,
-    })
+    let mut rows = session_rows(&rows, session);
+    rows.extend(cli_costs(run, pricing)?);
+    Ok(SessionCosts { rows, driver, dir })
+}
+
+/// Protocol 2's `cli:` rows (#9183): one per row of each step's
+/// `cli-usage.tsv` in the run, read again at each pricing so no row counts
+/// twice. A step directory that is a link is another run's, whose session
+/// counts its calls. Protocol 1 has none.
+///
+/// # Errors
+/// Names a usage file that cannot be read or parsed, with its line, and a
+/// row whose model and billing mode have no price.
+pub fn cli_costs(run: &Run, pricing: &Pricing) -> Result<Vec<AgentRow>, String> {
+    let Pricing::Table(table) = pricing else {
+        return Ok(Vec::new());
+    };
+    let steps = run.dir.join("steps");
+    let mut dirs: Vec<PathBuf> = fs::read_dir(&steps).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path())
+                .collect()
+        },
+    );
+    dirs.sort();
+    let mut rows = Vec::new();
+    for dir in dirs {
+        let path = dir.join(cli::USAGE_FILE);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let usage = cli::parse_usage(&path.display().to_string(), &text)?;
+        rows.extend(cli::price_usage(&usage, table)?);
+    }
+    Ok(rows)
 }
 
 /// The tripwire inputs of this session.
