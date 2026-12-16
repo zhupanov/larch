@@ -11,7 +11,7 @@ use super::{
     version::Identity,
 };
 use larch_core::implement_epic::{
-    answers, blocks, brief, chore, draft,
+    answers, blocks, brief, caps, chore, draft,
     forge::{ChangeState, RunForge},
     found::{FoundKind, anomaly_entry, found_step, next_anomaly},
     handback::{
@@ -1263,13 +1263,48 @@ fn check_answers(args: &CheckWorkerArgs, file: &Path) -> Verb {
         disputed,
         later,
     };
+    let panel = match args.findings.as_deref() {
+        Some(path) => panel_later(path, &text)?,
+        None => Vec::new(),
+    };
     match answers::check(&text, claim, findings.as_deref(), decisions.as_deref()) {
-        Ok(counts) => Ok(Outcome::ok(vec![format!(
+        Ok(counts) if panel.is_empty() => Ok(Outcome::ok(vec![format!(
             "{name}: {} fixed, {} disputed, {} later",
             counts.fixed, counts.disputed, counts.later
         )])),
-        Err(faults) => Ok(Outcome::with_code(faults, 1)),
+        Ok(_) => Ok(Outcome::with_code(panel, 1)),
+        Err(mut faults) => {
+            faults.extend(panel);
+            Ok(Outcome::with_code(faults, 1))
+        }
     }
+}
+
+/// Rule 6 of the caps (#9189): the faults of `later` answers to a panel
+/// round's list, `findings` a step directory's `findings-<p>.md`.
+fn panel_later(findings: &Path, text: &str) -> Result<Vec<String>, String> {
+    let round = findings
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("findings-")?.strip_suffix(".md"))
+        .and_then(|round| round.parse::<u32>().ok());
+    let Some(round) = round else {
+        return Ok(Vec::new());
+    };
+    let dir = findings
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let later = answers::later_numbers(text, false);
+    if later.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(caps::panel_later_faults(
+        &settle_files(dir)?,
+        round,
+        &later,
+        "answer",
+    ))
 }
 
 /// The text of a file `check-worker` checks, or, when it is missing, the

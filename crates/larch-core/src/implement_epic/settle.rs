@@ -8,7 +8,7 @@
 //! owner never counts votes. It reads only the files it is given; the CLI
 //! reads them from the step directory in one scan.
 
-use super::{rounds, timeline::Settled};
+use super::{caps, rounds, timeline::Settled};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The owner's party name.
@@ -258,17 +258,11 @@ fn findings(text: &str) -> BTreeMap<u32, bool> {
     text.lines().filter_map(rounds::finding_heading).collect()
 }
 
-/// The review rounds that ran, by [`rounds::review_rounds`]'s rule.
-fn review_rounds(files: &BTreeMap<String, String>) -> Vec<u32> {
-    let names: Vec<String> = files.keys().cloned().collect();
-    rounds::review_rounds(&names, |name| files.get(name).cloned())
-}
-
 /// The last check before round `round`: the largest review round `m` below
 /// it whose `findings-<m>.md` is a check's. The check after agreement, marked
 /// by an `after:` line or an `after-<m>.md`, is no review round.
 fn last_check(round: u32, files: &BTreeMap<String, String>) -> Option<BTreeMap<u32, bool>> {
-    review_rounds(files)
+    caps::review_rounds(files)
         .into_iter()
         .filter(|m| *m < round)
         .filter_map(|m| {
@@ -308,6 +302,12 @@ fn check_findings(
             known.insert(format!("check-{number}"), false);
         }
         end_path(round, triage, check, files, faults);
+        let raised: BTreeMap<u32, Vec<String>> = triage
+            .items
+            .iter()
+            .map(|(m, item)| (*m, item.raised.clone().unwrap_or_default()))
+            .collect();
+        faults.extend(caps::panel_faults(round, &raised, check, files));
     } else {
         for reviewer in &triage.reviewers {
             match present.get(reviewer.as_str()) {
@@ -375,11 +375,11 @@ fn end_path(
     files: &BTreeMap<String, String>,
     faults: &mut Vec<String>,
 ) {
-    let ran = review_rounds(files)
+    let ran = caps::review_rounds(files)
         .into_iter()
         .filter(|ran| *ran < round)
         .count();
-    if ran < 3 {
+    if ran < caps::REVIEW_CAP {
         return;
     }
     for (i, _) in check.iter().filter(|(_, blocking)| **blocking) {

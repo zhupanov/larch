@@ -238,8 +238,10 @@ mod compiled_tests {
     // Acceptance 4.
 
     const CHECK: &str =
-        "settled: 2\nlater: none\n## 1. not blocking: still slow\n## 3. blocking: new fault\n";
+        "settled: 2\nlater: none\n## 1. blocking: still slow\n## 3. blocking: new fault\n";
 
+    /// A panel past the step's 3 review rounds (#9189): each blocking
+    /// finding of the last check a contested item, agreed in round 1.
     #[test]
     fn a_panel_round_is_recorded_by_the_checks_finding_numbers() {
         let mut files = Files::new();
@@ -248,19 +250,27 @@ mod compiled_tests {
             "## 1. blocking: x\n".to_owned(),
         );
         files.insert("findings-2.md".to_owned(), CHECK.to_owned());
+        files.insert("findings-3.md".to_owned(), CHECK.to_owned());
         files.insert(
-            "triage-3.md".to_owned(),
-            "reviewers: codex cursor\n## 1. accepted: still slow\nraised: check-1\nseverity: not blocking\nfix 1a (check-1): cache it\n## 2. accepted: new fault\nraised: check-3\nseverity: blocking\nfix 2a (check-3): guard it\n".to_owned(),
+            "triage-4.md".to_owned(),
+            "reviewers: codex cursor\n## 1. contested: still slow\nraised: check-1\nseverity: blocking\nfix 1a (check-1): cache it\nwhy: it is fast enough\n## 3. contested: new fault\nraised: check-3\nseverity: blocking\nfix 3a (check-3): guard it\nwhy: it cannot happen\n".to_owned(),
         );
+        for party in ["owner", "codex", "cursor"] {
+            files.insert(
+                format!("vote-4-1-{party}.md"),
+                "## 1. keep: slow\nseverity: not blocking\n## 3. keep: real\nseverity: blocking\n"
+                    .to_owned(),
+            );
+        }
         files.insert(
-            "findings-3.md".to_owned(),
-            "heads: abc\n## 1. not blocking: still slow\nFix 1a: cache it\nsettled: accepted\n## 2. blocking: new fault\nFix 2a: guard it\nsettled: accepted\n".to_owned(),
+            "findings-4.md".to_owned(),
+            "heads: abc\n## 1. not blocking: still slow\nFix 1a: cache it\nsettled: agreed in round 1\n## 3. blocking: new fault\nFix 3a: guard it\nsettled: agreed in round 1\n".to_owned(),
         );
-        let compiled = check(3, &files).expect("passes");
+        let compiled = check(4, &files).expect("passes");
         assert!(compiled.panel);
         assert_eq!(
             compiled.notes,
-            ["panel 3: 1 fix not-blocking accepted; 3 fix blocking accepted"]
+            ["panel 4: 1 fix not-blocking agreed-1; 3 fix blocking agreed-1"]
         );
     }
 
