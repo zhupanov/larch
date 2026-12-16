@@ -463,7 +463,7 @@ pub fn round_count(args: &RoundFetchArgs) -> Verb {
 }
 
 /// The text of `file`'s comment that counts on `pr`, from the run's account.
-async fn counting(
+pub(super) async fn counting(
     forge: &dyn RunForge,
     step: &str,
     pr: &str,

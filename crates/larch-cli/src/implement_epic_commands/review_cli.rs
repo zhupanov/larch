@@ -19,7 +19,8 @@ use super::{
     clone::{Git, failed, git_ref},
     file_names, locks, looping, named_step, read_file, real_dir,
     reviewers::read_pins,
-    round_files::{RoundLock, post_and_adopt},
+    round_files::{RoundLock, counting, post_and_adopt},
+    write_atomic,
 };
 use crate::git_command_runtime::exact_name_only_request;
 use larch_adapters::{
@@ -30,12 +31,13 @@ use larch_adapters::{
 };
 use larch_core::{
     ChildEnvironment, CodexEnvAuth, RepositoryRead as _, Revision, StatusOptions,
-    codex_env_auth_from_key,
+    VendorSessionHandle, codex_env_auth_from_key,
     implement_epic::{
         clone::parse_prs,
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
+        panel_sessions::{self, Writer},
         rounds,
         settings::{ProbeLimits, cli_limits, reviewers_setting, round_lock_seconds_setting},
         staging::{
@@ -312,9 +314,10 @@ pub async fn review_cli(
         ),
         seconds,
     };
+    let mut session = Session::of(&target.dir, &request)?;
     match fs::symlink_metadata(target.path()) {
         Ok(meta) if meta.file_type().is_file() => {
-            let mut lines = target.post(forge, &request).await;
+            let mut lines = target.post(forge, &request, &session).await;
             lines.push(format!("kept {}", target.file));
             return Ok(Outcome::ok(lines));
         }
@@ -326,10 +329,128 @@ pub async fn review_cli(
         }
         Err(_) => {}
     }
+    let mut lines = Vec::new();
+    if let Err(why) = session.confirm(forge, &request, &target, &mut lines).await {
+        lines.push(format!("failed {why}"));
+        return Ok(Outcome::with_code(lines, FAILED_EXIT));
+    }
     let read = read_step(forge, run, &request).await?;
     let staged = stage(run, &request, &read).await?;
-    let called = call(&request, setup, &staged, stop).await?;
-    answer(forge, &request, &staged, &target, &called).await
+    let called = call(&request, setup, &staged, &session, stop).await?;
+    answer(forge, &request, &staged, &target, &session, &called, lines).await
+}
+
+/// The calling reviewer's session in the step (#9181): its file, the id a
+/// call resumes, and the lost id a new session replaces.
+struct Session {
+    file: String,
+    resume: Option<String>,
+    replaces: Option<String>,
+}
+
+impl Session {
+    /// The CLI's last session file, resumed; a new one past it on attempt 2
+    /// after its session was lost; `session-<cli>.md` on a first call.
+    ///
+    /// # Errors
+    /// Refuses a session file that holds no valid id.
+    fn of(dir: &Path, request: &Request) -> Result<Self, String> {
+        let cli = request.cli.as_str();
+        let names = file_names(dir);
+        let Some(file) = panel_sessions::last_session_file(cli, names.iter().map(String::as_str))
+        else {
+            return Ok(Self {
+                file: panel_sessions::session_file(cli, 0),
+                resume: None,
+                replaces: None,
+            });
+        };
+        let id = panel_sessions::session_id(&file, &read_file(&dir.join(&file))?)?;
+        let lost = fs::read_to_string(dir.join(panel_sessions::lost_file(cli)))
+            .ok()
+            .map(|text| text.trim().to_owned());
+        if request.attempt == 2 && lost.as_deref() == Some(id.as_str()) {
+            return Ok(Self {
+                file: panel_sessions::next_session_file(cli, names.iter().map(String::as_str)),
+                resume: None,
+                replaces: Some(id),
+            });
+        }
+        Ok(Self {
+            file,
+            resume: Some(id),
+            replaces: None,
+        })
+    }
+
+    /// The transport's handle of the session resumed.
+    fn handle(&self, cli: Cli) -> Result<Option<VendorSessionHandle>, String> {
+        let vendor = match cli {
+            Cli::Codex => "codex",
+            Cli::Cursor => "cursor",
+            Cli::Opus | Cli::Fable => "claude",
+        };
+        self.resume
+            .as_deref()
+            .map(|id| {
+                VendorSessionHandle::create(vendor, id)
+                    .map_err(|error| format!("{} holds no {vendor} session: {error}", self.file))
+            })
+            .transpose()
+    }
+
+    /// Before a resumed call given `--post` calls the CLI: read the PR's
+    /// session; post the local one where the PR has none and read it back,
+    /// or adopt the PR's.
+    ///
+    /// # Errors
+    /// The comments unread, or the session not posted or not read back:
+    /// nothing resumed, no CLI called.
+    async fn confirm(
+        &mut self,
+        forge: &dyn RunForge,
+        request: &Request,
+        target: &Target,
+        lines: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let (Some(local), Some(pr)) = (self.resume.clone(), &request.post) else {
+            return Ok(());
+        };
+        let there = counting(forge, &request.step, pr, &self.file)
+            .await
+            .map_err(|why| format!("the PR's comments could not be read: {why}"))?;
+        let chosen = if let Some(text) = there {
+            text
+        } else {
+            let posted = post_and_adopt(
+                forge,
+                &request.step,
+                &target.dir,
+                pr,
+                &self.file,
+                target.seconds,
+            )
+            .await;
+            let confirmed = posted
+                .last()
+                .is_some_and(|line| line.starts_with("same ") || line.starts_with("adopted "));
+            lines.extend(posted);
+            if !confirmed {
+                return Err(format!(
+                    "{} is posted, but not read back as the PR's yet",
+                    self.file
+                ));
+            }
+            read_file(&target.dir.join(&self.file))?
+        };
+        let id = panel_sessions::session_id(&self.file, &chosen)?;
+        if id != local {
+            write_atomic(&target.dir.join(&self.file), &format!("{id}\n"))?;
+            lines.push(format!("adopted {}", self.file));
+        }
+        self.resume = Some(id);
+        Ok(())
+    }
 }
 
 /// The reviewer's file of the call in the step directory.
@@ -384,7 +505,13 @@ impl Target {
     /// Under the round lock: nothing when a later round was reserved, else
     /// link `text` into place, never through what is at the path. The lock
     /// is released on return.
-    fn write(&self, round: u32, text: &str) -> Result<Written, String> {
+    fn write(
+        &self,
+        round: u32,
+        session: &Session,
+        writer: &Writer,
+        text: Result<String, String>,
+    ) -> Result<Written, String> {
         let _lock = RoundLock::take(
             &self.dir,
             &format!("review-cli {}", self.file),
@@ -396,7 +523,15 @@ impl Target {
             return Ok(Written::Late);
         }
         let path = self.path();
-        match locks::link_whole(&path, text)
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
+            return Ok(Written::Kept);
+        }
+        if session.resume.is_none() {
+            self.link_session(&session.file, &writer.session)?;
+        }
+        let text = text?;
+        self.link_writer(writer)?;
+        match locks::link_whole(&path, &text)
             .map_err(|why| format!("the file could not be written: {why}"))?
         {
             Ok(()) => Ok(Written::Wrote),
@@ -413,20 +548,88 @@ impl Target {
         }
     }
 
-    /// Post the file on `--post` and read it back; nothing without it.
-    async fn post(&self, forge: &dyn RunForge, request: &Request) -> Vec<String> {
+    /// Link a first call's session file into place; of two first calls the
+    /// first to link wins, and the second fails so its retry resumes it.
+    fn link_session(&self, file: &str, id: &str) -> Result<(), String> {
+        let path = self.dir.join(file);
+        match locks::link_whole(&path, &format!("{id}\n"))? {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let there = fs::read_to_string(&path).unwrap_or_default();
+                if panel_sessions::session_id(file, &there).is_ok_and(|there| there == id) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{file} holds another call's session; the retry resumes it"
+                    ))
+                }
+            }
+            Err(error) => Err(format!("{}: {error}", path.display())),
+        }
+    }
+
+    /// Link the answer's writer record into place, never through what is
+    /// at its path.
+    fn link_writer(&self, writer: &Writer) -> Result<(), String> {
+        let name = panel_sessions::writer_file(&self.file);
+        let path = self.dir.join(&name);
+        let unwritten =
+            |why: String| format!("the writer record {name} could not be written: {why}");
+        if fs::symlink_metadata(&path).is_ok() {
+            fs::remove_file(&path).map_err(|error| unwritten(error.to_string()))?;
+        }
+        locks::link_whole(&path, &writer.text())
+            .map_err(unwritten)?
+            .map_err(|error| unwritten(error.to_string()))
+    }
+
+    /// Post the session file, then the file, on `--post` and read each
+    /// back; nothing without it. The file is not posted while its session
+    /// is on no comment of the PR.
+    async fn post(
+        &self,
+        forge: &dyn RunForge,
+        request: &Request,
+        session: &Session,
+    ) -> Vec<String> {
         let Some(pr) = &request.post else {
             return Vec::new();
         };
-        post_and_adopt(
-            forge,
-            &request.step,
-            &self.dir,
-            pr,
-            &self.file,
-            self.seconds,
-        )
-        .await
+        let mut lines = Vec::new();
+        if self.dir.join(&session.file).is_file() {
+            let posted = post_and_adopt(
+                forge,
+                &request.step,
+                &self.dir,
+                pr,
+                &session.file,
+                self.seconds,
+            )
+            .await;
+            let confirmed = posted
+                .last()
+                .is_some_and(|line| line.starts_with("same ") || line.starts_with("adopted "));
+            lines.extend(posted);
+            if !confirmed {
+                lines.push(format!(
+                    "unposted {} its session {} is on no comment of the PR yet",
+                    self.file, session.file
+                ));
+                return lines;
+            }
+        }
+        lines.extend(
+            post_and_adopt(
+                forge,
+                &request.step,
+                &self.dir,
+                pr,
+                &self.file,
+                self.seconds,
+            )
+            .await,
+        );
+        lines
     }
 }
 
@@ -437,9 +640,11 @@ async fn answer(
     request: &Request,
     staged: &Staged,
     target: &Target,
+    session: &Session,
     called: &Called,
+    mut lines: Vec<String>,
 ) -> Verb {
-    let mut lines = vec![format!("staged {}", staged.stage_dir.display())];
+    lines.push(format!("staged {}", staged.stage_dir.display()));
     let result = &called.result;
     match &result.outcome {
         CallOutcome::Answered => lines.push(format!(
@@ -452,6 +657,22 @@ async fn answer(
             lines.push("stopped".to_owned());
             return Ok(Outcome::with_code(lines, STOPPED_EXIT));
         }
+        CallOutcome::SessionLost => {
+            let cli = request.cli.as_str();
+            let id = session.resume.as_deref().unwrap_or("-");
+            let mark = target.dir.join(panel_sessions::lost_file(cli));
+            let why = match fs::write(&mark, format!("{id}\n")) {
+                Ok(()) => format!(
+                    "session-lost ({cli}): {} {id} is lost; attempt 2 starts a new session",
+                    session.file
+                ),
+                Err(error) => format!(
+                    "session-lost ({cli}): {} could not be written: {error}",
+                    mark.display()
+                ),
+            };
+            return Ok(failed_call(lines, request, staged, target, called, &why));
+        }
         other => {
             let why = transport_reason(other, request.cli);
             return Ok(failed_call(lines, request, staged, target, called, &why));
@@ -460,14 +681,40 @@ async fn answer(
     if let Some(why) = &called.unwritten {
         return Ok(failed_call(lines, request, staged, target, called, why));
     }
-    let written = match write_answer(request, staged, target, &result.answer) {
+    let Some(id) = result
+        .session_id
+        .as_deref()
+        .filter(|id| panel_sessions::is_session_id(id))
+    else {
+        let why = format!("{} reported no session id", request.cli.as_str());
+        return Ok(failed_call(lines, request, staged, target, called, &why));
+    };
+    let writer = Writer::new(request.cli.as_str(), id);
+    let written = match write_answer(request, staged, target, session, &writer, &result.answer) {
         Ok(written) => written,
         Err(why) => return Ok(failed_call(lines, request, staged, target, called, &why)),
     };
     lines.extend(unrecorded(&target.dir, request, called, written.status()));
-    if written != Written::Late {
-        lines.extend(target.post(forge, request).await);
+    if written == Written::Late {
+        lines.push(format!("{} {}", written.word(), target.file));
+        return Ok(Outcome::ok(lines));
     }
+    let session = Session {
+        file: session.file.clone(),
+        resume: Some(id.to_owned()),
+        replaces: session.replaces.clone(),
+    };
+    if let Some(old) = &session.replaces
+        && target.dir.join(&session.file).is_file()
+    {
+        let _ = fs::remove_file(
+            target
+                .dir
+                .join(panel_sessions::lost_file(request.cli.as_str())),
+        );
+        lines.push(panel_sessions::replaces_line(&session.file, id, old));
+    }
+    lines.extend(target.post(forge, request, &session).await);
     lines.push(format!("{} {}", written.word(), target.file));
     Ok(Outcome::ok(lines))
 }
@@ -478,6 +725,8 @@ fn write_answer(
     request: &Request,
     staged: &Staged,
     target: &Target,
+    session: &Session,
+    writer: &Writer,
     answer: &str,
 ) -> Result<Written, String> {
     let read_vote = |j: u32, party: &str| {
@@ -501,8 +750,8 @@ fn write_answer(
         }),
         _ => Grammar::Review,
     };
-    panel_answer::file_text(answer, &staged.heads, &grammar)
-        .and_then(|text| target.write(request.round, &text))
+    let text = panel_answer::file_text(answer, &staged.heads, &grammar);
+    target.write(request.round, session, writer, text)
 }
 
 /// A vote's discussion round `k` of its `<n>-<k>`.
@@ -759,8 +1008,10 @@ async fn call(
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
+    session: &Session,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<Called, String> {
+    let handle = session.handle(request.cli)?;
     let line = prompt(
         &staged.stage_dir.display().to_string(),
         &request.clone.display().to_string(),
@@ -771,7 +1022,7 @@ async fn call(
         effort: &request.effort,
         workdir: &request.clone,
         prompt: &line,
-        session: None,
+        session: handle.as_ref(),
         limits: setup.limits,
         output_dir: &staged.output_dir,
         environment: setup.environment,

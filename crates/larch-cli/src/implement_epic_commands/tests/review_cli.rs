@@ -242,6 +242,7 @@ mod review_cli_tests {
             fs::create_dir_all(&self.bin).expect("bin");
             let script = r#"#!/bin/sh
 echo started >> 'RECORD.started'
+echo "$*" >> 'RECORD.args'
 pwd > 'RECORD.pwd'
 cat > 'RECORD.stdin'
 echo 'codex: a line of its own error output' >&2
@@ -1512,6 +1513,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "#!/bin/sh\ncat >/dev/null\necho 'boom: it broke' >&2\nexit 7\n",
             )
             .expect("failing codex");
+            // A first call: a resume answering nothing would be a lost session.
+            fs::remove_file(setup.dir().join("session-codex.md")).expect("no session");
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2);
             assert_eq!(last(&outcome), "failed exit 7: boom: it broke");
@@ -1566,14 +1569,17 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             assert_eq!(
                 outcome.lines[2..],
                 [
+                    "posted session-codex.md",
+                    "same session-codex.md",
                     "posted findings-1-codex.md",
                     "same findings-1-codex.md",
                     "wrote findings-1-codex.md"
                 ]
             );
             let local = read(&setup.dir(), "findings-1-codex.md");
-            assert_eq!(setup.bodies(&pr).len(), 1);
-            assert!(setup.bodies(&pr)[0].contains(&local));
+            assert_eq!(setup.bodies(&pr).len(), 2);
+            assert!(setup.bodies(&pr)[0].contains(THREAD));
+            assert!(setup.bodies(&pr)[1].contains(&local));
 
             let mut cursor = ReviewCliArgs {
                 cli: Some("cursor".to_owned()),
@@ -1589,6 +1595,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             assert_eq!(
                 outcome.lines[2..],
                 [
+                    "posted session-cursor.md",
+                    "same session-cursor.md",
                     "posted findings-1-cursor.md there already",
                     "adopted findings-1-cursor.md",
                     "wrote findings-1-cursor.md"
@@ -1604,13 +1612,20 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 .failing
                 .insert("post_comment".to_owned());
             let outcome = setup.outcome(&cursor);
+            assert_eq!(
+                outcome.lines[2..4],
+                [
+                    "posted session-cursor.md there already",
+                    "same session-cursor.md"
+                ]
+            );
             assert!(
-                outcome.lines[2].starts_with("unposted findings-2-cursor.md "),
+                outcome.lines[4].starts_with("unposted findings-2-cursor.md "),
                 "{:?}",
                 outcome.lines
             );
             assert!(
-                outcome.lines[3].starts_with("unadopted findings-2-cursor.md "),
+                outcome.lines[5].starts_with("unadopted findings-2-cursor.md "),
                 "{:?}",
                 outcome.lines
             );
@@ -1621,6 +1636,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             assert_eq!(
                 outcome.lines,
                 [
+                    "posted session-cursor.md there already",
+                    "same session-cursor.md",
                     "posted findings-2-cursor.md",
                     "same findings-2-cursor.md",
                     "kept findings-2-cursor.md"
@@ -1687,6 +1704,103 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "{:?}",
                 outcome.lines
             );
+        }
+    }
+
+    /// #9181 acceptance 1 and 2: a first call keeps `session-codex.md` and
+    /// posts it before its answer; a later call resumes it and posts
+    /// nothing of it; a lost session is marked, and attempt 2 starts a new
+    /// one and says what it replaces.
+    #[test]
+    fn a_reviewer_keeps_one_session_and_replaces_a_lost_one() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-1-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "session-codex.md"),
+                format!("{THREAD}\n")
+            );
+            assert_eq!(
+                read(&setup.dir(), ".findings-1-codex.md.writer"),
+                format!("codex {THREAD}\n")
+            );
+            let first = setup.bodies(&pr);
+            assert!(first[0].contains("session-codex.md"), "{first:?}");
+
+            args.round = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-2-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            let calls = fs::read_to_string(setup.record.with_extension("args")).expect("args");
+            assert!(
+                calls
+                    .lines()
+                    .last()
+                    .expect("a call")
+                    .starts_with(&format!("exec resume {THREAD} ")),
+                "{calls}"
+            );
+            let sessions = setup
+                .bodies(&pr)
+                .iter()
+                .filter(|body| body.contains("session-codex.md"))
+                .count();
+            assert_eq!(sessions, 1, "the session posted once");
+
+            fs::write(
+                setup.bin.join("codex"),
+                "#!/bin/sh\ncat >/dev/null\necho 'Error: no conversation found' >&2\nexit 1\n",
+            )
+            .expect("lost codex");
+            args.round = Some("3".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).contains("session-lost"),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), ".session-codex.lost"),
+                format!("{THREAD}\n")
+            );
+
+            setup.fake_codex();
+            let mut retry = args;
+            retry.attempt = Some("2".to_owned());
+            let outcome = setup.outcome(&retry);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-3-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                outcome.lines.contains(&format!(
+                    "session session-codex-1.md {THREAD} replaces {THREAD}"
+                )),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "session-codex-1.md"),
+                format!("{THREAD}\n")
+            );
+            assert!(!setup.dir().join(".session-codex.lost").exists());
         }
     }
 }
