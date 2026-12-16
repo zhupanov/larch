@@ -85,6 +85,7 @@ pub mod risk;
 pub mod rounds;
 pub mod rows;
 pub mod rules;
+pub mod same;
 pub mod scheduler;
 pub mod settings;
 pub mod settle;

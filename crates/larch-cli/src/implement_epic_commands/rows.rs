@@ -46,29 +46,30 @@ pub struct RowsArgs {
 
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 
-/// Larch's git runner, config-isolated, in one working directory.
-struct Git {
-    runtime: LarchRuntime,
+/// Larch's git runner, config-isolated, in one working directory; `checks
+/// same` (#9190) runs on it too.
+pub(super) struct Git {
+    pub(super) runtime: LarchRuntime,
     runner: TokioProcessRunner,
-    cancellation: Cancellation,
+    pub(super) cancellation: Cancellation,
     /// The empty `HOME` every call runs with.
     home: tempfile::TempDir,
 }
 
 impl Git {
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         Ok(Self {
             runtime: LarchRuntime::new().map_err(|error| error.to_string())?,
             runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
             cancellation: Cancellation::new(),
             home: tempfile::Builder::new()
-                .prefix("implement-epic-rows-home-")
+                .prefix("implement-epic-git-home-")
                 .tempdir()
                 .map_err(|error| error.to_string())?,
         })
     }
 
-    fn cli(&self, dir: &Path) -> Result<GitCli<'_, TokioProcessRunner>, String> {
+    pub(super) fn cli(&self, dir: &Path) -> Result<GitCli<'_, TokioProcessRunner>, String> {
         Ok(GitCli::new(&self.runner, policy(dir, self.home.path())?))
     }
 }

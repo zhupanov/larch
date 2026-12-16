@@ -747,12 +747,18 @@ pub struct CloneRequest {
     pub directory: Option<GitPath>,
     /// Create a bare mirror containing all refs (`--mirror`).
     pub mirror: bool,
+    /// A throwaway local clone that borrows the source's objects and checks
+    /// nothing out (`--shared --no-checkout`).
+    pub shared: bool,
 }
 impl CloneRequest {
     fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
         let mut a = Vec::new();
         if self.mirror {
             a.push("--mirror".into());
+        }
+        if self.shared {
+            a.extend(["--shared".into(), "--no-checkout".into()]);
         }
         a.push(self.url.as_os_str().into());
         if let Some(directory) = &self.directory {

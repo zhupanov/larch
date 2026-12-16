@@ -214,6 +214,7 @@ impl Git {
             url: GitUrl::new(url).map_err(|error| error.to_string())?,
             directory: Some(GitPath::new(directory).map_err(|error| error.to_string())?),
             mirror: false,
+            shared: false,
         };
         self.cli()?
             .clone_repository(request, &self.cancellation)
