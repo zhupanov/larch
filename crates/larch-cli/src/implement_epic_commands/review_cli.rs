@@ -198,10 +198,12 @@ fn check_args(
         other => return Err(format!("--attempt `{other}` is neither 1 nor 2")),
     };
     let prs = parse_prs(&text(args.prs.as_ref(), "prs")?, forge.kind())?;
-    if let Some(post) = &args.post
-        && !prs.contains(post)
+    if let (Some(post), Some(first)) = (&args.post, prs.first())
+        && post != first
     {
-        return Err(format!("--post `{post}` is none of --prs"));
+        return Err(format!(
+            "--post `{post}` is not the step's first PR, {first}"
+        ));
     }
     let for_cli = args
         .for_cli

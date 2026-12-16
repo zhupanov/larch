@@ -990,6 +990,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 ("review", "step", "s2", "has no issue"),
                 ("review", "prs", &missing, "cannot read"),
                 ("review", "post", &missing, "--post"),
+                ("review", "post", &setup.prs[1], "not the step's first PR"),
             ] {
                 let mut args = setup.args(&clone, role, "1");
                 if role == "check" {
@@ -1595,8 +1596,6 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             );
             assert_eq!(read(&setup.dir(), "findings-1-cursor.md"), other);
 
-            let second = setup.prs[1].clone();
-            cursor.post = Some(second.clone());
             cursor.round = Some("2".to_owned());
             setup
                 .world
@@ -1627,7 +1626,12 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                     "kept findings-2-cursor.md"
                 ]
             );
-            assert_eq!(setup.bodies(&second).len(), 1);
+            let posted = setup.bodies(&pr);
+            let round_two = posted
+                .iter()
+                .filter(|body| body.contains("findings-2-cursor.md"))
+                .count();
+            assert_eq!(round_two, 1, "{posted:?}");
         }
     }
 }
