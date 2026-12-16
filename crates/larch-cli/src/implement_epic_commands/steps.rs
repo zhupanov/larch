@@ -1229,13 +1229,10 @@ fn check_answers(args: &CheckWorkerArgs, file: &Path) -> Verb {
         || file.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    if !file.exists() {
-        return Ok(Outcome::with_code(
-            vec![format!("{} does not exist", file.display())],
-            1,
-        ));
-    }
-    let text = read_file(file)?;
+    let text = match read_worker_file(file)? {
+        Ok(text) => text,
+        Err(missing) => return Ok(missing),
+    };
     let findings = args.findings.as_deref().map(read_file).transpose()?;
     let decisions = args.decisions.as_deref().map(read_file).transpose()?;
     let claim = answers::Counts {
@@ -1250,6 +1247,18 @@ fn check_answers(args: &CheckWorkerArgs, file: &Path) -> Verb {
         )])),
         Err(faults) => Ok(Outcome::with_code(faults, 1)),
     }
+}
+
+/// The text of a file `check-worker` checks, or, when it is missing, the
+/// exit-1 outcome that says so.
+pub(super) fn read_worker_file(file: &Path) -> Result<Result<String, Outcome>, String> {
+    if !file.exists() {
+        return Ok(Err(Outcome::with_code(
+            vec![format!("{} does not exist", file.display())],
+            1,
+        )));
+    }
+    read_file(file).map(Ok)
 }
 
 /// `round` as version 58: the next number, reserving nothing.

@@ -4,7 +4,7 @@
 
 use super::{
     CheckWorkerArgs, Outcome, Verb, file_names, locks, read_file,
-    steps::{KINDS, note_once, settle_files, step_of},
+    steps::{KINDS, note_once, read_worker_file, settle_files, step_of},
 };
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
@@ -201,13 +201,10 @@ pub(super) fn check_checked(args: &CheckWorkerArgs, file: &Path) -> Verb {
     else {
         return Err(format!("{name} is no `findings-<m>-<cli>.md`"));
     };
-    if !file.exists() {
-        return Ok(Outcome::with_code(
-            vec![format!("{} does not exist", file.display())],
-            1,
-        ));
-    }
-    let text = read_file(file)?;
+    let text = match read_worker_file(file)? {
+        Ok(text) => text,
+        Err(missing) => return Ok(missing),
+    };
     let findings = read_file(findings_path)?;
     let only = args.only.as_deref().map(parse_numbers).transpose()?;
     let given = filter_findings(&findings, only.as_deref())?;
