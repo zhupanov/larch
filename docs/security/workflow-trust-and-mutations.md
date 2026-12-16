@@ -115,6 +115,10 @@ but a delegation failure denies because the shim cannot establish inactivity.
 
 `hook deny-run-in-background` reads `CLONE_PATH` through the shared registry KV
 codec and denies an overlapping clone while any regular registry row remains.
+`CLONE_PATH` is the launcher's directory unless `bgjob start --clone-path DIR`
+names another existing directory; `/implement-epic` names the step directory so
+its jobs do not deny the run's other agents, whose calls all start in the
+operator checkout.
 It treats a call as a background launch only when `tool_input.run_in_background`
 is `true`; a foreground call whose command text names the flag is allowed.
 Malformed events, unresolved cwd identity, and unreadable regular rows fail
