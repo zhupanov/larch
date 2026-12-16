@@ -5,7 +5,6 @@ mod merge_in_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::scripted::{
         LocalFuture, MergeInFailure, MergedTarget, Workspace, merge_target, merge_target_in,
-        merged_in_line,
     };
     use larch_core::implement_epic::{
         forge::{ForgeKind, SourceClone},
@@ -211,7 +210,6 @@ mod merge_in_tests {
             let (world, pr) = fork_pr(kind, &repos, &repos.feature);
             let head =
                 run(&world, &pr, true, std::slice::from_ref(&repos.feature)).expect("merged in");
-            assert_eq!(merged_in_line(&pr, &head), format!("merged-in {pr} {head}"));
             let fork = Path::new(&repos.fork);
             assert_eq!(git(fork, &["rev-parse", "refs/heads/feature"]), head);
             assert_eq!(

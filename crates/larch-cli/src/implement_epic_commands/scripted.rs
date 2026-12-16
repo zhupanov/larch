@@ -448,13 +448,6 @@ impl std::fmt::Display for MergeInFailure {
     }
 }
 
-/// The line a merge-in prints.
-#[must_use]
-#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
-pub fn merged_in_line(pr: &str, head: &str) -> String {
-    format!("merged-in {pr} {head}")
-}
-
 /// Merge a PR's target branch into its branch, on either forge, and wait for
 /// the PR to show the new head. The PR must be at one of `heads` (the
 /// reviewed head, or the head this landing left); its branch is cloned from
