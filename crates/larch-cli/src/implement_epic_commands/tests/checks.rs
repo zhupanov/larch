@@ -306,7 +306,7 @@ mod checks_tests {
         });
         assert_eq!(
             v58,
-            Err("--blocking, --not-blocking and --only are protocol 2's checked'".to_owned())
+            Err("--blocking, --not-blocking and --only are protocol 2's --kind checked".to_owned())
         );
     }
 }

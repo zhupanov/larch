@@ -1089,7 +1089,9 @@ pub fn check_worker(args: &CheckWorkerArgs) -> Verb {
         return super::checks::check_checked(args, file);
     }
     if args.blocking.is_some() || args.not_blocking.is_some() || args.only.is_some() {
-        return Err("--blocking, --not-blocking and --only are protocol 2's checked'".to_owned());
+        return Err(
+            "--blocking, --not-blocking and --only are protocol 2's --kind checked".to_owned(),
+        );
     }
     let protocol = match &args.run {
         Some(run) => Run::open(run)?.protocol()?,
