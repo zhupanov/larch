@@ -671,14 +671,31 @@ mod tests {
                 url: GitUrl::new("https://example.invalid/repo.git").unwrap(),
                 directory: Some(GitPath::new("clone").unwrap()),
                 mirror: false,
+                shared: false,
             },
             &["clone", "https://example.invalid/repo.git", "clone"],
+        );
+        check(
+            &CloneRequest {
+                url: GitUrl::new("/tmp/source").unwrap(),
+                directory: Some(GitPath::new("replay").unwrap()),
+                mirror: false,
+                shared: true,
+            },
+            &[
+                "clone",
+                "--shared",
+                "--no-checkout",
+                "/tmp/source",
+                "replay",
+            ],
         );
         check(
             &CloneRequest {
                 url: GitUrl::new("https://x/y").unwrap(),
                 directory: Some(GitPath::new("m").unwrap()),
                 mirror: true,
+                shared: false,
             },
             &["clone", "--mirror", "https://x/y", "m"],
         );

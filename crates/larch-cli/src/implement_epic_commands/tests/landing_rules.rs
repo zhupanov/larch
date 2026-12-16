@@ -445,6 +445,36 @@ mod landing_rules_tests {
         }
     }
 
+    /// Protocol 1 keeps its conflict round after agreement (#9190): the
+    /// fixer's round of version 58's text, no check after agreement.
+    #[test]
+    fn a_protocol_one_conflict_round_keeps_its_text() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = agreed(kind, "conflict");
+            world.forge.state().merges.insert(
+                pr.clone(),
+                [MergeResult::Conflict("dirty".to_owned())].into(),
+            );
+            let line = format!("conflict {pr} dirty");
+            assert_eq!(landed(&world).last(), Some(&line));
+            let recorded = block_on(record_landing(world.dyn_forge(), &world.run, "s1", &line))
+                .expect("record");
+            assert!(
+                recorded.contains(&"owner s1 why=conflict".to_owned()),
+                "{recorded:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(
+                    world.run.step_dir("s1").expect("dir").join("findings-1.md")
+                )
+                .expect("findings"),
+                format!(
+                    "## 1. blocking: {pr} conflicts at landing\ndirty\nFix: merge the default branch in, never rewriting history.\n"
+                )
+            );
+        }
+    }
+
     /// A queued merge the forge reports without a merge commit (a GitLab
     /// fast-forward merge without squash) is logged at the change's head, so
     /// its `merged` line keeps protocol 2's form.
