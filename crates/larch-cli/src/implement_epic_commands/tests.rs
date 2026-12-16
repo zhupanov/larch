@@ -3,6 +3,7 @@
 
 mod add_guard;
 mod answers_check;
+mod caps;
 mod checks;
 mod child_issues;
 mod cleanup;

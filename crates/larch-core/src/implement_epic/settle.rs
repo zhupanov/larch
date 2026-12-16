@@ -8,7 +8,7 @@
 //! owner never counts votes. It reads only the files it is given; the CLI
 //! reads them from the step directory in one scan.
 
-use super::{rounds, timeline::Settled};
+use super::{caps, rounds, timeline::Settled};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The owner's party name.
@@ -308,6 +308,12 @@ fn check_findings(
             known.insert(format!("check-{number}"), false);
         }
         end_path(round, triage, check, files, faults);
+        let raised: BTreeMap<u32, Vec<String>> = triage
+            .items
+            .iter()
+            .map(|(m, item)| (*m, item.raised.clone().unwrap_or_default()))
+            .collect();
+        faults.extend(caps::panel_faults(round, &raised, check, files));
     } else {
         for reviewer in &triage.reviewers {
             match present.get(reviewer.as_str()) {
@@ -379,7 +385,7 @@ fn end_path(
         .into_iter()
         .filter(|ran| *ran < round)
         .count();
-    if ran < 3 {
+    if ran < caps::REVIEW_CAP {
         return;
     }
     for (i, _) in check.iter().filter(|(_, blocking)| **blocking) {

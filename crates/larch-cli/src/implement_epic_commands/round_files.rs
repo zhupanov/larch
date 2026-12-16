@@ -13,7 +13,8 @@ use super::{
     bindings, file_names, locks, read_file, steps, write_atomic,
 };
 use larch_core::implement_epic::{
-    forge::RunForge, rounds, settings::round_lock_seconds_setting, table::reference_parts, utc_now,
+    caps::REVIEW_CAP, forge::RunForge, rounds, settings::round_lock_seconds_setting,
+    table::reference_parts, utc_now,
 };
 use std::{
     fs,
@@ -21,9 +22,6 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-
-/// The review rounds a step may have.
-const REVIEW_CAP: usize = 3;
 
 /// The lock's file in the step directory.
 const LOCK: &str = ".round.lock";
@@ -93,7 +91,7 @@ fn lock_seconds() -> Result<f64, String> {
 }
 
 /// The login of the account the run's forge token belongs to.
-async fn run_account(forge: &dyn RunForge) -> Result<String, String> {
+pub(super) async fn run_account(forge: &dyn RunForge) -> Result<String, String> {
     let account = forge
         .current_user()
         .await
@@ -105,7 +103,7 @@ async fn run_account(forge: &dyn RunForge) -> Result<String, String> {
 }
 
 /// The marked comments of `prs`, the first PR's first.
-async fn comments_of(
+pub(super) async fn comments_of(
     forge: &dyn RunForge,
     prs: &[String],
 ) -> Result<Vec<rounds::IdComment>, String> {

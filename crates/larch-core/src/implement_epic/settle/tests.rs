@@ -744,14 +744,53 @@ mod settle_tests {
 
     #[test]
     fn a_panel_rounds_check_items_need_no_findings_files() {
-        let files = panel(2, PANEL_ONE);
+        let files = panel(3, &format!("{PANEL_ONE}{PANEL_TWO}"));
         assert_eq!(
-            settle(3, &files),
+            settle(4, &files),
             Ok(vec![
                 "item\t1\topen\t-\t-\topen".to_owned(),
-                "settled accepted 0 agreed 0 majority 0 tie 0 dropped 0 open 1".to_owned(),
+                "item\t2\topen\t-\t-\topen".to_owned(),
+                "settled accepted 0 agreed 0 majority 0 tie 0 dropped 0 open 2".to_owned(),
                 "due discuss 1".to_owned(),
             ])
+        );
+    }
+
+    // #9189: who may go to the panel.
+
+    #[test]
+    fn a_finding_with_check_rounds_left_is_no_panel_item() {
+        refused(
+            &panel(2, PANEL_ONE),
+            3,
+            "item 1 raises `check-1`, open in 1 check rounds of 2 while the step has a review round left",
+        );
+    }
+
+    #[test]
+    fn a_non_blocking_finding_past_its_cap_is_never_a_panel_item() {
+        let three = "## 3. contested: style\nraised: check-3\nseverity: not blocking\nfix 3a (check-3): tidy it\n";
+        refused(
+            &panel(3, &format!("{PANEL_ONE}{PANEL_TWO}{three}")),
+            4,
+            "item 3 raises `check-3`, a finding that does not block",
+        );
+    }
+
+    #[test]
+    fn a_finding_goes_to_the_panel_once() {
+        let mut files = panel(3, &format!("{PANEL_ONE}{PANEL_TWO}"));
+        let triage = files.get("triage-4.md").cloned().unwrap_or_default();
+        files.insert(
+            "findings-4.md".to_owned(),
+            "## 1. blocking: still broken\n".to_owned(),
+        );
+        files.insert("findings-5.md".to_owned(), CHECK.to_owned());
+        files.insert("triage-6.md".to_owned(), triage);
+        refused(
+            &files,
+            6,
+            "item 1 raises `check-1`, which went to the panel in round 4: the panel's word is final",
         );
     }
 
