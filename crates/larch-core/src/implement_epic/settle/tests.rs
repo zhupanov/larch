@@ -1121,6 +1121,22 @@ mod settle_tests {
     }
 
     #[test]
+    fn refuses_an_amend_whose_id_is_two_words() {
+        let mut files = world(&THREE);
+        put(
+            &mut files,
+            1,
+            "codex",
+            "## 1. amend 3a x: why\nseverity: blocking\n",
+        );
+        refused(
+            &files,
+            1,
+            "vote-1-1-codex.md: `## 1. amend 3a x: why` is a ballot of no kind",
+        );
+    }
+
+    #[test]
     fn refuses_an_amend_naming_an_unknown_alternative() {
         let mut files = world(&THREE);
         cast(&mut files, 1, &[("codex", "amend 1d")]);

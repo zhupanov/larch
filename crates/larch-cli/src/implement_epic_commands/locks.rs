@@ -78,6 +78,15 @@ pub(super) fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>,
     Ok(linked)
 }
 
+/// Create `path` holding `line`, whole. Returns whether it was made.
+pub(super) fn create(path: &Path, line: &str) -> Result<bool, String> {
+    match link_whole(path, line)? {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
 /// Try once to take `path`: create it, or take it over from a dead holder by
 /// an atomic rename. Returns whether this process now holds it.
 pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {

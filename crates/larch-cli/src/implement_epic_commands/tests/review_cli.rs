@@ -1,12 +1,13 @@
-//! `review-cli`'s staging (#9179) on both forges, with a scratch clone made
-//! by `clone` from local bare repositories and a fake Codex.
+//! `review-cli`'s staging (#9179) and its answer (#9180) on both forges,
+//! with a scratch clone made by `clone` from local bare repositories and a
+//! fake Codex and Cursor.
 #[cfg(test)]
 mod review_cli_tests {
     use super::super::{World, block_on, names};
     use crate::{
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
-            ReviewCliArgs, Run,
+            Outcome, ReviewCliArgs, Run,
             binding::set_test_forge,
             bindings::set_test_var,
             clone::clone_step,
@@ -20,6 +21,7 @@ mod review_cli_tests {
         implement_epic::{
             forge::{ChangeState, Comment, FailureKind, ForgeKind},
             panel_pins::PanelPins,
+            rounds,
             settings::cli_limits,
             staging::{MERGED_LINE, prompt},
             table::{StateTable, Step, StepKind},
@@ -231,21 +233,44 @@ mod review_cli_tests {
         }
 
         /// A fake Codex that records each start, its directory and its
-        /// prompt, and answers.
+        /// prompt, runs `<record>.hook` with the staging directory, and
+        /// answers `<record>.answer`, else an answer in form for its role
+        /// made from what was staged: a review with no finding, a check
+        /// settling every finding, a vote keeping every item. It writes a
+        /// line of its own to its error output.
         fn fake_codex(&self) {
             fs::create_dir_all(&self.bin).expect("bin");
-            let record = self.record.display();
-            let script = format!(
-                r#"#!/bin/sh
-echo started >> '{record}.started'
-pwd > '{record}.pwd'
-cat > '{record}.stdin'
+            let script = r#"#!/bin/sh
+echo started >> 'RECORD.started'
+pwd > 'RECORD.pwd'
+cat > 'RECORD.stdin'
+echo 'codex: a line of its own error output' >&2
 while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
-printf 'the answer\n' > "$out"
-echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
-echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}}}'
+stage=$(sed -n 's/^Read \(.*\)\/brief\.md first.*/\1/p' 'RECORD.stdin')
+if [ -f 'RECORD.hook' ]; then sh 'RECORD.hook' "$stage"; fi
+if [ -f 'RECORD.answer' ]; then cp 'RECORD.answer' "$out"; else
+numbers() { sed -n 's/^## \([0-9][0-9]*\)\. .*/\1/p' "$1"; }
+case "$stage" in
+*/review-check-*)
+  settled=$(numbers "$stage/findings.md" | paste -sd, -)
+  body="settled: ${settled:-none}
+later: none
+blocking: 0   not blocking: 0" ;;
+*/review-discuss-*)
+  body=$(numbers "$stage/thread.md" | while read -r m; do printf '## %s. keep: fine\nseverity: blocking\n' "$m"; done)
+  body="$body
+keep: $(numbers "$stage/thread.md" | wc -l | tr -d ' ')   drop: 0   amend: 0" ;;
+*)
+  body="result: none
+blocking: 0   not blocking: 0" ;;
+esac
+printf '<<<IMPLEMENT-EPIC-ANSWER\nheads: %s\n%s\nIMPLEMENT-EPIC-ANSWER>>>\n' "$(paste -sd, "$stage/heads")" "$body" > "$out"
+fi
+echo '{"type":"thread.started","thread_id":"THREAD"}'
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}'
 "#
-            );
+            .replace("RECORD", &self.record.display().to_string())
+            .replace("THREAD", THREAD);
             let path = self.bin.join("codex");
             fs::write(&path, script).expect("fake codex");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -284,7 +309,28 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
             }
         }
 
+        /// Call as the staging tests do: the call's own reviewer file
+        /// removed first, so each call stages; exit 0 required.
         fn call_with(&self, args: &ReviewCliArgs, pins: &PanelPins) -> Result<Vec<String>, String> {
+            if let (Some(step), Some(role), Some(round), Some(cli)) =
+                (&args.step, &args.role, &args.round, &args.cli)
+            {
+                let reviewer = args.for_cli.as_ref().unwrap_or(cli);
+                let name = if role == "discuss" {
+                    format!("vote-{round}-{reviewer}.md")
+                } else {
+                    format!("findings-{round}-{reviewer}.md")
+                };
+                let _ = fs::remove_file(self.run.dir.join("steps").join(step).join(name));
+            }
+            self.outcome_with(args, pins).map(|outcome| {
+                assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+                outcome.lines
+            })
+        }
+
+        /// The call's outcome, whatever its exit.
+        fn outcome_with(&self, args: &ReviewCliArgs, pins: &PanelPins) -> Result<Outcome, String> {
             let limits = cli_limits(|_| None).expect("limits");
             let path = format!("{}:/usr/bin:/bin", self.bin.display());
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
@@ -301,10 +347,6 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
                 &setup,
                 std::future::pending(),
             ))
-            .map(|outcome| {
-                assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
-                outcome.lines
-            })
         }
 
         fn call(&self, args: &ReviewCliArgs) -> Result<Vec<String>, String> {
@@ -352,6 +394,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
                 [
                     format!("staged {}", dir.display()),
                     format!("answered codex {THREAD}"),
+                    "wrote findings-1-codex.md".to_owned(),
                 ]
             );
             assert_eq!(
@@ -416,7 +459,10 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
             let pwd = fs::read_to_string(setup.record.with_extension("pwd")).expect("pwd");
             assert_eq!(pwd.trim(), clone.display().to_string());
             let out = stage(&clone, "review-review-1-codex-1.out");
-            assert_eq!(read(&out, "answer.md"), "the answer");
+            assert!(
+                read(&out, "answer.md").starts_with("<<<IMPLEMENT-EPIC-ANSWER\nheads: "),
+                "the answer text is kept beside the raw output"
+            );
             assert!(out.join("call.stdout").is_file());
             assert!(
                 in_clone(&clone, &["status", "--porcelain"]).is_empty(),
@@ -944,6 +990,7 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
                 ("review", "step", "s2", "has no issue"),
                 ("review", "prs", &missing, "cannot read"),
                 ("review", "post", &missing, "--post"),
+                ("review", "post", &setup.prs[1], "not the step's first PR"),
             ] {
                 let mut args = setup.args(&clone, role, "1");
                 if role == "check" {
@@ -1021,5 +1068,625 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
             .call(&setup.args(&clone, "review", "1"))
             .expect_err("protocol 1");
         assert!(error.contains("protocol 2's"), "{error}");
+    }
+
+    // `review-cli`: a review's answer (#9180).
+
+    const CHAT: &str = "62455177-16ee-4324-b2cf-32e9af7a640a";
+
+    impl Setup {
+        /// The step's directory.
+        fn dir(&self) -> PathBuf {
+            self.run.step_dir("s1").expect("step dir")
+        }
+
+        /// The fake Codex's next answers: `text` between the markers.
+        fn answer(&self, text: &str) {
+            fs::write(
+                self.record.with_extension("answer"),
+                format!("Thinking it over.\n<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>\n"),
+            )
+            .expect("answer");
+        }
+
+        /// A script the fake Codex runs with the staging directory while it
+        /// runs.
+        fn hook(&self, script: &str) {
+            fs::write(self.record.with_extension("hook"), script).expect("hook");
+        }
+
+        /// A fake Cursor whose chat answers `text` between the markers.
+        fn fake_cursor(&self, text: &str) {
+            let result = json!({"type": "result", "subtype": "success", "is_error": false,
+                "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"),
+                "session_id": CHAT});
+            let json = self.record.with_extension("cursor.json");
+            fs::write(&json, result.to_string()).expect("cursor answer");
+            let script = format!(
+                "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\ncat '{}'\n",
+                json.display()
+            );
+            let path = self.bin.join("cursor");
+            fs::write(&path, script).expect("fake cursor");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+
+        fn outcome(&self, args: &ReviewCliArgs) -> Outcome {
+            self.outcome_with(args, &PanelPins::shipped().expect("pins"))
+                .expect("a call")
+        }
+
+        /// The usage rows' statuses, in order.
+        fn statuses(&self) -> Vec<String> {
+            fs::read_to_string(self.dir().join("cli-usage.tsv"))
+                .unwrap_or_default()
+                .lines()
+                .skip(1)
+                .map(|row| row.split('\t').nth(14).expect("status").to_owned())
+                .collect()
+        }
+
+        /// The comments' bodies on `pr`.
+        fn bodies(&self, pr: &str) -> Vec<String> {
+            self.world.forge.state().changes[pr]
+                .comments
+                .iter()
+                .map(|comment| comment.body.clone())
+                .collect()
+        }
+
+        /// A round file's comment on `pr` by the run's account.
+        fn own_comment(&self, pr: &str, file: &str, text: &str) {
+            let body = rounds::compose_protocol_two_comment("s1", file, "x", text).expect("body");
+            let mut state = self.world.forge.state();
+            state.next_number += 1;
+            let id = state.next_number.to_string();
+            state
+                .changes
+                .get_mut(pr)
+                .expect("pr")
+                .comments
+                .push(Comment {
+                    id,
+                    author: "run-bot".to_owned(),
+                    trusted: true,
+                    body,
+                    created_at: String::new(),
+                    system: false,
+                });
+        }
+
+        fn heads_line(&self) -> String {
+            format!("heads: {},{}", self.head("low"), self.head("up"))
+        }
+    }
+
+    fn last(outcome: &Outcome) -> &str {
+        outcome.lines.last().map_or("", String::as_str)
+    }
+
+    /// Acceptance 1: a Codex review giving the second head as 7 characters
+    /// is written with full heads and no counts line, and none of the CLI's
+    /// own error output; a Cursor review of `result: none` is an empty
+    /// review.
+    #[test]
+    fn a_codex_and_a_cursor_review_write_their_files() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let (low, up) = (setup.head("low"), setup.head("up"));
+            setup.answer(&format!(
+                "heads: {low},{}\n## 1. blocking: wrong\nsrc/a.rs:1\n## 2. not blocking: style\nblocking: 1   not blocking: 1",
+                &up[..7]
+            ));
+            let outcome = setup.outcome(&setup.args(&clone, "review", "1"));
+            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+            let written = read(&setup.dir(), "findings-1-codex.md");
+            assert_eq!(
+                written,
+                format!(
+                    "heads: {low},{up}\n## 1. blocking: wrong\nsrc/a.rs:1\n## 2. not blocking: style\n"
+                )
+            );
+            assert!(!written.contains("error output"));
+            let usage = read(&setup.dir(), "cli-usage.tsv");
+            let mut rows = usage.lines();
+            assert_eq!(
+                rows.next(),
+                Some(
+                    "step\trole\tround\treviewer\tattempt\tmodel\tinput\tcache_read\tcache_write\toutput\treasoning\tseconds\tstart\tend\tstatus\tcache_write_1h\tbilling"
+                )
+            );
+            let row: Vec<&str> = rows.next().expect("row").split('\t').collect();
+            assert_eq!(
+                row[..11],
+                [
+                    "s1",
+                    "review",
+                    "1",
+                    "codex",
+                    "1",
+                    "gpt-6.3-astra",
+                    "6",
+                    "4",
+                    "0",
+                    "3",
+                    "0"
+                ]
+            );
+            assert_eq!(row[14..], ["ok", "0", "subscription"]);
+
+            setup.fake_cursor(&format!(
+                "{}\nresult: none\nblocking: 0   not blocking: 0",
+                setup.heads_line()
+            ));
+            let cursor = ReviewCliArgs {
+                cli: Some("cursor".to_owned()),
+                ..setup.args(&clone, "review", "1")
+            };
+            let outcome = setup.outcome(&cursor);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-1-cursor.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "findings-1-cursor.md"),
+                format!("{}\nresult: none\n", setup.heads_line())
+            );
+            assert_eq!(setup.statuses(), ["ok", "ok"]);
+        }
+    }
+
+    /// Acceptance 2 and 3: the first answer wins, a dangling link is no
+    /// file, and a call that a later round passed writes nothing.
+    #[test]
+    fn the_first_answer_wins_and_a_late_call_writes_nothing() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            let file = setup.dir().join("findings-1-codex.md");
+            fs::write(&file, "heads: x\nresult: none\n").expect("first");
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                (outcome.code, outcome.lines),
+                (0, vec!["kept findings-1-codex.md".to_owned()])
+            );
+            assert!(!setup.started(), "no CLI called");
+            assert!(setup.statuses().is_empty(), "no row");
+
+            fs::remove_file(&file).expect("remove");
+            setup.hook(&format!(
+                "printf 'heads: y\\nresult: none\\n' > '{}'\n",
+                file.display()
+            ));
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "kept findings-1-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "findings-1-codex.md"),
+                "heads: y\nresult: none\n"
+            );
+            assert_eq!(setup.statuses(), ["kept"]);
+
+            fs::remove_file(&file).expect("remove");
+            std::os::unix::fs::symlink(setup.dir().join("nowhere"), &file).expect("link");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(last(&outcome).starts_with("failed the file could not be written"));
+            fs::remove_file(&file).expect("remove");
+            setup.hook(&format!(
+                "ln -s '{}' '{}'\n",
+                setup.dir().join("nowhere").display(),
+                file.display()
+            ));
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).contains("is no regular file"),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                !setup.dir().join("nowhere").exists(),
+                "nothing written through it"
+            );
+            assert_eq!(setup.statuses(), ["kept", "failed"]);
+
+            fs::remove_file(&file).expect("remove");
+            setup.hook(&format!(
+                ": > '{}'\n",
+                setup.dir().join("round-2").display()
+            ));
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                (outcome.code, last(&outcome)),
+                (0, "late findings-1-codex.md")
+            );
+            assert!(!file.exists(), "nothing written");
+            assert_eq!(setup.statuses(), ["kept", "failed", "late"]);
+        }
+    }
+
+    const VOTE_THREAD: &str = "## 1. one\nfix 1a (codex-1): a\n## 3. three\nfix 3a (codex-2): x\nfix 3b (cursor-1): y\nfix 3.1.codex (codex): z\nfix 3.1.owner (owner): w\n";
+
+    impl Setup {
+        /// A vote of round `round` on [`VOTE_THREAD`].
+        fn vote(&self, clone: &Path, round: &str, ballots: &str, counts: &str) -> Outcome {
+            let thread = self.world.scratch().join("discuss.md");
+            fs::write(&thread, VOTE_THREAD).expect("thread");
+            self.answer(&format!("{}\n{ballots}\n{counts}", self.heads_line()));
+            let mut args = self.args(clone, "discuss", round);
+            args.thread = Some(thread);
+            let name = format!("vote-{round}-codex.md");
+            let _ = fs::remove_file(self.dir().join(name));
+            self.outcome(&args)
+        }
+    }
+
+    /// Acceptance 4 and 5: a reasonless ballot is made whole, ballots' own
+    /// counts lines are checked and dropped, and an amend names what the
+    /// thread lists and a vote proposed.
+    #[test]
+    fn a_vote_is_checked_against_its_thread_and_the_votes() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let outcome = setup.vote(
+                &clone,
+                "1-1",
+                "## 1. keep\nseverity: blocking\nkeep: 1   drop: 0   amend: 0\n## 3. amend 3b: better\nseverity: not blocking",
+                "keep: 0   drop: 0   amend: 1",
+            );
+            assert_eq!(
+                last(&outcome),
+                "wrote vote-1-1-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "vote-1-1-codex.md"),
+                format!(
+                    "{}\n## 1. keep: no reason given\nseverity: blocking\n## 3. amend 3b: better\nseverity: not blocking\n",
+                    setup.heads_line()
+                )
+            );
+            let wrong = setup.vote(
+                &clone,
+                "1-1",
+                "## 1. keep: a\nseverity: blocking\nkeep: 0   drop: 1   amend: 0\n## 3. keep: b\nseverity: blocking",
+                "keep: 1   drop: 0   amend: 0",
+            );
+            assert_eq!(wrong.code, 2);
+            assert!(
+                last(&wrong).contains("item 1's counts line"),
+                "{:?}",
+                wrong.lines
+            );
+
+            setup.step_file(
+                "vote-1-1-owner.md",
+                "## 3. amend new: mine\nseverity: blocking\nfix: w\n",
+            );
+            let amend = |round: &str, id: &str| {
+                setup.vote(
+                    &clone,
+                    round,
+                    &format!(
+                        "## 1. drop: a\nseverity: blocking\n## 3. amend {id}: b\nseverity: blocking"
+                    ),
+                    "keep: 0   drop: 1   amend: 1",
+                )
+            };
+            assert_eq!(last(&amend("1-1", "3b")), "wrote vote-1-1-codex.md");
+            assert_eq!(last(&amend("1-1", "3.1.owner")), "wrote vote-1-1-codex.md");
+            setup.step_file(
+                "vote-1-1-codex.md",
+                "## 3. amend new: z\nseverity: blocking\nfix: z\n",
+            );
+            assert_eq!(last(&amend("1-2", "3.1.codex")), "wrote vote-1-2-codex.md");
+            setup.step_file("vote-1-1-codex.md", "## 3. keep: k\nseverity: blocking\n");
+            for (round, id, why) in [
+                ("1-2", "3.1.codex", "holds no `amend new` on item 3"),
+                ("1-1", "03.1.owner", "not written plainly"),
+                ("1-1", "3c", "which the thread lists not under item 3"),
+            ] {
+                let outcome = amend(round, id);
+                assert_eq!(outcome.code, 2, "{id}: {:?}", outcome.lines);
+                assert!(last(&outcome).contains(why), "{id}: {:?}", outcome.lines);
+            }
+        }
+    }
+
+    /// Acceptance 6: a check keeps its lists, numbers a new finding past
+    /// the staged `highest`, and a substitute writes the reviewer's file.
+    #[test]
+    fn a_check_writes_its_lists_and_a_substitute_the_reviewers_file() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            setup.step_file("triage-1.md", "## 4. accepted: a\n");
+            let mut args = setup.args(&clone, "check", "2");
+            args.findings = Some(setup.findings("## 1. blocking: one\n## 2. not blocking: two\n"));
+            args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            let check = |new: u32, args: &ReviewCliArgs| {
+                setup.answer(&format!(
+                    "{}\nsettled: 2\nlater: none\n## 1. blocking: one (open after round 1)\n## {new}. not blocking: more (new)\nblocking: 1   not blocking: 1",
+                    setup.heads_line()
+                ));
+                setup.outcome(args)
+            };
+            let at = check(4, &args);
+            assert_eq!(at.code, 2);
+            assert!(
+                last(&at).contains("new finding 4 is at or below the staged highest, 4"),
+                "{:?}",
+                at.lines
+            );
+            assert_eq!(last(&check(5, &args)), "wrote findings-2-codex.md");
+            assert_eq!(
+                read(&setup.dir(), "findings-2-codex.md"),
+                format!(
+                    "{}\nsettled: 2\nlater: none\n## 1. blocking: one (open after round 1)\n## 5. not blocking: more (new)\n",
+                    setup.heads_line()
+                )
+            );
+            args.for_cli = Some("cursor".to_owned());
+            assert_eq!(last(&check(5, &args)), "wrote findings-2-cursor.md");
+            assert!(
+                read(&setup.dir(), "findings-2-cursor.md").starts_with(&format!(
+                    "{}\nchecked by: codex\nsettled: 2\n",
+                    setup.heads_line()
+                ))
+            );
+        }
+    }
+
+    /// Acceptance 7: each fault of a scripted answer, and a failed CLI, is
+    /// `failed <why>` with exit 2, its staging directory removed, and a
+    /// usage row `failed`.
+    #[test]
+    fn every_fault_of_an_answer_fails_the_call_for_a_retry() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            let heads = setup.heads_line();
+            let counts = "blocking: 0   not blocking: 0";
+            let mut cases = vec![
+                (format!("{heads}\nresult: none"), "no counts line"),
+                (format!("first\n{counts}"), "no heads line"),
+                (
+                    format!("heads: abc,def\nresult: none\n{counts}"),
+                    "differ from the staged ones",
+                ),
+                (
+                    format!("{heads}\n## 2. blocking: x\nblocking: 1   not blocking: 0"),
+                    "numbered out of turn",
+                ),
+                (
+                    format!("{heads}\n## 1. nit: x\n{counts}"),
+                    "a heading of neither kind",
+                ),
+                (
+                    format!(
+                        "{heads}\nresult: none\n## 1. blocking: x\nblocking: 1   not blocking: 0"
+                    ),
+                    "`result: none` beside 1 findings",
+                ),
+                (
+                    format!("{heads}\nall good\n{counts}"),
+                    "no finding and no `result: none` line",
+                ),
+                (
+                    format!("{heads}\n## 1. blocking: x\n{counts}"),
+                    "differ from the headings",
+                ),
+                (String::new(), "an empty answer between the markers"),
+            ];
+            cases.push(("NO MARKERS".to_owned(), "no markers"));
+            for (index, (text, why)) in cases.iter().enumerate() {
+                if text == "NO MARKERS" {
+                    fs::write(setup.record.with_extension("answer"), "plain text\n")
+                        .expect("answer");
+                } else {
+                    setup.answer(text);
+                }
+                let outcome = setup.outcome(&args);
+                assert_eq!(outcome.code, 2, "{why}: {:?}", outcome.lines);
+                assert!(last(&outcome).starts_with("failed "), "{why}");
+                assert!(last(&outcome).contains(why), "{why}: {:?}", outcome.lines);
+                assert!(!stage(&clone, "review-review-1-codex-1").exists(), "{why}");
+                assert!(!setup.dir().join("findings-1-codex.md").exists());
+                assert_eq!(setup.statuses().len(), index + 1);
+            }
+            fs::write(
+                setup.bin.join("codex"),
+                "#!/bin/sh\ncat >/dev/null\necho 'boom: it broke' >&2\nexit 7\n",
+            )
+            .expect("failing codex");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2);
+            assert_eq!(last(&outcome), "failed exit 7: boom: it broke");
+            assert!(setup.statuses().iter().all(|status| status == "failed"));
+        }
+    }
+
+    /// Acceptance 8: a live round-lock holder fails the call with nothing
+    /// written; a dead one's lock is reclaimed.
+    #[test]
+    fn the_round_lock_holds_a_write_back_or_is_reclaimed() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            let lock = setup.dir().join(".round.lock");
+            set_test_var("LARCH_IMPLEMENT_EPIC_ROUND_LOCK_SECONDS", "0.2");
+            let live = format!("{} round of s1 other\n", std::process::id());
+            fs::write(&lock, &live).expect("live lock");
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                (outcome.code, last(&outcome)),
+                (2, "failed the step's round lock was not taken in 0.2s")
+            );
+            assert!(!setup.dir().join("findings-1-codex.md").exists());
+            assert_eq!(read(&setup.dir(), ".round.lock"), live);
+            fs::write(&lock, format!("{} round of s1 gone\n", i32::MAX)).expect("dead lock");
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-1-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert!(!lock.exists(), "no lock left");
+            assert_eq!(setup.statuses(), ["failed", "ok"]);
+        }
+    }
+
+    /// Acceptance 9: the file is posted and read back; another call's
+    /// answer on the PR first is adopted; a refused post is posted by
+    /// attempt 2.
+    #[test]
+    fn the_file_is_posted_and_read_back() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                outcome.lines[2..],
+                [
+                    "posted findings-1-codex.md",
+                    "same findings-1-codex.md",
+                    "wrote findings-1-codex.md"
+                ]
+            );
+            let local = read(&setup.dir(), "findings-1-codex.md");
+            assert_eq!(setup.bodies(&pr).len(), 1);
+            assert!(setup.bodies(&pr)[0].contains(&local));
+
+            let mut cursor = ReviewCliArgs {
+                cli: Some("cursor".to_owned()),
+                ..args
+            };
+            setup.fake_cursor(&format!(
+                "{}\nresult: none\nblocking: 0   not blocking: 0",
+                setup.heads_line()
+            ));
+            let other = format!("{}\n## 1. blocking: theirs\n", setup.heads_line());
+            setup.own_comment(&pr, "findings-1-cursor.md", &other);
+            let outcome = setup.outcome(&cursor);
+            assert_eq!(
+                outcome.lines[2..],
+                [
+                    "posted findings-1-cursor.md there already",
+                    "adopted findings-1-cursor.md",
+                    "wrote findings-1-cursor.md"
+                ]
+            );
+            assert_eq!(read(&setup.dir(), "findings-1-cursor.md"), other);
+
+            cursor.round = Some("2".to_owned());
+            setup
+                .world
+                .forge
+                .state()
+                .failing
+                .insert("post_comment".to_owned());
+            let outcome = setup.outcome(&cursor);
+            assert!(
+                outcome.lines[2].starts_with("unposted findings-2-cursor.md "),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                outcome.lines[3].starts_with("unadopted findings-2-cursor.md "),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(last(&outcome), "wrote findings-2-cursor.md");
+            setup.world.forge.state().failing.remove("post_comment");
+            cursor.attempt = Some("2".to_owned());
+            let outcome = setup.outcome(&cursor);
+            assert_eq!(
+                outcome.lines,
+                [
+                    "posted findings-2-cursor.md",
+                    "same findings-2-cursor.md",
+                    "kept findings-2-cursor.md"
+                ]
+            );
+            let posted = setup.bodies(&pr);
+            let round_two = posted
+                .iter()
+                .filter(|body| body.contains("findings-2-cursor.md"))
+                .count();
+            assert_eq!(round_two, 1, "{posted:?}");
+        }
+    }
+
+    /// A write that fails after the CLI ran is no refusal: `answer.md`
+    /// unwritten fails the call with exit 2, and a usage row unrecorded is
+    /// a line before the result line, which still ends the call.
+    #[test]
+    fn a_write_after_the_call_never_exits_as_a_refusal() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            setup.hook("mkdir \"$1.out/answer.md\"\n");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).starts_with("failed the file could not be written: ")
+                    && last(&outcome).contains("answer.md"),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(!setup.dir().join("findings-1-codex.md").exists());
+            assert_eq!(setup.statuses(), ["failed"]);
+            fs::remove_file(setup.record.with_extension("hook")).expect("no hook");
+
+            let usage = setup.dir().join("cli-usage.tsv");
+            fs::remove_file(&usage).expect("usage");
+            fs::create_dir(&usage).expect("usage as a directory");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            let n = outcome.lines.len();
+            assert!(
+                outcome.lines[n - 2].starts_with("unrecorded cli-usage.tsv "),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+
+            setup.answer("first\nblocking: 0   not blocking: 0");
+            let outcome = setup.outcome(&ReviewCliArgs {
+                round: Some("2".to_owned()),
+                ..args
+            });
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            let n = outcome.lines.len();
+            assert!(
+                outcome.lines[n - 2].starts_with("unrecorded cli-usage.tsv "),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                last(&outcome).starts_with("failed ") && last(&outcome).contains("no heads line"),
+                "{:?}",
+                outcome.lines
+            );
+        }
     }
 }

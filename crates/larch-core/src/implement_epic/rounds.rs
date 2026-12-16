@@ -307,6 +307,30 @@ fn is_key_line(line: &str) -> bool {
     })
 }
 
+/// Whether a reviewer's `findings-<n>-<reviewer>.md` is in its form (#9180).
+///
+/// It is a findings file in its form, or, with no `## ` heading, a review's
+/// `result: none` line or a check's `settled:` and `later:` lines beside
+/// other text.
+#[must_use]
+pub fn reviewer_findings_in_form(text: &str) -> bool {
+    findings_in_form(text)
+        || (!text.lines().any(|line| line.starts_with("## "))
+            && (text.lines().any(|line| line.trim() == "result: none") || is_check(text)))
+}
+
+/// Whether `name` is one reviewer's findings, `findings-<n>-<reviewer>.md`.
+fn is_reviewer_findings(name: &str) -> bool {
+    name.strip_suffix(".md")
+        .and_then(|stem| stem.strip_prefix("findings-"))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(number, reviewer)| {
+            !number.is_empty()
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && !reviewer.is_empty()
+        })
+}
+
 /// Whether a session file is in its form: a first line holding a session id.
 ///
 /// The id is a run of 8 or more letters, digits, `-` and `_` with a digit in
@@ -426,16 +450,7 @@ pub fn is_adoptable(name: &str) -> bool {
     if !is_round_file_name(name) {
         return false;
     }
-    let reviewer_findings = name
-        .strip_suffix(".md")
-        .and_then(|stem| stem.strip_prefix("findings-"))
-        .and_then(|rest| rest.split_once('-'))
-        .is_some_and(|(number, reviewer)| {
-            !number.is_empty()
-                && number.bytes().all(|byte| byte.is_ascii_digit())
-                && !reviewer.is_empty()
-        });
-    reviewer_findings || is_vote(name) || name.starts_with("session-")
+    is_reviewer_findings(name) || is_vote(name) || name.starts_with("session-")
 }
 
 /// Whether a round after `round` was reserved or written among `names`: a
@@ -532,8 +547,8 @@ fn counts(name: &str, text: &str, round: u32, thread: u32) -> bool {
 
 type Own<'a> = (usize, &'a IdComment, String, String);
 
-/// Rule 5 for a vote: the latest marker, else the first ballots, reading only
-/// comments posted before the round was counted.
+/// Rule 5 for a vote: the latest marker, else the first ballots in their
+/// form (#9180), reading only comments posted before the round was counted.
 fn choose_vote(
     selection: &mut Selection,
     name: &str,
@@ -563,13 +578,21 @@ fn choose_vote(
         .iter()
         .rev()
         .find(|entry| is_marker_vote(&entry.3))
-        .or_else(|| readable.first());
-    if let Some(chosen) = chosen {
-        for entry in &readable {
-            if entry.1.id != chosen.1.id {
+        .or_else(|| {
+            readable
+                .iter()
+                .find(|entry| super::panel_answer::vote_in_form(&entry.3))
+        });
+    for entry in &readable {
+        if chosen.is_none_or(|chosen| entry.1.id != chosen.1.id) {
+            if super::panel_answer::vote_in_form(&entry.3) {
                 skip(entry.1, "another comment of the vote counts");
+            } else {
+                skip(entry.1, "not in its file's form");
             }
         }
+    }
+    if let Some(chosen) = chosen {
         selection.files.insert(name.to_owned(), chosen.3.clone());
     }
 }
@@ -624,7 +647,9 @@ pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
             }
             continue;
         }
-        let form: fn(&str) -> bool = if name.starts_with("findings-") {
+        let form: fn(&str) -> bool = if is_reviewer_findings(name) {
+            reviewer_findings_in_form
+        } else if name.starts_with("findings-") {
             findings_in_form
         } else if name.starts_with("session-") {
             session_in_form
@@ -880,7 +905,11 @@ mod tests {
         let after_marker = select(
             "7b",
             &[
-                own(1, "vote-3-1-codex.md", "1 yes\n"),
+                own(
+                    1,
+                    "vote-3-1-codex.md",
+                    "## 1. keep: yes\nseverity: blocking\n",
+                ),
                 own(2, "vote-3-1-codex.md", marker),
             ],
             "bot",
@@ -890,7 +919,11 @@ mod tests {
             "7b",
             &[
                 own(1, "vote-3-1-codex.md", marker),
-                own(2, "vote-3-1-codex.md", "1 yes\n"),
+                own(
+                    2,
+                    "vote-3-1-codex.md",
+                    "## 1. keep: yes\nseverity: blocking\n",
+                ),
             ],
             "bot",
         );
@@ -898,14 +931,63 @@ mod tests {
         let counted = select(
             "7b",
             &[
-                own(1, "vote-3-1-codex.md", "1 yes\n"),
+                own(
+                    1,
+                    "vote-3-1-codex.md",
+                    "## 1. keep: yes\nseverity: blocking\n",
+                ),
                 own(2, "findings-3.md", "## 1. blocking: a\n"),
                 own(3, "vote-3-1-codex.md", marker),
             ],
             "bot",
         );
-        assert_eq!(counted.files["vote-3-1-codex.md"], "1 yes\n");
+        assert_eq!(
+            counted.files["vote-3-1-codex.md"],
+            "## 1. keep: yes\nseverity: blocking\n"
+        );
         assert!(counted.skipped[0].contains("posted after the round was counted"));
+        let ballots = "## 1. keep\nseverity: blocking\n";
+        let formed = select(
+            "7b",
+            &[
+                own(1, "vote-3-1-codex.md", "1 yes\n"),
+                own(2, "vote-3-1-codex.md", ballots),
+            ],
+            "bot",
+        );
+        assert_eq!(formed.files["vote-3-1-codex.md"], ballots);
+        assert_eq!(
+            formed.skipped,
+            vec!["skipped vote-3-1-codex.md comment 1: not in its file's form".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_reviewers_findings_may_list_nothing_beside_text() {
+        let comments = vec![
+            own(1, "findings-2-codex.md", "Codex failed: timeout\n"),
+            own(
+                2,
+                "findings-2-codex.md",
+                "heads: abc\nresult: none\nAll good.\n",
+            ),
+            own(
+                3,
+                "findings-2-cursor.md",
+                "heads: abc\nsettled: 1\nlater: none\nNote.\n",
+            ),
+            own(4, "findings-2.md", "heads: abc\nresult: none\nAll good.\n"),
+        ];
+        let chosen = select("7b", &comments, "bot");
+        assert_eq!(
+            chosen.files["findings-2-codex.md"],
+            "heads: abc\nresult: none\nAll good.\n"
+        );
+        assert!(chosen.files.contains_key("findings-2-cursor.md"));
+        assert!(
+            !chosen.files.contains_key("findings-2.md"),
+            "a compiled list keeps its form"
+        );
     }
 
     #[test]

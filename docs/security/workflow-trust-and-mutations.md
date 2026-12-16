@@ -175,6 +175,14 @@ cleared and given only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`,
 `TMPDIR`, `OPENAI_API_KEY`, and `CURSOR_API_KEY` when set, plus
 `NO_OPEN_BROWSER=1`.
 
+The reviewer's answer is untrusted vendor output. `review-cli` keeps only the
+block between the answer markers, checks it against the staged heads and its
+role's fixed grammar, and refuses anything else as a retriable failure before
+writing a file. The file is linked into the step directory under the round lock,
+never written through a link or another entry at its path. With `--post`, only
+that checked file is posted, fenced as a round file through the run's own
+account; the CLI's raw output and error output stay local.
+
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
 use a workspace-write sandbox with explicit repository and output-directory
 grants. Cursor implementers run with `--trust` and can reach any path allowed to

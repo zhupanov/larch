@@ -304,18 +304,41 @@ mod round_files_tests {
         let marker = "none: codex timed out\n";
         for kind in KINDS {
             let (world, pr, _) = world(kind);
-            own(&world, &pr, "vote-3-1-codex.md", "1 yes\n");
+            own(
+                &world,
+                &pr,
+                "vote-3-1-codex.md",
+                "## 1. keep: yes\nseverity: blocking\n",
+            );
             own(&world, &pr, "vote-3-1-codex.md", marker);
             own(&world, &pr, "vote-3-1-claude.md", marker);
-            own(&world, &pr, "vote-3-1-claude.md", "1 no\n");
-            own(&world, &pr, "vote-4-1-codex.md", "1 yes\n");
+            own(
+                &world,
+                &pr,
+                "vote-3-1-claude.md",
+                "## 1. drop: no\nseverity: blocking\n",
+            );
+            own(
+                &world,
+                &pr,
+                "vote-4-1-codex.md",
+                "## 1. keep: yes\nseverity: blocking\n",
+            );
             own(&world, &pr, "findings-4.md", "## 1. blocking: a\n");
-            own(&world, &pr, "vote-4-1-codex.md", "1 no\n");
+            own(
+                &world,
+                &pr,
+                "vote-4-1-codex.md",
+                "## 1. drop: no\nseverity: blocking\n",
+            );
             lines(round_fetch(&fetch_args(&world, &[])));
             let read = |name: &str| fs::read_to_string(dir(&world).join(name)).expect(name);
             assert_eq!(read("vote-3-1-codex.md"), marker);
             assert_eq!(read("vote-3-1-claude.md"), marker);
-            assert_eq!(read("vote-4-1-codex.md"), "1 yes\n");
+            assert_eq!(
+                read("vote-4-1-codex.md"),
+                "## 1. keep: yes\nseverity: blocking\n"
+            );
         }
     }
 
@@ -338,7 +361,12 @@ mod round_files_tests {
                 "findings-1-claude.md",
                 "## 1. blocking: pr\n",
             );
-            own(&world, &first, "vote-1-1-codex.md", "1 yes\n");
+            own(
+                &world,
+                &first,
+                "vote-1-1-codex.md",
+                "## 1. keep: yes\nseverity: blocking\n",
+            );
             fs::write(
                 step_dir.join("findings-1-codex.md"),
                 "## 1. blocking: local\n",
@@ -406,7 +434,12 @@ mod round_files_tests {
                 vec!["none session-codex.md".to_owned()]
             );
             fs::write(step_dir.join("vote-2-1-codex.md"), "none: codex failed\n").expect("marker");
-            own(&world, &pr, "vote-2-1-codex.md", "1 yes\n");
+            own(
+                &world,
+                &pr,
+                "vote-2-1-codex.md",
+                "## 1. keep: yes\nseverity: blocking\n",
+            );
             assert_eq!(
                 lines(adopt(&world, &pr, "vote-2-1-codex.md")),
                 vec!["kept vote-2-1-codex.md".to_owned()]
@@ -466,7 +499,12 @@ mod round_files_tests {
             numbers.sort();
             assert_eq!(numbers, ["round 1", "round 2"]);
 
-            own(&world, &pr, "vote-4-1-codex.md", "1 yes\n");
+            own(
+                &world,
+                &pr,
+                "vote-4-1-codex.md",
+                "## 1. keep: yes\nseverity: blocking\n",
+            );
             fs::write(dir(&world).join("round-5"), "").expect("reservation");
             assert_eq!(
                 lines(round(&round_args(&world.run, &[]))),
