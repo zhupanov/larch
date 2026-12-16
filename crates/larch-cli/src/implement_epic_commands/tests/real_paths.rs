@@ -53,6 +53,7 @@ mod real_paths_tests {
                 transcript: None,
                 session_id: None,
                 loop_dir: None,
+                limit: None,
             }));
             let run = printed
                 .iter()
@@ -105,6 +106,7 @@ mod real_paths_tests {
                     epic: n.epic,
                     root: &root,
                     workdir: &scratch,
+                    limit: None,
                 },
                 None,
                 &|| Ok(transcript.clone()),

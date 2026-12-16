@@ -12,7 +12,12 @@
 //! Under protocol 2 the epic's `Parallel: <project> <n>` lines (#9163) also
 //! cap how many of one project's steps are under way at once, and a step
 //! under way that waits lends its place to what it waits for.
+//!
+//! Under protocol 2 a run's limit (#9161) holds each `todo` step it would
+//! leave unable to merge, and ends the run with `limit <n>` once the counted
+//! steps are finished.
 
+use super::limit::Room;
 use super::table::{
     StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of, reference_step,
 };
@@ -37,6 +42,15 @@ pub struct Inputs<'a> {
     pub scripted: &'a [String],
     /// The epic's `Parallel:` caps, by project (protocol 2).
     pub caps: &'a BTreeMap<String, usize>,
+    /// The run's limit (protocol 2, #9161), if it has one.
+    pub limit: Option<Limit<'a>>,
+}
+
+/// A run's limit as `next` reads it: `n`, and the steps counted so far.
+#[derive(Clone, Copy, Debug)]
+pub struct Limit<'a> {
+    pub n: usize,
+    pub counted: &'a [String],
 }
 
 /// A skill step's PR state in its `head` cell (protocol 2) that frees its
@@ -280,6 +294,11 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         .count();
     let mut slots = inputs.agents.saturating_sub(with_agent);
     let mut pacing = (v2 && !inputs.caps.is_empty()).then(|| Pacing::new(table, inputs.caps));
+    let mut room = inputs
+        .limit
+        .filter(|_| v2)
+        .map(|limit| Room::new(table, limit.n, limit.counted, &running));
+    let mut drain_held = false;
     let mut lines = Vec::new();
     let mut acted = false;
     for step in &table.steps {
@@ -311,9 +330,17 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         if let (Some(pacing), Some(project)) = (&pacing, paced) {
             context.ready &= pacing.may_start(name, project);
         }
+        let fresh = room.as_ref().is_some_and(|room| room.fresh(step));
+        if let Some(room) = room.as_mut().filter(|room| fresh && !room.affords(step)) {
+            room.held |= context.ready;
+            continue;
+        }
         if let Some(line) = action(step, context, inputs.draining, &mut slots) {
             if let (Some(pacing), Some(project)) = (&mut pacing, paced) {
                 pacing.started(name, project);
+            }
+            if let Some(room) = room.as_mut().filter(|_| fresh) {
+                room.start(step);
             }
             acted |= if v2 {
                 counts(step, &line)
@@ -321,13 +348,19 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
                 !line.starts_with("close ")
             };
             lines.push(line);
+        } else {
+            drain_held |= inputs.draining && drained(step, context);
         }
     }
     for row in inputs.waiting {
         lines.push(waiting_line(row));
     }
+    let limited = room.as_ref().and_then(|room| {
+        let reached = (room.spare() == 0 || room.held) && !drain_held;
+        inputs.limit.filter(|_| reached).map(|limit| limit.n)
+    });
     lines.push(if v2 {
-        verdict_v2(inputs, &running, &held, acted)
+        verdict_v2(inputs, &running, &held, acted, limited)
     } else {
         verdict(inputs, &running, acted)
     });
@@ -341,6 +374,17 @@ fn counts(step: &Step, line: &str) -> bool {
     !line.starts_with("close ")
         || step.kind == StepKind::Skill
         || !(step.state == StepState::Merged && note_waits(&step.note))
+}
+
+/// Whether a draining pass gave `step` no line only for the drain: a ready
+/// step that would start, a person step aside (its line prints in a drain).
+fn drained(step: &Step, context: StepContext) -> bool {
+    context.ready
+        && step.kind != StepKind::Person
+        && matches!(
+            step.state,
+            StepState::Todo | StepState::Doing | StepState::Review
+        )
 }
 
 /// Whether a step of this kind holds an agent while it runs.
@@ -432,14 +476,20 @@ fn verdict(inputs: Inputs<'_>, running: &BTreeSet<&str>, acted: bool) -> String 
 }
 
 /// Protocol 2's verdict, in order: `done` or, with a row still open,
-/// `blocked`, once every step is finished; then `drain <n>`; `go` after an
-/// act; `wait` while work is under way; `blocked`. A run limit's `limit <n>`
-/// goes ahead of `drain`.
+/// `blocked`, once every step is finished; then a run limit's `limit <n>`;
+/// `drain <n>`; `go` after an act; `wait` while work is under way;
+/// `blocked`.
+///
+/// `limited` is the limit's `n` when the pass found it reached: nothing left
+/// of it, or a step held for want of room, and no step held back only by a
+/// drain. `limit <n>` prints then when no step is `doing`, `review` or
+/// `agreed`, the pass did nothing, and no agent is under way.
 fn verdict_v2(
     inputs: Inputs<'_>,
     running: &BTreeSet<&str>,
     held: &BTreeSet<&str>,
     acted: bool,
+    limited: Option<usize>,
 ) -> String {
     if inputs
         .table
@@ -453,6 +503,15 @@ fn verdict_v2(
             "blocked"
         }
         .to_owned();
+    }
+    let busy = inputs.table.steps.iter().any(|step| {
+        matches!(
+            step.state,
+            StepState::Doing | StepState::Review | StepState::Agreed
+        )
+    });
+    if let Some(n) = limited.filter(|_| !busy && !acted && running.is_empty()) {
+        return format!("limit {n}");
     }
     let under_way = under_way(inputs, running, held);
     if inputs.draining {
@@ -523,6 +582,7 @@ mod tests {
             handed_back: &[],
             scripted: &[],
             caps: &BTreeMap::new(),
+            limit: None,
         })
         .expect("next")
     }
@@ -639,6 +699,7 @@ mod tests {
             handed_back: &[],
             scripted: &[],
             caps: &BTreeMap::new(),
+            limit: None,
         })
         .expect("drain");
         assert_eq!(drained, ["person p1", "land y", "drain 1"]);
@@ -657,6 +718,7 @@ mod tests {
             handed_back: &[],
             scripted: &[],
             caps: &BTreeMap::new(),
+            limit: None,
         });
         assert!(result.is_err());
         assert_eq!(run(&table, &[], &[], 12), ["start s skill", "go"]);
@@ -757,6 +819,7 @@ mod tests {
             handed_back: &owned(handed_back),
             scripted: &owned(scripted),
             caps: &BTreeMap::new(),
+            limit: None,
         })
         .expect("drain")
     }
@@ -1026,6 +1089,7 @@ mod tests {
             handed_back: &[],
             scripted: &[],
             caps: &caps,
+            limit: None,
         })
         .expect("next")
     }
@@ -1088,6 +1152,7 @@ mod tests {
             handed_back: &[],
             scripted: &[],
             caps: &BTreeMap::from([("acme/widgets".to_owned(), 1)]),
+            limit: None,
         })
         .expect("next");
         assert_eq!(one_slot, ["start w1 issue", "go"]);

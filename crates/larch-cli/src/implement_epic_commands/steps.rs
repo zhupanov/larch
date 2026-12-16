@@ -18,11 +18,12 @@ use larch_core::implement_epic::{
         OwnerHandback, Verdict, WorkerClaim, check_review_evidence, check_worker as check_counts,
         compiled, parse_owner, record_owner,
     },
+    limit,
     ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
     table::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
-        one_line, project_of, reference_parts, reference_step,
+        one_line, project_of, reference_parts, reference_step, render_list,
     },
     timeline, utc_now, waiting, watch,
 };
@@ -223,9 +224,19 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
     } else {
         None
     };
+    // A limited run counts a step started from `todo` (#9161), once.
+    let counts = *op == Op::Start
+        && table.protocol == 2
+        && table.get(name).is_some_and(limit::counts_at_start)
+        && run.limit()?.is_some();
     let effect = apply(&mut table, &mut lists, name, op)?;
     if *op == Op::Start {
         run.step_dir(name)?;
+    }
+    if counts {
+        let mut counted = run.counted();
+        larch_core::implement_epic::ops::add(&mut counted, name);
+        run.write(super::COUNTED_FILE, &render_list(&counted))?;
     }
     run.save_table(&table)?;
     run.save_lists(&lists)?;
@@ -434,6 +445,12 @@ pub fn next(run: &Run) -> Verb {
     } else {
         BTreeMap::new()
     };
+    let limit = if table.protocol == 2 {
+        run.limit()?
+    } else {
+        None
+    };
+    let counted = run.counted();
     let lines = scheduler::next(scheduler::Inputs {
         table: &table,
         waiting: &waiting,
@@ -444,6 +461,10 @@ pub fn next(run: &Run) -> Verb {
         handed_back: &handed_back,
         scripted: &scripted,
         caps: &caps,
+        limit: limit.as_ref().map(|limit| scheduler::Limit {
+            n: limit.n,
+            counted: &counted,
+        }),
     })?;
     Ok(Outcome::ok(lines))
 }

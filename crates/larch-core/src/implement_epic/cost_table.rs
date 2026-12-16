@@ -99,6 +99,12 @@ pub struct Inputs {
     pub sessions: Vec<Charged>,
     /// The steps the run's own session started.
     pub started: Vec<String>,
+    /// A limited run's table (#9161): the key of its first session; `keys`
+    /// are the sessions from it on.
+    pub since: Option<String>,
+    /// With `since`, the steps the limited run counted, shown with those its
+    /// sessions charged.
+    pub counted: Vec<String>,
     /// The run's own session can't be priced now and has no costs comment.
     pub own_unpriced: bool,
     /// The date of the prices, `YYYY-MM-DD`.
@@ -292,16 +298,19 @@ pub fn short_reference(reference: &str) -> String {
     )
 }
 
-/// Which steps the table shows: with `all`, every step but one that is
-/// `todo` or `dropped` and that no session charged; else each step the
-/// session charged or started. In the state's order.
+/// Which steps the table shows: with `since`, each step its sessions charged
+/// or the limited run counted; with `all`, every step but one that is `todo`
+/// or `dropped` and that no session charged; else each step the session
+/// charged or started. In the state's order.
 fn shown<'a>(inputs: &'a Inputs, charged: &BTreeSet<&str>) -> Vec<&'a StepInput> {
     inputs
         .steps
         .iter()
         .filter(|step| {
             let name = step.name.as_str();
-            if inputs.all {
+            if inputs.since.is_some() {
+                charged.contains(name) || inputs.counted.iter().any(|counted| counted == name)
+            } else if inputs.all {
                 charged.contains(name)
                     || !matches!(step.state, StepState::Todo | StepState::Dropped)
             } else {
@@ -386,10 +395,13 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
     clauses.extend(no_cost);
     let shared = shared_rows(inputs, &names, steps.len(), loop_spend, &mut table);
     summary_rows(&figures_by_step, shared, &mut table);
-    let which = if inputs.all {
-        format!("every session of the epic, {}", inputs.keys.join(", "))
-    } else {
-        format!("session {}", inputs.own)
+    let which = match (&inputs.since, inputs.all) {
+        (Some(since), _) => format!(
+            "the limited run's sessions from {since}, {}",
+            inputs.keys.join(", ")
+        ),
+        (None, true) => format!("every session of the epic, {}", inputs.keys.join(", ")),
+        (None, false) => format!("session {}", inputs.own),
     };
     let mut lines = vec![format!(
         "Each step's cost, over {which}{} (dollars at list prices read {}; k: thousands of tokens):",

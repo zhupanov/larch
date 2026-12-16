@@ -9,6 +9,7 @@
 //! `<!-- implement-epic:<name>:<session key> -->` and continue at `:2`, `:3`,
 //! ... past 65,000 characters.
 
+use super::limit::StateLimit;
 use super::reformat::fenced_blocks;
 use super::settings::limits;
 use super::table::{
@@ -129,6 +130,8 @@ pub struct DurableState {
     pub found: Vec<FoundRow>,
     pub moved: Vec<MovedRow>,
     pub no_skill_steps: bool,
+    /// A limited run's limit and counted steps (protocol 2, #9161).
+    pub limit: Option<StateLimit>,
 }
 
 fn fence_for(text: &str) -> String {
@@ -150,6 +153,10 @@ pub fn render_state(state: &DurableState) -> String {
 /// The `state` block's tables as a writer of `protocol` writes them.
 fn render_tables(state: &DurableState, protocol: u8) -> String {
     let mut text = String::new();
+    if let Some(kept) = state.limit.as_ref().filter(|_| protocol == 2) {
+        text.push_str(&super::limit::render_state_lines(kept));
+        text.push('\n');
+    }
     if state.no_skill_steps {
         text.push_str(NO_SKILL_STEPS_LINE);
         text.push_str("\n\n");
@@ -195,6 +202,11 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
         no_skill_steps: content
             .lines()
             .any(|line| line.trim() == NO_SKILL_STEPS_LINE),
+        limit: if protocol == 2 {
+            super::limit::read_state_line(content)
+        } else {
+            None
+        },
     })
 }
 
