@@ -192,8 +192,18 @@ mod panel_brief_tests {
             let mut call = Call::new(role, template, reviewer);
             call.context = context;
             let (lines, text) = brief(&world, &call).expect(role);
-            assert_eq!(lines[0], format!("brief {}", step_dir.join(file).display()));
-            assert_eq!(lines[1], format!("description {description}"));
+            let path = step_dir.join(file).display().to_string();
+            let mut want_lines = vec![
+                format!("brief {path}"),
+                format!("description {description}"),
+            ];
+            // Only the fixer is an Agent call; a reviewer CLI's brief goes to
+            // `review-cli --brief`, with no model or prompt line.
+            if reviewer.is_none() {
+                want_lines.push("model opus".to_owned());
+                want_lines.push(format!("prompt {}", brief::prompt_line(&path)));
+            }
+            assert_eq!(lines, want_lines, "{role}");
             assert!(!text.contains("{{"), "{role}: {text}");
             assert!(!text.contains("${CLAUDE_PLUGIN_ROOT}"), "{role}: {text}");
             assert_eq!(brief::lint_filled(&text), Vec::<String>::new(), "{role}");

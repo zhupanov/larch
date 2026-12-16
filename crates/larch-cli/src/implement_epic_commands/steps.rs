@@ -723,12 +723,30 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
         run.save_lists(&lists)?;
     }
-    Ok(Outcome::ok(vec![
+    Ok(Outcome::ok(brief_lines(
+        &path,
+        &description,
+        !(protocol == 2 && role.is_panel()),
+    )))
+}
+
+/// What `brief` prints: the brief's path and description, then, for a brief
+/// an Agent call runs, its model and prompt lines. A reviewer CLI's brief
+/// goes to `review-cli --brief`, which runs the reviewer's pinned model, so
+/// it gets neither.
+fn brief_lines(path: &Path, description: &str, agent: bool) -> Vec<String> {
+    let mut lines = vec![
         format!("brief {}", path.display()),
         format!("description {description}"),
-        "model opus".to_owned(),
-        format!("prompt {}", brief::prompt_line(&path.display().to_string())),
-    ]))
+    ];
+    if agent {
+        lines.push("model opus".to_owned());
+        lines.push(format!(
+            "prompt {}",
+            brief::prompt_line(&path.display().to_string())
+        ));
+    }
+    lines
 }
 
 /// Puts each built-in the template uses into `values`, a protocol-2 brief's
