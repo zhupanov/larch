@@ -25,10 +25,10 @@ use larch_core::implement_epic::{
         parts::{self, FoldPlan, Listing},
     },
     cost::{
-        CARRIED_FILE, CarriedRow, CheckpointLine, Pricing, Skills, StepFigures, agent_id,
-        check_note, context_line, dollars4, driver::DRIVER_TSV, may_count, measure,
-        prices_read_line, render_agents, render_carried, render_checkpoints, render_drains,
-        render_rows, render_session, thin, transcript_line,
+        CARRIED_FILE, CARRIED_PARTIAL_FILE, CarriedRow, CheckpointLine, Pricing, Skills,
+        StepFigures, agent_id, check_note, context_line, dollars4, driver::DRIVER_TSV, may_count,
+        measure, prices_read_line, render_agents, render_carried, render_checkpoints,
+        render_drains, render_rows, render_session, thin, transcript_line,
     },
     draft,
     forge::{ChangeState, Closer, FailureKind, ForgeKind, Mergeability, RunForge},
@@ -158,22 +158,29 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
 /// Protocol 2 (#9354): keep in the run every row of the epic's trusted
 /// costs comments of other sessions that may count toward a step, for the
 /// tripwire to total each step's own cost across the run's sessions. A
-/// comment that can't be read is named and left out; a failed read keeps
-/// nothing. Its lines: `carried <rows> rows of <sessions> sessions`, then
-/// one `carried unread <why>` line for each fault.
+/// comment that can't be read is named and left out, a row that can't be
+/// read is counted, and a failed read keeps nothing. Its lines: `carried
+/// <rows> rows of <sessions> sessions`, then one `carried unread <why>`
+/// line for each fault. The run's `carried-partial` mark holds the faults,
+/// and is empty only when every row was carried.
 pub(super) async fn carry_costs(
     forge: &dyn RunForge,
     epic: &str,
     run: &Run,
     key: &str,
 ) -> Vec<String> {
+    // Marked partial before reading, so a carry cut short stays marked.
+    if let Err(why) = run.write(CARRIED_PARTIAL_FILE, "carrying\n") {
+        return vec![format!("carried unread {}", one_line_of(&why))];
+    }
     let comments = match forge.comments(epic).await {
         Ok(comments) => comments,
         Err(error) => {
-            return vec![format!(
+            let lines = vec![format!(
                 "carried unread {}",
                 one_line_of(&error.to_string())
             )];
+            return mark_partial(run, lines);
         }
     };
     let gathered = larch_core::implement_epic::audit::gather(&comments);
@@ -200,7 +207,15 @@ pub(super) async fn carry_costs(
             continue;
         };
         let costs = match larch_core::implement_epic::audit::parse_costs(&joined.text) {
-            Ok((costs, _)) => costs,
+            Ok((costs, bad)) => {
+                if !bad.is_empty() {
+                    lines.push(format!(
+                        "carried unread session {session}: {} lines rejected",
+                        bad.len()
+                    ));
+                }
+                costs
+            }
             Err(why) => {
                 lines.push(format!(
                     "carried unread session {session}: {}",
@@ -220,6 +235,8 @@ pub(super) async fn carry_costs(
                     key: row.key,
                     item: row.item,
                     role: row.role,
+                    first: row.first,
+                    last: row.last,
                     // Ten-thousandths of a dollar as picodollars.
                     cost: u128::from(row.cost) * 100_000_000,
                 }),
@@ -229,9 +246,24 @@ pub(super) async fn carry_costs(
     let count = text.lines().count().saturating_sub(1);
     if let Err(why) = run.write(CARRIED_FILE, &text) {
         lines.push(format!("carried unread {}", one_line_of(&why)));
-        return lines;
+        return mark_partial(run, lines);
     }
+    let mut lines = mark_partial(run, lines);
     lines.insert(0, format!("carried {count} rows of {sessions} sessions"));
+    lines
+}
+
+/// Keep the carry's fault `lines` as the run's `carried-partial` mark,
+/// emptied when there are none; a mark that can't be written adds a line.
+fn mark_partial(run: &Run, mut lines: Vec<String>) -> Vec<String> {
+    let mut text = String::new();
+    for line in &lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    if let Err(why) = run.write(CARRIED_PARTIAL_FILE, &text) {
+        lines.push(format!("carried unread {}", one_line_of(&why)));
+    }
     lines
 }
 

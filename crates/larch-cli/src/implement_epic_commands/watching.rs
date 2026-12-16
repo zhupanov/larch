@@ -9,10 +9,10 @@ use super::{
 use larch_core::implement_epic::{
     bindings::transcript_id,
     cost::{
-        AgentFile, AgentRow, CARRIED_FILE, Pricing, StepInputs, Trip, TripInputs, add_loop_line,
-        agent_id, cli, kept_trip_line, measure, measure_tiered, owner_reading, parse_carried,
-        price_agents, prices::PriceTable, rejudge, session_root, session_rows, step_tripwire,
-        tripwire, unpriced_trip_line,
+        AgentFile, AgentRow, CARRIED_FILE, CARRIED_PARTIAL_FILE, Pricing, StepInputs, Trip,
+        TripInputs, add_loop_line, agent_id, cli, kept_trip_line, measure, measure_tiered,
+        owner_reading, parse_carried, price_agents, prices::PriceTable, rejudge, session_root,
+        session_rows, step_tripwire, tripwire, unpriced_trip_line,
     },
     is_token,
     settings::{Settings, context_tiers, dollars, parse_dollars},
@@ -412,7 +412,8 @@ pub fn trip_inputs(run: &Run) -> TripInputs {
 }
 
 /// Protocol 2's step inputs of this session (#9354): the steps whose own
-/// cost is limited, and the earlier sessions' rows `start-run` carried.
+/// cost is limited, the earlier sessions' rows `start-run` carried, and
+/// whether it carried them only in part.
 #[must_use]
 pub fn step_inputs(run: &Run) -> StepInputs {
     let table = run.table().unwrap_or_default();
@@ -425,6 +426,7 @@ pub fn step_inputs(run: &Run) -> StepInputs {
     StepInputs {
         steps,
         carried: parse_carried(&run.read(CARRIED_FILE)),
+        partial: !run.read(CARRIED_PARTIAL_FILE).trim().is_empty(),
     }
 }
 

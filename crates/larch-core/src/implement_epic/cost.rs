@@ -843,16 +843,19 @@ pub struct CarriedRow {
     pub agent: String,
     pub item: String,
     pub role: String,
+    /// The row's first and last request, to the second; `-` when unknown.
+    pub first: String,
+    pub last: String,
     /// Picodollars.
     pub cost: u128,
 }
 
 impl CarriedRow {
-    /// What names the row once across sessions: a CLI call's `cli:` key,
-    /// else its agent; `None` when it has neither.
+    /// What names the row once across sessions: a CLI call by its `cli:`
+    /// key and times, else its agent; `None` when it has neither.
     fn identity(&self) -> Option<String> {
         if self.key.starts_with("cli:") {
-            Some(self.key.clone())
+            Some(cli_identity(&self.key, &self.first, &self.last))
         } else {
             (self.agent != "-" && !self.agent.is_empty()).then(|| format!("agent:{}", self.agent))
         }
@@ -861,16 +864,30 @@ impl CarriedRow {
 
 /// A row's identity, as [`CarriedRow::identity`] reads a carried one.
 fn row_identity(row: &AgentRow) -> String {
-    row.cli_key
-        .clone()
-        .unwrap_or_else(|| format!("agent:{}", agent_id(&row.id)))
+    row.cli_key.as_ref().map_or_else(
+        || format!("agent:{}", agent_id(&row.id)),
+        |key| cli_identity(key, &row.first, &row.last),
+    )
+}
+
+/// A panel CLI call's identity: its `cli:` key names its step, role, round,
+/// reviewer, attempt and status but not the reviewer it stood in for, so
+/// a reviewer's own call and its substitute call in one round share it; its
+/// start and end to the second tell them apart (#9354).
+fn cli_identity(key: &str, first: &str, last: &str) -> String {
+    format!("{key}@{}/{}", to_second(first), to_second(last))
 }
 
 /// The header of the run's carried rows file.
-pub const CARRIED_HEADER: &str = "key\tagent\titem\trole\tcost";
+pub const CARRIED_HEADER: &str = "key\tagent\titem\trole\tfirst\tlast\tcost";
 
 /// The run's file of carried rows.
 pub const CARRIED_FILE: &str = "carried-costs.tsv";
+
+/// The run's mark that `start-run` carried earlier sessions' rows only in
+/// part: written before it reads them and emptied when it read them all,
+/// else left holding its faults one per line (#9354).
+pub const CARRIED_PARTIAL_FILE: &str = "carried-partial";
 
 /// Whether a row of `item` and `role` may count toward a step: a row of
 /// the session agent or the loop driver, or of no step, never does.
@@ -896,6 +913,8 @@ pub fn render_carried(rows: &[CarriedRow]) -> String {
             super::table::one_line(&row.agent),
             super::table::one_line(&row.item),
             super::table::one_line(&row.role),
+            to_second(&row.first),
+            to_second(&row.last),
             dollars4(row.cost),
         ];
         text.push_str(&cells.join("\t"));
@@ -914,11 +933,13 @@ pub fn parse_carried(text: &str) -> Vec<CarriedRow> {
     lines
         .filter_map(
             |line| match line.split('\t').collect::<Vec<_>>().as_slice() {
-                [key, agent, item, role, cost] => Some(CarriedRow {
+                [key, agent, item, role, first, last, cost] => Some(CarriedRow {
                     key: (*key).to_owned(),
                     agent: (*agent).to_owned(),
                     item: (*item).to_owned(),
                     role: (*role).to_owned(),
+                    first: (*first).to_owned(),
+                    last: (*last).to_owned(),
                     cost: u128::from(parse_dollars4(cost)?) * TEN_THOUSANDTH,
                 }),
                 _ => None,
@@ -935,15 +956,22 @@ pub struct StepInputs {
     pub steps: Vec<String>,
     /// Earlier sessions' rows.
     pub carried: Vec<CarriedRow>,
+    /// Whether `start-run` carried them only in part.
+    pub partial: bool,
+}
+
+impl StepInputs {
+    /// Whether a row of `item` and `role` counts toward a limited step.
+    fn counts(&self, item: &str, role: &str) -> bool {
+        may_count(item, role) && !is_skill_role(role) && self.steps.iter().any(|s| s == item)
+    }
 }
 
 /// Each limited step's own cost: its rows in this session and the carried
 /// rows of earlier ones, each row once (this session's when both hold it).
 #[must_use]
 pub fn step_totals(rows: &[AgentRow], inputs: &StepInputs) -> BTreeMap<String, u128> {
-    let counts = |item: &str, role: &str| {
-        may_count(item, role) && !is_skill_role(role) && inputs.steps.iter().any(|s| s == item)
-    };
+    let counts = |item: &str, role: &str| inputs.counts(item, role);
     let mut totals: BTreeMap<String, u128> = BTreeMap::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for row in rows {
@@ -969,11 +997,15 @@ pub fn step_totals(rows: &[AgentRow], inputs: &StepInputs) -> BTreeMap<String, u
 /// Protocol 2's tripwire (#9354): each step's own cost across the run's
 /// sessions, and the skills average.
 ///
-/// The lines are the averages'
+/// Only the steps this session spent on, those with a row of its own, are
+/// judged, so a step that passed the limit in an earlier session does not
+/// trip every later one. The lines are the averages'
 /// with `session <dollars>` (the session agent's own rows, which count
 /// toward no step) after `spend` and `steps <n> <costliest> <dollars>`
-/// (`steps 0 - -` with none) before the verdict. It trips on the
-/// costliest step past the limit, naming it, else on the skills average.
+/// (`steps 0 - -` with none), ` partial` added when the earlier sessions'
+/// rows were carried only in part, before the verdict. It trips on the
+/// costliest judged step past the limit, naming it, else on the skills
+/// average.
 #[must_use]
 pub fn step_tripwire(
     rows: &[AgentRow],
@@ -989,8 +1021,17 @@ pub fn step_tripwire(
         .filter(|row| row.role == "session")
         .map(|row| row.cost)
         .sum();
+    let live: BTreeSet<&str> = rows
+        .iter()
+        .filter(|row| steps.counts(&row.item, &row.role))
+        .map(|row| row.item.as_str())
+        .collect();
     let mut costliest: Option<(&str, u128)> = None;
-    for step in &steps.steps {
+    for step in steps
+        .steps
+        .iter()
+        .filter(|step| live.contains(step.as_str()))
+    {
         if let Some(cost) = totals.get(step)
             && costliest.is_none_or(|(_, top)| *cost > top)
         {
@@ -1000,9 +1041,16 @@ pub fn step_tripwire(
     let dollars = super::settings::dollars;
     let mut lines = figures.lines;
     lines.insert(1, format!("session {}", dollars(cents(session))));
+    let partial = if steps.partial { " partial" } else { "" };
     lines.push(costliest.map_or_else(
-        || "steps 0 - -".to_owned(),
-        |(step, cost)| format!("steps {} {step} {}", totals.len(), dollars(cents(cost))),
+        || format!("steps 0 - -{partial}"),
+        |(step, cost)| {
+            format!(
+                "steps {} {step} {}{partial}",
+                live.len(),
+                dollars(cents(cost))
+            )
+        },
     ));
     let over = costliest
         .map(|(step, cost)| (step, cents(cost)))
@@ -1066,7 +1114,10 @@ pub fn rejudge(lines: &[String], limit: u64) -> Option<Trip> {
             .map(|text| super::settings::parse_dollars(&text))
     };
     let skills = figure("skills")??;
-    let over = if let Some(step_words) = words("steps") {
+    let over = if let Some(mut step_words) = words("steps") {
+        if step_words.len() == 4 && step_words[3] == "partial" {
+            step_words.pop();
+        }
         let step = match step_words.as_slice() {
             [_, step, cost] if step != "-" => {
                 Some((step.clone(), super::settings::parse_dollars(cost)?))
