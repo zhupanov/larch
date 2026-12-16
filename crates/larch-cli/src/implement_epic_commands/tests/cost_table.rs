@@ -16,6 +16,7 @@ mod cost_table_tests {
         blocks::compose_comments,
         cost::{AGENTS_HEADER, ROWS_HEADER},
         forge::{ChangeSize, Comment, ForgeKind},
+        sync::{NotChild, unadopted_comment},
         table::{FoundRow, StateTable, Step, StepKind, StepState},
     };
     use std::fs;
@@ -585,6 +586,18 @@ per 1,000 lines, the shared in                                         283.50";
         let mut row = FoundRow::new(&found, "s1", None);
         row.child_limit = true;
         world.run.save_found(&[row]).expect("found");
+        // A plan issue the epic's marker comment records past the child
+        // limit, and one with another parent (#9356).
+        for (number, why) in [(10, NotChild::ChildLimit), (11, NotChild::OtherParent)] {
+            let issue = format!("{}#{number}", n.lib);
+            world.forge.add_issue(&issue, "Planned", "A leaf.\n");
+            block_on(
+                world
+                    .dyn_forge()
+                    .post_comment(n.epic, &unadopted_comment(&issue, why, false)),
+            )
+            .expect("comment");
+        }
         world
     }
 
@@ -607,6 +620,13 @@ per 1,000 lines, the shared in                                         283.50";
             assert!(refused.is_err(), "{refused:?}");
             assert!(world.forge.state().issues[n.epic].open);
             assert!(!world.run.exists("summary.md"));
+            // A marked issue that is a child now is not listed (#9356).
+            let child = format!("{}#2", n.app);
+            block_on(world.dyn_forge().post_comment(
+                n.epic,
+                &unadopted_comment(&child, NotChild::ChildLimit, false),
+            ))
+            .expect("comment");
 
             let printed = lines(finish(&FileArgs {
                 run: world.run.dir.clone(),
@@ -617,8 +637,8 @@ per 1,000 lines, the shared in                                         283.50";
             assert_eq!(
                 world.run.read("summary.md"),
                 format!(
-                    "FYI: Epic done: https://forge.test/{}\n[EPIC] Ship it\nChild Issues: 1\nAffected Repos:\nhttps://forge.test/{}\nhttps://forge.test/{tool}\nNot children (the forge's child limit):\nhttps://forge.test/{}#9\nSummary: Shipped.\n",
-                    n.epic, n.app, n.lib
+                    "FYI: Epic done: https://forge.test/{}\n[EPIC] Ship it\nChild Issues: 1\nAffected Repos:\nhttps://forge.test/{}\nhttps://forge.test/{tool}\nNot children (the forge's child limit):\nhttps://forge.test/{}#9\nhttps://forge.test/{}#10\nSummary: Shipped.\n",
+                    n.epic, n.app, n.lib, n.lib
                 )
             );
         }
