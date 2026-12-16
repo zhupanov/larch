@@ -1,4 +1,4 @@
-//! `review-cli`: staging a step for one reviewer call (#9179).
+//! `review-cli`: one reviewer call of a step (#9179, #9180).
 //!
 //! It checks the call's arguments, reads the issue and the step's PRs from
 //! the forge, writes everything the reviewer reads into a staging directory
@@ -6,21 +6,27 @@
 //! last open PR's staged head, detached, and calls the reviewer's CLI
 //! through the panel transport with a one-line prompt. Every refusal comes
 //! before anything is written, the clone moved, or a CLI started.
+//!
+//! Then it checks the answer against what was staged, writes the reviewer's
+//! file into the step directory under the round lock by linking it into
+//! place, posts it on `--post` and reads it back, and ends with `wrote`,
+//! `kept`, `late` or `failed`. The first answer of a file wins.
 
 use super::{
     Outcome, ReviewCliArgs, Run, Verb,
     binding::with_forge,
     bindings,
     clone::{Git, failed, git_ref},
-    file_names, looping, named_step, read_file, real_dir,
+    file_names, locks, looping, named_step, read_file, real_dir,
     reviewers::read_pins,
+    round_files::{RoundLock, post_and_adopt},
 };
 use crate::git_command_runtime::exact_name_only_request;
 use larch_adapters::{
     CheckoutRequest, ExactDiffRequest, GitPath, GixRepository, NoopProcessObserver,
     TokioProcessRunner,
     runtime::Cancellation,
-    vendor_reviewers::{PanelCall, run_panel_call},
+    vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
 use larch_core::{
     ChildEnvironment, CodexEnvAuth, RepositoryRead as _, Revision, StatusOptions,
@@ -28,22 +34,27 @@ use larch_core::{
     implement_epic::{
         clone::parse_prs,
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
+        panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
-        settings::{ProbeLimits, cli_limits, reviewers_setting},
+        rounds,
+        settings::{ProbeLimits, cli_limits, reviewers_setting, round_lock_seconds_setting},
         staging::{
             counts_for_highest, filter_answers, filter_findings, finding_numbers, forge_merge_base,
             heads_text, highest, is_full_id, issue_text, output_name, parse_before, parse_numbers,
             parse_paths, parse_round, pr_text, prompt, shortstat, stacked_on, stage_name,
         },
+        utc_now,
     },
     reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
 };
 use std::{
     ffi::OsString,
     fs,
+    io::Write as _,
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Instant,
 };
 
 /// Most bytes of one diff kept; a longer one is refused, never cut.
@@ -54,6 +65,12 @@ const STOPPED_EXIT: u8 = 143;
 
 /// The exit of a call that failed and earns its one retry.
 const FAILED_EXIT: u8 = 2;
+
+/// A step's usage rows, one per call that ran a CLI.
+const USAGE: &str = "cli-usage.tsv";
+
+/// The usage file's header.
+const USAGE_HEADER: &str = "step\trole\tround\treviewer\tattempt\tmodel\tinput\tcache_read\tcache_write\toutput\treasoning\tseconds\tstart\tend\tstatus\tcache_write_1h\tbilling\n";
 
 pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let run = Run::open(required(args.run.as_ref(), "run")?)?;
@@ -139,8 +156,18 @@ struct Request {
     only: Option<Vec<u32>>,
     thread: Option<String>,
     paths: Option<Vec<String>>,
+    /// The reviewer a substitute checks for.
+    for_cli: Option<Cli>,
+    post: Option<String>,
     model: String,
     effort: String,
+}
+
+impl Request {
+    /// The reviewer whose file the call writes.
+    fn reviewer(&self) -> Cli {
+        self.for_cli.unwrap_or(self.cli)
+    }
 }
 
 /// Check every argument and read the files it names.
@@ -176,13 +203,14 @@ fn check_args(
     {
         return Err(format!("--post `{post}` is none of --prs"));
     }
-    if let Some(name) = &args.for_cli
-        && Cli::parse(name).is_none()
-    {
-        return Err(format!(
-            "--for `{name}` names no CLI (codex, cursor, opus, fable)"
-        ));
-    }
+    let for_cli = args
+        .for_cli
+        .as_deref()
+        .map(|name| {
+            Cli::parse(name)
+                .ok_or_else(|| format!("--for `{name}` names no CLI (codex, cursor, opus, fable)"))
+        })
+        .transpose()?;
     let check = role == Role::Check;
     for (given, name) in [
         (args.findings.is_some(), "--findings"),
@@ -247,13 +275,15 @@ fn check_args(
         only,
         thread: read(args.thread.as_ref())?,
         paths,
+        for_cli,
+        post: args.post.clone(),
         model: pin.model.clone(),
         effort: pin.effort.clone().unwrap_or_else(|| "-".to_owned()),
     })
 }
 
 /// Stage a step for one reviewer call, move the clone to the staged head,
-/// and call the reviewer.
+/// call the reviewer, and write, post and read back its file.
 ///
 /// # Errors
 /// Refuses, before anything is written or started, every case of the
@@ -263,15 +293,290 @@ pub async fn review_cli(
     run: &Run,
     args: &ReviewCliArgs,
     setup: &CallSetup<'_>,
-    stop: impl Future<Output = ()>,
+    stop: impl Future<Output = ()> + Send,
 ) -> Verb {
     if run.protocol()? != 2 {
         return Err("review-cli is protocol 2's; this run is protocol 1".to_owned());
     }
+    let seconds = round_lock_seconds_setting(bindings::env)?;
     let request = check_args(args, forge, setup.pins)?;
+    named_step(&run.table()?, &request.step)?;
+    let target = Target {
+        dir: run.step_dir(&request.step)?,
+        file: panel_answer::file_name(
+            request.role,
+            &request.round_text,
+            request.reviewer().as_str(),
+        ),
+        seconds,
+    };
+    match fs::symlink_metadata(target.path()) {
+        Ok(meta) if meta.file_type().is_file() => {
+            let mut lines = target.post(forge, &request).await;
+            lines.push(format!("kept {}", target.file));
+            return Ok(Outcome::ok(lines));
+        }
+        Ok(_) => {
+            return Ok(Outcome::with_code(
+                vec![format!("failed {}", target.no_regular_file())],
+                FAILED_EXIT,
+            ));
+        }
+        Err(_) => {}
+    }
     let read = read_step(forge, run, &request).await?;
     let staged = stage(run, &request, &read).await?;
-    call(&request, setup, &staged, stop).await
+    let called = call(&request, setup, &staged, stop).await?;
+    answer(forge, &request, &staged, &target, &called).await
+}
+
+/// The reviewer's file of the call in the step directory.
+struct Target {
+    dir: PathBuf,
+    file: String,
+    /// The round lock's wait.
+    seconds: f64,
+}
+
+/// What the call's write did.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Written {
+    Wrote,
+    /// Another call's file was there first.
+    Kept,
+    /// A later round was reserved: nothing written.
+    Late,
+}
+
+impl Written {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Wrote => "wrote",
+            Self::Kept => "kept",
+            Self::Late => "late",
+        }
+    }
+
+    /// The call's usage status.
+    const fn status(self) -> &'static str {
+        match self {
+            Self::Wrote => "ok",
+            Self::Kept => "kept",
+            Self::Late => "late",
+        }
+    }
+}
+
+impl Target {
+    fn path(&self) -> PathBuf {
+        self.dir.join(&self.file)
+    }
+
+    fn no_regular_file(&self) -> String {
+        format!(
+            "the file could not be written: {} is no regular file",
+            self.path().display()
+        )
+    }
+
+    /// Under the round lock: nothing when a later round was reserved, else
+    /// link `text` into place, never through what is at the path. The lock
+    /// is released on return.
+    fn write(&self, round: u32, text: &str) -> Result<Written, String> {
+        let _lock = RoundLock::take(
+            &self.dir,
+            &format!("review-cli {}", self.file),
+            self.seconds,
+        )
+        .map_err(|_| format!("the step's round lock was not taken in {}s", self.seconds))?;
+        let names = file_names(&self.dir);
+        if rounds::later_round(names.iter().map(String::as_str), round) {
+            return Ok(Written::Late);
+        }
+        let path = self.path();
+        match locks::link_whole(&path, text)
+            .map_err(|why| format!("the file could not be written: {why}"))?
+        {
+            Ok(()) => Ok(Written::Wrote),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                match fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.file_type().is_file() => Ok(Written::Kept),
+                    _ => Err(self.no_regular_file()),
+                }
+            }
+            Err(error) => Err(format!(
+                "the file could not be written: {}: {error}",
+                path.display()
+            )),
+        }
+    }
+
+    /// Post the file on `--post` and read it back; nothing without it.
+    async fn post(&self, forge: &dyn RunForge, request: &Request) -> Vec<String> {
+        let Some(pr) = &request.post else {
+            return Vec::new();
+        };
+        post_and_adopt(
+            forge,
+            &request.step,
+            &self.dir,
+            pr,
+            &self.file,
+            self.seconds,
+        )
+        .await
+    }
+}
+
+/// Check the answer, write the reviewer's file, record the call's usage,
+/// and post the file.
+async fn answer(
+    forge: &dyn RunForge,
+    request: &Request,
+    staged: &Staged,
+    target: &Target,
+    called: &Called,
+) -> Verb {
+    let mut lines = vec![format!("staged {}", staged.stage_dir.display())];
+    let result = &called.result;
+    match &result.outcome {
+        CallOutcome::Answered => lines.push(format!(
+            "answered {} {}",
+            request.cli.as_str(),
+            result.session_id.as_deref().unwrap_or("-")
+        )),
+        CallOutcome::Stopped => {
+            record_usage(&target.dir, request, called, "stopped")?;
+            lines.push("stopped".to_owned());
+            return Ok(Outcome::with_code(lines, STOPPED_EXIT));
+        }
+        other => {
+            let why = transport_reason(other, request.cli);
+            return failed_call(lines, request, staged, target, called, &why);
+        }
+    }
+    let written = match write_answer(request, staged, target, &result.answer) {
+        Ok(written) => written,
+        Err(why) => return failed_call(lines, request, staged, target, called, &why),
+    };
+    record_usage(&target.dir, request, called, written.status())?;
+    if written != Written::Late {
+        lines.extend(target.post(forge, request).await);
+    }
+    lines.push(format!("{} {}", written.word(), target.file));
+    Ok(Outcome::ok(lines))
+}
+
+/// Check the answer by its role's grammar and write it under the round
+/// lock.
+fn write_answer(
+    request: &Request,
+    staged: &Staged,
+    target: &Target,
+    answer: &str,
+) -> Result<Written, String> {
+    let read_vote = |j: u32, party: &str| {
+        fs::read_to_string(
+            target
+                .dir
+                .join(format!("vote-{}-{j}-{party}.md", request.round)),
+        )
+        .ok()
+    };
+    let grammar = match (request.role, &staged.check) {
+        (Role::Discuss, _) => Grammar::Vote(VoteGround {
+            round: discussion_round(&request.round_text),
+            thread: request.thread.as_deref().unwrap_or_default(),
+            vote: &read_vote,
+        }),
+        (Role::Check, Some(check)) => Grammar::Check(CheckGround {
+            findings: &check.findings,
+            highest: check.highest,
+            checked_by: request.for_cli.map(|_| request.cli.as_str()),
+        }),
+        _ => Grammar::Review,
+    };
+    panel_answer::file_text(answer, &staged.heads, &grammar)
+        .and_then(|text| target.write(request.round, &text))
+}
+
+/// A vote's discussion round `k` of its `<n>-<k>`.
+fn discussion_round(round: &str) -> u32 {
+    round
+        .split_once('-')
+        .and_then(|(_, k)| k.parse().ok())
+        .unwrap_or(1)
+}
+
+/// A failed call: its staging directory removed, its usage row, and
+/// `failed <why>` with exit 2.
+fn failed_call(
+    mut lines: Vec<String>,
+    request: &Request,
+    staged: &Staged,
+    target: &Target,
+    called: &Called,
+    why: &str,
+) -> Verb {
+    let _ = fs::remove_dir_all(&staged.stage_dir);
+    record_usage(&target.dir, request, called, "failed")?;
+    lines.push(format!("failed {why}"));
+    Ok(Outcome::with_code(lines, FAILED_EXIT))
+}
+
+/// The transport's class of a call with no answer, as the `failed` line
+/// says it.
+fn transport_reason(outcome: &CallOutcome, cli: Cli) -> String {
+    match outcome {
+        CallOutcome::TimedOut { seconds } => {
+            format!("timed out after {seconds}s (LARCH_IMPLEMENT_EPIC_CLI_SECONDS)")
+        }
+        CallOutcome::Failed { .. } | CallOutcome::RunnerError { .. } => outcome.reason(),
+        CallOutcome::NotLoggedIn => format!("not logged in ({})", cli.as_str()),
+        other => format!("{} ({})", other.as_str(), cli.as_str()),
+    }
+}
+
+/// Append the call's usage row to the step's `cli-usage.tsv`, its header
+/// written whole and linked into place first.
+fn record_usage(
+    dir: &Path,
+    request: &Request,
+    called: &Called,
+    status: &str,
+) -> Result<(), String> {
+    let path = dir.join(USAGE);
+    match locks::link_whole(&path, USAGE_HEADER)? {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    let usage = &called.result.usage;
+    let row = [
+        request.step.clone(),
+        request.role.as_str().to_owned(),
+        request.round_text.clone(),
+        request.cli.as_str().to_owned(),
+        request.attempt.to_string(),
+        request.model.clone(),
+        usage.input.to_string(),
+        usage.cache_read.to_string(),
+        usage.cache_write.to_string(),
+        usage.output.to_string(),
+        usage.reasoning.to_string(),
+        called.seconds.to_string(),
+        called.start.clone(),
+        called.end.clone(),
+        status.to_owned(),
+        usage.cache_write_1h.to_string(),
+        called.result.billing.as_str().to_owned(),
+    ]
+    .join("\t");
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(format!("{row}\n").as_bytes()))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// What the forge gives for a step: its issue, the issue's comments, and
@@ -313,10 +618,21 @@ async fn read_step(forge: &dyn RunForge, run: &Run, request: &Request) -> Result
     })
 }
 
-/// Where a call was staged.
+/// Where a call was staged, and what its answer is checked against.
 struct Staged {
     stage_dir: PathBuf,
     output_dir: PathBuf,
+    heads: Vec<Option<String>>,
+    check: Option<Checked>,
+}
+
+/// Staged files, each a name and its text.
+type Files = Vec<(String, String)>;
+
+/// A check's staged `findings.md` and `highest`.
+struct Checked {
+    findings: String,
+    highest: u32,
 }
 
 /// Check the heads, bases and clone, write the staging directory, and move
@@ -356,7 +672,8 @@ async fn stage(run: &Run, request: &Request, read: &StepRead) -> Result<Staged, 
         files.push((format!("pr-{}.md", index + 1), pr_text(change)));
     }
     files.extend(clone.stage_texts(request, &heads, &bases).await?);
-    files.extend(check_files(run, request)?);
+    let (check_texts, check) = check_files(run, request)?;
+    files.extend(check_texts);
     if let Some(thread) = &request.thread {
         files.push(("thread.md".to_owned(), thread.clone()));
     }
@@ -367,13 +684,21 @@ async fn stage(run: &Run, request: &Request, read: &StepRead) -> Result<Staged, 
         request.attempt,
     );
     let scratch = request.clone.join(".git").join("scratch");
+    let last = heads
+        .iter()
+        .rev()
+        .flatten()
+        .next()
+        .ok_or("no open PR")?
+        .clone();
     let staged = Staged {
         stage_dir: scratch.join(&name),
         output_dir: scratch.join(output_name(&name)),
+        heads,
+        check,
     };
     write_stage(&staged.stage_dir, &staged.output_dir, &files)?;
-    let last = heads.iter().rev().flatten().next().ok_or("no open PR")?;
-    if let Err(why) = clone.detach(last).await {
+    if let Err(why) = clone.detach(&last).await {
         let _ = fs::remove_dir_all(&staged.stage_dir);
         let _ = fs::remove_dir_all(&staged.output_dir);
         return Err(why);
@@ -381,11 +706,11 @@ async fn stage(run: &Run, request: &Request, read: &StepRead) -> Result<Staged, 
     Ok(staged)
 }
 
-/// A check's `findings.md`, `answers.md` and `highest`; none for a review
-/// or vote.
-fn check_files(run: &Run, request: &Request) -> Result<Vec<(String, String)>, String> {
+/// A check's `findings.md`, `answers.md` and `highest`, and what its
+/// answer is checked against; none for a review or vote.
+fn check_files(run: &Run, request: &Request) -> Result<(Files, Option<Checked>), String> {
     let Some(findings) = &request.findings else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     let checked = filter_findings(findings, request.only.as_deref())?;
     let mut files = Vec::new();
@@ -393,20 +718,37 @@ fn check_files(run: &Run, request: &Request) -> Result<Vec<(String, String)>, St
         let numbers = finding_numbers(&checked);
         files.push(("answers.md".to_owned(), filter_answers(answers, &numbers)));
     }
-    files.push(("findings.md".to_owned(), checked));
+    files.push(("findings.md".to_owned(), checked.clone()));
     let highest = highest_of(&run.step_dir(&request.step)?, request.round, findings)?;
     files.push(("highest".to_owned(), format!("{highest}\n")));
-    Ok(files)
+    Ok((
+        files,
+        Some(Checked {
+            findings: checked,
+            highest,
+        }),
+    ))
+}
+
+/// A call that ran: its result, its UTC start and end, and its seconds.
+struct Called {
+    result: PanelCallResult,
+    start: String,
+    end: String,
+    seconds: u64,
 }
 
 /// Call the reviewer with the one-line prompt, stopping it on `stop`, and
-/// print its outcome.
+/// keep its answer text beside its raw output.
+///
+/// # Errors
+/// Refuses a request the transport refuses before anything runs.
 async fn call(
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
-    stop: impl Future<Output = ()>,
-) -> Verb {
+    stop: impl Future<Output = ()> + Send,
+) -> Result<Called, String> {
     let line = prompt(
         &staged.stage_dir.display().to_string(),
         &request.clone.display().to_string(),
@@ -426,6 +768,8 @@ async fn call(
     };
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
     let cancellation = Cancellation::new();
+    let start = utc_now();
+    let started = Instant::now();
     let called = run_panel_call(&runner, &call, &cancellation);
     tokio::pin!(called);
     tokio::pin!(stop);
@@ -437,26 +781,14 @@ async fn call(
         }
     }
     .map_err(|refused| refused.0)?;
-    let mut lines = vec![format!("staged {}", staged.stage_dir.display())];
+    let seconds = started.elapsed().as_secs();
     let answer = staged.output_dir.join("answer.md");
     fs::write(&answer, &result.answer).map_err(|error| format!("{}: {error}", answer.display()))?;
-    Ok(match result.outcome {
-        CallOutcome::Answered => {
-            lines.push(format!(
-                "answered {} {}",
-                request.cli.as_str(),
-                result.session_id.as_deref().unwrap_or("-")
-            ));
-            Outcome::ok(lines)
-        }
-        CallOutcome::Stopped => {
-            lines.push("stopped".to_owned());
-            Outcome::with_code(lines, STOPPED_EXIT)
-        }
-        other => {
-            lines.push(format!("failed {}", other.reason()));
-            Outcome::with_code(lines, FAILED_EXIT)
-        }
+    Ok(Called {
+        result,
+        start,
+        end: utc_now(),
+        seconds,
     })
 }
 
