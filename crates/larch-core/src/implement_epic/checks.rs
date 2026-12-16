@@ -4,12 +4,19 @@
 //! each in its own session. [`plan`] gives each finding of `findings-<n>.md`
 //! to its raisers among the reviewers given, [`substitute`] names who checks
 //! for a reviewer whose check failed, and [`merge`] makes the round's
-//! `findings-<m>.md` of the reviewers' `findings-<m>-<reviewer>.md`. All
-//! three are pure: they read only the step directory's files they are given,
-//! by name.
+//! `findings-<m>.md` of the reviewers' `findings-<m>-<reviewer>.md`.
+//!
+//! After agreement (#9190), a conflict's or a red's fix gets one check:
+//! [`after`] marks its round so it counts as no review round, and
+//! [`exhausted`] records a check no reviewer's call could make. [`red`] makes
+//! a red pipeline's round of its failed jobs. All are pure: they read only the
+//! step directory's files, or the CI wait's output, they are given.
 
 use super::rounds;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// A step directory's round files, by name.
 pub type Files = BTreeMap<String, String>;
@@ -423,13 +430,14 @@ fn check_files(shares: &[Share], checks: &[CheckFile<'_>]) -> Result<(), String>
 /// finding, numbered past the step's highest before round `into`, in the
 /// reviewers' order, then each file's. Under every heading, `raised by:`
 /// names the open finding's checkers or the new finding's reviewer (a
-/// substitute's file's `checked by:` reviewer).
+/// substitute's file's `checked by:` reviewer). The check after agreement
+/// (an `after-<into>.md` there) gets an `after: <round>` line after the heads.
 ///
 /// # Errors
 /// Refuses every case of [`plan`]'s, a planned reviewer's file missing,
 /// files of different heads, a file checking a finding `plan` gave not to
-/// it, a given finding with no disposition or two, and a `findings-<into>.md`
-/// there with other text.
+/// it, a given finding with no disposition or two, a `findings-<into>.md`
+/// there with other text, and an `after-<into>.md` marking another round.
 pub fn merge(round: u32, into: u32, reviewers: &[String], files: &Files) -> Result<Merged, String> {
     let shares = plan(round, reviewers, files)?;
     let mut checks = Vec::with_capacity(shares.len());
@@ -502,6 +510,16 @@ pub fn merge(round: u32, into: u32, reviewers: &[String], files: &Files) -> Resu
             lines.extend(section.lines[1..].iter().map(|line| (*line).to_owned()));
         }
     }
+    if let Some(mark) = files.get(&format!("after-{into}.md")) {
+        match rounds::after_of(mark) {
+            Some(after) if after == round => lines.insert(1, format!("after: {round}")),
+            _ => {
+                return Err(format!(
+                    "after-{into}.md marks no check after agreement of round {round}"
+                ));
+            }
+        }
+    }
     let mut text = lines.join("\n");
     text.push('\n');
     let name = format!("findings-{into}.md");
@@ -518,5 +536,196 @@ pub fn merge(round: u32, into: u32, reviewers: &[String], files: &Files) -> Resu
     })
 }
 
+/// A finding heading the check after agreement takes: a conflict's or a
+/// failed job's blocking finding.
+fn after_form(line: &str) -> bool {
+    line.strip_prefix("## ")
+        .and_then(|rest| rest.split_once(". "))
+        .is_some_and(|(number, rest)| {
+            plain(number).is_some()
+                && (rest.starts_with("blocking: a conflict with ")
+                    || rest.starts_with("blocking: the job "))
+        })
+}
+
+/// A reviewer's `findings-<round>-<reviewer>.md` among `files`.
+fn reviewer_file(files: &Files, round: u32) -> Option<&String> {
+    let prefix = format!("findings-{round}-");
+    files.keys().find(|name| {
+        name.strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(".md"))
+            .is_some_and(|reviewer| !reviewer.is_empty())
+    })
+}
+
+/// A record file's text against what is there: `true` when it is there
+/// with this text.
+fn kept(files: &Files, name: &str, text: &str) -> Result<bool, String> {
+    match files.get(name) {
+        Some(there) if there == text => Ok(true),
+        Some(_) => Err(format!("{name} is there with other text")),
+        None => Ok(false),
+    }
+}
+
+/// `checks after`'s mark and the check it plans.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct After {
+    /// `after-<into>.md`'s text: `after: <round>`.
+    pub text: String,
+    /// `<the first reviewer> <every finding number, comma-separated>`.
+    pub line: String,
+    /// The mark is there already with this text.
+    pub kept: bool,
+}
+
+/// `checks after`: mark round `into` as the one check after agreement of
+/// round `round`'s fix, and give all its findings to the first reviewer.
+///
+/// # Errors
+/// Refuses a reviewer named twice or not in lowercase letters; `into` not
+/// past `round`; a missing `findings-<round>.md`, or a check's; a review's
+/// round (a `triage-<round>.md` or a reviewer's `findings-<round>-<r>.md`
+/// there); a round with no finding; a finding heading of neither a conflict
+/// (`## <i>. blocking: a conflict with …`) nor a failed job
+/// (`## <i>. blocking: the job …`); and an `after-<into>.md` there with other
+/// text.
+pub fn after(round: u32, into: u32, reviewers: &[String], files: &Files) -> Result<After, String> {
+    check_reviewers(reviewers)?;
+    if into <= round {
+        return Err(format!("round {into} is not past round {round}"));
+    }
+    let name = format!("findings-{round}.md");
+    let text = files
+        .get(&name)
+        .ok_or_else(|| format!("the step has no {name}"))?;
+    if rounds::is_check(text) {
+        return Err(format!(
+            "{name} is a check's: a check's findings get no second round"
+        ));
+    }
+    let triage = format!("triage-{round}.md");
+    if let Some(own) = files
+        .get_key_value(&triage)
+        .map(|(name, _)| name)
+        .or_else(|| reviewer_file(files, round))
+    {
+        return Err(format!("round {round} is a review's: the step has {own}"));
+    }
+    let mut numbers = Vec::new();
+    for line in text.lines().filter(|line| line.starts_with("## ")) {
+        if !after_form(line) {
+            return Err(format!(
+                "{name}'s `{line}` is neither a conflict's nor a failed job's finding"
+            ));
+        }
+        numbers.extend(numbered(line));
+    }
+    if numbers.is_empty() {
+        return Err(format!("{name} holds no finding"));
+    }
+    let mark = format!("after: {round}\n");
+    let kept = kept(files, &format!("after-{into}.md"), &mark)?;
+    Ok(After {
+        text: mark,
+        line: format!("{} {}", reviewers[0], list(&numbers)),
+        kept,
+    })
+}
+
+/// `checks exhausted`: the record of a check after agreement that no
+/// reviewer's call could make, `exhausted-<into>.md`'s text `exhausted:
+/// <round>`, and whether it is there already.
+///
+/// # Errors
+/// Refuses with no `after-<into>.md` marking round `round`, a
+/// `findings-<into>.md` or a reviewer's `findings-<into>-<r>.md` there (the
+/// check ran: merge it), and an `exhausted-<into>.md` there with other text.
+pub fn exhausted(round: u32, into: u32, files: &Files) -> Result<(String, bool), String> {
+    let mark = format!("after-{into}.md");
+    match files.get(&mark).and_then(|text| rounds::after_of(text)) {
+        Some(after) if after == round => {}
+        Some(after) => {
+            return Err(format!(
+                "{mark} marks round {after}'s check, not round {round}'s"
+            ));
+        }
+        None => {
+            return Err(format!(
+                "no {mark} marks round {round}'s check after agreement"
+            ));
+        }
+    }
+    let merged = format!("findings-{into}.md");
+    if let Some(ran) = files
+        .get_key_value(&merged)
+        .map(|(name, _)| name)
+        .or_else(|| reviewer_file(files, into))
+    {
+        return Err(format!("the check ran: {ran} is there, so merge it"));
+    }
+    let text = format!("exhausted: {round}\n");
+    let kept = kept(files, &format!("exhausted-{into}.md"), &text)?;
+    Ok((text, kept))
+}
+
+/// What a red pipeline's CI wait output makes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Red {
+    /// The round's findings: one blocking finding per failed job.
+    Findings { text: String, jobs: u32 },
+    /// Every failed job failed for the infrastructure, its retries spent:
+    /// the pipeline's URL, to escalate.
+    Infra(String),
+}
+
+/// `checks red`: a red pipeline's round of its CI wait's output.
+///
+/// Each `failed <job> <name> <reason> <url>` line is a finding `## <i>.
+/// blocking: the job <name> failed` with the job's log URL under it,
+/// numbered from 1. An all-infrastructure red (its `infra <url>` line) gives
+/// that URL.
+///
+/// # Errors
+/// Refuses output that is no red, a `failed` line of another form, and a red
+/// with no failed job.
+pub fn red(ci: &str) -> Result<Red, String> {
+    let first = ci
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .ok_or_else(|| "the CI wait's output is empty".to_owned())?;
+    if !first.starts_with("red ") {
+        return Err(format!("the CI wait's output is no red: `{first}`"));
+    }
+    if let Some(url) = ci.lines().find_map(|line| line.strip_prefix("infra ")) {
+        return Ok(Red::Infra(url.trim().to_owned()));
+    }
+    let mut text = String::new();
+    let mut jobs = 0;
+    for line in ci.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.first() != Some(&"failed") {
+            continue;
+        }
+        let (Some(name), Some(url), true) = (
+            words.get(2),
+            words.get(4).or(Some(&"-")),
+            (4..=5).contains(&words.len()),
+        ) else {
+            return Err(format!(
+                "`{line}` is no `failed <job> <name> <reason> <url>` line"
+            ));
+        };
+        jobs += 1;
+        let _ = writeln!(text, "## {jobs}. blocking: the job {name} failed\n{url}");
+    }
+    if jobs == 0 {
+        return Err("the red names no failed job".to_owned());
+    }
+    Ok(Red::Findings { text, jobs })
+}
+
+#[cfg(test)]
+mod after_tests;
 #[cfg(test)]
 mod tests;
