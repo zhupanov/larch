@@ -2189,6 +2189,43 @@ fn status_reports_a_live_registry_row_and_rejects_unsafe_steps() {
 }
 
 #[test]
+fn the_registry_row_records_the_named_clone_path_or_the_launch_directory() {
+    let sandbox = Sandbox::new();
+    let launch_dir = sandbox.session("launch-dir");
+    let step_dir = sandbox.session("step-dir");
+    let owner_pid = std::process::id().to_string();
+    for (step, clone_path) in [("named-clone", Some(&step_dir)), ("launch-clone", None)] {
+        let tmpdir = sandbox.session(step);
+        let mut command = sandbox.larch();
+        command
+            .current_dir(&launch_dir)
+            .args(["bgjob", "start", "--step", step])
+            .arg("--tmpdir")
+            .arg(&tmpdir)
+            .args(["--budget-s", "20", "--owner-pid", &owner_pid]);
+        if let Some(path) = clone_path {
+            command.arg("--clone-path").arg(path);
+        }
+        let output = command
+            .args(["--", "/bin/sh", "-c", "sleep 2"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let stdout = String::from_utf8(output).expect("utf8 start stdout");
+        assert!(started_pgid(&stdout, step) > 0);
+
+        let entry = read_entry(&registry_row(&sandbox, step)).expect("registry entry");
+        let expected = clone_path.unwrap_or(&launch_dir).canonicalize().expect("canonical dir");
+        assert_eq!(entry.clone_path, expected, "CLONE_PATH of {step}");
+
+        let settled = wait_until_settled(&sandbox, step, &tmpdir);
+        assert!(settled.contains("BGJOB_STATUS=DONE"), "{settled:?}");
+    }
+}
+
+#[test]
 fn reap_retains_an_expired_row_when_its_child_birth_identity_is_stale() {
     let mut sandbox = Sandbox::new();
     let tmpdir = sandbox.session("reap-recycled");
