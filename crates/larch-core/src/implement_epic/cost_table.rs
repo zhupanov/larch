@@ -390,6 +390,7 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
             ));
         }
     }
+    work_rows(inputs, &mut table);
     let (loop_spend, loop_clauses) = loop_spend(inputs);
     clauses.extend(loop_clauses);
     clauses.extend(no_cost);
@@ -484,6 +485,44 @@ fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String
     cells
 }
 
+/// A row for each work outside steps a session charged (#9184), its item
+/// `@<qref>` and kind `work`, after the steps: no step's, and in no mean,
+/// median or shared row.
+fn work_rows(inputs: &Inputs, table: &mut Vec<Vec<String>>) {
+    let items: BTreeSet<&str> = inputs
+        .sessions
+        .iter()
+        .flat_map(|session| &session.rows)
+        .filter(|row| !is_loop(row) && super::work::is_key(&row.item))
+        .map(|row| row.item.as_str())
+        .collect();
+    for item in items {
+        let mut figures = Figures::default();
+        for session in &inputs.sessions {
+            for row in session.rows.iter().filter(|row| !is_loop(row)) {
+                if row.item == item {
+                    figures.add(row, session.floor.is_some());
+                }
+            }
+        }
+        let state = if figures.floor {
+            Dollars::Floor
+        } else {
+            Dollars::Known
+        };
+        let work = StepInput {
+            name: item.to_owned(),
+            state: StepState::Doing,
+            issue: None,
+            prs: Vec::new(),
+            kind: "work".to_owned(),
+            lines: None,
+            counts: [None; 5],
+        };
+        table.push(step_cells(&work, &figures, state));
+    }
+}
+
 /// The loop driver's spend: the sum of the loop rows that price their own
 /// interval, plus, for each transcript that loop rows price whole, its
 /// newest row counted once, since it holds every earlier row of that
@@ -554,6 +593,8 @@ fn shared_rows(
             continue;
         } else if is_session(row) {
             0
+        } else if super::work::is_key(&row.item) {
+            continue;
         } else if row.item == "-" || !names.contains(row.item.as_str()) {
             2
         } else {

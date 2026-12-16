@@ -7,7 +7,9 @@
 //! act unless the merged step's note says what it waits for, a drain counts
 //! only work that must still hand back, `done` needs an empty waiting list,
 //! and a skill step under way frees each project once its own PRs there
-//! merged. Protocol 1 is version 58's scheduler, unchanged.
+//! merged. When `AGENTS` slots are short, a ready step in `review` takes one
+//! first, then a ready `doing` step, then `todo` steps; lines still print in
+//! table order. Protocol 1 is version 58's scheduler, unchanged.
 //!
 //! Under protocol 2 the epic's `Parallel: <project> <n>` lines (#9163) also
 //! cap how many of one project's steps are under way at once, and a step
@@ -301,13 +303,22 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let mut drain_held = false;
     let mut lines = Vec::new();
     let mut acted = false;
-    for step in &table.steps {
-        if inputs.no_skill_steps && step.kind == StepKind::Skill {
-            return Err(format!(
-                "step `{}` is a skill step in a run with none",
-                step.name
-            ));
-        }
+    if let Some(step) = table
+        .steps
+        .iter()
+        .find(|step| inputs.no_skill_steps && step.kind == StepKind::Skill)
+    {
+        return Err(format!(
+            "step `{}` is a skill step in a run with none",
+            step.name
+        ));
+    }
+    let mut order: Vec<usize> = (0..table.steps.len()).collect();
+    if v2 {
+        order.sort_by_key(|&index| slot_rank(table.steps[index].state));
+    }
+    for index in order {
+        let step = &table.steps[index];
         let name = step.name.as_str();
         if running.contains(name) {
             continue;
@@ -347,11 +358,13 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
             } else {
                 !line.starts_with("close ")
             };
-            lines.push(line);
+            lines.push((index, line));
         } else {
             drain_held |= inputs.draining && drained(step, context);
         }
     }
+    lines.sort_by_key(|&(index, _)| index);
+    let mut lines: Vec<String> = lines.into_iter().map(|(_, line)| line).collect();
     for row in inputs.waiting {
         lines.push(waiting_line(row));
     }
@@ -366,6 +379,18 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         verdict(inputs, &running, acted)
     });
     Ok(lines)
+}
+
+/// A step's place in protocol 2's pass, so that steps under way take the
+/// `AGENTS` slots first: `review`, then `doing`, then the rest. The pass is
+/// stable, so each group keeps table order, and its lines print in table order.
+/// Pacing and a limit read `todo` steps alone, whose order this keeps.
+const fn slot_rank(state: StepState) -> u8 {
+    match state {
+        StepState::Review => 0,
+        StepState::Doing => 1,
+        _ => 2,
+    }
 }
 
 /// Whether a protocol-2 action line is an act: every line but a `close` of a
@@ -719,6 +744,30 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(run(&table, &[], &[], 12), ["start s skill", "go"]);
+
+        // Under protocol 2 the refusal still names the first skill step in
+        // table order, though a `doing` step comes first in the slot pass.
+        let mut table = StateTable::new(vec![
+            step("s1", StepKind::Skill, StepState::Todo, "-"),
+            step("s2", StepKind::Skill, StepState::Doing, "-"),
+        ]);
+        table.protocol = 2;
+        let result = next(Inputs {
+            table: &table,
+            waiting: &[],
+            running: &[],
+            agents: 12,
+            draining: false,
+            no_skill_steps: true,
+            handed_back: &[],
+            scripted: &[],
+            caps: &BTreeMap::new(),
+            limit: None,
+        });
+        assert_eq!(
+            result,
+            Err("step `s1` is a skill step in a run with none".to_owned())
+        );
     }
 
     #[test]
@@ -819,6 +868,96 @@ mod tests {
             limit: None,
         })
         .expect("drain")
+    }
+
+    #[test]
+    fn steps_under_way_take_short_slots_first() {
+        // Item 1: one slot, a `todo` step at row 1 and a ready `review` step
+        // at row 3.
+        let mut table = v2(vec![
+            step("t", StepKind::Issue, StepState::Todo, "-"),
+            step("d", StepKind::Chore, StepState::Todo, "-"),
+            step("r", StepKind::Issue, StepState::Review, "-"),
+        ]);
+        assert_eq!(run(&table, &[], &[], 1), ["chore d", "review r", "go"]);
+        // Item 3: with enough slots every line prints in table order.
+        let all = ["start t issue", "chore d", "review r", "go"];
+        assert_eq!(run(&table, &[], &[], 12), all);
+        // Item 4: protocol 1 gives the slot in table order, as version 58.
+        table.protocol = 1;
+        assert_eq!(run(&table, &[], &[], 1), ["start t issue", "chore d", "go"]);
+        assert_eq!(run(&table, &[], &[], 12), all);
+
+        // Item 2: two slots, with a `todo`, a `doing` and a `review` step.
+        let mut table = v2(vec![
+            step("t", StepKind::Issue, StepState::Todo, "-"),
+            step("g", StepKind::Issue, StepState::Doing, "-"),
+            step("r", StepKind::Issue, StepState::Review, "-"),
+        ]);
+        assert_eq!(
+            run(&table, &[], &[], 2),
+            ["start g issue", "review r", "go"]
+        );
+        assert_eq!(run(&table, &[], &[], 1), ["review r", "go"]);
+        let all = ["start t issue", "start g issue", "review r", "go"];
+        assert_eq!(run(&table, &[], &[], 12), all);
+        table.protocol = 1;
+        assert_eq!(
+            run(&table, &[], &[], 2),
+            ["start t issue", "start g issue", "go"]
+        );
+        assert_eq!(run(&table, &[], &[], 12), all);
+
+        // A step that is not ready takes no slot, and `todo` steps keep table
+        // order among themselves.
+        let table = v2(vec![
+            step("t1", StepKind::Issue, StepState::Todo, "-"),
+            step("x", StepKind::Issue, StepState::Todo, "-"),
+            step("r", StepKind::Issue, StepState::Review, "x"),
+            step("t2", StepKind::Issue, StepState::Todo, "-"),
+        ]);
+        assert_eq!(
+            run(&table, &[], &[], 2),
+            ["start t1 issue", "start x issue", "go"]
+        );
+
+        // Within the `review` group and the `doing` group the table's earlier
+        // row takes the slot.
+        let table = v2(vec![
+            step("t", StepKind::Issue, StepState::Todo, "-"),
+            step("r1", StepKind::Issue, StepState::Review, "-"),
+            step("r2", StepKind::Issue, StepState::Review, "-"),
+        ]);
+        assert_eq!(run(&table, &[], &[], 1), ["review r1", "go"]);
+        let table = v2(vec![
+            step("t", StepKind::Issue, StepState::Todo, "-"),
+            step("g1", StepKind::Issue, StepState::Doing, "-"),
+            step("r", StepKind::Issue, StepState::Review, "-"),
+            step("g2", StepKind::Issue, StepState::Doing, "-"),
+        ]);
+        assert_eq!(
+            run(&table, &[], &[], 2),
+            ["start g1 issue", "review r", "go"]
+        );
+
+        // The table version 58 pins: under protocol 2 `review c` and the
+        // `doing` step `a` take the two slots ahead of the `todo` step `b`.
+        let mut table = StateTable::new(vec![
+            step("a", StepKind::Issue, StepState::Doing, "-"),
+            step("b", StepKind::Issue, StepState::Todo, "-"),
+            step("c", StepKind::Issue, StepState::Review, "-"),
+            step("d", StepKind::Chore, StepState::Todo, "-"),
+            step("e", StepKind::Reformat, StepState::Todo, "-"),
+        ]);
+        table.protocol = 2;
+        assert_eq!(
+            run(&table, &[], &["a"], 2),
+            ["review c", "chore d", "reformat e", "go"]
+        );
+        assert_eq!(
+            run(&table, &[], &["d", "e"], 2),
+            ["start a issue", "review c", "go"]
+        );
     }
 
     #[test]

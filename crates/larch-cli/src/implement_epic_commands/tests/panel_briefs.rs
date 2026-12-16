@@ -126,6 +126,7 @@ mod panel_brief_tests {
             &BriefArgs {
                 run: world.run.dir.clone(),
                 step: "s1".to_owned(),
+                work: None,
                 role: call.role.to_owned(),
                 template: references(call.template),
                 why: None,

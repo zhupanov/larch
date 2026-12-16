@@ -1,7 +1,7 @@
 //! Child issue sync (section 18): the pure plan of what to repair, adopt,
 //! and report. The CLI carries it out through the forge.
 
-use super::forge::{Closer, Issue, Resolution};
+use super::forge::{Closer, FailureKind, Issue, Resolution};
 use super::ops::{ChildStatus, shared_status};
 use super::table::{FoundRow, MovedRow, StateTable, StepState};
 use std::collections::BTreeSet;
@@ -74,13 +74,58 @@ pub fn is_closed_early_question(why: &str, issue: &str, step: &str) -> bool {
     .is_some_and(|state| StepState::parse(state).is_some())
 }
 
-/// The comment a sync posts once on the epic for a found issue the forge
-/// refused as a child for its limit of children; the marker line comes first.
+/// Why the forge will not make an issue a child of the epic, so the run
+/// records it once and never tries the add again (#9356).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotChild {
+    /// The epic is at the forge's limit of children.
+    ChildLimit,
+    /// The issue already has another parent.
+    OtherParent,
+}
+
+impl NotChild {
+    /// The refusal of `kind` this is, if any.
+    #[must_use]
+    pub const fn of(kind: FailureKind) -> Option<Self> {
+        match kind {
+            FailureKind::ChildLimit => Some(Self::ChildLimit),
+            FailureKind::OtherParent => Some(Self::OtherParent),
+            _ => None,
+        }
+    }
+
+    /// The words the sync's lines give it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ChildLimit => "child limit",
+            Self::OtherParent => "another parent",
+        }
+    }
+
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::ChildLimit => "the epic is at the forge's limit of children",
+            Self::OtherParent => "the issue already has another parent",
+        }
+    }
+}
+
+/// The comment a sync posts once on the epic for an issue the forge will
+/// not make a child (`why`): a found issue (`found`) or a plan's. The
+/// marker line comes first.
 #[must_use]
-pub fn unadopted_comment(issue: &str) -> String {
+pub fn unadopted_comment(issue: &str, why: NotChild, found: bool) -> String {
+    let what = if found {
+        "Filed during this run"
+    } else {
+        "In the plan"
+    };
     format!(
-        "{}\nFiled during this run and not a child: the epic is at the forge's limit of children. {issue}",
-        unadopted_marker(issue)
+        "{}\n{what} and not a child: {}. {issue}",
+        unadopted_marker(issue),
+        why.reason()
     )
 }
 
@@ -88,6 +133,23 @@ pub fn unadopted_comment(issue: &str) -> String {
 #[must_use]
 pub fn unadopted_marker(issue: &str) -> String {
     format!("<!-- implement-epic:unadopted:{issue} -->")
+}
+
+/// The issue an [`unadopted_comment`]'s `body` marks, and why it is no
+/// child; `None` for a body with no marker line.
+#[must_use]
+pub fn unadopted_mark(body: &str) -> Option<(String, NotChild)> {
+    let issue = body.lines().find_map(|line| {
+        line.strip_prefix("<!-- implement-epic:unadopted:")
+            .and_then(|rest| rest.strip_suffix(" -->"))
+            .filter(|issue| !issue.is_empty())
+    })?;
+    let why = if body.contains(NotChild::OtherParent.reason()) {
+        NotChild::OtherParent
+    } else {
+        NotChild::ChildLimit
+    };
+    Some((issue.to_owned(), why))
 }
 
 impl Child {
@@ -398,5 +460,31 @@ mod tests {
             [("o/r#8".to_owned(), "in-progress".to_owned())]
         );
         assert_eq!(plan.children.line(), "children 6 1 1 2 2 2");
+    }
+
+    #[test]
+    fn an_unadopted_comment_names_its_issue_and_why() {
+        for (why, found) in [
+            (NotChild::ChildLimit, true),
+            (NotChild::ChildLimit, false),
+            (NotChild::OtherParent, false),
+        ] {
+            let body = unadopted_comment("o/r#7", why, found);
+            assert_eq!(
+                body.lines().next(),
+                Some(unadopted_marker("o/r#7").as_str())
+            );
+            assert_eq!(unadopted_mark(&body), Some(("o/r#7".to_owned(), why)));
+        }
+        assert_eq!(
+            unadopted_comment("o/r#7", NotChild::ChildLimit, true),
+            "<!-- implement-epic:unadopted:o/r#7 -->\nFiled during this run and not a child: the epic is at the forge's limit of children. o/r#7"
+        );
+        assert_eq!(unadopted_mark("no marker here"), None);
+        assert_eq!(
+            NotChild::of(FailureKind::OtherParent),
+            Some(NotChild::OtherParent)
+        );
+        assert_eq!(NotChild::of(FailureKind::Rejected), None);
     }
 }

@@ -62,6 +62,7 @@ mod transcripts;
 mod tripwire_v2;
 mod v58_fixtures;
 mod waitlist_v2;
+mod work_outside;
 
 use super::{
     Outcome, Run,

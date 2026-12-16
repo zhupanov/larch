@@ -346,8 +346,12 @@ const GITHUB_RUNNER_MESSAGES: [(&str, &str); 4] = [
 /// infrastructure only when:
 ///
 /// * the job's messages carry one of the runner messages above;
-/// * the job failed in `Set up job`, before any script ran; or
-/// * the job failed in a checkout step before any other step of its own ran.
+/// * the job failed in `Set up job`, before any script ran;
+/// * the job failed in a checkout step before any other step of its own ran;
+///   or
+/// * the job failed building a container action's image (a
+///   `Build <owner>/<action>@<ref>` step, see [`github_action_build`]) before
+///   any step of its own ran, as when Docker Hub refuses the image pull.
 ///
 /// Everything else, including a `timed_out` job (a hang can be the code's),
 /// is a real failure.
@@ -370,8 +374,27 @@ pub fn github_infra(
     if step == "set up job" {
         return Some("system-failure");
     }
+    if ran_own_step_before {
+        return None;
+    }
+    if github_action_build(&step) {
+        return Some("action-image");
+    }
     let checkout = step.contains("actions/checkout") || step.starts_with("checkout");
-    (checkout && !ran_own_step_before).then_some("source-fetch")
+    checkout.then_some("source-fetch")
+}
+
+/// Whether a GitHub Actions step is the one GitHub adds to build a container
+/// action's image before the job's own steps: `Build <owner>/<action>@<ref>`,
+/// the action reference one word holding `/` and `@`.
+#[must_use]
+pub fn github_action_build(step: &str) -> bool {
+    step.trim()
+        .to_ascii_lowercase()
+        .strip_prefix("build ")
+        .is_some_and(|action| {
+            !action.contains(char::is_whitespace) && action.contains('/') && action.contains('@')
+        })
 }
 
 /// Whether a GitLab `script_failure` trace shows the source fetch failed
@@ -605,8 +628,9 @@ pub fn gitlab_default_retryable(reason: &str, trace: Option<&str>) -> bool {
 ///
 /// Stricter than [`github_infra`], since a runner lost mid-job may have run a
 /// publishing step. Only a job not acquired by a runner, one failed in
-/// `Set up job`, or one failed in a checkout step before any step of its own
-/// qualifies; a `timed_out` job never does.
+/// `Set up job`, or one failed in a checkout step or a container action's
+/// image build before any step of its own qualifies; a `timed_out` job never
+/// does.
 #[must_use]
 pub fn github_default_infra(
     failed_step: Option<&str>,
@@ -1284,6 +1308,18 @@ mod tests {
         );
         assert_eq!(github_infra(Some("Checkout"), true, &[]), None);
         assert_eq!(github_infra(Some("Run tests"), true, &[]), None);
+        let build =
+            "Build EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa";
+        assert_eq!(github_infra(Some(build), false, &[]), Some("action-image"));
+        assert_eq!(
+            github_infra(Some(build), true, &[]),
+            None,
+            "an image build after a step of its own is the code's"
+        );
+        assert_eq!(github_infra(Some("Build release"), false, &[]), None);
+        assert_eq!(github_infra(Some("Build"), false, &[]), None);
+        assert!(github_action_build("build owner/repo/path@v1"));
+        assert!(!github_action_build("Build docs @ site/x"));
         assert_eq!(
             github_infra(
                 None,
@@ -1507,6 +1543,14 @@ mod tests {
         );
         assert_eq!(
             github_default_infra(Some("Set up job"), false, &[], true),
+            None
+        );
+        assert_eq!(
+            github_default_infra(Some("Build o/a@v1"), false, &[], false),
+            Some("action-image")
+        );
+        assert_eq!(
+            github_default_infra(Some("Build o/a@v1"), true, &[], false),
             None
         );
     }
