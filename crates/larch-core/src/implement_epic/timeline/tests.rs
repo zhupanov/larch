@@ -255,6 +255,10 @@ mod timeline_tests {
         "landing: gives up the lock of acme/widgets as driver, asked 2026-12-14T10:00:00Z, process 41, after 9s: stopped by TERM".to_owned(),
         "landing: gives up the lock of acme/widgets as owner, asked 2026-12-14T10:00:00Z, process 41, after 9s: exit 2".to_owned(),
         "landing: takes over the lock of acme/widgets from s3 of acme/widgets#9, whose process 77 is gone".to_owned(),
+        "landing: waits for the lock of acme/widgets, held by s3 of acme/widgets#9, behind the ticket of s5 of acme/widgets#9".to_owned(),
+        "landing: still waits for the lock of acme/widgets, held by s3 of g&1, behind the ticket of s5 of g&1, after 600s".to_owned(),
+        "landing: passes over the ticket of s5 of acme/widgets#9 for the lock of acme/widgets, whose process 78 is gone".to_owned(),
+        "landing: finds its ticket for the lock of acme/widgets gone, and takes another".to_owned(),
         "landing: ends conflict acme/widgets!12: main moved under the landing".to_owned(),
     ] {
         round_trip("note", &text);

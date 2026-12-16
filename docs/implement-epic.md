@@ -954,10 +954,12 @@ A step's `log.md` (and the run's own) is the only record of what happened inside
 | a context reading | `context <go-on\|fixer\|hand-back> <tokens> <requests>: <description>` | `context` with a run and a step |
 | a successor's reason | `own <n>: <reason>`, `<n>` the new owner's number, `<reason>` starting with `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other` | `brief` when given a `--why` |
 | a lock request | `landing: asks for the lock of <project> as <owner\|reformat\|driver>, asked <time>, process <pid>` | `land` |
-| a lock wait | `landing: waits for the lock of <project>, held by <step> of <epic>`, and every 300 s `landing: still waits for the lock of <project>, held by <step> of <epic>, after <n>s` | `land` |
+| a lock wait | `landing: waits for the lock of <project>, held by <step> of <epic>[, behind the ticket of <step> of <epic>]`, and every 300 s `landing: still waits for the lock of <project>, held by <step> of <epic>[, behind the ticket of <step> of <epic>], after <n>s` | `land` |
 | a lock taken | `landing: takes the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s` | `land` |
 | a lock given up | `landing: gives up the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s: <stopped by HUP\|INT\|TERM or exit <status>>` | `land` |
 | a lock taken over | `landing: takes over the lock of <project> from <step> of <epic>, whose process <pid> is gone` | `land` |
+| a dead ticket passed over | `landing: passes over the ticket of <step> of <epic> for the lock of <project>, whose process <pid> is gone` | `land` |
+| its own ticket gone | `landing: finds its ticket for the lock of <project> gone, and takes another` | `land` |
 | a conflict | `landing: ends conflict <PR>: <why>` | `land` |
 | a rows merge | `rows: clean; merged <paths or ->` or `rows: conflicts <paths>; merged <paths or ->` | `rows` |
 | a review round's record | `findings <n>: <item> <reviewers> <fix\|drop> <severity> <how>[; …]`, or for a clean review `findings <n>: none <reviewers>` | `check-worker --kind compiled` |

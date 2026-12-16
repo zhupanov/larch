@@ -281,10 +281,12 @@ async fn acquire(
                 Some(holder) if !waits_noted => Some(LandingNote::Waits {
                     project: project.to_owned(),
                     holder,
+                    behind: None,
                 }),
                 Some(holder) if note_due => Some(LandingNote::StillWaits {
                     project: project.to_owned(),
                     holder,
+                    behind: None,
                     seconds: u64::try_from(pace.now() - start).unwrap_or(0),
                 }),
                 _ => None,

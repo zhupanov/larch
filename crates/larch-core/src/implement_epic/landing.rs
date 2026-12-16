@@ -419,6 +419,69 @@ pub fn lock_pid(line: &str) -> Option<u32> {
     line.split_whitespace().next()?.parse().ok()
 }
 
+/// The queue directory beside a lock: `<host>_<repo>.tickets`.
+#[must_use]
+pub fn tickets_name(host: &str, repo: &str) -> String {
+    format!("{host}_{}.tickets", repo.replace('/', "_"))
+}
+
+/// A landing's place in a project's queue: the epoch second of its request
+/// and its process.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Ticket {
+    pub asked: u64,
+    pub pid: u32,
+}
+
+impl Ticket {
+    /// The ticket's file name, `<asked>.<pid>`.
+    #[must_use]
+    pub fn name(self) -> String {
+        format!("{}.{}", self.asked, self.pid)
+    }
+
+    /// The ticket a file name `<asked>.<pid>` names; `None` for any other
+    /// file, such as a ticket still being written.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        let (asked, pid) = name.split_once('.')?;
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        if !digits(asked) || !digits(pid) {
+            return None;
+        }
+        Some(Self {
+            asked: asked.parse().ok()?,
+            pid: pid.parse().ok()?,
+        })
+    }
+}
+
+/// A ticket's line: `<pid>\t<step> of <epic>\t<run dir>\t<step>`.
+#[must_use]
+pub fn ticket_line(pid: u32, step: &str, epic: &str, run: &str) -> String {
+    format!("{pid}\t{step} of {epic}\t{run}\t{step}\n")
+}
+
+/// The `<step> of <epic>` a ticket's line names.
+#[must_use]
+pub fn ticket_holder(line: &str) -> Option<&str> {
+    line.split('\t').nth(1).filter(|holder| !holder.is_empty())
+}
+
+/// The tickets that come before `own`, in queue order: by asking second,
+/// then by process. Two landings that asked in one second asked at once, so
+/// either order is fair.
+#[must_use]
+pub fn ahead(tickets: &[Ticket], own: Ticket) -> Vec<Ticket> {
+    let mut before: Vec<Ticket> = tickets
+        .iter()
+        .copied()
+        .filter(|ticket| *ticket < own)
+        .collect();
+    before.sort_unstable();
+    before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,6 +740,31 @@ mod tests {
             branch_protection_blocks().why,
             "branch protection blocks the merge"
         );
+    }
+
+    #[test]
+    fn tickets_order_by_second_then_process() {
+        let own = Ticket { asked: 100, pid: 50 };
+        assert_eq!(own.name(), "100.50");
+        assert_eq!(Ticket::parse("100.50"), Some(own));
+        for name in ["100", ".50", "100.", "100.5x", "tmp.100.50", "+1.2"] {
+            assert_eq!(Ticket::parse(name), None, "{name}");
+        }
+        let tickets = [
+            Ticket { asked: 101, pid: 1 },
+            Ticket { asked: 100, pid: 60 },
+            own,
+            Ticket { asked: 100, pid: 40 },
+            Ticket { asked: 99, pid: 70 },
+        ];
+        assert_eq!(
+            ahead(&tickets, own),
+            [Ticket { asked: 99, pid: 70 }, Ticket { asked: 100, pid: 40 }]
+        );
+        assert_eq!(tickets_name("github.com", "acme/widgets"), "github.com_acme_widgets.tickets");
+        let line = ticket_line(50, "s3", "acme/widgets#9", "/runs/r1");
+        assert_eq!(line, "50\ts3 of acme/widgets#9\t/runs/r1\ts3\n");
+        assert_eq!(ticket_holder(&line), Some("s3 of acme/widgets#9"));
     }
 
     #[test]
