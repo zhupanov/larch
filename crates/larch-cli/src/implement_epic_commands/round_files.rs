@@ -378,6 +378,14 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
     if !rounds::is_round_file_name(&args.file) {
         return Err(format!("`{}` is not a round file name", args.file));
     }
+    if rounds::is_codex_total(&args.file) {
+        return with_forge(&run.epic(), async |forge, _| {
+            let what = args.what.as_deref();
+            let there = post_total(forge, &args.step, &dir, (pr, &args.file), what).await?;
+            let word = if there { "there" } else { "posted" };
+            Ok(Outcome::ok(vec![format!("{word} {pr} {}", args.file)]))
+        });
+    }
     let content = read_file(&dir.join(&args.file))?;
     let what = args
         .what
@@ -385,26 +393,46 @@ pub fn round_post(args: &RoundPostArgs) -> Verb {
         .unwrap_or_else(|| rounds::describe(&args.file));
     let body = rounds::compose_protocol_two_comment(&args.step, &args.file, &what, &content)?;
     with_forge(&run.epic(), async |forge, _| {
-        if rounds::is_codex_total(&args.file) {
-            let account = run_account(forge).await?;
-            let there = comments_of(forge, &[pr.to_owned()])
-                .await?
-                .iter()
-                .any(|comment| {
-                    comment.author == account
-                        && rounds::parse_comment(&args.step, &comment.body)
-                            == Some((args.file.clone(), content.clone()))
-                });
-            if there {
-                return Ok(Outcome::ok(vec![format!("there {pr} {}", args.file)]));
-            }
-        }
         forge
             .post_comment(pr, &body)
             .await
             .map_err(|error| error.to_string())?;
         Ok(Outcome::ok(vec![format!("posted {pr} {}", args.file)]))
     })
+}
+
+/// Post a Codex total `file` of the step directory on `pr`, once, saying
+/// what it is with `what` (else from its name): `true` when the run's
+/// account posted the same text of it there already, nothing posted.
+///
+/// # Errors
+/// A file that cannot be read, a forge read or post that fails.
+pub(super) async fn post_total(
+    forge: &dyn RunForge,
+    step: &str,
+    dir: &Path,
+    (pr, file): (&str, &str),
+    what: Option<&str>,
+) -> Result<bool, String> {
+    let content = read_file(&dir.join(file))?;
+    let what = what.map_or_else(|| rounds::describe(file), str::to_owned);
+    let body = rounds::compose_protocol_two_comment(step, file, &what, &content)?;
+    let account = run_account(forge).await?;
+    let there = comments_of(forge, &[pr.to_owned()])
+        .await?
+        .iter()
+        .any(|comment| {
+            comment.author == account
+                && rounds::parse_comment(step, &comment.body)
+                    == Some((file.to_owned(), content.clone()))
+        });
+    if !there {
+        forge
+            .post_comment(pr, &body)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(there)
 }
 
 /// `round-fetch`: version 58's under protocol 1; under protocol 2 read every

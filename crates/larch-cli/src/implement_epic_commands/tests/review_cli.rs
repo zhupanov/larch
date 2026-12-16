@@ -7,31 +7,37 @@ mod review_cli_tests {
     use crate::{
         gitlab_service::with_test_gitlab,
         implement_epic_commands::{
-            Outcome, ReviewCliArgs, Run,
+            Outcome, ReviewCliArgs, RoundFetchArgs, Run,
             binding::set_test_forge,
             bindings::set_test_var,
             clone::clone_step,
-            review_cli::{CallSetup, review_cli, review_cli_verb},
+            review_cli::{
+                CallSetup, INTERRUPTED_COUNTS, review_cli, review_cli_resuming, review_cli_verb,
+            },
+            round_files::round_fetch,
         },
     };
     use larch_adapters::forge::GitLabOrigin;
     use larch_core::{
-        ChildEnvironment,
+        ChildEnvironment, VendorSessionHandle,
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
+            cost::cli::{total_file_name, total_line},
             forge::{ChangeState, Comment, FailureKind, ForgeKind},
-            panel_pins::PanelPins,
+            panel_pins::{PanelPins, Role},
             rounds,
             settings::cli_limits,
             staging::{MERGED_LINE, prompt},
             table::{StateTable, Step, StepKind},
         },
+        reviewer_panel::PanelUsage,
     };
     use larch_test_support::{
         GitFixture, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub, StubRequest,
     };
     use serde_json::{Value, json};
     use std::{
+        collections::BTreeMap,
         ffi::OsString,
         fs,
         os::unix::fs::PermissionsExt,
@@ -237,7 +243,8 @@ mod review_cli_tests {
         /// answers `<record>.answer`, else an answer in form for its role
         /// made from what was staged: a review with no finding, a check
         /// settling every finding, a vote keeping every item. It writes a
-        /// line of its own to its error output.
+        /// line of its own to its error output, then its thread and the
+        /// events of `<record>.usage`, else one turn's.
         fn fake_codex(&self) {
             fs::create_dir_all(&self.bin).expect("bin");
             let script = r#"#!/bin/sh
@@ -267,7 +274,9 @@ esac
 printf '<<<IMPLEMENT-EPIC-ANSWER\nheads: %s\n%s\nIMPLEMENT-EPIC-ANSWER>>>\n' "$(paste -sd, "$stage/heads")" "$body" > "$out"
 fi
 echo '{"type":"thread.started","thread_id":"THREAD"}'
+if [ -f 'RECORD.usage' ]; then cat 'RECORD.usage'; else
 echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}'
+fi
 "#
             .replace("RECORD", &self.record.display().to_string())
             .replace("THREAD", THREAD);
@@ -1563,17 +1572,19 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let mut args = setup.args(&clone, "review", "1");
             args.post = Some(pr.clone());
             let outcome = setup.outcome(&args);
+            let total = one_turn_total("review", "1", 1);
             assert_eq!(
                 outcome.lines[2..],
                 [
-                    "posted findings-1-codex.md",
-                    "same findings-1-codex.md",
-                    "wrote findings-1-codex.md"
+                    format!("posted {total}"),
+                    "posted findings-1-codex.md".to_owned(),
+                    "same findings-1-codex.md".to_owned(),
+                    "wrote findings-1-codex.md".to_owned()
                 ]
             );
             let local = read(&setup.dir(), "findings-1-codex.md");
-            assert_eq!(setup.bodies(&pr).len(), 1);
-            assert!(setup.bodies(&pr)[0].contains(&local));
+            assert_eq!(setup.bodies(&pr).len(), 2, "the Codex total, then the file");
+            assert!(setup.bodies(&pr)[1].contains(&local));
 
             let mut cursor = ReviewCliArgs {
                 cli: Some("cursor".to_owned()),
@@ -1686,6 +1697,463 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 last(&outcome).starts_with("failed ") && last(&outcome).contains("no heads line"),
                 "{:?}",
                 outcome.lines
+            );
+        }
+    }
+
+    // CLI calls in the costs (#9183).
+
+    const OPUS_SESSION: &str = "7d0c2f1e-5b4a-4c3d-9e8f-0a1b2c3d4e5f";
+
+    /// The fake Codex's one turn: input 6 (10 less 4 cached), 4 read, 3 out.
+    const ONE_TURN: PanelUsage = PanelUsage {
+        input: 6,
+        cache_read: 4,
+        cache_write: 0,
+        cache_write_1h: 0,
+        output: 3,
+        reasoning: 0,
+    };
+
+    /// A thread's total file of a Codex call.
+    fn total_name(role: &str, round: &str, attempt: u8, total: &PanelUsage) -> String {
+        let role = Role::parse(role).expect("role");
+        total_file_name(role, round, attempt, None, &total_line(THREAD, total))
+    }
+
+    /// The total file of a fresh Codex call of the fake's one turn.
+    fn one_turn_total(role: &str, round: &str, attempt: u8) -> String {
+        total_name(role, round, attempt, &ONE_TURN)
+    }
+
+    /// A Codex `turn.completed` event of `input` tokens, `cached` of them
+    /// read from the cache, and `output`.
+    fn turn(input: u64, cached: u64, output: u64) -> String {
+        format!(
+            "{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":{input},\"cached_input_tokens\":{cached},\"output_tokens\":{output}}}}}\n"
+        )
+    }
+
+    /// A stop that arrives once `path` exists, looked for every 10 ms.
+    async fn stop_when(path: PathBuf) {
+        std::future::poll_fn(move |context| {
+            if path.exists() {
+                return std::task::Poll::Ready(());
+            }
+            let waker = context.waker().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                waker.wake();
+            });
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+
+    impl Setup {
+        /// The fake Codex's events after its thread: `events`.
+        fn usage(&self, events: &str) {
+            fs::write(self.record.with_extension("usage"), events).expect("usage");
+        }
+
+        /// A fake Claude whose result answers `text` between the markers,
+        /// with 30 cache writes, 20 of them for an hour.
+        fn fake_claude(&self, text: &str) {
+            let result = json!({"type": "result", "subtype": "success", "is_error": false,
+                "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"),
+                "session_id": OPUS_SESSION,
+                "usage": {"input_tokens": 5, "cache_read_input_tokens": 7,
+                    "cache_creation_input_tokens": 30,
+                    "cache_creation": {"ephemeral_1h_input_tokens": 20}, "output_tokens": 4}});
+            let json = self.record.with_extension("claude.json");
+            fs::write(&json, result.to_string()).expect("claude answer");
+            let script = format!("#!/bin/sh\ncat > /dev/null\ncat '{}'\n", json.display());
+            let path = self.bin.join("claude");
+            fs::write(&path, script).expect("fake claude");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+
+        /// The call's outcome in `run`, resuming `resume`, stopped by `stop`.
+        fn outcome_in(
+            &self,
+            run: &Run,
+            args: &ReviewCliArgs,
+            resume: Option<&VendorSessionHandle>,
+            stop: impl std::future::Future<Output = ()> + Send,
+        ) -> Result<Outcome, String> {
+            let limits = cli_limits(|_| None).expect("limits");
+            let path = format!("{}:/usr/bin:/bin", self.bin.display());
+            let environment = [(ChildEnvironment::Path, OsString::from(path))];
+            let pins = PanelPins::shipped().expect("pins");
+            let setup = CallSetup {
+                pins: &pins,
+                limits: &limits,
+                environment: &environment,
+                codex_env_key: false,
+            };
+            block_on(review_cli_resuming(
+                self.world.dyn_forge(),
+                run,
+                args,
+                &setup,
+                resume,
+                stop,
+            ))
+        }
+
+        /// The usage rows of `dir`, each by column name.
+        fn rows_of(dir: &Path) -> Vec<BTreeMap<String, String>> {
+            let text = fs::read_to_string(dir.join("cli-usage.tsv")).unwrap_or_default();
+            let mut lines = text.lines();
+            let header: Vec<&str> = lines
+                .next()
+                .map_or_default(|line| line.split('\t').collect());
+            lines
+                .map(|line| {
+                    header
+                        .iter()
+                        .zip(line.split('\t'))
+                        .map(|(name, cell)| ((*name).to_owned(), cell.to_owned()))
+                        .collect()
+                })
+                .collect()
+        }
+
+        /// The step's usage rows, each by column name.
+        fn rows(&self) -> Vec<BTreeMap<String, String>> {
+            Self::rows_of(&self.dir())
+        }
+
+        /// Another run of the epic on the same forge, a successor session's,
+        /// with the same steps and no file of run A.
+        fn successor(&self, name: &str) -> Run {
+            let dir = self.world.scratch().join(name);
+            fs::create_dir_all(dir.join("steps")).expect("run b");
+            let run = Run { dir };
+            for name in ["epic", "protocol"] {
+                run.write(name, &self.run.read(name)).expect("copied");
+            }
+            run.write("session", "2 20260102T000000Z\n")
+                .expect("session");
+            run.save_table(&self.run.table().expect("table"))
+                .expect("table");
+            run
+        }
+
+        /// Fetch the step's round files of the first PR into `run`.
+        fn fetch_into(&self, run: &Run) -> Vec<String> {
+            let outcome = round_fetch(&RoundFetchArgs {
+                run: run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: vec![self.prs[0].clone()],
+            })
+            .expect("fetch");
+            outcome.lines
+        }
+    }
+
+    /// The tokens of a row: input, cache read, cache write, output, 1-hour
+    /// writes.
+    fn tokens(row: &BTreeMap<String, String>) -> [&str; 5] {
+        [
+            "input",
+            "cache_read",
+            "cache_write",
+            "output",
+            "cache_write_1h",
+        ]
+        .map(|name| row[name].as_str())
+    }
+
+    /// #9183 acceptance 1: a review by Codex, Cursor and Opus leaves three
+    /// `ok` rows with the transport's tokens, Opus's 1-hour writes apart,
+    /// billed by subscription, subscription and metered; Codex keeps its
+    /// thread's total.
+    #[test]
+    fn a_review_by_the_panel_leaves_a_row_per_call() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let review = setup.args(&clone, "review", "1");
+            assert_eq!(last(&setup.outcome(&review)), "wrote findings-1-codex.md");
+            let none = format!(
+                "{}\nresult: none\nblocking: 0   not blocking: 0",
+                setup.heads_line()
+            );
+            setup.fake_cursor(&none);
+            setup.fake_claude(&none);
+            for cli in ["cursor", "opus"] {
+                let outcome = setup.outcome(&ReviewCliArgs {
+                    cli: Some(cli.to_owned()),
+                    ..setup.args(&clone, "review", "1")
+                });
+                assert_eq!(
+                    last(&outcome),
+                    format!("wrote findings-1-{cli}.md"),
+                    "{:?}",
+                    outcome.lines
+                );
+            }
+            let rows = setup.rows();
+            let seen: Vec<[&str; 4]> = rows
+                .iter()
+                .map(|row| {
+                    ["reviewer", "status", "billing", "model"].map(|name| row[name].as_str())
+                })
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    ["codex", "ok", "subscription", "gpt-6.3-astra"],
+                    ["cursor", "ok", "subscription", "composer-2.5"],
+                    ["opus", "ok", "metered", "claude-opus-5-5"],
+                ]
+            );
+            assert_eq!(tokens(&rows[0]), ["6", "4", "0", "3", "0"]);
+            assert_eq!(tokens(&rows[2]), ["5", "7", "30", "4", "20"]);
+            let total = one_turn_total("review", "1", 1);
+            assert_eq!(
+                read(&setup.dir(), &total),
+                format!("{}\n", total_line(THREAD, &ONE_TURN))
+            );
+        }
+    }
+
+    /// #9183 acceptance 2: a failed call and its retry leave two rows.
+    #[test]
+    fn a_failed_call_and_its_retry_leave_two_rows() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            setup.answer("no heads\nblocking: 0   not blocking: 0");
+            let outcome = setup.outcome(&setup.args(&clone, "review", "1"));
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            fs::remove_file(setup.record.with_extension("answer")).expect("answer");
+            let retry = ReviewCliArgs {
+                attempt: Some("2".to_owned()),
+                ..setup.args(&clone, "review", "1")
+            };
+            assert_eq!(last(&setup.outcome(&retry)), "wrote findings-1-codex.md");
+            let rows: Vec<[String; 2]> = setup
+                .rows()
+                .iter()
+                .map(|row| [row["attempt"].clone(), row["status"].clone()])
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    ["1".to_owned(), "failed".to_owned()],
+                    ["2".to_owned(), "ok".to_owned()]
+                ]
+            );
+            assert!(setup.dir().join(one_turn_total("review", "1", 1)).is_file());
+            assert!(setup.dir().join(one_turn_total("review", "1", 2)).is_file());
+        }
+    }
+
+    /// #9183 acceptance 3: a call stopped while its CLI runs, after one
+    /// Codex turn, leaves one `stopped` row with that turn's tokens and
+    /// exits 143.
+    #[test]
+    fn a_call_stopped_while_its_cli_runs_still_gets_its_row() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(setup.prs[0].clone());
+            let turned = setup.world.scratch().join("turned");
+            setup.hook(&format!(
+                "echo '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}'\necho '{}'\n: > '{}'\nsleep 30\n",
+                turn(10, 4, 3).trim_end(),
+                turned.display()
+            ));
+            let outcome = setup
+                .outcome_in(&setup.run, &args, None, stop_when(turned))
+                .expect("a call");
+            assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
+            assert_eq!(last(&outcome), "stopped");
+            let rows = setup.rows();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0]["status"], "stopped");
+            assert_eq!(tokens(&rows[0]), ["6", "4", "0", "3", "0"]);
+            let total = one_turn_total("review", "1", 1);
+            assert!(
+                outcome.lines.contains(&format!("posted {total}")),
+                "the total is posted after the row: {:?}",
+                outcome.lines
+            );
+            assert!(!setup.dir().join("findings-1-codex.md").exists());
+        }
+    }
+
+    /// #9183 acceptance 3: a stop that arrives while the row is written is
+    /// taken after the row, once; a count cut short by a signal is made
+    /// again, once.
+    #[test]
+    fn a_stop_or_a_signal_at_the_row_leaves_one_row() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            let answer = stage(&clone, "review-review-1-codex-1.out").join("answer.md");
+            let outcome = setup
+                .outcome_in(&setup.run, &args, None, stop_when(answer))
+                .expect("a call");
+            assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
+            assert_eq!(last(&outcome), "stopped");
+            assert_eq!(setup.statuses(), ["ok"]);
+            assert!(setup.dir().join("findings-1-codex.md").is_file());
+
+            INTERRUPTED_COUNTS.with(|left| left.set(1));
+            let outcome = setup.outcome(&setup.args(&clone, "review", "2"));
+            INTERRUPTED_COUNTS.with(|left| left.set(0));
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-2-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(setup.statuses(), ["ok", "ok"]);
+        }
+    }
+
+    /// #9183 acceptance 4: a call in run A keeps and posts its thread's
+    /// total; a successor in run B fetches it, and its resumed call counts
+    /// only its own tokens. Two calls of one round and attempt keep two
+    /// files and two comments, both fetched, and a third call counts its
+    /// own tokens past the higher.
+    #[test]
+    fn a_codex_thread_is_counted_once_across_runs() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            let outcome = setup.outcome(&args);
+            let first = one_turn_total("review", "1", 1);
+            assert!(
+                outcome.lines.contains(&format!("posted {first}")),
+                "{:?}",
+                outcome.lines
+            );
+
+            let run_b = setup.successor("run-b");
+            let fetched = setup.fetch_into(&run_b);
+            assert!(fetched.contains(&format!("fetched {first}")), "{fetched:?}");
+            let thread = VendorSessionHandle::create("codex", THREAD).expect("thread");
+            // The thread's running total: run A's turn, then 10 in, 5 read
+            // and 4 out of its own.
+            setup.usage(&turn(25, 9, 7));
+            let mut check = setup.args(&clone, "check", "2");
+            check.findings = Some(setup.findings("## 1. blocking: one\n"));
+            check.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            check.post = Some(pr.clone());
+            let outcome = setup
+                .outcome_in(&run_b, &check, Some(&thread), std::future::pending())
+                .expect("a resumed call");
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-2-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            let b_dir = run_b.step_dir("s1").expect("step");
+            let rows = Setup::rows_of(&b_dir);
+            assert_eq!(tokens(&rows[0]), ["10", "5", "0", "4", "0"]);
+            let total = PanelUsage {
+                input: 16,
+                cache_read: 9,
+                output: 7,
+                ..PanelUsage::default()
+            };
+            let second = total_name("check", "2", 1, &total);
+            assert!(
+                outcome.lines.contains(&format!("posted {second}")),
+                "{:?}",
+                outcome.lines
+            );
+
+            // A call of the same round and attempt again, with a higher
+            // total: a second file and a second comment.
+            fs::remove_file(b_dir.join("findings-2-codex.md")).expect("again");
+            setup.usage(&turn(31, 9, 9));
+            let outcome = setup
+                .outcome_in(&run_b, &check, Some(&thread), std::future::pending())
+                .expect("a call repeated");
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-2-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            let higher = PanelUsage {
+                input: 22,
+                cache_read: 9,
+                output: 9,
+                ..PanelUsage::default()
+            };
+            let repeated = total_name("check", "2", 1, &higher);
+            assert_ne!(repeated, second);
+            let totals = setup
+                .bodies(&pr)
+                .iter()
+                .filter(|body| body.contains("<!-- implement-epic:s1:usage-check-2-codex-1-"))
+                .count();
+            assert_eq!(totals, 2, "two comments of one round and attempt");
+
+            // Run C fetches both and counts a third call past the higher.
+            let run_c = setup.successor("run-c");
+            let fetched = setup.fetch_into(&run_c);
+            for name in [&second, &repeated] {
+                assert!(fetched.contains(&format!("fetched {name}")), "{fetched:?}");
+            }
+            setup.usage(&turn(33, 10, 10));
+            let outcome = setup
+                .outcome_in(
+                    &run_c,
+                    &setup.args(&clone, "review", "3"),
+                    Some(&thread),
+                    std::future::pending(),
+                )
+                .expect("a third call");
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-3-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            let rows = Setup::rows_of(&run_c.step_dir("s1").expect("step"));
+            assert_eq!(tokens(&rows[0]), ["1", "1", "0", "1", "0"]);
+        }
+    }
+
+    /// #9183 acceptance 4: a total that can't be written ends the call with
+    /// exit 1, no row and no answer.
+    #[test]
+    fn a_total_that_cannot_be_written_fails_the_call() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            fs::create_dir_all(setup.dir().join(one_turn_total("review", "1", 1)))
+                .expect("a directory at the total's path");
+            let why = setup
+                .outcome_in(
+                    &setup.run,
+                    &setup.args(&clone, "review", "1"),
+                    None,
+                    std::future::pending(),
+                )
+                .expect_err("exit 1");
+            assert!(
+                why.starts_with("the Codex total usage-review-1-codex-1-"),
+                "{why}"
+            );
+            assert!(why.contains("is no regular file"), "{why}");
+            assert!(setup.rows().is_empty(), "no row");
+            assert!(
+                !setup.dir().join("findings-1-codex.md").exists(),
+                "no answer"
             );
         }
     }

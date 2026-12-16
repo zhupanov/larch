@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 pub const STALL_SESSIONS: usize = 3;
 
 /// The cost roles, in report order.
-pub const ROLE_ORDER: [&str; 9] = [
+pub const ROLE_ORDER: [&str; 10] = [
     "loop driver",
     "session agent",
     "owner",
@@ -21,6 +21,7 @@ pub const ROLE_ORDER: [&str; 9] = [
     "reviewer",
     "fixer",
     "checker",
+    "panel call",
     "skill step",
     "other",
 ];
@@ -137,11 +138,15 @@ pub fn ending(
     }
 }
 
-/// The report role of an agent row.
+/// The report role of an agent row: a panel CLI call's `review-<cli>`,
+/// `discuss-<cli>` or `check-<cli>` row (#9183) is a `panel call`.
 #[must_use]
 pub fn role_of(session_key: &str, key: &str, role: &str) -> &'static str {
     if key == session_key {
         return "loop driver";
+    }
+    if crate::implement_epic::cost::cli::is_cli_role(role) {
+        return "panel call";
     }
     match role.strip_suffix("/sub").unwrap_or(role) {
         "session" => "session agent",

@@ -24,8 +24,8 @@ pub mod report;
 use super::blocks::{COMMENT_NAMES, parse_comment, parse_marker};
 use super::cost::{
     AGENTS_HEADER, AGENTS_TABLE, CHECKPOINTS_TABLE, DRAINS_TABLE, ROWS_HEADER, SESSION_TABLE,
-    TripLine, parse_context_line, parse_dollars4, parse_prices_read_line, parse_recorded_late_line,
-    parse_transcript_line, parse_trip_line,
+    TripLine, cli::KEY_PREFIX, parse_context_line, parse_dollars4, parse_prices_read_line,
+    parse_recorded_late_line, parse_transcript_line, parse_trip_line,
 };
 use super::forge::Comment;
 use super::table::one_line;
@@ -252,7 +252,9 @@ pub fn parse_anomalies(text: &str) -> (Vec<Anomaly>, Vec<String>) {
 /// `table agents`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CostRow {
-    /// `<session key>` for the loop driver, `<session key>.<n>` for the session's agents.
+    /// `<session key>` for the loop driver, `<session key>.<n>` for the
+    /// session's agents, `cli:<step>:<role>:<round>:<reviewer>:<attempt>:<status>`
+    /// for a panel CLI call (#9183).
     pub key: String,
     pub item: String,
     pub role: String,
@@ -388,6 +390,9 @@ const NUMBERS: [&str; 16] = [
     "past_250k",
 ];
 
+/// The context bands, which a panel CLI call's `cli:` row leaves `-` (#9183).
+const BANDS: [&str; 4] = ["to_150k", "to_200k", "to_250k", "past_250k"];
+
 /// Read one row against `header`'s columns. Version 58's rows (`old`) carry
 /// their cost in cents; protocol 2's in dollars to 4 places.
 fn parse_row(header: &[&str], line: &str, old: bool) -> Option<CostRow> {
@@ -399,8 +404,13 @@ fn parse_row(header: &[&str], line: &str, old: bool) -> Option<CostRow> {
         .split('\t')
         .map(|name| (name.to_owned(), "-".to_owned()))
         .collect();
+    let cli = header
+        .iter()
+        .zip(&cells)
+        .any(|(name, cell)| *name == "key" && cell.starts_with(KEY_PREFIX));
     for (name, cell) in header.iter().zip(&cells) {
-        if NUMBERS.contains(name) {
+        let unbanded = cli && BANDS.contains(name) && *cell == "-";
+        if NUMBERS.contains(name) && !unbanded {
             cell.parse::<u64>().ok()?;
         }
         columns.insert((*name).to_owned(), (*cell).to_owned());

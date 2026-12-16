@@ -8,7 +8,7 @@ use super::{
     bindings::read_binding,
     checkpoint::write_comments,
     loop_driver::{LoopRow, recorded_late},
-    watching::{agent_files, check_transcript, price_table, session_dir_of},
+    watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of},
 };
 use larch_core::implement_epic::{
     audit::{Costs, gather, is_session_key, parse_costs},
@@ -236,13 +236,21 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         Ok(rows) => rows,
         Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
     };
-    let rows = session_rows(&all, args.session);
+    let mut rows = session_rows(&all, args.session);
     if rows.is_empty() {
         return Err(format!(
             "no agent described `session {}` in {}",
             args.session,
             transcript.display()
         ));
+    }
+    // Protocol 2's panel CLI calls of the run's steps, as a checkpoint
+    // prices them (#9183).
+    if let Some(run) = run.as_ref().filter(|run| run.protocol() == Ok(2)) {
+        match cli_costs(run, &pricing) {
+            Ok(cli) => rows.extend(cli),
+            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+        }
     }
     let transcript_id = transcript
         .file_name()

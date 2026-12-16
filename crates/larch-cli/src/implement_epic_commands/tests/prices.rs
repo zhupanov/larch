@@ -15,7 +15,7 @@ mod prices_tests {
     use larch_core::implement_epic::{
         blocks,
         cost::{
-            AGENTS_HEADER, CHECKPOINTS_HEADER, ROWS_HEADER, SESSION_HEADER, parse_drain,
+            AGENTS_HEADER, CHECKPOINTS_HEADER, ROWS_HEADER, SESSION_HEADER, cli, parse_drain,
             prices::Billing,
         },
         forge::ForgeKind,
@@ -448,5 +448,142 @@ mod prices_tests {
         })
         .expect_err("missing file");
         assert!(refused.starts_with(&format!("{missing}: ")), "{refused}");
+    }
+
+    // The panel's CLI calls in the costs (#9183).
+
+    /// Step `s1`'s usage rows: a Codex review on its subscription and an
+    /// Opus check of a million tokens each kind, a quarter of its writes
+    /// for an hour.
+    fn usage_rows(world: &World, codex_billing: &str) {
+        let at = "2026-01-01T00:02:00Z";
+        let usage = format!(
+            "{}\ns1\treview\t1\tcodex\t1\tgpt-6.3-astra\t6\t4\t0\t3\t0\t9\t{at}\t{at}\tok\t0\t{codex_billing}\ns1\tcheck\t2\topus\t1\tclaude-opus-5-5\t1000000\t1000000\t4000000\t1000000\t0\t9\t{at}\t{at}\tstopped\t1000000\tmetered\n",
+            cli::USAGE_HEADER
+        );
+        let dir = world.run.step_dir("s1").expect("step dir");
+        std::fs::write(dir.join(cli::USAGE_FILE), usage).expect("usage rows");
+    }
+
+    /// A protocol-2 agents table row by its key.
+    fn keyed_cell(costs: &str, key: &str, name: &str) -> String {
+        let column = AGENTS_HEADER
+            .split('\t')
+            .position(|column| column == name)
+            .expect("a column");
+        let mut rows = costs
+            .lines()
+            .filter(|line| line.starts_with(&format!("{key}\t")));
+        let row = rows
+            .next()
+            .unwrap_or_else(|| panic!("no row {key}: {costs}"));
+        assert!(rows.next().is_none(), "{key} counted once: {costs}");
+        row.split('\t').nth(column).expect("a cell").to_owned()
+    }
+
+    /// #9183 acceptance 5: a protocol-2 checkpoint adds a `cli:` row per
+    /// usage row, Opus at its list prices with its 1-hour writes apart and
+    /// Codex's subscription at 0, read again at each pricing; the audit
+    /// reads them without fault.
+    fn cli_costs_of(kind: ForgeKind) -> String {
+        let n = names(kind);
+        let world = world(kind, Some(2));
+        let dir = transcripts(&world, "claude-haiku-5-5");
+        usage_rows(&world, "subscription");
+        for _ in 0..2 {
+            let (written, code) = run_checkpoint(&world, &dir);
+            assert_eq!(code, 0, "{written:?}");
+        }
+        let costs = costs_comment(&world, n.epic).expect("costs comment");
+        let codex = "cli:s1:review:1:codex:1:ok";
+        let opus = "cli:s1:check:2:opus:1:stopped";
+        assert_eq!(keyed_cell(&costs, codex, "cost"), "0.0000");
+        assert_eq!(keyed_cell(&costs, codex, "role"), "review-codex");
+        assert_eq!(keyed_cell(&costs, codex, "description"), "s1 review codex");
+        assert_eq!(keyed_cell(&costs, codex, "agent"), "-");
+        // Input 4, read 0.20, 3 million 5-minute writes at 5, a million
+        // 1-hour writes at 8, output 20.
+        assert_eq!(keyed_cell(&costs, opus, "cost"), "47.2000");
+        assert_eq!(keyed_cell(&costs, opus, "write_5m"), "3000000");
+        assert_eq!(keyed_cell(&costs, opus, "write_1h"), "1000000");
+        assert_eq!(keyed_cell(&costs, opus, "description"), "s1 check 2 opus");
+        assert_eq!(keyed_cell(&costs, opus, "to_150k"), "-");
+        let priced = price(&PriceArgs {
+            run: Some(world.run.dir.clone()),
+            transcripts: Some(dir),
+            date: false,
+        })
+        .expect("price");
+        // The session agent's 2.55 and the Opus check's 47.20.
+        assert_eq!(priced.lines[0], "spend 49.75", "{:?}", priced.lines);
+        let out = world.scratch().join("audit");
+        lines(collect(&CollectArgs {
+            epic: n.epic.to_owned(),
+            out: out.clone(),
+        }));
+        let summary = std::fs::read_to_string(out.join("summary.md")).expect("summary");
+        assert!(!summary.contains("match no writer's grammar"), "{summary}");
+        assert!(
+            summary.contains("| panel call | 2 | 2 | 47.20 |"),
+            "{summary}"
+        );
+        costs
+    }
+
+    #[test]
+    fn cli_calls_are_priced_alike_on_both_forges() {
+        assert_eq!(
+            cli_costs_of(ForgeKind::GitHub),
+            cli_costs_of(ForgeKind::GitLab)
+        );
+    }
+
+    /// #9183 acceptance 5 and 7: a metered Codex call with no metered price,
+    /// and a usage file that is malformed, stop the pricing as an unpriced
+    /// model does: the checkpoint exits 4 and `price` 1.
+    #[test]
+    fn an_unpriced_or_malformed_usage_row_stops_the_pricing() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let n = names(kind);
+            let world = world(kind, Some(2));
+            let dir = transcripts(&world, "claude-haiku-5-5");
+            usage_rows(&world, "metered");
+            let unpriced = "unpriced model gpt-6.3-astra (metered): add its row to prices.tsv";
+            let (written, code) = run_checkpoint(&world, &dir);
+            assert_eq!(code, EXIT_UNPRICED, "{written:?}");
+            assert!(
+                written.contains(&format!("tripwire - {unpriced}")),
+                "{written:?}"
+            );
+            assert_eq!(costs_comment(&world, n.epic), None, "no costs are written");
+            let price_now = || {
+                price(&PriceArgs {
+                    run: Some(world.run.dir.clone()),
+                    transcripts: Some(dir.clone()),
+                    date: false,
+                })
+                .expect("price")
+            };
+            let priced = price_now();
+            assert_eq!((priced.lines, priced.code), (vec![unpriced.to_owned()], 1));
+            let path = world
+                .run
+                .step_dir("s1")
+                .expect("step")
+                .join(cli::USAGE_FILE);
+            std::fs::write(&path, format!("{}\ns1\treview\n", cli::USAGE_HEADER))
+                .expect("short row");
+            let priced = price_now();
+            assert_eq!(
+                (priced.lines, priced.code),
+                (
+                    vec![format!(
+                        "unpriced {} line 2: 2 fields where the header has 17",
+                        path.display()
+                    )],
+                    1
+                )
+            );
+        }
     }
 }

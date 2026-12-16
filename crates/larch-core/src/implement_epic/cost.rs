@@ -16,8 +16,11 @@
 //! id falls back to `uuid`, the 1-hour
 //! write is what the 5-minute write leaves, starts and wait notices are
 //! counted by what each line means) and renders the agents as a named table.
-//! It prices the loop driver by session interval (#9158, [`driver`]).
+//! It prices the loop driver by session interval (#9158, [`driver`]), and
+//! each of the panel's command-line calls as a row of its own (#9183,
+//! [`cli`]).
 
+pub mod cli;
 pub mod driver;
 pub mod prices;
 
@@ -499,6 +502,9 @@ pub struct AgentRow {
     /// The first and last request's ids.
     pub first_id: String,
     pub last_id: String,
+    /// A panel CLI call's `cli:` key; such a row has no transcript, so its
+    /// agent, context bands, opening and request ids are `-`.
+    pub cli_key: Option<String>,
 }
 
 /// Price every agent and charge each to its item and role.
@@ -1115,6 +1121,11 @@ pub fn render_agents(
         .map(|row| (key.to_owned(), row))
         .chain(rows.iter().map(|row| (format!("{key}.{session}"), row)));
     for (row_key, row) in keyed {
+        if let Some(cli_key) = &row.cli_key {
+            text.push_str(&cli_cells(cli_key, row).join("\t"));
+            text.push('\n');
+            continue;
+        }
         let models = row.models.iter().cloned().collect::<Vec<_>>().join(",");
         let written_at = row
             .written_at
@@ -1165,6 +1176,49 @@ pub fn render_agents(
         text.push('\n');
     }
     text
+}
+
+/// A panel CLI call's agents-table cells: no Claude Code transcript, no
+/// Claude request, and no context to band, so its agent, bands, opening,
+/// `written_at` and request ids are `-`.
+fn cli_cells(key: &str, row: &AgentRow) -> [String; 29] {
+    let dash = || "-".to_owned();
+    let models = row.models.iter().cloned().collect::<Vec<_>>().join(",");
+    [
+        key.to_owned(),
+        dash(),
+        row.item.clone(),
+        row.role.clone(),
+        dash_owned(&super::table::one_line(&models)),
+        row.requests.to_string(),
+        row.over.to_string(),
+        row.peak.to_string(),
+        row.input.to_string(),
+        row.output.to_string(),
+        row.cache_read.to_string(),
+        row.write_5m.to_string(),
+        row.write_1h.to_string(),
+        row.rewrites.to_string(),
+        row.rewritten.to_string(),
+        row.starts.to_string(),
+        row.notices.to_string(),
+        to_second(&row.first),
+        to_second(&row.last),
+        dollars4(row.cost),
+        super::table::one_line(&row.description),
+        dash(),
+        dash(),
+        dash(),
+        dash(),
+        dash(),
+        dash(),
+        dash(),
+        dash(),
+    ]
+}
+
+fn dash_owned(text: &str) -> String {
+    dash(text).to_owned()
 }
 
 /// Protocol 2's session table (#9152).

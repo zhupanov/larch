@@ -567,6 +567,44 @@ mod audit_tests {
         assert!(report.contains("| owner | 1 | 10 | 2.00 |"), "{report}");
     }
 
+    /// #9183 acceptance 8: a protocol-2 costs comment with the panel's
+    /// `cli:` rows reads without fault, and the report counts them as panel
+    /// calls beside the agents.
+    #[test]
+    fn panel_cli_rows_read_without_fault_and_count_as_panel_calls() {
+        use crate::implement_epic::cost::cli::{USAGE_HEADER, parse_usage, price_usage};
+        use crate::implement_epic::cost::prices::PriceTable;
+        let at = "2026-12-01T10:30:00Z";
+        let usage = format!(
+            "{USAGE_HEADER}\ns1\treview\t1\tcodex\t1\tgpt-6.3-astra\t6\t4\t0\t3\t0\t9\t{at}\t{at}\tok\t0\tsubscription\ns1\tcheck\t2\topus\t1\tclaude-opus-5-5\t1000000\t0\t0\t0\t0\t9\t{at}\t{at}\tfailed\t0\tmetered\n"
+        );
+        let rows = parse_usage("u", &usage).expect("usage");
+        let cli = price_usage(&rows, &PriceTable::shipped().expect("prices")).expect("priced");
+        let mut costs = protocol_two(K2, 2, at);
+        let agents_end = costs.find("\n\n").expect("the agents part ends");
+        let extra = render_agents(K2, 2, &cli, None);
+        let extra = extra.lines().skip(2).fold(String::new(), |mut text, line| {
+            let _ = writeln!(text, "{line}");
+            text
+        });
+        costs.insert_str(agents_end + 1, &extra);
+        let (parsed, bad) = parse_costs(&costs).expect("protocol 2 with cli rows");
+        assert!(bad.is_empty(), "{bad:?}");
+        let keys: Vec<&str> = parsed.rows.iter().map(|row| row.key.as_str()).collect();
+        assert!(keys.contains(&"cli:s1:review:1:codex:1:ok"), "{keys:?}");
+        assert!(keys.contains(&"cli:s1:check:2:opus:1:failed"), "{keys:?}");
+        let mut comments = Vec::new();
+        let mut second = blocks(K2, 2, &[("s1", &[("own 2", "session")])], &[]);
+        second.costs = costs;
+        post(&mut comments, K2, &second);
+        let sessions = parse_sessions(&gather(&comments));
+        assert!(sessions[0].faults.is_empty(), "{:?}", sessions[0].faults);
+        assert_eq!(sessions[0].number, Some(2));
+        let report = render(&comments, &facts(true));
+        assert!(report.contains("Faults: 0."), "{report}");
+        assert!(report.contains("| panel call | 2 | 2 | 4.00 |"), "{report}");
+    }
+
     #[test]
     fn a_timeline_with_round_records_reads_without_fault() {
         let records: &[(&str, &str)] = &[
