@@ -17,7 +17,7 @@ pub const REVIEW_CAP: usize = 3;
 pub const FINDING_CAP: usize = 2;
 
 /// The review rounds that ran, by [`rounds::review_rounds`]'s rule.
-fn review_rounds(files: &Files) -> Vec<u32> {
+pub(super) fn review_rounds(files: &Files) -> Vec<u32> {
     let names: Vec<String> = files.keys().cloned().collect();
     rounds::review_rounds(&names, |name| files.get(name).cloned())
 }

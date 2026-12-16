@@ -258,17 +258,11 @@ fn findings(text: &str) -> BTreeMap<u32, bool> {
     text.lines().filter_map(rounds::finding_heading).collect()
 }
 
-/// The review rounds that ran, by [`rounds::review_rounds`]'s rule.
-fn review_rounds(files: &BTreeMap<String, String>) -> Vec<u32> {
-    let names: Vec<String> = files.keys().cloned().collect();
-    rounds::review_rounds(&names, |name| files.get(name).cloned())
-}
-
 /// The last check before round `round`: the largest review round `m` below
 /// it whose `findings-<m>.md` is a check's. The check after agreement, marked
 /// by an `after:` line or an `after-<m>.md`, is no review round.
 fn last_check(round: u32, files: &BTreeMap<String, String>) -> Option<BTreeMap<u32, bool>> {
-    review_rounds(files)
+    caps::review_rounds(files)
         .into_iter()
         .filter(|m| *m < round)
         .filter_map(|m| {
@@ -381,7 +375,7 @@ fn end_path(
     files: &BTreeMap<String, String>,
     faults: &mut Vec<String>,
 ) {
-    let ran = review_rounds(files)
+    let ran = caps::review_rounds(files)
         .into_iter()
         .filter(|ran| *ran < round)
         .count();
