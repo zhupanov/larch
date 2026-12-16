@@ -7257,6 +7257,11 @@ kind = "skill"
 rust = ["implement-epic loop-answer", "implement-epic loop-end", "implement-epic loop-start"]
 
 [[callers]]
+path = "skills/implement-epic/references/v2/fix.md"
+kind = "skill"
+rust = ["implement-epic check-worker", "implement-epic log"]
+
+[[callers]]
 path = "skills/implement-epic/references/v2/skill-step.md"
 kind = "skill"
 rust = ["implement-epic reports"]
