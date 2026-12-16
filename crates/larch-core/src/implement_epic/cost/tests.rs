@@ -1213,7 +1213,12 @@ mod tripwire_tests {
         let mut steps = StepInputs {
             steps: owned(&["a"]),
             carried: vec![
-                call("cli:@q6:review:1:codex:1:ok", "@q6", "2026-01-01T00:01:00Z", 7),
+                call(
+                    "cli:@q6:review:1:codex:1:ok",
+                    "@q6",
+                    "2026-01-01T00:01:00Z",
+                    7,
+                ),
                 // Work @q7 passed the limit in an earlier session only.
                 carried("k0.1", "old-w", "@q7", "rewrite", 30),
             ],

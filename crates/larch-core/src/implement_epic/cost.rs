@@ -1068,7 +1068,10 @@ pub fn step_tripwire(
         .map(|row| row.item.as_str())
         .collect();
     let mut costliest: Option<(&str, u128)> = None;
-    let works = live.iter().copied().filter(|item| super::work::is_key(item));
+    let works = live
+        .iter()
+        .copied()
+        .filter(|item| super::work::is_key(item));
     for step in steps
         .steps
         .iter()
