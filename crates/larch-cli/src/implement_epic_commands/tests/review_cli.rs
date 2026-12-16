@@ -1897,6 +1897,18 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 CallHook(Box::new(move || own_comment_on(&forge, &pr, &file, &text))),
             );
         }
+
+        /// The next post on the forge goes through, and every read of
+        /// comments after it fails.
+        fn fail_reads_after_post(&self) {
+            let forge = std::sync::Arc::clone(&self.world.forge);
+            self.world.forge.state().before.insert(
+                "post_comment".to_owned(),
+                CallHook(Box::new(move || {
+                    forge.state().failing.insert("comments".to_owned());
+                })),
+            );
+        }
     }
 
     /// #9181 acceptance 2 with Opus: a resume answered "No conversation
@@ -2296,6 +2308,87 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 read(&setup.dir(), "findings-1-codex.md"),
                 "heads: x\nresult: none\n"
             );
+        }
+    }
+
+    /// A session not on the PR says whether its post went through: a
+    /// failed post is on no comment of the PR, a post not read back is
+    /// posted but not the PR's yet; before a resumed call's CLI and before
+    /// a first call's answer is posted.
+    #[test]
+    fn a_session_not_on_the_pr_says_whether_it_was_posted() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let dir = setup.dir();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            let failing = |on: bool| {
+                let mut state = setup.world.forge.state();
+                state.failing.clear();
+                if on {
+                    state.failing.insert("post_comment".to_owned());
+                }
+            };
+
+            // A resumed call: no CLI called, exit 2.
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            failing(true);
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                outcome.lines[0].starts_with("unposted session-codex.md "),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                last(&outcome),
+                "failed session-codex.md is on no comment of the PR yet"
+            );
+            failing(false);
+            setup.fail_reads_after_post();
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert_eq!(outcome.lines[0], "posted session-codex.md");
+            assert!(
+                outcome.lines[1].starts_with("unadopted session-codex.md "),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                last(&outcome),
+                "failed session-codex.md is posted, but not read back as the PR's yet"
+            );
+            assert!(!setup.started(), "no CLI called");
+
+            // A first call: the answer is written, not posted.
+            for posts in [false, true] {
+                failing(!posts);
+                setup.clear_comments(&pr);
+                for name in [
+                    "session-codex.md",
+                    "findings-1-codex.md",
+                    ".findings-1-codex.md.writer",
+                ] {
+                    let _ = fs::remove_file(dir.join(name));
+                }
+                if posts {
+                    setup.fail_reads_after_post();
+                }
+                let outcome = setup.outcome(&args);
+                let why = if posts {
+                    "is posted, but not read back as the PR's yet"
+                } else {
+                    "is on no comment of the PR yet"
+                };
+                let line =
+                    format!("unposted findings-1-codex.md its session session-codex.md {why}");
+                assert!(outcome.lines.contains(&line), "{:?}", outcome.lines);
+                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                assert_eq!(setup.on_pr(&pr, "findings-1-codex.md"), 0);
+            }
+            failing(false);
         }
     }
 

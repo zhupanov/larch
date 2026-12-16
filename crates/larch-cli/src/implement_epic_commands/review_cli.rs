@@ -71,6 +71,13 @@ const FAILED_EXIT: u8 = 2;
 /// A step's usage rows, one per call that ran a CLI.
 const USAGE: &str = "cli-usage.tsv";
 
+/// Why a session file is not on the PR: its post did not go through.
+const SESSION_UNPOSTED: &str = "is on no comment of the PR yet";
+
+/// Why a session file is not on the PR: posted, its read-back did not
+/// confirm it.
+const SESSION_UNREAD: &str = "is posted, but not read back as the PR's yet";
+
 /// The usage file's header.
 const USAGE_HEADER: &str = "step\trole\tround\treviewer\tattempt\tmodel\tinput\tcache_read\tcache_write\toutput\treasoning\tseconds\tstart\tend\tstatus\tcache_write_1h\tbilling\n";
 
@@ -431,31 +438,14 @@ impl Session {
         let there = counting(forge, &request.step, pr, &self.file)
             .await
             .map_err(|why| format!("the PR's comments could not be read: {why}"))?;
-        let chosen = if let Some(text) = there {
-            text
+        let id = if let Some(text) = there {
+            panel_sessions::session_id(&self.file, &text)?
         } else {
-            let posted = post_and_adopt(
-                forge,
-                &request.step,
-                &target.dir,
-                pr,
-                &self.file,
-                target.seconds,
-            )
-            .await;
-            let confirmed = posted
-                .last()
-                .is_some_and(|line| line.starts_with("same ") || line.starts_with("adopted "));
-            lines.extend(posted);
-            if !confirmed {
-                return Err(format!(
-                    "{} is posted, but not read back as the PR's yet",
-                    self.file
-                ));
-            }
-            read_file(&target.dir.join(&self.file))?
+            target
+                .post_session(forge, request, pr, &self.file, lines)
+                .await
+                .map_err(|why| format!("{} {why}", self.file))?
         };
-        let id = panel_sessions::session_id(&self.file, &chosen)?;
         if id != local {
             write_atomic(&target.dir.join(&self.file), &format!("{id}\n"))?;
             let adopted = format!("adopted {}", self.file);
@@ -613,17 +603,19 @@ impl Target {
             return Posted::Done;
         };
         let pr_session = if self.dir.join(&session.file).is_file() {
-            let Some(id) = self
+            match self
                 .post_session(forge, request, pr, &session.file, lines)
                 .await
-            else {
-                lines.push(format!(
-                    "unposted {} its session {} is on no comment of the PR yet",
-                    self.file, session.file
-                ));
-                return Posted::Done;
-            };
-            Some(id)
+            {
+                Ok(id) => Some(id),
+                Err(why) => {
+                    lines.push(format!(
+                        "unposted {} its session {} {why}",
+                        self.file, session.file
+                    ));
+                    return Posted::Done;
+                }
+            }
         } else {
             None
         };
@@ -671,8 +663,9 @@ impl Target {
         Posted::Done
     }
 
-    /// Post a session file and read it back; the id the PR holds, `None`
-    /// when it is not read back as the PR's.
+    /// Post a session file and read it back: the id the PR holds, else
+    /// why it is not the PR's, [`SESSION_UNPOSTED`] when the post did not
+    /// go through and [`SESSION_UNREAD`] when it did.
     async fn post_session(
         &self,
         forge: &dyn RunForge,
@@ -680,17 +673,26 @@ impl Target {
         pr: &str,
         file: &str,
         lines: &mut Vec<String>,
-    ) -> Option<String> {
+    ) -> Result<String, &'static str> {
         let posted = post_and_adopt(forge, &request.step, &self.dir, pr, file, self.seconds).await;
+        let went = posted
+            .first()
+            .is_some_and(|line| line.starts_with("posted "));
         let confirmed = posted
             .last()
             .is_some_and(|line| line.starts_with("same ") || line.starts_with("adopted "));
         lines.extend(posted);
         if !confirmed {
-            return None;
+            return Err(if went {
+                SESSION_UNREAD
+            } else {
+                SESSION_UNPOSTED
+            });
         }
-        let text = fs::read_to_string(self.dir.join(file)).ok()?;
-        panel_sessions::session_id(file, &text).ok()
+        fs::read_to_string(self.dir.join(file))
+            .ok()
+            .and_then(|text| panel_sessions::session_id(file, &text).ok())
+            .ok_or(SESSION_UNREAD)
     }
 
     /// The post's lines; an answer adopted from the PR loses its writer
@@ -759,17 +761,19 @@ impl Target {
                     .and_then(|text| panel_sessions::session_id(&session.file, &text).ok());
                 if now.is_some() && now != pr_session {
                     drop(lock);
-                    let Some(id) = self
+                    match self
                         .post_session(forge, request, pr, &session.file, lines)
                         .await
-                    else {
-                        lines.push(format!(
-                            "unposted {} its session {} is on no comment of the PR yet",
-                            self.file, session.file
-                        ));
-                        return Err(Posted::Done);
-                    };
-                    pr_session = Some(id);
+                    {
+                        Ok(id) => pr_session = Some(id),
+                        Err(why) => {
+                            lines.push(format!(
+                                "unposted {} its session {} {why}",
+                                self.file, session.file
+                            ));
+                            return Err(Posted::Done);
+                        }
+                    }
                     continue;
                 }
             }
