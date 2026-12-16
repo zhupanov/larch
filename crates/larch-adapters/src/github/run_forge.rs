@@ -17,7 +17,7 @@ use larch_core::{
     forge::{EpicChildRef, LIST_PAGE_SIZES, smaller_page_size},
     implement_epic::{
         ci::{
-            ChangedFile, Check, CheckState, Conclusion, github_checkout_error,
+            ChangedFile, Check, CheckState, Conclusion, github_action_build, github_checkout_error,
             github_default_infra, github_infra, landed_change, wall_seconds,
         },
         forge::{
@@ -681,6 +681,7 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
             text(step, "conclusion") == "success"
                 && name != "set up job"
                 && !name.contains("checkout")
+                && !github_action_build(&name)
         })
     });
     let failure = matches!(state, CheckState::Done(conclusion) if !conclusion.passed());
