@@ -172,6 +172,18 @@ fn findings(text: &str) -> BTreeMap<u32, Finding> {
     out
 }
 
+/// The numbers an answers file, or with `decision` a decisions file,
+/// answers `later`, in order.
+#[must_use]
+pub fn later_numbers(text: &str, decision: bool) -> Vec<u32> {
+    parse(text, decision)
+        .0
+        .into_iter()
+        .filter(|(_, kind)| *kind == Kind::Later)
+        .map(|(number, _)| number)
+        .collect()
+}
+
 /// The `later` and `disputed` rules of one answer or decision.
 fn rule_faults(number: u32, kind: Kind, finding: &Finding, what: &str) -> Option<String> {
     match kind {

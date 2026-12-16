@@ -4,9 +4,10 @@
 mod caps_tests {
     use super::super::{World, lines, names};
     use crate::implement_epic_commands::{
-        DecideArgs, RoundFetchArgs,
+        CheckWorkerArgs, DecideArgs, RoundFetchArgs,
         deciding::decide,
         round_files::{round_count, round_review},
+        steps::check_worker,
     };
     use larch_core::implement_epic::{
         forge::{Comment, ForgeKind},
@@ -219,5 +220,48 @@ mod caps_tests {
             let fault = decide(&args(&world, "x")).expect_err("protocol 1");
             assert!(fault.contains("decide is protocol 2's"), "{fault}");
         }
+    }
+
+    /// Acceptance 1: a panel's kept finding is answered `fixed`, never
+    /// `later`, whatever severity the panel gave it.
+    #[test]
+    fn a_panels_kept_finding_is_never_answered_later() {
+        let (world, _) = world(ForgeKind::GitHub);
+        kept_and_short(&world);
+        fs::write(
+            dir(&world).join("findings-5.md"),
+            "heads: c\n## 1. not blocking: a\nFix 1a: fix a\nsettled: agreed in round 1\n",
+        )
+        .expect("list");
+        let args = |answer: &str, counts: [usize; 2]| {
+            fs::write(dir(&world).join("answers-5.md"), answer).expect("answers");
+            CheckWorkerArgs {
+                file: Some(dir(&world).join("answers-5.md")),
+                kind: "answers".to_owned(),
+                counts: None,
+                dir: None,
+                round: None,
+                run: Some(world.run.dir.clone()),
+                step: Some("s1".to_owned()),
+                fixed: Some(counts[0]),
+                disputed: Some(0),
+                later: Some(counts[1]),
+                findings: Some(dir(&world).join("findings-5.md")),
+                decisions: None,
+                blocking: None,
+                not_blocking: None,
+                only: None,
+            }
+        };
+        assert_eq!(
+            lines(check_worker(&args("## 1. fixed in abc1234\n", [1, 0]))),
+            ["answers-5.md: 1 fixed, 0 disputed, 0 later"]
+        );
+        let refused = check_worker(&args("## 1. later\n", [0, 1])).expect("outcome");
+        assert_eq!(refused.code, 1);
+        assert_eq!(
+            refused.lines,
+            ["answer 1 is `later` on a panel's kept finding: its last fix is answered `fixed`"]
+        );
     }
 }

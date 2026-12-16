@@ -141,6 +141,33 @@ pub fn panel_faults(
     faults
 }
 
+/// Whether round `round` is a panel round: its triage is there, and no
+/// reviewer's findings of it.
+#[must_use]
+pub fn is_panel(files: &Files, round: u32) -> bool {
+    let prefix = format!("findings-{round}-");
+    files.contains_key(&format!("triage-{round}.md"))
+        && !files.keys().any(|name| name.starts_with(&prefix))
+}
+
+/// Rule 6: a panel's kept finding gets one last fix, answered `fixed`,
+/// never `later`. The faults of `later`, the numbers an answers or
+/// decisions file answers `later` against round `round`'s list.
+#[must_use]
+pub fn panel_later_faults(files: &Files, round: u32, later: &[u32], what: &str) -> Vec<String> {
+    if !is_panel(files, round) {
+        return Vec::new();
+    }
+    later
+        .iter()
+        .map(|number| {
+            format!(
+                "{what} {number} is `later` on a panel's kept finding: its last fix is answered `fixed`"
+            )
+        })
+        .collect()
+}
+
 /// What [`decide`] made of `decided-<q>.md`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Decision {

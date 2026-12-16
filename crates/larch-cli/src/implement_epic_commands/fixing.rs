@@ -5,10 +5,10 @@
 
 use super::{
     AwaitFileArgs, FixerCheckArgs, Outcome, Run, Verb, binding::Pace, named_step, read_file,
-    watching::first_context_line,
+    steps::settle_files, watching::first_context_line,
 };
 use larch_core::implement_epic::{
-    answers, brief,
+    answers, brief, caps,
     handback::fixer,
     settings::Settings,
     timeline::{self, Tier},
@@ -62,8 +62,19 @@ pub(super) fn fixer_brief(
     }
     let decisions = read_file(&decisions_path)?;
     let findings = read_file(&dir.join(format!("findings-{number}.md")))?;
-    answers::check_decisions(&decisions, &findings)
-        .map_err(|faults| format!("{}: {}", decisions_path.display(), faults.join("; ")))?;
+    let later = answers::later_numbers(&decisions, true);
+    let panel = caps::panel_later_faults(&settle_files(dir)?, number, &later, "decision");
+    let mut faults = answers::check_decisions(&decisions, &findings)
+        .err()
+        .unwrap_or_default();
+    faults.extend(panel);
+    if !faults.is_empty() {
+        return Err(format!(
+            "{}: {}",
+            decisions_path.display(),
+            faults.join("; ")
+        ));
+    }
     let first = format!("brief-fix-{number}.md");
     let taken = (1..=FIXERS_A_ROUND)
         .filter(|k| names.contains(&brief_name(number, *k, &first)))

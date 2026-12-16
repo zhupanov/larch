@@ -118,3 +118,18 @@ fn decide_refuses_what_no_panel_kept_and_bad_words() {
     let fault = decide(&dropped, 7, 1, "x").expect_err("dropped");
     assert!(fault.contains("kept by no panel round"), "{fault}");
 }
+
+#[test]
+fn only_a_panel_rounds_list_refuses_later() {
+    let files = step();
+    assert!(is_panel(&files, 5));
+    assert!(!is_panel(&files, 1));
+    assert_eq!(
+        panel_later_faults(&files, 5, &[1], "answer"),
+        ["answer 1 is `later` on a panel's kept finding: its last fix is answered `fixed`"]
+    );
+    assert_eq!(
+        panel_later_faults(&files, 1, &[1], "answer"),
+        Vec::<String>::new()
+    );
+}
