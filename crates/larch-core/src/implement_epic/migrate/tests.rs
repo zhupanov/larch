@@ -203,3 +203,31 @@ fn lines_render_and_summarize() {
         "migration\t/l/migration.md\t1\t1\t1"
     );
 }
+
+#[test]
+fn a_found_item_filed_in_the_run_is_carried_not_filed_again() {
+    let lines = vec!["first bug".to_owned(), "second bug".to_owned()];
+    let run = vec![
+        FoundRow::new("o/r#8", "s1", None),
+        FoundRow::new("o/r#7", "s2", None),
+    ];
+    let plan = plan_found("s1", &lines, &run, &[], &[]);
+    assert_eq!(plan.carried, vec![FoundRow::new("o/r#8", "s1", None)]);
+    assert_eq!(plan.to_file, vec!["second bug".to_owned()]);
+    // A second run after a crash: #8 already carried, #9 filed by the first run.
+    let epic = vec![
+        FoundRow::new("o/r#8", "s1", None),
+        FoundRow::new("o/r#9", "s1", None),
+    ];
+    let again = plan_found("s1", &lines, &run, &["o/r#9".to_owned()], &epic);
+    assert_eq!(again.carried, Vec::<FoundRow>::new());
+    assert_eq!(again.to_file, Vec::<String>::new());
+}
+
+#[test]
+fn exactly_one_person_step_results() {
+    assert_eq!(person_step(true, true), PersonStep::InEpic);
+    assert_eq!(person_step(true, false), PersonStep::InEpic);
+    assert_eq!(person_step(false, true), PersonStep::Carry);
+    assert_eq!(person_step(false, false), PersonStep::Make);
+}

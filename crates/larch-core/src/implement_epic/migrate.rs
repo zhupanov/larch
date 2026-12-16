@@ -8,7 +8,7 @@
 //! `decided_alone`, `filed` or `adopt` as `-`, unknown (rule 7).
 
 use super::ci::full_sha;
-use super::table::{Review, Step, StepKind, StepState};
+use super::table::{FoundRow, Review, Step, StepKind, StepState};
 
 /// Whether `text` is a short head: 7 to 39 hexadecimal digits (rule 8).
 #[must_use]
@@ -139,6 +139,76 @@ fn recorder_finding(title: &str) -> bool {
 pub fn found_title(step: &str, line: &str) -> String {
     let line: String = line.trim().chars().take(100).collect();
     format!("{step}: {line}")
+}
+
+/// A partly recorded hand-back's found items (rule 6).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FoundPlan {
+    /// Rows the run directory filed for the step that the epic lacks: carried
+    /// into the epic as they are, never filed again.
+    pub carried: Vec<FoundRow>,
+    /// The hand-back's `found` lines past those already filed: filed now.
+    pub to_file: Vec<String>,
+}
+
+/// Split `step`'s hand-back `found` lines (rule 6).
+///
+/// Rows the run directory filed for the step (`run_found`) and issues an
+/// earlier migration run filed for it (`filed_before`, from `migration.md`'s `filed` lines) count against
+/// the lines in order; only the lines past them are filed. Run rows the
+/// epic's found table (`epic_found`) lacks are carried.
+#[must_use]
+pub fn plan_found(
+    step: &str,
+    lines: &[String],
+    run_found: &[FoundRow],
+    filed_before: &[String],
+    epic_found: &[FoundRow],
+) -> FoundPlan {
+    let run_rows: Vec<&FoundRow> = run_found
+        .iter()
+        .filter(|row| row.found_in == step)
+        .collect();
+    let carried: Vec<FoundRow> = run_rows
+        .iter()
+        .filter(|row| !epic_found.iter().any(|known| known.issue == row.issue))
+        .map(|row| (*row).clone())
+        .collect();
+    let earlier = filed_before
+        .iter()
+        .filter(|issue| !run_rows.iter().any(|row| &row.issue == *issue))
+        .count();
+    let to_file = lines
+        .iter()
+        .skip(run_rows.len() + earlier)
+        .cloned()
+        .collect();
+    FoundPlan { carried, to_file }
+}
+
+/// Where a `disputed` escalation's person step comes from (rule 6): exactly
+/// one person step holding the step results.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PersonStep {
+    /// The epic already has one: nothing owed.
+    InEpic,
+    /// Only the run directory's state has one: carry it into the epic.
+    Carry,
+    /// Neither has one: make it.
+    Make,
+}
+
+/// Rule 6's person step for a `disputed` escalation, given whether the epic
+/// and the run directory's state each hold a person step holding the step.
+#[must_use]
+pub const fn person_step(in_epic: bool, in_run: bool) -> PersonStep {
+    if in_epic {
+        PersonStep::InEpic
+    } else if in_run {
+        PersonStep::Carry
+    } else {
+        PersonStep::Make
+    }
 }
 
 /// The state block's line naming the migrated steps (rule 10).
