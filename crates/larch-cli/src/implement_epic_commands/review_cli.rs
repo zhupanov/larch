@@ -11,6 +11,13 @@
 //! file into the step directory under the round lock by linking it into
 //! place, posts it on `--post` and reads it back, and ends with `wrote`,
 //! `kept`, `late` or `failed`. The first answer of a file wins.
+//!
+//! Every call that ran a CLI leaves exactly one usage row in the step's
+//! `cli-usage.tsv`, stopped calls included (#9183): `TERM`, `INT` and `HUP`
+//! are held off from the CLI's start, so a stop is taken only after the
+//! row. A Codex call that took a turn keeps its thread's running total in a
+//! file of its own and posts it after the row, so a resumed call in any
+//! run counts only its own tokens.
 
 use super::{
     Outcome, ReviewCliArgs, Run, Verb,
@@ -20,7 +27,7 @@ use super::{
     file_names, locks, looping, named_step, read_file, real_dir,
     reviewers::read_pins,
     round_files::{
-        RoundLock, adopt_text, counting, post_and_adopt, post_text, post_text_and_adopt,
+        RoundLock, adopt_text, counting, post_and_adopt, post_text, post_text_and_adopt, post_total,
     },
     write_atomic,
 };
@@ -36,6 +43,7 @@ use larch_core::{
     VendorSessionHandle, codex_env_auth_from_key,
     implement_epic::{
         clone::parse_prs,
+        cost::cli::{USAGE_FILE, USAGE_HEADER, baseline, total_file_name, total_line},
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
@@ -57,6 +65,7 @@ use std::{
     io::Write as _,
     num::NonZeroUsize,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::Instant,
 };
@@ -69,9 +78,6 @@ const STOPPED_EXIT: u8 = 143;
 
 /// The exit of a call that failed and earns its one retry.
 const FAILED_EXIT: u8 = 2;
-
-/// A step's usage rows, one per call that ran a CLI.
-const USAGE: &str = "cli-usage.tsv";
 
 /// Why a session file is not on the PR: its post did not go through.
 const SESSION_UNPOSTED: &str = "is on no comment of the PR yet";
@@ -89,9 +95,6 @@ enum Unconfirmed {
     /// call fails, exit 2.
     Refused(String),
 }
-
-/// The usage file's header.
-const USAGE_HEADER: &str = "step\trole\tround\treviewer\tattempt\tmodel\tinput\tcache_read\tcache_write\toutput\treasoning\tseconds\tstart\tend\tstatus\tcache_write_1h\tbilling\n";
 
 pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let run = Run::open(required(args.run.as_ref(), "run")?)?;
@@ -145,11 +148,48 @@ fn call_environment() -> (Vec<(ChildEnvironment, OsString)>, bool) {
 }
 
 /// Resolves when `TERM`, `INT` or `HUP` asks the call to stop; never when
-/// they cannot be caught.
+/// they cannot be caught. Its first poll catches them, so from then on they
+/// end nothing until the command looks for them.
 async fn stop_signal() {
     match looping::stop_signals() {
         Some(stop) => stop.await,
         None => std::future::pending().await,
+    }
+}
+
+/// The call's stop, held off once first looked for and taken only where the
+/// command looks for it: while the CLI runs, and after the usage row.
+struct Stop<F> {
+    future: Pin<Box<F>>,
+    arrived: bool,
+}
+
+impl<F: Future<Output = ()>> Stop<F> {
+    fn new(future: F) -> Self {
+        Self {
+            future: Box::pin(future),
+            arrived: false,
+        }
+    }
+
+    /// Wait for the stop.
+    async fn wait(&mut self) {
+        if !self.arrived {
+            self.future.as_mut().await;
+            self.arrived = true;
+        }
+    }
+
+    /// Whether the stop has arrived, without waiting for it.
+    async fn arrived(&mut self) -> bool {
+        if !self.arrived {
+            self.arrived = tokio::select! {
+                biased;
+                () = self.future.as_mut() => true,
+                () = std::future::ready(()) => false,
+            };
+        }
+        self.arrived
     }
 }
 
@@ -306,11 +346,13 @@ fn check_args(
 }
 
 /// Stage a step for one reviewer call, move the clone to the staged head,
-/// call the reviewer, and write, post and read back its file.
+/// call the reviewer, and write, post and read back its file. A resumed
+/// Codex call's baseline is its thread's highest total kept in the step
+/// directory.
 ///
 /// # Errors
 /// Refuses, before anything is written or started, every case of the
-/// command's refusal list.
+/// command's refusal list; and a Codex total that cannot be written.
 pub async fn review_cli(
     forge: &dyn RunForge,
     run: &Run,
@@ -366,8 +408,127 @@ pub async fn review_cli(
     }
     let read = read_step(forge, run, &request).await?;
     let staged = stage(run, &request, &read).await?;
-    let called = call(&request, setup, &staged, handle.as_ref(), stop).await?;
-    answer(forge, &request, &staged, &target, &session, &called, lines).await
+    let mut stop = Stop::new(stop);
+    // The first look catches the signals: from here on a stop waits for
+    // the usage row. One that came first ends the call before its CLI.
+    if stop.arrived().await {
+        staged.remove();
+        lines.push(format!("staged {}", staged.stage_dir.display()));
+        lines.push("stopped".to_owned());
+        return Ok(Outcome::with_code(lines, STOPPED_EXIT));
+    }
+    let codex_baseline = match &handle {
+        Some(handle) if request.cli == Cli::Codex => {
+            thread_baseline(&target.dir, handle.session_id(), None)
+        }
+        _ => PanelUsage::default(),
+    };
+    let call_with = CallWith {
+        session: handle.as_ref(),
+        codex_baseline,
+    };
+    let called = call(&request, setup, &staged, &call_with, &mut stop).await?;
+    let counted = count(&target.dir, &request, &called, None);
+    let total = keep_total(&target.dir, &request, &counted).inspect_err(|_| staged.remove())?;
+    let ended = Ended {
+        session: &session,
+        called: &called,
+        counted,
+        total,
+    };
+    answer(forge, &request, &staged, &target, &ended, &mut stop, lines).await
+}
+
+/// What a call's resume takes: the session and a Codex thread's baseline.
+struct CallWith<'a> {
+    session: Option<&'a VendorSessionHandle>,
+    codex_baseline: PanelUsage,
+}
+
+/// A Codex thread's highest total kept in the step directory, field by
+/// field; `except` names the call's own total file, never its baseline.
+fn thread_baseline(dir: &Path, thread: &str, except: Option<&str>) -> PanelUsage {
+    let texts: Vec<String> = file_names(dir)
+        .into_iter()
+        .filter(|name| rounds::is_codex_total(name) && Some(name.as_str()) != except)
+        .filter_map(|name| fs::read_to_string(dir.join(name)).ok())
+        .collect();
+    baseline(thread, texts.iter().map(String::as_str))
+}
+
+/// What a call counts: its own tokens, and for a Codex call that took a
+/// turn its thread and the thread's running total.
+struct Counted {
+    usage: PanelUsage,
+    total: Option<(String, PanelUsage)>,
+}
+
+/// Count the call's own tokens. A resumed Codex thread's running total less
+/// the highest total kept for the thread it reported (the one it resumed
+/// when it reported none, or a malformed one) is its own; `except` is the
+/// call's own total file once written.
+fn count(dir: &Path, request: &Request, called: &Called, except: Option<&str>) -> Counted {
+    let result = &called.result;
+    let total = result.codex_total.unwrap_or(result.usage);
+    let thread = result
+        .codex_thread
+        .clone()
+        .filter(|_| request.cli == Cli::Codex && !total.is_zero());
+    let Some(thread) = thread else {
+        return Counted {
+            usage: result.usage,
+            total: None,
+        };
+    };
+    let usage = if result.codex_total.is_some() {
+        total.less_baseline(&thread_baseline(dir, &thread, except))
+    } else {
+        total
+    };
+    Counted {
+        usage,
+        total: Some((thread, total)),
+    }
+}
+
+/// Keep a Codex call's thread total in its own file of the step directory,
+/// linked into place whole: the name of the file, or none.
+///
+/// # Errors
+/// A total that cannot be written: a row whose total isn't kept would be
+/// counted again at the next resume, so the call ends with no row and no
+/// answer.
+fn keep_total(dir: &Path, request: &Request, counted: &Counted) -> Result<Option<String>, String> {
+    let Some((thread, total)) = &counted.total else {
+        return Ok(None);
+    };
+    let line = total_line(thread, total);
+    let name = total_file_name(
+        request.role,
+        &request.round_text,
+        request.attempt,
+        request.for_cli,
+        &line,
+    );
+    let path = dir.join(&name);
+    let text = format!("{line}\n");
+    let unwritten = |why: &str| format!("the Codex total {name} could not be written: {why}");
+    // A file of the name holds this very line: its name is the line's digest.
+    if !locks::create(&path, &text).map_err(|why| unwritten(&why))?
+        && !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+    {
+        return Err(unwritten(&format!("{} is no regular file", path.display())));
+    }
+    Ok(Some(name))
+}
+
+/// A call that ran: the session it ran in, its result, what it counted,
+/// and its total file.
+struct Ended<'a> {
+    session: &'a Session,
+    called: &'a Called,
+    counted: Counted,
+    total: Option<String>,
 }
 
 /// The owner votes first (#9186): a vote's call is refused while the step
@@ -969,99 +1130,155 @@ enum Posted {
     Failed(String),
 }
 
-/// Check the answer, write the reviewer's file, record the call's usage,
-/// and post the file.
-async fn answer(
+/// How a call ended: its file written, kept or late, with the session id
+/// the CLI reported, failed, or stopped while its CLI ran.
+enum End {
+    Written(Written, String),
+    Failed(String),
+    Stopped,
+}
+
+/// Check the answer, write the reviewer's file, record the call's usage
+/// row, post the Codex total, then, unless a stop arrived, post the file. A
+/// stop that arrives during a post ends the call stopped once the post is
+/// done.
+async fn answer<F: Future<Output = ()>>(
     forge: &dyn RunForge,
     request: &Request,
     staged: &Staged,
     target: &Target,
-    session: &Session,
-    called: &Called,
+    ended: &Ended<'_>,
+    stop: &mut Stop<F>,
     mut lines: Vec<String>,
 ) -> Verb {
+    let called = ended.called;
+    let session = ended.session;
     lines.push(format!("staged {}", staged.stage_dir.display()));
     let result = &called.result;
-    match &result.outcome {
-        CallOutcome::Answered => lines.push(format!(
-            "answered {} {}",
-            request.cli.as_str(),
-            result.session_id.as_deref().unwrap_or("-")
-        )),
-        CallOutcome::Stopped => {
-            lines.extend(unrecorded(&target.dir, request, called, "stopped"));
-            lines.push("stopped".to_owned());
-            return Ok(Outcome::with_code(lines, STOPPED_EXIT));
-        }
-        CallOutcome::SessionLost => {
-            let cli = request.cli.as_str();
-            let id = session.resume.as_deref().unwrap_or("-");
-            let mark = target.dir.join(panel_sessions::lost_file(cli));
-            let why = match fs::write(&mark, format!("{id}\n")) {
-                Ok(()) => format!(
-                    "session-lost ({cli}): {} {id} is lost; attempt 2 starts a new session",
-                    session.file
-                ),
-                Err(error) => format!(
-                    "session-lost ({cli}): {} could not be written: {error}",
-                    mark.display()
-                ),
+    let end = match &result.outcome {
+        CallOutcome::Answered => {
+            lines.push(format!(
+                "answered {} {}",
+                request.cli.as_str(),
+                result.session_id.as_deref().unwrap_or("-")
+            ));
+            let id = result
+                .session_id
+                .as_deref()
+                .filter(|id| panel_sessions::is_session_id(id));
+            let written = match (&called.unwritten, id) {
+                (Some(why), _) => Err(why.clone()),
+                (None, None) => Err(format!("{} reported no session id", request.cli.as_str())),
+                (None, Some(id)) => {
+                    let writer = Writer::new(request.cli.as_str(), id);
+                    write_answer(request, staged, target, session, &writer, &result.answer)
+                        .map(|written| (written, id.to_owned()))
+                }
             };
-            return Ok(failed_call(lines, request, staged, target, called, &why));
+            written.map_or_else(End::Failed, |(written, id)| End::Written(written, id))
         }
-        other => {
-            let why = transport_reason(other, request.cli);
-            return Ok(failed_call(lines, request, staged, target, called, &why));
+        CallOutcome::Stopped => End::Stopped,
+        CallOutcome::SessionLost => End::Failed(mark_lost(request, target, session)),
+        other => End::Failed(transport_reason(other, request.cli)),
+    };
+    let status = match &end {
+        End::Written(written, _) => written.status(),
+        End::Failed(_) => {
+            staged.remove();
+            "failed"
         }
-    }
-    if let Some(why) = &called.unwritten {
-        return Ok(failed_call(lines, request, staged, target, called, why));
-    }
-    let Some(id) = result
-        .session_id
-        .as_deref()
-        .filter(|id| panel_sessions::is_session_id(id))
-    else {
-        let why = format!("{} reported no session id", request.cli.as_str());
-        return Ok(failed_call(lines, request, staged, target, called, &why));
+        End::Stopped => "stopped",
     };
-    let writer = Writer::new(request.cli.as_str(), id);
-    let written = match write_answer(request, staged, target, session, &writer, &result.answer) {
-        Ok(written) => written,
-        Err(why) => return Ok(failed_call(lines, request, staged, target, called, &why)),
-    };
-    lines.extend(unrecorded(&target.dir, request, called, written.status()));
-    if written == Written::Late {
-        lines.push(format!("{} {}", written.word(), target.file));
-        return Ok(Outcome::ok(lines));
+    lines.extend(unrecorded(&target.dir, request, ended, status));
+    // A stop that arrived since the CLI ended is taken here, after the row;
+    // one that arrives during a post is taken once the post is done.
+    let mut stopped = matches!(end, End::Stopped) || stop.arrived().await;
+    if let (Some(file), Some(pr)) = (&ended.total, &request.post) {
+        lines.push(post_codex_total(forge, &request.step, &target.dir, pr, file).await);
+        stopped = stopped || stop.arrived().await;
     }
-    let session = Session {
-        file: session.file.clone(),
-        resume: Some(id.to_owned()),
-        replaces: session.replaces.clone(),
-        held: session.held.clone(),
-    };
-    if let Some(old) = &session.replaces
-        && target.dir.join(&session.file).is_file()
+    let mut posted = Posted::Done;
+    if let End::Written(written, id) = &end
+        && *written != Written::Late
     {
-        let _ = fs::remove_file(
-            target
-                .dir
-                .join(panel_sessions::lost_file(request.cli.as_str())),
-        );
-        lines.push(panel_sessions::replaces_line(&session.file, id, old));
-    }
-    match target.post(forge, request, &session, &mut lines).await {
-        Posted::Done => {
-            lines.push(format!("{} {}", written.word(), target.file));
-            Ok(Outcome::ok(lines))
+        let session = Session {
+            file: session.file.clone(),
+            resume: Some(id.clone()),
+            replaces: session.replaces.clone(),
+            held: session.held.clone(),
+        };
+        if let Some(old) = &session.replaces
+            && target.dir.join(&session.file).is_file()
+        {
+            let _ = fs::remove_file(
+                target
+                    .dir
+                    .join(panel_sessions::lost_file(request.cli.as_str())),
+            );
+            lines.push(panel_sessions::replaces_line(&session.file, id, old));
         }
-        // Written or kept in a session not the PR's: the retry answers in
-        // the PR's.
-        Posted::SetAside(why) | Posted::Failed(why) => {
+        if !stopped {
+            posted = target.post(forge, request, &session, &mut lines).await;
+            stopped = stop.arrived().await;
+        }
+    }
+    match end {
+        End::Written(written, _) if !stopped => match posted {
+            Posted::Done => {
+                lines.push(format!("{} {}", written.word(), target.file));
+                Ok(Outcome::ok(lines))
+            }
+            // Written or kept in a session not the PR's: the retry answers
+            // in the PR's.
+            Posted::SetAside(why) | Posted::Failed(why) => {
+                lines.push(format!("failed {why}"));
+                Ok(Outcome::with_code(lines, FAILED_EXIT))
+            }
+        },
+        End::Failed(why) if !stopped => {
             lines.push(format!("failed {why}"));
             Ok(Outcome::with_code(lines, FAILED_EXIT))
         }
+        _ => {
+            lines.push("stopped".to_owned());
+            Ok(Outcome::with_code(lines, STOPPED_EXIT))
+        }
+    }
+}
+
+/// Mark the session resumed lost, so attempt 2 starts a new one: the
+/// `failed` reason.
+fn mark_lost(request: &Request, target: &Target, session: &Session) -> String {
+    let cli = request.cli.as_str();
+    let id = session.resume.as_deref().unwrap_or("-");
+    let mark = target.dir.join(panel_sessions::lost_file(cli));
+    match fs::write(&mark, format!("{id}\n")) {
+        Ok(()) => format!(
+            "session-lost ({cli}): {} {id} is lost; attempt 2 starts a new session",
+            session.file
+        ),
+        Err(error) => format!(
+            "session-lost ({cli}): {} could not be written: {error}",
+            mark.display()
+        ),
+    }
+}
+
+/// Post a Codex total on `pr` once, unless the PR holds it already. No stop
+/// cuts the post short: a stop is taken only once it is done. `posted
+/// <file>`, `posted <file> there already`, or `unposted <file> <why>`,
+/// which the owner posts by hand with `round-post`.
+async fn post_codex_total(
+    forge: &dyn RunForge,
+    step: &str,
+    dir: &Path,
+    pr: &str,
+    file: &str,
+) -> String {
+    match post_total(forge, step, dir, (pr, file), None).await {
+        Ok(true) => format!("posted {file} there already"),
+        Ok(false) => format!("posted {file}"),
+        Err(why) => format!("unposted {file} {why}"),
     }
 }
 
@@ -1108,22 +1325,6 @@ fn discussion_round(round: &str) -> u32 {
         .unwrap_or(1)
 }
 
-/// A failed call: its staging directory removed, its usage row, and
-/// `failed <why>` with exit 2.
-fn failed_call(
-    mut lines: Vec<String>,
-    request: &Request,
-    staged: &Staged,
-    target: &Target,
-    called: &Called,
-    why: &str,
-) -> Outcome {
-    let _ = fs::remove_dir_all(&staged.stage_dir);
-    lines.extend(unrecorded(&target.dir, request, called, "failed"));
-    lines.push(format!("failed {why}"));
-    Outcome::with_code(lines, FAILED_EXIT)
-}
-
 /// The transport's class of a call with no answer, as the `failed` line
 /// says it.
 fn transport_reason(outcome: &CallOutcome, cli: Cli) -> String {
@@ -1139,24 +1340,31 @@ fn transport_reason(outcome: &CallOutcome, cli: Cli) -> String {
 
 /// Record the call's usage row; `unrecorded cli-usage.tsv <why>` when it
 /// could not be, a line before the call's result line, which it never
-/// replaces.
-fn unrecorded(dir: &Path, request: &Request, called: &Called, status: &str) -> Option<String> {
-    record_usage(dir, request, called, status)
+/// replaces. The signals are caught from before the CLI starts, so no
+/// signal cuts the count or the row's write short.
+fn unrecorded(dir: &Path, request: &Request, ended: &Ended<'_>, status: &str) -> Option<String> {
+    record_usage(dir, request, ended, status)
         .err()
-        .map(|why| format!("unrecorded {USAGE} {why}"))
+        .map(|error| format!("unrecorded {USAGE_FILE} {error}"))
 }
 
-/// Append the call's usage row to the step's `cli-usage.tsv`, its header
-/// written whole and linked into place first.
+/// Count the call's tokens and append its usage row to the step's
+/// `cli-usage.tsv`, the file's header written whole and linked into place
+/// first.
 fn record_usage(
     dir: &Path,
     request: &Request,
-    called: &Called,
+    ended: &Ended<'_>,
     status: &str,
-) -> Result<(), String> {
-    let path = dir.join(USAGE);
-    locks::create(&path, USAGE_HEADER)?;
-    let usage = &called.result.usage;
+) -> std::io::Result<()> {
+    let called = ended.called;
+    let usage = if ended.counted.total.is_some() {
+        count(dir, request, called, ended.total.as_deref()).usage
+    } else {
+        ended.counted.usage
+    };
+    let path = dir.join(USAGE_FILE);
+    locks::create(&path, &format!("{USAGE_HEADER}\n")).map_err(std::io::Error::other)?;
     let row = [
         request.step.clone(),
         request.role.as_str().to_owned(),
@@ -1181,7 +1389,7 @@ fn record_usage(
         .append(true)
         .open(&path)
         .and_then(|mut file| file.write_all(format!("{row}\n").as_bytes()))
-        .map_err(|error| format!("{}: {error}", path.display()))
+        .map_err(|error| std::io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
 /// What the forge gives for a step: its issue, the issue's comments, and
@@ -1229,6 +1437,13 @@ struct Staged {
     output_dir: PathBuf,
     heads: Vec<Option<String>>,
     check: Option<Checked>,
+}
+
+impl Staged {
+    /// Remove the staging directory; the raw output beside it stays.
+    fn remove(&self) {
+        let _ = fs::remove_dir_all(&self.stage_dir);
+    }
 }
 
 /// Staged files, each a name and its text.
@@ -1350,12 +1565,12 @@ struct Called {
 ///
 /// # Errors
 /// Refuses a request the transport refuses before anything runs.
-async fn call(
+async fn call<F: Future<Output = ()>>(
     request: &Request,
     setup: &CallSetup<'_>,
     staged: &Staged,
-    handle: Option<&VendorSessionHandle>,
-    stop: impl Future<Output = ()> + Send,
+    with: &CallWith<'_>,
+    stop: &mut Stop<F>,
 ) -> Result<Called, String> {
     let line = prompt(
         &staged.stage_dir.display().to_string(),
@@ -1367,12 +1582,12 @@ async fn call(
         effort: &request.effort,
         workdir: &request.clone,
         prompt: &line,
-        session: handle,
+        session: with.session,
         limits: setup.limits,
         output_dir: &staged.output_dir,
         environment: setup.environment,
         codex_env_key: setup.codex_env_key,
-        codex_baseline: PanelUsage::default(),
+        codex_baseline: with.codex_baseline,
     };
     let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
     let cancellation = Cancellation::new();
@@ -1380,13 +1595,13 @@ async fn call(
     let started = Instant::now();
     let called = run_panel_call(&runner, &call, &cancellation);
     tokio::pin!(called);
-    tokio::pin!(stop);
     let result = tokio::select! {
-        result = &mut called => result,
-        () = &mut stop => {
+        biased;
+        () = stop.wait() => {
             cancellation.cancel();
             called.await
         }
+        result = &mut called => result,
     }
     .map_err(|refused| refused.0)?;
     let seconds = started.elapsed().as_secs();

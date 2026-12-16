@@ -696,6 +696,21 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
             );
             let transcripts = world.scratch().join("transcripts");
             std::fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
+            // #9183: a protocol-1 checkpoint reads no panel usage rows, not
+            // even one that protocol 2 could not price.
+            let step = run
+                .table()
+                .ok()
+                .and_then(|table| table.steps.first().map(|step| step.name.clone()));
+            if let Some(step) = step {
+                let usage = format!(
+                    "{}\n{step}\treview\t1\tcodex\t1\tgpt-6.3-astra\t9\t0\t0\t9\t0\t1\t-\t-\tok\t0\tmetered\n",
+                    larch_core::implement_epic::cost::cli::USAGE_HEADER
+                );
+                let dir = run.dir.join("steps").join(&step);
+                std::fs::create_dir_all(&dir).expect("step dir");
+                std::fs::write(dir.join("cli-usage.tsv"), usage).expect("usage rows");
+            }
             record(
                 &mut out,
                 "checkpoint",
