@@ -357,7 +357,7 @@ mod github_run_forge_tests {
         ]});
         let test = job_check("ci", &test, &[]);
         assert_eq!(test.infra, None);
-        let mixed = [check.clone(), test];
+        let mixed = [check, test];
         assert_eq!(
             decide(&mixed, &BTreeMap::new(), 0, false),
             Decision::Final(CiVerdict::Red),
