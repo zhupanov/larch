@@ -85,6 +85,7 @@ pub mod panel_pins;
 pub mod panel_sessions;
 pub mod reformat;
 pub mod reports;
+pub mod reviewed;
 pub mod risk;
 pub mod rounds;
 pub mod rows;

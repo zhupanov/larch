@@ -212,6 +212,10 @@ pub struct JobSpec {
     pub command: Vec<String>,
     /// Durable run identity.
     pub run_id: String,
+    /// Directory the registry row records as `CLONE_PATH`, the key of the
+    /// background-launch hook: the launcher's directory unless the launch
+    /// named another with `--clone-path`.
+    pub clone_path: PathBuf,
     /// Identity of the session owner.
     pub owner: OwnerIdentity,
     /// Completion sentinels written by the Python daemon.

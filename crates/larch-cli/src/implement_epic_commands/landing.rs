@@ -21,6 +21,7 @@ use larch_core::implement_epic::{
         same_change, settle, wants_approvals,
     },
     ops::{Op, write_heads},
+    reviewed::Verdict,
     settings::{MergeMethod, Settings, limits},
     table::{Step, StepState, project_of},
     timeline::{self, Holder, LandingNote},
@@ -820,9 +821,33 @@ pub async fn land(
             Landing::Blocked("a landing of this step runs".to_owned()).line(name),
         ]);
     }
-    let result = land_locked(forge, pace, run, workspace, step, &line).await;
+    // Protocol 2 lands only heads the step's review read or agreed to
+    // (#9191), checked before the project's lock is asked for.
+    let gate = if table.protocol == 2 {
+        reviewed_gate(forge, run, &step).await
+    } else {
+        None
+    };
+    let result = match gate {
+        Some(blocked) => Ok(vec![blocked.line(name)]),
+        None => land_locked(forge, pace, run, workspace, step, &line).await,
+    };
     unlock(&step_lock, &line);
     result
+}
+
+/// The `reviewed` gate on the step's PRs and heads, with a fetch: `None`
+/// when reviewed, else the landing's `blocked` outcome. A gate that cannot
+/// read is `blocked its review unread: <why>`.
+async fn reviewed_gate(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<Landing> {
+    let merged = vec![None; step.mr.len()];
+    match super::reviewing::gate(forge, run, step, &step.mr, &step.head, &merged, true).await {
+        Ok(Verdict::Reviewed(_)) => None,
+        Ok(Verdict::Blocked { head, why }) => {
+            Some(Landing::Blocked(format!("no review of {head}: {why}")))
+        }
+        Err(why) => Some(Landing::Blocked(format!("its review unread: {why}"))),
+    }
 }
 
 async fn land_locked(

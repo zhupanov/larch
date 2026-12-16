@@ -118,6 +118,7 @@ mod timeline_tests {
             .run
             .save_table(&StateTable::new(vec![step]))
             .expect("table");
+        super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), HEAD);
         (world, project, pr)
     }
 

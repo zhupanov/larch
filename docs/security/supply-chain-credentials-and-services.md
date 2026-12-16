@@ -209,8 +209,10 @@ executable. Every selected producer runs lifecycle start/finalize through
 repository, and runs the findings-classification contract before the stable
 `rust-coverage` check can pass. In full mode, the parallel
 `rust-full-lcov-tool` job installs the exact pinned Ubuntu LCOV package. It
-archives only files owned by that package and the dependencies installed or
-updated by the same transaction. It rejects unsafe package paths, verifies the
+refreshes package indexes and installs from the runner's Ubuntu archive source
+alone, so a third-party repository on the runner image can neither supply the
+package nor fail the job. It archives only files owned by that package and the
+dependencies installed or updated by the same transaction. It rejects unsafe package paths, verifies the
 extracted LCOV 2.0 runtime, and uploads its archive, package inventory,
 exact-version metadata, and SHA-256 manifest under the fixed coverage prefix.
 
@@ -906,6 +908,14 @@ title prefix and opening. Dependency writes and cleanup use the same bounds
 for that batch. Page, item and deadline limits stay unchanged. The
 [epic storage contract](workflow-trust-and-mutations.md#epic) defines part
 authentication and the separate recovery window.
+
+The response cap also holds for long comment lists. When one page passes it,
+the `/implement-epic` GitHub list reads, the GitHub comment read-back, the
+comment scan of a triage-controlled dependency change, the GitLab REST list
+reads and the GitLab epic note read ask for that page again at each smaller
+size in `LIST_PAGE_SIZES` (`crates/larch-core/src/forge.rs`), down to one row
+a page. The page limit still counts pages of the largest size. A single row
+that passes the cap on its own is refused, and the refusal names the route.
 
 ## Typed Service Boundaries
 

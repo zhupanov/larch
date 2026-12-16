@@ -32,6 +32,7 @@ mod replying;
 mod reports;
 mod review_cli;
 mod reviewers;
+mod reviewing;
 mod round_files;
 mod rows;
 mod rule;
@@ -167,6 +168,17 @@ pub enum ImplementEpicCommand {
     /// again with the same finding and words changes nothing; other words
     /// for a decided finding are refused.
     Decide(DecideArgs),
+    /// Protocol 2: whether a step's review ran and agreed to the heads it is
+    /// about to land (#9191).
+    ///
+    /// Reads the step's round files, only those this run wrote or fetched
+    /// from the step's PRs as the run's own account's comments, its
+    /// `cli-usage.tsv`, and the forge where a landed head is not one a review
+    /// or check read. Prints one tab-separated line: `reviewed <step> <how>`
+    /// (exit 0) or `blocked no review of <head>: <why>` (exit 4). Exits 1,
+    /// the reason on stderr, for a step that is none of the run's, heads
+    /// that don't match the PRs in number, and a forge read that fails.
+    Reviewed(ReviewedArgs),
     /// Make a fresh clone of a step for one agent (#9169).
     Clone(CloneArgs),
     /// Stage a step for one reviewer call and call it (#9179).
@@ -744,6 +756,28 @@ pub struct RoundFetchArgs {
 }
 
 #[derive(Args)]
+pub struct ReviewedArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The step's PRs in the state's order, comma-separated.
+    #[arg(long, value_delimiter = ',', required = true)]
+    prs: Vec<String>,
+    /// One head per PR, comma-separated: 40 hexadecimal digits, or `-` for a
+    /// merged PR.
+    #[arg(long, value_delimiter = ',', required = true)]
+    heads: Vec<String>,
+    /// One merge commit per PR, comma-separated, `-` for none (the default).
+    #[arg(long, value_delimiter = ',')]
+    merged: Vec<String>,
+    /// Fetch the step's round files from all its PRs first when its files
+    /// show no review or hold files carried from an earlier run directory.
+    #[arg(long)]
+    fetch: bool,
+}
+
+#[derive(Args)]
 pub struct RoundAdoptArgs {
     #[arg(long)]
     run: PathBuf,
@@ -1253,6 +1287,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Settle(args) => steps::settle(&args),
         C::Checks(args) => checks::checks(&args),
         C::Decide(args) => deciding::decide(&args),
+        C::Reviewed(args) => reviewing::reviewed(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),

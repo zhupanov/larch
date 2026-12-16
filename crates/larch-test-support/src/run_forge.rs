@@ -21,9 +21,9 @@ use larch_core::implement_epic::{
     ci::{self, ChangedFile, Check, HeadPipeline},
     forge::{
         AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-        Comment, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, MergeResult,
-        Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution, RunForge,
-        RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
+        Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
+        MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution,
+        RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
@@ -205,6 +205,12 @@ pub struct FakeState {
     pub head_pipelines: BTreeMap<String, String>,
     /// Commit parents by `project@sha`; a commit not listed is not found.
     pub parents: BTreeMap<String, Vec<String>>,
+    /// The changes that contain a commit, by `project@sha` with the full sha;
+    /// a commit not listed is in none.
+    pub commit_changes: BTreeMap<String, Vec<String>>,
+    /// The commits between two refs by `project:from...to`; a missing one is
+    /// not found.
+    pub histories: BTreeMap<String, Vec<String>>,
     /// GitLab's `ci_config_path` by project; unset is `.gitlab-ci.yml`, read
     /// from `contents` at the commit.
     pub ci_config_paths: BTreeMap<String, String>,
@@ -444,6 +450,21 @@ impl FakeRunForge {
         let mut state = self.state();
         state.next_number += 1;
         state.next_number
+    }
+
+    /// The one commit of `project` in `parents` whose full id starts with
+    /// `sha`, compared as text; none or several is not found.
+    fn full_id(state: &FakeState, project: &str, sha: &str) -> Result<String, Failure> {
+        let prefix = format!("{project}@{sha}");
+        let mut found = state
+            .parents
+            .keys()
+            .filter(|key| key.starts_with(&prefix))
+            .filter_map(|key| key.split_once('@').map(|(_, id)| id.to_owned()));
+        match (found.next(), found.next()) {
+            (Some(id), None) => Ok(id),
+            _ => Err(not_found(&prefix)),
+        }
     }
 
     fn comments_of<'s>(state: &'s mut FakeState, target: &str) -> Option<&'s mut Vec<Comment>> {
@@ -1571,6 +1592,44 @@ impl RunForge for FakeRunForge {
             .get(&format!("{project}@{sha}"))
             .cloned()
             .unwrap_or_default()))
+    }
+
+    fn commit_changes<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>> {
+        boxed(self.check("commit_changes").and_then(|()| {
+            let state = self.state();
+            let full = Self::full_id(&state, project, sha)?;
+            Ok(state
+                .commit_changes
+                .get(&format!("{project}@{full}"))
+                .cloned()
+                .unwrap_or_default())
+        }))
+    }
+
+    fn commit<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Commit> {
+        boxed(self.check("commit").and_then(|()| {
+            let state = self.state();
+            let id = Self::full_id(&state, project, sha)?;
+            let parents = state.parents[&format!("{project}@{id}")].clone();
+            drop(state);
+            Ok(Commit { id, parents })
+        }))
+    }
+
+    fn commits_between<'a>(
+        &'a self,
+        project: &'a str,
+        from: &'a str,
+        to: &'a str,
+    ) -> RunFuture<'a, Vec<String>> {
+        boxed(self.check("commits_between").and_then(|()| {
+            let key = format!("{project}:{from}...{to}");
+            self.state()
+                .histories
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| not_found(&key))
+        }))
     }
 
     fn current_user(&self) -> RunFuture<'_, Account> {

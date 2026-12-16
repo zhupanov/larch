@@ -7,7 +7,7 @@ use larch_adapters::{
     vendor_reviewers::{PanelCall, PanelCallResult, run_panel_call},
 };
 use larch_core::{
-    ChildEnvironment, VendorSessionHandle, cursor_child_environment,
+    ChildEnvironment, CursorCredential, VendorSessionHandle, cursor_child_environment,
     implement_epic::{
         panel_pins::Cli,
         settings::{ProbeLimits, cli_limits},
@@ -625,25 +625,34 @@ fn a_cli_that_cannot_start_fails_and_keeps_its_session() {
     assert!(reason.contains("spawn") && !reason.contains("signal"), "{reason}");
 }
 
-/// Acceptance 10: a resumed ask-mode chat keeps its history. Runs against
-/// the installed Cursor under the operator's own login, and is skipped,
-/// saying so, where Cursor or its login is missing.
+/// Acceptance 10: a resumed ask-mode chat keeps its history. A live-smoke
+/// test against the installed Cursor under the operator's own login: ignored
+/// by default, it runs only with `LARCH_LIVE_CURSOR=1`, and once opted in it
+/// fails where Cursor or its login is missing.
 #[test]
+#[ignore = "requires LARCH_LIVE_CURSOR=1, an installed cursor and its login"]
 fn installed_cursor_ask_mode_resume_keeps_history() {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    if !std::env::split_paths(&path).any(|dir| dir.join("cursor").is_file()) {
-        eprintln!("skipped: cursor is not installed");
+    if std::env::var("LARCH_LIVE_CURSOR").as_deref() != Ok("1") {
         return;
     }
-    let Some(home) = std::env::var_os("HOME") else {
-        eprintln!("skipped: HOME is not set");
-        return;
-    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    assert!(
+        std::env::split_paths(&path).any(|dir| dir.join("cursor").is_file()),
+        "cursor is not installed on PATH"
+    );
+    let home = std::env::var_os("HOME").expect("HOME is set");
     let temp = tempfile::tempdir().expect("temp");
     let dir = temp.path().canonicalize().expect("canonical");
     // The operator's own Cursor login and configuration: under a private
-    // `CURSOR_CONFIG_DIR`, `create-chat` prints its id and never exits.
-    let mut environment = cursor_child_environment(None);
+    // `CURSOR_CONFIG_DIR`, `create-chat` prints its id and never exits. A
+    // usable `CURSOR_API_KEY` goes to the child, as the review panel's
+    // `call_environment` (larch-cli `implement_epic_commands/review_cli.rs`)
+    // passes it through.
+    let credential = std::env::var("CURSOR_API_KEY")
+        .ok()
+        .as_deref()
+        .and_then(CursorCredential::parse);
+    let mut environment = cursor_child_environment(credential.as_ref());
     environment.push((ChildEnvironment::Path, path));
     environment.push((ChildEnvironment::Home, home));
     let limits = limits("300", "2");
@@ -670,8 +679,8 @@ fn installed_cursor_ask_mode_resume_keeps_history() {
                 .block_on(run_panel_call(&runner, &request, &Cancellation::new()))
                 .expect("call runs")
         };
-        // The callers' one retry (rule 9): the installed Cursor sometimes
-        // answers a resume with no text, and attempt 2 resumes the same chat.
+        // The callers' one retry (rule 9): attempt 2 resumes the same chat
+        // when the installed Cursor answers a resume with no text.
         let result = once();
         if result.outcome.earns_retry() && !result.outcome.starts_new_session() {
             eprintln!("retrying once after {:?}", result.outcome);
@@ -684,15 +693,24 @@ fn installed_cursor_ask_mode_resume_keeps_history() {
         None,
         "first",
     );
-    if first.outcome == Outcome::NotLoggedIn {
-        eprintln!("skipped: cursor is not logged in");
-        return;
-    }
+    assert_ne!(
+        first.outcome,
+        Outcome::NotLoggedIn,
+        "{}: {first:?}",
+        if credential.is_some() {
+            "CURSOR_API_KEY was rejected"
+        } else {
+            "cursor is not logged in"
+        }
+    );
     assert_eq!(first.outcome, Outcome::Answered, "{first:?}");
     let chat = VendorSessionHandle::create("cursor", first.session_id.as_deref().expect("chat"))
         .expect("chat handle");
+    // Asked for one word, Composer 2.5 often (10 of 36 tries, #9341) ends
+    // its turn after thinking "marigold" and writes no text: exit 0, tokens
+    // spent, an empty `result`. Asked for a sentence it answered 36 of 36.
     let second = ask(
-        "Which word did I ask you to remember? Answer in one word.",
+        "Which word did I ask you to remember? Reply with one short sentence that names it.",
         Some(&chat),
         "second",
     );
