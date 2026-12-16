@@ -615,7 +615,9 @@ enum End {
 }
 
 /// Check the answer, write the reviewer's file, record the call's usage
-/// row, post the Codex total, then, unless a stop arrived, post the file.
+/// row, post the Codex total, then, unless a stop arrived, post the file. A
+/// stop that arrives during a post ends the call stopped once the post is
+/// done.
 async fn answer<F: Future<Output = ()>>(
     forge: &dyn RunForge,
     request: &Request,
@@ -652,16 +654,22 @@ async fn answer<F: Future<Output = ()>>(
         End::Stopped => "stopped",
     };
     lines.extend(unrecorded(&target.dir, request, ended, status));
-    // A stop that arrived since the CLI ended is taken here, after the row.
-    let stopped = matches!(end, End::Stopped) || stop.arrived().await;
+    // A stop that arrived since the CLI ended is taken here, after the row;
+    // one that arrives during a post is taken once the post is done.
+    let mut stopped = matches!(end, End::Stopped) || stop.arrived().await;
     if let (Some(file), Some(pr)) = (&ended.total, &request.post) {
-        lines.push(post_codex_total(forge, &request.step, &target.dir, pr, file, stop).await);
+        lines.push(post_codex_total(forge, &request.step, &target.dir, pr, file).await);
+        stopped = stopped || stop.arrived().await;
+    }
+    if let End::Written(written) = &end
+        && !stopped
+        && *written != Written::Late
+    {
+        lines.extend(target.post(forge, request).await);
+        stopped = stop.arrived().await;
     }
     match end {
         End::Written(written) if !stopped => {
-            if written != Written::Late {
-                lines.extend(target.post(forge, request).await);
-            }
             lines.push(format!("{} {}", written.word(), target.file));
             Ok(Outcome::ok(lines))
         }
@@ -676,23 +684,18 @@ async fn answer<F: Future<Output = ()>>(
     }
 }
 
-/// Post a Codex total on `pr` once, unless the PR holds it already; a post
-/// cut short by a stop is made once more. `posted <file>`, `posted <file>
-/// there already`, or `unposted <file> <why>`, which the owner posts by
-/// hand with `round-post`.
-async fn post_codex_total<F: Future<Output = ()>>(
+/// Post a Codex total on `pr` once, unless the PR holds it already. No stop
+/// cuts the post short: a stop is taken only once it is done. `posted
+/// <file>`, `posted <file> there already`, or `unposted <file> <why>`,
+/// which the owner posts by hand with `round-post`.
+async fn post_codex_total(
     forge: &dyn RunForge,
     step: &str,
     dir: &Path,
     pr: &str,
     file: &str,
-    signal: &mut Stop<F>,
 ) -> String {
-    let mut posted = post_total(forge, step, dir, (pr, file), None).await;
-    if posted.is_err() && signal.arrived().await {
-        posted = post_total(forge, step, dir, (pr, file), None).await;
-    }
-    match posted {
+    match post_total(forge, step, dir, (pr, file), None).await {
         Ok(true) => format!("posted {file} there already"),
         Ok(false) => format!("posted {file}"),
         Err(why) => format!("unposted {file} {why}"),

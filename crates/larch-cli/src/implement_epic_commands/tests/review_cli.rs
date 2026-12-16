@@ -1734,8 +1734,13 @@ fi
 
     /// A stop that arrives once `path` exists, looked for every 10 ms.
     async fn stop_when(path: PathBuf) {
+        stop_once(move || path.exists()).await;
+    }
+
+    /// A stop that arrives once `ready` holds, looked for every 10 ms.
+    async fn stop_once(ready: impl Fn() -> bool) {
         std::future::poll_fn(move |context| {
-            if path.exists() {
+            if ready() {
                 return std::task::Poll::Ready(());
             }
             let waker = context.waker().clone();
@@ -2001,6 +2006,59 @@ fi
             assert_eq!(last(&outcome), "stopped");
             assert_eq!(setup.statuses(), ["ok"]);
             assert!(setup.dir().join("findings-1-codex.md").is_file());
+        }
+    }
+
+    /// #9183: a stop that arrives during a post is taken once the post is
+    /// done, and the call exits 143. One during the Codex total's post
+    /// keeps the answer unposted; one during the answer's post lets it
+    /// finish.
+    #[test]
+    fn a_stop_during_a_post_is_taken_after_it() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let posted = |name: String| {
+                let forge = setup.world.forge.clone();
+                let pr = pr.clone();
+                move || {
+                    forge.state().changes[&pr]
+                        .comments
+                        .iter()
+                        .any(|comment| comment.body.contains(&name))
+                }
+            };
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            let total = one_turn_total("review", "1", 1);
+            let outcome = setup
+                .outcome_in(&setup.run, &args, None, stop_once(posted(total.clone())))
+                .expect("a call");
+            assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
+            assert_eq!(
+                outcome.lines[2..],
+                [format!("posted {total}"), "stopped".to_owned()]
+            );
+            assert!(setup.dir().join("findings-1-codex.md").is_file());
+            assert_eq!(setup.bodies(&pr).len(), 1, "the Codex total alone");
+
+            let mut args = setup.args(&clone, "review", "2");
+            args.post = Some(pr.clone());
+            let file = "findings-2-codex.md";
+            let outcome = setup
+                .outcome_in(&setup.run, &args, None, stop_once(posted(file.to_owned())))
+                .expect("a call");
+            assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
+            assert_eq!(
+                outcome.lines[3..],
+                [
+                    format!("posted {file}"),
+                    format!("same {file}"),
+                    "stopped".to_owned()
+                ]
+            );
+            assert_eq!(setup.statuses(), ["ok", "ok"]);
         }
     }
 
