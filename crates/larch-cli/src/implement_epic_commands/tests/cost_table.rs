@@ -350,7 +350,8 @@ mod cost_table_tests {
         }
         post(&world, n.epic, "timeline", K2, &timeline);
         post(&world, n.epic, "costs", K2, &costs_two());
-        let mut own_timeline = "### s4\n- 2026-01-03T01:00:00Z risk: moderate two files\n".to_owned();
+        let mut own_timeline =
+            "### s4\n- 2026-01-03T01:00:00Z risk: moderate two files\n".to_owned();
         if own_late {
             own_timeline.push_str("- 2026-01-03T03:00:00Z note: after the checkpoint\n");
         }
