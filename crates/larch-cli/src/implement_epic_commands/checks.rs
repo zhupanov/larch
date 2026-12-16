@@ -1,9 +1,12 @@
 //! Protocol 2's checks of a round of fixes (#9188): `checks plan`,
 //! `checks substitute` and `checks merge`, and `check-worker --kind
-//! checked`, the check of one reviewer's file of a check round.
+//! checked`, the check of one reviewer's file of a check round. After
+//! agreement (#9190): `checks after`, `checks exhausted`, `checks red` and
+//! `checks same`.
 
 use super::{
     CheckWorkerArgs, Outcome, Verb, file_names, locks, read_file,
+    same::{SameArgs, same},
     steps::{KINDS, note_once, read_worker_file, settle_files, step_of},
 };
 use clap::{Args, Subcommand};
@@ -37,6 +40,21 @@ enum ChecksCommand {
     /// Write `findings-<into>.md` of the planned reviewers' checks, and
     /// record the round's `checked` note once.
     Merge(MergeArgs),
+    /// Mark round `into` as the one check after agreement of round
+    /// `round`'s fix in `after-<into>.md`, and print the first reviewer
+    /// with every finding of `findings-<round>.md`.
+    After(MergeArgs),
+    /// Record in `exhausted-<into>.md` that no reviewer's call could make
+    /// the check after agreement marked for round `into`, and print its
+    /// path.
+    Exhausted(ExhaustedArgs),
+    /// Write a red pipeline's round, `findings-<round>.md`, of the CI
+    /// wait's `failed` lines; print `infra <url>` and write nothing for an
+    /// all-infrastructure red.
+    Red(RedArgs),
+    /// Print `same <before> <head>` when the new head leaves the agreed
+    /// change as it was, else `changed <before> <head>`.
+    Same(SameArgs),
 }
 
 #[derive(Args)]
@@ -78,11 +96,66 @@ struct MergeArgs {
     reviewers: Vec<String>,
 }
 
+#[derive(Args)]
+struct ExhaustedArgs {
+    /// The step directory, inside a run's `steps`.
+    #[arg(long)]
+    dir: PathBuf,
+    /// The fix round `n` whose check after agreement no reviewer made.
+    #[arg(long)]
+    round: String,
+    /// The check round `m` marked for it.
+    #[arg(long)]
+    into: String,
+}
+
+#[derive(Args)]
+struct RedArgs {
+    /// The step directory, inside a run's `steps`.
+    #[arg(long)]
+    dir: PathBuf,
+    /// The red's round `n`, reserved with `round`.
+    #[arg(long)]
+    round: String,
+    /// The CI wait's output, saved to a file.
+    #[arg(long)]
+    ci: PathBuf,
+}
+
 pub fn checks(args: &ChecksArgs) -> Verb {
     match &args.command {
         ChecksCommand::Plan(args) => plan(args),
         ChecksCommand::Substitute(args) => substitute(args),
         ChecksCommand::Merge(args) => merge(args),
+        ChecksCommand::After(args) => after(args),
+        ChecksCommand::Exhausted(args) => exhausted(args),
+        ChecksCommand::Red(args) => red(args),
+        ChecksCommand::Same(args) => same(args),
+    }
+}
+
+/// Refuse a step directory of a protocol-1 run for `verb`.
+fn protocol_two(dir: &Path, verb: &str) -> Result<(super::Run, String), String> {
+    let (run, step) = step_of(dir)?;
+    if run.protocol()? != 2 {
+        return Err(format!("{verb} is protocol 2's; this run is protocol 1"));
+    }
+    Ok((run, step))
+}
+
+/// Link `text` into place as the step's `name` unless it is there with this
+/// text: `wrote` or `kept`.
+fn write_once(dir: &Path, name: &str, text: &str) -> Result<&'static str, String> {
+    let path = dir.join(name);
+    match locks::link_whole(&path, text)? {
+        Ok(()) => Ok("wrote"),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if read_optional(&path)?.as_deref() != Some(text) {
+                return Err(format!("{name} is there with other text"));
+            }
+            Ok("kept")
+        }
+        Err(error) => Err(format!("{}: {error}", path.display())),
     }
 }
 
@@ -118,28 +191,15 @@ fn substitute(args: &SubstituteArgs) -> Verb {
 fn merge(args: &MergeArgs) -> Verb {
     let round = whole(&args.round, "--round")?;
     let into = whole(&args.into, "--into")?;
-    let (run, step) = step_of(&args.dir)?;
-    if run.protocol()? != 2 {
-        return Err("checks merge is protocol 2's; this run is protocol 1".to_owned());
-    }
+    let (run, step) = protocol_two(&args.dir, "checks merge")?;
     let merged = checks::merge(round, into, &args.reviewers, &settle_files(&args.dir)?)?;
     let answers = read_optional(&args.dir.join(format!("answers-{round}.md")))?;
     let note = CheckedNote::of(into, &merged.text, answers.as_deref())?;
     let name = format!("findings-{into}.md");
-    let path = args.dir.join(&name);
     let word = if merged.kept {
         "kept"
     } else {
-        match locks::link_whole(&path, &merged.text)? {
-            Ok(()) => "wrote",
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if read_optional(&path)?.as_deref() != Some(merged.text.as_str()) {
-                    return Err(format!("{name} is there with other text"));
-                }
-                "kept"
-            }
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
+        write_once(&args.dir, &name, &merged.text)?
     };
     note_once(&run, &step, &note.to_string())?;
     Ok(Outcome::ok(vec![
@@ -149,6 +209,49 @@ fn merge(args: &MergeArgs) -> Verb {
             merged.blocking, merged.not_blocking
         ),
     ]))
+}
+
+fn after(args: &MergeArgs) -> Verb {
+    let round = whole(&args.round, "--round")?;
+    let into = whole(&args.into, "--into")?;
+    protocol_two(&args.dir, "checks after")?;
+    let after = checks::after(round, into, &args.reviewers, &settle_files(&args.dir)?)?;
+    if !after.kept {
+        write_once(&args.dir, &format!("after-{into}.md"), &after.text)?;
+    }
+    Ok(Outcome::ok(vec![after.line]))
+}
+
+fn exhausted(args: &ExhaustedArgs) -> Verb {
+    let round = whole(&args.round, "--round")?;
+    let into = whole(&args.into, "--into")?;
+    protocol_two(&args.dir, "checks exhausted")?;
+    let name = format!("exhausted-{into}.md");
+    let mut files = settle_files(&args.dir)?;
+    if let Some(text) = read_optional(&args.dir.join(&name))? {
+        files.insert(name.clone(), text);
+    }
+    let (text, kept) = checks::exhausted(round, into, &files)?;
+    if !kept {
+        write_once(&args.dir, &name, &text)?;
+    }
+    Ok(Outcome::ok(vec![args.dir.join(name).display().to_string()]))
+}
+
+fn red(args: &RedArgs) -> Verb {
+    let round = whole(&args.round, "--round")?;
+    protocol_two(&args.dir, "checks red")?;
+    match checks::red(&read_file(&args.ci)?)? {
+        checks::Red::Infra(url) => Ok(Outcome::ok(vec![format!("infra {url}")])),
+        checks::Red::Findings { text, jobs } => {
+            let name = format!("findings-{round}.md");
+            let word = write_once(&args.dir, &name, &text)?;
+            Ok(Outcome::ok(vec![
+                format!("{word} {name}"),
+                format!("blocking: {jobs}   not blocking: 0"),
+            ]))
+        }
+    }
 }
 
 /// A file's text, `None` when there is none.
