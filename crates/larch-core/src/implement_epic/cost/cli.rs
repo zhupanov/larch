@@ -144,7 +144,8 @@ fn parse_row(columns: &[&str], line: &str) -> Result<UsageRow, String> {
             .map_err(|_| format!("{name} `{}` is no whole number", get(name)))
     };
     let step = get("step");
-    if !is_token(step) {
+    // A work outside steps (#9184) keeps its rows under its key, `@<qref>`.
+    if !is_token(step) && !crate::implement_epic::work::is_key(step) {
         return Err(format!("step `{step}` is no step name"));
     }
     let role = Role::parse(get("role"))

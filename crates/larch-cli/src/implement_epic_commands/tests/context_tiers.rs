@@ -371,6 +371,7 @@ mod context_tier_tests {
         let args = BriefArgs {
             run: world.run.dir.clone(),
             step: "s4".to_owned(),
+            work: None,
             role: "owner".to_owned(),
             template,
             why: why.map(str::to_owned),
@@ -584,6 +585,7 @@ mod context_tier_tests {
             steps::brief(&BriefArgs {
                 run: run.dir.clone(),
                 step: "s2".to_owned(),
+                work: None,
                 role: "owner".to_owned(),
                 template: template.clone(),
                 why: why.map(str::to_owned),
@@ -652,6 +654,7 @@ mod context_tier_tests {
             let args = BriefArgs {
                 run: world.run.dir.clone(),
                 step: "s4".to_owned(),
+                work: None,
                 role: "owner".to_owned(),
                 template,
                 why: None,

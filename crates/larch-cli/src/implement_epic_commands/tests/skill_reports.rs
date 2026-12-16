@@ -548,6 +548,7 @@ mod skill_reports_tests {
                 &BriefArgs {
                     run: world.run.dir.clone(),
                     step: "k".to_owned(),
+                    work: None,
                     role: "skill".to_owned(),
                     template: template.clone(),
                     why: None,

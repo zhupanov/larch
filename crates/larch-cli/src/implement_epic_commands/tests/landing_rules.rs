@@ -394,6 +394,7 @@ mod landing_rules_tests {
                 &crate::implement_epic_commands::BriefArgs {
                     run: world.run.dir.clone(),
                     step: "s1".to_owned(),
+                    work: None,
                     role: "owner".to_owned(),
                     template,
                     why: Some("red".to_owned()),

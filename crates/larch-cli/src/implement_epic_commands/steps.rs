@@ -334,7 +334,7 @@ pub async fn epic_and_children(
 }
 
 /// Split one `key=value` argument through the shared KV codec.
-fn pair(text: &str) -> Result<(String, String), String> {
+pub(super) fn pair(text: &str) -> Result<(String, String), String> {
     larch_core::parse_single_kv_row(text, larch_core::ParseOptions::legacy())
         .map(|row| (row.key().to_owned(), row.value().to_owned()))
         .ok_or_else(|| format!("`{text}` is not `key=value`"))
@@ -654,6 +654,14 @@ pub fn brief(args: &BriefArgs) -> Verb {
 /// Under protocol 2, refuses a missing root or one a brief cannot quote.
 pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     let run = Run::open(&args.run)?;
+    args.work.as_ref().map_or_else(
+        || step_brief(&run, args, root),
+        |qref| super::work::brief(&run, args, qref, root),
+    )
+}
+
+/// [`brief_at`] for an agent of a step.
+fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let role =
         brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
     let root = if run.protocol()? == 2 {
@@ -677,7 +685,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         values.insert(key, value);
     }
     let context = args.context_file.as_deref().map(read_file).transpose()?;
-    let context = sized_context(&run, args.size.as_deref(), context)?;
+    let context = sized_context(run, args.size.as_deref(), context)?;
     let findings = args.findings_file.as_deref().map(read_file).transpose()?;
     place_files(
         args,
@@ -696,7 +704,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     // Protocol 2's reviewer CLIs' and fixer's briefs (#9192).
     let panel = super::panel_briefs::panel(
         args,
-        (&run, step),
+        (run, step),
         (&dir, &names),
         (role, protocol),
         &template,
@@ -718,7 +726,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         next
     };
     let builtins = builtins(
-        &run,
+        run,
         step,
         &dir,
         &description,
@@ -762,7 +770,7 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
 /// an Agent call runs, its model and prompt lines. A reviewer CLI's brief
 /// goes to `review-cli --brief`, which runs the reviewer's pinned model, so
 /// it gets neither.
-fn brief_lines(path: &Path, description: &str, agent: bool) -> Vec<String> {
+pub(super) fn brief_lines(path: &Path, description: &str, agent: bool) -> Vec<String> {
     let mut lines = vec![
         format!("brief {}", path.display()),
         format!("description {description}"),
@@ -2039,6 +2047,8 @@ pub fn check_continuation_for(
     if let Ok(canonical) = std::fs::canonicalize(root) {
         roots.push(canonical.display().to_string());
     }
+    // A work outside steps (#9184) is named by its key, whatever the run
+    // holds: a new run has no directory of it before it is carried.
     let steps: Vec<String> = run
         .table()?
         .steps
@@ -2053,8 +2063,9 @@ pub fn check_continuation_for(
 }
 
 /// Protocol 2's rule 4: a continuation written in its run names every step
-/// under way and every hand-back recorded since the last checkpoint, and is
-/// written only once no owner the session started is still working.
+/// under way, every work outside steps not ended (#9184), and every
+/// hand-back recorded since the last checkpoint, and is written only once
+/// no owner the session started is still working.
 ///
 /// # Errors
 /// Names every such step in one message.
@@ -2100,6 +2111,20 @@ fn held_to_run(
             faults.push(format!(
                 "{}'s hand-back was recorded after the last checkpoint and is not named",
                 step.name
+            ));
+        }
+    }
+    // A work with no `result` yet has its sessions, answers and files of
+    // what is left to carry.
+    for key in run.work_keys() {
+        let dir = run.dir.join("steps").join(&key);
+        let ended = dir
+            .join(larch_core::implement_epic::work::RESULT_FILE)
+            .exists();
+        if !ended && !is_named(&key, true) {
+            faults.push(format!(
+                "work {key} is under way and its directory {} is not named",
+                dir.display()
             ));
         }
     }
