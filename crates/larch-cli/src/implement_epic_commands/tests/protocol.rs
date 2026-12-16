@@ -228,7 +228,7 @@ mod protocol_tests {
         set_body(&world, n.epic, &old);
         assert_eq!(
             start(&world, n.epic, "migrate", 2),
-            Err("protocol-1 records: migration not available in this larch".to_owned())
+            Err("protocol-1 records: the first loop-start of a protocol-2 loop, or `implement-epic migrate`, moves them to protocol 2 first".to_owned())
         );
         assert!(!world.scratch().join("migrate").exists());
         assert_eq!(body(&world, n.epic), old);

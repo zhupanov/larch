@@ -78,7 +78,10 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
                 );
             }
             (2, Some(1)) => {
-                return Err("protocol-1 records: migration not available in this larch".to_owned());
+                return Err(
+                    "protocol-1 records: the first loop-start of a protocol-2 loop, or `implement-epic migrate`, moves them to protocol 2 first"
+                        .to_owned(),
+                );
             }
             _ => {}
         }
@@ -270,8 +273,14 @@ fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
     if state.no_skill_steps {
         run.write("no-skill-steps", "\n")?;
     }
+    if let Some(line) = &state.migrated {
+        run.write(MIGRATED_FILE, &format!("{line}\n"))?;
+    }
     Ok(())
 }
+
+/// A protocol-2 run's copy of the state block's migration line (#9141).
+pub(super) const MIGRATED_FILE: &str = "migrated";
 
 pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
     let limit = if run.protocol()? == 2 {
@@ -289,6 +298,7 @@ pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
         moved: run.moved()?,
         no_skill_steps: run.exists("no-skill-steps"),
         limit,
+        migrated: Some(run.read(MIGRATED_FILE).trim().to_owned()).filter(|line| !line.is_empty()),
     })
 }
 

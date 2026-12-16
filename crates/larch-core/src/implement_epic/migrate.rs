@@ -211,6 +211,9 @@ pub const fn person_step(in_epic: bool, in_run: bool) -> PersonStep {
     }
 }
 
+/// How the state block's migration line begins.
+pub const MIGRATED_PREFIX: &str = "Migrated from protocol 1 at ";
+
 /// The state block's line naming the migrated steps (rule 10).
 #[must_use]
 pub fn migrated_line(utc: &str, steps: &[String]) -> String {
@@ -219,7 +222,33 @@ pub fn migrated_line(utc: &str, steps: &[String]) -> String {
     } else {
         steps.join(" ")
     };
-    format!("Migrated from protocol 1 at {utc}: {steps}")
+    format!("{MIGRATED_PREFIX}{utc}: {steps}")
+}
+
+/// The migration line of a `state` block's content, read before its first
+/// table.
+#[must_use]
+pub fn read_migrated_line(content: &str) -> Option<String> {
+    content
+        .lines()
+        .map(str::trim)
+        .take_while(|line| !line.starts_with("```"))
+        .find(|line| line.starts_with(MIGRATED_PREFIX))
+        .map(str::to_owned)
+}
+
+/// The steps a migration line names; none for `-` or no line.
+#[must_use]
+pub fn migrated_steps(line: Option<&str>) -> Vec<String> {
+    line.and_then(|line| line.strip_prefix(MIGRATED_PREFIX))
+        .and_then(|rest| rest.split_once(": "))
+        .map_or_else(Vec::new, |(_, steps)| {
+            steps
+                .split_whitespace()
+                .filter(|step| *step != "-")
+                .map(str::to_owned)
+                .collect()
+        })
 }
 
 /// One line of `migration.md`, also printed by `migrate` (rule 12).

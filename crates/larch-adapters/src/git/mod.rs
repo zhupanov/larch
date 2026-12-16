@@ -663,8 +663,17 @@ mod tests {
             &InitRequest {
                 directory: None,
                 initial_branch: Some(GitRef::new("main").unwrap()),
+                bare: false,
             },
             &["init", "--initial-branch", "main"],
+        );
+        check(
+            &InitRequest {
+                directory: Some(GitPath::new("history").unwrap()),
+                initial_branch: None,
+                bare: true,
+            },
+            &["init", "--bare", "history"],
         );
         check(
             &CloneRequest {
@@ -1361,6 +1370,7 @@ mod tests {
             &InitRequest {
                 directory: Some(GitPath::new("repo").unwrap()),
                 initial_branch: None,
+                bare: false,
             },
             &["init", "repo"],
         );
