@@ -441,6 +441,42 @@ fn a_capped_two_pr_step_holds_the_fixed_pr_to_its_fix_and_the_other_to_its_read_
                     "its 3 review rounds ran, the cap",
                     "order {order} listed {listed}"
                 );
+
+                // A new head on the upper PR, which no fix names: held to the
+                // head round 3 read.
+                world.compare(&format!("a...{}", sha('b')), vec![patch("src/y.rs", "read")]);
+                world.compare(&format!("a...{}", sha('c')), vec![patch("src/y.rs", "pushed")]);
+                let upper_at = usize::from(!order);
+                let mut pushed = landing.clone();
+                pushed[upper_at] = sha('c');
+                let refs: Vec<&str> = pushed.iter().map(String::as_str).collect();
+                let why = world.judge(&refs);
+                assert!(
+                    blocked(&why).contains(&format!(
+                        "read {} at {}, whose change {} doesn't make, nor that of a stack's PR merged into it",
+                        world.pr(2),
+                        sha('b'),
+                        sha('c')
+                    )),
+                    "order {order} listed {listed}: {why:?}"
+                );
+
+                // A head past the fix on the lower PR: held to its last fix.
+                world.change(&sha('f'), "the fix");
+                world.change(&sha('e'), "something else");
+                let mut pushed = landing.clone();
+                pushed[1 - upper_at] = sha('e');
+                let refs: Vec<&str> = pushed.iter().map(String::as_str).collect();
+                let why = world.judge(&refs);
+                assert!(
+                    blocked(&why).contains(&format!(
+                        "fixed {} at {}, the last fix, whose change {} doesn't make, nor that of a stack's PR merged into it: a push after the last fix",
+                        world.pr(1),
+                        sha('f'),
+                        sha('e')
+                    )),
+                    "order {order} listed {listed}: {why:?}"
+                );
             }
         }
     }
