@@ -9,7 +9,7 @@ mod landing_queue_tests {
         binding::Pace,
         bindings::set_test_env,
         landing::{land, set_test_pid, set_test_poll_millis, set_test_stop},
-        locks::{Taken, lock_dir, set_test_locks, take_over},
+        locks::{Taken, lock_dir, set_test_locks, take, take_over},
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
@@ -540,5 +540,63 @@ mod landing_queue_tests {
             assert_eq!(taken, Taken::No);
             assert_eq!(fs::read_to_string(&path).expect("lock"), live);
         }
+    }
+
+    #[test]
+    fn three_takers_racing_a_dead_holders_lock_leave_it_to_one() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("forge.test_lib.lock");
+        let dead = format!("{} s8 of e\n", gone_pid());
+        for _ in 0..200 {
+            fs::write(&path, &dead).expect("dead lock");
+            let start = Arc::new(std::sync::Barrier::new(3));
+            let takers: Vec<JoinHandle<(String, Taken)>> = (1..=3)
+                .map(|n| {
+                    let (path, start) = (path.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        let line = format!("{} s{n} of e\n", std::process::id());
+                        start.wait();
+                        let taken = take(&path, &line).expect("take");
+                        (line, taken)
+                    })
+                })
+                .collect();
+            let results: Vec<(String, Taken)> = takers
+                .into_iter()
+                .map(|taker| taker.join().expect("thread"))
+                .collect();
+            let held: Vec<&String> = results
+                .iter()
+                .filter(|(_, taken)| *taken != Taken::No)
+                .map(|(line, _)| line)
+                .collect();
+            assert_eq!(held.len(), 1, "{results:?}");
+            assert_eq!(&fs::read_to_string(&path).expect("lock"), held[0]);
+        }
+    }
+
+    #[test]
+    fn a_take_over_under_way_holds_off_another_and_a_dead_takers_marker_does_not() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("forge.test_lib.lock");
+        let dead = format!("{} s8 of e\n", gone_pid());
+        fs::write(&path, &dead).expect("dead lock");
+        let marker = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.path().join("forge.test_lib.lock.takeover"))
+            .expect("marker");
+        marker.lock().expect("hold the marker");
+        assert_eq!(take_over(&path, &dead, "1 s3 of e\n"), Ok(Taken::No));
+        assert_eq!(fs::read_to_string(&path).expect("lock"), dead);
+        // The system lets go of a taker's marker when it ends; the file
+        // itself, left behind, holds nobody off.
+        drop(marker);
+        assert_eq!(
+            take_over(&path, &dead, "1 s3 of e\n"),
+            Ok(Taken::Over(dead.clone()))
+        );
+        assert_eq!(fs::read_to_string(&path).expect("lock"), "1 s3 of e\n");
     }
 }

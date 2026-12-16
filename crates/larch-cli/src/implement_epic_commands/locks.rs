@@ -119,28 +119,73 @@ pub(super) fn take(path: &Path, line: &str) -> Result<Taken, String> {
     take_over(path, &holder, line)
 }
 
+/// How long a take-over waits for another one under way before it gives
+/// way.
+const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Take over the lock at `path` from the dead holder whose line `read` was.
-/// Only one process renames it away. A lock that no longer holds `read` is a
-/// successor's, read late: it is linked back without replacing anything, and
-/// never removed.
+/// Take-overs of one lock go one at a time, under `<lock>.takeover`, an
+/// advisory lock of the system's that is let go when its holder's process
+/// ends, so a dead taker never holds the others up. Holding it, the lock is
+/// read again and replaced only while it still holds `read`. Nothing but a
+/// take-over replaces a lock that holds a line, so a successor's live lock is
+/// never replaced or removed. Another take-over still under way after
+/// [`TAKEOVER_WAIT`] is `No`.
 pub(super) fn take_over(path: &Path, read: &str, line: &str) -> Result<Taken, String> {
-    let stale = path.with_extension(format!(
-        "stale-{}-{}",
+    let mut name = path.as_os_str().to_owned();
+    name.push(".takeover");
+    let marker_path = PathBuf::from(name);
+    let marker = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&marker_path)
+        .map_err(|error| format!("{}: {error}", marker_path.display()))?;
+    // A child started between fork and exec shares the marker for a moment,
+    // so another take-over is waited for a little before this one gives way.
+    let start = std::time::Instant::now();
+    loop {
+        match marker.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < TAKEOVER_WAIT => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => return Ok(Taken::No),
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(format!("{}: {error}", marker_path.display()));
+            }
+        }
+    }
+    let taken = match fs::read_to_string(path) {
+        Ok(now) if now == read => {
+            replace(path, line)?;
+            Taken::Over(read.to_owned())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if create(path, line)? {
+                Taken::Made
+            } else {
+                Taken::No
+            }
+        }
+        _ => Taken::No,
+    };
+    drop(marker);
+    Ok(taken)
+}
+
+/// Replace the file at `path` with `line`, whole: the line is written beside
+/// it, then renamed over it.
+fn replace(path: &Path, line: &str) -> Result<(), String> {
+    let temporary = path.with_extension(format!(
+        "new-{}-{}",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
-    if fs::rename(path, &stale).is_ok() {
-        let moved = fs::read_to_string(&stale).unwrap_or_default();
-        if moved != read {
-            let _ = fs::hard_link(&stale, path);
-            let _ = fs::remove_file(&stale);
-            return Ok(Taken::No);
-        }
-        let _ = fs::remove_file(&stale);
-    }
-    Ok(match link_whole(path, line)? {
-        Ok(()) => Taken::Over(read.to_owned()),
-        Err(_) => Taken::No,
+    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, path).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        format!("{}: {error}", path.display())
     })
 }
 
