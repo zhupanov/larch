@@ -165,4 +165,72 @@ mod cost_table_tests {
             ["per 1,000 lines, the shared in", "50.50"]
         );
     }
+
+    /// Whole-transcript loop rows fold by transcript: the same `first`, and
+    /// the same `first_id` when both rows have one. Interval rows sum.
+    #[test]
+    fn whole_transcript_loop_rows_fold_by_transcript() {
+        let looped = |key: &str, cost: u64, first: &str, last: &str, id: &str| {
+            let mut row = row(key, "-", "loop", cost, &[("first_id", id)]);
+            row.first = first.to_owned();
+            row.last = last.to_owned();
+            row
+        };
+        let session = |key: &str, row: CostRow, whole_loop: bool| Charged {
+            key: key.to_owned(),
+            rows: vec![row],
+            whole_loop,
+            ..Charged::default()
+        };
+        let t1 = "2026-01-01T00:00:00Z";
+        let t2 = "2026-01-02T00:00:00Z";
+        let inputs = Inputs {
+            all: true,
+            sessions: vec![
+                // Transcript 1: a version-58 row with no id, then two with it.
+                session(
+                    "A",
+                    looped("A", 10_000, t1, "2026-01-01T01:00:00Z", "-"),
+                    true,
+                ),
+                session(
+                    "B",
+                    looped("B", 20_000, t1, "2026-01-01T02:00:00Z", "r1"),
+                    true,
+                ),
+                session(
+                    "C",
+                    looped("C", 30_000, t1, "2026-01-01T03:00:00Z", "r1"),
+                    true,
+                ),
+                // The same first time but another first request: transcript 2.
+                session(
+                    "D",
+                    looped("D", 4_000, t1, "2026-01-01T04:00:00Z", "r9"),
+                    true,
+                ),
+                // Transcript 3, alone: counted, named in no clause.
+                session(
+                    "E",
+                    looped("E", 5_000, t2, "2026-01-02T01:00:00Z", "r2"),
+                    true,
+                ),
+                // An interval row: summed.
+                session(
+                    "F",
+                    looped("F", 600, t2, "2026-01-02T02:00:00Z", "r3"),
+                    false,
+                ),
+            ],
+            ..Inputs::default()
+        };
+        let (spend, clauses) = loop_spend(&inputs);
+        assert_eq!(spend, 30_000 + 4_000 + 5_000 + 600);
+        assert_eq!(
+            clauses,
+            [
+                "the loop driver of the version-58 sessions A, B, C from its newest row (session C's)"
+            ]
+        );
+    }
 }

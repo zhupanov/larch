@@ -82,7 +82,7 @@ pub struct Charged {
     pub floor: Option<String>,
     /// Its loop row prices the loop driver's whole transcript, as version
     /// 58's and protocol 1's do, not its own interval (a comment with no
-    /// `driver-interval` line).
+    /// `driver-interval` line). The newest row of each transcript counts.
     pub whole_loop: bool,
 }
 
@@ -381,8 +381,8 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
             ));
         }
     }
-    let (loop_spend, loop_clause) = loop_spend(inputs);
-    clauses.extend(loop_clause);
+    let (loop_spend, loop_clauses) = loop_spend(inputs);
+    clauses.extend(loop_clauses);
     clauses.extend(no_cost);
     let shared = shared_rows(inputs, &names, steps.len(), loop_spend, &mut table);
     summary_rows(&figures_by_step, shared, &mut table);
@@ -473,36 +473,58 @@ fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String
 }
 
 /// The loop driver's spend: the sum of the loop rows that price their own
-/// interval, plus the newest of the rows that price the whole transcript,
-/// counted once, since each of those holds every earlier one. With two or
-/// more of those, the clause that names them.
-fn loop_spend(inputs: &Inputs) -> (u128, Option<String>) {
+/// interval, plus, for each transcript that loop rows price whole, its
+/// newest row counted once, since it holds every earlier row of that
+/// transcript. Rows of different transcripts all count: a resumed loop in
+/// a new conversation prices only its own transcript. A clause for each
+/// transcript with two or more such rows.
+fn loop_spend(inputs: &Inputs) -> (u128, Vec<String>) {
     let mut sum = 0u128;
-    let mut whole: Vec<(&str, &CostRow)> = Vec::new();
+    let mut transcripts: Vec<Vec<(&str, &CostRow)>> = Vec::new();
     for session in &inputs.sessions {
         for row in session.rows.iter().filter(|row| is_loop(row)) {
-            if session.whole_loop {
-                whole.push((&session.key, row));
-            } else {
+            if !session.whole_loop {
                 sum += u128::from(row.cost);
+                continue;
+            }
+            let found = transcripts
+                .iter_mut()
+                .find(|rows| rows.iter().all(|(_, other)| same_transcript(row, other)));
+            match found {
+                Some(rows) => rows.push((&session.key, row)),
+                None => transcripts.push(vec![(&session.key, row)]),
             }
         }
     }
-    // The newest by its last request; on a tie, the later session.
-    let newest = whole
-        .iter()
-        .max_by_key(|(_, row)| super::parse_utc(&row.last));
-    if let Some((_, row)) = newest {
+    let mut clauses = Vec::new();
+    for rows in &transcripts {
+        // The newest by its last request; on a tie, the later session.
+        let Some((key, row)) = rows
+            .iter()
+            .max_by_key(|(_, row)| super::parse_utc(&row.last))
+        else {
+            continue;
+        };
         sum += u128::from(row.cost);
+        if rows.len() > 1 {
+            let keys: Vec<&str> = rows.iter().map(|(key, _)| *key).collect();
+            clauses.push(format!(
+                "the loop driver of the version-58 sessions {} from its newest row (session {key}'s)",
+                keys.join(", ")
+            ));
+        }
     }
-    let clause = newest.filter(|_| whole.len() > 1).map(|(key, _)| {
-        let keys: Vec<&str> = whole.iter().map(|(key, _)| *key).collect();
-        format!(
-            "the loop driver of the version-58 sessions {} from its newest row (session {key}'s)",
-            keys.join(", ")
-        )
-    });
-    (sum, clause)
+    (sum, clauses)
+}
+
+/// Whether two whole-transcript loop rows price one transcript: the same
+/// first request time, and the same first request id when both have one.
+fn same_transcript(one: &CostRow, other: &CostRow) -> bool {
+    let first = super::parse_utc(&one.first);
+    let ids = [one.column("first_id"), other.column("first_id")];
+    first.is_some()
+        && first == super::parse_utc(&other.first)
+        && (ids.contains(&"-") || ids[0] == ids[1])
 }
 
 /// The shared rows, the loop driver's spend given; gives `shared, a step`

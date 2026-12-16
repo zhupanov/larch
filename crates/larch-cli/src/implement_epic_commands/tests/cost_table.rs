@@ -170,11 +170,12 @@ mod cost_table_tests {
             + "\n"
     }
 
-    /// A version-58 session before session 1: its loop row prices the
-    /// transcript up to its own end, which session 1's row holds again.
-    fn costs_zero() -> String {
+    /// A version-58 session before session 1: its loop row prices its
+    /// transcript from `first` to `last`. With session 1's `first`, it is
+    /// session 1's transcript, which session 1's row holds again.
+    fn costs_zero(first: &str, last: &str) -> String {
         format!(
-            "{ROWS_HEADER}\n{K0}\t-\tother\t2\t0\t1\t1\t2\t3\t0\t0\t0\t1\t0\t2025-12-31T00:00:00Z\t2025-12-31T01:00:00Z\t0.80\tloop driver\n{K0}.1\t1\tsession\t2\t0\t1\t1\t2\t3\t0\t0\t0\t1\t0\t2025-12-31T00:00:00Z\t2025-12-31T01:00:00Z\t0.40\tsession 1\n"
+            "{ROWS_HEADER}\n{K0}\t-\tother\t2\t0\t1\t1\t2\t3\t0\t0\t0\t1\t0\t{first}\t{last}\t0.80\tloop driver\n{K0}.1\t1\tsession\t2\t0\t1\t1\t2\t3\t0\t0\t0\t1\t0\t2025-12-31T00:00:00Z\t2025-12-31T01:00:00Z\t0.40\tsession 1\n"
         )
     }
 
@@ -413,14 +414,18 @@ per 1,000 lines, the shared in                                         283.50";
         }
     }
 
-    /// Each version-58 loop row prices the whole transcript and holds every
-    /// earlier one: the newest counts once, and the first line names them.
+    /// A version-58 loop row prices its conversation's whole transcript and
+    /// holds every earlier row of that transcript: in one transcript the
+    /// newest counts once, and the first line names its sessions. A loop
+    /// resumed in a new conversation has a new transcript, whose row holds
+    /// none of the earlier one's: both count, and no clause is written.
     /// Protocol 2's rows, each its own interval, still sum.
     #[test]
     fn version_58_loop_rows_count_the_newest_once() {
         for kind in KINDS {
             let world = fixture(kind, true, false, false);
-            post(&world, names(kind).epic, "costs", K0, &costs_zero());
+            let costs = costs_zero("2026-01-01T00:00:00Z", "2026-01-01T00:30:00Z");
+            post(&world, names(kind).epic, "costs", K0, &costs);
             let printed = table_lines(&world.run, true).expect("table");
             assert!(
                 printed[0].contains(&format!(
@@ -432,6 +437,14 @@ per 1,000 lines, the shared in                                         283.50";
             // Session 1's 1.00, not session 0's 0.80 too, plus 1.50 and 0.50.
             assert_eq!(cells(&printed, "shared: the loop driver")[1], "3.00");
             assert_eq!(cells(&printed, "shared: the session agents")[1], "7.90");
+
+            let world = fixture(kind, true, false, false);
+            let costs = costs_zero("2025-12-31T00:00:00Z", "2025-12-31T01:00:00Z");
+            post(&world, names(kind).epic, "costs", K0, &costs);
+            let printed = table_lines(&world.run, true).expect("table");
+            assert!(!printed[0].contains("the loop driver of"), "{}", printed[0]);
+            // Session 0's 0.80 and session 1's 1.00, plus 1.50 and 0.50.
+            assert_eq!(cells(&printed, "shared: the loop driver")[1], "3.80");
         }
     }
 
