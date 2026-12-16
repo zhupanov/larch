@@ -514,8 +514,11 @@ async fn acquire(
     note(LandingNote::Asks(key.clone()))?;
     let waited = wait_in_turn(pace, request, asked, stops, &note).await;
     let seconds = u64::try_from(pace.now() - asked).unwrap_or(0);
+    // An error after the take lets the lock go: `unlock` removes it only
+    // while it holds this landing's own line.
     match waited {
-        Ok(Waited::Taken) => note(LandingNote::Takes { key, seconds }),
+        Ok(Waited::Taken) => note(LandingNote::Takes { key, seconds })
+            .inspect_err(|_| unlock(request.lock, request.line)),
         Ok(Waited::Stopped(signal)) => {
             note(LandingNote::GivesUp {
                 key,
@@ -525,6 +528,7 @@ async fn acquire(
             Err(format!("stopped by {signal}"))
         }
         Err(why) => {
+            unlock(request.lock, request.line);
             let _ = note(LandingNote::GivesUp {
                 key,
                 seconds,
