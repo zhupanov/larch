@@ -87,6 +87,9 @@ pub enum GitHubOperationError {
     Unreachable(SafeText),
     /// A response did not match the typed contract at the named field.
     Malformed(&'static str),
+    /// One row of a list passes the response body bound on its own, so no
+    /// smaller page can read it. The same row fails the same way every time.
+    RowPastBodyBound(SafeText),
     /// A GraphQL response carried an `errors` member, so it fails closed.
     GraphqlErrors,
     /// The repository does not expose the issue-dependency API.
@@ -130,6 +133,9 @@ impl fmt::Display for GitHubOperationError {
                     formatter,
                     "GitHub response did not match the typed contract: {field}"
                 )
+            }
+            Self::RowPastBodyBound(detail) => {
+                write!(formatter, "GitHub list row passes the body bound: {detail}")
             }
             Self::GraphqlErrors => {
                 formatter.write_str("GitHub GraphQL response contained an errors member")
@@ -2286,7 +2292,7 @@ impl OctocrabGitHubService {
                 Ok(page) => page,
                 Err(BodyError::TooLarge) => {
                     size = smaller_page_size(size).ok_or_else(|| {
-                        GitHubOperationError::Transport(self.redactor.safe_text(format!(
+                        GitHubOperationError::RowPastBodyBound(self.redactor.safe_text(format!(
                             "{comments_route}: comment {} alone passes the {}-byte response body bound",
                             comments.len() + 1,
                             limits.body_bytes()
@@ -5783,6 +5789,57 @@ mod service_tests {
             .expect("the add lands past the comment page bound");
         assert_eq!(receipt.outcome(), DependencyMutation::Applied);
         assert_eq!(receipt.updated_at(), Some("2026-07-12T10:00:01Z"));
+        assert_eq!(
+            *used.lock().expect("used"),
+            expected,
+            "every answer is used"
+        );
+    }
+
+    /// One comment past the 2 MiB body bound on its own: every smaller page
+    /// still passes it, so the scan refuses with a deterministic error that
+    /// names the route, not a transport fault worth a retry.
+    #[tokio::test]
+    async fn triage_controlled_add_refuses_one_comment_past_the_bound() {
+        let huge = json!([{ "body": "a".repeat(2_200_000) }]);
+        let target = json!({
+            "updated_at": "2026-07-12T10:00:00Z", "state": "open", "title": "Regular",
+            "body": "", "labels": [],
+        });
+        let route = "/repos/o/r/issues/5/comments";
+        let mut answers = vec![("GET", String::from("/repos/o/r/issues/5"), 200, target)];
+        answers.push(("GET", format!("{route}?per_page=100"), 200, huge.clone()));
+        for size in &larch_core::forge::LIST_PAGE_SIZES[1..] {
+            answers.push((
+                "GET",
+                format!("{route}?per_page={size}&page=1"),
+                200,
+                huge.clone(),
+            ));
+        }
+        let expected = answers.len();
+        let (service, used) = ordered_service(answers);
+        let edge = DependencyEdge {
+            owner: "o",
+            repo: "r",
+            client_issue: 5,
+            blocker_id: 222,
+            expected_updated_at: Some("2026-07-12T10:00:00Z"),
+            security_check: DependencySecurityCheck::Enforce,
+        };
+        let error = service
+            .add_blocked_by(&Cancellation::new(), &operator_request(), edge)
+            .await
+            .expect_err("one comment past the bound is refused");
+        let GitHubOperationError::RowPastBodyBound(detail) = &error else {
+            panic!("expected RowPastBodyBound, got {error:?}");
+        };
+        assert!(
+            detail
+                .as_str()
+                .starts_with(&format!("{route}: comment 1 alone passes the ")),
+            "{detail}"
+        );
         assert_eq!(
             *used.lock().expect("used"),
             expected,
