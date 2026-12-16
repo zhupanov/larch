@@ -10,8 +10,9 @@
 //!
 //! Every function here is pure; the CLI owns the files and the forge.
 
-use super::{AgentRow, prices::Billing, prices::PriceTable};
+use super::{AgentRow, TEN_THOUSANDTH, prices::Billing, prices::PriceTable};
 use crate::implement_epic::{
+    audit::CostRow,
     is_token,
     panel_pins::{Cli, Role},
 };
@@ -254,6 +255,47 @@ fn price_row(row: &UsageRow, table: &PriceTable) -> Result<AgentRow, String> {
         last: row.end.clone(),
         cost,
         models: BTreeSet::from([row.model.clone()]),
+        ..AgentRow::default()
+    })
+}
+
+/// A `cli:` row of an earlier costs comment as the agents row it was
+/// written from, so a costs comment rewritten without the run's usage files
+/// keeps it, cost and all; `None` for any other row.
+#[must_use]
+pub fn recorded_row(row: &CostRow) -> Option<AgentRow> {
+    fn number<T: std::str::FromStr + Default>(row: &CostRow, name: &str) -> T {
+        row.column(name).parse().unwrap_or_default()
+    }
+    if !row.key.starts_with(KEY_PREFIX) {
+        return None;
+    }
+    let models = match row.column("model") {
+        "-" => BTreeSet::new(),
+        models => models.split(',').map(str::to_owned).collect(),
+    };
+    Some(AgentRow {
+        id: "-".to_owned(),
+        cli_key: Some(row.key.clone()),
+        description: row.description.clone(),
+        item: row.item.clone(),
+        role: row.role.clone(),
+        requests: number(row, "requests"),
+        over: number(row, "over_200k"),
+        peak: number(row, "peak"),
+        input: number(row, "input"),
+        output: number(row, "output"),
+        cache_read: number(row, "cache_read"),
+        write_5m: number(row, "write_5m"),
+        write_1h: number(row, "write_1h"),
+        rewrites: number(row, "rewrites"),
+        rewritten: number(row, "rewritten"),
+        starts: number(row, "starts"),
+        notices: number(row, "notices"),
+        first: row.first.clone(),
+        last: row.last.clone(),
+        cost: u128::from(row.cost) * TEN_THOUSANDTH,
+        models,
         ..AgentRow::default()
     })
 }
