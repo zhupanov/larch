@@ -31,6 +31,7 @@ mod work_tests {
         for refused in ["own", "fix", "skill", "session", "implement", "check"] {
             assert!(check_role(refused).is_err(), "{refused}");
         }
+        assert!(check_role("loop").is_err());
         for refused in ["", "Review", "re view", "-x", "r2", &"a".repeat(25)] {
             assert!(check_role(refused).is_err(), "{refused}");
         }
@@ -46,6 +47,7 @@ mod work_tests {
             Some(("q6", "rewrite", 3))
         );
         assert_eq!(parse_description("q6 own"), None);
+        assert_eq!(parse_description("q6 loop"), None);
         assert_eq!(parse_description("s6 review"), None);
         assert_eq!(parse_description("q6 review 02"), None);
         assert_eq!(parse_description("q6 review x"), None);

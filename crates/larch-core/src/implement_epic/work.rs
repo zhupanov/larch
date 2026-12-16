@@ -47,6 +47,11 @@ pub const AGREED: &str = "result: agreed";
 /// read as the work's.
 const STEP_ROLES: [&str; 6] = ["session", "own", "implement", "fix", "check", "skill"];
 
+/// The loop driver's role, which a work agent may not take either: no row
+/// of that role counts toward a limit (`cost::may_count`), so a work agent
+/// of that role would escape the work's own (#9354).
+const LOOP_ROLE: &str = "loop";
+
 /// The most characters of a work role.
 const ROLE_MAX: usize = 24;
 
@@ -80,7 +85,7 @@ pub fn is_key(text: &str) -> bool {
 }
 
 /// Check a work agent's role: a lowercase word (`review`, `rewrite`),
-/// letters and `-`, none of a step's roles.
+/// letters and `-`, none of a step's roles nor the loop driver's.
 ///
 /// # Errors
 /// Names the role and why it is refused.
@@ -101,6 +106,11 @@ pub fn check_role(role: &str) -> Result<(), String> {
     if STEP_ROLES.contains(&role) {
         return Err(format!(
             "--role `{role}` is a step's role, never the work's"
+        ));
+    }
+    if role == LOOP_ROLE {
+        return Err(format!(
+            "--role `{role}` is the loop driver's role, never the work's"
         ));
     }
     Ok(())
