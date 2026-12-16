@@ -455,6 +455,20 @@ pub fn classify(description: &str) -> (String, String) {
     }
 }
 
+/// Protocol 2's item and role.
+///
+/// A work agent described `<qref> <role>[ <n>]` is charged to item
+/// `@<qref>`, role `<role>` (#9184); any other description as [`classify`]
+/// reads it, a step's of `steps` among them
+/// ([`super::work::is_step_agent`]).
+#[must_use]
+pub fn classify_v2(description: &str, steps: &[String]) -> (String, String) {
+    super::work::parse_description_in(description, steps).map_or_else(
+        || classify(description),
+        |(qref, role, _)| (super::work::key(qref), role.to_owned()),
+    )
+}
+
 /// One agent's files as found on disk.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AgentFile {
@@ -507,11 +521,25 @@ pub struct AgentRow {
     pub cli_key: Option<String>,
 }
 
-/// Price every agent and charge each to its item and role.
+/// Price every agent and charge each to its item and role, with no state
+/// table's steps: see [`price_agents_in`].
 ///
 /// # Errors
 /// Fails on an unpriced model or a non-standard tier.
 pub fn price_agents(files: &[AgentFile], pricing: &Pricing) -> Result<Vec<AgentRow>, String> {
+    price_agents_in(files, pricing, &[])
+}
+
+/// Price every agent and charge each to its item and role; under protocol
+/// 2 a description a step of `steps` also has stays the step's.
+///
+/// # Errors
+/// Fails on an unpriced model or a non-standard tier.
+pub fn price_agents_in(
+    files: &[AgentFile],
+    pricing: &Pricing,
+    steps: &[String],
+) -> Result<Vec<AgentRow>, String> {
     let mut rows = Vec::new();
     let mut starter_of = BTreeMap::new();
     // The prices file is protocol 2's, so it also picks protocol 2's rules.
@@ -533,7 +561,7 @@ pub fn price_agents(files: &[AgentFile], pricing: &Pricing) -> Result<Vec<AgentR
         for tool_use in &transcript.started {
             starter_of.insert(tool_use.clone(), file.id.clone());
         }
-        rows.push(row(file, &transcript, pricing)?);
+        rows.push(row(file, &transcript, pricing, steps)?);
     }
     for row in &mut rows {
         let tool_use = files
@@ -546,8 +574,18 @@ pub fn price_agents(files: &[AgentFile], pricing: &Pricing) -> Result<Vec<AgentR
     Ok(rows)
 }
 
-fn row(file: &AgentFile, transcript: &Transcript, pricing: &Pricing) -> Result<AgentRow, String> {
-    let (item, role) = classify(&file.description);
+fn row(
+    file: &AgentFile,
+    transcript: &Transcript,
+    pricing: &Pricing,
+    steps: &[String],
+) -> Result<AgentRow, String> {
+    let two = matches!(pricing, Pricing::Table(_));
+    let (item, role) = if two {
+        classify_v2(&file.description, steps)
+    } else {
+        classify(&file.description)
+    };
     let mut row = AgentRow {
         id: file.id.clone(),
         description: file.description.clone(),
@@ -557,7 +595,6 @@ fn row(file: &AgentFile, transcript: &Transcript, pricing: &Pricing) -> Result<A
         notices: transcript.notices,
         ..AgentRow::default()
     };
-    let two = matches!(pricing, Pricing::Table(_));
     let mut previous: Option<u64> = None;
     for request in &transcript.requests {
         let context = request.context();
@@ -623,7 +660,7 @@ fn charge_sub_agents(rows: &mut [AgentRow]) {
             let Some((item, role, next)) = by_id.get(&id) else {
                 break;
             };
-            if ROLES.contains(&role.as_str()) || hops > 64 {
+            if ROLES.contains(&role.as_str()) || super::work::is_key(item) || hops > 64 {
                 row.item.clone_from(item);
                 row.role = format!("{role}/sub");
                 break;
@@ -984,15 +1021,23 @@ pub const fn tier(tokens: u64, tiers: ContextTiers) -> Tier {
     }
 }
 
-/// Protocol 2's reading by description: a step owner's against the two
-/// tiers, any other agent's as [`measure`] reads it against `limit`.
+/// Protocol 2's reading by description.
+///
+/// A step owner's against the two tiers; a work agent's (`<qref> <role>[
+/// <n>]`, #9184) against the hand-back limit alone, with no fixer tier,
+/// unless a step of `steps` has that description too; any other agent's as
+/// [`measure`] reads it against `limit`.
 #[must_use]
 pub fn measure_tiered(
     rows: &[AgentRow],
     description: &str,
     tiers: ContextTiers,
     limit: u64,
+    steps: &[String],
 ) -> Option<String> {
+    if super::work::parse_description_in(description, steps).is_some() {
+        return measure(rows, description, tiers.hand_back);
+    }
     if owner_step(description).is_none() {
         return measure(rows, description, limit);
     }

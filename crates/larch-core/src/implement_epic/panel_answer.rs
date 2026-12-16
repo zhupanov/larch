@@ -113,7 +113,7 @@ fn clip(line: &str) -> String {
 
 /// The lines of the last block between the markers, blank lines around it
 /// dropped.
-fn between_markers(answer: &str) -> Result<Vec<&str>, String> {
+pub(crate) fn between_markers(answer: &str) -> Result<Vec<&str>, String> {
     let lines: Vec<&str> = answer.lines().collect();
     let is = |line: &str, marker: &str| line.trim_end_matches([' ', '\r']) == marker;
     let Some(close) = lines.iter().rposition(|line| is(line, CLOSE)) else {

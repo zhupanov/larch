@@ -219,13 +219,16 @@ impl Plan<'_> {
                 &format!("its epic is `{their_epic}`, not this run's `{epic}`"),
             ));
         }
-        let recorded: Vec<String> = Run { dir: dir.clone() }
+        let earlier = Run { dir: dir.clone() };
+        let mut recorded: Vec<String> = earlier
             .table()
             .map_err(|why| refused(&dir, &why))?
             .steps
             .into_iter()
             .map(|step| step.name)
             .collect();
+        // A work outside steps (#9184) is the run's when its directory is.
+        recorded.extend(earlier.work_keys());
         let before = modified(&dir.join("epic.md"))
             .ok()
             .and_then(|time| jiff::Timestamp::try_from(time).ok());
@@ -265,7 +268,7 @@ impl Plan<'_> {
     /// Copy every planned file, keeping its time, and list it in `carried`.
     fn copy(&self) -> Result<(), String> {
         for copy in &self.copies {
-            let step_dir = self.run.step_dir(&copy.step)?;
+            let step_dir = self.run.item_dir(&copy.step)?;
             let dest = step_dir.join(&copy.rel);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)
