@@ -321,6 +321,96 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_failed_action_image_build_is_infrastructure_until_retries_run_out() {
+        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide, render};
+        let image = json!({"id": 5, "name": "rust-deny", "status": "completed", "conclusion": "failure", "html_url": "j", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Build EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa", "conclusion": "failure"},
+            {"name": "Run actions/checkout@v4", "conclusion": "skipped"},
+            {"name": "Run cargo deny", "conclusion": "skipped"}
+        ]});
+        let check = job_check("ci", &image, &[]);
+        assert_eq!(check.infra.as_deref(), Some("action-image"));
+        let mut retries = BTreeMap::new();
+        assert_eq!(
+            decide(std::slice::from_ref(&check), &retries, 0, false),
+            Decision::Retry(vec![check.clone()])
+        );
+        retries.insert(check.label(), 2);
+        assert_eq!(
+            decide(std::slice::from_ref(&check), &retries, 0, false),
+            Decision::Final(CiVerdict::Red)
+        );
+        let lines = render(
+            CiVerdict::Red,
+            std::slice::from_ref(&check),
+            &[],
+            &BTreeMap::new(),
+            "U",
+            false,
+        );
+        assert_eq!(lines.last().map(String::as_str), Some("infra U"));
+
+        let test = json!({"id": 6, "name": "test", "status": "completed", "conclusion": "failure", "html_url": "t", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run tests", "conclusion": "failure"}
+        ]});
+        let test = job_check("ci", &test, &[]);
+        assert_eq!(test.infra, None);
+        let mixed = [check, test];
+        assert_eq!(
+            decide(&mixed, &BTreeMap::new(), 0, false),
+            Decision::Final(CiVerdict::Red),
+            "one code failure keeps the red as it is"
+        );
+        let lines = render(CiVerdict::Red, &mixed, &[], &BTreeMap::new(), "U", false);
+        assert!(!lines.iter().any(|line| line.starts_with("infra ")));
+
+        let late = json!({"id": 7, "name": "deny", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Build o/first@v1", "conclusion": "success"},
+            {"name": "Run lint", "conclusion": "success"},
+            {"name": "Build o/a@v1", "conclusion": "failure"}
+        ]});
+        assert_eq!(job_check("ci", &late, &[]).infra, None);
+        let second = json!({"id": 8, "name": "deny", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Build o/first@v1", "conclusion": "success"},
+            {"name": "Build o/a@v1", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            job_check("ci", &second, &[]).infra.as_deref(),
+            Some("action-image"),
+            "another action's image build is not a step of the job's own"
+        );
+        assert_eq!(
+            default_job_check("ci", &image, &[]).infra.as_deref(),
+            Some("action-image")
+        );
+        let named = json!({"id": 9, "name": "web", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run actions/checkout@v4", "conclusion": "success"},
+            {"name": "Build web/app@v2", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            job_check("ci", &named, &[]).infra,
+            None,
+            "a workflow step named like an image build after checkout is the code's"
+        );
+        let after = json!({"id": 10, "name": "web", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run actions/checkout@v4", "conclusion": "success"},
+            {"name": "Build web/app@v2", "conclusion": "success"},
+            {"name": "Run actions/checkout@v4", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            job_check("ci", &after, &[]).infra,
+            None,
+            "a workflow step named like an image build is a step of the job's own"
+        );
+    }
+
+    #[test]
     fn actions_jobs_classify_infrastructure_narrowly() {
         let job = json!({
             "id": 9,
