@@ -1140,6 +1140,7 @@ fn block_issue_failure_from(error: &GitHubOperationError) -> EdgeFailure {
         | GitHubOperationError::ProtectedDependencyTarget
         | GitHubOperationError::SecuritySensitiveDependencyTarget => BLOCK_ISSUE_EXIT_PRECONDITION,
         GitHubOperationError::Malformed(_)
+        | GitHubOperationError::RowPastBodyBound(_)
         | GitHubOperationError::GraphqlErrors
         | GitHubOperationError::AmbiguousMutation => BLOCK_ISSUE_EXIT_POSTCONDITION,
         _ => BLOCK_ISSUE_EXIT_TRANSPORT,
@@ -1160,7 +1161,7 @@ mod tests {
         resolve_block_issue_repo, transient, with_retries,
     };
     use larch_adapters::github::GitHubOperationError;
-    use larch_core::GitHubRepositoryRef;
+    use larch_core::{GitHubRepositoryRef, SafeText};
     use std::{cell::Cell, ffi::OsString, process::ExitCode, time::Duration};
     use tokio::time::Instant;
 
@@ -1365,6 +1366,7 @@ mod tests {
             GitHubOperationError::MutationRefused("denied"),
             GitHubOperationError::StaleDependencyTarget,
             GitHubOperationError::Malformed("dependency mutation not reflected in read-back"),
+            GitHubOperationError::RowPastBodyBound(SafeText::from_untrusted("comment 1")),
         ] {
             assert!(!transient(&deterministic), "{deterministic}");
         }
@@ -1555,6 +1557,10 @@ mod tests {
             (GitHubOperationError::GraphqlErrors, 8),
             (
                 GitHubOperationError::Malformed("dependency mutation not reflected in read-back"),
+                8,
+            ),
+            (
+                GitHubOperationError::RowPastBodyBound(SafeText::from_untrusted("comment 1")),
                 8,
             ),
         ] {

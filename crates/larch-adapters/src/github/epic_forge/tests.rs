@@ -447,6 +447,10 @@ mod github_epic_forge_tests {
                 EpicForgeErrorKind::MalformedResponse,
             ),
             (
+                GitHubOperationError::RowPastBodyBound(SafeText::from_untrusted("x")),
+                EpicForgeErrorKind::MalformedResponse,
+            ),
+            (
                 GitHubOperationError::GraphqlErrors,
                 EpicForgeErrorKind::MalformedResponse,
             ),

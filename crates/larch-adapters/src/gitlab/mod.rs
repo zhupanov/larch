@@ -32,6 +32,7 @@ pub use run_forge::GitLabRunForge;
 
 use larch_core::{
     ExternalProcessRunner, ProcessCancellation, RuntimeRedactor,
+    forge::{LIST_PAGE_SIZES, smaller_page_size},
     gitlab::{
         GitLabError, GitLabErrorKind, GitLabHost, GitLabToken, GitLabTokenError,
         GitLabTransportPolicy, GitLabVersion, MINIMUM_GITLAB_VERSION, acquire_gitlab_token,
@@ -609,28 +610,58 @@ impl GitLabClient {
         self.execute(&request, cancellation).await
     }
 
-    /// Follow REST pages through `Link` or `x-next-page`, within the policy's bounds.
+    /// Follow REST pages through `Link` or `x-next-page`, within the policy's
+    /// bounds. A page past the body limit is asked again in smaller numbered
+    /// pages ([`LIST_PAGE_SIZES`]), down to one row a page; the rest of the
+    /// read keeps the smaller size.
     async fn get_paged<T: DeserializeOwned>(
         &self,
         segments: &[&str],
         query: &[(&str, &str)],
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<T>, GitLabError> {
-        let mut query = query.to_vec();
-        query.push(("per_page", PER_PAGE));
-        let mut url = self.rest_url(segments, &query);
+        let numbered = |size: usize, page: usize| {
+            let (size, page) = (size.to_string(), page.to_string());
+            let mut pairs = query.to_vec();
+            pairs.push(("per_page", &size));
+            pairs.push(("page", &page));
+            self.rest_url(segments, &pairs)
+        };
+        let mut first = query.to_vec();
+        first.push(("per_page", PER_PAGE));
+        let mut url = self.rest_url(segments, &first);
+        let mut size = LIST_PAGE_SIZES[0];
         let mut items = Vec::new();
-        for _ in 0..self.policy.pages() {
-            let response = self
+        // The pages read so far, counted in pages of 100.
+        let mut read = 0;
+        while read < self.policy.pages() * LIST_PAGE_SIZES[0] {
+            let response = match self
                 .checked(&Request::read(url.clone()), cancellation)
-                .await?;
+                .await
+            {
+                Err(error) if error.kind() == GitLabErrorKind::LimitExceeded => {
+                    size = smaller_page_size(size).ok_or_else(|| {
+                        limit_exceeded(&format!(
+                            "{}: row {} alone passes the {}-byte response limit",
+                            url.path(),
+                            items.len() + 1,
+                            self.policy.body_bytes()
+                        ))
+                    })?;
+                    url = numbered(size, items.len() / size + 1);
+                    continue;
+                }
+                response => response?,
+            };
             let rows: Vec<T> = self.parse(&response.body)?;
             items.extend(rows);
             if items.len() > self.policy.items() {
                 return Err(limit_exceeded("paged read returned too many rows"));
             }
+            read += size;
             match self.next_page(&response.headers, &url)? {
-                Some(next) => url = next,
+                Some(next) if size == LIST_PAGE_SIZES[0] => url = next,
+                Some(_) => url = numbered(size, items.len() / size + 1),
                 None => return Ok(items),
             }
         }
