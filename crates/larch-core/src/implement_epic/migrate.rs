@@ -8,7 +8,8 @@
 //! `decided_alone`, `filed` or `adopt` as `-`, unknown (rule 7).
 
 use super::ci::full_sha;
-use super::table::{FoundRow, Review, Step, StepKind, StepState};
+use super::handback::{OwnerHandback, Verdict};
+use super::table::{FoundRow, Review, Step, StepKind, StepState, WaitingKind, WaitingRow};
 
 /// Whether `text` is a short head: 7 to 39 hexadecimal digits (rule 8).
 #[must_use]
@@ -211,6 +212,55 @@ pub const fn person_step(in_epic: bool, in_run: bool) -> PersonStep {
     }
 }
 
+/// Whether the epic already shows what version 58's recorder would make of
+/// `handback` on `step` (rule 4).
+///
+/// That is its state move, its fields (counts kept at the higher value, `red_after`
+/// added, `review=disputed` for a `disputed` escalation), and its approval
+/// row. Found issues and person steps are checked by [`plan_found`] and
+/// [`person_step`]; a `question` or `infra` escalation's row by the caller.
+#[must_use]
+pub fn effects_present(step: &Step, handback: &OwnerHandback, waiting: &[WaitingRow]) -> bool {
+    let holds = |kind: WaitingKind| {
+        waiting
+            .iter()
+            .any(|row| row.kind == kind && row.holds.contains(&step.name))
+    };
+    let landed = matches!(
+        step.state,
+        StepState::Agreed | StepState::Merged | StepState::Done
+    );
+    let moved = match handback.verdict {
+        Verdict::Agreed => landed,
+        Verdict::ReviewRequired => landed && holds(WaitingKind::Approval),
+        Verdict::Merged => matches!(step.state, StepState::Merged | StepState::Done),
+        Verdict::AlreadyDone => matches!(
+            step.state,
+            StepState::Merged | StepState::Done | StepState::Dropped
+        ),
+        Verdict::Escalate | Verdict::More => {
+            handback.blocking.is_none()
+                || handback.mr.is_empty()
+                || !matches!(step.state, StepState::Todo | StepState::Doing)
+        }
+    };
+    let escalated = |kind: &str| {
+        handback
+            .escalate
+            .iter()
+            .any(|item| item.split_whitespace().next() == Some(kind))
+    };
+    moved
+        && (handback.mr.is_empty() || step.mr == handback.mr)
+        && (handback.head.is_empty() || step.head == handback.head)
+        && step.rounds >= handback.rounds
+        && step.blocking >= handback.blocking.unwrap_or(0)
+        && step.other >= handback.other.unwrap_or(0)
+        && step.capped >= handback.capped
+        && step.red_after >= handback.red_after
+        && (!escalated("disputed") || step.review == Review::Disputed)
+}
+
 /// How the state block's migration line begins.
 pub const MIGRATED_PREFIX: &str = "Migrated from protocol 1 at ";
 
@@ -287,6 +337,9 @@ pub enum Line {
         step: String,
         why: String,
     },
+    /// A line kept as it is: a hand-back's `replay` line, an anomaly, or
+    /// why no hand-back was read.
+    Note(String),
 }
 
 impl Line {
@@ -313,6 +366,7 @@ impl Line {
                 format!("review {step}: agreed under protocol 1, no panel evidence")
             }
             Self::Kept { step, why } => format!("kept {step} {why}"),
+            Self::Note(text) => text.clone(),
         }
     }
 }

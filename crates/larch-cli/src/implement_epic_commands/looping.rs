@@ -9,7 +9,7 @@ use super::locks::{
     EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, release_loop,
     take_loop,
 };
-use super::migrating::{Request as MigrationRequest, migrate_locked, needs_migration};
+use super::migrating::{Request as MigrationRequest, needs_migration, run_migration};
 use super::{
     LoopAnswerArgs, LoopDirArgs, LoopStartArgs, Outcome, Verb,
     binding::{normalize_epic, with_forge},
@@ -335,7 +335,7 @@ fn skill_line(site: &LoopPlace, dir: &Path, body: &str, first: bool) -> Result<S
 }
 
 /// The epic's locks, as the settings read through `lookup` place them.
-fn epic_locks(
+pub(super) fn epic_locks(
     epic: &str,
     owned: &Path,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -483,12 +483,7 @@ fn start_two(
                 dry_run: false,
                 answer: None,
             };
-            Some(
-                with_forge(site.epic, async |forge, _| {
-                    migrate_locked(forge, pace, &locks, &request).await
-                })
-                .map_err(|why| format!("refused migration: {why}"))?,
-            )
+            Some(run_migration(pace, &locks, &request)?)
         } else {
             None
         };

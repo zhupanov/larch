@@ -4,13 +4,17 @@
 //! the forge, and writes the migrated state block in one body write under
 //! the epic's writers' lock.
 
+mod handbacks;
+
 use super::{
     MigrateArgs, Outcome, Run, Verb,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     checkpoint::{clean_parts, post_parts},
     clone::{Git, failed},
     ledger::v2_loop_dir,
-    locks::{EpicLocks, hold, lock_dir, unlock, write_line},
+    locks::{EpicLocks, hold_blocking, unlock, write_line},
+    looping::epic_locks,
+    recording::RECORDED,
     reviewing::gate,
     version::Identity,
 };
@@ -29,7 +33,6 @@ use larch_core::{
             is_short_head, migrated_line, migrated_steps, resolve_head, send_back_to_review,
             summary,
         },
-        settings::Settings,
         table::{Review, StateTable, Step, StepKind, StepState, WaitingKind},
         utc_now, waiting,
     },
@@ -117,49 +120,98 @@ pub fn migrate(args: &MigrateArgs) -> Verb {
     let scratch = super::real_path(&args.scratch)?;
     let host = epic_host(&epic)?;
     let loop_dir = v2_loop_dir(&scratch, &host, &epic);
-    let settings = Settings::from_lookup(|name| std::env::var(name).ok())?;
-    with_forge(&epic, async |forge, pace| {
-        let locks = EpicLocks::new(&lock_dir(&settings, &scratch), forge.kind(), &host, &epic);
-        let request = Request {
-            epic: &epic,
-            scratch: &scratch,
-            loop_dir: &loop_dir,
-            dry_run: args.dry_run,
-            answer,
-        };
-        let migrated = migrate_locked(forge, pace, &locks, &request)
-            .await
-            .map_err(|why| format!("refused migration: {why}"))?;
-        Ok(Outcome::ok(migrated.printed()))
-    })
+    let locks = epic_locks(&epic, &scratch, &|name: &str| std::env::var(name).ok())?;
+    let request = Request {
+        epic: &epic,
+        scratch: &scratch,
+        loop_dir: &loop_dir,
+        dry_run: args.dry_run,
+        answer,
+    };
+    let migrated = run_migration(&Pace::real(), &locks, &request)?;
+    Ok(Outcome::ok(migrated.printed()))
 }
 
-/// Migrate under the epic's writers' lock.
+/// Migrate under the epic's writers' lock: `loop-start`'s call and
+/// `migrate`'s.
 ///
 /// # Errors
-/// As [`migrate_epic`], or a lock that can't be had.
-pub async fn migrate_locked(
-    forge: &dyn RunForge,
+/// `refused migration: <why>`: as [`migrate_now`], or a lock that can't be
+/// had.
+pub fn run_migration(
     pace: &Pace,
     locks: &EpicLocks,
     request: &Request<'_>,
 ) -> Result<Migrated, String> {
     let line = write_line("migrate", request.epic, "-");
-    hold(pace, &locks.write, &line).await?;
-    let result = migrate_epic(forge, request).await;
+    hold_blocking(pace, &locks.write, &line).map_err(|why| format!("refused migration: {why}"))?;
+    let result = migrate_now(request).map_err(|why| format!("refused migration: {why}"));
     unlock(&locks.write, &line);
     result
 }
 
+/// The migration, with the lock held: (a) the old loop's unrecorded
+/// hand-backs recorded (rules 3 to 6), then (b) the tables migrated and
+/// written in one body write (rules 7 to 12). Without `dry_run`, the lines
+/// go to `migration.md` and each hand-back recorded whole gets its
+/// `recorded.tsv` line once the body is written.
+///
+/// # Errors
+/// As [`handbacks::record_old`] and [`migrate_epic`].
+pub fn migrate_now(request: &Request<'_>) -> Result<Migrated, String> {
+    let work = Work::new(request.scratch)?;
+    let old = if request.answer.is_none() {
+        handbacks::record_old(request, &work)?
+    } else {
+        handbacks::OldPart::default()
+    };
+    let mut migrated = with_forge(request.epic, async |forge, _| {
+        migrate_epic(forge, request, &work, &old).await
+    })?;
+    let mut appended = old.appended.clone();
+    let written: Vec<Line> = old
+        .lines
+        .iter()
+        .filter(|line| {
+            appended
+                .iter()
+                .position(|done| done == *line)
+                .map(|at| appended.remove(at))
+                .is_none()
+        })
+        .cloned()
+        .collect();
+    if !request.dry_run {
+        append_lines(&migrated.file, &written)?;
+        append_lines(&migrated.file, &migrated.lines)?;
+        for (dir, line) in &old.recorded {
+            let path = dir.join(RECORDED);
+            let mut text = fs::read_to_string(&path).unwrap_or_default();
+            text.push_str(&line.render());
+            super::write_atomic(&path, &text)?;
+        }
+    }
+    let mut lines = old.lines;
+    lines.append(&mut migrated.lines);
+    migrated.lines = lines;
+    Ok(migrated)
+}
+
 /// Read the epic, migrate its tables (or apply one answer), and write the
-/// state block in one body write. Nothing is written on a failure, or with
+/// state block in one body write. Part (a)'s state, when it recorded any
+/// hand-back, stands in for the epic's tables. Nothing is written with
 /// `dry_run`.
 ///
 /// # Errors
 /// Refuses an epic with no state block, one already at protocol 2 (or, for
 /// an answer, one still at protocol 1), a forge or git failure, or a body
 /// write that fails.
-pub async fn migrate_epic(forge: &dyn RunForge, request: &Request<'_>) -> Result<Migrated, String> {
+async fn migrate_epic(
+    forge: &dyn RunForge,
+    request: &Request<'_>,
+    work: &Work,
+    old: &handbacks::OldPart,
+) -> Result<Migrated, String> {
     let epic = request.epic;
     let view = forge
         .read_epic(epic)
@@ -171,9 +223,8 @@ pub async fn migrate_epic(forge: &dyn RunForge, request: &Request<'_>) -> Result
         .ok_or_else(|| format!("{epic} has no state block: there is nothing to migrate"))?;
     let writer =
         blocks::read_block(&unfolded, "state").and_then(|content| blocks::read_writer(&content));
-    let work = Work::new(request.scratch)?;
-    let mut state = read.state;
     let mut lines = Vec::new();
+    let mut state = old.state.clone().unwrap_or(read.state);
     match &request.answer {
         None => {
             if read.protocol != 1 {
@@ -185,7 +236,7 @@ pub async fn migrate_epic(forge: &dyn RunForge, request: &Request<'_>) -> Result
                 .iter()
                 .map(|step| step.name.clone())
                 .collect();
-            migrate_tables(forge, &work, epic, &mut state, &mut lines).await?;
+            migrate_tables(forge, work, epic, &mut state, &old.held, &mut lines).await?;
             state.migrated = Some(migrated_line(&utc_now(), &names));
         }
         Some(answer) => {
@@ -194,7 +245,7 @@ pub async fn migrate_epic(forge: &dyn RunForge, request: &Request<'_>) -> Result
                     "{epic}'s records are protocol 1: migrate them before answering a held head"
                 ));
             }
-            apply_answer(forge, &work, epic, &mut state, answer, &mut lines).await?;
+            apply_answer(forge, work, epic, &mut state, answer, &mut lines).await?;
         }
     }
     let mut content = blocks::render_state_written(&state, &Identity::running().version);
@@ -202,12 +253,14 @@ pub async fn migrate_epic(forge: &dyn RunForge, request: &Request<'_>) -> Result
         content = format!("{}\n{content}", blocks::writer_line(&key, &started));
     }
     let body = blocks::write_block(&unfolded, "state", Some(&content))?;
-    let file = request.loop_dir.join("migration.md");
     if !request.dry_run {
         write_body(forge, epic, &before, &body).await?;
-        append_lines(&file, &lines)?;
     }
-    Ok(Migrated { lines, body, file })
+    Ok(Migrated {
+        lines,
+        body,
+        file: request.loop_dir.join("migration.md"),
+    })
 }
 
 /// Rules 8 to 11 over every step: short heads resolved first, a step whose
@@ -218,11 +271,15 @@ async fn migrate_tables(
     work: &Work,
     epic: &str,
     state: &mut DurableState,
+    held_before: &[String],
     lines: &mut Vec<Line>,
 ) -> Result<(), String> {
-    let mut held = Vec::new();
+    let mut held = held_before.to_vec();
     for index in 0..state.table.steps.len() {
         let step = state.table.steps[index].clone();
+        if held_before.contains(&step.name) {
+            continue;
+        }
         for (slot, short) in step.head.iter().enumerate() {
             if !is_short_head(short) {
                 continue;
@@ -457,7 +514,7 @@ async fn write_body(
     Ok(())
 }
 
-fn append_lines(file: &Path, lines: &[Line]) -> Result<(), String> {
+pub(super) fn append_lines(file: &Path, lines: &[Line]) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
@@ -475,7 +532,7 @@ fn append_lines(file: &Path, lines: &[Line]) -> Result<(), String> {
 
 /// The migration's own scratch: bare clones and the gate's run, removed
 /// when the migration ends.
-struct Work {
+pub(super) struct Work {
     dir: PathBuf,
     next: AtomicU32,
 }
@@ -496,7 +553,7 @@ impl Work {
     }
 
     /// A new directory `<name>-<n>` in the work directory.
-    fn claim(&self, name: &str) -> Result<PathBuf, String> {
+    pub(super) fn claim(&self, name: &str) -> Result<PathBuf, String> {
         let number = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let dir = self.dir.join(format!("{name}-{number}"));
         fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;

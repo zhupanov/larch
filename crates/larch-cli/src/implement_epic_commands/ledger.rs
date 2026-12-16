@@ -128,7 +128,7 @@ fn answered(dir: &Path) -> bool {
 }
 
 /// Whether version 58's loop in `dir` is still running.
-fn v58_dir_running(dir: &Path) -> bool {
+pub(super) fn v58_dir_running(dir: &Path) -> bool {
     let newest = read(dir, "sessions")
         .lines()
         .filter_map(|line| line.trim().parse::<u32>().ok())

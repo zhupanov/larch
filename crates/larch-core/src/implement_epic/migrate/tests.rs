@@ -231,3 +231,27 @@ fn exactly_one_person_step_results() {
     assert_eq!(person_step(false, true), PersonStep::Carry);
     assert_eq!(person_step(false, false), PersonStep::Make);
 }
+
+fn escalated(text: &str) -> OwnerHandback {
+    crate::implement_epic::handback::parse_owner(text, "s2").expect("hand-back")
+}
+
+const DISPUTED: &str = "step: s2\nverdict: escalate\nmr: a/app#12\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 2\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-3.md 2\nfound: Base leaks\n";
+
+/// Rule 4: a hand-back is replayed only where an effect of it is missing.
+#[test]
+fn effects_are_present_only_when_every_move_and_field_shows() {
+    let handback = escalated(DISPUTED);
+    let mut step = Step::new("s2", StepKind::Issue, Some("a/app#3"));
+    step.state = StepState::Doing;
+    assert!(!effects_present(&step, &handback, &[]));
+    step.state = StepState::Review;
+    step.mr = vec!["a/app#12".to_owned()];
+    step.head = vec!["b2b2b2b".to_owned()];
+    (step.rounds, step.blocking, step.other, step.capped) = (2, 2, 1, 1);
+    assert!(!effects_present(&step, &handback, &[]), "not disputed yet");
+    step.review = Review::Disputed;
+    assert!(effects_present(&step, &handback, &[]));
+    step.rounds = 1;
+    assert!(!effects_present(&step, &handback, &[]), "a lower count");
+}

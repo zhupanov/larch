@@ -12,9 +12,8 @@ mod migration_tests {
         v58_fixtures::v58_fixture_tests::{fixture_dir, load_into},
     };
     use crate::implement_epic_commands::{
-        binding::with_forge,
         looping::loop_dir,
-        migrating::{Answer, Migrated, Request, migrate_epic, pr_history, set_test_histories},
+        migrating::{Answer, Migrated, Request, migrate_now, pr_history, set_test_histories},
     };
     use larch_core::implement_epic::{
         blocks,
@@ -22,7 +21,9 @@ mod migration_tests {
         migrate::{HeadResolution, resolve_head},
         table::{Review, StepState, WaitingKind},
     };
-    use larch_test_support::{GitFixture, GitRepository};
+    use larch_test_support::{BodyEdit, GitFixture, GitRepository};
+    use std::fmt::Write as _;
+    use std::path::{Path, PathBuf};
     use std::{collections::BTreeMap, fs};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -74,9 +75,7 @@ mod migration_tests {
             dry_run,
             answer,
         };
-        with_forge(looped.epic, async |forge, _| {
-            migrate_epic(forge, &request).await
-        })
+        migrate_now(&request)
     }
 
     fn rendered(migrated: &Migrated) -> Vec<String> {
@@ -275,7 +274,8 @@ mod migration_tests {
             let migrated = migrate(&looped, false, None).expect("migrate");
             let lines = rendered(&migrated);
             assert!(
-                lines.iter().all(|line| line.starts_with("head ")),
+                lines.iter().all(|line| line.starts_with("head ")
+                    || line.starts_with("migration hand-backs none: ")),
                 "{lines:?}"
             );
             let after_body = body(&looped);
@@ -428,5 +428,173 @@ mod migration_tests {
                 "the work directory is removed"
             );
         }
+    }
+
+    /// An ended version-58 loop whose last session names its run directory,
+    /// holding `handbacks` (step, text), and `found.tsv` rows.
+    fn old_loop(looped: &Loop, handbacks: &[(&str, &str)], found: &[(&str, &str)]) -> PathBuf {
+        let scratch = looped.scratch();
+        let slug = looped.epic.replace(['/', '#', '&', '!'], "-");
+        let run = scratch
+            .join("implement-epic")
+            .join(format!("{slug}-20261214T000000Z"));
+        for (step, text) in handbacks {
+            let dir = run.join("steps").join(step);
+            fs::create_dir_all(&dir).expect("step dir");
+            fs::write(dir.join("handback.md"), text).expect("hand-back");
+        }
+        fs::create_dir_all(&run).expect("run");
+        fs::write(run.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+        let mut tsv = "issue\tstep\tbug_of\n".to_owned();
+        for (issue, step) in found {
+            let _ = writeln!(tsv, "{issue}\t{step}\t-");
+        }
+        fs::write(run.join("found.tsv"), tsv).expect("found");
+        let old = loop_dir(&scratch, looped.epic);
+        fs::create_dir_all(&old).expect("old loop");
+        fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+        fs::write(old.join("sessions"), "1\n").expect("sessions");
+        fs::write(
+            old.join("session-1.md"),
+            format!(
+                "session: 1\nverdict: done\nrun: {}\ncontinuation: /c\nsummary: /s.md\nwhy: w\n",
+                run.display()
+            ),
+        )
+        .expect("session hand-back");
+        run
+    }
+
+    const B102: &str = "step: b102\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 1\nother: 0\ncapped: 0\nescalate: disputed findings-1.md 1\nfound: Lib panics on empty input\nfound: Docs miss the flag\n";
+
+    fn titled(looped: &Loop, prefix: &str) -> Vec<String> {
+        looped
+            .world
+            .forge
+            .state()
+            .issues
+            .iter()
+            .filter(|(_, issue)| issue.title.starts_with(prefix))
+            .map(|(reference, _)| reference.clone())
+            .collect()
+    }
+
+    fn file_lines(path: &Path) -> Vec<String> {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Acceptance 3: a hand-back recorded in part (one found issue filed in
+    /// the run directory, a `disputed` escalation owed) carries the issue,
+    /// files the other found line and exactly one person step; a second
+    /// start after a crash between the two parts files nothing more.
+    #[test]
+    fn a_partly_recorded_handback_is_finished_once() {
+        for kind in KINDS {
+            let n = names(kind);
+            let looped = on_fixture(kind, "live");
+            let carried = format!("{}#201", n.lib);
+            old_loop(&looped, &[("b102", B102)], &[(&carried, "b102")]);
+            // The body write of the first start fails: the crash between the parts.
+            looped
+                .world
+                .forge
+                .state()
+                .body_edits
+                .push_back(BodyEdit::Append("\n".to_owned()));
+            let crashed = looped.start_limited(&looped.scratch(), Some("2"), &[], None, None);
+            assert!(
+                crashed
+                    .as_ref()
+                    .is_err_and(|why| why.starts_with("refused migration: ")),
+                "{crashed:?}"
+            );
+            let filed = titled(&looped, "b102: ");
+            assert_eq!(filed.len(), 2, "{filed:?}");
+            let printed = looped.start();
+            assert!(printed[1].ends_with("\t1\t5\t0"), "{printed:?}");
+            assert_eq!(titled(&looped, "b102: "), filed, "nothing filed again");
+            let state = blocks::read_state(&body(&looped), 2)
+                .expect("read")
+                .expect("state")
+                .state;
+            let b102 = state.table.get("b102").expect("b102");
+            assert_eq!((b102.rounds, b102.review), (1, Review::Disputed));
+            assert!(
+                state
+                    .found
+                    .iter()
+                    .any(|row| row.issue == carried && row.found_in == "b102")
+            );
+            let persons = state
+                .waiting
+                .iter()
+                .filter(|row| row.kind == WaitingKind::Person && row.holds == ["b102"])
+                .count();
+            assert_eq!(persons, 1, "{:?}", state.waiting);
+            let written = file_lines(&looped.dir().join("migration.md"));
+            for line in [
+                "recorded b102 escalate".to_owned(),
+                format!("carried b102 {carried}"),
+            ] {
+                assert!(written.contains(&line), "{line}\n{written:?}");
+            }
+            let work = written
+                .iter()
+                .filter(|line| line.starts_with("filed b102 "))
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(work.len(), 2, "{written:?}");
+            set_test_histories(None);
+        }
+    }
+
+    /// Acceptance 4: a hand-back version 58's check refuses holds its step
+    /// with a question row; it is not skipped.
+    #[test]
+    fn a_refused_handback_holds_its_step() {
+        for kind in KINDS {
+            let looped = on_fixture(kind, "live");
+            let run = old_loop(&looped, &[("s1", "step: s1\nverdict: bogus\n")], &[]);
+            let printed = looped.start();
+            assert!(printed[1].ends_with("\t0\t4\t1"), "{printed:?}");
+            let state = blocks::read_state(&body(&looped), 2)
+                .expect("read")
+                .expect("state")
+                .state;
+            let file = fs::canonicalize(run.join("steps/s1/handback.md")).expect("file");
+            let prefix = format!(
+                "a protocol-1 hand-back could not be recorded: {}: ",
+                file.display()
+            );
+            assert!(
+                state
+                    .waiting
+                    .iter()
+                    .any(|row| row.kind == WaitingKind::Question
+                        && row.holds == ["s1"]
+                        && row.why.starts_with(&prefix)),
+                "{:?}",
+                state.waiting
+            );
+            assert_eq!(state.table.get("s1").expect("s1").head, ["a1a1a1a"]);
+            set_test_histories(None);
+        }
+    }
+
+    /// With no version-58 loop here, part (a) does nothing and says so.
+    #[test]
+    fn no_old_loop_records_nothing() {
+        let looped = on_fixture(ForgeKind::GitHub, "live");
+        let migrated = migrate(&looped, true, None).expect("dry run");
+        assert!(
+            rendered(&migrated)[0]
+                .starts_with("migration hand-backs none: no version-58 loop directory"),
+            "{:?}",
+            rendered(&migrated)
+        );
+        set_test_histories(None);
     }
 }
