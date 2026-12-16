@@ -1,7 +1,7 @@
 //! The `reviewed` gate (#9191) through the CLI on both fake forges: the
-//! verb's line and exit status, `record` and `land` gated by it, a capped fix
-//! taken to its landing, a comment by another account, a forge read that
-//! fails, and protocol 1 unchanged.
+//! verb's line and exit status, `record` and `land` gated by it, a carried
+//! review fetched by `record`, a capped fix taken to its landing, a comment
+//! by another account, a forge read that fails, and protocol 1 unchanged.
 #[cfg(test)]
 mod reviewed_gate_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
@@ -264,6 +264,38 @@ mod reviewed_gate_tests {
             reviewed_at(&gate.dir(), &sha('a'));
             assert_eq!(lines(gate.record(&sha('a'))), ["next agreed"]);
             assert_eq!(gate.state(), StepState::Agreed);
+        }
+    }
+
+    /// A review the continuation carried in counts for nothing until fetched:
+    /// `record` fetches it from the step's PRs itself, so the run's own
+    /// comments there record `agreed` and the carried list empties.
+    #[test]
+    fn record_fetches_a_carried_review_and_agrees_on_both_forges() {
+        for kind in KINDS {
+            let head = sha('a');
+            let gate = Gate::new(kind, StepState::Review, &head);
+            reviewed_at(&gate.dir(), &head);
+            gate.file(
+                "carried",
+                "findings-1-codex.md\nfindings-1.md\nsession-codex.md\n",
+            );
+            let refused = gate.record(&head).expect_err("nothing on the PR");
+            assert!(
+                refused.starts_with(&format!(
+                    "blocked\tno review of {head}: no review round ran"
+                )),
+                "{refused}"
+            );
+            assert_eq!(gate.state(), StepState::Review);
+            let review = format!("heads: {head}\n\n## 1. not blocking: a nit\n\ntext\n");
+            gate.comment("run-bot", "findings-1-codex.md", &review);
+            gate.comment("run-bot", "findings-1.md", &format!("heads: {head}\n"));
+            gate.comment("run-bot", "session-codex.md", "thread-0123456789\n");
+            assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+            assert_eq!(gate.state(), StepState::Agreed);
+            let carried = fs::read_to_string(gate.dir().join("carried")).expect("carried");
+            assert_eq!(carried, "", "{carried}");
         }
     }
 
