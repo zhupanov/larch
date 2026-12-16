@@ -62,7 +62,7 @@ A continuation's Instructions and a waiting row's why that rest on a rule quote 
 
 While agents work, wait only with `watch --run $RUN` (Bash `timeout` 170000). Exit 0 `watch: waiting`: wait again with no reads. `handback <step>`: record it. Exit 3: the tripwire tripped; start no agent, wind down with `tripwire`. Exit 4: the session cannot be priced; wind down. Exit 5 `late <step> ...`: stop that owner with TaskStop and start a new one with `--why stale`.
 
-Long helpers (`land`, `ci-wait`, `post-merge`, `reformat-do`, `reformat-check`) run through `LARCH_CLAUDE_PID="$PPID" larch.sh bgjob start --step <name> --tmpdir <step dir> --budget-s 7500 -- ...` and `bgjob wait --max-wait-s 150`, as `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md` says.
+Long helpers (`land`, `ci-wait`, `post-merge`, `reformat-do`, `reformat-check`) run through `LARCH_CLAUDE_PID="$PPID" larch.sh bgjob start --step <name> --tmpdir <step dir> --clone-path <step dir> --budget-s 7500 -- ...` and `bgjob wait --max-wait-s 150`, as `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md` says. `--clone-path` keeps the job's registry row off the operator checkout, so the job does not deny `run_in_background` to the run's other agents.
 
 ## 5. One step's hand-back
 

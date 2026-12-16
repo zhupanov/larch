@@ -343,6 +343,7 @@ fn build_request(
         budget_s: parsed.budget_s.expect("validated budget"),
         command: parsed.command,
         run_id,
+        clone_path: cwd,
         owner: OwnerIdentity { recorded: None },
         sentinel_paths: sentinels,
         merge_result_env: (!parsed.merge_result_env.is_empty())
@@ -1605,6 +1606,10 @@ mod tests {
             budget_s: 30,
             command: vec!["true".to_owned()],
             run_id: "run-1".to_owned(),
+            clone_path: env::current_dir()
+                .expect("cwd")
+                .canonicalize()
+                .expect("canonical cwd"),
             owner: OwnerIdentity { recorded: None },
             sentinel_paths: Vec::new(),
             merge_result_env: None,
