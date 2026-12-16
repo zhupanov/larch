@@ -448,20 +448,23 @@ async fn answer(
             result.session_id.as_deref().unwrap_or("-")
         )),
         CallOutcome::Stopped => {
-            record_usage(&target.dir, request, called, "stopped")?;
+            lines.extend(unrecorded(&target.dir, request, called, "stopped"));
             lines.push("stopped".to_owned());
             return Ok(Outcome::with_code(lines, STOPPED_EXIT));
         }
         other => {
             let why = transport_reason(other, request.cli);
-            return failed_call(lines, request, staged, target, called, &why);
+            return Ok(failed_call(lines, request, staged, target, called, &why));
         }
+    }
+    if let Some(why) = &called.unwritten {
+        return Ok(failed_call(lines, request, staged, target, called, why));
     }
     let written = match write_answer(request, staged, target, &result.answer) {
         Ok(written) => written,
-        Err(why) => return failed_call(lines, request, staged, target, called, &why),
+        Err(why) => return Ok(failed_call(lines, request, staged, target, called, &why)),
     };
-    record_usage(&target.dir, request, called, written.status())?;
+    lines.extend(unrecorded(&target.dir, request, called, written.status()));
     if written != Written::Late {
         lines.extend(target.post(forge, request).await);
     }
@@ -519,11 +522,11 @@ fn failed_call(
     target: &Target,
     called: &Called,
     why: &str,
-) -> Verb {
+) -> Outcome {
     let _ = fs::remove_dir_all(&staged.stage_dir);
-    record_usage(&target.dir, request, called, "failed")?;
+    lines.extend(unrecorded(&target.dir, request, called, "failed"));
     lines.push(format!("failed {why}"));
-    Ok(Outcome::with_code(lines, FAILED_EXIT))
+    Outcome::with_code(lines, FAILED_EXIT)
 }
 
 /// The transport's class of a call with no answer, as the `failed` line
@@ -537,6 +540,15 @@ fn transport_reason(outcome: &CallOutcome, cli: Cli) -> String {
         CallOutcome::NotLoggedIn => format!("not logged in ({})", cli.as_str()),
         other => format!("{} ({})", other.as_str(), cli.as_str()),
     }
+}
+
+/// Record the call's usage row; `unrecorded cli-usage.tsv <why>` when it
+/// could not be, a line before the call's result line, which it never
+/// replaces.
+fn unrecorded(dir: &Path, request: &Request, called: &Called, status: &str) -> Option<String> {
+    record_usage(dir, request, called, status)
+        .err()
+        .map(|why| format!("unrecorded {USAGE} {why}"))
 }
 
 /// Append the call's usage row to the step's `cli-usage.tsv`, its header
@@ -728,12 +740,14 @@ fn check_files(run: &Run, request: &Request) -> Result<(Files, Option<Checked>),
     ))
 }
 
-/// A call that ran: its result, its UTC start and end, and its seconds.
+/// A call that ran: its result, its UTC start and end, its seconds, and
+/// why its `answer.md` could not be written, if it could not.
 struct Called {
     result: PanelCallResult,
     start: String,
     end: String,
     seconds: u64,
+    unwritten: Option<String>,
 }
 
 /// Call the reviewer with the one-line prompt, stopping it on `stop`, and
@@ -781,12 +795,18 @@ async fn call(
     .map_err(|refused| refused.0)?;
     let seconds = started.elapsed().as_secs();
     let answer = staged.output_dir.join("answer.md");
-    fs::write(&answer, &result.answer).map_err(|error| format!("{}: {error}", answer.display()))?;
+    let unwritten = fs::write(&answer, &result.answer).err().map(|error| {
+        format!(
+            "the file could not be written: {}: {error}",
+            answer.display()
+        )
+    });
     Ok(Called {
         result,
         start,
         end: utc_now(),
         seconds,
+        unwritten,
     })
 }
 

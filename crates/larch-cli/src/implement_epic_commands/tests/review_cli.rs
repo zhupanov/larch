@@ -1634,4 +1634,59 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             assert_eq!(round_two, 1, "{posted:?}");
         }
     }
+
+    /// A write that fails after the CLI ran is no refusal: `answer.md`
+    /// unwritten fails the call with exit 2, and a usage row unrecorded is
+    /// a line before the result line, which still ends the call.
+    #[test]
+    fn a_write_after_the_call_never_exits_as_a_refusal() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            setup.hook("mkdir \"$1.out/answer.md\"\n");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).starts_with("failed the file could not be written: ")
+                    && last(&outcome).contains("answer.md"),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(!setup.dir().join("findings-1-codex.md").exists());
+            assert_eq!(setup.statuses(), ["failed"]);
+            fs::remove_file(setup.record.with_extension("hook")).expect("no hook");
+
+            let usage = setup.dir().join("cli-usage.tsv");
+            fs::remove_file(&usage).expect("usage");
+            fs::create_dir(&usage).expect("usage as a directory");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+            let n = outcome.lines.len();
+            assert!(
+                outcome.lines[n - 2].starts_with("unrecorded cli-usage.tsv "),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+
+            setup.answer("first\nblocking: 0   not blocking: 0");
+            let outcome = setup.outcome(&ReviewCliArgs {
+                round: Some("2".to_owned()),
+                ..args
+            });
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            let n = outcome.lines.len();
+            assert!(
+                outcome.lines[n - 2].starts_with("unrecorded cli-usage.tsv "),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                last(&outcome).starts_with("failed ") && last(&outcome).contains("no heads line"),
+                "{:?}",
+                outcome.lines
+            );
+        }
+    }
 }
