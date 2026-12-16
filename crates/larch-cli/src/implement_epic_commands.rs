@@ -15,6 +15,7 @@ mod checks;
 mod cleaning;
 mod clone;
 mod cost_table;
+mod deciding;
 mod finding;
 mod fixing;
 mod gating;
@@ -151,6 +152,19 @@ pub enum ImplementEpicCommand {
     /// finding to its raisers, `substitute` names who checks for a failed
     /// reviewer, and `merge` makes the round's findings file of the checks.
     Checks(checks::ChecksArgs),
+    /// Protocol 2: decide alone a finding the panel kept whose last fix is
+    /// still short (#9189), or a blocking finding of the check after
+    /// agreement whose unchecked last fix is short (#9190).
+    ///
+    /// Requires `findings-<round>.md` to hold the finding, and a panel round
+    /// up to `round` to have kept it unless `round` is the check after
+    /// agreement, where the finding must block. Adds `## <finding>. <why>` to
+    /// `decided-<round>.md`, logs phase `decided` with `<round> <finding>
+    /// <why>`, posts the file as a round file on the step's first PR, and
+    /// comments the decision there. Each part is done once, so running it
+    /// again with the same finding and words changes nothing; other words
+    /// for a decided finding are refused.
+    Decide(DecideArgs),
     /// Make a fresh clone of a step for one agent (#9169).
     Clone(CloneArgs),
     /// Stage a step for one reviewer call and call it (#9179).
@@ -708,6 +722,27 @@ pub struct SettleArgs {
 }
 
 #[derive(Args)]
+pub struct DecideArgs {
+    /// The step directory, inside a run's `steps`.
+    #[arg(long)]
+    dir: PathBuf,
+    /// The round `q` of the findings that hold the finding short: the
+    /// check of the panel's last fix, the panel's own list, or the check
+    /// after agreement.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    round: u32,
+    /// The finding's number.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    finding: u32,
+    /// Why the owner decides it so, one line.
+    #[arg(long)]
+    why: String,
+    /// The step's first PR, while the state lists none for the step.
+    #[arg(long)]
+    pr: Option<String>,
+}
+
+#[derive(Args)]
 pub struct CloneArgs {
     #[arg(long)]
     run: PathBuf,
@@ -1161,6 +1196,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::RoundCount(args) => round_files::round_count(&args),
         C::Settle(args) => steps::settle(&args),
         C::Checks(args) => checks::checks(&args),
+        C::Decide(args) => deciding::decide(&args),
         C::Clone(args) => clone::clone_verb(&args),
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),

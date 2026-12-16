@@ -43,6 +43,8 @@
 //! * [`timeline`]: the log's phases, the fixed forms of their texts and
 //!   notes, and the timeline comment's reader (#9154).
 //! * [`settle`]: protocol 2's triage and the tally of its votes (#9185).
+//! * [`caps`]: protocol 2's caps on a finding's and a step's rounds, and a
+//!   finding decided alone (#9189).
 //! * [`settings`]: the configuration (section 22).
 //! * [`audit`]: `/audit-implement-epic`, which reads every session's comments
 //!   back and reports how the runs went (#9128).
@@ -57,6 +59,7 @@ pub mod audit;
 pub mod bindings;
 pub mod blocks;
 pub mod brief;
+pub mod caps;
 pub mod checks;
 pub mod chore;
 pub mod ci;

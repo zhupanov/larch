@@ -641,10 +641,11 @@ pub fn select(step: &str, comments: &[IdComment], account: &str) -> Selection {
             choose_vote(&mut selection, name, &own, &of_name, (round, thread));
             continue;
         }
-        if name.starts_with("discuss-") {
+        // A thread, and a round's decisions (#9189), grow: the latest counts.
+        if name.starts_with("discuss-") || name.starts_with("decided-") {
             if let Some((last, earlier)) = of_name.split_last() {
                 for entry in earlier {
-                    skip(&mut selection, entry.1, "a later post of the thread counts");
+                    skip(&mut selection, entry.1, "a later post of the file counts");
                 }
                 selection.files.insert(name.clone(), last.3.clone());
             }
