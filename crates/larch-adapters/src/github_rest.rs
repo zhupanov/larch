@@ -12,7 +12,9 @@ use larch_core::{
     GitHubIssueSearchResult, GitHubIssueSearchSort, GitHubIssueState, GitHubLabel,
     GitHubLabelCreate, GitHubListOutcome, GitHubListStop, GitHubOperationError,
     GitHubOperationErrorKind, GitHubRepository, GitHubRepositoryRef, GitHubService,
-    GitHubTransportPolicy, GitHubUser, ProcessCancellation, resolve_issue_list,
+    GitHubTransportPolicy, GitHubUser, ProcessCancellation,
+    forge::{LIST_PAGE_SIZES, smaller_page_size},
+    resolve_issue_list,
 };
 use octocrab::{Page, models, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -374,17 +376,7 @@ impl GitHubService for OctocrabGitHubService {
             self.guarded(cancellation, async {
                 validate_repo(repo)?;
                 validate_number(number)?;
-                let first = self
-                    .read_with_retry(cancellation, RateBucket::Core, || async {
-                        self.client
-                            .issues(repo.owner(), repo.name())
-                            .list_comments(number)
-                            .per_page(PAGE_SIZE)
-                            .send()
-                            .await
-                    })
-                    .await?;
-                self.collect_comments(first, cancellation).await
+                self.collect_comments(repo, number, cancellation).await
             })
             .await
         })
@@ -855,34 +847,82 @@ impl OctocrabGitHubService {
         )
     }
 
+    /// Every comment of an issue, oldest first. Pages of 100 follow GitHub's
+    /// `next` link. A page past the body limit is asked again in smaller
+    /// numbered pages ([`LIST_PAGE_SIZES`]), down to one comment a page, and
+    /// the rest of the list is read at that size.
     async fn collect_comments(
         &self,
-        mut page: Page<models::issues::Comment>,
+        repo: &GitHubRepositoryRef,
+        number: u64,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<Vec<GitHubComment>, GitHubOperationError> {
+        let limits = self.policy.limits();
         let mut output = Vec::new();
-        for page_index in 0..self.policy.limits().pages() {
-            validate_json(&page, self.policy)?;
-            for value in page.take_items() {
-                if output.len() >= self.policy.limits().items() {
+        let mut size = LIST_PAGE_SIZES[0];
+        let mut next: Option<String> = None;
+        // The pages read so far, counted in pages of 100.
+        let mut read = 0;
+        loop {
+            let mut page: Page<models::issues::Comment> = if let Some(next) = next.take() {
+                self.read_with_retry(cancellation, RateBucket::Core, || {
+                    self.client.get(next.clone(), None::<&()>)
+                })
+                .await?
+            } else {
+                let per_page = u8::try_from(size).unwrap_or(PAGE_SIZE);
+                let numbered = (size < LIST_PAGE_SIZES[0])
+                    .then(|| u32::try_from(output.len() / size + 1).unwrap_or(u32::MAX));
+                self.read_with_retry(cancellation, RateBucket::Core, || async {
+                    let handler = self.client.issues(repo.owner(), repo.name());
+                    let builder = handler.list_comments(number).per_page(per_page);
+                    match numbered {
+                        Some(page) => builder.page(page).send().await,
+                        None => builder.send().await,
+                    }
+                })
+                .await?
+            };
+            if !fits_json(&page, self.policy)? {
+                size = smaller_page_size(size).ok_or_else(|| {
+                    limit_error(format!(
+                        "/repos/{}/{}/issues/{number}/comments: comment {} alone passes the GitHub response body limit",
+                        repo.owner(),
+                        repo.name(),
+                        output.len() + 1
+                    ))
+                })?;
+                continue;
+            }
+            let rows = page.take_items();
+            let full = rows.len() == size;
+            for value in rows {
+                if output.len() >= limits.items() {
                     return Err(limit_error("GitHub comment item limit exceeded"));
                 }
                 output.push(comment_from_model(value, self.policy)?);
             }
-            let Some(next) = page.next.clone() else {
+            read += size;
+            // Pages of 100 end where GitHub gives no `next` link; smaller
+            // numbered pages end at the first one not full.
+            let link = if size == LIST_PAGE_SIZES[0] {
+                match page.next.clone() {
+                    Some(link) => Some(link.to_string()),
+                    None => return Ok(output),
+                }
+            } else if full {
+                None
+            } else {
                 return Ok(output);
             };
-            if page_index + 1 == self.policy.limits().pages() {
+            if read >= limits.pages() * LIST_PAGE_SIZES[0] {
                 return Err(limit_error("GitHub pagination page limit exceeded"));
             }
-            validate_next(&next.to_string())?;
-            page = self
-                .read_with_retry(cancellation, RateBucket::Core, || {
-                    self.client.get(next.to_string(), None::<&()>)
-                })
-                .await?;
+            if let Some(link) = link {
+                validate_next(&link)?;
+                next = Some(link);
+            }
         }
-        Ok(output)
     }
 
     async fn collect_labels(
@@ -1396,17 +1436,30 @@ fn validate_json<T: Serialize>(
     value: &T,
     policy: GitHubTransportPolicy,
 ) -> Result<(), GitHubOperationError> {
+    if fits_json(value, policy)? {
+        Ok(())
+    } else {
+        Err(limit_error("GitHub response body limit exceeded"))
+    }
+}
+
+/// Whether a response fits the body limit. One past the nesting limit is an
+/// error.
+fn fits_json<T: Serialize>(
+    value: &T,
+    policy: GitHubTransportPolicy,
+) -> Result<bool, GitHubOperationError> {
     let json = serde_json::to_value(value)
         .map_err(|_| malformed("GitHub response could not be normalized"))?;
     let bytes = serde_json::to_vec(&json)
         .map_err(|_| malformed("GitHub response could not be measured"))?;
     if bytes.len() > policy.limits().body_bytes() {
-        return Err(limit_error("GitHub response body limit exceeded"));
+        return Ok(false);
     }
     if json_depth(&json) > policy.limits().nesting_depth() {
         return Err(limit_error("GitHub response nesting limit exceeded"));
     }
-    Ok(())
+    Ok(true)
 }
 
 fn json_depth(value: &Value) -> usize {

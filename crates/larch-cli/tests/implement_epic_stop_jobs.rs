@@ -2,7 +2,8 @@
 //! `bgjob` jobs: each job left running in the step directory is stopped by
 //! its registry entry, one that ignores TERM is killed after the grace, one
 //! that ended is left with no line, and another step's job is untouched
-//! until the sweep. A refused hand-back stops them too.
+//! until the sweep. A refused hand-back stops them too. The step's review
+//! files are written first, so the `reviewed` gate (#9191) lets `agreed` in.
 #![cfg(unix)]
 
 use assert_cmd::Command as AssertCommand;
@@ -137,6 +138,23 @@ impl Sandbox {
         )
     }
 
+    /// A review of `step` at [`HEAD`] that the `reviewed` gate (#9191)
+    /// passes before `agreed`: codex's first review, its session, and a
+    /// compiled list with nothing blocking.
+    fn reviewed(&self, step: &str) {
+        let dir = self.run().join("steps").join(step);
+        for (name, text) in [
+            (
+                "findings-1-codex.md",
+                format!("heads: {HEAD}\n\n## 1. not blocking: a nit\n\ntext\n"),
+            ),
+            ("findings-1.md", format!("heads: {HEAD}\n")),
+            ("session-codex.md", "thread-0123456789\n".to_owned()),
+        ] {
+            fs::write(dir.join(name), text).expect("review file");
+        }
+    }
+
     fn step_log(&self, step: &str) -> String {
         fs::read_to_string(self.run().join("steps").join(step).join("log.md")).unwrap_or_default()
     }
@@ -175,6 +193,7 @@ fn jobs_left_running_are_stopped_at_the_record_and_by_the_sweep() {
         "step: s4\nverdict: agreed\nmr: a/app#51\nhead: {HEAD}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: moderate the parser\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
     );
     fs::write(sandbox.run().join("steps/s4/handback.md"), handback).expect("handback");
+    sandbox.reviewed("s4");
     let started = Instant::now();
     let lines = sandbox.verb(&["record", "--step", "s4"]);
     assert!(

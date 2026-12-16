@@ -429,6 +429,14 @@ pub struct DefaultCi {
     pub retries: BTreeMap<String, u32>,
 }
 
+/// A commit as read by a possibly short id: its full id and its parents,
+/// first parent first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Commit {
+    pub id: String,
+    pub parents: Vec<String>,
+}
+
 /// A branch as read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Branch {
@@ -810,6 +818,21 @@ pub trait RunForge: Send + Sync {
     fn branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, Option<Branch>>;
     fn delete_branch<'a>(&'a self, project: &'a str, name: &'a str) -> RunFuture<'a, ()>;
     fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>>;
+    /// The PRs or MRs that contain a commit, as references, every page. An
+    /// answer that is no list, or an entry with no number, fails the call.
+    fn commit_changes<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Vec<String>>;
+    /// A commit by a possibly short id: its full id and its parents. An
+    /// answer that is not exactly one object, or has no id, fails the call.
+    fn commit<'a>(&'a self, project: &'a str, sha: &'a str) -> RunFuture<'a, Commit>;
+    /// The ids of the commits between two refs: those of `to` not in its
+    /// merge base with `from`, every page. An answer that is not exactly one
+    /// object, has no commits list, or has an entry with no id, fails the call.
+    fn commits_between<'a>(
+        &'a self,
+        project: &'a str,
+        from: &'a str,
+        to: &'a str,
+    ) -> RunFuture<'a, Vec<String>>;
     /// The account the run is logged in as, read once per process. A failed
     /// read is an error, never an empty account.
     fn current_user(&self) -> RunFuture<'_, Account>;
@@ -1037,6 +1060,18 @@ macro_rules! impl_run_forge {
 
             fn commit_tags<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {
                 Box::pin(self.commit_tags(project, sha))
+            }
+
+            fn commit_changes<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {
+                Box::pin(self.commit_changes(project, sha))
+            }
+
+            fn commit<'a>(&'a self, project: &'a str, sha: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Commit> {
+                Box::pin(self.commit(project, sha))
+            }
+
+            fn commits_between<'a>(&'a self, project: &'a str, from: &'a str, to: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<String>> {
+                Box::pin(self.commits_between(project, from, to))
             }
 
             fn current_user(&self) -> $crate::implement_epic::forge::RunFuture<'_, $crate::implement_epic::forge::Account> {

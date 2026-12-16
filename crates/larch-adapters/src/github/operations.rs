@@ -8,14 +8,16 @@
 //! live authorization gate with exact read-back.
 
 use super::{
-    GitHubCompletionError, LiveMutationDecision, LiveMutationRequest, OctocrabGitHubService,
-    check_live_mutation_auth, collect_bounded_response, github_utc_timestamp,
-    octocrab_is_unreachable, octocrab_status,
+    BodyError, GitHubCompletionError, LiveMutationDecision, LiveMutationRequest,
+    OctocrabGitHubService, check_live_mutation_auth, collect_bounded_response,
+    collect_capped_response, github_utc_timestamp, octocrab_is_unreachable, octocrab_status,
 };
 use http::header::LINK;
 use http_body_util::{BodyExt, Limited};
 use larch_core::{
-    GitHubResponseLimits, ProcessCancellation, SafeText, is_protected_dependency_target,
+    GitHubResponseLimits, ProcessCancellation, SafeText,
+    forge::{LIST_PAGE_SIZES, smaller_page_size},
+    is_protected_dependency_target,
     report::PullRequestFileLines,
 };
 use regex::Regex;
@@ -85,6 +87,9 @@ pub enum GitHubOperationError {
     Unreachable(SafeText),
     /// A response did not match the typed contract at the named field.
     Malformed(&'static str),
+    /// One row of a list passes the response body bound on its own, so no
+    /// smaller page can read it. The same row fails the same way every time.
+    RowPastBodyBound(SafeText),
     /// A GraphQL response carried an `errors` member, so it fails closed.
     GraphqlErrors,
     /// The repository does not expose the issue-dependency API.
@@ -128,6 +133,9 @@ impl fmt::Display for GitHubOperationError {
                     formatter,
                     "GitHub response did not match the typed contract: {field}"
                 )
+            }
+            Self::RowPastBodyBound(detail) => {
+                write!(formatter, "GitHub list row passes the body bound: {detail}")
             }
             Self::GraphqlErrors => {
                 formatter.write_str("GitHub GraphQL response contained an errors member")
@@ -2257,36 +2265,81 @@ impl OctocrabGitHubService {
         ))
     }
 
+    /// Every comment of the target issue. Pages of 100 follow GitHub's `next`
+    /// link. A page past the body bound is asked again in smaller numbered
+    /// pages ([`LIST_PAGE_SIZES`]), down to one comment a page, and the rest of
+    /// the list is read at that size.
     async fn dependency_comments(
         &self,
         cancellation: &dyn ProcessCancellation,
         edge: DependencyEdge<'_>,
     ) -> Result<Vec<String>, GitHubOperationError> {
         let limits = self.policy.limits();
-        let mut route = format!(
-            "/repos/{}/{}/issues/{}/comments?per_page=100",
+        let comments_route = format!(
+            "/repos/{}/{}/issues/{}/comments",
             edge.owner, edge.repo, edge.client_issue
         );
+        let mut size = LIST_PAGE_SIZES[0];
+        let mut route = format!("{comments_route}?per_page={size}");
         let mut comments = Vec::new();
-        for _ in 0..limits.pages() {
-            let (value, next) = self.dependency_json_page(cancellation, &route).await?;
+        // The rows asked for so far, counted in pages of 100.
+        let mut read = 0;
+        while read < limits.pages() * LIST_PAGE_SIZES[0] {
+            let (value, next) = match self
+                .issue_graph_json_body(cancellation, &route, IssueGraphFeature::Dependency)
+                .await?
+            {
+                Ok(page) => page,
+                Err(BodyError::TooLarge) => {
+                    size = smaller_page_size(size).ok_or_else(|| {
+                        GitHubOperationError::RowPastBodyBound(self.redactor.safe_text(format!(
+                            "{comments_route}: comment {} alone passes the {}-byte response body bound",
+                            comments.len() + 1,
+                            limits.body_bytes()
+                        )))
+                    })?;
+                    route = format!(
+                        "{comments_route}?per_page={size}&page={}",
+                        comments.len() / size + 1
+                    );
+                    continue;
+                }
+                Err(BodyError::Read) => {
+                    return Err(GitHubOperationError::Transport(self.redactor.safe_text(
+                        format!("{comments_route}: the response body could not be read"),
+                    )));
+                }
+            };
             let page = parse_dependency_comments(&value, limits)?;
             if comments.len().saturating_add(page.len()) > limits.items() {
                 return Err(GitHubOperationError::Malformed(
                     "dependency comments exceed item bound",
                 ));
             }
+            let full = page.len() == size;
             comments.extend(page);
-            let Some(next) = next else {
+            read += size;
+            // Pages of 100 end where GitHub gives no `next` link; smaller
+            // numbered pages end at the first one not full.
+            if size == LIST_PAGE_SIZES[0] {
+                let Some(next) = next else {
+                    return Ok(comments);
+                };
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    route = self.issue_graph_continuation(&next, IssueGraphFeature::Dependency)?;
+                }
+                #[cfg(not(any(test, feature = "test-support")))]
+                {
+                    route = Self::issue_graph_continuation(&next, IssueGraphFeature::Dependency)?;
+                }
+            } else if full {
+                route = format!(
+                    "{comments_route}?per_page={size}&page={}",
+                    comments.len() / size + 1
+                );
+            } else {
                 return Ok(comments);
-            };
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                route = self.issue_graph_continuation(&next, IssueGraphFeature::Dependency)?;
-            }
-            #[cfg(not(any(test, feature = "test-support")))]
-            {
-                route = Self::issue_graph_continuation(&next, IssueGraphFeature::Dependency)?;
             }
         }
         Err(GitHubOperationError::Malformed(
@@ -2319,6 +2372,19 @@ impl OctocrabGitHubService {
         route: &str,
         feature: IssueGraphFeature,
     ) -> Result<(Value, Option<String>), GitHubOperationError> {
+        self.issue_graph_json_body(cancellation, route, feature)
+            .await?
+            .map_err(|_| GitHubOperationError::Malformed(feature.body_error_context()))
+    }
+
+    /// [`Self::issue_graph_json_page`], with a body past the bound or one
+    /// that could not be read told apart for the caller.
+    async fn issue_graph_json_body(
+        &self,
+        cancellation: &dyn ProcessCancellation,
+        route: &str,
+        feature: IssueGraphFeature,
+    ) -> Result<Result<(Value, Option<String>), BodyError>, GitHubOperationError> {
         let result = self
             .guard_operation(cancellation, self.client._get(route))
             .await;
@@ -2344,12 +2410,14 @@ impl OctocrabGitHubService {
             }
         }
         let next = issue_graph_next_link(response.headers(), feature)?;
-        let body = collect_bounded_response(response, self.policy.limits().body_bytes())
-            .await
-            .map_err(|()| GitHubOperationError::Malformed(feature.body_error_context()))?;
+        let body = match collect_capped_response(response, self.policy.limits().body_bytes()).await
+        {
+            Ok(body) => body,
+            Err(error) => return Ok(Err(error)),
+        };
         let value = serde_json::from_slice(&body)
             .map_err(|_| GitHubOperationError::Malformed(feature.json_error_context()))?;
-        Ok((value, next))
+        Ok(Ok((value, next)))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -5605,6 +5673,178 @@ mod service_tests {
             GitHubOperationError::SecuritySensitiveDependencyTarget
         );
         server.join().expect("stub completed");
+    }
+
+    /// A service answering requests strictly in the order given, with a 404
+    /// for one out of order, and the count of answers used.
+    fn ordered_service(
+        answers: Vec<(&'static str, String, u16, Value)>,
+    ) -> (
+        OctocrabGitHubService,
+        std::sync::Arc<std::sync::Mutex<usize>>,
+    ) {
+        use http_body_util::Full;
+        use std::sync::{Arc, Mutex};
+        let answers = Arc::new(Mutex::new(answers.into_iter()));
+        let used = Arc::new(Mutex::new(0_usize));
+        let seen = Arc::clone(&used);
+        let client = octocrab::OctocrabBuilder::new_empty()
+            .with_service(tower::service_fn(
+                move |request: http::Request<octocrab::OctoBody>| {
+                    let answers = Arc::clone(&answers);
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        let method = request.method().as_str().to_owned();
+                        let path = request
+                            .uri()
+                            .path_and_query()
+                            .map_or_else(String::new, |full| full.as_str().to_owned());
+                        let next = answers.lock().expect("answers").next();
+                        let (status, body) = match next {
+                            Some((m, p, status, body)) if m == method && p == path => {
+                                *seen.lock().expect("used") += 1;
+                                (status, body)
+                            }
+                            _ => (404, json!({ "message": format!("{method} {path}") })),
+                        };
+                        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+                            http::Response::builder()
+                                .status(status)
+                                .header("content-type", "application/json")
+                                .body(Full::new(bytes::Bytes::from(body.to_string())))
+                                .expect("response"),
+                        )
+                    }
+                },
+            ))
+            .with_auth(octocrab::AuthState::None)
+            .build()
+            .expect("client");
+        (OctocrabGitHubService::with_test_client(client), used)
+    }
+
+    /// A target issue whose first 100 comments pass the 2 MiB body bound,
+    /// as on a long-running epic: the security scan reads them again in pages
+    /// of 50 and the triage-controlled add still lands.
+    #[tokio::test]
+    async fn triage_controlled_add_reads_a_comment_page_past_the_bound_in_smaller_pages() {
+        const COMMENT_BYTES: usize = 22_000;
+        let comments = |count: usize| {
+            let row = json!({ "body": "a".repeat(COMMENT_BYTES) });
+            Value::Array(vec![row; count])
+        };
+        let target = |updated_at: &str| {
+            json!({
+                "updated_at": updated_at, "state": "open", "title": "Regular",
+                "body": "", "labels": [],
+            })
+        };
+        let route = "/repos/o/r/issues/5/comments";
+        let scan = || {
+            vec![
+                ("GET", format!("{route}?per_page=100"), 200, comments(100)),
+                (
+                    "GET",
+                    format!("{route}?per_page=50&page=1"),
+                    200,
+                    comments(50),
+                ),
+                (
+                    "GET",
+                    format!("{route}?per_page=50&page=2"),
+                    200,
+                    comments(50),
+                ),
+                (
+                    "GET",
+                    format!("{route}?per_page=50&page=3"),
+                    200,
+                    comments(20),
+                ),
+            ]
+        };
+        let issue = String::from("/repos/o/r/issues/5");
+        let blocked_by = String::from("/repos/o/r/issues/5/dependencies/blocked_by");
+        let mut answers = vec![("GET", issue.clone(), 200, target("2026-07-12T10:00:00Z"))];
+        answers.extend(scan());
+        answers.push(("GET", blocked_by.clone(), 200, json!([])));
+        answers.push(("GET", issue.clone(), 200, target("2026-07-12T10:00:00Z")));
+        answers.extend(scan());
+        answers.push(("POST", blocked_by.clone(), 201, json!({})));
+        answers.push(("GET", blocked_by, 200, json!([{ "number": 12, "id": 222 }])));
+        answers.push(("GET", issue, 200, target("2026-07-12T10:00:01Z")));
+        let expected = answers.len();
+        let (service, used) = ordered_service(answers);
+        let edge = DependencyEdge {
+            owner: "o",
+            repo: "r",
+            client_issue: 5,
+            blocker_id: 222,
+            expected_updated_at: Some("2026-07-12T10:00:00Z"),
+            security_check: DependencySecurityCheck::Enforce,
+        };
+        let receipt = service
+            .add_blocked_by(&Cancellation::new(), &operator_request(), edge)
+            .await
+            .expect("the add lands past the comment page bound");
+        assert_eq!(receipt.outcome(), DependencyMutation::Applied);
+        assert_eq!(receipt.updated_at(), Some("2026-07-12T10:00:01Z"));
+        assert_eq!(
+            *used.lock().expect("used"),
+            expected,
+            "every answer is used"
+        );
+    }
+
+    /// One comment past the 2 MiB body bound on its own: every smaller page
+    /// still passes it, so the scan refuses with a deterministic error that
+    /// names the route, not a transport fault worth a retry.
+    #[tokio::test]
+    async fn triage_controlled_add_refuses_one_comment_past_the_bound() {
+        let huge = json!([{ "body": "a".repeat(2_200_000) }]);
+        let target = json!({
+            "updated_at": "2026-07-12T10:00:00Z", "state": "open", "title": "Regular",
+            "body": "", "labels": [],
+        });
+        let route = "/repos/o/r/issues/5/comments";
+        let mut answers = vec![("GET", String::from("/repos/o/r/issues/5"), 200, target)];
+        answers.push(("GET", format!("{route}?per_page=100"), 200, huge.clone()));
+        for size in &larch_core::forge::LIST_PAGE_SIZES[1..] {
+            answers.push((
+                "GET",
+                format!("{route}?per_page={size}&page=1"),
+                200,
+                huge.clone(),
+            ));
+        }
+        let expected = answers.len();
+        let (service, used) = ordered_service(answers);
+        let edge = DependencyEdge {
+            owner: "o",
+            repo: "r",
+            client_issue: 5,
+            blocker_id: 222,
+            expected_updated_at: Some("2026-07-12T10:00:00Z"),
+            security_check: DependencySecurityCheck::Enforce,
+        };
+        let error = service
+            .add_blocked_by(&Cancellation::new(), &operator_request(), edge)
+            .await
+            .expect_err("one comment past the bound is refused");
+        let GitHubOperationError::RowPastBodyBound(detail) = &error else {
+            panic!("expected RowPastBodyBound, got {error:?}");
+        };
+        assert!(
+            detail
+                .as_str()
+                .starts_with(&format!("{route}: comment 1 alone passes the ")),
+            "{detail}"
+        );
+        assert_eq!(
+            *used.lock().expect("used"),
+            expected,
+            "every answer is used"
+        );
     }
 
     #[tokio::test]

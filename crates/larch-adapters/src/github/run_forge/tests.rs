@@ -1275,6 +1275,175 @@ mod github_run_forge_tests {
         assert_eq!(log.lock().expect("log").len(), 10);
     }
 
+    /// Comment rows in GitHub's REST shape whose bodies hold `bytes` bytes
+    /// each, ids from `first`.
+    fn sized_comments(first: u64, count: u64, bytes: usize) -> Value {
+        let user =
+            serde_json::from_str::<Value>(include_str!("../../../fixtures/github_issue.json"))
+                .expect("issue fixture")["user"]
+                .clone();
+        Value::Array(
+            (first..first + count)
+                .map(|id| {
+                    json!({
+                        "id": id, "node_id": format!("C_{id}"),
+                        "url": format!("https://api.github.com/repos/o/r/issues/comments/{id}"),
+                        "html_url": format!("https://github.com/o/r/issues/5#issuecomment-{id}"),
+                        "body": format!("c{id}{}", "x".repeat(bytes)),
+                        "user": user, "author_association": "MEMBER",
+                        "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z",
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// Bytes in one comment body: 100 such comments pass the 2 MiB response
+    /// cap, 50 fit.
+    const LARGE_COMMENT: usize = 22_000;
+
+    #[test]
+    fn a_comment_page_past_the_cap_is_read_in_smaller_pages_and_the_write_lands() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comments_past_the_cap());
+    }
+
+    /// The checkpoint's comment write on an issue whose first 100 comments
+    /// pass the cap: the list read and the posted comment's list read-back
+    /// both fall back to pages of 50.
+    async fn comments_past_the_cap() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let route = "/repos/o/r/issues/5/comments";
+        let mut posted = sized_comments(130, 1, 0)[0].clone();
+        posted["body"] = json!("session");
+        let mut last = sized_comments(101, 29, LARGE_COMMENT);
+        last.as_array_mut().expect("rows").push(posted.clone());
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=1",
+                200,
+                sized_comments(1, 100, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=1",
+                200,
+                sized_comments(1, 50, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=2",
+                200,
+                sized_comments(51, 50, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=3",
+                200,
+                sized_comments(101, 29, LARGE_COMMENT),
+            ),
+            ("POST", route, 201, posted),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100",
+                200,
+                sized_comments(1, 100, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=1",
+                200,
+                sized_comments(1, 50, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=2",
+                200,
+                sized_comments(51, 50, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=3",
+                200,
+                last,
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let comments = forge.comments("o/r#5").await.expect("comments");
+        assert!(
+            comments
+                .iter()
+                .zip(1..)
+                .all(|(comment, id)| comment.id == id.to_string()),
+            "every comment, in the forge's order"
+        );
+        assert_eq!(comments.len(), 129);
+        let id = forge
+            .post_comment("o/r#5", "session")
+            .await
+            .expect("the write lands");
+        assert_eq!(id, "130");
+        assert_eq!(log.lock().expect("log").len(), 9, "every answer is used");
+    }
+
+    #[test]
+    fn a_comment_past_the_cap_on_its_own_is_refused_by_route() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(one_comment_past_the_cap());
+    }
+
+    async fn one_comment_past_the_cap() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let huge = || sized_comments(1, 1, 2 * 1024 * 1024);
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=1",
+                200,
+                huge(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=1",
+                200,
+                huge(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=25&page=1",
+                200,
+                huge(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=5&page=1",
+                200,
+                huge(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=1&page=1",
+                200,
+                huge(),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let refused = forge
+            .comments("o/r#5")
+            .await
+            .expect_err("one comment past the cap");
+        assert!(
+            refused.detail.contains(
+                "/repos/o/r/issues/5/comments: row 1 alone passes the 2097152-byte response cap"
+            ),
+            "{refused}"
+        );
+        assert_eq!(log.lock().expect("log").len(), 5);
+    }
+
     #[test]
     fn a_comment_page_too_large_to_read_is_read_again_in_smaller_pages() {
         crate::runtime::LarchRuntime::new()
@@ -1709,5 +1878,147 @@ mod github_run_forge_tests {
         assert!(forge.ci_configured("o/r", "h1").await.expect("configured"));
         assert_eq!(forge.ci_pipelines("o/r#5").await.expect("none"), []);
         assert_eq!(log.lock().expect("log").len(), before, "nothing is sent");
+    }
+
+    #[test]
+    fn the_gate_s_commit_reads_use_the_documented_routes_and_refuse_partial_answers() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(commit_reads());
+    }
+
+    async fn commit_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/commits/abc1234/pulls?per_page=100&page=1",
+                200,
+                json!([{"number": 5, "base": {"repo": {"full_name": "o/r"}}}, {"number": 6}]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/bad/pulls",
+                200,
+                json!([{"title": "no number"}]),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/obj/pulls",
+                200,
+                json!({"number": 5}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/abc1234",
+                200,
+                json!({"sha": "abc1234ff", "parents": [{"sha": "p1"}, {"sha": "p2"}]}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/commits/root",
+                200,
+                json!({"sha": "root00", "parents": []}),
+            ),
+            ("GET", "/repos/o/r/commits/list", 200, json!([{"sha": "x"}])),
+            (
+                "GET",
+                "/repos/o/r/commits/none",
+                200,
+                json!({"parents": []}),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        assert_eq!(
+            forge.commit_changes("o/r", "abc1234").await.expect("pulls"),
+            ["o/r#5", "o/r#6"]
+        );
+        assert!(
+            forge.commit_changes("o/r", "bad").await.is_err(),
+            "an entry with no number"
+        );
+        assert!(forge.commit_changes("o/r", "obj").await.is_err(), "no list");
+        assert_eq!(
+            forge.commit("o/r", "abc1234").await.expect("commit"),
+            Commit {
+                id: "abc1234ff".to_owned(),
+                parents: vec!["p1".to_owned(), "p2".to_owned()],
+            }
+        );
+        assert_eq!(
+            forge.commit("o/r", "root").await.expect("root").parents,
+            Vec::<String>::new()
+        );
+        assert!(forge.commit("o/r", "list").await.is_err(), "not one object");
+        assert!(forge.commit("o/r", "none").await.is_err(), "no id");
+        assert_eq!(
+            forge.commit("o/r", "gone").await.expect_err("missing").kind,
+            FailureKind::NotFound
+        );
+        let sent = log.lock().expect("log").clone();
+        assert!(
+            sent.iter().all(|line| line.starts_with("GET ")),
+            "reads alone: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn the_gate_s_commit_comparison_reads_every_page_and_refuses_partial_answers() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(compare_reads());
+    }
+
+    async fn compare_reads() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let first: Vec<Value> = (0..100)
+            .map(|index| json!({"sha": format!("c{index}")}))
+            .collect();
+        let (service, _) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/compare/main...h1?per_page=100&page=1",
+                200,
+                json!({"total_commits": 101, "commits": first}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/compare/main...h1?per_page=100&page=2",
+                200,
+                json!({"total_commits": 101, "commits": [{"sha": "c100"}]}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/compare/main...bare",
+                200,
+                json!({"files": []}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/compare/main...noid",
+                200,
+                json!({"commits": [{"sha": ""}]}),
+            ),
+            ("GET", "/repos/o/r/compare/main...list", 200, json!([])),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let between = forge
+            .commits_between("o/r", "main", "h1")
+            .await
+            .expect("paged");
+        assert_eq!(between.len(), 101);
+        assert_eq!(between.last().map(String::as_str), Some("c100"));
+        assert!(
+            forge.commits_between("o/r", "main", "bare").await.is_err(),
+            "no commits list"
+        );
+        assert!(
+            forge.commits_between("o/r", "main", "noid").await.is_err(),
+            "an entry with no id"
+        );
+        assert!(
+            forge.commits_between("o/r", "main", "list").await.is_err(),
+            "not one object"
+        );
     }
 }

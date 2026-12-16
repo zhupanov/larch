@@ -21,6 +21,21 @@ pub const GITHUB_HOST: &str = "github.com";
 
 const GITHUB_WEB_ORIGIN: &str = "https://github.com/";
 
+/// The page sizes a forge list read falls back through when one page's
+/// answer passes the response cap. Each divides the one before, so the rows
+/// already read always fill whole pages of the next size.
+pub const LIST_PAGE_SIZES: [usize; 5] = [100, 50, 25, 5, 1];
+
+/// The page size after `size` in [`LIST_PAGE_SIZES`], or `None` at the
+/// smallest.
+#[must_use]
+pub fn smaller_page_size(size: usize) -> Option<usize> {
+    LIST_PAGE_SIZES
+        .iter()
+        .copied()
+        .find(|&smaller| smaller < size)
+}
+
 /// The forge that hosts the repository larch runs in.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Forge {
@@ -420,6 +435,16 @@ mod tests {
         future::{self, Future},
         task::{Context, Poll, Waker},
     };
+
+    #[test]
+    fn each_smaller_page_size_divides_the_one_before() {
+        let mut sizes = vec![LIST_PAGE_SIZES[0]];
+        while let Some(next) = smaller_page_size(*sizes.last().expect("a size")) {
+            assert_eq!(sizes.last().expect("a size") % next, 0);
+            sizes.push(next);
+        }
+        assert_eq!(sizes, LIST_PAGE_SIZES);
+    }
 
     fn block_on<F: Future>(future: F) -> F::Output {
         let mut context = Context::from_waker(Waker::noop());

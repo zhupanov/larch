@@ -42,6 +42,7 @@ mod record_session;
 mod reply_left;
 mod resume;
 mod review_cli;
+mod reviewed_gate;
 mod risk;
 mod round_files;
 mod round_post;
@@ -237,6 +238,30 @@ pub fn panel(down: &[&str]) -> Vec<larch_core::implement_epic::panel_pins::Revie
             newer: Vec::new(),
         })
         .collect()
+}
+
+/// A review in `dir` that the `reviewed` gate passes at `heads` (comma-
+/// separated, one per PR): codex's first review, its session, and a compiled
+/// list with nothing blocking.
+pub fn reviewed_at(dir: &Path, heads: &str) {
+    for (name, text) in [
+        (
+            "findings-1-codex.md",
+            format!("heads: {heads}\n\n## 1. not blocking: a nit\n\ntext\n"),
+        ),
+        ("findings-1.md", format!("heads: {heads}\n")),
+        ("session-codex.md", "thread-0123456789\n".to_owned()),
+    ] {
+        std::fs::write(dir.join(name), text).expect("review file");
+    }
+}
+
+/// [`reviewed_at`] the heads of the hand-back `text`, when it names any.
+pub fn reviewed_for(dir: &Path, text: &str) {
+    let head = text.lines().find_map(|line| line.strip_prefix("head: "));
+    if let Some(heads) = head.filter(|heads| *heads != "-") {
+        reviewed_at(dir, heads);
+    }
 }
 
 /// The lines of a successful outcome.
