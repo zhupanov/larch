@@ -66,6 +66,7 @@ pub mod ci;
 pub mod clone;
 pub mod continuation;
 pub mod cost;
+pub mod cost_table;
 pub mod draft;
 pub mod forge;
 pub mod found;

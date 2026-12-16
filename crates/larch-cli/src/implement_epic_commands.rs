@@ -14,6 +14,7 @@ mod checkpoint;
 mod checks;
 mod cleaning;
 mod clone;
+mod cost_table;
 mod deciding;
 mod finding;
 mod fixing;
@@ -290,6 +291,15 @@ pub enum ImplementEpicCommand {
     Rule(RuleArgs),
     /// Probe the review panel's CLIs against `reviewers.tsv` (#9176).
     Reviewers(ReviewersArgs),
+    /// Print the per-step cost table of the run's session, or with `--all`
+    /// of every session of the epic (#9156).
+    ///
+    /// Reads the run's state, its session priced now (else its costs
+    /// comment), the epic's trusted costs and timeline comments, and each
+    /// PR's size; writes nothing. Prints a first line naming the sessions
+    /// and what is unknown, then the table in a code fence. Exits 1 on a run
+    /// with no state or a costs comment it can't read.
+    Table(TableArgs),
     /// Print a step's review panel from the last risk line of its log (#9171).
     Panel(PanelArgs),
 }
@@ -323,6 +333,16 @@ pub struct PanelArgs {
     /// risk (`fable`); repeatable, each printed once.
     #[arg(long = "add")]
     add: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct TableArgs {
+    /// The session's run directory.
+    #[arg(long)]
+    run: PathBuf,
+    /// Every session of the epic, from its costs comments.
+    #[arg(long)]
+    all: bool,
 }
 
 #[derive(Args)]
@@ -1218,6 +1238,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),
+        C::Table(args) => cost_table::table_verb(&args),
     }
 }
 

@@ -1656,6 +1656,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "panel",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-table",
+        "implement-epic",
+        "table",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-post-merge",
         "implement-epic",
         "post-merge",

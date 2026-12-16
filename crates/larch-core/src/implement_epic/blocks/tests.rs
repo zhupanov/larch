@@ -351,4 +351,49 @@ mod blocks_tests {
             None
         );
     }
+
+    #[test]
+    fn protocol_two_summary_lists_repos_and_issues_past_the_child_limit() {
+        let repos = ["https://x/o/a".to_owned(), "https://x/o/b".to_owned()];
+        let issue = ["https://x/o/a/issues/9".to_owned()];
+        assert_eq!(
+            summary_two("U", "T", 2, &repos, &issue, " Done. "),
+            "FYI: Epic done: U\nT\nChild Issues: 2\nAffected Repos:\nhttps://x/o/a\nhttps://x/o/b\nNot children (the forge's child limit):\nhttps://x/o/a/issues/9\nSummary: Done.\n"
+        );
+        assert_eq!(
+            summary_two("U", "T", 2, &repos[..1], &[], "Done."),
+            "FYI: Epic done: U\nT\nChild Issues: 2\nAffected Repos:\nhttps://x/o/a\nSummary: Done.\n"
+        );
+    }
+
+    #[test]
+    fn a_summary_file_that_repeats_the_header_gets_it_once() {
+        let written = summary_two(
+            "https://x/o/a/issues/1",
+            "T",
+            1,
+            &["https://x/o/a".to_owned()],
+            &["https://x/o/a/issues/9".to_owned()],
+            "Shipped it.\nAll of it.",
+        );
+        assert_eq!(
+            summary_text(&format!("\n{written}")),
+            Ok("Shipped it.\nAll of it.".to_owned())
+        );
+        // A URL that opens the text after the blank line is the text's.
+        let text = "FYI: Epic done: U\nT\nChild Issues: 1\nAffected Repos:\nhttps://x/o/a\n\nhttps://x/o/a/pull/3 landed.\n";
+        assert_eq!(
+            summary_text(text),
+            Ok("https://x/o/a/pull/3 landed.".to_owned())
+        );
+        assert_eq!(summary_text("Plain text.\n"), Ok("Plain text.".to_owned()));
+        assert_eq!(summary_text("Summary: Plain.\n"), Ok("Plain.".to_owned()));
+        for refused in [
+            "",
+            " \n\n",
+            "FYI: Epic done: U\nT\nChild Issues: 1\nAffected Repos:\nhttps://x/o/a\nSummary: \n",
+        ] {
+            assert!(summary_text(refused).is_err(), "{refused:?}");
+        }
+    }
 }

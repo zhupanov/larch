@@ -873,5 +873,90 @@ pub fn summary(url: &str, title: &str, children: usize, repos: &[String], text: 
     format!("{header}Summary: {}\n", text.trim())
 }
 
+/// The done summary's opening, which a summary file under protocol 2 may
+/// repeat.
+const SUMMARY_OPENING: &str = "FYI: Epic done: ";
+/// The line before the issues past the forge's child limit.
+pub const NOT_CHILDREN: &str = "Not children (the forge's child limit):";
+
+/// Protocol 2's done summary (#9156): the header, every affected
+/// repository, the issues the forge refused to make children (under their
+/// own line, only when there are any), then the text.
+#[must_use]
+pub fn summary_two(
+    url: &str,
+    title: &str,
+    children: usize,
+    repos: &[String],
+    not_children: &[String],
+    text: &str,
+) -> String {
+    let mut header =
+        format!("{SUMMARY_OPENING}{url}\n{title}\nChild Issues: {children}\nAffected Repos:\n");
+    for repo in repos {
+        header.push_str(repo);
+        header.push('\n');
+    }
+    if !not_children.is_empty() {
+        header.push_str(NOT_CHILDREN);
+        header.push('\n');
+        for issue in not_children {
+            header.push_str(issue);
+            header.push('\n');
+        }
+    }
+    format!("{header}Summary: {}\n", text.trim())
+}
+
+/// A header line after the title: a count, a list's opening line, or a URL.
+fn header_line(line: &str) -> bool {
+    let line = line.trim();
+    line.strip_prefix("Child Issues: ")
+        .is_some_and(|count| count.parse::<u64>().is_ok())
+        || line == "Affected Repos:"
+        || line == NOT_CHILDREN
+        || ((line.starts_with("https://") || line.starts_with("http://"))
+            && !line.contains(char::is_whitespace))
+}
+
+/// A summary file's text alone, under protocol 2 (#9156).
+///
+/// A file that starts with the done summary's header anyway (its first
+/// non-blank line opening `FYI: Epic done: `, the title after it, then
+/// count, list and URL lines up to a blank line or the text) has the header
+/// dropped; a `Summary: ` that starts the text is dropped too.
+///
+/// # Errors
+/// Refuses an empty file, and one that holds the header alone.
+pub fn summary_text(file: &str) -> Result<String, String> {
+    let lines: Vec<&str> = file.lines().collect();
+    let mut at = lines
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .ok_or_else(|| "the summary file is missing or empty".to_owned())?;
+    let header = lines[at].starts_with(SUMMARY_OPENING);
+    if header {
+        at += 2;
+        while lines.get(at).is_some_and(|line| header_line(line)) {
+            at += 1;
+        }
+    }
+    let rest = lines.get(at..).unwrap_or_default().join("\n");
+    let rest = rest.trim();
+    let text = rest
+        .strip_prefix("Summary:")
+        .filter(|after| after.is_empty() || after.starts_with(char::is_whitespace))
+        .unwrap_or(rest)
+        .trim();
+    if text.is_empty() {
+        return Err(if header {
+            "the summary file holds the done summary's header alone".to_owned()
+        } else {
+            "the summary file is missing or empty".to_owned()
+        });
+    }
+    Ok(text.to_owned())
+}
+
 #[cfg(test)]
 mod tests;
