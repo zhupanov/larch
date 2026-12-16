@@ -131,7 +131,8 @@ pub struct Room<'a> {
 impl<'a> Room<'a> {
     /// The pass's room: `n` less the counted steps and the fresh ones on the
     /// running list (a scripted job started before its count), less the room
-    /// each of those not finished needs to merge.
+    /// each of those not finished, and each step under way (`doing`, `review`
+    /// or `agreed`) counted or not, needs to merge.
     #[must_use]
     pub fn new(
         table: &'a StateTable,
@@ -152,8 +153,19 @@ impl<'a> Room<'a> {
             }
         }
         let mut spare = n.saturating_sub(room.spent.len());
-        let spent: Vec<&str> = room.spent.iter().copied().collect();
-        for name in spent {
+        let under_way = table.steps.iter().filter(|step| {
+            matches!(
+                step.state,
+                StepState::Doing | StepState::Review | StepState::Agreed
+            )
+        });
+        let owing: BTreeSet<&str> = room
+            .spent
+            .iter()
+            .copied()
+            .chain(under_way.map(|step| step.name.as_str()))
+            .collect();
+        for name in owing {
             let Some(step) = table.get(name) else {
                 continue;
             };
@@ -420,6 +432,17 @@ mod tests {
             next(&chained, Some(3), &PASS),
             ["start s issue", "start r issue", "go"]
         );
+        // A step under way when the run began keeps its room too, uncounted.
+        let resumed = table(vec![
+            with(step("s", StepKind::Issue, StepState::Doing), "-", "p"),
+            todo("q"),
+            todo("p"),
+        ]);
+        let earlier = Pass {
+            running: &["s"],
+            ..PASS
+        };
+        assert_eq!(next(&resumed, Some(1), &earlier), ["start p issue", "go"]);
     }
 
     #[test]
