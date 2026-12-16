@@ -687,8 +687,6 @@ fn check_files(handback: &SessionHandback, n: u32) -> Result<(), String> {
         .map_err(|why| format!("{file}: {why}"))
 }
 
-/// Read session `n`'s hand-back in `dir`: version 58's key check, then its
-/// files.
 /// `done`, the summary as `finish` wrote it, a blank line, then the epic's
 /// cost table or why there is none (#9156).
 fn done_output(handback: &SessionHandback) -> Vec<String> {
@@ -700,6 +698,8 @@ fn done_output(handback: &SessionHandback) -> Vec<String> {
     lines
 }
 
+/// Read session `n`'s hand-back in `dir`: version 58's key check, then its
+/// files.
 fn read_handback(dir: &Path, n: u32) -> Result<SessionHandback, String> {
     let path = dir.join(format!("session-{n}.md"));
     let text = fs::read_to_string(&path).unwrap_or_default();
