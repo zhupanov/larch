@@ -998,14 +998,18 @@ pub struct StepInputs {
 }
 
 impl StepInputs {
-    /// Whether a row of `item` and `role` counts toward a limited step.
+    /// Whether a row of `item` and `role` counts toward a limited step or
+    /// a work outside the steps (`@<qref>`), which is limited like one.
     fn counts(&self, item: &str, role: &str) -> bool {
-        may_count(item, role) && !is_skill_role(role) && self.steps.iter().any(|s| s == item)
+        may_count(item, role)
+            && !is_skill_role(role)
+            && (self.steps.iter().any(|s| s == item) || super::work::is_key(item))
     }
 }
 
-/// Each limited step's own cost: its rows in this session and the carried
-/// rows of earlier ones, each row once (this session's when both hold it).
+/// Each limited step's and work's own cost: its rows in this session and
+/// the carried rows of earlier ones, each row once (this session's when
+/// both hold it).
 #[must_use]
 pub fn step_totals(rows: &[AgentRow], inputs: &StepInputs) -> BTreeMap<String, u128> {
     let counts = |item: &str, role: &str| inputs.counts(item, role);
@@ -1032,17 +1036,17 @@ pub fn step_totals(rows: &[AgentRow], inputs: &StepInputs) -> BTreeMap<String, u
 }
 
 /// Protocol 2's tripwire (#9354): each step's own cost across the run's
-/// sessions, and the skills average.
+/// sessions, each work's (`@<qref>`) as a step's, and the skills average.
 ///
-/// Only the steps this session spent on, those with a row of its own, are
-/// judged, so a step that passed the limit in an earlier session does not
-/// trip every later one. The lines are the averages'
+/// Only the steps and works this session spent on, those with a row of
+/// its own, are judged, so a step that passed the limit in an earlier
+/// session does not trip every later one. The lines are the averages'
 /// with `session <dollars>` (the session agent's own rows, which count
 /// toward no step) after `spend` and `steps <n> <costliest> <dollars>`
 /// (`steps 0 - -` with none), ` partial` added when the earlier sessions'
 /// rows were carried only in part, before the verdict. It trips on the
-/// costliest judged step past the limit, naming it, else on the skills
-/// average.
+/// costliest judged step or work past the limit, naming it, else on the
+/// skills average.
 #[must_use]
 pub fn step_tripwire(
     rows: &[AgentRow],
@@ -1064,10 +1068,13 @@ pub fn step_tripwire(
         .map(|row| row.item.as_str())
         .collect();
     let mut costliest: Option<(&str, u128)> = None;
+    let works = live.iter().copied().filter(|item| super::work::is_key(item));
     for step in steps
         .steps
         .iter()
-        .filter(|step| live.contains(step.as_str()))
+        .map(String::as_str)
+        .filter(|step| live.contains(step))
+        .chain(works)
     {
         if let Some(cost) = totals.get(step)
             && costliest.is_none_or(|(_, top)| *cost > top)

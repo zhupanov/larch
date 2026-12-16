@@ -1197,6 +1197,53 @@ mod tripwire_tests {
         assert_eq!(trip.lines[5], "steps 1 a 21.00");
     }
 
+    /// #9354 after #9184: a work outside the steps (`@<qref>`) is judged
+    /// by its own total across sessions, as a step is, and named.
+    #[test]
+    fn a_works_own_cost_is_limited_like_a_steps() {
+        let mut live = row("-", "@q6", "review-codex", 6);
+        live.cli_key = Some("cli:@q6:review:2:codex:1:ok".to_owned());
+        live.first = "2026-01-01T00:02:00Z".to_owned();
+        live.last = live.first.clone();
+        let rows = vec![
+            row("agent-a", "a", "own", 5),
+            row("agent-w", "@q6", "review", 4),
+            live,
+        ];
+        let mut steps = StepInputs {
+            steps: owned(&["a"]),
+            carried: vec![
+                call("cli:@q6:review:1:codex:1:ok", "@q6", "2026-01-01T00:01:00Z", 7),
+                // Work @q7 passed the limit in an earlier session only.
+                carried("k0.1", "old-w", "@q7", "rewrite", 30),
+            ],
+            partial: false,
+        };
+        let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
+        assert_eq!(trip.lines[5], "steps 2 @q6 17.00");
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 20.00 ok")
+        );
+        assert!(!trip.tripped);
+        steps
+            .carried
+            .push(carried("k0.1", "old-w6", "@q6", "rewrite", 4));
+        let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
+        assert!(trip.tripped);
+        assert_eq!(trip.lines[5], "steps 2 @q6 21.00");
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 20.00 tripped @q6 21.00")
+        );
+        assert_eq!(
+            kept_trip_line(&trip.lines).as_deref(),
+            Some("tripped 20.00 @q6 21.00")
+        );
+        let again = rejudge(&trip.lines, 2_200).expect("figures");
+        assert!(!again.tripped);
+    }
+
     #[test]
     fn carried_rows_round_trip_once_each() {
         let first = call("cli:a:review:1:codex:1:ok", "a", "2026-01-01T00:01:00Z", 1);
