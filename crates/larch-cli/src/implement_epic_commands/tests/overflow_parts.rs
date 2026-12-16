@@ -173,6 +173,7 @@ mod overflow_parts_tests {
             transcript: None,
             session_id: None,
             loop_dir: None,
+            limit: None,
         })
         .map(|outcome| outcome.lines)
     }
@@ -220,6 +221,7 @@ mod overflow_parts_tests {
                 epic: &epic(world),
                 root: &root,
                 workdir: &scratch,
+                limit: None,
             },
             None,
             &|| Ok(scratch.join("driver.jsonl")),
@@ -361,6 +363,7 @@ mod overflow_parts_tests {
             transcript: None,
             session_id: None,
             loop_dir: None,
+            limit: None,
         }));
         assert!(loaded.contains(&steps_line), "{loaded:?}");
         let run = started(&loaded);
@@ -478,6 +481,7 @@ mod overflow_parts_tests {
             transcript: None,
             session_id: None,
             loop_dir: None,
+            limit: None,
         }));
         assert_eq!(started(&read).table().expect("table").steps, first.steps);
 

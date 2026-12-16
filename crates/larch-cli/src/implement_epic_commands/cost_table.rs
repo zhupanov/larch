@@ -39,6 +39,40 @@ pub fn done_lines(run: &str) -> Vec<String> {
         .unwrap_or_else(|why| vec![none_line(&why)])
 }
 
+/// `loop-end`'s lines at a limited run's end (#9161): the table over the
+/// sessions from `first`, the key of the loop's first session of this limit,
+/// showing the steps those sessions charged and the run counted; or why
+/// there is none.
+#[must_use]
+pub fn limit_lines(run: &str, first: &str) -> Vec<String> {
+    if run.trim().is_empty() {
+        return vec![none_line("the hand-back names no run directory")];
+    }
+    Run::open(Path::new(run))
+        .and_then(|run| {
+            let counted = run.counted();
+            scoped_lines(
+                &run,
+                &Scope::Since {
+                    first: first.to_owned(),
+                    counted,
+                },
+            )
+        })
+        .unwrap_or_else(|why| vec![none_line(&why)])
+}
+
+/// Which sessions a table is over.
+enum Scope {
+    /// The run's own session.
+    Own,
+    /// Every session of the epic.
+    All,
+    /// The sessions from the key `first` on, showing the steps they charged
+    /// and the steps `counted`.
+    Since { first: String, counted: Vec<String> },
+}
+
 /// The run's own session priced now from its transcripts, as a checkpoint
 /// prices it: its rows, the prices' date, and whether its loop row prices
 /// the whole transcript (protocol 1). `None` when it can't be.
@@ -156,6 +190,13 @@ fn risk_levels<'a>(timelines: impl Iterator<Item = &'a Entry>) -> BTreeMap<Strin
 /// Refuses a run with no state, and a costs comment it can't read; fails on
 /// a forge read.
 pub fn table_lines(run: &Run, all: bool) -> Result<Vec<String>, String> {
+    scoped_lines(run, if all { &Scope::All } else { &Scope::Own })
+}
+
+/// The table's lines for `run` over the sessions of `scope`.
+fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
+    let all = matches!(scope, Scope::All);
+    let wide = !matches!(scope, Scope::Own);
     if run.read("state.tsv").trim().is_empty() {
         return Err(format!("{} has no state", run.dir.display()));
     }
@@ -173,11 +214,19 @@ pub fn table_lines(run: &Run, all: bool) -> Result<Vec<String>, String> {
             started: started.clone(),
             ..Inputs::default()
         };
+        if let Scope::Since { first, counted } = scope {
+            inputs.since = Some(first.clone());
+            inputs.counted.clone_from(counted);
+        }
         let mut dates = Vec::new();
-        let mut keys: Vec<String> = if all {
-            recorded.keys().cloned().collect()
-        } else {
-            Vec::new()
+        let mut keys: Vec<String> = match scope {
+            Scope::Own => Vec::new(),
+            Scope::All => recorded.keys().cloned().collect(),
+            Scope::Since { first, .. } => recorded
+                .keys()
+                .filter(|key| key.as_str() >= first.as_str())
+                .cloned()
+                .collect(),
         };
         if !keys.contains(&own) {
             keys.push(own.clone());
@@ -209,12 +258,12 @@ pub fn table_lines(run: &Run, all: bool) -> Result<Vec<String>, String> {
             inputs.sessions.push(Charged {
                 key: key.clone(),
                 rows: costs.rows.clone(),
-                floor: all.then(|| floor(costs, timeline)).flatten(),
+                floor: wide.then(|| floor(costs, timeline)).flatten(),
                 whole_loop: costs.driver_interval.is_none(),
             });
         }
         inputs.prices_read = dates.into_iter().max();
-        if all {
+        if wide {
             inputs.keys = keys;
         }
         let levels = risk_levels(
