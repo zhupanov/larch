@@ -367,6 +367,39 @@ mod audit_tests {
         assert_eq!(costs.prices_read.as_deref(), Some("2026-11-14"));
     }
 
+    /// #9354: a session that tripped on an average ends naming that
+    /// average per step; one that tripped on a step's own cost names the
+    /// step, as the tripwire table does.
+    #[test]
+    fn a_tripwire_ending_names_an_average_or_a_step() {
+        let base = blocks(K1, 4, &[("s1", &[("own 1", "new")])], &[]).costs;
+        let tripped = |verdict: &str| {
+            let (costs, bad) =
+                parse_costs(&format!("{base}spend 5.00\n{verdict}\n")).expect("costs");
+            assert!(bad.is_empty(), "{bad:?}");
+            let session = Session {
+                key: K1.to_owned(),
+                costs: Some(costs),
+                ..Session::default()
+            };
+            ending(&session, false, true, 200_000)
+        };
+        assert_eq!(
+            tripped("tripwire 20.00 tripped started 22.70"),
+            (
+                Ending::Tripwire,
+                "the tripwire tripped: started average 22.70 USD per step".to_owned()
+            )
+        );
+        assert_eq!(
+            tripped("tripwire 20.00 tripped s2 21.00"),
+            (
+                Ending::Tripwire,
+                "the tripwire tripped: step s2 cost 21.00 USD".to_owned()
+            )
+        );
+    }
+
     #[test]
     fn costs_read_the_protocol_two_transcript_line() {
         let session = blocks(K1, 4, &[("s1", &[("own 1", "new")])], &[]);

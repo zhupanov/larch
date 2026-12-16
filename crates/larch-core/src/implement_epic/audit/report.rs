@@ -61,6 +61,16 @@ pub struct EpicFacts {
     pub has_plan: bool,
 }
 
+/// A tripped verdict's figure in words: an average per step, or under
+/// protocol 2 a step's own cost (#9354).
+fn trip_words(which: &str, figure: &str) -> String {
+    if ["finished", "started", "skills"].contains(&which) {
+        format!("{which} average {figure} USD per step")
+    } else {
+        format!("step {which} cost {figure} USD")
+    }
+}
+
 /// Decide how one session ended. Evidence rules, first match wins:
 ///
 /// 1. `broken`: a block is missing or unreadable (every finished session's
@@ -97,7 +107,7 @@ pub fn ending(
     if let Some(TripLine::Tripped { which, figure }) = costs.and_then(|c| c.tripwire.as_ref()) {
         return (
             Ending::Tripwire,
-            format!("the {which} average was {figure} USD per step"),
+            format!("the tripwire tripped: {}", trip_words(which, figure)),
         );
     }
     let drained = match costs.and_then(|c| c.context) {
@@ -939,13 +949,8 @@ impl Audit<'_> {
         for session in self.sessions {
             let verdict = match session.costs.as_ref().and_then(|c| c.tripwire.as_ref()) {
                 Some(TripLine::Ok) => "ok".to_owned(),
-                Some(TripLine::Tripped { which, figure })
-                    if ["finished", "started", "skills"].contains(&which.as_str()) =>
-                {
-                    format!("tripped: {which} average {figure} USD")
-                }
                 Some(TripLine::Tripped { which, figure }) => {
-                    format!("tripped: step {which} cost {figure} USD")
+                    format!("tripped: {}", trip_words(which, figure))
                 }
                 None => "not recorded".to_owned(),
             };
