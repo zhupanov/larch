@@ -1541,11 +1541,16 @@ impl Run {
         })
     }
 
-    /// The run's settings.
+    /// The run's settings. Unit tests share one process with the operator's
+    /// environment and run in parallel, so under test every setting keeps
+    /// its default: a test that needs another passes its own `Settings`.
     ///
     /// # Errors
     /// Names a malformed setting.
     pub fn settings() -> Result<Settings, String> {
+        if cfg!(test) {
+            return Settings::from_lookup(|_| None);
+        }
         Settings::from_lookup(|name| env::var(name).ok())
     }
 }
