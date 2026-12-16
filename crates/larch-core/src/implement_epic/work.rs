@@ -52,6 +52,12 @@ const STEP_ROLES: [&str; 6] = ["session", "own", "implement", "fix", "check", "s
 /// of that role would escape the work's own (#9354).
 const LOOP_ROLE: &str = "loop";
 
+/// The role `cost::classify` gives an agent it cannot classify, which a work
+/// agent may not take either: `cost::charge_sub_agents` charges every row of
+/// that role to its nearest starter, so a work agent of that role would be
+/// charged to the starter's limit, not the work's (#9354).
+const UNCLASSIFIED_ROLE: &str = "other";
+
 /// The most characters of a work role.
 const ROLE_MAX: usize = 24;
 
@@ -85,7 +91,8 @@ pub fn is_key(text: &str) -> bool {
 }
 
 /// Check a work agent's role: a lowercase word (`review`, `rewrite`),
-/// letters and `-`, none of a step's roles nor the loop driver's.
+/// letters and `-`, none of a step's roles, the loop driver's, nor the
+/// unclassified agent's.
 ///
 /// # Errors
 /// Names the role and why it is refused.
@@ -111,6 +118,11 @@ pub fn check_role(role: &str) -> Result<(), String> {
     if role == LOOP_ROLE {
         return Err(format!(
             "--role `{role}` is the loop driver's role, never the work's"
+        ));
+    }
+    if role == UNCLASSIFIED_ROLE {
+        return Err(format!(
+            "--role `{role}` is an unclassified agent's role, never the work's"
         ));
     }
     Ok(())
