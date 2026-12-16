@@ -180,6 +180,7 @@ mod scheduler_v2_tests {
                 "step: {step}\nverdict: agreed\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n"
             )
         };
+        super::super::reviewed_for(&dir, &text);
         std::fs::write(dir.join("handback.md"), text).expect("handback");
         let recorded = lines(steps::record(&StepOnlyArgs {
             run: world.run.dir.clone(),

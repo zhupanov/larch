@@ -201,6 +201,7 @@ mod own_closes_tests {
         // s3's owner hands back merged; post-merge runs; the step closes
         // with no reopen.
         let dir = world.run.step_dir("s3").expect("dir");
+        super::super::reviewed_at(&dir, "abc1234abc1234abc1234abc1234abc1234abc12");
         std::fs::write(
             dir.join("handback.md"),
             format!(

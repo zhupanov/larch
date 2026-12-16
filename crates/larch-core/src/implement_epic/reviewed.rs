@@ -73,19 +73,8 @@ impl Verdict {
 /// # Errors
 /// The forge's failure.
 pub async fn judge<F: RunForge + ?Sized>(forge: &F, step: &Step<'_>) -> Result<Verdict, Failure> {
-    match step.kind {
-        StepKind::Issue => {}
-        StepKind::Reformat => {
-            return Ok(Verdict::Reviewed(
-                "a reformat step: its own recheck is its gate".to_owned(),
-            ));
-        }
-        kind => {
-            return Ok(Verdict::Reviewed(format!(
-                "a {} step, which asks no review",
-                kind.as_str()
-            )));
-        }
+    if let Some(verdict) = kind_verdict(step.kind) {
+        return Ok(verdict);
     }
     let mut heads = Vec::with_capacity(step.heads.len());
     for (pr, head) in step.prs.iter().zip(step.heads) {
@@ -95,14 +84,9 @@ pub async fn judge<F: RunForge + ?Sized>(forge: &F, step: &Step<'_>) -> Result<V
             heads.push(head.clone());
         }
     }
-    let local = match Local::read(step) {
-        Ok(local) => local,
-        Err(why) => {
-            return Ok(Verdict::Blocked {
-                head: heads.join(","),
-                why,
-            });
-        }
+    let local = match stage(step, &heads) {
+        Stage::Done(verdict) => return Ok(verdict),
+        Stage::Forge(local) => local,
     };
     let mut gate = Gate {
         forge,
@@ -112,6 +96,71 @@ pub async fn judge<F: RunForge + ?Sized>(forge: &F, step: &Step<'_>) -> Result<V
     };
     gate.accept(&local).await
 }
+
+/// The verdict when the step's files alone decide it, with no forge read.
+///
+/// That is another kind of step, a rule of 4 to 7 that blocks, or every head
+/// the one the newest reading round read on a step neither capped nor past
+/// its rounds after agreement. `None` when the forge must be read.
+#[must_use]
+pub fn judge_local(step: &Step<'_>) -> Option<Verdict> {
+    if let Some(verdict) = kind_verdict(step.kind) {
+        return Some(verdict);
+    }
+    if step.heads.iter().any(|head| head == "-") {
+        return None;
+    }
+    match stage(step, step.heads) {
+        Stage::Done(verdict) => Some(verdict),
+        Stage::Forge(_) => None,
+    }
+}
+
+/// Rule 3: a step of another kind asks no review.
+fn kind_verdict(kind: StepKind) -> Option<Verdict> {
+    match kind {
+        StepKind::Issue => None,
+        StepKind::Reformat => Some(Verdict::Reviewed(
+            "a reformat step: its own recheck is its gate".to_owned(),
+        )),
+        kind => Some(Verdict::Reviewed(format!(
+            "a {} step, which asks no review",
+            kind.as_str()
+        ))),
+    }
+}
+
+/// Where the files leave the gate.
+enum Stage {
+    Done(Verdict),
+    Forge(Local),
+}
+
+/// Rules 4 to 7 on the files, and rule 8 where each head is the one read.
+fn stage(step: &Step<'_>, heads: &[String]) -> Stage {
+    let local = match Local::read(step) {
+        Ok(local) => local,
+        Err(why) => {
+            return Stage::Done(Verdict::Blocked {
+                head: heads.join(","),
+                why,
+            });
+        }
+    };
+    let read = !(local.capped || local.past_after)
+        && heads.len() == local.read.2.len()
+        && heads
+            .iter()
+            .zip(&local.read.2)
+            .all(|(head, read)| read == "-" || head.eq_ignore_ascii_case(read));
+    if read {
+        return Stage::Done(Verdict::Reviewed(READ.to_owned()));
+    }
+    Stage::Forge(local)
+}
+
+/// How a step whose heads a review or check read passes.
+const READ: &str = "its heads read by a review or check, nothing blocking open";
 
 /// What rules 4 to 7 found, for rules 8 to 11.
 #[derive(Debug)]
@@ -126,32 +175,32 @@ struct Local {
     read: (u32, String, Vec<String>),
 }
 
-/// The number of a compiled or merged `findings-<n>.md`.
-fn list_round(name: &str) -> Option<u32> {
-    let number = name.strip_prefix("findings-")?.strip_suffix(".md")?;
+/// A round number written in digits alone.
+fn round_number(number: &str) -> Option<u32> {
     (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| number.parse().ok())
         .flatten()
+}
+
+/// The number of a compiled or merged `findings-<n>.md`.
+fn list_round(name: &str) -> Option<u32> {
+    round_number(name.strip_prefix("findings-")?.strip_suffix(".md")?)
 }
 
 /// The round and reviewer of a reviewer's `findings-<n>-<reviewer>.md`.
 fn reviewer_round(name: &str) -> Option<u32> {
     let rest = name.strip_prefix("findings-")?.strip_suffix(".md")?;
     let (number, reviewer) = rest.split_once('-')?;
-    (!reviewer.is_empty() && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| number.parse().ok())
-        .flatten()
+    round_number(number).filter(|_| !reviewer.is_empty())
 }
 
 /// The number of a `<kind>-<n>.md`.
 fn numbered_file(name: &str, kind: &str) -> Option<u32> {
-    let number = name
-        .strip_prefix(kind)?
-        .strip_prefix('-')?
-        .strip_suffix(".md")?;
-    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| number.parse().ok())
-        .flatten()
+    round_number(
+        name.strip_prefix(kind)?
+            .strip_prefix('-')?
+            .strip_suffix(".md")?,
+    )
 }
 
 /// The lines of a file before its first numbered finding heading.
@@ -642,7 +691,7 @@ impl<F: RunForge + ?Sized> Gate<'_, F> {
             }
             None if local.capped => format!("its {REVIEW_CAP} review rounds ran, the cap"),
             None if moved => format!("its heads make the change of those {read_file} read"),
-            None => "its heads read by a review or check, nothing blocking open".to_owned(),
+            None => READ.to_owned(),
         }))
     }
 

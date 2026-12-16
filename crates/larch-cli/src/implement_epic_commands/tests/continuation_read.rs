@@ -204,6 +204,7 @@ mod continuation_read_tests {
             "abc/1\t/x\tagreed\t2020-01-01T00:00:00.000000000Z\n"
         );
         // Replayed, the hand-back is recorded and the step is agreed.
+        super::super::reviewed_at(&own, HEAD);
         let recorded =
             crate::implement_epic_commands::recording::record(&r2, "s3", &own).expect("record");
         assert_eq!(recorded.code, 0, "{:?}", recorded.lines);

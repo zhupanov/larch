@@ -118,7 +118,8 @@ pub(super) async fn comments_of(
     Ok(comments)
 }
 
-fn read_carried(dir: &Path) -> Vec<String> {
+/// The names the continuation carried into `dir` and no fetch replaced.
+pub(super) fn read_carried(dir: &Path) -> Vec<String> {
     fs::read_to_string(dir.join(CARRIED))
         .unwrap_or_default()
         .lines()
@@ -171,6 +172,18 @@ async fn fetch(forge: &dyn RunForge, context: &Context) -> Result<Vec<String>, S
     }
     lines.extend(results);
     Ok(lines)
+}
+
+/// Fetch `step`'s round files from the state's PRs of the step and `prs`,
+/// as `round-fetch` does: its lines, `skipped` ones first.
+pub(super) async fn fetch_step(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    prs: &[String],
+) -> Result<Vec<String>, String> {
+    let context = Context::new(run, step, prs)?;
+    fetch(forge, &context).await
 }
 
 /// Reserve the next round by creating `round-<n>` exclusively, under the

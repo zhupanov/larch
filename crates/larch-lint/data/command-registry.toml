@@ -6471,6 +6471,15 @@ clean_install_test = "clean-install-implement-epic-decide"
 
 [[commands]]
 domain = "implement-epic"
+verb = "reviewed"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9191
+migration_issue = 9191
+clean_install_test = "clean-install-implement-epic-reviewed"
+
+[[commands]]
+domain = "implement-epic"
 verb = "clone"
 machine_stdout = false
 owner = "rust"

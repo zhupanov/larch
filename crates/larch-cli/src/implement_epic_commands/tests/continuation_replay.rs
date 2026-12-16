@@ -114,6 +114,7 @@ mod continuation_replay_tests {
             let _ = writeln!(text, "{key}: {value}");
         }
         let path = run.step_dir(step).expect("dir").join("handback.md");
+        super::super::reviewed_for(&run.step_dir(step).expect("dir"), &text);
         fs::write(&path, text).expect("hand-back");
         fs::File::options()
             .write(true)
@@ -220,6 +221,13 @@ mod continuation_replay_tests {
             ],
             "{carried:?}"
         );
+        // The carried review files count once fetched from the PRs: here
+        // written as the fetch would, no longer carried.
+        for (step, _, _) in OWNED {
+            let dir = r2.step_dir(step).expect("dir");
+            super::super::reviewed_at(&dir, HEAD);
+            fs::remove_file(dir.join("carried")).expect("carried");
+        }
         for (step, _, _) in OWNED {
             assert_eq!(record(&r2, step), ["next agreed"]);
         }
