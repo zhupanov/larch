@@ -6,16 +6,22 @@
 mod child_issues_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        Outcome, ReopenArgs, StepArgs,
+        AddArgs, Outcome, ReopenArgs, StepArgs,
         checkpoint::{checkpoint, finish_epic, reopen, sync_children},
         steps,
     };
     use larch_core::implement_epic::{
         blocks,
-        forge::{Closer, ForgeKind, Resolution},
+        forge::{Closer, FailureKind, ForgeKind, Resolution},
         ops::ChildStatus,
         sync::unadopted_marker,
         table::{FoundRow, StateTable, Step, StepKind, StepState},
+    };
+
+    use larch_test_support::CallHook;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
     };
 
     const WHY: &str = "answered on the issue: the old API is unused";
@@ -348,31 +354,41 @@ mod child_issues_tests {
             "{first:?}"
         );
         assert!(
-            first.iter().any(|line| line
-                .starts_with(&format!("differs s9 {planned} not adopted: child limit: "))),
+            first.contains(&format!("differs s9 {planned} not adopted: child limit")),
             "{first:?}"
         );
         assert!(world.run.found().expect("found")[0].child_limit);
-        let marked = |world: &World| {
+        let marked = |world: &World, issue: &str| {
             comments(world, epic)
                 .iter()
-                .filter(|body| body.lines().any(|line| line == unadopted_marker(&found)))
+                .filter(|body| body.lines().any(|line| line == unadopted_marker(issue)))
                 .count()
         };
-        assert_eq!(marked(&world), 1);
-        let questions = world.run.waiting().expect("waiting");
-        assert_eq!(questions.len(), 1, "only the plan step's issue asks");
-        assert!(questions[0].why.starts_with(&planned), "{questions:?}");
+        assert_eq!(marked(&world, &found), 1);
+        assert_eq!(marked(&world, &planned), 1);
+        assert!(
+            comments(&world, epic).contains(&format!(
+                "{}\nIn the plan and not a child: the epic is at the forge's limit of children. {planned}",
+                unadopted_marker(&planned)
+            )),
+            "a plan issue's comment says so"
+        );
+        assert!(
+            world.run.waiting().expect("waiting").is_empty(),
+            "a child-limit refusal asks nothing (#9356)"
+        );
 
         // The next checkpoint tries no add, even with room, and posts nothing.
         world.forge.state().child_limit = None;
         let second = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
-        assert!(
-            second.contains(&format!("unadopted {found} child limit")),
-            "{second:?}"
-        );
-        assert_eq!(world.forge.state().issues[&found].parent, None);
-        assert_eq!(marked(&world), 1);
+        for issue in [&found, &planned] {
+            assert!(
+                second.contains(&format!("unadopted {issue} child limit")),
+                "{second:?}"
+            );
+            assert_eq!(world.forge.state().issues[issue].parent, None);
+            assert_eq!(marked(&world, issue), 1);
+        }
 
         // A transient refusal keeps `adopt` at `-`, asks, and is retried.
         world
@@ -388,7 +404,7 @@ mod child_issues_tests {
             "{refused:?}"
         );
         assert!(!world.run.found().expect("found")[0].child_limit);
-        assert_eq!(world.run.waiting().expect("waiting").len(), 2);
+        assert_eq!(world.run.waiting().expect("waiting").len(), 1);
         world.forge.state().failing.clear();
         let retried = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
         assert!(
@@ -401,6 +417,126 @@ mod child_issues_tests {
     fn a_found_issue_at_the_child_limit_is_left_alone_on_both_forges() {
         at_the_child_limit(ForgeKind::GitHub);
         at_the_child_limit(ForgeKind::GitLab);
+    }
+
+    fn added(world: &World, name: &str, reference: &str) {
+        let added = steps::add(&AddArgs {
+            run: world.run.dir.clone(),
+            step: name.to_owned(),
+            kind: "issue".to_owned(),
+            issue: Some(reference.to_owned()),
+            blocked_by: None,
+            merge_after: None,
+            note: None,
+            first: false,
+        });
+        assert_eq!(lines(added), [format!("added {name}")]);
+    }
+
+    /// #9356: at the child limit, a step's issue added with `add` and an
+    /// issue with another parent are refused once and ask nothing, and no
+    /// later checkpoint tries them again; any other refusal still asks.
+    fn refused_once(kind: ForgeKind, protocol: u8) {
+        let world = world(kind, protocol);
+        for number in 10..102 {
+            child(&world, kind, number);
+        }
+        world.forge.state().child_limit = Some(100);
+        let (limited, parented, rejected) = (issue(kind, 300), issue(kind, 301), issue(kind, 302));
+        for reference in [&limited, &parented, &rejected] {
+            world.forge.add_issue(reference, "Added", "A leaf.\n");
+        }
+        let elsewhere = issue(kind, 400);
+        world
+            .forge
+            .state()
+            .issues
+            .get_mut(&parented)
+            .expect("parented")
+            .parent = Some(elsewhere.clone());
+        table(&world, kind, &[("s1", Some(2), StepState::Todo, false)]);
+        added(&world, "s2", &limited);
+        added(&world, "s3", &parented);
+
+        let first = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
+        assert!(
+            first.contains(&format!("differs s2 {limited} not adopted: child limit")),
+            "{first:?}"
+        );
+        assert!(
+            first.contains(&format!(
+                "differs s3 {parented} not adopted: another parent"
+            )),
+            "{first:?}"
+        );
+        assert!(
+            world.run.waiting().expect("waiting").is_empty(),
+            "{first:?}"
+        );
+        assert!(
+            comments(&world, names(kind).epic).contains(&format!(
+                "{}\nIn the plan and not a child: the issue already has another parent. {parented}",
+                unadopted_marker(&parented)
+            )),
+            "the epic says so once"
+        );
+
+        // The next checkpoint tries no add, even with room, and asks nothing.
+        world.forge.state().child_limit = None;
+        let tried = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&tried);
+        world.forge.state().before.insert(
+            "add_child".to_owned(),
+            CallHook(Box::new(move || flag.store(true, Ordering::SeqCst))),
+        );
+        let second = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
+        assert!(!tried.load(Ordering::SeqCst), "{second:?}");
+        assert!(
+            second.contains(&format!("unadopted {limited} child limit")),
+            "{second:?}"
+        );
+        assert!(
+            second.contains(&format!("unadopted {parented} another parent")),
+            "{second:?}"
+        );
+        assert!(
+            world.run.waiting().expect("waiting").is_empty(),
+            "{second:?}"
+        );
+        assert_eq!(world.forge.state().issues[&limited].parent, None);
+        assert_eq!(
+            world.forge.state().issues[&parented].parent,
+            Some(elsewhere)
+        );
+        let marks = comments(&world, names(kind).epic)
+            .iter()
+            .filter(|body| body.starts_with("<!-- implement-epic:unadopted:"))
+            .count();
+        assert_eq!(marks, 2, "no second comment");
+
+        // Any other refusal still asks, as before.
+        added(&world, "s4", &rejected);
+        world
+            .forge
+            .script_refusal("add_child", FailureKind::Rejected, "refused");
+        let third = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
+        assert!(
+            third.contains(&format!(
+                "differs s4 {rejected} not adopted: rejected: refused"
+            )),
+            "{third:?}"
+        );
+        let questions = world.run.waiting().expect("waiting");
+        assert_eq!(questions.len(), 1, "{questions:?}");
+        assert_eq!(questions[0].holds, ["s4"]);
+    }
+
+    #[test]
+    fn a_plan_issue_the_forge_will_not_make_a_child_is_refused_once_under_both_protocols() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            refused_once(kind, 2);
+            refused_once(kind, 1);
+        }
     }
 
     fn close(world: &World, reference: &str) {

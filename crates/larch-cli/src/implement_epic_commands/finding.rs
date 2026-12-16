@@ -10,6 +10,7 @@ use larch_core::implement_epic::{
         new_step, step_name,
     },
     ops::add_step,
+    sync::NotChild,
     table::{ADOPT_CHILD_LIMIT, StateTable, Step, WaitingKind, list, project_of},
     utc_now,
 };
@@ -243,7 +244,7 @@ pub(super) async fn adopt(
         Err(why) if why.kind == FailureKind::ChildLimit => {
             match a_child(forge, &epic, issue).await {
                 Ok(true) => return adopted(run, issue).map(|()| None),
-                Ok(false) => match unadopt(forge, run, &epic, issue).await {
+                Ok(false) => match unadopt(forge, run, &epic, issue, NotChild::ChildLimit).await {
                     Ok(()) => return Ok(Some(format!("adopt\t{issue}\t{ADOPT_CHILD_LIMIT}"))),
                     Err(error) => error,
                 },

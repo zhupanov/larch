@@ -1430,6 +1430,28 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_sub_issue_add_refused_for_its_parent_is_another_parent() {
+        let route = "/repos/o/r/issues/1/sub_issues";
+        let errors = json!({
+            "message": "Validation Failed",
+            "errors": [{"resource": "Issue", "code": "custom", "field": "sub_issue_id", "message": "Sub issue may only have one parent"}],
+            "status": "422"
+        });
+        let refused = other_parent(status_failure(422, &errors, route), &errors);
+        assert_eq!(refused.kind, FailureKind::OtherParent);
+        let message = json!({"message": "Sub issue may only have one parent"});
+        assert_eq!(
+            other_parent(status_failure(422, &message, route), &message).kind,
+            FailureKind::OtherParent
+        );
+        let plain = json!({"message": "Validation Failed", "errors": [{"code": "custom"}]});
+        let rejected = status_failure(422, &plain, route);
+        assert_eq!(other_parent(rejected.clone(), &plain), rejected);
+        let denied = status_failure(403, &message, route);
+        assert_eq!(other_parent(denied.clone(), &message), denied);
+    }
+
+    #[test]
     fn a_person_close_names_the_last_closer() {
         let events = [
             json!({"event": "closed", "actor": {"login": "bob"}}),

@@ -40,8 +40,8 @@ use larch_core::implement_epic::{
     },
     scheduler::waiting_line,
     settings::{Settings, limits},
-    sync::{self, Child},
-    table::{Step, StepState, WaitingKind, project_of},
+    sync::{self, Child, NotChild},
+    table::{StateTable, Step, StepState, WaitingKind, project_of},
     timeline::Holder,
     utc_now, waiting,
 };
@@ -1247,25 +1247,7 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
             _ => question(run, step, &sync::closed_early_question(issue, step, *state))?,
         }
     }
-    for issue in &plan.adopt {
-        match forge.add_child(&epic, issue).await {
-            Ok(()) => lines.push(format!("adopted {issue}")),
-            Err(why) => {
-                let step = table
-                    .sharing(issue)
-                    .first()
-                    .map_or_else(|| "-".to_owned(), |step| step.name.clone());
-                let found = run.found()?.iter().any(|row| &row.issue == issue);
-                if why.kind == FailureKind::ChildLimit && found && run.protocol()? == 2 {
-                    unadopt(forge, run, &epic, issue).await?;
-                    lines.push(format!("differs {step} {issue} not adopted: child limit"));
-                    continue;
-                }
-                lines.push(format!("differs {step} {issue} not adopted: {why}"));
-                question(run, &step, &format!("{issue} could not be adopted: {why}"))?;
-            }
-        }
-    }
+    adopt_all(forge, run, &table, &plan.adopt, &mut lines).await?;
     lines.extend(
         plan.unadopted
             .iter()
@@ -1278,6 +1260,55 @@ pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
     );
     lines.push(plan.children.line());
     Ok(lines)
+}
+
+/// Make each of `adopt` a child of the epic, adding the sync's lines. An
+/// issue the epic's marker comment records as no child is not tried again
+/// (#9356); the comments are read only when there is an add to try, and a
+/// failed read tries every add. A child-limit or another-parent refusal is
+/// marked once and asks nothing; any other refusal asks.
+///
+/// # Errors
+/// Fails when the refusal can't be marked or the question can't be added.
+async fn adopt_all(
+    forge: &dyn RunForge,
+    run: &Run,
+    table: &StateTable,
+    adopt: &[String],
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    let epic = run.epic();
+    let marked = if adopt.is_empty() {
+        BTreeMap::new()
+    } else {
+        unadopted_marks(forge, &epic).await.unwrap_or_default()
+    };
+    for issue in adopt {
+        if let Some(why) = marked.get(issue) {
+            lines.push(format!("unadopted {issue} {}", why.as_str()));
+            continue;
+        }
+        match forge.add_child(&epic, issue).await {
+            Ok(()) => lines.push(format!("adopted {issue}")),
+            Err(why) => {
+                let step = table
+                    .sharing(issue)
+                    .first()
+                    .map_or_else(|| "-".to_owned(), |step| step.name.clone());
+                if let Some(not_child) = NotChild::of(why.kind) {
+                    unadopt(forge, run, &epic, issue, not_child).await?;
+                    lines.push(format!(
+                        "differs {step} {issue} not adopted: {}",
+                        not_child.as_str()
+                    ));
+                    continue;
+                }
+                lines.push(format!("differs {step} {issue} not adopted: {why}"));
+                question(run, &step, &format!("{issue} could not be adopted: {why}"))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether `closer`, the change that closed an issue, is one of `step`'s PRs
@@ -1337,25 +1368,51 @@ pub(super) async fn marked_by_run(
     }))
 }
 
-/// Record that the forge refused found `issue` as a child for its limit of
-/// children, and say so once on the epic. The comment goes first, so a sync
-/// that fails to post it tries the add, and the comment, again.
+/// The issues the run's account marked on `epic` as no child, each with
+/// why ([`sync::unadopted_mark`]).
+///
+/// # Errors
+/// Fails on a forge error reading the account or the comments.
+pub(super) async fn unadopted_marks(
+    forge: &dyn RunForge,
+    epic: &str,
+) -> Result<BTreeMap<String, NotChild>, larch_core::implement_epic::forge::Failure> {
+    let account = forge.current_user().await?;
+    Ok(forge
+        .comments(epic)
+        .await?
+        .iter()
+        .filter(|comment| comment.author == account.login)
+        .filter_map(|comment| sync::unadopted_mark(&comment.body))
+        .collect())
+}
+
+/// Record that the forge will not make `issue` a child (`why`), and say so
+/// once on the epic, so no later sync tries the add again (#9356). A found
+/// row refused for the child limit also gets `adopt` `no: child limit`.
+/// The comment goes first, so a sync that fails to post it tries the add,
+/// and the comment, again.
 pub(super) async fn unadopt(
     forge: &dyn RunForge,
     run: &Run,
     epic: &str,
     issue: &str,
+    why: NotChild,
 ) -> Result<(), String> {
+    let mut found = run.found()?;
+    let is_found = found.iter().any(|row| row.issue == issue);
     let posted = marked_by_run(forge, epic, &sync::unadopted_marker(issue))
         .await
         .map_err(|error| error.to_string())?;
     if !posted {
         forge
-            .post_comment(epic, &sync::unadopted_comment(issue))
+            .post_comment(epic, &sync::unadopted_comment(issue, why, is_found))
             .await
             .map_err(|error| error.to_string())?;
     }
-    let mut found = run.found()?;
+    if why != NotChild::ChildLimit || !is_found {
+        return Ok(());
+    }
     for row in found.iter_mut().filter(|row| row.issue == issue) {
         row.child_limit = true;
     }
@@ -1627,7 +1684,7 @@ pub async fn finish_epic(
 /// and waiting rows.
 fn open_work(
     run: &Run,
-    table: &larch_core::implement_epic::table::StateTable,
+    table: &StateTable,
     children: &[larch_core::implement_epic::forge::Issue],
 ) -> Result<Vec<String>, String> {
     let mut open: Vec<String> = table
@@ -1722,10 +1779,24 @@ async fn summarize_two(
         .collect();
     repos.sort();
     repos.dedup();
+    let marks = unadopted_marks(forge, &run.epic())
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut limited: Vec<String> = run
+        .found()?
+        .into_iter()
+        .filter(|row| row.child_limit)
+        .map(|row| row.issue)
+        .collect();
+    for (issue, why) in marks {
+        if why == NotChild::ChildLimit && !limited.contains(&issue) {
+            limited.push(issue);
+        }
+    }
     let mut not_children = Vec::new();
-    for row in run.found()?.iter().filter(|row| row.child_limit) {
+    for reference in &limited {
         let issue = forge
-            .read_issue(&row.issue)
+            .read_issue(reference)
             .await
             .map_err(|error| error.to_string())?;
         not_children.push(issue.url);

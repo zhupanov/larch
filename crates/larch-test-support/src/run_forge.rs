@@ -884,7 +884,7 @@ impl RunForge for FakeRunForge {
             match item.parent.as_deref() {
                 Some(parent) if parent != epic => {
                     return Err(Failure::new(
-                        FailureKind::Rejected,
+                        FailureKind::OtherParent,
                         "the issue already has another parent",
                     ));
                 }
