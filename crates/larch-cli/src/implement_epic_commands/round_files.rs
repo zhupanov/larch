@@ -507,34 +507,50 @@ pub(super) async fn post_text_and_adopt(
     local: &str,
     seconds: f64,
 ) -> Vec<String> {
-    let mut lines = Vec::new();
+    let (posted, chosen) = post_text(forge, step, pr, file, local).await;
+    vec![posted, adopt_text(dir, pr, file, local, chosen, seconds)]
+}
+
+/// The post of [`post_text_and_adopt`]: its line, then the text of the
+/// comment of `file` that counts on `pr` after it, for [`adopt_text`].
+pub(super) async fn post_text(
+    forge: &dyn RunForge,
+    step: &str,
+    pr: &str,
+    file: &str,
+    local: &str,
+) -> (String, Result<Option<String>, String>) {
     let there = counting(forge, step, pr, file).await.ok().flatten();
-    if there.is_some() {
-        lines.push(format!("posted {file} there already"));
-    } else {
-        let posted = match rounds::compose_protocol_two_comment(
-            step,
-            file,
-            &rounds::describe(file),
-            local,
-        ) {
+    if let Some(text) = there {
+        return (format!("posted {file} there already"), Ok(Some(text)));
+    }
+    let posted =
+        match rounds::compose_protocol_two_comment(step, file, &rounds::describe(file), local) {
             Ok(body) => forge
                 .post_comment(pr, &body)
                 .await
                 .map_err(|error| error.to_string()),
             Err(why) => Err(why),
         };
-        lines.push(match posted {
-            Ok(_) => format!("posted {file}"),
-            Err(why) => format!("unposted {file} {why}"),
-        });
-    }
-    let chosen = match there {
-        Some(text) => Ok(Some(text)),
-        None => counting(forge, step, pr, file).await,
+    let line = match posted {
+        Ok(_) => format!("posted {file}"),
+        Err(why) => format!("unposted {file} {why}"),
     };
+    (line, counting(forge, step, pr, file).await)
+}
+
+/// The read-back of [`post_text_and_adopt`]: adopt `chosen`, the text
+/// [`post_text`] read, over `local`; its line.
+pub(super) fn adopt_text(
+    dir: &Path,
+    pr: &str,
+    file: &str,
+    local: &str,
+    chosen: Result<Option<String>, String>,
+    seconds: f64,
+) -> String {
     let current = fs::read_to_string(dir.join(file)).ok();
-    lines.push(if rounds::is_vote(file) && rounds::is_marker_vote(local) {
+    if rounds::is_vote(file) && rounds::is_marker_vote(local) {
         format!("kept {file}")
     } else {
         match chosen {
@@ -547,8 +563,7 @@ pub(super) async fn post_text_and_adopt(
                 Err(why) => format!("unadopted {file} {why}"),
             },
         }
-    });
-    lines
+    }
 }
 
 /// `round-adopt`: make one reviewer's file the comment of it that counts on

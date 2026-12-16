@@ -2394,7 +2394,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
     /// A session id the transport cannot resume is refused before anything
     /// is staged or posted: a local one exits 1; the PR's is not adopted,
-    /// exit 2, the local file kept.
+    /// exit 2, the local file kept, whether read first, read back after a
+    /// post, or read back after a first call.
     #[test]
     fn a_session_the_transport_cannot_resume_is_refused_first() {
         for kind in KINDS {
@@ -2431,6 +2432,37 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             assert!(setup.statuses().is_empty(), "no row");
             assert!(!clone.join(".git/scratch").exists(), "nothing staged");
             assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+
+            // The same id posted meanwhile, read back after the post.
+            let refused = "failed the PR's session-codex.md holds `abcd1234`, no codex session";
+            setup.clear_comments(&pr);
+            setup.post_first(&pr, "session-codex.md", "abcd1234\n");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert_eq!(outcome.lines[0], "posted session-codex.md");
+            assert!(last(&outcome).starts_with(refused), "{:?}", outcome.lines);
+            assert_eq!(
+                read(&setup.dir(), "session-codex.md"),
+                format!("{THREAD}\n")
+            );
+            assert!(!setup.started(), "no CLI started");
+            assert!(setup.statuses().is_empty(), "no row");
+            assert!(!clone.join(".git/scratch").exists(), "nothing staged");
+            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+
+            // Read back after a first call: the answer is not posted.
+            setup.clear_comments(&pr);
+            fs::remove_file(setup.dir().join("session-codex.md")).expect("no session");
+            setup.thread(THREAD);
+            setup.post_first(&pr, "session-codex.md", "abcd1234\n");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(last(&outcome).starts_with(refused), "{:?}", outcome.lines);
+            assert_eq!(
+                read(&setup.dir(), "session-codex.md"),
+                format!("{THREAD}\n")
+            );
+            assert_eq!(setup.on_pr(&pr, "findings-1-codex.md"), 0);
         }
     }
 

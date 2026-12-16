@@ -19,7 +19,9 @@ use super::{
     clone::{Git, failed, git_ref},
     file_names, locks, looping, named_step, read_file, real_dir,
     reviewers::read_pins,
-    round_files::{RoundLock, counting, post_and_adopt, post_text_and_adopt},
+    round_files::{
+        RoundLock, adopt_text, counting, post_and_adopt, post_text, post_text_and_adopt,
+    },
     write_atomic,
 };
 use crate::git_command_runtime::exact_name_only_request;
@@ -77,6 +79,16 @@ const SESSION_UNPOSTED: &str = "is on no comment of the PR yet";
 /// Why a session file is not on the PR: posted, its read-back did not
 /// confirm it.
 const SESSION_UNREAD: &str = "is posted, but not read back as the PR's yet";
+
+/// Why a session file posted and read back is not confirmed as the PR's.
+enum Unconfirmed {
+    /// Not on the PR yet: [`SESSION_UNPOSTED`] or [`SESSION_UNREAD`].
+    Not(&'static str),
+    /// The PR's comment of it, as this says, holds no id or one the
+    /// transport cannot resume, never written over the local file: the
+    /// call fails, exit 2.
+    Refused(String),
+}
 
 /// The usage file's header.
 const USAGE_HEADER: &str = "step\trole\tround\treviewer\tattempt\tmodel\tinput\tcache_read\tcache_write\toutput\treasoning\tseconds\tstart\tend\tstatus\tcache_write_1h\tbilling\n";
@@ -445,7 +457,10 @@ impl Session {
             SessionChoice::Post => target
                 .post_session(forge, request, pr, &self.file, lines)
                 .await
-                .map_err(|why| format!("{} {why}", self.file))?,
+                .map_err(|why| match why {
+                    Unconfirmed::Not(why) => format!("{} {why}", self.file),
+                    Unconfirmed::Refused(why) => why,
+                })?,
             SessionChoice::Resume => local,
             SessionChoice::Adopt(id) => {
                 vendor_handle(request.cli, &format!("the PR's {}", self.file), &id)?;
@@ -625,13 +640,14 @@ impl Target {
                 .await
             {
                 Ok(id) => Some(id),
-                Err(why) => {
+                Err(Unconfirmed::Not(why)) => {
                     lines.push(format!(
                         "unposted {} its session {} {why}",
                         self.file, session.file
                     ));
                     return Posted::Done;
                 }
+                Err(Unconfirmed::Refused(why)) => return Posted::Failed(why),
             }
         } else {
             None
@@ -682,7 +698,8 @@ impl Target {
 
     /// Post a session file and read it back: the id the PR holds, else
     /// why it is not the PR's, [`SESSION_UNPOSTED`] when the post did not
-    /// go through and [`SESSION_UNREAD`] when it did.
+    /// go through and [`SESSION_UNREAD`] when it did. The PR's id is
+    /// checked before it is adopted over the file.
     async fn post_session(
         &self,
         forge: &dyn RunForge,
@@ -690,26 +707,36 @@ impl Target {
         pr: &str,
         file: &str,
         lines: &mut Vec<String>,
-    ) -> Result<String, &'static str> {
-        let posted = post_and_adopt(forge, &request.step, &self.dir, pr, file, self.seconds).await;
-        let went = posted
-            .first()
-            .is_some_and(|line| line.starts_with("posted "));
-        let confirmed = posted
-            .last()
-            .is_some_and(|line| line.starts_with("same ") || line.starts_with("adopted "));
-        lines.extend(posted);
+    ) -> Result<String, Unconfirmed> {
+        let local = match read_file(&self.dir.join(file)) {
+            Ok(local) => local,
+            Err(why) => {
+                lines.push(format!("unposted {file} {why}"));
+                return Err(Unconfirmed::Not(SESSION_UNPOSTED));
+            }
+        };
+        let (posted, chosen) = post_text(forge, &request.step, pr, file, &local).await;
+        let went = posted.starts_with("posted ");
+        lines.push(posted);
+        if let Ok(Some(text)) = &chosen {
+            let there = format!("the PR's {file}");
+            let id = panel_sessions::session_id(&there, text).map_err(Unconfirmed::Refused)?;
+            vendor_handle(request.cli, &there, &id).map_err(Unconfirmed::Refused)?;
+        }
+        let read_back = adopt_text(&self.dir, pr, file, &local, chosen, self.seconds);
+        let confirmed = read_back.starts_with("same ") || read_back.starts_with("adopted ");
+        lines.push(read_back);
         if !confirmed {
-            return Err(if went {
+            return Err(Unconfirmed::Not(if went {
                 SESSION_UNREAD
             } else {
                 SESSION_UNPOSTED
-            });
+            }));
         }
         fs::read_to_string(self.dir.join(file))
             .ok()
             .and_then(|text| panel_sessions::session_id(file, &text).ok())
-            .ok_or(SESSION_UNREAD)
+            .ok_or(Unconfirmed::Not(SESSION_UNREAD))
     }
 
     /// The post's lines; an answer adopted from the PR loses its writer
@@ -783,13 +810,14 @@ impl Target {
                         .await
                     {
                         Ok(id) => pr_session = Some(id),
-                        Err(why) => {
+                        Err(Unconfirmed::Not(why)) => {
                             lines.push(format!(
                                 "unposted {} its session {} {why}",
                                 self.file, session.file
                             ));
                             return Err(Posted::Done);
                         }
+                        Err(Unconfirmed::Refused(why)) => return Err(Posted::Failed(why)),
                     }
                     continue;
                 }
