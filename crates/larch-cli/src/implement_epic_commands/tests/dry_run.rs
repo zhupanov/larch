@@ -686,6 +686,7 @@ mod dry_run_tests {
             findings_file: None,
             values: vec!["prs=a/lib#11".to_owned()],
             size: None,
+            reviewer: None,
         }
     }
 

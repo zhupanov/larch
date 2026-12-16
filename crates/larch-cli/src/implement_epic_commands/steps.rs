@@ -665,19 +665,31 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     } else {
         (args.number.unwrap_or(1), None)
     };
+    // Protocol 2's reviewer CLIs' and fixer's briefs (#9192).
+    let panel = super::panel_briefs::panel(
+        args,
+        (&run, step),
+        (&dir, &names),
+        (role, protocol),
+        &template,
+        context.as_deref(),
+        &values,
+    )?;
     // Protocol 2's fixer starts only past the fixer limit, bound by the
     // owner's decisions, at most twice a round (#9175).
     let fixer_path = (protocol == 2 && role == brief::Role::Fixer)
         .then(|| super::fixing::fixer_brief(&dir, &names, args.number))
         .transpose()?;
-    let description = brief::description(&args.step, role, number);
+    let description = panel
+        .description
+        .unwrap_or_else(|| brief::description(&args.step, role, number));
     let next = rounds::next_round(names.iter().map(String::as_str));
     let round = if role.is_worker() {
         args.number.unwrap_or(next)
     } else {
         next
     };
-    for (key, value) in builtins(
+    let builtins = builtins(
         &run,
         step,
         &dir,
@@ -685,20 +697,8 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         (round, next),
         context.as_deref(),
         protocol,
-    ) {
-        if template.contains(&format!("{{{{{key}}}}}")) {
-            let value = match root {
-                Some(root) if key == "land_line" => brief::fill_root(&value, root)?,
-                _ => value,
-            };
-            values.entry(key.to_owned()).or_insert(value);
-        } else {
-            // A `--set` of a built-in name this template doesn't use, such as
-            // the owner brief's `heads` for a fixer, is skipped like the
-            // built-in itself; any other unused key is still refused.
-            values.remove(key);
-        }
-    }
+    );
+    place_builtins(&template, root, builtins, panel.values, &mut values)?;
     if role.is_worker() && template.contains("{{clone}}") {
         let clone = super::cleaning::new_clone_dir(&dir, role.word())?;
         values.insert("clone".to_owned(), clone.display().to_string());
@@ -709,7 +709,9 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     } else {
         String::new()
     };
-    let path = fixer_path.unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
+    let path = fixer_path
+        .or_else(|| panel.file.map(|file| dir.join(file)))
+        .unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
     super::write_atomic(&path, &filled)?;
     if let Some(line) = own_line {
         run.log(&args.step, &line)?;
@@ -727,6 +729,44 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         "model opus".to_owned(),
         format!("prompt {}", brief::prompt_line(&path.display().to_string())),
     ]))
+}
+
+/// Puts each built-in the template uses into `values`, a protocol-2 brief's
+/// `extra` value in its place, then each other `extra` value it uses; a
+/// `--set` of the same name wins.
+///
+/// # Errors
+/// Refuses a land line the plugin root cannot fill.
+fn place_builtins(
+    template: &str,
+    root: Option<&str>,
+    builtins: impl IntoIterator<Item = (&'static str, String)>,
+    mut extra: BTreeMap<&'static str, String>,
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    for (key, value) in builtins {
+        let value = extra.remove(key).unwrap_or(value);
+        if template.contains(&format!("{{{{{key}}}}}")) {
+            let value = match root {
+                Some(root) if key == "land_line" => brief::fill_root(&value, root)?,
+                _ => value,
+            };
+            values.entry(key.to_owned()).or_insert(value);
+        } else {
+            // A `--set` of a built-in name this template doesn't use, such as
+            // the owner brief's `heads` for a fixer, is skipped like the
+            // built-in itself; any other unused key is still refused.
+            values.remove(key);
+        }
+    }
+    for (key, value) in extra {
+        if template.contains(&format!("{{{{{key}}}}}")) {
+            values.entry(key.to_owned()).or_insert(value);
+        } else {
+            values.remove(key);
+        }
+    }
+    Ok(())
 }
 
 /// Puts the given context and findings texts into `values` for the slots

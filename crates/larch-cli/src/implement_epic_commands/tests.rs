@@ -31,6 +31,7 @@ mod merge_in;
 mod operator_rules;
 mod overflow_parts;
 mod own_closes;
+mod panel_briefs;
 mod post_merge_v2;
 mod prices;
 mod protocol;

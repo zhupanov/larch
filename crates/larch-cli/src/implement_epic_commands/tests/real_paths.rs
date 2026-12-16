@@ -159,6 +159,7 @@ mod real_paths_tests {
                     findings_file: None,
                     values: Vec::new(),
                     size: None,
+                    reviewer: None,
                 },
                 None,
             ));
