@@ -37,7 +37,7 @@ use larch_core::{
         forge::{ChangeRequest, ChangeState, Comment, Issue, RunForge},
         panel_answer::{self, CheckGround, Grammar, VoteGround},
         panel_pins::{Cli, PanelPins, Role},
-        panel_sessions::{self, Disposition, Writer},
+        panel_sessions::{self, Disposition, SessionChoice, Writer},
         rounds,
         settings::{ProbeLimits, cli_limits, reviewers_setting, round_lock_seconds_setting},
         staging::{
@@ -438,21 +438,22 @@ impl Session {
         let there = counting(forge, &request.step, pr, &self.file)
             .await
             .map_err(|why| format!("the PR's comments could not be read: {why}"))?;
-        let id = if let Some(text) = there {
-            panel_sessions::session_id(&self.file, &text)?
-        } else {
-            target
+        let there = there
+            .map(|text| panel_sessions::session_id(&self.file, &text))
+            .transpose()?;
+        let id = match panel_sessions::session_choice(&local, there.as_deref()) {
+            // The read-back adopts another run's session posted meanwhile.
+            SessionChoice::Post => target
                 .post_session(forge, request, pr, &self.file, lines)
                 .await
-                .map_err(|why| format!("{} {why}", self.file))?
-        };
-        if id != local {
-            write_atomic(&target.dir.join(&self.file), &format!("{id}\n"))?;
-            let adopted = format!("adopted {}", self.file);
-            if lines.last() != Some(&adopted) {
-                lines.push(adopted);
+                .map_err(|why| format!("{} {why}", self.file))?,
+            SessionChoice::Resume => local,
+            SessionChoice::Adopt(id) => {
+                write_atomic(&target.dir.join(&self.file), &format!("{id}\n"))?;
+                lines.push(format!("adopted {}", self.file));
+                id
             }
-        }
+        };
         self.resume = Some(id);
         Ok(())
     }
