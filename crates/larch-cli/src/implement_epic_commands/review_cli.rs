@@ -75,13 +75,6 @@ const STOPPED_EXIT: u8 = 143;
 /// The exit of a call that failed and earns its one retry.
 const FAILED_EXIT: u8 = 2;
 
-#[cfg(test)]
-thread_local! {
-    /// How many counts of this thread a signal cuts short before they hold
-    /// the signals off, for the test of a count made again.
-    pub static INTERRUPTED_COUNTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
 pub fn review_cli_verb(args: &ReviewCliArgs) -> Verb {
     let run = Run::open(required(args.run.as_ref(), "run")?)?;
     let lookup = |name: &str| bindings::env(name);
@@ -762,13 +755,10 @@ fn transport_reason(outcome: &CallOutcome, cli: Cli) -> String {
 
 /// Record the call's usage row; `unrecorded cli-usage.tsv <why>` when it
 /// could not be, a line before the call's result line, which it never
-/// replaces. A count or write a signal cut short is made once more.
+/// replaces. The signals are caught from before the CLI starts, so no
+/// signal cuts the count or the row's write short.
 fn unrecorded(dir: &Path, request: &Request, ended: &Ended<'_>, status: &str) -> Option<String> {
-    let mut recorded = record_usage(dir, request, ended, status);
-    if matches!(&recorded, Err(error) if error.kind() == std::io::ErrorKind::Interrupted) {
-        recorded = record_usage(dir, request, ended, status);
-    }
-    recorded
+    record_usage(dir, request, ended, status)
         .err()
         .map(|error| format!("unrecorded {USAGE_FILE} {error}"))
 }
@@ -788,10 +778,6 @@ fn record_usage(
     } else {
         ended.counted.usage
     };
-    #[cfg(test)]
-    if INTERRUPTED_COUNTS.with(|left| left.replace(left.get().saturating_sub(1))) > 0 {
-        return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
-    }
     let path = dir.join(USAGE_FILE);
     locks::create(&path, &format!("{USAGE_HEADER}\n")).map_err(std::io::Error::other)?;
     let row = [

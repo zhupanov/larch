@@ -11,9 +11,7 @@ mod review_cli_tests {
             binding::set_test_forge,
             bindings::set_test_var,
             clone::clone_step,
-            review_cli::{
-                CallSetup, INTERRUPTED_COUNTS, review_cli, review_cli_resuming, review_cli_verb,
-            },
+            review_cli::{CallSetup, review_cli, review_cli_resuming, review_cli_verb},
             round_files::round_fetch,
         },
     };
@@ -1987,10 +1985,10 @@ fi
     }
 
     /// #9183 acceptance 3: a stop that arrives while the row is written is
-    /// taken after the row, once; a count cut short by a signal is made
-    /// again, once.
+    /// taken after the row, once. The signals are caught from before the
+    /// CLI starts, so no signal cuts the count or the row's write short.
     #[test]
-    fn a_stop_or_a_signal_at_the_row_leaves_one_row() {
+    fn a_stop_at_the_row_leaves_one_row() {
         for kind in KINDS {
             let setup = setup(kind);
             let clone = setup.clone();
@@ -2003,17 +2001,6 @@ fi
             assert_eq!(last(&outcome), "stopped");
             assert_eq!(setup.statuses(), ["ok"]);
             assert!(setup.dir().join("findings-1-codex.md").is_file());
-
-            INTERRUPTED_COUNTS.with(|left| left.set(1));
-            let outcome = setup.outcome(&setup.args(&clone, "review", "2"));
-            INTERRUPTED_COUNTS.with(|left| left.set(0));
-            assert_eq!(
-                last(&outcome),
-                "wrote findings-2-codex.md",
-                "{:?}",
-                outcome.lines
-            );
-            assert_eq!(setup.statuses(), ["ok", "ok"]);
         }
     }
 
