@@ -50,6 +50,7 @@ mod context_slots_tests {
                 findings_file: files.findings.then_some(findings),
                 values: files.values.to_vec(),
                 size: None,
+                reviewer: None,
             },
             None,
         );
@@ -183,6 +184,7 @@ mod context_slots_tests {
                         findings_file: Some(findings.clone()),
                         values: vec![format!("prs={}#11", n.app)],
                         size: None,
+                        reviewer: None,
                     },
                     None,
                 )

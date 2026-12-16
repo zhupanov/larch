@@ -17,6 +17,8 @@ pub const TIMEOUT_SENTENCE: &str = "Run each local command in the foreground wit
 /// An Agent-tool agent's Bash calls each start in the session's directory, the
 /// operator's own checkout, so a build there writes and tests the wrong tree.
 pub const CLONE_CALL_SENTENCE: &str = "Each Bash call starts in the session's directory, not the clone, so start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd {{clone}} &&` and never run one where a call starts; build output stays in the clone, with `CARGO_TARGET_DIR` unset or set to `{{clone}}/target`.";
+/// The words every level-4 brief says itself: it starts no agent.
+pub const NO_AGENT_WORDS: &str = "You have no Agent tool";
 
 /// The reasons an owner with a predecessor may be started for.
 pub const OWNER_REASONS: [&str; 8] = [
@@ -30,6 +32,8 @@ pub enum Role {
     Owner,
     Implementer,
     Reviewer,
+    /// Protocol 2's discussion vote, a reviewer CLI's brief (#9192).
+    Discuss,
     Fixer,
     Checker,
     Skill,
@@ -44,6 +48,7 @@ impl Role {
             "owner" | "own" => Self::Owner,
             "implementer" | "implement" => Self::Implementer,
             "reviewer" | "review" => Self::Reviewer,
+            "discuss" => Self::Discuss,
             "fixer" | "fix" => Self::Fixer,
             "checker" | "check" => Self::Checker,
             "skill" | "skill-step" => Self::Skill,
@@ -59,6 +64,7 @@ impl Role {
             Self::Owner => "own",
             Self::Implementer => "implement",
             Self::Reviewer => "review",
+            Self::Discuss => "discuss",
             Self::Fixer => "fix",
             Self::Checker => "check",
             Self::Skill => "skill",
@@ -72,6 +78,13 @@ impl Role {
             self,
             Self::Implementer | Self::Reviewer | Self::Fixer | Self::Checker
         )
+    }
+
+    /// Protocol 2: whether the role's brief is a reviewer CLI's, handed to
+    /// `review-cli --brief` (#9192).
+    #[must_use]
+    pub const fn is_panel(self) -> bool {
+        matches!(self, Self::Reviewer | Self::Discuss | Self::Checker)
     }
 
     /// Whether the role writes report files.
@@ -652,6 +665,9 @@ pub fn lint(role: Role, text: &str) -> Vec<String> {
         if !flat.contains(CLONE_CALL_SENTENCE) {
             problems.push("missing the clone-call sentence".to_owned());
         }
+        if !flat.contains(NO_AGENT_WORDS) {
+            problems.push("a level-4 brief must say `You have no Agent tool`".to_owned());
+        }
         let lower = flat.to_ascii_lowercase();
         let lower = lower.replace("you have no agent tool", " ");
         problems.extend(
@@ -662,6 +678,162 @@ pub fn lint(role: Role, text: &str) -> Vec<String> {
         );
     }
     problems
+}
+
+// ---- protocol 2: the reviewers' and the fixer's briefs (#9192) ---------
+
+/// The answer form `references/v2/review.md` carries verbatim.
+pub const REVIEW_FORM: &str = "<<<IMPLEMENT-EPIC-ANSWER
+heads: <the lines of heads, comma-separated>
+## 1. blocking: <what is wrong, in one line>
+<file>:<line>
+<why it is wrong>
+Fix: <the change that fixes it>
+## 2. not blocking: <what is wrong, in one line>
+<file>:<line>
+<why it is wrong>
+Fix: <the change that fixes it>
+blocking: 1   not blocking: 1
+IMPLEMENT-EPIC-ANSWER>>>";
+
+/// The answer form `references/v2/discuss.md` carries verbatim.
+pub const VOTE_FORM: &str = "<<<IMPLEMENT-EPIC-ANSWER
+heads: <the lines of heads, comma-separated>
+## 1. keep: <why the base fix is right>
+severity: blocking
+## 2. drop: <why the finding is wrong, or not worth a round>
+severity: not blocking
+## 3. amend 3b: <why that fix is better>
+severity: blocking
+## 4. amend new: <why no listed fix will do>
+severity: not blocking
+fix: <your fix>
+keep: 1   drop: 1   amend: 2
+IMPLEMENT-EPIC-ANSWER>>>";
+
+/// The answer form `references/v2/check.md` carries verbatim, `{{round}}`
+/// the round of the findings checked.
+pub const CHECK_FORM: &str = "<<<IMPLEMENT-EPIC-ANSWER
+heads: <the lines of heads, comma-separated>
+settled: 1,3
+later: 4
+## 2. blocking: <what the fix still leaves short> (open after round {{round}})
+<file>:<line>
+<why the fix does not do what was settled>
+Fix: <the change still needed>
+## 7. not blocking: <what the fix broke> (new)
+<file>:<line>
+<why it is wrong>
+Fix: <the change that fixes it>
+blocking: 1   not blocking: 1
+IMPLEMENT-EPIC-ANSWER>>>";
+
+/// A panel role's answer form.
+#[must_use]
+pub const fn answer_form(role: Role) -> Option<&'static str> {
+    match role {
+        Role::Reviewer => Some(REVIEW_FORM),
+        Role::Discuss => Some(VOTE_FORM),
+        Role::Checker => Some(CHECK_FORM),
+        _ => None,
+    }
+}
+
+/// Lint a protocol-2 reviewer CLI's brief: it asks for no agent, and it
+/// carries the answer markers and its role's answer form verbatim.
+#[must_use]
+pub fn lint_panel(role: Role, text: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(form) = answer_form(role) else {
+        return vec![format!("`{}` is no reviewer CLI's role", role.word())];
+    };
+    let lower = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    problems.extend(
+        SPAWN_WORDS
+            .iter()
+            .filter(|word| lower.contains(**word))
+            .map(|word| format!("a reviewer CLI's brief says `{word}`")),
+    );
+    for marker in [super::panel_answer::OPEN, super::panel_answer::CLOSE] {
+        if !text.lines().any(|line| line == marker) {
+            problems.push(format!("missing the answer marker line `{marker}`"));
+        }
+    }
+    if !text.contains(form) {
+        problems.push(format!("missing the {} answer form", role.word()));
+    }
+    problems
+}
+
+/// A reviewer CLI's brief's description: `<step> <role> <reviewer>`.
+#[must_use]
+pub fn panel_description(step: &str, role: Role, reviewer: &str) -> String {
+    format!("{step} {} {reviewer}", role.word())
+}
+
+/// Protocol 2's `{{note_line}}` of a reviewer's or fixer's brief.
+///
+/// A new paragraph `**The step's note**: <note>` (`-` for none), then the
+/// owner's context made one line as sentences after it, or nothing with no
+/// note and no context.
+#[must_use]
+pub fn panel_note_line(note: &str, context: Option<&str>) -> String {
+    let note = super::table::one_line(note);
+    let context = context.map_or_else(String::new, super::table::one_line);
+    let (note, context) = (note.trim(), context.trim());
+    if note.is_empty() && context.is_empty() {
+        return String::new();
+    }
+    let mut line = format!(
+        "\n\n**The step's note**: {}",
+        if note.is_empty() { "-" } else { note }
+    );
+    if !context.is_empty() {
+        let stop = if line.ends_with(['.', '!', '?']) {
+            " "
+        } else {
+            ". "
+        };
+        line.push_str(stop);
+        line.push_str(context);
+    }
+    line
+}
+
+/// One PR of `{{pr_lines}}`: its branch, its target branch and its head,
+/// `-` for a merged one.
+#[must_use]
+pub fn pr_line(pr: &str, branch: &str, target: &str, head: Option<&str>) -> String {
+    let (branch, target) = (
+        super::table::one_line(branch),
+        super::table::one_line(target),
+    );
+    let at = head.map_or_else(|| "-, merged".to_owned(), str::to_owned);
+    format!("- {pr}: branch `{branch}` into `{target}` at {at}")
+}
+
+/// What a review's or a check's brief says under a `reformat:` note.
+pub const REFORMAT_PANEL: &str = "**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. The staged diffs and fix patches hold those paths alone (staged with `--paths`), the rest only as counts in `diff-<i>.stat`. Judge those paths. No one reads the formatter's part.";
+
+/// What the fixer's brief says under a `reformat:` note.
+pub const REFORMAT_FIX: &str = "**Reformat**: the step's note starts `reformat:`, so the PR is a formatter's output plus the paths the note names. Beyond the formatters, read and change only those paths. A conflict in any other path takes the default branch's side (`git checkout --theirs -- <path>`); then run the formatters the issue's `reformat` block names, as they are, and commit their output unread, apart from your own change. Never run `git diff` or `git show` on the rest, and never read it.";
+
+/// `{{reformat_line}}`: a new paragraph saying the paths rule when the step's
+/// note starts `reformat:`, else nothing.
+#[must_use]
+pub fn reformat_line(role: Role, note: &str) -> String {
+    if !note.trim_start().starts_with("reformat:") {
+        return String::new();
+    }
+    match role {
+        Role::Reviewer | Role::Checker => format!("\n\n{REFORMAT_PANEL}"),
+        Role::Fixer => format!("\n\n{REFORMAT_FIX}"),
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -977,7 +1149,7 @@ mod tests {
     }
 
     /// The shipped skill and briefs, with the role each is linted as.
-    const SHIPPED: [(Role, &str, &str); 10] = [
+    const SHIPPED: [(Role, &str, &str); 11] = [
         (
             Role::Session,
             "SKILL.md",
@@ -1012,6 +1184,11 @@ mod tests {
             Role::Fixer,
             "fixer.md",
             include_str!("../../../../skills/implement-epic/references/fixer.md"),
+        ),
+        (
+            Role::Fixer,
+            "v2/fix.md",
+            include_str!("../../../../skills/implement-epic/references/v2/fix.md"),
         ),
         (
             Role::Checker,
@@ -1076,6 +1253,13 @@ mod tests {
             };
             let role = Role::parse(stem).unwrap_or_else(|| panic!("v2/{name} names no role"));
             let text = std::fs::read_to_string(&path).expect("brief");
+            if role.is_panel() {
+                // #9192: a reviewer CLI's brief, linted for its answer form.
+                assert_eq!(lint_panel(role, &text), Vec::<String>::new(), "v2/{name}");
+                let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
+                assert_eq!(lint_panel(role, &spawning).len(), 1, "v2/{name}");
+                continue;
+            }
             assert_eq!(lint(role, &text), Vec::<String>::new(), "v2/{name}");
             if role.is_worker() {
                 let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
@@ -1086,7 +1270,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(lint(Role::Fixer, "Then start an agent.").len(), 5);
+        assert_eq!(lint(Role::Fixer, "Then start an agent.").len(), 6);
     }
 
     #[test]
@@ -1209,7 +1393,7 @@ mod tests {
         );
         assert_eq!(lint(Role::Implementer, &good).len(), 0);
         assert_eq!(lint(Role::Owner, &good).len(), 0);
-        assert_eq!(lint(Role::Reviewer, "nothing").len(), 3);
+        assert_eq!(lint(Role::Reviewer, "nothing").len(), 4);
         assert_eq!(lint(Role::Session, "nothing").len(), 2);
         let spawning = format!("{good}\nThen spawn an agent to check it, using the Agent tool.");
         assert_eq!(lint(Role::Checker, &spawning).len(), 2);
@@ -1229,5 +1413,166 @@ mod tests {
             assert!(Role::parse(name).is_some());
         }
         assert!(Role::parse("bogus").is_none());
+    }
+
+    /// The protocol-2 briefs of #9192: the three reviewer CLIs' and the
+    /// fixer's.
+    const PANEL: [(Role, &str); 3] = [
+        (
+            Role::Reviewer,
+            include_str!("../../../../skills/implement-epic/references/v2/review.md"),
+        ),
+        (
+            Role::Discuss,
+            include_str!("../../../../skills/implement-epic/references/v2/discuss.md"),
+        ),
+        (
+            Role::Checker,
+            include_str!("../../../../skills/implement-epic/references/v2/check.md"),
+        ),
+    ];
+    const FIX: &str = include_str!("../../../../skills/implement-epic/references/v2/fix.md");
+
+    #[test]
+    fn the_protocol_two_briefs_pass_their_lint_and_a_bad_copy_fails() {
+        for (role, text) in PANEL {
+            assert_eq!(lint_panel(role, text), Vec::<String>::new(), "{role:?}");
+            let asking = format!("{text}\nUse the Agent tool to check it.");
+            assert_eq!(
+                lint_panel(role, &asking),
+                vec!["a reviewer CLI's brief says `agent tool`".to_owned()]
+            );
+            let form = answer_form(role).expect("form");
+            let loose = text.replace(form, &form.replace("blocking: 1", "blocking: one"));
+            let loose = loose.replace(form, &form.replace("keep: 1", "keep: one"));
+            assert_eq!(
+                lint_panel(role, &loose),
+                vec![format!("missing the {} answer form", role.word())],
+                "{role:?}"
+            );
+            let unmarked = text.replace(panel_answer_close(), "");
+            assert!(lint_panel(role, &unmarked).len() >= 2, "{role:?}");
+        }
+        assert_eq!(lint(Role::Fixer, FIX), Vec::<String>::new());
+        for (sentence, problem) in [
+            (
+                NO_DECISION_SENTENCE,
+                "missing the no-decision-message sentence",
+            ),
+            (HEREDOC_SENTENCE, "missing the heredoc sentence"),
+            (TIMEOUT_SENTENCE, "missing the Bash timeout sentence"),
+            (CLONE_CALL_SENTENCE, "missing the clone-call sentence"),
+            (
+                NO_AGENT_WORDS,
+                "a level-4 brief must say `You have no Agent tool`",
+            ),
+        ] {
+            assert!(FIX.contains(sentence), "{sentence}");
+            assert_eq!(
+                lint(Role::Fixer, &FIX.replace(sentence, "")),
+                vec![problem.to_owned()]
+            );
+        }
+        let spawning = format!("{FIX}\nWhen stuck, spawn a subagent.");
+        assert_eq!(
+            lint(Role::Fixer, &spawning),
+            vec!["a level-4 brief says `spawn a subagent`".to_owned()]
+        );
+    }
+
+    fn panel_answer_close() -> &'static str {
+        super::super::panel_answer::CLOSE
+    }
+
+    /// Acceptance 3: each CLI brief's answer form, copied into an answer with
+    /// the staged heads, passes `review-cli`'s check for its role.
+    #[test]
+    fn each_cli_briefs_answer_form_passes_review_clis_check() {
+        use super::super::panel_answer::{
+            CLOSE, CheckGround, Grammar, OPEN, VoteGround, file_text,
+        };
+        let head = "c".repeat(40);
+        let heads = vec![Some(head.clone()), None];
+        let thread = "## 1. a\nfix 1a (codex-1): x\n## 2. b\nfix 2a (codex-2): y\n\
+            ## 3. c\nfix 3a (codex-3): z\nfix 3b (cursor-1): w\n## 4. d\nfix 4a (codex-4): v\n";
+        let findings = "heads: x\n## 1. blocking: a\n## 2. blocking: b\n## 3. blocking: c\n\
+            ## 4. not blocking: d\n";
+        let vote = |_: u32, _: &str| None;
+        for (role, text) in PANEL {
+            let open = text.find(OPEN).expect("open");
+            let close = text.find(CLOSE).expect("close") + CLOSE.len();
+            let form = &text[open..close];
+            assert_eq!(Some(form), answer_form(role), "{role:?}");
+            let answer = form
+                .replace("{{round}}", "2")
+                .lines()
+                .map(|line| {
+                    if line.starts_with("heads:") {
+                        format!("heads: {},-", &head[..7])
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let grammar = match role {
+                Role::Reviewer => Grammar::Review,
+                Role::Discuss => Grammar::Vote(VoteGround {
+                    round: 1,
+                    thread,
+                    vote: &vote,
+                }),
+                _ => Grammar::Check(CheckGround {
+                    findings,
+                    highest: 6,
+                    checked_by: None,
+                }),
+            };
+            let written = file_text(&answer, &heads, &grammar);
+            assert!(written.is_ok(), "{role:?}: {written:?}");
+        }
+    }
+
+    #[test]
+    fn the_note_pr_and_reformat_lines_of_a_protocol_two_brief() {
+        assert_eq!(panel_note_line("", None), "");
+        assert_eq!(panel_note_line(" ", Some("\n")), "");
+        assert_eq!(
+            panel_note_line("never merged", None),
+            "\n\n**The step's note**: never merged"
+        );
+        assert_eq!(
+            panel_note_line("x", Some("main moved.\nThe job lint is slow.\n")),
+            "\n\n**The step's note**: x. main moved. The job lint is slow."
+        );
+        assert_eq!(
+            panel_note_line("", Some("It stacks on o/r#4.")),
+            "\n\n**The step's note**: -. It stacks on o/r#4."
+        );
+        assert_eq!(
+            pr_line("o/r#5", "b", "main", Some("abc")),
+            "- o/r#5: branch `b` into `main` at abc"
+        );
+        assert_eq!(
+            pr_line("g/p!5", "b", "main", None),
+            "- g/p!5: branch `b` into `main` at -, merged"
+        );
+        assert_eq!(reformat_line(Role::Reviewer, "left: x"), "");
+        assert_eq!(
+            reformat_line(Role::Checker, "reformat: check differs / a"),
+            format!("\n\n{REFORMAT_PANEL}")
+        );
+        assert_eq!(
+            reformat_line(Role::Fixer, "reformat: red CI"),
+            format!("\n\n{REFORMAT_FIX}")
+        );
+        assert_eq!(reformat_line(Role::Discuss, "reformat: red CI"), "");
+        assert_eq!(
+            panel_description("s4", Role::Discuss, "codex"),
+            "s4 discuss codex"
+        );
+        assert_eq!(Role::parse("discuss"), Some(Role::Discuss));
+        assert!(Role::Discuss.is_panel() && !Role::Discuss.is_worker());
+        assert!(!Role::Fixer.is_panel());
     }
 }

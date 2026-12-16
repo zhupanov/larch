@@ -686,19 +686,31 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     } else {
         (args.number.unwrap_or(1), None)
     };
+    // Protocol 2's reviewer CLIs' and fixer's briefs (#9192).
+    let panel = super::panel_briefs::panel(
+        args,
+        (&run, step),
+        (&dir, &names),
+        (role, protocol),
+        &template,
+        context.as_deref(),
+        &values,
+    )?;
     // Protocol 2's fixer starts only past the fixer limit, bound by the
     // owner's decisions, at most twice a round (#9175).
     let fixer_path = (protocol == 2 && role == brief::Role::Fixer)
         .then(|| super::fixing::fixer_brief(&dir, &names, args.number))
         .transpose()?;
-    let description = brief::description(&args.step, role, number);
+    let description = panel
+        .description
+        .unwrap_or_else(|| brief::description(&args.step, role, number));
     let next = rounds::next_round(names.iter().map(String::as_str));
     let round = if role.is_worker() {
         args.number.unwrap_or(next)
     } else {
         next
     };
-    for (key, value) in builtins(
+    let builtins = builtins(
         &run,
         step,
         &dir,
@@ -706,7 +718,73 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
         (round, next),
         context.as_deref(),
         protocol,
-    ) {
+    );
+    place_builtins(&template, root, builtins, panel.values, &mut values)?;
+    if role.is_worker() && template.contains("{{clone}}") {
+        let clone = super::cleaning::new_clone_dir(&dir, role.word())?;
+        values.insert("clone".to_owned(), clone.display().to_string());
+    }
+    let filled = brief::fill(&template, &values, &["context", "findings"])?;
+    let suffix = if number > 1 {
+        format!("-{number}")
+    } else {
+        String::new()
+    };
+    let path = fixer_path
+        .or_else(|| panel.file.map(|file| dir.join(file)))
+        .unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
+    super::write_atomic(&path, &filled)?;
+    if let Some(line) = own_line {
+        run.log(&args.step, &line)?;
+    }
+    if matches!(role, brief::Role::Owner | brief::Role::Skill) {
+        // The step now has an agent: it holds a slot until its hand-back.
+        let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
+        let mut lists = run.lists();
+        larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
+        run.save_lists(&lists)?;
+    }
+    Ok(Outcome::ok(brief_lines(
+        &path,
+        &description,
+        !(protocol == 2 && role.is_panel()),
+    )))
+}
+
+/// What `brief` prints: the brief's path and description, then, for a brief
+/// an Agent call runs, its model and prompt lines. A reviewer CLI's brief
+/// goes to `review-cli --brief`, which runs the reviewer's pinned model, so
+/// it gets neither.
+fn brief_lines(path: &Path, description: &str, agent: bool) -> Vec<String> {
+    let mut lines = vec![
+        format!("brief {}", path.display()),
+        format!("description {description}"),
+    ];
+    if agent {
+        lines.push("model opus".to_owned());
+        lines.push(format!(
+            "prompt {}",
+            brief::prompt_line(&path.display().to_string())
+        ));
+    }
+    lines
+}
+
+/// Puts each built-in the template uses into `values`, a protocol-2 brief's
+/// `extra` value in its place, then each other `extra` value it uses; a
+/// `--set` of the same name wins.
+///
+/// # Errors
+/// Refuses a land line the plugin root cannot fill.
+fn place_builtins(
+    template: &str,
+    root: Option<&str>,
+    builtins: impl IntoIterator<Item = (&'static str, String)>,
+    mut extra: BTreeMap<&'static str, String>,
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    for (key, value) in builtins {
+        let value = extra.remove(key).unwrap_or(value);
         if template.contains(&format!("{{{{{key}}}}}")) {
             let value = match root {
                 Some(root) if key == "land_line" => brief::fill_root(&value, root)?,
@@ -720,34 +798,14 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
             values.remove(key);
         }
     }
-    if role.is_worker() && template.contains("{{clone}}") {
-        let clone = super::cleaning::new_clone_dir(&dir, role.word())?;
-        values.insert("clone".to_owned(), clone.display().to_string());
+    for (key, value) in extra {
+        if template.contains(&format!("{{{{{key}}}}}")) {
+            values.entry(key.to_owned()).or_insert(value);
+        } else {
+            values.remove(key);
+        }
     }
-    let filled = brief::fill(&template, &values, &["context", "findings"])?;
-    let suffix = if number > 1 {
-        format!("-{number}")
-    } else {
-        String::new()
-    };
-    let path = fixer_path.unwrap_or_else(|| dir.join(format!("brief-{}{suffix}.md", role.word())));
-    super::write_atomic(&path, &filled)?;
-    if let Some(line) = own_line {
-        run.log(&args.step, &line)?;
-    }
-    if matches!(role, brief::Role::Owner | brief::Role::Skill) {
-        // The step now has an agent: it holds a slot until its hand-back.
-        let _ = fs::remove_file(dir.join(HANDBACK_RECORDED));
-        let mut lists = run.lists();
-        larch_core::implement_epic::ops::add(&mut lists.running, &args.step);
-        run.save_lists(&lists)?;
-    }
-    Ok(Outcome::ok(vec![
-        format!("brief {}", path.display()),
-        format!("description {description}"),
-        "model opus".to_owned(),
-        format!("prompt {}", brief::prompt_line(&path.display().to_string())),
-    ]))
+    Ok(())
 }
 
 /// Puts the given context and findings texts into `values` for the slots

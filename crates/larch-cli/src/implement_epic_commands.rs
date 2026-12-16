@@ -25,6 +25,7 @@ mod locks;
 mod loop_driver;
 mod looping;
 mod operator_answers;
+mod panel_briefs;
 mod record_session;
 mod recording;
 mod replying;
@@ -532,7 +533,8 @@ pub struct BriefArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
-    /// owner, implementer, reviewer, fixer, checker, or skill.
+    /// owner, implementer, reviewer, fixer, checker, or skill; under
+    /// protocol 2 also discuss.
     #[arg(long)]
     role: String,
     #[arg(long)]
@@ -559,6 +561,10 @@ pub struct BriefArgs {
     /// `size:` line that opens `{{context}}`.
     #[arg(long)]
     size: Option<String>,
+    /// Protocol 2: the reviewer CLI (`codex`, `cursor`, `opus` or `fable`)
+    /// a review's, discussion vote's or check's brief is for.
+    #[arg(long)]
+    reviewer: Option<String>,
 }
 
 #[derive(Args)]
