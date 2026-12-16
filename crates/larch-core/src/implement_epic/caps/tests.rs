@@ -119,6 +119,28 @@ mod caps_tests {
         dropped.insert("findings-5.md".to_owned(), "heads: c\n".to_owned());
         let fault = decide(&dropped, 7, 1, "x").expect_err("dropped");
         assert!(fault.contains("kept by no panel round"), "{fault}");
+        // After the panel: a red pipeline's round, the check after
+        // agreement, and a check holding the number only as a new finding.
+        for (round, text) in [
+            (8, "## 1. blocking: the job ci failed\n"),
+            (6, ""),
+            (
+                8,
+                "heads: f\nsettled: 1\nlater: none\n## 1. blocking: z (new)\n",
+            ),
+        ] {
+            let mut other = step();
+            if !text.is_empty() {
+                other.insert(format!("findings-{round}.md"), text.to_owned());
+            }
+            let fault = decide(&other, round, 1, "x").expect_err("not its round");
+            assert!(
+                fault.contains(&format!(
+                    "round {round} is neither the list of a panel round that kept finding 1"
+                )),
+                "{fault}"
+            );
+        }
     }
 
     #[test]

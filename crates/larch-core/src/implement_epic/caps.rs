@@ -179,17 +179,19 @@ pub struct Decision {
 
 /// Rule 7: finding `number` decided alone at round `round` for `why`.
 ///
-/// `findings-<round>.md` (the check of the panel's last fix, or the panel's
-/// own list with no check left) must hold the finding, and a panel round
-/// up to `round` must have kept it: its triage raises it by `check-<number>`
-/// alone and its list holds it. The decision is a heading `## <number>.
-/// <why>` added to `decided-<round>.md`; the same finding and words again
-/// change nothing.
+/// `round` is a panel round `p` that kept the finding (its triage raises it
+/// by `check-<number>` alone and its list holds it), with no check left, or
+/// a check round after such a panel whose `findings-<round>.md` holds the
+/// finding open (one of its [`check_rounds`]). A red pipeline's round, a
+/// conflict's, the check after agreement and any other list are refused.
+/// The decision is a heading `## <number>. <why>` added to
+/// `decided-<round>.md`; the same finding and words again change nothing.
 ///
 /// # Errors
 /// An empty or many-line `why`; a findings file missing or without the
-/// finding; a finding no panel kept; the finding decided already with other
-/// words.
+/// finding; a finding no panel kept; a round that is neither such a panel's
+/// list nor a check after it holding the finding open; the finding decided
+/// already with other words.
 pub fn decide(files: &Files, round: u32, number: u32, why: &str) -> Result<Decision, String> {
     let why = why.trim();
     if why.is_empty() || why.chars().any(char::is_control) {
@@ -202,16 +204,25 @@ pub fn decide(files: &Files, round: u32, number: u32, why: &str) -> Result<Decis
     if !holds(text, number) {
         return Err(format!("{findings} holds no finding {number}"));
     }
-    let kept_by_panel = panel_rounds(files, number, round.saturating_add(1))
-        .iter()
-        .any(|p| {
+    let kept: Vec<u32> = panel_rounds(files, number, round.saturating_add(1))
+        .into_iter()
+        .filter(|p| {
             files
                 .get(&format!("findings-{p}.md"))
                 .is_some_and(|list| holds(list, number))
-        });
-    if !kept_by_panel {
+        })
+        .collect();
+    if kept.is_empty() {
         return Err(format!(
             "finding {number} was kept by no panel round up to round {round}: only a panel's kept finding is decided alone"
+        ));
+    }
+    let its_panel = kept.contains(&round);
+    let its_check = kept.iter().any(|p| *p < round)
+        && check_rounds(files, number, round.saturating_add(1)).contains(&round);
+    if !its_panel && !its_check {
+        return Err(format!(
+            "round {round} is neither the list of a panel round that kept finding {number} nor a check after it holding the finding open: a red pipeline's round, a conflict's, the check after agreement and any other list take no decision"
         ));
     }
     let name = format!("decided-{round}.md");
