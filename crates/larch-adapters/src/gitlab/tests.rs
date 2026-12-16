@@ -475,6 +475,136 @@ mod gitlab_tests {
         harness.finish();
     }
 
+    /// Notes whose bodies hold `bytes` bytes each, ids from `first`, as one
+    /// REST page.
+    fn sized_notes(first: u64, count: u64, bytes: usize) -> String {
+        let rows: Vec<String> = (first..first + count)
+            .map(|id| note_json(id, &format!("n{id}{}", "x".repeat(bytes))))
+            .collect();
+        format!("[{}]", rows.join(","))
+    }
+
+    /// Bytes in one note body: 100 such notes pass the 8 MiB response cap,
+    /// 50 fit.
+    const LARGE_NOTE: usize = 90_000;
+
+    #[test]
+    fn a_notes_page_past_the_cap_is_read_in_smaller_pages_and_the_write_lands() {
+        let notes = format!("{P}/issues/3/notes");
+        let first = format!("{notes}?sort=asc&per_page=100");
+        let page = |number: u32| format!("{notes}?sort=asc&per_page=50&page={number}");
+        let harness = Harness::new(
+            vec![
+                Exchange::new("GET", &first, 200, &sized_notes(1, 100, LARGE_NOTE)),
+                Exchange::new("GET", &page(1), 200, &sized_notes(1, 50, LARGE_NOTE))
+                    .header("X-Next-Page", "2"),
+                Exchange::new("GET", &page(2), 200, &sized_notes(51, 50, LARGE_NOTE))
+                    .header("X-Next-Page", "3"),
+                Exchange::new("GET", &page(3), 200, &sized_notes(101, 29, LARGE_NOTE))
+                    .header("X-Next-Page", ""),
+                Exchange::new("POST", &notes, 201, &note_json(130, "session")),
+            ],
+            &["glpat-one"],
+        );
+        let client = &harness.client;
+        let read = harness
+            .run(client.issue_notes(&project(), 3, &NeverCancelled))
+            .expect("every note");
+        assert_eq!(read.len(), 129);
+        assert!(
+            read.iter().zip(1..).all(|(note, id)| note.id == id),
+            "in the forge's order"
+        );
+        let posted = harness
+            .run(client.create_issue_note(&project(), 3, "session", &NeverCancelled))
+            .expect("the write lands");
+        assert_eq!(posted.id, 130);
+        harness.finish();
+    }
+
+    #[test]
+    fn a_note_past_the_cap_on_its_own_is_refused_by_route() {
+        let notes = format!("{P}/issues/3/notes");
+        let huge = sized_notes(1, 1, 8 * 1024 * 1024);
+        let mut exchanges = vec![Exchange::new(
+            "GET",
+            &format!("{notes}?sort=asc&per_page=100"),
+            200,
+            &huge,
+        )];
+        for size in [50, 25, 5, 1] {
+            exchanges.push(Exchange::new(
+                "GET",
+                &format!("{notes}?sort=asc&per_page={size}&page=1"),
+                200,
+                &huge,
+            ));
+        }
+        let harness = Harness::new(exchanges, &["glpat-one"]);
+        let error = harness
+            .run(harness.client.issue_notes(&project(), 3, &NeverCancelled))
+            .expect_err("one note past the cap");
+        assert_eq!(error.kind(), GitLabErrorKind::LimitExceeded);
+        assert!(
+            error.to_string().contains(&format!(
+                "{notes}: row 1 alone passes the 8388608-byte response limit"
+            )),
+            "{error}"
+        );
+        harness.finish();
+    }
+
+    #[test]
+    fn a_work_item_notes_page_past_the_cap_is_read_in_smaller_pages() {
+        let page = |first: u64, count: u64, next: Option<&str>| {
+            let nodes: Vec<serde_json::Value> = (first..first + count)
+                .map(|id| {
+                    json!({"notes": {"nodes": [{
+                        "id": format!("gid://gitlab/Note/{id}"),
+                        "body": format!("n{id}{}", "x".repeat(LARGE_NOTE)),
+                        "system": false,
+                        "author": {"id": "gid://gitlab/User/3", "username": "ann"},
+                    }]}})
+                })
+                .collect();
+            json!({"data": {"workItem": {"widgets": [{"discussions": {
+                "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next},
+                "nodes": nodes,
+            }}]}}})
+            .to_string()
+        };
+        let harness = Harness::new(
+            vec![
+                Exchange::new("POST", GQL, 200, &page(1, 100, Some("c100"))),
+                Exchange::new("POST", GQL, 200, &page(1, 50, Some("c50"))),
+                Exchange::new("POST", GQL, 200, &page(51, 50, Some("c100"))),
+                Exchange::new("POST", GQL, 200, &page(101, 29, None)),
+            ],
+            &["glpat-one"],
+        );
+        let epic = GitLabWorkItemId::parse("gid://gitlab/WorkItem/1").expect("id");
+        let read = harness
+            .run(harness.client.work_item_notes(epic, &NeverCancelled))
+            .expect("every note");
+        assert_eq!(read.len(), 129);
+        assert!(
+            read.iter()
+                .zip(1..)
+                .all(|(note, id)| note.id == format!("gid://gitlab/Note/{id}")),
+            "in the forge's order"
+        );
+        let firsts: Vec<serde_json::Value> = harness
+            .finish()
+            .iter()
+            .map(|request| {
+                serde_json::from_str::<serde_json::Value>(&request.body).expect("body")["variables"]
+                    ["first"]
+                    .clone()
+            })
+            .collect();
+        assert_eq!(firsts, [json!(100), json!(50), json!(50), json!(50)]);
+    }
+
     #[test]
     fn redirects_stay_on_the_approved_origin() {
         let issue_path = format!("{P}/issues/3");

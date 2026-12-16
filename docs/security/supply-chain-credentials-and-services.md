@@ -907,6 +907,13 @@ for that batch. Page, item and deadline limits stay unchanged. The
 [epic storage contract](workflow-trust-and-mutations.md#epic) defines part
 authentication and the separate recovery window.
 
+The response cap also holds for long comment lists. When one page passes it,
+the `/implement-epic` GitHub list reads, the GitHub comment read-back, the
+GitLab REST list reads and the GitLab epic note read ask for that page again
+in pages of 50, then 25, 5 and 1 rows. The page limit still counts pages of
+100 rows. A single row that passes the cap on its own is refused, and the
+refusal names the route.
+
 ## Typed Service Boundaries
 
 The [GitHub service inventory](../github-service-inventory.md) is the canonical

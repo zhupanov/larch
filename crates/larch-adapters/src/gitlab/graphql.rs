@@ -7,6 +7,7 @@
 use super::{GRAPHQL_PATH, GitLabClient, Idempotency, Request, guard_body, limit_exceeded};
 use larch_core::{
     ProcessCancellation,
+    forge::{LIST_PAGE_SIZES, smaller_page_size},
     gitlab::{
         GitLabEpicCapabilities, GitLabError, GitLabErrorKind, GitLabIssueLinkType, GitLabLabel,
         GitLabLabelId, GitLabLinkedWorkItem, GitLabNamespacePath, GitLabProjectPath,
@@ -1036,15 +1037,31 @@ impl GitLabClient {
     ) -> Result<Vec<GitLabWorkItemNote>, GitLabError> {
         let mut notes = Vec::new();
         let mut after = Value::Null;
-        for _ in 0..NOTE_PAGES {
-            let data = self
+        let mut size = LIST_PAGE_SIZES[0];
+        // The pages read so far, counted in pages of 100.
+        let mut read = 0;
+        while read < NOTE_PAGES * LIST_PAGE_SIZES[0] {
+            let answer = self
                 .graphql(
                     WORK_ITEM_NOTES_QUERY,
-                    json!({ "id": id.to_string(), "after": after }),
+                    json!({ "id": id.to_string(), "after": after, "first": size }),
                     Idempotency::Read,
                     cancellation,
                 )
-                .await?;
+                .await;
+            let data = match answer {
+                Err(error) if error.kind() == GitLabErrorKind::LimitExceeded => {
+                    size = smaller_page_size(size).ok_or_else(|| {
+                        limit_exceeded(&format!(
+                            "the notes of work item {id}: one discussion alone passes the {}-byte response limit",
+                            self.policy.body_bytes()
+                        ))
+                    })?;
+                    continue;
+                }
+                answer => answer?,
+            };
+            read += size;
             let widgets = data
                 .pointer("/workItem/widgets")
                 .and_then(Value::as_array)
@@ -1187,10 +1204,10 @@ fn work_item_note(note: &Value) -> GitLabWorkItemNote {
     }
 }
 
-/// Pages of discussions read from one work item.
+/// Pages of 100 discussions read from one work item.
 const NOTE_PAGES: usize = 50;
-const WORK_ITEM_NOTES_QUERY: &str = "query($id: WorkItemID!, $after: String) { workItem(id: $id) { widgets { \
-     ... on WorkItemWidgetNotes { discussions(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { notes(first: 100) { nodes { \
+const WORK_ITEM_NOTES_QUERY: &str = "query($id: WorkItemID!, $after: String, $first: Int!) { workItem(id: $id) { widgets { \
+     ... on WorkItemWidgetNotes { discussions(first: $first, after: $after) { pageInfo { hasNextPage endCursor } nodes { notes(first: 100) { nodes { \
      id body system author { id username } } } } } } } } }";
 const CREATE_NOTE: &str = "mutation($input: CreateNoteInput!) { createNote(input: $input) { \
      note { id } errors } }";

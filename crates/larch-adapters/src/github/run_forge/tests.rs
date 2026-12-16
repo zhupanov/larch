@@ -1275,6 +1275,175 @@ mod github_run_forge_tests {
         assert_eq!(log.lock().expect("log").len(), 10);
     }
 
+    /// Comment rows in GitHub's REST shape whose bodies hold `bytes` bytes
+    /// each, ids from `first`.
+    fn sized_comments(first: u64, count: u64, bytes: usize) -> Value {
+        let user =
+            serde_json::from_str::<Value>(include_str!("../../../fixtures/github_issue.json"))
+                .expect("issue fixture")["user"]
+                .clone();
+        Value::Array(
+            (first..first + count)
+                .map(|id| {
+                    json!({
+                        "id": id, "node_id": format!("C_{id}"),
+                        "url": format!("https://api.github.com/repos/o/r/issues/comments/{id}"),
+                        "html_url": format!("https://github.com/o/r/issues/5#issuecomment-{id}"),
+                        "body": format!("c{id}{}", "x".repeat(bytes)),
+                        "user": user, "author_association": "MEMBER",
+                        "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z",
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// Bytes in one comment body: 100 such comments pass the 2 MiB response
+    /// cap, 50 fit.
+    const LARGE_COMMENT: usize = 22_000;
+
+    #[test]
+    fn a_comment_page_past_the_cap_is_read_in_smaller_pages_and_the_write_lands() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comments_past_the_cap());
+    }
+
+    /// The checkpoint's comment write on an issue whose first 100 comments
+    /// pass the cap: the list read and the posted comment's list read-back
+    /// both fall back to pages of 50.
+    async fn comments_past_the_cap() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let route = "/repos/o/r/issues/5/comments";
+        let mut posted = sized_comments(130, 1, 0)[0].clone();
+        posted["body"] = json!("session");
+        let mut last = sized_comments(101, 29, LARGE_COMMENT);
+        last.as_array_mut().expect("rows").push(posted.clone());
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=1",
+                200,
+                sized_comments(1, 100, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=1",
+                200,
+                sized_comments(1, 50, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=2",
+                200,
+                sized_comments(51, 50, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=3",
+                200,
+                sized_comments(101, 29, LARGE_COMMENT),
+            ),
+            ("POST", route, 201, posted),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100",
+                200,
+                sized_comments(1, 100, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=1",
+                200,
+                sized_comments(1, 50, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=2",
+                200,
+                sized_comments(51, 50, LARGE_COMMENT),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=3",
+                200,
+                last,
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let comments = forge.comments("o/r#5").await.expect("comments");
+        assert!(
+            comments
+                .iter()
+                .zip(1..)
+                .all(|(comment, id)| comment.id == id.to_string()),
+            "every comment, in the forge's order"
+        );
+        assert_eq!(comments.len(), 129);
+        let id = forge
+            .post_comment("o/r#5", "session")
+            .await
+            .expect("the write lands");
+        assert_eq!(id, "130");
+        assert_eq!(log.lock().expect("log").len(), 9, "every answer is used");
+    }
+
+    #[test]
+    fn a_comment_past_the_cap_on_its_own_is_refused_by_route() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(one_comment_past_the_cap());
+    }
+
+    async fn one_comment_past_the_cap() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let huge = || sized_comments(1, 1, 2 * 1024 * 1024);
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=1",
+                200,
+                huge(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=1",
+                200,
+                huge(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=25&page=1",
+                200,
+                huge(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=5&page=1",
+                200,
+                huge(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=1&page=1",
+                200,
+                huge(),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let refused = forge
+            .comments("o/r#5")
+            .await
+            .expect_err("one comment past the cap");
+        assert!(
+            refused.detail.contains(
+                "/repos/o/r/issues/5/comments: row 1 alone passes the 2097152-byte response cap"
+            ),
+            "{refused}"
+        );
+        assert_eq!(log.lock().expect("log").len(), 5);
+    }
+
     #[test]
     fn a_comment_is_read_and_deleted_by_id_on_the_epic_only() {
         crate::runtime::LarchRuntime::new()

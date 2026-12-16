@@ -14,7 +14,7 @@ use larch_core::{
     GitHubRepositoryRef, GitHubService, IMPLEMENTING_PREFIX, IssueCreateRequest,
     IssueMutationField, IssueMutationRequest, ProcessCancellation,
     epic_forge::EpicForge,
-    forge::EpicChildRef,
+    forge::{EpicChildRef, LIST_PAGE_SIZES, smaller_page_size},
     implement_epic::{
         ci::{
             ChangedFile, Check, CheckState, Conclusion, github_checkout_error,
@@ -82,6 +82,15 @@ enum Method {
 
 fn failure(kind: FailureKind, detail: impl Into<String>) -> Failure {
     Failure::new(kind, detail)
+}
+
+/// A 2xx answer's body, else its failure.
+fn success(status: u16, value: Value, route: &str) -> Result<Value, Failure> {
+    if (200..300).contains(&status) {
+        Ok(value)
+    } else {
+        Err(status_failure(status, &value, route))
+    }
 }
 
 fn status_failure(status: u16, body: &Value, route: &str) -> Failure {
@@ -673,6 +682,18 @@ impl<'a> GitHubRunForge<'a> {
         route: &str,
         body: Option<&Value>,
     ) -> Result<(u16, Value), Failure> {
+        self.exchange_capped(method, route, body)
+            .await?
+            .ok_or_else(|| failure(FailureKind::Other, "response too large"))
+    }
+
+    /// [`Self::exchange`], with `None` for an answer past the response cap.
+    async fn exchange_capped(
+        &self,
+        method: Method,
+        route: &str,
+        body: Option<&Value>,
+    ) -> Result<Option<(u16, Value)>, Failure> {
         let client = &self.service.client;
         let limit = self.service.policy.limits().body_bytes();
         let request = async {
@@ -685,23 +706,24 @@ impl<'a> GitHubRunForge<'a> {
             }
             .map_err(|error| error.to_string())?;
             let status = response.status().as_u16();
-            let bytes = collect_bounded_response(response, limit)
-                .await
-                .map_err(|()| "response too large".to_owned())?;
-            Ok::<_, String>((status, bytes))
+            let bytes = collect_bounded_response(response, limit).await.ok();
+            Ok::<_, String>(bytes.map(|bytes| (status, bytes)))
         };
-        let (status, bytes) = self
+        let Some((status, bytes)) = self
             .service
             .guard_operation(self.cancellation, request)
             .await
             .map_err(|_| failure(FailureKind::Timeout, route))?
-            .map_err(|error| failure(FailureKind::Other, error))?;
+            .map_err(|error| failure(FailureKind::Other, error))?
+        else {
+            return Ok(None);
+        };
         let value = if bytes.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
-        Ok((status, value))
+        Ok(Some((status, value)))
     }
 
     async fn json(
@@ -711,11 +733,7 @@ impl<'a> GitHubRunForge<'a> {
         body: Option<&Value>,
     ) -> Result<Value, Failure> {
         let (status, value) = self.exchange(method, route, body).await?;
-        if (200..300).contains(&status) {
-            Ok(value)
-        } else {
-            Err(status_failure(status, &value, route))
-        }
+        success(status, value, route)
     }
 
     async fn get(&self, route: &str) -> Result<Value, Failure> {
@@ -740,17 +758,34 @@ impl<'a> GitHubRunForge<'a> {
         Ok(items)
     }
 
-    /// The rows of up to `PAGES` pages, and whether the last was full.
+    /// The rows of up to `PAGES` pages of 100, and whether the last was full.
+    /// A page past the response cap is asked again in smaller pages
+    /// ([`LIST_PAGE_SIZES`]), down to one row a page.
     async fn paged(&self, route: &str, key: Option<&str>) -> Result<(Vec<Value>, bool), Failure> {
         let separator = if route.contains('?') { '&' } else { '?' };
         let mut items = Vec::new();
-        for page in 1..=PAGES {
-            let value = self
-                .get(&format!("{route}{separator}per_page=100&page={page}"))
-                .await?;
+        let mut size = LIST_PAGE_SIZES[0];
+        while items.len() < PAGES * LIST_PAGE_SIZES[0] {
+            let page = items.len() / size + 1;
+            let paged = format!("{route}{separator}per_page={size}&page={page}");
+            let Some((status, value)) = self.exchange_capped(Method::Get, &paged, None).await?
+            else {
+                size = smaller_page_size(size).ok_or_else(|| {
+                    failure(
+                        FailureKind::Other,
+                        format!(
+                            "{route}: row {} alone passes the {}-byte response cap",
+                            items.len() + 1,
+                            self.service.policy.limits().body_bytes()
+                        ),
+                    )
+                })?;
+                continue;
+            };
+            let value = success(status, value, &paged)?;
             let list = key.map_or(&value, |key| value.get(key).unwrap_or(&Value::Null));
             let batch = list.as_array().cloned().unwrap_or_default();
-            let full = batch.len() == 100;
+            let full = batch.len() == size;
             items.extend(batch);
             if !full {
                 return Ok((items, false));
