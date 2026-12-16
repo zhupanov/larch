@@ -13,6 +13,8 @@ pub enum SessionVerdict {
     Blocked,
     Tripwire,
     Denied,
+    /// Protocol 2's limited run ended at its limit (#9161).
+    Limit,
 }
 
 impl SessionVerdict {
@@ -24,6 +26,7 @@ impl SessionVerdict {
             "blocked" => Self::Blocked,
             "tripwire" => Self::Tripwire,
             "denied" => Self::Denied,
+            "limit" => Self::Limit,
             _ => return None,
         })
     }
@@ -36,6 +39,7 @@ impl SessionVerdict {
             Self::Blocked => "blocked",
             Self::Tripwire => "tripwire",
             Self::Denied => "denied",
+            Self::Limit => "limit",
         }
     }
 }
@@ -64,12 +68,22 @@ const KEYS: [&str; 6] = [
 /// A session hand-back is at most this many lines.
 pub const HANDBACK_LINES: usize = 30;
 
-/// Parse a session hand-back for session `n`: the six key lines first, then
-/// the report.
+/// Parse a session hand-back for session `n` as version 58 does: the six
+/// key lines first, then the report. `limit` is no verdict of protocol 1.
 ///
 /// # Errors
 /// Names the first fault.
 pub fn parse_session(text: &str, n: u32) -> Result<SessionHandback, String> {
+    parse_session_for(text, n, 1)
+}
+
+/// Parse a session hand-back for session `n` of a loop of `protocol`:
+/// protocol 2 also takes the verdict `limit` (#9161), whose continuation is
+/// checked as a `next`'s.
+///
+/// # Errors
+/// Names the first fault.
+pub fn parse_session_for(text: &str, n: u32, protocol: u8) -> Result<SessionHandback, String> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() > HANDBACK_LINES {
         return Err(format!("{} lines, more than {HANDBACK_LINES}", lines.len()));
@@ -90,6 +104,7 @@ pub fn parse_session(text: &str, n: u32) -> Result<SessionHandback, String> {
         ));
     }
     let verdict = SessionVerdict::parse(values[1])
+        .filter(|verdict| protocol == 2 || *verdict != SessionVerdict::Limit)
         .ok_or_else(|| format!("unknown verdict `{}`", values[1]))?;
     let path = |value: &str| (value != "none" && !value.is_empty()).then(|| value.to_owned());
     let handback = SessionHandback {
@@ -344,6 +359,22 @@ mod tests {
         ] {
             assert!(parse_session(&text, 2).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn limit_is_a_verdict_of_protocol_two_only() {
+        let text = handback("limit", "/r/continue.md", "none");
+        assert_eq!(
+            parse_session(&text, 2).map(|parsed| parsed.verdict),
+            Err("unknown verdict `limit`".to_owned())
+        );
+        let parsed = parse_session_for(&text, 2, 2).expect("limit");
+        assert_eq!(parsed.verdict, SessionVerdict::Limit);
+        assert_eq!(parsed.continuation.as_deref(), Some("/r/continue.md"));
+        assert_eq!(
+            parse_session_for(&handback("limit", "none", "none"), 2, 2),
+            Err("limit needs a continuation".to_owned())
+        );
     }
 
     #[test]
