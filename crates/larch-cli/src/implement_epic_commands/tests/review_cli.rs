@@ -2755,7 +2755,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 post: Some(pr.clone()),
                 ..early
             };
-            codex_vote.clone = Some(codex.clone());
+            codex_vote.clone = Some(codex);
             let outcome = setup.outcome(&codex_vote);
             assert_eq!(
                 last(&outcome),
@@ -2809,6 +2809,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     /// round's `amend new` as `1.1.codex` and quotes each ballot; an amend
     /// the votes cannot name fails for a retry, which writes the vote.
     #[test]
+    #[allow(clippy::too_many_lines)] // Both rounds of one split item stay one scenario.
     fn a_split_item_goes_to_a_second_round() {
         for kind in KINDS {
             let setup = setup(kind);
@@ -2852,7 +2853,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let fetched = lines(round_fetch(&RoundFetchArgs {
                 run: setup.run.dir.clone(),
                 step: "s1".to_owned(),
-                prs: vec![pr.clone()],
+                prs: vec![pr],
             }));
             assert!(
                 fetched.contains(&"kept vote-1-1-cursor.md".to_owned()),
