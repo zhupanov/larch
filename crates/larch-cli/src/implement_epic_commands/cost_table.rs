@@ -40,13 +40,15 @@ pub fn done_lines(run: &str) -> Vec<String> {
 }
 
 /// The run's own session priced now from its transcripts, as a checkpoint
-/// prices it: its rows and the prices' date. `None` when it can't be.
-fn priced_now(run: &Run) -> Option<(Vec<CostRow>, Option<String>)> {
+/// prices it: its rows, the prices' date, and whether its loop row prices
+/// the whole transcript (protocol 1). `None` when it can't be.
+fn priced_now(run: &Run) -> Option<(Vec<CostRow>, Option<String>, bool)> {
     let settings = Run::settings().ok()?;
     let pricing = pricing(run, &settings).ok()?;
     let found = session_costs(run, None, &pricing).ok()?;
     let (session, key) = run.session();
-    let text = if run.protocol().ok()? == 2 {
+    let two = run.protocol().ok()? == 2;
+    let text = if two {
         let now = jiff::Timestamp::now().as_millisecond();
         let loop_row = at_checkpoint(run, &pricing, now).ok()?;
         render_agents(&key, session, &found.rows, loop_row.row())
@@ -58,7 +60,7 @@ fn priced_now(run: &Run) -> Option<(Vec<CostRow>, Option<String>)> {
         Pricing::Table(table) => Some(table.read_date().to_owned()),
         Pricing::Compiled => None,
     };
-    Some((costs.rows, date))
+    Some((costs.rows, date, !two))
 }
 
 /// One session's comments, read.
@@ -184,12 +186,13 @@ pub fn table_lines(run: &Run, all: bool) -> Result<Vec<String>, String> {
         for key in &keys {
             let comment = recorded.get(key).and_then(|session| session.costs.as_ref());
             if *key == own {
-                if let Some((rows, date)) = &now {
+                if let Some((rows, date, whole_loop)) = &now {
                     dates.extend(date.clone());
                     inputs.sessions.push(Charged {
                         key: key.clone(),
                         rows: rows.clone(),
                         floor: None,
+                        whole_loop: *whole_loop,
                     });
                     continue;
                 }
@@ -207,6 +210,7 @@ pub fn table_lines(run: &Run, all: bool) -> Result<Vec<String>, String> {
                 key: key.clone(),
                 rows: costs.rows.clone(),
                 floor: (*key != own).then(|| floor(costs, timeline)).flatten(),
+                whole_loop: costs.driver_interval.is_none(),
             });
         }
         inputs.prices_read = dates.into_iter().max();

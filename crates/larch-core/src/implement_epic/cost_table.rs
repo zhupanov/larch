@@ -80,6 +80,10 @@ pub struct Charged {
     /// When its costs comment ends before the last line of its timeline: the
     /// time the comment ends at (`YYYY-MM-DDTHH:MM:SSZ`).
     pub floor: Option<String>,
+    /// Its loop row prices the loop driver's whole transcript, as version
+    /// 58's and protocol 1's do, not its own interval (a comment with no
+    /// `driver-interval` line).
+    pub whole_loop: bool,
 }
 
 /// What the table is made from.
@@ -377,8 +381,10 @@ pub fn render(inputs: &Inputs) -> Vec<String> {
             ));
         }
     }
+    let (loop_spend, loop_clause) = loop_spend(inputs);
+    clauses.extend(loop_clause);
     clauses.extend(no_cost);
-    let shared = shared_rows(inputs, &names, steps.len(), &mut table);
+    let shared = shared_rows(inputs, &names, steps.len(), loop_spend, &mut table);
     summary_rows(&figures_by_step, shared, &mut table);
     let which = if inputs.all {
         format!("every session of the epic, {}", inputs.keys.join(", "))
@@ -466,17 +472,52 @@ fn step_cells(step: &StepInput, figures: &Figures, state: Dollars) -> Vec<String
     cells
 }
 
-/// The shared rows; gives `shared, a step` as a fraction of a dollar, if any.
+/// The loop driver's spend: the sum of the loop rows that price their own
+/// interval, plus the newest of the rows that price the whole transcript,
+/// counted once, since each of those holds every earlier one. With two or
+/// more of those, the clause that names them.
+fn loop_spend(inputs: &Inputs) -> (u128, Option<String>) {
+    let mut sum = 0u128;
+    let mut whole: Vec<(&str, &CostRow)> = Vec::new();
+    for session in &inputs.sessions {
+        for row in session.rows.iter().filter(|row| is_loop(row)) {
+            if session.whole_loop {
+                whole.push((&session.key, row));
+            } else {
+                sum += u128::from(row.cost);
+            }
+        }
+    }
+    // The newest by its last request; on a tie, the later session.
+    let newest = whole
+        .iter()
+        .max_by_key(|(_, row)| super::parse_utc(&row.last));
+    if let Some((_, row)) = newest {
+        sum += u128::from(row.cost);
+    }
+    let clause = newest.filter(|_| whole.len() > 1).map(|(key, _)| {
+        let keys: Vec<&str> = whole.iter().map(|(key, _)| *key).collect();
+        format!(
+            "the loop driver of the version-58 sessions {} from its newest row (session {key}'s)",
+            keys.join(", ")
+        )
+    });
+    (sum, clause)
+}
+
+/// The shared rows, the loop driver's spend given; gives `shared, a step`
+/// as a fraction of a dollar, if any.
 fn shared_rows(
     inputs: &Inputs,
     names: &BTreeSet<&str>,
     steps: usize,
+    loop_spend: u128,
     table: &mut Vec<Vec<String>>,
 ) -> Option<Fraction> {
-    let mut sums = [0u128; 3];
+    let mut sums = [0u128, loop_spend, 0];
     for row in inputs.sessions.iter().flat_map(|session| &session.rows) {
         let slot = if is_loop(row) {
-            1
+            continue;
         } else if is_session(row) {
             0
         } else if row.item == "-" || !names.contains(row.item.as_str()) {

@@ -90,6 +90,7 @@ mod cost_table_tests {
                 key: key.to_owned(),
                 rows,
                 floor: None,
+                whole_loop: false,
             }],
             started: vec!["s1".to_owned(), "s2".to_owned()],
             prices_read: Some("2026-12-01".to_owned()),

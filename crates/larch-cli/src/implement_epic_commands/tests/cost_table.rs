@@ -21,6 +21,7 @@ mod cost_table_tests {
     use std::fs;
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    const K0: &str = "20251231T000000Z";
     const K1: &str = "20260101T000000Z";
     const K2: &str = "20260102T000000Z-ab12";
     const K3: &str = "20260103T000000Z-cd34";
@@ -169,6 +170,14 @@ mod cost_table_tests {
             + "\n"
     }
 
+    /// A version-58 session before session 1: its loop row prices the
+    /// transcript up to its own end, which session 1's row holds again.
+    fn costs_zero() -> String {
+        format!(
+            "{ROWS_HEADER}\n{K0}\t-\tother\t2\t0\t1\t1\t2\t3\t0\t0\t0\t1\t0\t2025-12-31T00:00:00Z\t2025-12-31T01:00:00Z\t0.80\tloop driver\n{K0}.1\t1\tsession\t2\t0\t1\t1\t2\t3\t0\t0\t0\t1\t0\t2025-12-31T00:00:00Z\t2025-12-31T01:00:00Z\t0.40\tsession 1\n"
+        )
+    }
+
     fn costs_two() -> String {
         let k = format!("{K2}.2");
         let rows = [
@@ -220,7 +229,7 @@ mod cost_table_tests {
             other(&k, "-", "other", "0.2500", "a helper"),
         ];
         format!(
-            "table agents\n{AGENTS_HEADER}\n{}\n\nprices read 2025-12-01\n",
+            "table agents\n{AGENTS_HEADER}\n{}\n\nprices read 2025-12-01\ndriver-interval L1 - 2026-01-02T06:00:00.000Z\n",
             rows.join("\n")
         )
     }
@@ -253,7 +262,7 @@ mod cost_table_tests {
             other(&k, "s9", "own", "0.7500", "s9 own"),
         ];
         format!(
-            "table agents\n{AGENTS_HEADER}\n{}\n\nprices read 2026-01-02\n",
+            "table agents\n{AGENTS_HEADER}\n{}\n\nprices read 2026-01-02\ndriver-interval L1 2026-01-02T06:00:00.000Z 2026-01-03T02:00:00.000Z\n",
             rows.join("\n")
         )
     }
@@ -401,6 +410,28 @@ per 1,000 lines, the shared in                                         283.50";
             );
             assert_eq!(printed.join("\n"), expected);
             assert!(printed.iter().all(|line| line == line.trim_end()));
+        }
+    }
+
+    /// Each version-58 loop row prices the whole transcript and holds every
+    /// earlier one: the newest counts once, and the first line names them.
+    /// Protocol 2's rows, each its own interval, still sum.
+    #[test]
+    fn version_58_loop_rows_count_the_newest_once() {
+        for kind in KINDS {
+            let world = fixture(kind, true, false);
+            post(&world, names(kind).epic, "costs", K0, &costs_zero());
+            let printed = table_lines(&world.run, true).expect("table");
+            assert!(
+                printed[0].contains(&format!(
+                    "; the loop driver of the version-58 sessions {K0}, {K1} from its newest row (session {K1}'s); no cost recorded"
+                )),
+                "{}",
+                printed[0]
+            );
+            // Session 1's 1.00, not session 0's 0.80 too, plus 1.50 and 0.50.
+            assert_eq!(cells(&printed, "shared: the loop driver")[1], "3.00");
+            assert_eq!(cells(&printed, "shared: the session agents")[1], "7.90");
         }
     }
 
