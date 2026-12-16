@@ -89,6 +89,20 @@ mod checks_after_tests {
         );
         let step = with(step, &[("findings-5.md", &merged.text)]);
         assert_eq!(review_rounds(&step), [1, 2, 3]);
+        // A finding the check after agreement holds open gets no second round.
+        let held = with(
+            step.clone(),
+            &[(
+                "findings-5.md",
+                &format!(
+                    "{H}\nafter: 4\nsettled: none\nlater: none\n## 5. blocking: a conflict with main at landing: src/lib.rs (open after round 4)\nraised by: codex\n"
+                ),
+            )],
+        );
+        assert_eq!(
+            plan(5, &reviewers(), &held).expect_err("refused"),
+            "findings-5.md is the check after agreement's: it gets no second round"
+        );
         let mut unmarked = step;
         unmarked.remove("after-5.md");
         assert_eq!(

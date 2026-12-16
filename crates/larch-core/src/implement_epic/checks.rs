@@ -178,13 +178,19 @@ fn list(numbers: &[u32]) -> String {
 ///
 /// # Errors
 /// Refuses a reviewer named twice or not in lowercase letters, a missing
-/// `findings-<round>.md`, and one with no finding to check.
+/// `findings-<round>.md`, one marked `after: <n>` (the check after
+/// agreement gets no second round), and one with no finding to check.
 pub fn plan(round: u32, reviewers: &[String], files: &Files) -> Result<Vec<Share>, String> {
     check_reviewers(reviewers)?;
     let name = format!("findings-{round}.md");
     let text = files
         .get(&name)
         .ok_or_else(|| format!("the step has no {name}"))?;
+    if rounds::after_of(text).is_some() {
+        return Err(format!(
+            "{name} is the check after agreement's: it gets no second round"
+        ));
+    }
     let numbers: Vec<u32> = text
         .lines()
         .filter_map(rounds::finding_heading)
