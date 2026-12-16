@@ -687,6 +687,17 @@ fn check_files(handback: &SessionHandback, n: u32) -> Result<(), String> {
         .map_err(|why| format!("{file}: {why}"))
 }
 
+/// `done`, the summary as `finish` wrote it, a blank line, then the epic's
+/// cost table or why there is none (#9156).
+fn done_output(handback: &SessionHandback) -> Vec<String> {
+    let mut lines = vec!["done".to_owned()];
+    let summary = read(Path::new(""), handback.summary.as_deref().unwrap_or(""));
+    lines.extend(summary.lines().map(str::to_owned));
+    lines.push(String::new());
+    lines.extend(super::cost_table::done_lines(&handback.run));
+    lines
+}
+
 /// Read session `n`'s hand-back in `dir`: version 58's key check, then its
 /// files.
 fn read_handback(dir: &Path, n: u32) -> Result<SessionHandback, String> {
@@ -839,9 +850,7 @@ pub fn conclude(
                 }
                 SessionVerdict::Done => {
                     remove_file(&dir.join(TRIPWIRE))?;
-                    lines.push("done".to_owned());
-                    let summary = read(Path::new(""), handback.summary.as_deref().unwrap_or(""));
-                    lines.extend(summary.lines().map(str::to_owned));
+                    lines.extend(done_output(&handback));
                 }
                 SessionVerdict::Blocked => {
                     let asked = keep(Some(Path::new(&handback.run)))?;

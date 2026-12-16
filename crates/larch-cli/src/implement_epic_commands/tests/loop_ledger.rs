@@ -236,6 +236,32 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
     }
 
+    /// Acceptance 11 (#9156): a loop with no protocol setting ends at done
+    /// with version 58's lines: `done`, then the summary file as written, and
+    /// nothing more (no blank line, no table).
+    #[test]
+    fn protocol_one_ends_at_done_with_version_58s_lines() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            looped
+                .start_in(&looped.scratch(), None, &[], None)
+                .expect("start");
+            let old = looped.old_dir();
+            let summary = looped.scratch().join("summary.md");
+            fs::write(&summary, "FYI: Epic done: u\nAll done.\n").expect("summary");
+            fs::write(
+                old.join("session-1.md"),
+                format!(
+                    "session: 1\nverdict: done\nrun: /r\ncontinuation: /c\nsummary: {}\nwhy: w\n",
+                    summary.display()
+                ),
+            )
+            .expect("hand-back");
+            let printed = end_loop(&old, &|_| None, &Pace::fake(0)).expect("loop-end");
+            assert_eq!(printed, ["done", "FYI: Epic done: u", "All done."]);
+        }
+    }
+
     fn v58_dir(
         looped: &Loop,
         handback: Option<&str>,
