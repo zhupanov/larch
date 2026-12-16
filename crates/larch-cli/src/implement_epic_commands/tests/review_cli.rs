@@ -11,13 +11,13 @@ mod review_cli_tests {
             binding::set_test_forge,
             bindings::set_test_var,
             clone::clone_step,
-            review_cli::{CallSetup, review_cli, review_cli_resuming, review_cli_verb},
+            review_cli::{CallSetup, review_cli, review_cli_verb},
             round_files::round_fetch,
         },
     };
     use larch_adapters::forge::GitLabOrigin;
     use larch_core::{
-        ChildEnvironment, VendorSessionHandle,
+        ChildEnvironment,
         gitlab::{GitLabHost, GitLabProjectPath},
         implement_epic::{
             cost::cli::{total_file_name, total_line},
@@ -31,7 +31,8 @@ mod review_cli_tests {
         reviewer_panel::PanelUsage,
     };
     use larch_test_support::{
-        GitFixture, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub, StubRequest,
+        CallHook, FakeRunForge, GitFixture, GitRepository, HttpResponse, HttpResponseBuilder,
+        IssueServiceStub, StubRequest,
     };
     use serde_json::{Value, json};
     use std::{
@@ -241,12 +242,14 @@ mod review_cli_tests {
         /// answers `<record>.answer`, else an answer in form for its role
         /// made from what was staged: a review with no finding, a check
         /// settling every finding, a vote keeping every item. It writes a
-        /// line of its own to its error output, then its thread and the
-        /// events of `<record>.usage`, else one turn's.
+        /// line of its own to its error output. Its thread is `THREAD`, or
+        /// the one in `<record>.thread`, then the events of `<record>.usage`,
+        /// else one turn's.
         fn fake_codex(&self) {
             fs::create_dir_all(&self.bin).expect("bin");
             let script = r#"#!/bin/sh
 echo started >> 'RECORD.started'
+echo "$*" >> 'RECORD.args'
 pwd > 'RECORD.pwd'
 cat > 'RECORD.stdin'
 echo 'codex: a line of its own error output' >&2
@@ -271,7 +274,8 @@ blocking: 0   not blocking: 0" ;;
 esac
 printf '<<<IMPLEMENT-EPIC-ANSWER\nheads: %s\n%s\nIMPLEMENT-EPIC-ANSWER>>>\n' "$(paste -sd, "$stage/heads")" "$body" > "$out"
 fi
-echo '{"type":"thread.started","thread_id":"THREAD"}'
+thread=THREAD; if [ -f 'RECORD.thread' ]; then thread=$(cat 'RECORD.thread'); fi
+echo "{\"type\":\"thread.started\",\"thread_id\":\"$thread\"}"
 if [ -f 'RECORD.usage' ]; then cat 'RECORD.usage'; else
 echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}'
 fi
@@ -1144,28 +1148,33 @@ fi
 
         /// A round file's comment on `pr` by the run's account.
         fn own_comment(&self, pr: &str, file: &str, text: &str) {
-            let body = rounds::compose_protocol_two_comment("s1", file, "x", text).expect("body");
-            let mut state = self.world.forge.state();
-            state.next_number += 1;
-            let id = state.next_number.to_string();
-            state
-                .changes
-                .get_mut(pr)
-                .expect("pr")
-                .comments
-                .push(Comment {
-                    id,
-                    author: "run-bot".to_owned(),
-                    trusted: true,
-                    body,
-                    created_at: String::new(),
-                    system: false,
-                });
+            own_comment_on(&self.world.forge, pr, file, text);
         }
 
         fn heads_line(&self) -> String {
             format!("heads: {},{}", self.head("low"), self.head("up"))
         }
+    }
+
+    /// A round file's comment on `pr` of `forge` by the run's account.
+    fn own_comment_on(forge: &FakeRunForge, pr: &str, file: &str, text: &str) {
+        let body = rounds::compose_protocol_two_comment("s1", file, "x", text).expect("body");
+        let mut state = forge.state();
+        state.next_number += 1;
+        let id = state.next_number.to_string();
+        state
+            .changes
+            .get_mut(pr)
+            .expect("pr")
+            .comments
+            .push(Comment {
+                id,
+                author: "run-bot".to_owned(),
+                trusted: true,
+                body,
+                created_at: String::new(),
+                system: false,
+            });
     }
 
     fn last(outcome: &Outcome) -> &str {
@@ -1519,6 +1528,8 @@ fi
                 "#!/bin/sh\ncat >/dev/null\necho 'boom: it broke' >&2\nexit 7\n",
             )
             .expect("failing codex");
+            // A first call: a resume answering nothing would be a lost session.
+            fs::remove_file(setup.dir().join("session-codex.md")).expect("no session");
             let outcome = setup.outcome(&args);
             assert_eq!(outcome.code, 2);
             assert_eq!(last(&outcome), "failed exit 7: boom: it broke");
@@ -1575,14 +1586,21 @@ fi
                 outcome.lines[2..],
                 [
                     format!("posted {total}"),
+                    "posted session-codex.md".to_owned(),
+                    "same session-codex.md".to_owned(),
                     "posted findings-1-codex.md".to_owned(),
                     "same findings-1-codex.md".to_owned(),
                     "wrote findings-1-codex.md".to_owned()
                 ]
             );
             let local = read(&setup.dir(), "findings-1-codex.md");
-            assert_eq!(setup.bodies(&pr).len(), 2, "the Codex total, then the file");
-            assert!(setup.bodies(&pr)[1].contains(&local));
+            assert_eq!(
+                setup.bodies(&pr).len(),
+                3,
+                "the Codex total, the session, then the file"
+            );
+            assert!(setup.bodies(&pr)[1].contains(THREAD));
+            assert!(setup.bodies(&pr)[2].contains(&local));
 
             let mut cursor = ReviewCliArgs {
                 cli: Some("cursor".to_owned()),
@@ -1598,6 +1616,8 @@ fi
             assert_eq!(
                 outcome.lines[2..],
                 [
+                    "posted session-cursor.md",
+                    "same session-cursor.md",
                     "posted findings-1-cursor.md there already",
                     "adopted findings-1-cursor.md",
                     "wrote findings-1-cursor.md"
@@ -1613,13 +1633,20 @@ fi
                 .failing
                 .insert("post_comment".to_owned());
             let outcome = setup.outcome(&cursor);
+            assert_eq!(
+                outcome.lines[2..4],
+                [
+                    "posted session-cursor.md there already",
+                    "same session-cursor.md"
+                ]
+            );
             assert!(
-                outcome.lines[2].starts_with("unposted findings-2-cursor.md "),
+                outcome.lines[4].starts_with("unposted findings-2-cursor.md "),
                 "{:?}",
                 outcome.lines
             );
             assert!(
-                outcome.lines[3].starts_with("unadopted findings-2-cursor.md "),
+                outcome.lines[5].starts_with("unadopted findings-2-cursor.md "),
                 "{:?}",
                 outcome.lines
             );
@@ -1630,6 +1657,8 @@ fi
             assert_eq!(
                 outcome.lines,
                 [
+                    "posted session-cursor.md there already",
+                    "same session-cursor.md",
                     "posted findings-2-cursor.md",
                     "same findings-2-cursor.md",
                     "kept findings-2-cursor.md"
@@ -1699,6 +1728,915 @@ fi
         }
     }
 
+    /// #9181 acceptance 1 and 2: a first call keeps `session-codex.md` and
+    /// posts it before its answer; a later call resumes it and posts
+    /// nothing of it; a lost session is marked, and attempt 2 starts a new
+    /// one and says what it replaces.
+    #[test]
+    fn a_reviewer_keeps_one_session_and_replaces_a_lost_one() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-1-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "session-codex.md"),
+                format!("{THREAD}\n")
+            );
+            assert_eq!(
+                read(&setup.dir(), ".findings-1-codex.md.writer"),
+                format!("codex {THREAD}\n")
+            );
+            let first = setup.bodies(&pr);
+            // The Codex total goes first, after the row.
+            assert!(first[1].contains("session-codex.md"), "{first:?}");
+
+            args.round = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-2-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            let calls = fs::read_to_string(setup.record.with_extension("args")).expect("args");
+            assert!(
+                calls
+                    .lines()
+                    .last()
+                    .expect("a call")
+                    .starts_with(&format!("exec resume {THREAD} ")),
+                "{calls}"
+            );
+            let sessions = setup
+                .bodies(&pr)
+                .iter()
+                .filter(|body| body.contains("session-codex.md"))
+                .count();
+            assert_eq!(sessions, 1, "the session posted once");
+
+            fs::write(
+                setup.bin.join("codex"),
+                "#!/bin/sh\ncat >/dev/null\necho 'Error: no conversation found' >&2\nexit 1\n",
+            )
+            .expect("lost codex");
+            args.round = Some("3".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).contains("session-lost"),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), ".session-codex.lost"),
+                format!("{THREAD}\n")
+            );
+
+            setup.fake_codex();
+            let mut retry = args;
+            retry.attempt = Some("2".to_owned());
+            let outcome = setup.outcome(&retry);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-3-codex.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                outcome.lines.contains(&format!(
+                    "session session-codex-1.md {THREAD} replaces {THREAD}"
+                )),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "session-codex-1.md"),
+                format!("{THREAD}\n")
+            );
+            assert!(!setup.dir().join(".session-codex.lost").exists());
+        }
+    }
+
+    // Reviewer sessions in a step (#9181).
+
+    /// Another Codex thread: a second run's session of the same reviewer.
+    const OTHER: &str = "0199a213-81c0-7800-8aa1-bbab2a035a99";
+    const OPUS: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+    const OPUS_NEW: &str = "5f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+
+    impl Setup {
+        /// The thread the fake Codex reports from now on.
+        fn thread(&self, id: &str) {
+            fs::write(self.record.with_extension("thread"), id).expect("thread");
+        }
+
+        /// The fake Codex's last command line.
+        fn last_codex_call(&self) -> String {
+            fs::read_to_string(self.record.with_extension("args"))
+                .expect("args")
+                .lines()
+                .last()
+                .expect("a call")
+                .to_owned()
+        }
+
+        /// A fake Claude that records its arguments, then runs `then`.
+        fn claude_script(&self, then: &str) {
+            let script = format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\ncat > /dev/null\n{then}",
+                self.record.with_extension("claude-args").display()
+            );
+            let path = self.bin.join("claude");
+            fs::write(&path, script).expect("fake claude");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+
+        /// A fake Claude answering `text` between the markers in `session`.
+        fn fake_claude(&self, session: &str, text: &str) {
+            let result = json!({"type": "result", "subtype": "success", "is_error": false,
+                "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"),
+                "session_id": session, "usage": {"input_tokens": 5, "output_tokens": 2}});
+            let json = self.record.with_extension("claude.json");
+            fs::write(&json, result.to_string()).expect("claude answer");
+            self.claude_script(&format!("cat '{}'\n", json.display()));
+        }
+
+        /// The fake Claude's last command line.
+        fn last_claude_call(&self) -> String {
+            fs::read_to_string(self.record.with_extension("claude-args"))
+                .expect("claude args")
+                .lines()
+                .last()
+                .expect("a call")
+                .to_owned()
+        }
+
+        /// How many comments on `pr` are of `file`.
+        fn on_pr(&self, pr: &str, file: &str) -> usize {
+            let marker = rounds::marker("s1", file);
+            self.bodies(pr)
+                .iter()
+                .filter(|body| body.lines().next() == Some(marker.as_str()))
+                .count()
+        }
+
+        /// Remove every comment of `pr`.
+        fn clear_comments(&self, pr: &str) {
+            self.world
+                .forge
+                .state()
+                .changes
+                .get_mut(pr)
+                .expect("pr")
+                .comments
+                .clear();
+        }
+
+        /// Just before the next post on the forge, another run's comment
+        /// of `file` holding `text` lands on `pr`.
+        fn post_first(&self, pr: &str, file: &str, text: &str) {
+            let forge = std::sync::Arc::clone(&self.world.forge);
+            let (pr, file, text) = (pr.to_owned(), file.to_owned(), text.to_owned());
+            self.world.forge.state().before.insert(
+                "post_comment".to_owned(),
+                CallHook(Box::new(move || own_comment_on(&forge, &pr, &file, &text))),
+            );
+        }
+
+        /// The next post on the forge goes through, and every read of
+        /// comments after it fails.
+        fn fail_reads_after_post(&self) {
+            let forge = std::sync::Arc::clone(&self.world.forge);
+            self.world.forge.state().before.insert(
+                "post_comment".to_owned(),
+                CallHook(Box::new(move || {
+                    forge.state().failing.insert("comments".to_owned());
+                })),
+            );
+        }
+    }
+
+    /// #9181 acceptance 2 with Opus: a resume answered "No conversation
+    /// found" marks the session lost, exit 2, and attempt 2 starts
+    /// `session-opus-1.md` and says what it replaces; a 429 keeps the
+    /// session, and attempt 2 resumes it.
+    #[test]
+    fn an_opus_session_lost_is_replaced_and_a_rate_limit_keeps_it() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let review = format!(
+                "{}\nresult: none\nblocking: 0   not blocking: 0",
+                setup.heads_line()
+            );
+            setup.fake_claude(OPUS, &review);
+            let mut args = ReviewCliArgs {
+                cli: Some("opus".to_owned()),
+                ..setup.args(&clone, "review", "1")
+            };
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-1-opus.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(read(&setup.dir(), "session-opus.md"), format!("{OPUS}\n"));
+
+            setup.claude_script(&format!(
+                "echo 'No conversation found with session ID: {OPUS}' >&2\nexit 1\n"
+            ));
+            args.round = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).contains("session-lost (opus)"),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                setup
+                    .last_claude_call()
+                    .ends_with(&format!("--resume {OPUS}"))
+            );
+            assert_eq!(
+                read(&setup.dir(), ".session-opus.lost"),
+                format!("{OPUS}\n")
+            );
+
+            setup.fake_claude(OPUS_NEW, &review);
+            args.attempt = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-2-opus.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                outcome.lines.contains(&format!(
+                    "session session-opus-1.md {OPUS_NEW} replaces {OPUS}"
+                )),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(!setup.last_claude_call().contains("--resume"), "a new one");
+            assert_eq!(
+                read(&setup.dir(), "session-opus-1.md"),
+                format!("{OPUS_NEW}\n")
+            );
+            assert!(!setup.dir().join(".session-opus.lost").exists());
+
+            setup.claude_script("echo 'API Error: 429 Too Many Requests' >&2\nexit 1\n");
+            args.round = Some("3".to_owned());
+            args.attempt = Some("1".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).contains("rate-limited (opus)"),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(!setup.dir().join(".session-opus.lost").exists());
+            setup.fake_claude(OPUS_NEW, &review);
+            args.attempt = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-3-opus.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                setup
+                    .last_claude_call()
+                    .ends_with(&format!("--resume {OPUS_NEW}"))
+            );
+            assert!(!setup.dir().join("session-opus-2.md").exists());
+        }
+    }
+
+    /// #9181 acceptance 3: of two first calls ending together in two
+    /// clones, one session is kept; the other call keeps the winner's
+    /// answer, or fails on its session with nothing written.
+    #[test]
+    fn of_two_first_calls_one_session_is_kept() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let (one, two) = (setup.clone(), setup.clone());
+            let pr = setup.prs[0].clone();
+            let dir = setup.dir();
+            let winner = setup.world.scratch().join("winner");
+            fs::create_dir(&winner).expect("winner");
+            let names = [
+                "session-codex.md",
+                ".findings-1-codex.md.writer",
+                "findings-1-codex.md",
+            ];
+            for linked in [3, 1] {
+                // The winner's call ran in clone one; its files are linked
+                // back while the other's CLI runs in clone two.
+                setup.thread(OTHER);
+                let outcome = setup.outcome(&setup.args(&one, "review", "1"));
+                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                for name in names {
+                    fs::rename(dir.join(name), winner.join(name)).expect("aside");
+                }
+                let copies: Vec<String> = names[..linked]
+                    .iter()
+                    .map(|name| {
+                        format!(
+                            "cp '{}' '{}'\n",
+                            winner.join(name).display(),
+                            dir.join(name).display()
+                        )
+                    })
+                    .collect();
+                setup.hook(&copies.concat());
+                fs::remove_file(setup.record.with_extension("thread")).expect("own thread");
+                let mut other = setup.args(&two, "review", "1");
+                other.post = Some(pr.clone());
+                let outcome = setup.outcome(&other);
+                assert_eq!(read(&dir, "session-codex.md"), format!("{OTHER}\n"));
+                if linked == 3 {
+                    assert_eq!(
+                        (outcome.code, last(&outcome)),
+                        (0, "kept findings-1-codex.md"),
+                        "{:?}",
+                        outcome.lines
+                    );
+                    // The losing call's Codex total names its thread too.
+                    let posted = setup.round_bodies(&pr);
+                    assert!(posted[0].contains(OTHER));
+                    assert!(posted.iter().all(|body| !body.contains(THREAD)));
+                } else {
+                    assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+                    assert!(
+                        last(&outcome).contains("holds another call's session"),
+                        "{:?}",
+                        outcome.lines
+                    );
+                    assert!(!dir.join("findings-1-codex.md").exists());
+                    assert!(!dir.join(".findings-1-codex.md.writer").exists());
+                    assert!(
+                        setup.round_bodies(&pr).is_empty(),
+                        "nothing posted but the Codex total"
+                    );
+                }
+                fs::remove_file(setup.record.with_extension("hook")).expect("no hook");
+                for name in names {
+                    let _ = fs::remove_file(dir.join(name));
+                }
+                setup.clear_comments(&pr);
+            }
+        }
+    }
+
+    /// #9181 acceptance 4: a first call killed after linking its session
+    /// is resumed by its retry, which posts the session before the answer;
+    /// killed after linking the answer too, the retry keeps the answer and
+    /// posts the session first.
+    #[test]
+    fn a_killed_first_calls_retry_posts_its_session_first() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            args.attempt = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                outcome.lines[..2],
+                ["posted session-codex.md", "same session-codex.md"]
+            );
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+            assert!(
+                setup
+                    .last_codex_call()
+                    .starts_with(&format!("exec resume {THREAD} "))
+            );
+            let bodies = setup.round_bodies(&pr);
+            assert_eq!(bodies.len(), 2);
+            assert!(
+                bodies[0].contains("session-codex.md") && bodies[1].contains("findings-1-codex.md")
+            );
+
+            setup.clear_comments(&pr);
+            fs::remove_file(setup.record.with_extension("started")).expect("started");
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                outcome.lines,
+                [
+                    "posted session-codex.md",
+                    "same session-codex.md",
+                    "posted session-codex.md there already",
+                    "same session-codex.md",
+                    "posted findings-1-codex.md",
+                    "same findings-1-codex.md",
+                    "kept findings-1-codex.md"
+                ]
+            );
+            assert!(!setup.started(), "no CLI called");
+            let bodies = setup.bodies(&pr);
+            assert!(
+                bodies[0].contains("session-codex.md") && bodies[1].contains("findings-1-codex.md")
+            );
+        }
+    }
+
+    /// #9181 acceptance 5: the PR's session wins. One the PR names is
+    /// adopted and resumed, also when another run's lands between the read
+    /// and the post.
+    #[test]
+    fn the_prs_session_is_adopted_and_resumed() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let dir = setup.dir();
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            setup.own_comment(&pr, "session-codex.md", &format!("{OTHER}\n"));
+            setup.thread(OTHER);
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.lines[0], "adopted session-codex.md");
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+            assert!(
+                setup
+                    .last_codex_call()
+                    .starts_with(&format!("exec resume {OTHER} "))
+            );
+            assert_eq!(read(&dir, "session-codex.md"), format!("{OTHER}\n"));
+            assert_eq!(setup.on_pr(&pr, "findings-1-codex.md"), 1);
+
+            // Another run's session lands between the read and the post.
+            setup.clear_comments(&pr);
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            setup.post_first(&pr, "session-codex.md", &format!("{OTHER}\n"));
+            args.round = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                outcome.lines[..2],
+                ["posted session-codex.md", "adopted session-codex.md"],
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(last(&outcome), "wrote findings-2-codex.md");
+            assert!(
+                setup
+                    .last_codex_call()
+                    .starts_with(&format!("exec resume {OTHER} "))
+            );
+        }
+    }
+
+    /// #9181 acceptance 6: an answer written in another session than the
+    /// PR's, recorded or not, is set aside and on no comment, and the
+    /// PR's session answers; a first call whose read-back finds another
+    /// run's session sets its own aside and fails for its retry.
+    #[test]
+    fn another_sessions_answer_is_set_aside() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let dir = setup.dir();
+            setup.thread(OTHER);
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            // A retry's kept answer, written in THREAD, recorded or not.
+            for recorded in [true, false] {
+                setup.clear_comments(&pr);
+                setup.own_comment(&pr, "session-codex.md", &format!("{OTHER}\n"));
+                setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+                setup.step_file("findings-3-codex.md", "heads: x\nresult: none\n");
+                if recorded {
+                    setup.step_file(".findings-3-codex.md.writer", &format!("codex {THREAD}\n"));
+                } else {
+                    let _ = fs::remove_file(dir.join(".findings-3-codex.md.writer"));
+                }
+                let set_aside = format!(".findings-3-codex.md.set-aside-{THREAD}");
+                let _ = fs::remove_file(dir.join(&set_aside));
+                args.round = Some("3".to_owned());
+                args.attempt = Some("2".to_owned());
+                let outcome = setup.outcome(&args);
+                assert_eq!(
+                    outcome.lines[..4],
+                    [
+                        "adopted session-codex.md".to_owned(),
+                        "posted session-codex.md there already".to_owned(),
+                        "same session-codex.md".to_owned(),
+                        format!(
+                            "set aside findings-3-codex.md as {set_aside}: session {THREAD} wrote it, the PR's is {OTHER}"
+                        )
+                    ],
+                    "{:?}",
+                    outcome.lines
+                );
+                assert_eq!(last(&outcome), "wrote findings-3-codex.md");
+                assert_eq!(read(&dir, &set_aside), "heads: x\nresult: none\n");
+                assert!(
+                    setup
+                        .bodies(&pr)
+                        .iter()
+                        .all(|body| !body.contains("heads: x"))
+                );
+                assert_eq!(setup.on_pr(&pr, "findings-3-codex.md"), 1);
+                assert_eq!(
+                    read(&dir, ".findings-3-codex.md.writer"),
+                    format!("codex {OTHER}\n")
+                );
+            }
+
+            // A first call whose read-back finds another run's session:
+            // its answer set aside, exit 2; the retry answers in that one.
+            setup.clear_comments(&pr);
+            fs::remove_file(dir.join("session-codex.md")).expect("no session");
+            setup.thread(THREAD);
+            setup.post_first(&pr, "session-codex.md", &format!("{OTHER}\n"));
+            args.round = Some("4".to_owned());
+            args.attempt = Some("1".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert_eq!(
+                last(&outcome),
+                format!(
+                    "failed set aside findings-4-codex.md as .findings-4-codex.md.set-aside-{THREAD}: session {THREAD} wrote it, the PR's is {OTHER}"
+                )
+            );
+            assert_eq!(setup.on_pr(&pr, "findings-4-codex.md"), 0);
+            setup.thread(OTHER);
+            args.attempt = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(last(&outcome), "wrote findings-4-codex.md");
+            assert!(
+                setup
+                    .last_codex_call()
+                    .starts_with(&format!("exec resume {OTHER} "))
+            );
+            assert_eq!(setup.on_pr(&pr, "findings-4-codex.md"), 1);
+        }
+    }
+
+    /// #9181 acceptance 7: with the PR's comments unreadable, a resumed
+    /// call calls no CLI and records no row, exit 2, and a kept answer is
+    /// not posted.
+    #[test]
+    fn unreadable_comments_resume_nothing() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            setup
+                .world
+                .forge
+                .state()
+                .failing
+                .insert("comments".to_owned());
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            for kept in [false, true] {
+                if kept {
+                    setup.step_file("findings-1-codex.md", "heads: x\nresult: none\n");
+                }
+                let outcome = setup.outcome(&args);
+                assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+                assert!(
+                    last(&outcome).starts_with("failed the PR's comments could not be read"),
+                    "{:?}",
+                    outcome.lines
+                );
+                assert!(!setup.started(), "no CLI called");
+                assert!(setup.statuses().is_empty(), "no row");
+                assert!(setup.bodies(&pr).is_empty(), "nothing posted");
+            }
+            assert_eq!(
+                read(&setup.dir(), "findings-1-codex.md"),
+                "heads: x\nresult: none\n"
+            );
+        }
+    }
+
+    /// A session not on the PR says whether its post went through: a
+    /// failed post is on no comment of the PR, a post not read back is
+    /// posted but not the PR's yet; before a resumed call's CLI and before
+    /// a first call's answer is posted.
+    #[test]
+    fn a_session_not_on_the_pr_says_whether_it_was_posted() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let dir = setup.dir();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            let failing = |on: bool| {
+                let mut state = setup.world.forge.state();
+                state.failing.clear();
+                if on {
+                    state.failing.insert("post_comment".to_owned());
+                }
+            };
+
+            // A resumed call: no CLI called, exit 2.
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            failing(true);
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                outcome.lines[0].starts_with("unposted session-codex.md "),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                last(&outcome),
+                "failed session-codex.md is on no comment of the PR yet"
+            );
+            failing(false);
+            setup.fail_reads_after_post();
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert_eq!(outcome.lines[0], "posted session-codex.md");
+            assert!(
+                outcome.lines[1].starts_with("unadopted session-codex.md "),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                last(&outcome),
+                "failed session-codex.md is posted, but not read back as the PR's yet"
+            );
+            assert!(!setup.started(), "no CLI called");
+
+            // A first call: the answer is written, not posted.
+            for posts in [false, true] {
+                failing(!posts);
+                setup.clear_comments(&pr);
+                for name in [
+                    "session-codex.md",
+                    "findings-1-codex.md",
+                    ".findings-1-codex.md.writer",
+                ] {
+                    let _ = fs::remove_file(dir.join(name));
+                }
+                if posts {
+                    setup.fail_reads_after_post();
+                }
+                let outcome = setup.outcome(&args);
+                let why = if posts {
+                    "is posted, but not read back as the PR's yet"
+                } else {
+                    "is on no comment of the PR yet"
+                };
+                let line =
+                    format!("unposted findings-1-codex.md its session session-codex.md {why}");
+                assert!(outcome.lines.contains(&line), "{:?}", outcome.lines);
+                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+                assert_eq!(setup.on_pr(&pr, "findings-1-codex.md"), 0);
+            }
+            failing(false);
+        }
+    }
+
+    /// A session id the transport cannot resume is refused before anything
+    /// is staged or posted: a local one exits 1; the PR's is not adopted,
+    /// exit 2, the local file kept, whether read first, read back after a
+    /// post, or read back after a first call.
+    #[test]
+    fn a_session_the_transport_cannot_resume_is_refused_first() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            setup.step_file("session-codex.md", "thread-1\n");
+            let error = setup.call(&args).expect_err("no codex session");
+            assert!(
+                error.contains("session-codex.md holds `thread-1`, no codex session"),
+                "{error}"
+            );
+            assert!(setup.bodies(&pr).is_empty(), "nothing posted");
+
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            setup.own_comment(&pr, "session-codex.md", "abcd1234\n");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).starts_with(
+                    "failed the PR's session-codex.md holds `abcd1234`, no codex session"
+                ),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), "session-codex.md"),
+                format!("{THREAD}\n")
+            );
+            assert_eq!(setup.bodies(&pr).len(), 1, "nothing posted");
+            assert!(!setup.started(), "no CLI started");
+            assert!(setup.statuses().is_empty(), "no row");
+            assert!(!clone.join(".git/scratch").exists(), "nothing staged");
+            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+
+            // The same id posted meanwhile, read back after the post.
+            let refused = "failed the PR's session-codex.md holds `abcd1234`, no codex session";
+            setup.clear_comments(&pr);
+            setup.post_first(&pr, "session-codex.md", "abcd1234\n");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert_eq!(outcome.lines[0], "posted session-codex.md");
+            assert!(last(&outcome).starts_with(refused), "{:?}", outcome.lines);
+            assert_eq!(
+                read(&setup.dir(), "session-codex.md"),
+                format!("{THREAD}\n")
+            );
+            assert!(!setup.started(), "no CLI started");
+            assert!(setup.statuses().is_empty(), "no row");
+            assert!(!clone.join(".git/scratch").exists(), "nothing staged");
+            assert_eq!(in_clone(&clone, &["symbolic-ref", "--short", "HEAD"]), "up");
+
+            // Read back after a first call: the answer is not posted.
+            setup.clear_comments(&pr);
+            fs::remove_file(setup.dir().join("session-codex.md")).expect("no session");
+            setup.thread(THREAD);
+            setup.post_first(&pr, "session-codex.md", "abcd1234\n");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(last(&outcome).starts_with(refused), "{:?}", outcome.lines);
+            assert_eq!(
+                read(&setup.dir(), "session-codex.md"),
+                format!("{THREAD}\n")
+            );
+            assert_eq!(setup.on_pr(&pr, "findings-1-codex.md"), 0);
+        }
+    }
+
+    /// #9181 acceptance 8: a writer record that cannot be written fails
+    /// the call with no answer, and its session is kept for the retry.
+    #[test]
+    fn an_unwritable_writer_record_keeps_the_session_for_the_retry() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let record = setup.dir().join(".findings-1-codex.md.writer");
+            fs::create_dir(&record).expect("a directory at the record");
+            let mut args = setup.args(&clone, "review", "1");
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome)
+                    .contains("the writer record .findings-1-codex.md.writer could not be written"),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(!setup.dir().join("findings-1-codex.md").exists());
+            assert_eq!(
+                read(&setup.dir(), "session-codex.md"),
+                format!("{THREAD}\n")
+            );
+            fs::remove_dir(&record).expect("no directory");
+            args.attempt = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+            assert!(
+                setup
+                    .last_codex_call()
+                    .starts_with(&format!("exec resume {THREAD} "))
+            );
+        }
+    }
+
+    /// #9181 acceptance 9: a substitute's check sets aside the failed
+    /// reviewer's answer at its path and writes and posts its own, which
+    /// the reviewer's own later call confirms against the PR; a
+    /// substitute's first call sets aside every answer there.
+    #[test]
+    fn a_substitute_sets_aside_every_answer_not_its_sessions() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let dir = setup.dir();
+            for (cli, id) in [("cursor", CHAT), ("codex", THREAD)] {
+                let file = format!("session-{cli}.md");
+                setup.step_file(&file, &format!("{id}\n"));
+                setup.own_comment(&pr, &file, &format!("{id}\n"));
+            }
+            setup.step_file("findings-2-cursor.md", "heads: x\nresult: none\n");
+            setup.step_file(".findings-2-cursor.md.writer", &format!("cursor {CHAT}\n"));
+            let mut args = setup.args(&clone, "check", "2");
+            args.findings = Some(setup.findings("## 1. blocking: one\n"));
+            args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+            args.for_cli = Some("cursor".to_owned());
+            args.post = Some(pr.clone());
+            let outcome = setup.outcome(&args);
+            let set_aside = format!(".findings-2-cursor.md.set-aside-{CHAT}");
+            assert!(
+                outcome.lines.contains(&format!(
+                    "set aside findings-2-cursor.md as {set_aside}: cursor's session {CHAT} wrote it, the PR's is {THREAD}, codex's, whose check --for cursor this is"
+                )),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(last(&outcome), "wrote findings-2-cursor.md");
+            assert_eq!(read(&dir, &set_aside), "heads: x\nresult: none\n");
+            assert_eq!(
+                read(&dir, ".findings-2-cursor.md.writer"),
+                format!("codex {THREAD}\n")
+            );
+            assert_eq!(setup.on_pr(&pr, "findings-2-cursor.md"), 1);
+            assert!(
+                setup
+                    .bodies(&pr)
+                    .iter()
+                    .all(|body| !body.contains("heads: x"))
+            );
+
+            // Cursor's own later call posts the substitute's answer once its
+            // session is confirmed against the PR.
+            setup
+                .world
+                .forge
+                .state()
+                .changes
+                .get_mut(&pr)
+                .expect("pr")
+                .comments
+                .retain(|comment| !comment.body.contains("findings-2-cursor.md"));
+            setup.fake_cursor("unused");
+            let own = ReviewCliArgs {
+                cli: Some("cursor".to_owned()),
+                round: Some("2".to_owned()),
+                post: Some(pr.clone()),
+                ..setup.args(&clone, "review", "2")
+            };
+            let outcome = setup.outcome(&own);
+            assert_eq!(
+                outcome.lines[2..],
+                [
+                    "posted findings-2-cursor.md",
+                    "same findings-2-cursor.md",
+                    "kept findings-2-cursor.md"
+                ],
+                "{:?}",
+                outcome.lines
+            );
+
+            // A substitute's first call: every answer there is set aside.
+            fs::remove_file(dir.join("session-codex.md")).expect("no session");
+            setup.step_file("findings-3-cursor.md", "heads: y\nresult: none\n");
+            setup.step_file(".findings-3-cursor.md.writer", &format!("codex {THREAD}\n"));
+            args.round = Some("3".to_owned());
+            let outcome = setup.outcome(&args);
+            assert!(
+                outcome.lines.contains(&format!(
+                    "set aside findings-3-cursor.md as .findings-3-cursor.md.set-aside-{THREAD}: codex's session {THREAD} wrote it, the PR's is none yet, codex's, whose check --for cursor this is"
+                )),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(last(&outcome), "wrote findings-3-cursor.md");
+            assert_eq!(setup.on_pr(&pr, "findings-3-cursor.md"), 1);
+        }
+    }
+
+    /// #9181 acceptance 10: rerunning the same call after success changes
+    /// nothing on the PR.
+    #[test]
+    fn a_rerun_after_success_changes_nothing_on_the_pr() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            assert_eq!(last(&setup.outcome(&args)), "wrote findings-1-codex.md");
+            let before = setup.bodies(&pr);
+            fs::remove_file(setup.record.with_extension("started")).expect("started");
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                (outcome.code, last(&outcome)),
+                (0, "kept findings-1-codex.md")
+            );
+            assert!(!setup.started());
+            assert_eq!(setup.bodies(&pr), before);
+        }
+    }
+
     // CLI calls in the costs (#9183).
 
     const OPUS_SESSION: &str = "7d0c2f1e-5b4a-4c3d-9e8f-0a1b2c3d4e5f";
@@ -1761,7 +2699,7 @@ fi
 
         /// A fake Claude whose result answers `text` between the markers,
         /// with 30 cache writes, 20 of them for an hour.
-        fn fake_claude(&self, text: &str) {
+        fn fake_metered_claude(&self, text: &str) {
             let result = json!({"type": "result", "subtype": "success", "is_error": false,
                 "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{text}\nIMPLEMENT-EPIC-ANSWER>>>"),
                 "session_id": OPUS_SESSION,
@@ -1770,18 +2708,14 @@ fi
                     "cache_creation": {"ephemeral_1h_input_tokens": 20}, "output_tokens": 4}});
             let json = self.record.with_extension("claude.json");
             fs::write(&json, result.to_string()).expect("claude answer");
-            let script = format!("#!/bin/sh\ncat > /dev/null\ncat '{}'\n", json.display());
-            let path = self.bin.join("claude");
-            fs::write(&path, script).expect("fake claude");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            self.claude_script(&format!("cat '{}'\n", json.display()));
         }
 
-        /// The call's outcome in `run`, resuming `resume`, stopped by `stop`.
+        /// The call's outcome in `run`, stopped by `stop`.
         fn outcome_in(
             &self,
             run: &Run,
             args: &ReviewCliArgs,
-            resume: Option<&VendorSessionHandle>,
             stop: impl std::future::Future<Output = ()> + Send,
         ) -> Result<Outcome, String> {
             let limits = cli_limits(|_| None).expect("limits");
@@ -1794,14 +2728,7 @@ fi
                 environment: &environment,
                 codex_env_key: false,
             };
-            block_on(review_cli_resuming(
-                self.world.dyn_forge(),
-                run,
-                args,
-                &setup,
-                resume,
-                stop,
-            ))
+            block_on(review_cli(self.world.dyn_forge(), run, args, &setup, stop))
         }
 
         /// The usage rows of `dir`, each by column name.
@@ -1819,6 +2746,14 @@ fi
                         .map(|(name, cell)| ((*name).to_owned(), cell.to_owned()))
                         .collect()
                 })
+                .collect()
+        }
+
+        /// The comments' bodies on `pr`, less the Codex totals'.
+        fn round_bodies(&self, pr: &str) -> Vec<String> {
+            self.bodies(pr)
+                .into_iter()
+                .filter(|body| !body.starts_with("<!-- implement-epic:s1:usage-"))
                 .collect()
         }
 
@@ -1884,7 +2819,7 @@ fi
                 setup.heads_line()
             );
             setup.fake_cursor(&none);
-            setup.fake_claude(&none);
+            setup.fake_metered_claude(&none);
             for cli in ["cursor", "opus"] {
                 let outcome = setup.outcome(&ReviewCliArgs {
                     cli: Some(cli.to_owned()),
@@ -1971,7 +2906,7 @@ fi
                 turned.display()
             ));
             let outcome = setup
-                .outcome_in(&setup.run, &args, None, stop_when(turned))
+                .outcome_in(&setup.run, &args, stop_when(turned))
                 .expect("a call");
             assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
             assert_eq!(last(&outcome), "stopped");
@@ -2000,7 +2935,7 @@ fi
             let args = setup.args(&clone, "review", "1");
             let answer = stage(&clone, "review-review-1-codex-1.out").join("answer.md");
             let outcome = setup
-                .outcome_in(&setup.run, &args, None, stop_when(answer))
+                .outcome_in(&setup.run, &args, stop_when(answer))
                 .expect("a call");
             assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
             assert_eq!(last(&outcome), "stopped");
@@ -2033,7 +2968,7 @@ fi
             args.post = Some(pr.clone());
             let total = one_turn_total("review", "1", 1);
             let outcome = setup
-                .outcome_in(&setup.run, &args, None, stop_once(posted(total.clone())))
+                .outcome_in(&setup.run, &args, stop_once(posted(total.clone())))
                 .expect("a call");
             assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
             assert_eq!(
@@ -2047,11 +2982,11 @@ fi
             args.post = Some(pr.clone());
             let file = "findings-2-codex.md";
             let outcome = setup
-                .outcome_in(&setup.run, &args, None, stop_once(posted(file.to_owned())))
+                .outcome_in(&setup.run, &args, stop_once(posted(file.to_owned())))
                 .expect("a call");
             assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
             assert_eq!(
-                outcome.lines[3..],
+                outcome.lines[outcome.lines.len() - 3..],
                 [
                     format!("posted {file}"),
                     format!("same {file}"),
@@ -2063,8 +2998,8 @@ fi
     }
 
     /// #9183 acceptance 4: a call in run A keeps and posts its thread's
-    /// total; a successor in run B fetches it, and its resumed call counts
-    /// only its own tokens. Two calls of one round and attempt keep two
+    /// total; a successor in run B fetches it with the session, and its
+    /// resumed call counts only its own tokens. Two calls of one round and attempt keep two
     /// files and two comments, both fetched, and a third call counts its
     /// own tokens past the higher.
     #[test]
@@ -2086,7 +3021,6 @@ fi
             let run_b = setup.successor("run-b");
             let fetched = setup.fetch_into(&run_b);
             assert!(fetched.contains(&format!("fetched {first}")), "{fetched:?}");
-            let thread = VendorSessionHandle::create("codex", THREAD).expect("thread");
             // The thread's running total: run A's turn, then 10 in, 5 read
             // and 4 out of its own.
             setup.usage(&turn(25, 9, 7));
@@ -2095,7 +3029,7 @@ fi
             check.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
             check.post = Some(pr.clone());
             let outcome = setup
-                .outcome_in(&run_b, &check, Some(&thread), std::future::pending())
+                .outcome_in(&run_b, &check, std::future::pending())
                 .expect("a resumed call");
             assert_eq!(
                 last(&outcome),
@@ -2124,7 +3058,7 @@ fi
             fs::remove_file(b_dir.join("findings-2-codex.md")).expect("again");
             setup.usage(&turn(31, 9, 9));
             let outcome = setup
-                .outcome_in(&run_b, &check, Some(&thread), std::future::pending())
+                .outcome_in(&run_b, &check, std::future::pending())
                 .expect("a call repeated");
             assert_eq!(
                 last(&outcome),
@@ -2158,7 +3092,6 @@ fi
                 .outcome_in(
                     &run_c,
                     &setup.args(&clone, "review", "3"),
-                    Some(&thread),
                     std::future::pending(),
                 )
                 .expect("a third call");
@@ -2186,7 +3119,6 @@ fi
                 .outcome_in(
                     &setup.run,
                     &setup.args(&clone, "review", "1"),
-                    None,
                     std::future::pending(),
                 )
                 .expect_err("exit 1");

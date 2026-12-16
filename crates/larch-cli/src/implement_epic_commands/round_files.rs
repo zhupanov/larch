@@ -491,7 +491,7 @@ pub fn round_count(args: &RoundFetchArgs) -> Verb {
 }
 
 /// The text of `file`'s comment that counts on `pr`, from the run's account.
-async fn counting(
+pub(super) async fn counting(
     forge: &dyn RunForge,
     step: &str,
     pr: &str,
@@ -517,48 +517,81 @@ pub(super) async fn post_and_adopt(
     file: &str,
     seconds: f64,
 ) -> Vec<String> {
-    let local = match read_file(&dir.join(file)) {
-        Ok(local) => local,
-        Err(why) => return vec![format!("unposted {file} {why}")],
-    };
-    let mut lines = Vec::new();
-    let there = counting(forge, step, pr, file).await.ok().flatten();
-    if there.is_some() {
-        lines.push(format!("posted {file} there already"));
-    } else {
-        let posted =
-            match rounds::compose_protocol_two_comment(step, file, &rounds::describe(file), &local)
-            {
-                Ok(body) => forge
-                    .post_comment(pr, &body)
-                    .await
-                    .map_err(|error| error.to_string()),
-                Err(why) => Err(why),
-            };
-        lines.push(match posted {
-            Ok(_) => format!("posted {file}"),
-            Err(why) => format!("unposted {file} {why}"),
-        });
+    match read_file(&dir.join(file)) {
+        Ok(local) => post_text_and_adopt(forge, step, dir, pr, file, &local, seconds).await,
+        Err(why) => vec![format!("unposted {file} {why}")],
     }
-    let chosen = match there {
-        Some(text) => Ok(Some(text)),
-        None => counting(forge, step, pr, file).await,
+}
+
+/// [`post_and_adopt`] of `local`, the file as the caller read it (#9181):
+/// a file linked at the path while the post runs is never posted, and the
+/// PR's answer is read back over it.
+pub(super) async fn post_text_and_adopt(
+    forge: &dyn RunForge,
+    step: &str,
+    dir: &Path,
+    pr: &str,
+    file: &str,
+    local: &str,
+    seconds: f64,
+) -> Vec<String> {
+    let (posted, chosen) = post_text(forge, step, pr, file, local).await;
+    vec![posted, adopt_text(dir, pr, file, local, chosen, seconds)]
+}
+
+/// The post of [`post_text_and_adopt`]: its line, then the text of the
+/// comment of `file` that counts on `pr` after it, for [`adopt_text`].
+pub(super) async fn post_text(
+    forge: &dyn RunForge,
+    step: &str,
+    pr: &str,
+    file: &str,
+    local: &str,
+) -> (String, Result<Option<String>, String>) {
+    let there = counting(forge, step, pr, file).await.ok().flatten();
+    if let Some(text) = there {
+        return (format!("posted {file} there already"), Ok(Some(text)));
+    }
+    let posted =
+        match rounds::compose_protocol_two_comment(step, file, &rounds::describe(file), local) {
+            Ok(body) => forge
+                .post_comment(pr, &body)
+                .await
+                .map_err(|error| error.to_string()),
+            Err(why) => Err(why),
+        };
+    let line = match posted {
+        Ok(_) => format!("posted {file}"),
+        Err(why) => format!("unposted {file} {why}"),
     };
-    lines.push(if rounds::is_vote(file) && rounds::is_marker_vote(&local) {
+    (line, counting(forge, step, pr, file).await)
+}
+
+/// The read-back of [`post_text_and_adopt`]: adopt `chosen`, the text
+/// [`post_text`] read, over `local`; its line.
+pub(super) fn adopt_text(
+    dir: &Path,
+    pr: &str,
+    file: &str,
+    local: &str,
+    chosen: Result<Option<String>, String>,
+    seconds: f64,
+) -> String {
+    let current = fs::read_to_string(dir.join(file)).ok();
+    if rounds::is_vote(file) && rounds::is_marker_vote(local) {
         format!("kept {file}")
     } else {
         match chosen {
             Err(why) => format!("unadopted {file} {why}"),
             Ok(None) => format!("unadopted {file} no comment of it counts on {pr}"),
-            Ok(Some(text)) if text == local => format!("same {file}"),
+            Ok(Some(text)) if current.as_deref() == Some(text.as_str()) => format!("same {file}"),
             Ok(Some(text)) => match write_unless_late(dir, file, &text, seconds) {
                 Ok(true) => format!("adopted {file}"),
                 Ok(false) => format!("unadopted {file} a later round was reserved since"),
                 Err(why) => format!("unadopted {file} {why}"),
             },
         }
-    });
-    lines
+    }
 }
 
 /// `round-adopt`: make one reviewer's file the comment of it that counts on

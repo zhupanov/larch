@@ -27,6 +27,8 @@
 //! * [`found`]: what a run files (section 14).
 //! * [`cost`]: context measurement, pricing, and the tripwire (sections 15 and 16).
 //! * [`panel_pins`]: protocol 2's reviewer pins and the reviewer probe's results (#9176).
+//! * [`panel_sessions`]: a reviewer's one session in a step, and which
+//!   answers are posted or set aside (#9181).
 //! * [`risk`]: a step's risk level and the review panel it picks (#9171).
 //! * [`rules`]: the operator's rules in the epic's description (#9160).
 //! * [`split`]: a split at a step's start, checked and recorded (#9165).
@@ -72,6 +74,7 @@ pub mod operator_answers;
 pub mod ops;
 pub mod panel_answer;
 pub mod panel_pins;
+pub mod panel_sessions;
 pub mod reformat;
 pub mod reports;
 pub mod risk;
