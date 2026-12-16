@@ -389,7 +389,7 @@ fn skill_steps(run: &Run) -> Result<SkillSteps, String> {
     Ok(tables)
 }
 
-fn step_logs(run: &Run) -> String {
+pub(super) fn step_logs(run: &Run) -> String {
     let mut text = String::new();
     let mut add = |label: &str, path: std::path::PathBuf| {
         if let Ok(log) = std::fs::read_to_string(path)
@@ -1575,6 +1575,7 @@ pub async fn finish_epic(
     let (view, children) = epic_and_children(forge, &epic).await?;
     let mut lines = Vec::new();
     if run.protocol()? == 2 {
+        let summary = blocks::summary_text(summary)?;
         let open = open_work(run, &table, &children)?;
         if !open.is_empty() {
             return Ok(Outcome::with_code(open, 1));
@@ -1588,7 +1589,7 @@ pub async fn finish_epic(
         } else {
             lines.push(format!("already-closed {epic}"));
         }
-        return summarize(forge, run, &view, &children, summary, lines);
+        return summarize_two(forge, run, &view, &children, &summary, lines).await;
     }
     let mut open: Vec<String> = table
         .steps
@@ -1680,9 +1681,79 @@ fn summarize(
     Ok(Outcome::ok(lines))
 }
 
+/// The web URL of the forge's host the epic lives on: GitLab's up to its
+/// `/groups/`, else the URL's scheme and host.
+fn web_host(kind: ForgeKind, url: &str) -> String {
+    if kind == ForgeKind::GitLab
+        && let Some((host, _)) = url.split_once("/groups/")
+    {
+        return host.to_owned();
+    }
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split('/').next().unwrap_or(rest);
+    let scheme = url.split_once("://").map_or("https", |(scheme, _)| scheme);
+    format!("{scheme}://{host}")
+}
+
+/// Protocol 2's done summary (#9156): every repository with a child issue
+/// or with a PR of a `merged` or `done` step, and the found issues the forge
+/// refused to make children for its child limit.
+async fn summarize_two(
+    forge: &dyn RunForge,
+    run: &Run,
+    view: &larch_core::implement_epic::forge::EpicView,
+    children: &[larch_core::implement_epic::forge::Issue],
+    summary: &str,
+    mut lines: Vec<String>,
+) -> Verb {
+    let host = web_host(forge.kind(), &view.url);
+    let table = run.table()?;
+    let prs = table
+        .steps
+        .iter()
+        .filter(|step| step.state.is_landed())
+        .flat_map(|step| &step.mr);
+    let mut repos: Vec<String> = children
+        .iter()
+        .map(|child| &child.reference)
+        .chain(prs)
+        .filter_map(|reference| project_of(reference))
+        .map(|project| format!("{host}/{project}"))
+        .collect();
+    repos.sort();
+    repos.dedup();
+    let mut not_children = Vec::new();
+    for row in run.found()?.iter().filter(|row| row.child_limit) {
+        let issue = forge
+            .read_issue(&row.issue)
+            .await
+            .map_err(|error| error.to_string())?;
+        not_children.push(issue.url);
+    }
+    let text = blocks::summary_two(
+        &view.url,
+        &view.title,
+        children.len(),
+        &repos,
+        &not_children,
+        summary,
+    );
+    run.write("summary.md", &text)?;
+    lines.push(format!("summary {}", run.dir.join("summary.md").display()));
+    Ok(Outcome::ok(lines))
+}
+
 pub fn finish(args: &FileArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let summary = read_file(&args.file)?;
+    let summary = if run.protocol()? == 2 {
+        // Protocol 2 refuses a missing, empty or header-only file before any
+        // forge call (#9156).
+        let text = super::read_optional_file(&args.file)?;
+        blocks::summary_text(&text)?;
+        text
+    } else {
+        read_file(&args.file)?
+    };
     with_forge(&run.epic(), async |forge, _| {
         finish_epic(forge, &run, &summary).await
     })
