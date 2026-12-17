@@ -175,7 +175,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
     let epic = normalize_epic(&args.epic)?;
     let root =
         env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
-    let lookup = |name: &str| env::var(name).ok();
+    let lookup = |name: &str| super::bindings::env(name);
     // A current directory larch can't read is no larch checkout.
     let workdir = env::current_dir().unwrap_or_default();
     let lines = start_loop(
@@ -690,7 +690,7 @@ pub fn conclude(dir: &Path) -> Result<Vec<String>, String> {
 }
 
 pub fn end(args: &LoopDirArgs) -> Verb {
-    let lookup = |name: &str| env::var(name).ok();
+    let lookup = |name: &str| super::bindings::env(name);
     Ok(Outcome::ok(end_loop(&args.dir, &lookup, &Pace::real())?))
 }
 

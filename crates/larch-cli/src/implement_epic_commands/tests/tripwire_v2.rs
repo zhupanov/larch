@@ -7,6 +7,7 @@ mod tripwire_v2_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
         Outcome, Run, StartRunArgs, TripwireArgs,
+        bindings::{env, from_process},
         checkpoint::{carry_costs, checkpoint, start_run},
         ledger::{RUN_TSV, render_pairs},
         watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_trip, tripwire_verb, watch_once},
@@ -767,5 +768,22 @@ mod tripwire_v2_tests {
             assert!(refused.is_err());
             assert!(!Path::new(&session.run().dir.join("tripwire")).exists());
         }
+    }
+
+    /// #9374: under test no `implement-epic` setting comes from the process
+    /// environment, so an operator's `LARCH_IMPLEMENT_EPIC_TRIPWIRE=50` leaves
+    /// these tests on the default limit; other variables still pass through.
+    #[test]
+    fn the_process_environment_sets_no_setting_under_test() {
+        assert_eq!(
+            from_process("LARCH_IMPLEMENT_EPIC_TRIPWIRE", || Some("50")),
+            None
+        );
+        assert_eq!(from_process("HOME", || Some("/home/x")), Some("/home/x"));
+        assert_eq!(env("LARCH_IMPLEMENT_EPIC_TRIPWIRE"), None);
+        assert_eq!(
+            Run::settings().map(|settings| settings.tripwire_cents),
+            Ok(2000)
+        );
     }
 }

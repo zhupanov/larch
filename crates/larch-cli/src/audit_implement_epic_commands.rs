@@ -11,7 +11,7 @@
 
 use crate::implement_commands::write_atomic;
 use crate::implement_epic_commands::{
-    Outcome, Verb,
+    Outcome, Run, Verb,
     binding::{normalize_epic, with_forge},
     emit, file_names,
 };
@@ -22,7 +22,6 @@ use larch_core::implement_epic::{
         report::{Audit, EpicFacts, evidence, render_evidence},
     },
     blocks, is_token, rounds,
-    settings::Settings,
     table::{StateTable, one_line},
 };
 use std::{
@@ -166,7 +165,7 @@ fn write_inputs(
 
 pub fn collect(args: &CollectArgs) -> Verb {
     let epic = normalize_epic(&args.epic)?;
-    let settings = Settings::from_lookup(|name| std::env::var(name).ok())?;
+    let settings = Run::settings()?;
     let (view, unfolded, comments, kind) = with_forge(&epic, async |forge, _| {
         let view = forge
             .read_epic(&epic)
