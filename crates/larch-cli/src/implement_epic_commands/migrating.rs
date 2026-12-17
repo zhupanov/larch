@@ -35,7 +35,9 @@ use larch_core::{
         },
         ops::RunLists,
         skill_step::{self, SkillHandback},
-        table::{Review, StateTable, Step, StepKind, StepState, WaitingKind},
+        table::{
+            Review, SKILL_PR_STATES, StateTable, Step, StepKind, StepState, WaitingKind,
+        },
         utc_now, waiting,
     },
     parse_single_kv_row,
@@ -306,7 +308,9 @@ async fn migrate_tables(
     let mut held = held_before.to_vec();
     for index in 0..state.table.steps.len() {
         let step = state.table.steps[index].clone();
-        if held_before.contains(&step.name) {
+        // A skill step's heads are no commits to resolve: protocol 2 gives
+        // them PR states, below.
+        if held_before.contains(&step.name) || step.kind == StepKind::Skill {
             continue;
         }
         for (slot, short) in step.head.iter().enumerate() {
@@ -361,6 +365,20 @@ async fn migrate_tables(
         .collect();
     for name in &names {
         settle_agreed(forge, work, epic, state, name, lines).await?;
+    }
+    // A skill step that took no PR states above (one not agreed, disputed,
+    // or held) keeps no commit SHA as a head: protocol 2 reads a skill
+    // step's heads as PR states, and protocol 1's `skill-record` clears
+    // them too.
+    for step in &mut state.table.steps {
+        if step.kind == StepKind::Skill
+            && step
+                .head
+                .iter()
+                .any(|head| !SKILL_PR_STATES.contains(&head.as_str()))
+        {
+            step.head.clear();
+        }
     }
     Ok(())
 }

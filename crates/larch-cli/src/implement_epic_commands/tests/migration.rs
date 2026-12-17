@@ -842,6 +842,64 @@ mod migration_tests {
         }
     }
 
+    /// Finding 3 of round 5: a skill step with commit-SHA heads that takes
+    /// no PR states (one `doing`, one agreed with a disputed review, one
+    /// with a short head) migrates with its heads cleared, as protocol 1's
+    /// `skill-record` clears them; its short head asks no question.
+    #[test]
+    fn skill_steps_that_take_no_states_drop_their_commit_heads() {
+        for kind in KINDS {
+            let n = names(kind);
+            let looped = on_fixture(kind, "live");
+            let (doing, disputed, short) = (
+                pr_of(kind, n.app, 31),
+                pr_of(kind, n.lib, 32),
+                pr_of(kind, n.app, 33),
+            );
+            for (pr, digit) in [(&doing, 'a'), (&disputed, 'b'), (&short, 'c')] {
+                add_pr(&looped, pr, digit, ChangeState::Open);
+            }
+            let row = |name: &str, state: &str, pr: &str, head: &str, review: &str| {
+                format!(
+                    "{name}\tskill\t-\t-\t-\t{state}\t{pr}\t{head}\t{review}\t0\t0\t0\t0\t0\tskill: release"
+                )
+            };
+            add_rows(
+                &looped,
+                "state.tsv",
+                &[
+                    row("k6", "doing", &doing, &"a".repeat(40), "-"),
+                    row("k7", "agreed", &disputed, &"b".repeat(40), "disputed"),
+                    row("k8", "doing", &short, "abcdef1", "-"),
+                ],
+            );
+            let printed = looped.start();
+            let file = looped.dir().join("migration.md");
+            assert_eq!(
+                printed[1],
+                format!("migration\t{}\t0\t5\t0", file.display()),
+                "{printed:?}"
+            );
+            let state = migrated_state(&looped);
+            for name in ["k6", "k7", "k8"] {
+                let step = state.table.get(name).expect(name);
+                assert!(step.head.is_empty(), "{name}: {:?}", step.head);
+                assert_eq!(step.mr.len(), 1, "{name}");
+            }
+            let k7 = state.table.get("k7").expect("k7");
+            assert_eq!((k7.state, k7.review), (StepState::Agreed, Review::Disputed));
+            assert!(
+                !state
+                    .waiting
+                    .iter()
+                    .any(|row| row.holds.iter().any(|held| held == "k8")),
+                "{:?}",
+                state.waiting
+            );
+            set_test_histories(None);
+        }
+    }
+
     /// Finding 2 of round 2: a skill step's `handback.md` is recorded by
     /// `skill-record`'s rules, not refused as an owner's hand-back.
     #[test]
