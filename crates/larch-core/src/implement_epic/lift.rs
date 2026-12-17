@@ -2,7 +2,7 @@
 //!
 //! Its settings, the names of its lock, state and count files, the per-PR
 //! lift count, the first note's header, the report lines, and the restore's
-//! decision for one setting.
+//! decision for one setting, and the state file's format.
 //!
 //! The state directory, `APPROVALS_STATE`, `APPROVALS_LIFTS`, the project
 //! lock and the per-PR count are shared with the GitHub binding.
@@ -10,6 +10,8 @@
 
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use super::settings::ENV_PREFIX;
 
@@ -396,6 +398,149 @@ pub fn restore_exit(words: &[RestoreWord]) -> i32 {
         3
     } else {
         0
+    }
+}
+
+/// A recorded setting's or paused MR's outcome, marked once it is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outcome {
+    /// Written back, or set again.
+    Restored,
+    /// Restored, but its other fields changed meanwhile.
+    Differs,
+    /// Changed by a person, or deleted, and left.
+    ChangedLeft,
+    /// An MR rule on a merged MR, left as lifted.
+    MergedLeft,
+    /// A paused MR that was not set again; its note asks its author to.
+    NotSetAgain,
+    /// A paused MR that merged or closed, or a record dropped.
+    Dropped,
+}
+
+/// One approval setting the lift changed, with its value before and after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedSetting {
+    /// What it is, as the notes and report lines name it.
+    pub name: String,
+    /// The value before the lift, as the forge reads it whole.
+    pub original: String,
+    /// The value the lift set.
+    pub lifted: String,
+    /// Whether it is one of the lifted MR's own rules.
+    #[serde(default)]
+    pub mr_rule: bool,
+    /// Set once it is settled.
+    #[serde(default)]
+    pub outcome: Option<Outcome>,
+}
+
+/// One other MR whose auto-merge was paused, recorded before the cancel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PausedMr {
+    pub iid: u64,
+    pub head: String,
+    pub merge_user: String,
+    pub strategy: String,
+    pub squash: bool,
+    pub should_remove_source_branch: bool,
+    pub force_remove_source_branch: bool,
+    /// Set once it is settled.
+    #[serde(default)]
+    pub outcome: Option<Outcome>,
+}
+
+/// The lift's state file, written before any change and updated as the lift
+/// and its restore go on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiftState {
+    pub host: String,
+    pub project_id: u64,
+    pub pr: u64,
+    pub head: String,
+    pub pid: u32,
+    /// The settings recorded, in the order they were lifted.
+    #[serde(default)]
+    pub settings: Vec<RecordedSetting>,
+    /// The other MRs paused.
+    #[serde(default)]
+    pub paused: Vec<PausedMr>,
+    /// Unix seconds of the first settings write.
+    #[serde(default)]
+    pub window_opened: Option<u64>,
+    /// Unix seconds once every setting's outcome is marked.
+    #[serde(default)]
+    pub window_closed: Option<u64>,
+    /// Whether the restore finished.
+    #[serde(default)]
+    pub restored: bool,
+}
+
+impl LiftState {
+    /// A new state file's content, before any change.
+    #[must_use]
+    pub const fn new(host: String, project_id: u64, pr: u64, head: String, pid: u32) -> Self {
+        Self {
+            host,
+            project_id,
+            pr,
+            head,
+            pid,
+            settings: Vec::new(),
+            paused: Vec::new(),
+            window_opened: None,
+            window_closed: None,
+            restored: false,
+        }
+    }
+
+    /// The state as written to its file.
+    ///
+    /// # Errors
+    /// When it does not serialize.
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self)
+            .map(|mut text| {
+                text.push('\n');
+                text
+            })
+            .map_err(|error| format!("lift state: {error}"))
+    }
+
+    /// A state file's content.
+    ///
+    /// # Errors
+    /// When it is not a lift state.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map_err(|error| format!("lift state: {error}"))
+    }
+
+    /// The settings whose outcome is still outstanding: what a later restore
+    /// reads and writes.
+    pub fn outstanding_settings(&self) -> impl Iterator<Item = &RecordedSetting> {
+        self.settings
+            .iter()
+            .filter(|setting| setting.outcome.is_none())
+    }
+
+    /// The paused MRs still outstanding. They are set again only once every
+    /// setting is settled, so until then this is every unsettled one.
+    pub fn outstanding_paused(&self) -> impl Iterator<Item = &PausedMr> {
+        self.paused.iter().filter(|mr| mr.outcome.is_none())
+    }
+
+    /// Whether every recorded setting is settled, so paused MRs may be set
+    /// again.
+    #[must_use]
+    pub fn settings_settled(&self) -> bool {
+        self.outstanding_settings().next().is_none()
+    }
+
+    /// The seconds the settings were lifted, once the window is recorded.
+    #[must_use]
+    pub fn seconds_lifted(&self) -> Option<u64> {
+        Some(self.window_closed?.saturating_sub(self.window_opened?))
     }
 }
 

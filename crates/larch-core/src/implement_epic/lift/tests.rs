@@ -250,3 +250,45 @@ fn window_and_exit() {
     assert_eq!(RestoreWord::AlreadyRestored.to_string(), "already restored");
     assert_eq!(RestoreWord::ChangedLeft.to_string(), "changed, left");
 }
+
+#[test]
+fn state_file_round_trips_and_tracks_what_is_outstanding() {
+    let mut state = LiftState::new("gitlab.com".into(), 42, 12, HEAD.into(), 77);
+    assert!(state.settings_settled());
+    state.settings.push(RecordedSetting {
+        name: "rule Default".into(),
+        original: "2".into(),
+        lifted: "0".into(),
+        mr_rule: false,
+        outcome: None,
+    });
+    state.paused.push(PausedMr {
+        iid: 3,
+        head: HEAD.into(),
+        merge_user: "bot".into(),
+        strategy: "merge_when_pipeline_succeeds".into(),
+        squash: true,
+        should_remove_source_branch: false,
+        force_remove_source_branch: true,
+        outcome: None,
+    });
+    state.window_opened = Some(100);
+    let text = state.to_json().unwrap();
+    let mut read = LiftState::parse(&text).unwrap();
+    assert_eq!(read, state);
+    assert!(!read.settings_settled());
+    assert_eq!(read.outstanding_paused().count(), 1);
+    assert_eq!(read.seconds_lifted(), None);
+    read.settings[0].outcome = Some(Outcome::ChangedLeft);
+    read.window_closed = Some(107);
+    assert!(read.settings_settled());
+    assert_eq!(read.seconds_lifted(), Some(7));
+    assert!(
+        LiftState::parse(&read.to_json().unwrap())
+            .unwrap()
+            .to_json()
+            .unwrap()
+            .contains("\"changed-left\"")
+    );
+    assert!(LiftState::parse("{}").is_err());
+}
