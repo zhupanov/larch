@@ -1,7 +1,8 @@
-//! An issue's approvals-lift section (#9201): the marked section that says
-//! the issue's PR may merge without the approval its project requires, the
-//! filing marker that must follow it, and the predicate that says whether a
-//! PR's project honours it.
+//! An issue's approvals-lift section (#9201).
+//!
+//! The marked section says the issue's PR may merge without the approval its
+//! project requires; the filing marker must follow it; and the predicate
+//! says whether a PR's project honours it.
 //!
 //! A marker alone proves nothing, since anyone who can edit an issue can
 //! paste one. A section is honoured only when the issue's author and every
@@ -134,10 +135,11 @@ async fn maintains(forge: &dyn RunForge, project: &str, account: &Account) -> Re
         .map_err(|_| format!("can't read {}'s access in {project}", account.login))
 }
 
-/// Read `issue` live and say whether its lift section is honoured for a PR
-/// in `pr_project`: the markers hold, and the author and every editor of
-/// the body are at `Maintain` or above in `pr_project`. Any read that fails
-/// is `not honoured`.
+/// Whether `issue`'s lift section, read live, is honoured for a PR in `pr_project`.
+///
+/// It is when the markers hold, and the author and every editor of the body
+/// are at `Maintain` or above in `pr_project`. Any read that fails is `not
+/// honoured`.
 pub async fn lift_section_honoured(
     forge: &dyn RunForge,
     issue: &str,

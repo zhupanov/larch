@@ -245,9 +245,8 @@ pub(super) async fn lift_body(
     let Some(marker) = filed_by("implement-epic", epic, step) else {
         return as_given(format!("`{epic}` or `{step}` is no single token"));
     };
-    let children = match forge.epic_children(epic).await {
-        Ok(children) => children,
-        Err(_) => return as_given(format!("can't read {epic}'s children")),
+    let Ok(children) = forge.epic_children(epic).await else {
+        return as_given(format!("can't read {epic}'s children"));
     };
     for child in children
         .iter()
