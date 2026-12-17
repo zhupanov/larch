@@ -224,15 +224,19 @@ mod merge_target_tests {
         args: ChecksArgs,
     }
 
+    /// A `checks` verb's lines.
+    fn checks_lines(argv: &[&str]) -> Vec<String> {
+        let cli = ChecksCli::try_parse_from(std::iter::once("checks").chain(argv.iter().copied()))
+            .expect("parses");
+        lines(checks::checks(&cli.args))
+    }
+
     /// `checks same` in the owner's clone: its one line's first word.
     fn same(repos: &Repos, target: &str, before: &str, head: &str) -> String {
         let at = repos.clone().display().to_string();
-        let cli = ChecksCli::try_parse_from([
-            "checks", "same", "--clone", &at, "--target", target, "--before", before, "--head",
-            head,
-        ])
-        .expect("parses");
-        let lines = lines(checks::checks(&cli.args));
+        let lines = checks_lines(&[
+            "same", "--clone", &at, "--target", target, "--before", before, "--head", head,
+        ]);
         assert_eq!(lines.len(), 1, "{lines:?}");
         lines[0].split(' ').next().expect("word").to_owned()
     }
@@ -352,6 +356,34 @@ mod merge_target_tests {
             git(&clone, &["commit", "-q", "--no-edit"]);
             let head = git(&clone, &["rev-parse", "HEAD"]);
             assert_eq!(same(&repos, &repos.tip, &repos.feature, &head), "changed");
+            // Acceptance 9: a different change gets the one check after
+            // agreement, and its merged findings name the new head.
+            let dir = world.run.step_dir("s1").expect("dir").display().to_string();
+            assert_eq!(reserve_round(&world.run, "s1"), Ok(2));
+            assert_eq!(
+                checks_lines(&[
+                    "after", "--dir", &dir, "--round", "1", "--into", "2", "codex",
+                ]),
+                ["codex 1"]
+            );
+            fs::write(
+                world
+                    .run
+                    .step_dir("s1")
+                    .expect("dir")
+                    .join("findings-2-codex.md"),
+                format!("heads: {head}\nchecked by: codex\nsettled: 1\nlater: none\n"),
+            )
+            .expect("check");
+            checks_lines(&[
+                "merge", "--dir", &dir, "--round", "1", "--into", "2", "codex",
+            ]);
+            assert_eq!(step_file(&world, "after-2.md"), "after: 1\n");
+            assert!(
+                step_file(&world, "findings-2.md").starts_with(&format!("heads: {head}\n")),
+                "{}",
+                step_file(&world, "findings-2.md")
+            );
         }
     }
 
