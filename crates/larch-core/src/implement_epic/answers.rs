@@ -56,7 +56,7 @@ enum Origin {
 }
 
 /// `<m>. <rest>` of a numbered `## <m>. ` heading; any other line is text.
-fn numbered(line: &str) -> Option<(u32, &str)> {
+pub(super) fn numbered(line: &str) -> Option<(u32, &str)> {
     let (number, rest) = line.strip_prefix("## ")?.split_once(". ")?;
     Some((number.parse::<u32>().ok()?, rest))
 }
