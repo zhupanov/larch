@@ -708,6 +708,44 @@ mod migration_tests {
         }
     }
 
+    /// Finding 21 of round 5: a hand-back that is not valid UTF-8, an
+    /// owner's or a skill step's, holds its step as version 58 refuses it;
+    /// nothing of it is recorded or filed.
+    #[test]
+    fn a_handback_that_is_not_utf8_holds_its_step() {
+        for kind in KINDS {
+            let looped = on_fixture(kind, "live");
+            add_rows(
+                &looped,
+                "state.tsv",
+                &["k5\tskill\t-\t-\t-\tdoing\t-\t-\t-\t0\t0\t0\t0\t0\tskill: release".to_owned()],
+            );
+            let run = old_loop(&looped, &[("b102", B102), ("k5", "-")], &[]);
+            let mut owner = B102.as_bytes().to_vec();
+            owner.extend_from_slice(b"found: Bad \xff byte\n");
+            fs::write(run.join("steps/b102/handback.md"), owner).expect("owner");
+            fs::write(
+                run.join("steps/k5/handback.md"),
+                b"step: k5\nfinished: yes\nmerged: none\nwaiting: none\nstopped: \xff\nissues: none\n",
+            )
+            .expect("skill");
+            let printed = looped.start();
+            assert!(printed[1].ends_with("\t0\t5\t2"), "{printed:?}");
+            assert_eq!(titled(&looped, "b102: "), Vec::<String>::new());
+            let state = migrated_state(&looped);
+            for step in ["b102", "k5"] {
+                assert!(
+                    state.waiting.iter().any(|row| row.kind == WaitingKind::Question
+                        && row.holds == [step]
+                        && row.why.ends_with(": stream did not contain valid UTF-8")),
+                    "{step}: {:?}",
+                    state.waiting
+                );
+            }
+            set_test_histories(None);
+        }
+    }
+
     /// Protocol 2's review brief for `step` of the migrated `state`, filled
     /// in the world's run.
     fn review_brief(looped: &Loop, state: &DurableState, step: &str) -> String {

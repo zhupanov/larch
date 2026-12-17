@@ -355,7 +355,10 @@ impl Walk<'_> {
         let Some(row) = table.get(step).cloned() else {
             return self.hold(step, &refused(&format!("the epic has no step `{step}`")));
         };
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        // Version 58 reads a hand-back as UTF-8 and refuses any other file.
+        let Ok(text) = String::from_utf8(bytes) else {
+            return self.hold(step, &refused("stream did not contain valid UTF-8"));
+        };
         let record = RecordLine {
             digest,
             path: resolved.display().to_string(),
