@@ -464,6 +464,18 @@ pub enum Kept {
     MergeQueue,
     /// The run's GitHub account can't bypass what the lift needs.
     NoBypass(String),
+    /// A GitHub classic protection setting a merge must meet that nothing
+    /// else reads: the branch and the setting's API name.
+    ProtectionRule {
+        branch: String,
+        rule: String,
+    },
+    /// A GitHub ruleset's rule a merge must meet that nothing else reads:
+    /// the ruleset's name and the rule's type.
+    RulesetRule {
+        name: String,
+        rule: String,
+    },
     ChangesRequested,
     /// GitLab's unresolved threads.
     UnresolvedThreads,
@@ -508,6 +520,10 @@ impl fmt::Display for Kept {
             Self::MergeTrains => formatter.write_str("merge trains"),
             Self::MergeQueue => formatter.write_str("merge queue required"),
             Self::NoBypass(why) => write!(formatter, "no bypass right: {why}"),
+            Self::ProtectionRule { branch, rule } => {
+                write!(formatter, "protection on {branch}: {rule}")
+            }
+            Self::RulesetRule { name, rule } => write!(formatter, "ruleset {name}: {rule}"),
             Self::ChangesRequested => formatter.write_str("changes requested"),
             Self::UnresolvedThreads => formatter.write_str("unresolved threads"),
             Self::UnresolvedConversations => formatter.write_str("unresolved conversations"),

@@ -97,6 +97,7 @@ mod approvals_tests {
             })),
             rulesets: Some(Vec::new()),
             queue: Some(false),
+            merge_commits: Some(false),
         }
     }
 
@@ -106,6 +107,7 @@ mod approvals_tests {
             changes_requested: Some(false),
             open_threads: Some(false),
             checks: Some(Vec::new()),
+            behind: Some(false),
             approval_owed: Some(true),
         }
     }
@@ -537,6 +539,82 @@ mod approvals_tests {
         assert_eq!(
             gh(&strict, &gh_change()),
             "kept no bypass right: ruleset locked allows no bypass"
+        );
+    }
+
+    #[test]
+    fn github_rules_a_lift_would_carry_the_pr_past_keep_it() {
+        let mut signed = gh_branch();
+        let mut rules = ruleset("signed");
+        rules.gates = vec!["required_signatures".to_owned()];
+        signed.rulesets = Some(vec![rules]);
+        assert_eq!(
+            gh(&signed, &gh_change()),
+            "kept ruleset signed: required_signatures"
+        );
+        assert_eq!(
+            github(&signed, None).to_string(),
+            "kept ruleset signed: required_signatures",
+            "a branch read alone"
+        );
+        let mut classic = gh_branch();
+        classic.protection = Some(Some(ClassicProtection {
+            reviews: 1,
+            gates: vec!["required_signatures".to_owned()],
+            ..ClassicProtection::default()
+        }));
+        assert_eq!(
+            gh(&classic, &gh_change()),
+            "kept protection on main: required_signatures"
+        );
+        // Linear history keeps the PR only where a merge commit may be made.
+        let mut linear = gh_branch();
+        linear.protection = Some(Some(ClassicProtection {
+            reviews: 1,
+            gates: vec![LINEAR_HISTORY.to_owned()],
+            ..ClassicProtection::default()
+        }));
+        assert_eq!(
+            gh(&linear, &gh_change()),
+            "lift protection on main: 1 approving review(s)"
+        );
+        linear.merge_commits = Some(true);
+        assert_eq!(
+            gh(&linear, &gh_change()),
+            "kept protection on main: required_linear_history"
+        );
+        linear.merge_commits = None;
+        assert_eq!(gh(&linear, &gh_change()), "kept unreadable: merge methods");
+    }
+
+    #[test]
+    fn github_strict_checks_read_behind_from_the_compare() {
+        let mut strict = gh_branch();
+        strict.protection = Some(Some(ClassicProtection {
+            reviews: 1,
+            strict: true,
+            ..ClassicProtection::default()
+        }));
+        let mut change = gh_change();
+        change.behind = Some(true);
+        assert_eq!(gh(&strict, &change), "kept behind its base");
+        change.behind = None;
+        assert_eq!(gh(&strict, &change), "kept unreadable: compare");
+        change.behind = Some(false);
+        assert_eq!(
+            gh(&strict, &change),
+            "lift protection on main: 1 approving review(s)"
+        );
+        let mut loose = gh_branch();
+        let mut rules = ruleset("rs");
+        rules.strict = true;
+        loose.rulesets = Some(vec![rules]);
+        change.behind = Some(true);
+        assert_eq!(gh(&loose, &change), "kept behind its base", "a ruleset's");
+        assert_eq!(
+            gh(&gh_branch(), &change),
+            "lift protection on main: 1 approving review(s)",
+            "behind is no gate where the branch does not require it up to date"
         );
     }
 }

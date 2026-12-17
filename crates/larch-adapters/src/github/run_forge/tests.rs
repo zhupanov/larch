@@ -2483,6 +2483,86 @@ mod github_run_forge_tests {
         assert!(branch_queue(&json!({"repository": {}})).is_err());
     }
 
+    /// `main`'s answers: no keep file, the classic protection `protection`
+    /// and the rules `rules`, with ruleset 5 named `all`.
+    fn main_with(protection: Value, rules: Value) -> Vec<(&'static str, &'static str, u16, Value)> {
+        let mut answers = approval_pull("main");
+        answers.extend([
+            no_keep("/repos/o/r/git/trees/main"),
+            (
+                "GET",
+                "/repos/o/r/branches/main/protection",
+                200,
+                protection,
+            ),
+            ("GET", "/repos/o/r/rules/branches/main", 200, rules),
+            ruleset_answer("/repos/o/r/rulesets/5", "all"),
+        ]);
+        answers
+    }
+
+    #[test]
+    fn branch_rules_an_admin_merge_would_bypass_keep_the_pr() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(branch_rule_reads());
+    }
+
+    async fn branch_rule_reads() {
+        let reviews = json!({"required_approving_review_count": 1});
+        let (line, _) = requirement_of(main_with(
+            json!({"enforce_admins": {"enabled": false}, "required_pull_request_reviews": reviews}),
+            json!([
+                {"type": "pull_request", "ruleset_id": 5, "parameters": reviews},
+                {"type": "required_signatures", "ruleset_id": 5},
+                {"type": "deletion", "ruleset_id": 5}
+            ]),
+        ))
+        .await;
+        assert_eq!(line, "kept ruleset all: required_signatures");
+        let (line, _) = requirement_of(main_with(
+            json!({"enforce_admins": {"enabled": false}, "required_pull_request_reviews": reviews,
+                "required_signatures": {"enabled": true}}),
+            json!([]),
+        ))
+        .await;
+        assert_eq!(line, "kept protection on main: required_signatures");
+        // Linear history: a repository that allows no merge commit lifts.
+        let linear = json!({"enforce_admins": {"enabled": false},
+            "required_pull_request_reviews": reviews, "required_linear_history": {"enabled": true}});
+        for (allowed, expected) in [
+            (false, "lift protection on main: 1 approving review(s)"),
+            (true, "kept protection on main: required_linear_history"),
+        ] {
+            let mut answers = main_with(linear.clone(), json!([]));
+            answers.push((
+                "GET",
+                "/repos/o/r",
+                200,
+                json!({"allow_merge_commit": allowed, "default_branch": "main"}),
+            ));
+            let (line, _) = requirement_of(answers).await;
+            assert_eq!(line, expected, "merge commits allowed: {allowed}");
+        }
+        // Strict checks: a PR behind its base is kept though GitHub says
+        // `blocked`, the review it owes hiding `behind`.
+        let strict = json!({"enforce_admins": {"enabled": false},
+            "required_pull_request_reviews": reviews,
+            "required_status_checks": {"strict": true, "contexts": []}});
+        let compare = (
+            "GET",
+            "/repos/o/r/compare/main...1111111111111111111111111111111111111111",
+            200,
+            json!({"behind_by": 2, "merge_base_commit": {"sha": "m"}}),
+        );
+        let mut answers = main_with(strict.clone(), json!([]));
+        answers.extend([compare.clone(), compare]);
+        let (line, _) = requirement_of(answers).await;
+        assert_eq!(line, "kept behind its base");
+        let (line, _) = requirement_of(main_with(strict, json!([]))).await;
+        assert_eq!(line, "kept unreadable: compare", "a compare never read");
+    }
+
     #[test]
     fn a_policy_read_that_fails_every_try_is_unreadable() {
         crate::runtime::LarchRuntime::new()
@@ -2532,6 +2612,59 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn branch_rules_that_gate_a_merge_map() {
+        let details =
+            BTreeMap::from([(5, json!({"name": "r", "current_user_can_bypass": "always"}))]);
+        let gated = branch_rulesets(
+            &[
+                json!({"type": "required_status_checks", "ruleset_id": 5, "parameters": {
+                    "required_status_checks": [], "strict_required_status_checks_policy": true}}),
+                json!({"type": "creation", "ruleset_id": 5}),
+                json!({"type": "deletion", "ruleset_id": 5}),
+                json!({"type": "non_fast_forward", "ruleset_id": 5}),
+                json!({"type": "copilot_code_review", "ruleset_id": 5}),
+                json!({"type": "required_deployments", "ruleset_id": 5}),
+                json!({"type": "workflows", "ruleset_id": 5}),
+                json!({"type": "code_scanning", "ruleset_id": 5}),
+                json!({"type": "required_linear_history", "ruleset_id": 5}),
+                json!({"type": "update", "ruleset_id": 5}),
+                json!({"type": "a_rule_not_yet_known", "ruleset_id": 5}),
+            ],
+            &details,
+        )
+        .expect("rulesets");
+        assert!(gated[0].strict);
+        assert_eq!(
+            gated[0].gates,
+            [
+                "required_deployments",
+                "workflows",
+                "code_scanning",
+                "required_linear_history",
+                "update",
+                "a_rule_not_yet_known"
+            ]
+        );
+        let classic = classic_protection(
+            &json!({"enforce_admins": {"enabled": false},
+                "required_status_checks": {"strict": true, "contexts": []},
+                "required_signatures": {"enabled": true}, "lock_branch": {"enabled": true},
+                "required_linear_history": {"enabled": true}, "allow_force_pushes": {"enabled": true}}),
+            "run-bot",
+        )
+        .expect("protection");
+        assert!(classic.strict);
+        assert_eq!(
+            classic.gates,
+            [
+                "required_signatures",
+                "lock_branch",
+                "required_linear_history"
+            ]
+        );
+    }
+
+    #[test]
     fn protection_and_ruleset_answers_map() {
         let protection = classic_protection(
             &json!({
@@ -2557,6 +2690,8 @@ mod github_run_forge_tests {
                 bypass: true,
                 conversations: true,
                 checks: vec!["ci".to_owned(), "lint".to_owned()],
+                strict: false,
+                gates: Vec::new(),
             }
         );
         assert_eq!(
@@ -2581,6 +2716,7 @@ mod github_run_forge_tests {
         assert!(rulesets[0].pull_request && rulesets[0].code_owners && rulesets[0].conversations);
         assert!(!rulesets[0].can_bypass);
         assert_eq!(rulesets[0].checks, ["ci"]);
+        assert!(!rulesets[0].strict);
         assert_eq!(
             branch_rulesets(&[json!({"type": "deletion", "ruleset_id": 6})], &details),
             None,

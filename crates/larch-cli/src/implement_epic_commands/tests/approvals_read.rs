@@ -73,6 +73,7 @@ mod approvals_read_tests {
                 })),
                 rulesets: Some(Vec::new()),
                 queue: Some(false),
+                merge_commits: Some(false),
             }),
         }
     }

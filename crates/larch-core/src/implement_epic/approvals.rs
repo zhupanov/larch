@@ -10,11 +10,12 @@
 //!
 //! The order is the same on both forges. The keep file comes first. Then the
 //! PR's own state, the gates that belong to other people (a queue or train,
-//! requested changes, threads, required CI), and conflict or a stale base.
-//! Then whether an approval is still owed at all (the waiting list's
-//! `approval_owed`): not owed is `none`. Last, what a lift itself needs: the
-//! run's right, the cases a lift would spread beyond this branch, and at
-//! least one item that owes the approval.
+//! requested changes, threads, required CI, and on GitHub every other branch
+//! rule a merge must meet), and conflict or a stale base. Then whether an
+//! approval is still owed at all (the waiting list's `approval_owed`): not
+//! owed is `none`. Last, what a lift itself needs: the run's right, the cases
+//! a lift would spread beyond this branch, and at least one item that owes
+//! the approval.
 
 use super::ci::{Check, CheckState};
 use super::forge::{AccessTier, Kept, Owed, Requirement};
@@ -278,6 +279,11 @@ pub struct ClassicProtection {
     pub bypass: bool,
     pub conversations: bool,
     pub checks: Vec<String>,
+    /// A PR must be up to date with the branch before it merges.
+    pub strict: bool,
+    /// Its other settings a merge must meet (`required_signatures`,
+    /// `lock_branch`, `required_linear_history`), each by its API name.
+    pub gates: Vec<String>,
 }
 
 /// A GitHub ruleset that applies to the base branch.
@@ -297,6 +303,10 @@ pub struct Ruleset {
     /// The current user may bypass it `always` or for `pull_requests_only`.
     pub can_bypass: bool,
     pub checks: Vec<String>,
+    /// Its `required_status_checks` rule wants the PR up to date.
+    pub strict: bool,
+    /// Its other rules that may gate a merge, each by its type.
+    pub gates: Vec<String>,
 }
 
 /// What a GitHub binding read of a base branch.
@@ -311,6 +321,9 @@ pub struct GitHubBranch {
     pub rulesets: Fact<Vec<Ruleset>>,
     /// The branch has a merge queue, however it is required.
     pub queue: Fact<bool>,
+    /// The repository allows merge commits, so a landing may make one.
+    /// Read only where linear history is required.
+    pub merge_commits: Fact<bool>,
 }
 
 /// What a GitHub binding read of a PR.
@@ -320,6 +333,9 @@ pub struct GitHubChange {
     pub changes_requested: Fact<bool>,
     pub open_threads: Fact<bool>,
     pub checks: Fact<Vec<Check>>,
+    /// The PR's head is behind its base branch, by the compare. Read only
+    /// where the base branch requires a PR up to date.
+    pub behind: Fact<bool>,
     pub approval_owed: Fact<bool>,
 }
 
@@ -513,6 +529,7 @@ fn github_decide(
         return Err(Kept::MergeQueue);
     }
     flag(branch.queue, "merge queue", Kept::MergeQueue)?;
+    github_rules(branch, protection, rulesets)?;
     if let Some((change, _)) = change {
         github_gates(protection, rulesets, change)?;
         if !*got(change.approval_owed.as_ref(), "approvals")? {
@@ -542,6 +559,43 @@ fn github_decide(
         )));
     }
     owed_items(items)
+}
+
+/// GitHub's linear history rule, by its name in protection and rulesets.
+pub const LINEAR_HISTORY: &str = "required_linear_history";
+
+/// The base branch's rules GitHub enforces at a merge that nothing else
+/// reads: a lift's admin merge would carry the PR past them. Linear history
+/// counts only where the landing may make a merge commit.
+fn github_rules(
+    branch: &GitHubBranch,
+    protection: Option<&ClassicProtection>,
+    rulesets: &[Ruleset],
+) -> Result<(), Kept> {
+    let protected = protection.into_iter().flat_map(|protection| {
+        protection.gates.iter().map(|rule| {
+            let kept = Kept::ProtectionRule {
+                branch: branch.branch.clone(),
+                rule: rule.clone(),
+            };
+            (rule, kept)
+        })
+    });
+    let ruled = rulesets.iter().flat_map(|ruleset| {
+        ruleset.gates.iter().map(|rule| {
+            let kept = Kept::RulesetRule {
+                name: ruleset.name.clone(),
+                rule: rule.clone(),
+            };
+            (rule, kept)
+        })
+    });
+    for (rule, kept) in protected.chain(ruled) {
+        if rule != LINEAR_HISTORY || *got(branch.merge_commits.as_ref(), "merge methods")? {
+            return Err(kept);
+        }
+    }
+    Ok(())
 }
 
 /// The gates of a GitHub PR that belong to other people.
@@ -580,6 +634,11 @@ fn github_gates(
                 });
             }
         }
+    }
+    let strict = protection.is_some_and(|protection| protection.strict)
+        || rulesets.iter().any(|ruleset| ruleset.strict);
+    if strict {
+        flag(change.behind, "compare", Kept::Behind)?;
     }
     pr_merges(&change.pr)
 }

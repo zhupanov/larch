@@ -823,6 +823,15 @@ pub fn classic_protection(value: &Value, login: &str) -> Option<ClassicProtectio
             checks.push(context);
         }
     }
+    let gates = [
+        "required_signatures",
+        "lock_branch",
+        approvals::LINEAR_HISTORY,
+    ]
+    .into_iter()
+    .filter(|name| flag(&format!("/{name}/enabled")))
+    .map(str::to_owned)
+    .collect();
     Some(ClassicProtection {
         reviews,
         last_push: flag("/required_pull_request_reviews/require_last_push_approval"),
@@ -831,13 +840,26 @@ pub fn classic_protection(value: &Value, login: &str) -> Option<ClassicProtectio
         bypass,
         conversations: flag("/required_conversation_resolution/enabled"),
         checks,
+        strict: flag("/required_status_checks/strict"),
+        gates,
     })
 }
 
+/// Ruleset rule types that never gate a PR's merge into an existing
+/// branch: they govern creating, deleting or force-pushing the branch, or
+/// only request a review.
+const UNGATED_RULES: [&str; 4] = [
+    "creation",
+    "deletion",
+    "non_fast_forward",
+    "copilot_code_review",
+];
+
 /// The rulesets of a `rules/branches/{branch}` answer, each once in the
 /// order its first rule comes, named and judged for bypass by `details`
-/// (each ruleset's own answer, by id). `None` when a rule names no ruleset
-/// or a ruleset has no answer.
+/// (each ruleset's own answer, by id). A rule of a type not read here, and
+/// not in [`UNGATED_RULES`], is one of the ruleset's gates, unknown types
+/// included. `None` when a rule names no ruleset or a ruleset has no answer.
 #[must_use]
 pub fn branch_rulesets(rules: &[Value], details: &BTreeMap<u64, Value>) -> Option<Vec<Ruleset>> {
     let mut rulesets: Vec<(u64, Ruleset)> = Vec::new();
@@ -878,14 +900,22 @@ pub fn branch_rulesets(rules: &[Value], details: &BTreeMap<u64, Value>) -> Optio
                 ruleset.conversations = flag("required_review_thread_resolution");
             }
             "merge_queue" => ruleset.merge_queue = true,
-            "required_status_checks" => ruleset.checks.extend(
-                rule.pointer("/parameters/required_status_checks")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|check| text(check, "context")),
-            ),
-            _ => {}
+            "required_status_checks" => {
+                ruleset.checks.extend(
+                    rule.pointer("/parameters/required_status_checks")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .map(|check| text(check, "context")),
+                );
+                ruleset.strict |= flag("strict_required_status_checks_policy");
+            }
+            kind if UNGATED_RULES.contains(&kind) => {}
+            kind => {
+                if !ruleset.gates.iter().any(|gate| gate == kind) {
+                    ruleset.gates.push(kind.to_owned());
+                }
+            }
         }
     }
     Some(rulesets.into_iter().map(|(_, ruleset)| ruleset).collect())
@@ -1774,6 +1804,20 @@ impl GitHubRunForge<'_> {
         .await;
         let rulesets = tried(self.read_poll, || self.rulesets_of(&repository, branch)).await;
         let queue = tried(self.read_poll, || self.queue_of(&repository, branch)).await;
+        let linear = protection
+            .iter()
+            .flatten()
+            .flat_map(|protection| &protection.gates)
+            .chain(rulesets.iter().flatten().flat_map(|ruleset| &ruleset.gates))
+            .any(|gate| gate == approvals::LINEAR_HISTORY);
+        let merge_commits = if linear {
+            // A merge commit may be made unless the repository says no.
+            tried(self.read_poll, || self.repo(project))
+                .await
+                .map(|(_, repo)| repo.get("allow_merge_commit") != Some(&Value::Bool(false)))
+        } else {
+            Some(false)
+        };
         Ok(GitHubBranch {
             branch: branch.to_owned(),
             keep,
@@ -1781,7 +1825,21 @@ impl GitHubRunForge<'_> {
             protection,
             rulesets,
             queue,
+            merge_commits,
         })
+    }
+
+    /// Whether `head` is behind `base`, by the compare's `behind_by`.
+    async fn behind_of(&self, project: &str, base: &str, head: &str) -> Result<bool, Failure> {
+        let repository = repository(project)?;
+        let compare = self
+            .get(&route(&repository, &format!("compare/{base}...{head}")))
+            .await?;
+        compare
+            .get("behind_by")
+            .and_then(Value::as_u64)
+            .map(|by| by > 0)
+            .ok_or_else(|| failure(FailureKind::Other, "the compare names no behind_by"))
     }
 
     /// The review decision and open threads of the PR `change`.
@@ -1832,6 +1890,21 @@ impl GitHubRunForge<'_> {
         } else {
             Some(Vec::new())
         };
+        let strict = branch
+            .protection
+            .iter()
+            .flatten()
+            .any(|protection| protection.strict)
+            || branch
+                .rulesets
+                .iter()
+                .flatten()
+                .any(|ruleset| ruleset.strict);
+        let behind = if strict {
+            tried(self.read_poll, || self.behind_of(project, &pull.base, head)).await
+        } else {
+            Some(false)
+        };
         let hub = GitHubChange {
             pr: PrState {
                 open: pull.state == ChangeState::Open,
@@ -1844,6 +1917,7 @@ impl GitHubRunForge<'_> {
                 .map(|(decision, _)| decision.as_deref() == Some("CHANGES_REQUESTED")),
             open_threads: reviews.and_then(|(_, open)| open),
             checks,
+            behind,
             approval_owed: tried(self.read_poll, || self.approval_owed(change)).await,
         };
         Ok(approvals::github(&branch, Some((&hub, head))))

@@ -587,6 +587,7 @@ impl FakeRunForge {
                 protection: Some(None),
                 rulesets: Some(Vec::new()),
                 queue: Some(false),
+                merge_commits: Some(false),
             },
         };
         branch.keep = read.keep;
@@ -604,6 +605,7 @@ impl FakeRunForge {
                 changes_requested: Some(false),
                 open_threads: Some(false),
                 checks: None,
+                behind: Some(false),
                 approval_owed: None,
             },
         };
