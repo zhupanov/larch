@@ -21,7 +21,9 @@ pub trait SameGit {
 
     /// In a throwaway shared clone, `before` checked out detached and `base`
     /// merged in with `--no-ff` (hooks, rerere and signing off): the merged
-    /// tree when the merge is clean, `None` on a conflict.
+    /// tree when the merge is clean. A conflict goes to `rows` on its
+    /// conflicted `.md` paths (#9195): the tree it commits when nothing is
+    /// left unmerged, else `None`.
     ///
     /// # Errors
     /// Says why the replay could not run.
@@ -105,7 +107,7 @@ fn change(diff: &[u8]) -> Vec<&[u8]> {
 ///    `\ No newline` lines dropped) are `Changed`: an edit the target also
 ///    made drops out of the head's change;
 /// 4. otherwise `head`'s merge base merged into `before`: `Same` when clean
-///    with `head`'s tree, else `Changed`.
+///    (or merged clean by `rows`) with `head`'s tree, else `Changed`.
 ///
 /// # Errors
 /// Any `git` failure.

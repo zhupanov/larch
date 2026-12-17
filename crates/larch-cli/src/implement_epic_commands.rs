@@ -24,6 +24,7 @@ mod ledger;
 mod locks;
 mod loop_driver;
 mod looping;
+mod merge_target;
 mod operator_answers;
 mod panel_briefs;
 mod record_session;
@@ -45,6 +46,7 @@ mod waitlist;
 mod watching;
 mod work;
 
+pub use merge_target::MergeTargetArgs;
 pub use rows::RowsArgs;
 
 #[cfg(test)]
@@ -296,6 +298,14 @@ pub enum ImplementEpicCommand {
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
     Rows(RowsArgs),
+    /// Merge a PR's current target branch into its branch in the owner's
+    /// clone, for a conflict round after agreement (#9195): never a rebase.
+    ///
+    /// Prints `resolver <git|rows>` and `clean <new head>`, or
+    /// `conflicts <paths>` with the merge left in progress; writes the
+    /// round's `findings-<n>.md` and records a `conflict` note.
+    #[command(name = "merge-target")]
+    MergeTarget(MergeTargetArgs),
     /// Write an operator's rule into the epic's description, quoted, under
     /// `### The operator's rules` (#9160).
     ///
@@ -1341,6 +1351,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
         C::Rows(args) => rows::rows(&args),
+        C::MergeTarget(args) => merge_target::merge_target_verb(&args),
         C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),
