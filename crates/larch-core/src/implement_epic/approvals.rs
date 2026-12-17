@@ -309,14 +309,14 @@ pub struct GitHubBranch {
     /// `None` inside when the branch has no classic protection.
     pub protection: Fact<Option<ClassicProtection>>,
     pub rulesets: Fact<Vec<Ruleset>>,
+    /// The branch has a merge queue, however it is required.
+    pub queue: Fact<bool>,
 }
 
 /// What a GitHub binding read of a PR.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitHubChange {
     pub pr: PrState,
-    /// The forge reports the PR queued through a merge queue.
-    pub queue: bool,
     pub changes_requested: Fact<bool>,
     pub open_threads: Fact<bool>,
     pub checks: Fact<Vec<Check>>,
@@ -509,11 +509,10 @@ fn github_decide(
     }
     let protection = got(branch.protection.as_ref(), "branch protection")?.as_ref();
     let rulesets = got(branch.rulesets.as_ref(), "rulesets")?;
-    if rulesets.iter().any(|ruleset| ruleset.merge_queue)
-        || change.is_some_and(|(change, _)| change.queue)
-    {
+    if rulesets.iter().any(|ruleset| ruleset.merge_queue) {
         return Err(Kept::MergeQueue);
     }
+    flag(branch.queue, "merge queue", Kept::MergeQueue)?;
     if let Some((change, _)) = change {
         github_gates(protection, rulesets, change)?;
         if !*got(change.approval_owed.as_ref(), "approvals")? {

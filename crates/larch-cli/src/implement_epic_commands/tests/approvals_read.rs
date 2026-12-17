@@ -72,6 +72,7 @@ mod approvals_read_tests {
                     ..ClassicProtection::default()
                 })),
                 rulesets: Some(Vec::new()),
+                queue: Some(false),
             }),
         }
     }

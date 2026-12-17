@@ -28,8 +28,8 @@ use larch_core::{
     },
     implement_epic::{
         approvals::{
-            self, GitLabBranch, GitLabChange, MergeStatus, MrRule, PrState, ProjectRule, Protection,
-            RuleKind, branch_matches,
+            self, GitLabBranch, GitLabChange, MergeStatus, MrRule, PrState, ProjectRule,
+            Protection, RuleKind, branch_matches,
         },
         blocks::parts::comment_number,
         ci::{
@@ -1548,9 +1548,8 @@ impl GitLabRunForge<'_> {
                 .await
                 .map_err(|error| failure(&error))
         };
-        let settle = |request: &GitLabMergeRequest| {
-            approval_merge_status(&request.detailed_merge_status)
-        };
+        let settle =
+            |request: &GitLabMergeRequest| approval_merge_status(&request.detailed_merge_status);
         let (mut request, mut merge) = settled_read(self.read_poll, read, settle)
             .await
             .ok_or_else(|| other(format!("{change} could not be read")))?;

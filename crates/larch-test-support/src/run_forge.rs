@@ -586,6 +586,7 @@ impl FakeRunForge {
                 admin: None,
                 protection: Some(None),
                 rulesets: Some(Vec::new()),
+                queue: Some(false),
             },
         };
         branch.keep = read.keep;
@@ -600,7 +601,6 @@ impl FakeRunForge {
             Some(FakeApprovalChange::GitHub(hub)) => hub.clone(),
             _ => GitHubChange {
                 pr: PrState::default(),
-                queue: false,
                 changes_requested: Some(false),
                 open_threads: Some(false),
                 checks: None,
@@ -610,7 +610,9 @@ impl FakeRunForge {
         let checks = Self::next_snapshot(&mut state, &format!("{}@{}", read.project, pr.head));
         drop(state);
         hub.pr = pr.state;
-        hub.queue = pr.queue;
+        if pr.queue {
+            branch.queue = Some(true);
+        }
         hub.approval_owed = read.owed;
         hub.checks = Some(checks.unwrap_or_default());
         approvals::github(&branch, Some((&hub, &pr.head)))

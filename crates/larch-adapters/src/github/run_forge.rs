@@ -907,6 +907,22 @@ pub fn pr_merge_status(value: &Value) -> Option<MergeStatus> {
     }
 }
 
+/// Whether a branch has a merge queue, from a GraphQL answer to
+/// `repository { mergeQueue(branch:) }`.
+///
+/// # Errors
+/// An answer that names no repository or says nothing of the queue.
+pub fn branch_queue(data: &Value) -> Result<bool, Failure> {
+    match data.pointer("/repository/mergeQueue") {
+        Some(Value::Null) => Ok(false),
+        Some(queue) if queue.is_object() => Ok(true),
+        _ => Err(failure(
+            FailureKind::Other,
+            "the answer says nothing of a merge queue",
+        )),
+    }
+}
+
 /// A PR's review decision and whether a review thread is open, from its
 /// GraphQL answer: `None` for the threads when none of the first 100 is open
 /// and more are listed.
@@ -1717,6 +1733,18 @@ impl GitHubRunForge<'_> {
         })
     }
 
+    /// Whether `branch` has a merge queue, required through a ruleset or
+    /// classic branch protection alike.
+    async fn queue_of(
+        &self,
+        repository: &GitHubRepositoryRef,
+        branch: &str,
+    ) -> Result<bool, Failure> {
+        let query = "query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){mergeQueue(branch:$b){id}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "b": branch});
+        branch_queue(&self.graphql(query, variables).await?)
+    }
+
     /// What the base branch `branch` of `project` holds for a lift.
     async fn approval_branch(&self, project: &str, branch: &str) -> Result<GitHubBranch, Failure> {
         let repository = repository(project)?;
@@ -1738,12 +1766,14 @@ impl GitHubRunForge<'_> {
         })
         .await;
         let rulesets = tried(self.read_poll, || self.rulesets_of(&repository, branch)).await;
+        let queue = tried(self.read_poll, || self.queue_of(&repository, branch)).await;
         Ok(GitHubBranch {
             branch: branch.to_owned(),
             keep,
             admin,
             protection,
             rulesets,
+            queue,
         })
     }
 
@@ -1802,7 +1832,6 @@ impl GitHubRunForge<'_> {
                 head: pull.head.clone(),
                 merge,
             },
-            queue: pull.queue,
             changes_requested: reviews
                 .as_ref()
                 .map(|(decision, _)| decision.as_deref() == Some("CHANGES_REQUESTED")),
@@ -2501,9 +2530,10 @@ impl GitHubRunForge<'_> {
     }
 
     /// What `target` owes before it may merge (#9197): the keep file, the
-    /// run's account's role, classic branch protection and the rulesets of
-    /// the PR's own base branch, and for a PR its state, review decision,
-    /// threads, required checks at the head, and [`Self::approval_owed`].
+    /// run's account's role, classic branch protection, the rulesets and
+    /// the merge queue of the PR's own base branch, and for a PR its state,
+    /// merge status, review decision, threads, required checks at the head,
+    /// and [`Self::approval_owed`].
     async fn approval_requirement(
         &self,
         target: ApprovalTarget<'_>,

@@ -97,6 +97,7 @@ mod land_check_tests {
                     ..ClassicProtection::default()
                 })),
                 rulesets: Some(Vec::new()),
+                queue: Some(false),
             }),
         };
         let mut state = world.forge.state();

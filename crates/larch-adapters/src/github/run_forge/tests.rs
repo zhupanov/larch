@@ -2116,9 +2116,9 @@ mod github_run_forge_tests {
     const APPROVAL_HEAD: &str = "1111111111111111111111111111111111111111";
 
     /// The PR `o/r#7` at [`APPROVAL_HEAD`] on `base`, owing a review, with
-    /// no open thread: its REST and GraphQL answers.
+    /// no open thread and no merge queue: its REST and GraphQL answers.
     fn approval_pull(base: &str) -> Vec<(&'static str, &'static str, u16, Value)> {
-        let graphql = json!({"data": {"repository": {"pullRequest": {
+        let graphql = json!({"data": {"repository": {"mergeQueue": null, "pullRequest": {
             "reviewDecision": "REVIEW_REQUIRED", "isMergeQueueEnabled": false,
             "reviewThreads": {"pageInfo": {"hasNextPage": false}, "nodes": [{"isResolved": true}]}
         }}}});
@@ -2133,6 +2133,7 @@ mod github_run_forge_tests {
                     "base": {"ref": base}, "mergeable_state": "blocked"
                 }),
             ),
+            ("POST", "/graphql", 200, graphql.clone()),
             ("POST", "/graphql", 200, graphql.clone()),
             ("POST", "/graphql", 200, graphql.clone()),
             ("POST", "/graphql", 200, graphql),
@@ -2217,7 +2218,7 @@ mod github_run_forge_tests {
         ]);
         // The review decision is of `feat`'s rules: none owed there.
         for answer in answers.iter_mut().filter(|answer| answer.1 == "/graphql") {
-            answer.3 = json!({"data": {"repository": {"pullRequest": {"reviewDecision": null,
+            answer.3 = json!({"data": {"repository": {"mergeQueue": null, "pullRequest": {"reviewDecision": null,
                 "isMergeQueueEnabled": false,
                 "reviewThreads": {"pageInfo": {"hasNextPage": false}, "nodes": []}}}}});
         }
@@ -2365,6 +2366,92 @@ mod github_run_forge_tests {
                 "{state}"
             );
         }
+    }
+
+    #[test]
+    fn a_merge_queue_is_read_from_the_base_branch_and_never_guessed() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(branch_queue_reads());
+    }
+
+    /// `main`'s answers: no keep file, protection owing one review, no
+    /// ruleset.
+    fn plain_main() -> [(&'static str, &'static str, u16, Value); 3] {
+        [
+            no_keep("/repos/o/r/git/trees/main"),
+            (
+                "GET",
+                "/repos/o/r/branches/main/protection",
+                200,
+                json!({
+                    "enforce_admins": {"enabled": false},
+                    "required_pull_request_reviews": {"required_approving_review_count": 1}
+                }),
+            ),
+            ("GET", "/repos/o/r/rules/branches/main", 200, json!([])),
+        ]
+    }
+
+    async fn branch_queue_reads() {
+        // The queue's GraphQL read fails every try: never "no queue".
+        let mut answers: Vec<_> = approval_pull("main")
+            .into_iter()
+            .filter(|answer| answer.1 != "/graphql")
+            .collect();
+        let good = approval_pull("main")
+            .into_iter()
+            .find(|answer| answer.1 == "/graphql")
+            .expect("graphql");
+        answers.push(good.clone());
+        for _ in 0..approvals::TRIES {
+            answers.push(("POST", "/graphql", 502, json!({"message": "Bad Gateway"})));
+        }
+        answers.extend([good.clone(), good.clone()]);
+        answers.extend(plain_main());
+        let (line, _) = requirement_of(answers).await;
+        assert_eq!(line, "kept unreadable: merge queue");
+        // Classic protection's "Require merge queue" shows only as the
+        // branch's queue; a branch read with no PR looks for it too.
+        let queued = json!({"data": {"repository": {"mergeQueue": {"id": "MQ_1"}}}});
+        let mut answers = vec![
+            ("GET", "/user", 200, json!({"id": 5, "login": "run-bot"})),
+            (
+                "GET",
+                "/repos/o/r/collaborators/run-bot/permission",
+                200,
+                json!({"permission": "admin", "role_name": "admin"}),
+            ),
+            ("POST", "/graphql", 200, queued),
+        ];
+        answers.extend(plain_main());
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(answers);
+        let mut forge = GitHubRunForge::new(&service, &cancellation);
+        forge.read_poll = Duration::ZERO;
+        let target = ApprovalTarget::Branch {
+            project: "o/r",
+            branch: "main",
+        };
+        let line = forge
+            .approval_requirement(target)
+            .await
+            .expect("read")
+            .to_string();
+        assert_eq!(line, "kept merge queue required");
+        assert!(
+            log.lock()
+                .expect("log")
+                .iter()
+                .any(|line| line.contains("mergeQueue(branch:$b)")
+                    && line.contains("\"b\":\"main\"")),
+            "the base branch's queue is read"
+        );
+        assert_eq!(
+            branch_queue(&json!({"repository": {"mergeQueue": null}})),
+            Ok(false)
+        );
+        assert!(branch_queue(&json!({"repository": {}})).is_err());
     }
 
     #[test]

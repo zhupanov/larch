@@ -96,13 +96,13 @@ mod approvals_tests {
                 ..ClassicProtection::default()
             })),
             rulesets: Some(Vec::new()),
+            queue: Some(false),
         }
     }
 
     fn gh_change() -> GitHubChange {
         GitHubChange {
             pr: pr(),
-            queue: false,
             changes_requested: Some(false),
             open_threads: Some(false),
             checks: Some(Vec::new()),
@@ -342,7 +342,10 @@ mod approvals_tests {
             change.pr.merge = None;
             assert_eq!(gl(&branch, &change), "kept unreadable: merge status");
             change.pr.merge = Some(MergeStatus::Other("merge_request_blocked".to_owned()));
-            assert_eq!(gl(&branch, &change), "kept merge status merge_request_blocked");
+            assert_eq!(
+                gl(&branch, &change),
+                "kept merge status merge_request_blocked"
+            );
             change.pr.merge = Some(MergeStatus::Conflict);
             assert_eq!(gl(&branch, &change), "kept conflict");
             change.pr.merge = Some(MergeStatus::Behind);
@@ -362,7 +365,9 @@ mod approvals_tests {
         let read = || {
             let index = calls.get();
             calls.set(index + 1);
-            std::future::ready(Ok::<_, ()>(answers.get(index).copied().unwrap_or("unknown")))
+            std::future::ready(Ok::<_, ()>(
+                answers.get(index).copied().unwrap_or("unknown"),
+            ))
         };
         let settle = |answer: &&str| (*answer != "unknown").then(|| answer.to_uppercase());
         let found = block_on(settled(read, || std::future::ready(()), settle));
@@ -459,6 +464,19 @@ mod approvals_tests {
         queue.merge_queue = true;
         branch.rulesets = Some(vec![queue]);
         assert_eq!(gh(&branch, &gh_change()), "kept merge queue required");
+        branch.rulesets = Some(Vec::new());
+        branch.queue = Some(true);
+        assert_eq!(gh(&branch, &gh_change()), "kept merge queue required");
+        assert_eq!(
+            github(&branch, None).to_string(),
+            "kept merge queue required"
+        );
+        branch.queue = None;
+        assert_eq!(gh(&branch, &gh_change()), "kept unreadable: merge queue");
+        assert_eq!(
+            github(&branch, None).to_string(),
+            "kept unreadable: merge queue"
+        );
     }
 
     #[test]
