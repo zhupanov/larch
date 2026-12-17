@@ -250,9 +250,9 @@ fn fix_line(line: &str) -> bool {
 /// The lines of a paragraph, each with whether it is on a Fix line and
 /// whether it starts one ([`fix_line`]), with every rebase that is only named
 /// left out (#9370): the bare word `rebase` as `the <word> rebase`
-/// ([`named_noun`]) and a code span that only names it ([`named_span`]). Neither is left out when its sentence holds an asking
-/// word ([`asked`]). On a Fix line only a span of `<placeholders>` after
-/// `that` is left out.
+/// ([`named_noun`]) and a code span that only names it ([`named_span`]).
+/// Neither is left out when its sentence holds an asking word ([`asked`]). On
+/// a Fix line only a span of `<placeholders>` after `that` is left out.
 fn named_rebases(lines: &[(String, bool, bool)]) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut on_line = Vec::new();
