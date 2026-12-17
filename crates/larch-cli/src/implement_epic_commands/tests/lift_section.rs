@@ -1,14 +1,19 @@
 //! `lift-section` (#9201) on both fake forges: nothing for `none`, the
 //! one-line note for `kept`, the section with each forge's sentence for
-//! `lift`, and exit 1 with nothing printed when a read fails.
+//! `lift`, and exit 1 with nothing printed when a read fails. Also
+//! `found`'s copy of the section under protocol 2, and none under protocol 1
+//! or on a comment.
 #[cfg(test)]
 mod lift_section_tests {
-    use super::super::{World, lines, names};
-    use crate::implement_epic_commands::{LiftSectionArgs, approvals::lift_section};
+    use super::super::{World, block_on, lines, names};
+    use crate::implement_epic_commands::{
+        FoundArgs, LiftSectionArgs, approvals::lift_section, finding::lift_body, steps,
+    };
     use larch_core::implement_epic::{
         approvals::{GitHubBranch, GitLabBranch, KEEP_FILE, ProjectRule, RuleKind},
-        forge::{AccessTier, ForgeKind},
-        lift::{LIFT_MARKER, forge_sentence},
+        forge::{AccessTier, Account, ForgeKind},
+        lift::{LIFT_MARKER, filed_by, forge_sentence},
+        table::{StateTable, Step, StepKind},
     };
     use larch_test_support::{FakeApprovalBranch, run_account};
 
@@ -139,6 +144,162 @@ mod lift_section_tests {
             let (_world, _) = world(kind, 1);
             let refused = read("nobody/missing").expect_err("refused");
             assert!(refused.contains("can't read nobody/missing"), "{refused}");
+        }
+    }
+
+    /// The world of `world(kind, required)` run under `protocol`, with a
+    /// step `s1` whose child `lib#2` carries a section by `author`.
+    fn found_world(kind: ForgeKind, required: u32, protocol: u8, author: AccessTier) -> World {
+        let (world, lib) = world(kind, required);
+        let n = names(kind);
+        world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+        let child = format!("{lib}#2");
+        let marker = filed_by("issue", "run-1", "1").expect("marker");
+        world.forge.add_issue(
+            &child,
+            "Leaf",
+            &format!("A leaf.\n\n{LIFT_MARKER}\n{marker}\n"),
+        );
+        let mut state = world.forge.state();
+        let issue = state.issues.get_mut(&child).expect("child");
+        issue.parent = Some(n.epic.to_owned());
+        issue.author = Some(Account {
+            id: "id-ann".to_owned(),
+            login: "ann".to_owned(),
+        });
+        state
+            .tiers
+            .entry(lib.to_owned())
+            .or_default()
+            .insert("ann".to_owned(), author);
+        drop(state);
+        world
+            .run
+            .write("protocol", &format!("{protocol}\n"))
+            .expect("protocol");
+        world
+            .run
+            .save_table(&StateTable::new(vec![Step::new(
+                "s1",
+                StepKind::Issue,
+                Some(&child),
+            )]))
+            .expect("table");
+        world
+    }
+
+    fn bug(world: &World, kind: ForgeKind, protocol: u8) -> FoundArgs {
+        let body = world.run.dir.join("found-body.md");
+        std::fs::write(&body, "Found.\n").expect("body");
+        FoundArgs {
+            run: world.run.dir.clone(),
+            kind: "bug".to_owned(),
+            step: "s1".to_owned(),
+            project: names(kind).lib.to_owned(),
+            title: "A leak".to_owned(),
+            body_file: body,
+            against: (protocol == 2).then(|| "s1".to_owned()),
+            ..FoundArgs::default()
+        }
+    }
+
+    /// The body of the issue `found` filed or commented on.
+    fn filed_body(world: &World, kind: ForgeKind, protocol: u8) -> (String, String) {
+        let printed = lines(steps::found(&bug(world, kind, protocol)));
+        // Protocol 2 prints `filed|commented <issue> <url>` first; protocol
+        // 1 prints `found <kind> <issue> <name>` last.
+        let (what, issue) = if protocol == 2 {
+            let mut words = printed[0].split_whitespace();
+            (words.next(), words.next())
+        } else {
+            let mut words = printed.last().expect("line").split_whitespace();
+            (Some("filed"), words.nth(2))
+        };
+        let (what, issue) = (
+            what.expect("what").to_owned(),
+            issue.expect("issue").to_owned(),
+        );
+        let body = if what == "commented" {
+            world.forge.state().issues[&issue]
+                .comments
+                .last()
+                .expect("comment")
+                .body
+                .clone()
+        } else {
+            world.forge.state().issues[&issue].body.clone()
+        };
+        (what, body)
+    }
+
+    fn note(world: &World, kind: ForgeKind) -> Option<String> {
+        let n = names(kind);
+        block_on(lift_body(&*world.forge, n.epic, "s1", n.lib, "Found.\n")).1
+    }
+
+    #[test]
+    fn found_copies_an_honoured_siblings_section() {
+        for kind in KINDS {
+            let world = found_world(kind, 1, 2, AccessTier::Maintain);
+            let (what, body) = filed_body(&world, kind, 2);
+            assert_eq!(what, "filed", "{kind:?}");
+            assert!(
+                body.starts_with("Found.\n\n## Merging without an approval\n"),
+                "{body}"
+            );
+            assert!(
+                body.ends_with(&format!(
+                    "{LIFT_MARKER}\n<!-- larch:filed-by implement-epic {} s1 -->\n",
+                    names(kind).epic
+                )),
+                "{body}"
+            );
+            assert_eq!(note(&world, kind), None);
+        }
+    }
+
+    #[test]
+    fn found_files_as_given_without_an_honoured_sibling_or_a_lift() {
+        for kind in KINDS {
+            let world = found_world(kind, 1, 2, AccessTier::Write);
+            assert_eq!(filed_body(&world, kind, 2).1, "Found.\n", "{kind:?}");
+            assert!(
+                note(&world, kind).is_some_and(|line| line.contains("carries an honoured")),
+                "{kind:?}"
+            );
+            let world = found_world(kind, 0, 2, AccessTier::Maintain);
+            assert_eq!(filed_body(&world, kind, 2).1, "Found.\n", "{kind:?}");
+            assert_eq!(note(&world, kind), None);
+            let n = names(kind);
+            let failed = block_on(lift_body(
+                &*world.forge,
+                n.epic,
+                "s1",
+                "nobody/missing",
+                "B\n",
+            ));
+            assert_eq!(failed.0, "B\n");
+            assert!(
+                failed
+                    .1
+                    .is_some_and(|line| line.contains("can't read nobody/missing")),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn found_adds_no_section_to_a_comment_or_under_protocol_one() {
+        for kind in KINDS {
+            let world = found_world(kind, 1, 2, AccessTier::Maintain);
+            world
+                .forge
+                .add_issue(&format!("{}#9", names(kind).lib), "A leak", "Open.\n");
+            let (what, body) = filed_body(&world, kind, 2);
+            assert_eq!((what.as_str(), body.as_str()), ("commented", "Found.\n"));
+            let world = found_world(kind, 1, 1, AccessTier::Maintain);
+            let (what, body) = filed_body(&world, kind, 1);
+            assert_eq!((what.as_str(), body.as_str()), ("filed", "Found.\n"));
         }
     }
 }
