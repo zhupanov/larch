@@ -66,6 +66,44 @@ mod landing_rules_tests {
     }
 
     #[test]
+    fn protocol_1_prints_review_required_for_an_owed_approval_and_lifts_nothing() {
+        let (world, pr) = agreed(ForgeKind::GitLab, "owed");
+        let project = pr.split('!').next().expect("project").to_owned();
+        {
+            let mut state = world.forge.state();
+            state.owed.insert(pr.clone(), true);
+            state.lift_projects.insert(
+                project,
+                larch_test_support::FakeLiftProject {
+                    host: "forge.test".to_owned(),
+                    id: 42,
+                    settings: vec![larch_core::implement_epic::forge::ApprovalSetting {
+                        name: "rule Security".to_owned(),
+                        value: "2".to_owned(),
+                        lifted: "0".to_owned(),
+                        rest: String::new(),
+                        branches: Vec::new(),
+                        mr_rule: false,
+                        satisfied: false,
+                    }],
+                    ..larch_test_support::FakeLiftProject::default()
+                },
+            );
+        }
+        assert_eq!(
+            landed(&world).last().map(String::as_str),
+            Some(format!("review-required {pr} not_approved").as_str())
+        );
+        let calls = world.forge.state().calls.clone();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.starts_with("write approval") || call.starts_with("save title")),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
     fn every_review_kind_prints_todays_reason() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             for (review, why) in [
