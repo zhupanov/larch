@@ -427,6 +427,46 @@ mod merge_target_tests {
         }
     }
 
+    /// Acceptance 10: a resolution whose no-context change matches the
+    /// agreed one reaches the replay. A replay conflict in no `.md` path,
+    /// and one in a `.md` path that `rows` leaves, are each `changed`.
+    #[test]
+    fn a_replay_conflict_rows_cannot_resolve_is_changed() {
+        let cases: [(&str, &str, &str, &str, &str); 2] = [
+            (
+                "src/a.rs",
+                "fn a() { 1 }\n// one\n",
+                "fn a() {}\n// two\n",
+                "fn a() { 1 }\n// two\n",
+                "a source conflict",
+            ),
+            (
+                "docs/t.md",
+                &TABLE.replacen("# T\n", "# Title\n", 1),
+                &TABLE.replacen("\n\n", "\nintro\n", 1),
+                &TABLE.replacen("# T\n\n", "# Title\nintro\n", 1),
+                "a markdown conflict that is not rows",
+            ),
+        ];
+        for (path, ours, theirs, resolved, what) in cases {
+            let repos = repos(Shape::default(), &[(path, ours)], &[(path, theirs)]);
+            let clone = repos.clone();
+            assert!(
+                !git_ok(&clone, &["merge", "--no-ff", "--no-edit", &repos.tip]),
+                "{what}: the merge conflicts"
+            );
+            fs::write(clone.join(path), resolved).expect("resolve");
+            git(&clone, &["add", path]);
+            git(&clone, &["commit", "-q", "--no-edit"]);
+            let head = git(&clone, &["rev-parse", "HEAD"]);
+            assert_eq!(
+                same(&repos, &repos.tip, &repos.feature, &head),
+                "changed",
+                "{what}"
+            );
+        }
+    }
+
     /// Acceptance 4: a stacked upper PR merges the lower PR's branch, not
     /// the default branch.
     #[test]
