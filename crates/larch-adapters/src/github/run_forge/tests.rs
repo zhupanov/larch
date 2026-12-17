@@ -534,6 +534,14 @@ mod github_run_forge_tests {
                             "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
                         }).to_string())
                     }
+                    ("GET", "/repos/o/r/pulls/11" | "/repos/o/r/pulls/12") => {
+                        let merged = path.ends_with("/11");
+                        (200, json!({
+                            "state": "closed", "merged": merged, "merge_commit_sha": "m11",
+                            "head": {"sha": "nocompare", "ref": "b", "repo": null},
+                            "base": {"ref": "gone"}, "draft": false, "html_url": "u", "mergeable_state": "unknown"
+                        }).to_string())
+                    }
                     ("GET", "/repos/o/r/compare/main...noby") => (200, json!({
                         "merge_base_commit": {"sha": "base123"}, "files": []
                     }).to_string()),
@@ -666,12 +674,21 @@ mod github_run_forge_tests {
         );
     }
 
-    /// A compare that fails, or says nothing of `behind_by`, fails the read:
-    /// a stale base is never guessed fresh.
+    /// For an open PR, a compare that fails, or says nothing of `behind_by`,
+    /// fails the read: a stale base is never guessed fresh. A merged or
+    /// closed PR whose base branch is gone (its compare 404s) still reads.
     async fn unread_compares(forge: &GitHubRunForge<'_>) {
         for unread in ["o/r#9", "o/r#10"] {
             assert!(forge.read_change(unread).await.is_err(), "{unread}");
         }
+        let merged = forge.read_change("o/r#11").await.expect("merged");
+        assert_eq!(merged.state, ChangeState::Merged);
+        assert_eq!(merged.merge_commit.as_deref(), Some("m11"));
+        assert!(!merged.stale_base, "not behind");
+        assert_eq!(merged.merge_base, None, "no merge base");
+        let closed = forge.read_change("o/r#12").await.expect("closed");
+        assert_eq!(closed.state, ChangeState::Closed);
+        assert_eq!(closed.merge_commit, None);
     }
 
     /// A flag the method contradicts is refused before any call; the other

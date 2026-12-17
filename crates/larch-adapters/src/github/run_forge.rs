@@ -1299,21 +1299,28 @@ impl<'a> GitHubRunForge<'a> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        // A failed compare fails the call, as does one that says nothing of
-        // how far behind the head is: a stale base is never guessed fresh.
-        let compare = self
-            .get(&route(&repository, &format!("compare/{base}...{head}")))
-            .await?;
-        let behind = compare
-            .get("behind_by")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| failure(FailureKind::Other, "the compare names no behind_by"))?
-            > 0;
-        // The compare is of `head` itself, so its merge base is that head's.
-        let merge_base = compare
-            .pointer("/merge_base_commit/sha")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        // For an open PR, a failed compare fails the call, as does one that
+        // says nothing of how far behind the head is: a stale base is never
+        // guessed fresh. A merged or closed PR is not compared: its base
+        // branch may be gone, and being behind matters only while it is open.
+        let (behind, merge_base) = if state == ChangeState::Open {
+            let compare = self
+                .get(&route(&repository, &format!("compare/{base}...{head}")))
+                .await?;
+            let behind = compare
+                .get("behind_by")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| failure(FailureKind::Other, "the compare names no behind_by"))?
+                > 0;
+            // The compare is of `head` itself, so its merge base is that head's.
+            let merge_base = compare
+                .pointer("/merge_base_commit/sha")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            (behind, merge_base)
+        } else {
+            (false, None)
+        };
         let merge_base_head = merge_base.as_ref().map(|_| head.clone());
         let mergeable = mergeability(
             &text(&value, "mergeable_state"),
