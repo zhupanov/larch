@@ -7,7 +7,10 @@ mod handback_v2_tests {
         FakeWorkspace, World, block_on, lines, names, v58_fixtures::v58_fixture_tests,
     };
     use crate::implement_epic_commands::{
-        BriefArgs, Outcome, Run, StepOnlyArgs, checkpoint::start_run, landing::land, steps,
+        BriefArgs, Outcome, Run, StepOnlyArgs,
+        checkpoint::start_run,
+        landing::{land, record_landing},
+        steps,
     };
     use larch_core::implement_epic::{
         forge::{ChangeState, ForgeKind},
@@ -358,6 +361,48 @@ mod handback_v2_tests {
         for kind in KINDS {
             next_escalations_and_heads(kind);
             counts_and_agreement(kind);
+        }
+    }
+
+    /// #9195 acceptance 7: every red after agreement is counted once. The
+    /// owner's own landing writes no table, so its red is the hand-back's
+    /// `red_after` 1; a red the session agent's landing found is
+    /// land-record's 1, the next owner's hand-back says 0, and the state
+    /// ends with 1.
+    #[test]
+    fn a_red_after_agreement_is_counted_once() {
+        for kind in KINDS {
+            let owner = form(
+                kind,
+                "s3",
+                "more",
+                &[
+                    ("next", "round 3 fix (start at finding 2)"),
+                    ("blocking", "-"),
+                    ("red_after", "1"),
+                ],
+            );
+            let first = world(kind);
+            assert_eq!(lines(record(&first, "s3", &owner)), ["next more"]);
+            assert_eq!(row(&first, "s3").red_after, 1);
+            drop(first);
+
+            let world = world(kind);
+            let mut table = world.run.table().expect("table");
+            let step = table.get_mut("s3").expect("s3");
+            step.state = StepState::Agreed;
+            step.head = vec![HEAD.to_owned()];
+            world.run.save_table(&table).expect("table");
+            let pr = pr(kind, 50);
+            world.forge.add_change(&pr, "feature", HEAD);
+            let red = format!(
+                "failed test-1 ci/test failure https://ci/1\nhead {pr} {HEAD} -\nred {pr} failed https://ci"
+            );
+            block_on(record_landing(world.dyn_forge(), &world.run, "s3", &red))
+                .expect("land-record");
+            assert_eq!(row(&world, "s3").red_after, 1, "land-record counts it");
+            assert_eq!(lines(record(&world, "s3", &more(kind))), ["next more"]);
+            assert_eq!(row(&world, "s3").red_after, 1, "never again by the owner");
         }
     }
 

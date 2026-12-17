@@ -66,6 +66,7 @@ pub mod checks;
 pub mod chore;
 pub mod ci;
 pub mod clone;
+pub mod conflict_round;
 pub mod continuation;
 pub mod cost;
 pub mod cost_table;

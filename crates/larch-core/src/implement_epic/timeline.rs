@@ -78,6 +78,7 @@ pub enum Text {
     Findings(FindingsNote),
     Panel(PanelNote),
     Checked(CheckedNote),
+    Conflict(super::conflict_round::ConflictNote),
 }
 
 fn read<T: Form>(claim: &str, text: &str, wrap: fn(T) -> Text) -> Result<Option<Text>, String> {
@@ -87,7 +88,7 @@ fn read<T: Form>(claim: &str, text: &str, wrap: fn(T) -> Text) -> Result<Option<
 }
 
 /// The note prefixes that claim a fixed form.
-pub const NOTE_PREFIXES: [&str; 9] = [
+pub const NOTE_PREFIXES: [&str; 10] = [
     "pushed ",
     "ran ",
     "context ",
@@ -97,6 +98,7 @@ pub const NOTE_PREFIXES: [&str; 9] = [
     "findings ",
     "panel ",
     "checked ",
+    "conflict ",
 ];
 
 /// Parse a `(phase, text)` pair by protocol 2's rules: the typed value of a
@@ -142,6 +144,7 @@ fn parse_note(text: &str) -> Result<Option<Text>, String> {
         "rows: " => read(&claim, text, Text::Rows),
         "findings " => read(&claim, text, Text::Findings),
         "panel " => read(&claim, text, Text::Panel),
+        "conflict " => read(&claim, text, Text::Conflict),
         _ => read(&claim, text, Text::Checked),
     }
 }
