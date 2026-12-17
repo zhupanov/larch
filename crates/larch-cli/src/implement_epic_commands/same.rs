@@ -31,7 +31,8 @@ pub struct SameArgs {
     /// The owner's clone, which holds every commit named.
     #[arg(long)]
     clone: PathBuf,
-    /// The target branch, `origin/<branch>`.
+    /// The target commit `merge-target` merged (its `target:` line), or any
+    /// revision of it.
     #[arg(long)]
     target: String,
     /// The agreed head.
