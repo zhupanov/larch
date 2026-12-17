@@ -35,6 +35,30 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::{collections::BTreeMap, fs, path::Path};
 
+/// Re-read a change until the forge has settled its mergeability, within
+/// the merge-status wait (GitHub reports `unknown` briefly after a push).
+///
+/// # Errors
+/// A forge read that failed.
+pub async fn settled_mergeability(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    pr: &str,
+) -> Result<ChangeRequest, String> {
+    let start = pace.now();
+    loop {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        let waited = u64::try_from(pace.now() - start).unwrap_or(0);
+        if change.mergeable != Mergeability::Pending || waited >= limits::MERGE_STATUS_SECONDS {
+            return Ok(change);
+        }
+        pace.sleep(limits::LOCK_POLL_SECONDS).await;
+    }
+}
+
 /// Settle a change's merge status under protocol 2: read it, read its
 /// approvals while one is owed and none is known to be left, and ask for a
 /// recheck each poll the rule says, until the rule settles it.
@@ -897,27 +921,6 @@ impl Lander<'_> {
         ))))
     }
 
-    /// Re-read a change until the forge has settled its mergeability, within
-    /// the merge-status wait (GitHub reports `unknown` briefly after a push).
-    async fn settled_mergeability(
-        &self,
-        pr: &str,
-    ) -> Result<larch_core::implement_epic::forge::ChangeRequest, String> {
-        let start = self.pace.now();
-        loop {
-            let change = self
-                .forge
-                .read_change(pr)
-                .await
-                .map_err(|error| error.to_string())?;
-            let waited = u64::try_from(self.pace.now() - start).unwrap_or(0);
-            if change.mergeable != Mergeability::Pending || waited >= limits::MERGE_STATUS_SECONDS {
-                return Ok(change);
-            }
-            self.pace.sleep(limits::LOCK_POLL_SECONDS).await;
-        }
-    }
-
     /// Wait for the merge queue's merge, within the CI wait's limit.
     async fn await_queue(&self, attempt: &mut Attempt) -> Result<Next, String> {
         let start = self.pace.now();
@@ -1296,7 +1299,7 @@ impl Lander<'_> {
                 }
                 // CI is green and GitHub still blocks the merge: a ruleset,
                 // code owner, or unresolved conversation wants a person.
-                let after = self.settled_mergeability(&attempt.pr).await?;
+                let after = settled_mergeability(self.forge, self.pace, &attempt.pr).await?;
                 if self.forge.kind() == ForgeKind::GitHub
                     && after.mergeable == Mergeability::Pending
                 {
@@ -1616,6 +1619,23 @@ async fn land_held(
 
 pub fn land_verb(args: &LandArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if args.check {
+        if run.protocol()? != 2 {
+            return Err("--check needs a protocol-2 run; this run is protocol 1".to_owned());
+        }
+        return with_forge(&run.epic(), async |forge, pace| {
+            let lines = super::land_check::land_check(
+                forge,
+                pace,
+                &run,
+                &args.step,
+                &args.prs,
+                &args.heads,
+            )
+            .await?;
+            Ok(Outcome::ok(lines))
+        });
+    }
     let given = (!args.prs.is_empty() || !args.heads.is_empty())
         .then(|| (args.prs.clone(), args.heads.clone()));
     with_forge(&run.epic(), async |forge, pace| {

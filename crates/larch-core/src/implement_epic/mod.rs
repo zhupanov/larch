@@ -10,6 +10,8 @@
 //! * [`scheduler`]: the `next` scheduler (section 7).
 //! * [`handback`]: owner and worker hand-back validation (section 8).
 //! * [`answers`]: protocol 2's answers file and its check (#9182).
+//! * [`approvals`]: what a PR owes before it may merge, decided over what
+//!   the forge read of its base branch (#9197).
 //! * [`brief`]: brief filling and its refusals (sections 3 and 8).
 //! * [`rounds`]: round numbering and round files on the PR (section 4.5).
 //! * [`ci`]: CI on one commit (section 9.1).
@@ -58,6 +60,7 @@
 //! are parsed against fixed grammars, never executed or interpreted.
 
 pub mod answers;
+pub mod approvals;
 pub mod audit;
 pub mod bindings;
 pub mod blocks;

@@ -18,12 +18,16 @@
 
 use larch_core::gitlab::GitLabCiConfigSource;
 use larch_core::implement_epic::{
+    approvals::{
+        self, GitHubBranch, GitHubChange, GitLabBranch, GitLabChange, MergeStatus, PrState,
+    },
     ci::{self, ChangedFile, Check, HeadPipeline},
     forge::{
-        AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-        Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-        MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings, Resolution,
-        RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
+        AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
+        ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
+        Gate, Issue, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
+        Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult,
+        UpdateResult,
     },
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
@@ -147,6 +151,24 @@ pub enum FakeStart {
     Refused(String),
 }
 
+/// A base branch's approval settings (#9197). The keep file is read from
+/// `contents` and the run's account's tier from `tiers`, whatever is set
+/// here.
+#[derive(Clone, Debug)]
+pub enum FakeApprovalBranch {
+    GitLab(GitLabBranch),
+    GitHub(GitHubBranch),
+}
+
+/// A change's own approval facts (#9197). Its state, head, merge status
+/// and queue come from the change, the owed approval from
+/// `owed`, and GitHub's checks from `checks`, whatever is set here.
+#[derive(Clone, Debug)]
+pub enum FakeApprovalChange {
+    GitLab(GitLabChange),
+    GitHub(GitHubChange),
+}
+
 /// The fake's whole state.
 #[derive(Debug, Default)]
 pub struct FakeState {
@@ -180,6 +202,12 @@ pub struct FakeState {
     /// listed owes none. `approval_owed` reads it, and fails as any read
     /// named in `failing` or `fail_times` does.
     pub owed: BTreeMap<String, bool>,
+    /// Approval settings per `project:branch`; a branch not listed has none.
+    /// The read named `approval_policy` failing every try leaves the rules
+    /// (GitLab) or the branch protection (GitHub) unread.
+    pub approval_branches: BTreeMap<String, FakeApprovalBranch>,
+    /// A change's own approval facts; a change not listed has none.
+    pub approval_changes: BTreeMap<String, FakeApprovalChange>,
     /// Source projects per change; absent means the target project.
     pub sources: BTreeMap<String, SourceClone>,
     /// The diff each head makes against its target, by head SHA.
@@ -432,6 +460,172 @@ impl FakeRunForge {
             ));
         }
         Ok(())
+    }
+
+    /// Whether `operation` reads within [`approvals::TRIES`] tries.
+    fn tried(&self, operation: &str) -> bool {
+        (0..approvals::TRIES).any(|_| self.check(operation).is_ok())
+    }
+
+    /// The fake's approval requirement (#9197), decided as the bindings do.
+    fn requirement(&self, target: ApprovalTarget<'_>) -> Result<Requirement, Failure> {
+        let (project, branch, change, methods) = match target {
+            ApprovalTarget::Branch {
+                project,
+                branch,
+                methods,
+            } => (project.to_owned(), branch.to_owned(), None, methods),
+            ApprovalTarget::Change {
+                change,
+                head,
+                methods,
+            } => {
+                let state = self.state();
+                let item = state.changes.get(change).ok_or_else(|| not_found(change))?;
+                let pr = FakePr {
+                    change: change.to_owned(),
+                    head: head.to_owned(),
+                    queue: item.queue,
+                    state: PrState {
+                        open: item.state == ChangeState::Open,
+                        draft: item.draft,
+                        head: item.head.clone(),
+                        merge: merge_status(item),
+                    },
+                };
+                let found = (item.project.clone(), item.base.clone());
+                drop(state);
+                (found.0, found.1, Some(pr), methods)
+            }
+        };
+        let keep = self.tried("approval_keep").then(|| {
+            self.state()
+                .contents
+                .get(&format!("{project}:{branch}:{}", approvals::KEEP_FILE))
+                .map(|bytes| approvals::keep_reason(bytes))
+        });
+        let login = self
+            .state()
+            .account
+            .clone()
+            .unwrap_or_else(run_account)
+            .login;
+        let tier = self
+            .state()
+            .tiers
+            .get(&project)
+            .and_then(|tiers| tiers.get(&login))
+            .copied()
+            .unwrap_or(AccessTier::None);
+        let policy = self.tried("approval_policy");
+        let owed = change.as_ref().and_then(|pr| {
+            self.tried("approval_owed")
+                .then(|| self.state().owed.get(&pr.change).copied().unwrap_or(false))
+        });
+        let read = FakeRead {
+            project,
+            branch,
+            keep,
+            tier,
+            policy,
+            owed,
+            methods: methods.to_vec(),
+        };
+        Ok(if self.kind == ForgeKind::GitLab {
+            self.gitlab_requirement(read, change)
+        } else {
+            self.github_requirement(read, change)
+        })
+    }
+
+    fn gitlab_requirement(&self, read: FakeRead, change: Option<FakePr>) -> Requirement {
+        let key = format!("{}:{}", read.project, read.branch);
+        let state = self.state();
+        let protected = state.branches.get(&key).is_some_and(|item| item.protected);
+        let mut branch = match state.approval_branches.get(&key) {
+            Some(FakeApprovalBranch::GitLab(branch)) => branch.clone(),
+            _ => GitLabBranch {
+                branch: read.branch,
+                keep: None,
+                access: None,
+                protected: Some(protected),
+                rules: Some(Vec::new()),
+                protections: Some(Vec::new()),
+                codeowners: Some(false),
+                approvals_before_merge: Some(0),
+                merge_trains: Some(false),
+            },
+        };
+        branch.keep = read.keep;
+        branch.access = Some(approvals::gitlab_level(read.tier));
+        if !read.policy {
+            branch.rules = None;
+        }
+        let Some(pr) = change else {
+            return approvals::gitlab(&branch, None);
+        };
+        let mut mr = match state.approval_changes.get(&pr.change) {
+            Some(FakeApprovalChange::GitLab(mr)) => mr.clone(),
+            _ => GitLabChange {
+                pr: PrState::default(),
+                overwritten: Some(false),
+                mr_rules: Some(Vec::new()),
+                changes_requested: Some(false),
+                blocking_threads: Some(false),
+                pipeline: Some(None),
+                approval_owed: None,
+            },
+        };
+        drop(state);
+        mr.pr = pr.state;
+        mr.approval_owed = read.owed;
+        approvals::gitlab(&branch, Some((&mr, &pr.head)))
+    }
+
+    fn github_requirement(&self, read: FakeRead, change: Option<FakePr>) -> Requirement {
+        let key = format!("{}:{}", read.project, read.branch);
+        let mut state = self.state();
+        let mut branch = match state.approval_branches.get(&key) {
+            Some(FakeApprovalBranch::GitHub(branch)) => branch.clone(),
+            _ => GitHubBranch {
+                branch: read.branch,
+                keep: None,
+                admin: None,
+                protection: Some(None),
+                rulesets: Some(Vec::new()),
+                queue: Some(false),
+                methods: Vec::new(),
+            },
+        };
+        branch.keep = read.keep;
+        branch.methods = read.methods;
+        branch.admin = Some(read.tier == AccessTier::Admin);
+        if !read.policy {
+            branch.protection = None;
+        }
+        let Some(pr) = change else {
+            return approvals::github(&branch, None);
+        };
+        let mut hub = match state.approval_changes.get(&pr.change) {
+            Some(FakeApprovalChange::GitHub(hub)) => hub.clone(),
+            _ => GitHubChange {
+                pr: PrState::default(),
+                changes_requested: Some(false),
+                open_threads: Some(false),
+                checks: None,
+                behind: Some(false),
+                approval_owed: None,
+            },
+        };
+        let checks = Self::next_snapshot(&mut state, &format!("{}@{}", read.project, pr.head));
+        drop(state);
+        hub.pr = pr.state;
+        if pr.queue {
+            branch.queue = Some(true);
+        }
+        hub.approval_owed = read.owed;
+        hub.checks = Some(checks.unwrap_or_default());
+        approvals::github(&branch, Some((&hub, &pr.head)))
     }
 
     fn log(&self, call: String) {
@@ -808,6 +1002,39 @@ fn rebuild_with_git(old: Option<&[u8]>, new: Option<&[u8]>) -> Result<Vec<u8>, F
         ));
     }
     Ok(rebuilt_patch(&output.stdout).to_vec())
+}
+
+/// A fake change's merge status for the approval requirement: unread
+/// while GitLab is still working it out, else its conflict or staleness.
+const fn merge_status(item: &FakeChange) -> Option<MergeStatus> {
+    if item.checking {
+        return None;
+    }
+    Some(match item.mergeable {
+        Mergeability::Conflict => MergeStatus::Conflict,
+        Mergeability::Behind if !item.stale_base => MergeStatus::Behind,
+        _ => MergeStatus::Clear,
+    })
+}
+
+/// A change the fake's approval requirement reads.
+struct FakePr {
+    change: String,
+    head: String,
+    queue: bool,
+    state: PrState,
+}
+
+/// What the fake's approval requirement reads on both forges.
+struct FakeRead {
+    project: String,
+    branch: String,
+    keep: approvals::Fact<Option<String>>,
+    tier: AccessTier,
+    policy: bool,
+    owed: Option<bool>,
+    /// The merge methods a lift's admin merge could use, as the target gives them.
+    methods: Vec<MergeMethod>,
 }
 
 fn boxed<'a, T: Send + 'a>(result: Result<T, Failure>) -> RunFuture<'a, T> {
@@ -1537,6 +1764,13 @@ impl RunForge for FakeRunForge {
             return boxed(Err(failure));
         }
         boxed(Ok(self.state().owed.get(change).copied().unwrap_or(false)))
+    }
+
+    fn approval_requirement<'a>(
+        &'a self,
+        target: ApprovalTarget<'a>,
+    ) -> RunFuture<'a, Requirement> {
+        boxed(self.requirement(target))
     }
 
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone> {

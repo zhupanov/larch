@@ -1016,4 +1016,396 @@ mod gitlab_run_forge_tests {
             .count();
         assert_eq!(lists, 1, "a followed pipeline is read by its id alone");
     }
+
+    const APPROVAL_HEAD: &str = "2222222222222222222222222222222222222222";
+
+    /// One GitLab project's approval settings and MR `g/p!12` at
+    /// [`APPROVAL_HEAD`], as the stub answers them.
+    #[derive(Clone)]
+    struct ApprovalCase {
+        base: &'static str,
+        rules: Value,
+        trains: bool,
+        approvals_left: u64,
+        /// The MR's status before a recheck, and after it.
+        status: (&'static str, &'static str),
+        /// `approval_rules` answers 403 to every read.
+        rules_fail: bool,
+        /// The MR's GraphQL mergeability checks; `Null` fails the read.
+        checks: Value,
+    }
+
+    fn approval_case(base: &'static str, rules: Value) -> ApprovalCase {
+        ApprovalCase {
+            base,
+            rules,
+            trains: false,
+            approvals_left: 1,
+            status: ("not_approved", "not_approved"),
+            rules_fail: false,
+            checks: checks_with("SUCCESS", "INACTIVE"),
+        }
+    }
+
+    /// GitLab's mergeability checks of an MR owing an approval, with the
+    /// conflict check's status `conflict` and the rebase check's `rebase`.
+    fn checks_with(conflict: &str, rebase: &str) -> Value {
+        serde_json::json!([
+            {"identifier": "NOT_APPROVED", "status": "FAILED"},
+            {"identifier": "SECURITY_POLICY_VIOLATIONS", "status": "INACTIVE"},
+            {"identifier": "NEED_REBASE", "status": rebase},
+            {"identifier": "CONFLICT", "status": conflict}
+        ])
+    }
+
+    fn approval_answer(
+        case: &ApprovalCase,
+        request: &larch_test_support::StubRequest,
+    ) -> larch_test_support::HttpResponse {
+        use serde_json::json;
+        let answer = json_answer;
+        let (path, query) = request
+            .path
+            .split_once('?')
+            .unwrap_or((request.path.as_str(), ""));
+        if path == "/api/v4/user" {
+            return answer(200, &json!({"id": 5, "username": "run-bot"}));
+        }
+        if path == "/api/graphql" {
+            if case.checks.is_null() {
+                return answer(502, &json!({"message": "502 Bad Gateway"}));
+            }
+            return answer(
+                200,
+                &json!({"data": {"project": {"mergeRequest": {"mergeabilityChecks": case.checks}}}}),
+            );
+        }
+        let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
+        let status = if query.contains("with_merge_status_recheck=true") {
+            case.status.1
+        } else {
+            case.status.0
+        };
+        match rest {
+            "" => answer(
+                200,
+                &json!({"id": 42, "path_with_namespace": "g/p",
+                "merge_method": "merge", "merge_trains_enabled": case.trains,
+                "approvals_before_merge": 0, "only_allow_merge_if_pipeline_succeeds": false}),
+            ),
+            "/merge_requests/12" => answer(
+                200,
+                &json!({"id": 1012, "iid": 12,
+                "project_id": 42, "title": "T", "state": "opened", "draft": false,
+                "source_branch": "b", "target_branch": case.base, "sha": APPROVAL_HEAD,
+                "detailed_merge_status": status, "web_url": "u",
+                "blocking_discussions_resolved": true, "head_pipeline": null}),
+            ),
+            "/merge_requests/12/approvals" => answer(
+                200,
+                &json!({
+                "approvals_left": case.approvals_left, "approved": case.approvals_left == 0}),
+            ),
+            "/merge_requests/12/approval_state" => answer(
+                200,
+                &json!({"approval_rules_overwritten": false, "rules": []}),
+            ),
+            "/merge_requests/12/reviewers" => answer(200, &json!([])),
+            "/members/all/5" => answer(
+                200,
+                &json!({"id": 5, "username": "run-bot", "access_level": 40}),
+            ),
+            "/protected_branches" => answer(200, &json!([{"name": "main"}])),
+            "/approval_rules" if case.rules_fail => {
+                answer(403, &json!({"message": "403 Forbidden"}))
+            }
+            "/approval_rules" => answer(200, &case.rules),
+            _ => answer(404, &json!({"message": "404 Not found"})),
+        }
+    }
+
+    async fn gitlab_requirement(case: ApprovalCase) -> (String, Vec<String>) {
+        let stub = larch_test_support::IssueServiceStub::start_with_handler(move |request| {
+            approval_answer(&case, request)
+        })
+        .expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let mut forge =
+            GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        forge.read_poll = Duration::ZERO;
+        let target = ApprovalTarget::Change {
+            change: "g/p!12",
+            head: APPROVAL_HEAD,
+            methods: &[],
+        };
+        let line = forge
+            .approval_requirement(target)
+            .await
+            .expect("read")
+            .to_string();
+        let requests = stub.finish().expect("stub");
+        (
+            line,
+            requests.into_iter().map(|request| request.path).collect(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_stacked_mr_reads_its_own_target_branch() {
+        use serde_json::json;
+        let main_only = json!([{"name": "r", "rule_type": "regular", "approvals_required": 1,
+            "protected_branches": [{"name": "main"}]}]);
+        let mut case = approval_case("feat", main_only);
+        case.approvals_left = 0;
+        case.status = ("mergeable", "mergeable");
+        let (line, paths) = gitlab_requirement(case).await;
+        assert_eq!(line, "none");
+        assert!(
+            paths
+                .iter()
+                .filter(|path| path.contains("/repository/files/"))
+                .all(|path| path.ends_with("ref=feat")),
+            "only the MR's own target branch is read: {paths:?}"
+        );
+        let every_branch = json!([{"name": "r", "rule_type": "regular", "approvals_required": 1,
+            "protected_branches": []}]);
+        let (line, _) = gitlab_requirement(approval_case("feat", every_branch)).await;
+        assert_eq!(line, "lift rule r (1)");
+    }
+
+    #[tokio::test]
+    async fn a_required_merge_train_keeps_the_mr() {
+        use serde_json::json;
+        let rule = json!([{"name": "r", "rule_type": "regular", "approvals_required": 1}]);
+        let mut case = approval_case("main", rule);
+        case.trains = true;
+        let (line, _) = gitlab_requirement(case).await;
+        assert_eq!(line, "kept merge trains");
+    }
+
+    #[tokio::test]
+    async fn a_failed_policy_read_keeps_the_mr_unreadable() {
+        let mut case = approval_case("main", Value::Null);
+        case.rules_fail = true;
+        let (line, paths) = gitlab_requirement(case).await;
+        assert_eq!(line, "kept unreadable: approval rules");
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| path.contains("/approval_rules"))
+                .count(),
+            5,
+            "tried 5 times"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_merge_status_is_read_until_it_settles_and_names_its_gate() {
+        use GitLabDetailedMergeStatus as S;
+        let mut case = approval_case("main", serde_json::json!([]));
+        case.status = ("checking", "checking");
+        let (line, paths) = gitlab_requirement(case).await;
+        assert_eq!(line, "kept unreadable: merge status");
+        assert!(
+            paths
+                .iter()
+                .filter(
+                    |path| path.starts_with("/api/v4/projects/g%2Fp/merge_requests/12")
+                        && !path.contains("/merge_requests/12/")
+                )
+                .count()
+                >= 5,
+            "tried 5 times: {paths:?}"
+        );
+        for left in [1, 0] {
+            let mut case = approval_case("main", serde_json::json!([]));
+            case.approvals_left = left;
+            case.status = ("merge_request_blocked", "merge_request_blocked");
+            let (line, _) = gitlab_requirement(case).await;
+            assert_eq!(
+                line, "kept merge status merge_request_blocked",
+                "{left} left"
+            );
+        }
+        assert_eq!(approval_merge_status(&S::Checking), None);
+        assert_eq!(
+            approval_merge_status(&S::NotApproved),
+            Some(MergeStatus::Clear)
+        );
+        assert_eq!(
+            approval_merge_status(&S::NeedRebase),
+            Some(MergeStatus::Behind)
+        );
+        assert_eq!(
+            approval_merge_status(&S::Other("new_gate".to_owned())),
+            Some(MergeStatus::Other("new_gate".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn not_approved_reads_the_checks_it_hides() {
+        let rule =
+            serde_json::json!([{"name": "r", "rule_type": "regular", "approvals_required": 1}]);
+        for (checks, expected) in [
+            (checks_with("SUCCESS", "INACTIVE"), "lift rule r (1)"),
+            (checks_with("FAILED", "INACTIVE"), "kept conflict"),
+            (checks_with("SUCCESS", "FAILED"), "kept behind its base"),
+            (
+                checks_with("CHECKING", "INACTIVE"),
+                "kept unreadable: merge status",
+            ),
+            (Value::Null, "kept unreadable: merge status"),
+        ] {
+            let mut case = approval_case("main", rule.clone());
+            case.checks = checks.clone();
+            let (line, paths) = gitlab_requirement(case).await;
+            assert_eq!(line, expected, "{checks}");
+            if expected.contains("unreadable") {
+                assert_eq!(
+                    paths.iter().filter(|path| *path == "/api/graphql").count(),
+                    5,
+                    "tried 5 times"
+                );
+            }
+        }
+        let checks = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(identifier, status)| ((*identifier).to_owned(), (*status).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            checked_merge_status(&checks(&[
+                ("NOT_APPROVED", "FAILED"),
+                ("SECURITY_POLICY_PIPELINE_CHECK", "FAILED"),
+                ("CONFLICT", "FAILED")
+            ])),
+            Ok(MergeStatus::Other(
+                "security_policy_pipeline_check".to_owned()
+            )),
+            "the first failed check names it"
+        );
+        assert_eq!(
+            checked_merge_status(&checks(&[
+                ("DRAFT_STATUS", "FAILED"),
+                ("CI_MUST_PASS", "FAILED"),
+                ("LOCKED_PATHS", "WARNING")
+            ])),
+            Ok(MergeStatus::Clear),
+            "gates read on their own"
+        );
+        assert_eq!(
+            checked_merge_status(&checks(&[
+                ("CI_MUST_PASS", "CHECKING"),
+                ("CONFLICT", "FAILED")
+            ])),
+            Ok(MergeStatus::Conflict),
+            "a check read on its own is skipped while still checking"
+        );
+        assert_eq!(
+            checked_merge_status(&checks(&[("CONFLICT", "A_STATUS_NOT_YET_KNOWN")])),
+            Ok(MergeStatus::Conflict),
+            "a status not known is no success"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_status_read_on_its_own_reads_the_checks_it_hides() {
+        let rule =
+            serde_json::json!([{"name": "r", "rule_type": "regular", "approvals_required": 1}]);
+        let ci = |ci: &str, conflict: &str| {
+            serde_json::json!([
+                {"identifier": "NOT_APPROVED", "status": "FAILED"},
+                {"identifier": "CI_MUST_PASS", "status": ci},
+                {"identifier": "NEED_REBASE", "status": "INACTIVE"},
+                {"identifier": "CONFLICT", "status": conflict}
+            ])
+        };
+        // larch's own pipeline read finds none required, so only the checks
+        // tell the conflict GitLab's `ci_must_pass` hides.
+        for (status, checks, expected) in [
+            ("ci_must_pass", ci("FAILED", "FAILED"), "kept conflict"),
+            ("ci_must_pass", ci("FAILED", "SUCCESS"), "lift rule r (1)"),
+            (
+                "ci_still_running",
+                ci("CHECKING", "SUCCESS"),
+                "lift rule r (1)",
+            ),
+            (
+                "discussions_not_resolved",
+                ci("SUCCESS", "FAILED"),
+                "kept conflict",
+            ),
+        ] {
+            let mut case = approval_case("main", rule.clone());
+            case.status = (status, status);
+            case.checks = checks.clone();
+            let (line, _) = gitlab_requirement(case).await;
+            assert_eq!(line, expected, "{status} {checks}");
+        }
+        // `mergeable` hides nothing: no check is read.
+        let mut case = approval_case("main", rule);
+        case.status = ("mergeable", "mergeable");
+        case.checks = Value::Null;
+        let (line, paths) = gitlab_requirement(case).await;
+        assert_eq!(line, "lift rule r (1)");
+        assert!(
+            !paths.iter().any(|path| path == "/api/graphql"),
+            "{paths:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_not_approved_is_rechecked_once_and_read_again() {
+        let mut case = approval_case("main", serde_json::json!([]));
+        case.approvals_left = 0;
+        case.status = ("not_approved", "mergeable");
+        let (line, paths) = gitlab_requirement(case).await;
+        assert_eq!(line, "none");
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| path.contains("with_merge_status_recheck=true"))
+                .count(),
+            1,
+            "one recheck: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn approval_answers_map() {
+        use serde_json::json;
+        let (protected, covering) = branch_protections(
+            &[
+                json!({"name": "main", "code_owner_approval_required": true}),
+                json!({"name": "ma*", "inherited": true}),
+                json!({"name": "other"}),
+            ],
+            "main",
+        );
+        assert!(protected);
+        assert_eq!(covering.len(), 2);
+        assert!(covering[0].code_owners && !covering[0].wildcard);
+        assert!(covering[1].wildcard && covering[1].inherited);
+        let rules = project_rules(&[json!({"name": "r", "rule_type": "any_approver",
+            "approvals_required": 2, "applies_to_all_protected_branches": true,
+            "contains_hidden_groups": true})])
+        .expect("rules");
+        assert_eq!(rules[0].kind, RuleKind::AnyApprover);
+        assert!(rules[0].all_protected && rules[0].hidden_groups);
+        assert_eq!(project_rules(&[json!({"name": "r"})]), None, "no count");
+        let state = approval_state_rules(&json!({"rules": [
+            {"name": "sec", "rule_type": "report_approver", "report_type": "scan_finding",
+                "approvals_required": 1, "approved": false}
+        ]}))
+        .expect("state");
+        assert_eq!(state[0].policy.as_deref(), Some("scan_finding"));
+        assert_eq!(
+            approval_state_rules(&json!({"rules": [{"name": "r", "approvals_required": 1}]})),
+            None,
+            "no Boolean approved"
+        );
+        assert_eq!(approval_state_rules(&json!({})), None, "no rules array");
+    }
 }

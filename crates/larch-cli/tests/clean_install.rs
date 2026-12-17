@@ -1636,6 +1636,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "ci-wait",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-approvals",
+        "implement-epic",
+        "approvals",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-land",
         "implement-epic",
         "land",

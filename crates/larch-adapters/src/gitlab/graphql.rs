@@ -88,6 +88,9 @@ const MERGE_REQUEST_SET_DRAFT: &str = "mutation($path: ID!, $iid: String!, $draf
 const MERGE_REQUEST_DIFF_STATS: &str = "query($path: ID!, $iid: String!) { \
      project(fullPath: $path) { mergeRequest(iid: $iid) { diffStatsSummary { additions deletions } } } }";
 
+const MERGEABILITY_CHECKS: &str = "query($path: ID!, $iid: String!) { \
+     project(fullPath: $path) { mergeRequest(iid: $iid) { mergeabilityChecks { identifier status } } } }";
+
 const NOT_FOUND_TEXT: &str = "does not exist or you don't have permission";
 /// GitLab's answer for a field its schema lacks, as GitLab before 18.3 answers
 /// `availableFeatures`.
@@ -1024,6 +1027,43 @@ impl GitLabClient {
                 .and_then(Value::as_u64)
         };
         Ok(figure("additions").zip(figure("deletions")))
+    }
+
+    /// Every mergeability check GitLab runs on a merge request, in its
+    /// order, each as its identifier and status (`SUCCESS`, `FAILED`,
+    /// `CHECKING`, `INACTIVE` or `WARNING`). GitLab runs them all here,
+    /// where the REST `detailed_merge_status` names only the first that
+    /// fails.
+    ///
+    /// # Errors
+    /// Returns a typed error, or a malformed-response error for an answer
+    /// with no checks or a check missing either field.
+    pub async fn merge_request_mergeability_checks(
+        &self,
+        project: &GitLabProjectPath,
+        iid: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<Vec<(String, String)>, GitLabError> {
+        let data = self
+            .graphql(
+                MERGEABILITY_CHECKS,
+                json!({ "path": project.as_str(), "iid": iid.to_string() }),
+                Idempotency::Read,
+                cancellation,
+            )
+            .await?;
+        let field =
+            |check: &Value, name: &str| check.get(name).and_then(Value::as_str).map(str::to_owned);
+        data.pointer("/project/mergeRequest/mergeabilityChecks")
+            .and_then(Value::as_array)
+            .filter(|checks| !checks.is_empty())
+            .and_then(|checks| {
+                checks
+                    .iter()
+                    .map(|check| field(check, "identifier").zip(field(check, "status")))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| malformed("GitLab returned no mergeability checks"))
     }
 
     /// The notes of one work item (an epic's comments), oldest first.
