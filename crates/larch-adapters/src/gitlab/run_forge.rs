@@ -2520,5 +2520,7 @@ impl GitLabRunForge<'_> {
 
 larch_core::impl_run_forge!(GitLabRunForge<'_>, ForgeKind::GitLab);
 
+mod lift;
+
 #[cfg(test)]
 mod tests;
