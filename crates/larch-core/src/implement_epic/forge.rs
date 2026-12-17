@@ -1146,8 +1146,8 @@ pub trait RunForge: Send + Sync {
     /// The caller calls it only after `land
     /// --check` said `approval` for that PR at that head. GitHub sends one
     /// admin merge and changes no setting ([`super::lift::admin_merge`]).
-    /// Anything that stops the lift before a merge is sent is a report of
-    /// `lifted none`, never an error.
+    /// Anything that stops the lift before a merge is sent, a failed forge
+    /// read included, is a report of `lifted none`, never an error.
     fn merge_lifting_approval<'a>(&'a self, request: LiftRequest<'a>) -> RunFuture<'a, LiftReport>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.

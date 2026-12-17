@@ -2676,18 +2676,23 @@ impl GitHubRunForge<'_> {
     /// numeric `id`, so a renamed repository keeps its lock and its counts.
     /// It changes no repository setting. GitHub merges an admin's PUT
     /// `pulls/{n}/merge` past the review rules it may bypass and records the
-    /// bypass; `sha` is the agreed head, so a moved head is refused.
+    /// bypass; `sha` is the agreed head, so a moved head is refused. A
+    /// repository read that fails is `lifted none`.
     async fn merge_lifting_approval(
         &self,
         request: LiftRequest<'_>,
     ) -> Result<LiftReport, Failure> {
-        parts(request.change)?;
+        if let Err(failure) = parts(request.change) {
+            return Ok(LiftReport::none(failure.to_string()));
+        }
         let project = project_of(request.change).unwrap_or_default();
-        let (_, value) = self.repo(project).await?;
-        let project_id = value
-            .get("id")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| failure(FailureKind::Other, "the repository has no numeric id"))?;
+        let value = match self.repo(project).await {
+            Ok((_, value)) => value,
+            Err(failure) => return Ok(LiftReport::none(format!("a read failed: {failure}"))),
+        };
+        let Some(project_id) = value.get("id").and_then(Value::as_u64) else {
+            return Ok(LiftReport::none("the repository has no numeric id"));
+        };
         let place = LiftPlace {
             host: GITHUB_HOST.to_owned(),
             project_id,

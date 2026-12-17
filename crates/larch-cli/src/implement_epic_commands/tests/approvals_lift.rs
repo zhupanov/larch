@@ -1,7 +1,7 @@
 //! GitHub's lift (#9199) on the fake GitHub forge: an admin merge at the
 //! agreed head with its two notes, the refusals before it (a merge queue, no
 //! bypass right, a ruleset that allows none, an authorization withdrawn, a
-//! refused note, the cap), the answers after it (a moved head, a bypass
+//! refused note, a failed read, the cap), the answers after it (a moved head, a bypass
 //! GitHub refused), `land-record`'s note line, and protocol 1 sending none.
 #[cfg(test)]
 mod approvals_lift_tests {
@@ -287,6 +287,15 @@ mod approvals_lift_tests {
         );
         assert_eq!(calls(&world), [format!("lift {PR}")]);
         assert_eq!(used(&world), 0);
+    }
+
+    #[test]
+    fn a_read_that_fails_before_the_merge_lifts_nothing() {
+        let world = owed_world();
+        world
+            .forge
+            .script_refusal("read_change", FailureKind::Other, "502");
+        lifted_none(&world, &lift(&world), "a read failed: failed: 502");
     }
 
     fn refuse_bypass(world: &World) {

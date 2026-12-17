@@ -2494,21 +2494,22 @@ mod github_run_forge_tests {
         answers
     }
 
-    /// #9199: the lift's reads, then the first note, the merge with the
-    /// agreed head as `sha`, and the second note; no setting is written.
-    async fn admin_merge_sends() {
+    /// One lift of `o/r#7` at [`APPROVAL_HEAD`] against `answers`, its
+    /// state in `state`: the report and the calls sent.
+    async fn lift_o_r_7(
+        answers: Vec<(&'static str, &'static str, u16, Value)>,
+        state: &std::path::Path,
+    ) -> (LiftReport, Vec<String>) {
         use larch_core::implement_epic::{
             forge::{Authorization, LiftKind, LiftMerge, StillAuthorized},
             lift::LiftSettings,
         };
-        let answers = lift_answers();
         let cancellation = crate::runtime::Cancellation::new();
         let (service, log) = scripted(answers);
         let mut forge = GitHubRunForge::new(&service, &cancellation);
         forge.read_poll = Duration::ZERO;
-        let state = tempfile::tempdir().expect("state"); // lint-tempfile-dir: ok a disposable lift state directory
         let settings = LiftSettings {
-            state_dir: state.path().to_owned(),
+            state_dir: state.to_owned(),
             lifts: 3,
         };
         let authorization = Authorization {
@@ -2532,11 +2533,19 @@ mod github_run_forge_tests {
             })
             .await
             .expect("lift");
+        let log = log.lock().expect("log").clone();
+        (report, log)
+    }
+
+    /// #9199: the lift's reads, then the first note, the merge with the
+    /// agreed head as `sha`, and the second note; no setting is written.
+    async fn admin_merge_sends() {
+        let state = tempfile::tempdir().expect("state"); // lint-tempfile-dir: ok a disposable lift state directory
+        let (report, log) = lift_o_r_7(lift_answers(), state.path()).await;
         assert_eq!(
             report.lines,
             ["bypassed\tprotection on main: 1 approving review(s)\tu"]
         );
-        let log = log.lock().expect("log").clone();
         let writes: Vec<&String> = log
             .iter()
             .filter(|line| !line.starts_with("GET ") && !line.starts_with("POST /graphql "))
@@ -2560,6 +2569,25 @@ mod github_run_forge_tests {
         assert!(writes[2].contains("merged it as `m1`"), "{}", writes[2]);
         assert!(state.path().join("github.com_99_7.lifts").exists());
         assert!(!state.path().join("github.com_99.lock").exists());
+    }
+
+    /// #9199: a repository read that fails before anything is sent is
+    /// `lifted none`, never an error, and sends nothing.
+    #[test]
+    fn a_failed_repository_read_lifts_nothing() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(async {
+                let state = tempfile::tempdir().expect("state"); // lint-tempfile-dir: ok a disposable lift state directory
+                let answers = vec![("GET", "/repos/o/r", 502, json!({}))];
+                let (report, log) = lift_o_r_7(answers, state.path()).await;
+                assert_eq!(report.lines.len(), 1);
+                assert!(
+                    report.lines[0].starts_with("lifted none\ta read failed: "),
+                    "{report:?}"
+                );
+                assert!(log.iter().all(|line| line.starts_with("GET ")), "{log:#?}");
+            });
     }
 
     #[test]

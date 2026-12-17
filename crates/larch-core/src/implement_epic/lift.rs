@@ -364,9 +364,10 @@ pub fn with_note(note: &str, added: &str) -> String {
 /// `still_authorized`, the first note, the merges ([`send_merges`]), the lock
 /// released, and the second note.
 ///
+/// A forge read that fails before anything is sent is `lifted none`.
+///
 /// # Errors
-/// A forge read that fails before anything is sent, or a merge call that
-/// fails (after its second note).
+/// A merge call that fails (after its second note).
 pub async fn admin_merge(
     forge: &dyn RunForge,
     place: &LiftPlace,
@@ -374,9 +375,10 @@ pub async fn admin_merge(
 ) -> Result<LiftReport, Failure> {
     let pr = request.change;
     let head = request.head;
-    let (change, owed) = match reread(forge, request).await? {
-        Ok(read) => read,
-        Err(report) => return Ok(report),
+    let (change, owed) = match reread(forge, request).await {
+        Ok(Ok(read)) => read,
+        Ok(Err(report)) => return Ok(report),
+        Err(failure) => return Ok(LiftReport::none(format!("a read failed: {failure}"))),
     };
     let Some((_, number)) = reference_parts(pr, '#') else {
         return Ok(LiftReport::none(format!("{pr} is no PR reference")));
