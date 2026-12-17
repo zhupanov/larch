@@ -1031,6 +1031,8 @@ mod gitlab_run_forge_tests {
         status: (&'static str, &'static str),
         /// `approval_rules` answers 403 to every read.
         rules_fail: bool,
+        /// The MR's GraphQL mergeability checks; `Null` fails the read.
+        checks: Value,
     }
 
     fn approval_case(base: &'static str, rules: Value) -> ApprovalCase {
@@ -1041,7 +1043,19 @@ mod gitlab_run_forge_tests {
             approvals_left: 1,
             status: ("not_approved", "not_approved"),
             rules_fail: false,
+            checks: checks_with("SUCCESS", "INACTIVE"),
         }
+    }
+
+    /// GitLab's mergeability checks of an MR owing an approval, with the
+    /// conflict check's status `conflict` and the rebase check's `rebase`.
+    fn checks_with(conflict: &str, rebase: &str) -> Value {
+        serde_json::json!([
+            {"identifier": "NOT_APPROVED", "status": "FAILED"},
+            {"identifier": "SECURITY_POLICY_VIOLATIONS", "status": "INACTIVE"},
+            {"identifier": "NEED_REBASE", "status": rebase},
+            {"identifier": "CONFLICT", "status": conflict}
+        ])
     }
 
     fn approval_answer(
@@ -1056,6 +1070,15 @@ mod gitlab_run_forge_tests {
             .unwrap_or((request.path.as_str(), ""));
         if path == "/api/v4/user" {
             return answer(200, &json!({"id": 5, "username": "run-bot"}));
+        }
+        if path == "/api/graphql" {
+            if case.checks.is_null() {
+                return answer(502, &json!({"message": "502 Bad Gateway"}));
+            }
+            return answer(
+                200,
+                &json!({"data": {"project": {"mergeRequest": {"mergeabilityChecks": case.checks}}}}),
+            );
         }
         let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
         let status = if query.contains("with_merge_status_recheck=true") {
@@ -1216,6 +1239,65 @@ mod gitlab_run_forge_tests {
         assert_eq!(
             approval_merge_status(&S::Other("new_gate".to_owned())),
             Some(MergeStatus::Other("new_gate".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn not_approved_reads_the_checks_it_hides() {
+        let rule =
+            serde_json::json!([{"name": "r", "rule_type": "regular", "approvals_required": 1}]);
+        for (checks, expected) in [
+            (checks_with("SUCCESS", "INACTIVE"), "lift rule r (1)"),
+            (checks_with("FAILED", "INACTIVE"), "kept conflict"),
+            (checks_with("SUCCESS", "FAILED"), "kept behind its base"),
+            (
+                checks_with("CHECKING", "INACTIVE"),
+                "kept unreadable: merge status",
+            ),
+            (Value::Null, "kept unreadable: merge status"),
+        ] {
+            let mut case = approval_case("main", rule.clone());
+            case.checks = checks.clone();
+            let (line, paths) = gitlab_requirement(case).await;
+            assert_eq!(line, expected, "{checks}");
+            if expected.contains("unreadable") {
+                assert_eq!(
+                    paths.iter().filter(|path| *path == "/api/graphql").count(),
+                    5,
+                    "tried 5 times"
+                );
+            }
+        }
+        let checks = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(identifier, status)| ((*identifier).to_owned(), (*status).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            checked_merge_status(&checks(&[
+                ("NOT_APPROVED", "FAILED"),
+                ("SECURITY_POLICY_PIPELINE_CHECK", "FAILED"),
+                ("CONFLICT", "FAILED")
+            ])),
+            Ok(MergeStatus::Other(
+                "security_policy_pipeline_check".to_owned()
+            )),
+            "the first failed check names it"
+        );
+        assert_eq!(
+            checked_merge_status(&checks(&[
+                ("DRAFT_STATUS", "FAILED"),
+                ("CI_MUST_PASS", "FAILED"),
+                ("LOCKED_PATHS", "WARNING")
+            ])),
+            Ok(MergeStatus::Clear),
+            "gates read on their own"
+        );
+        assert_eq!(
+            checked_merge_status(&checks(&[("CONFLICT", "A_STATUS_NOT_YET_KNOWN")])),
+            Ok(MergeStatus::Conflict),
+            "a status not known is no success"
         );
     }
 

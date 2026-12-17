@@ -280,7 +280,9 @@ pub fn mergeability(status: &GitLabDetailedMergeStatus) -> Mergeability {
 /// A merge request's detailed status as the approval requirement reads it:
 /// `None` while GitLab is still working it out. `not_approved` and the
 /// statuses whose gate is read on its own (a draft, threads, requested
-/// changes, CI) are clear here; every other status names another gate.
+/// changes, CI) are clear here, though `not_approved` then has the checks
+/// it hides read by [`checked_merge_status`]; every other status names
+/// another gate.
 #[must_use]
 pub fn approval_merge_status(status: &GitLabDetailedMergeStatus) -> Option<MergeStatus> {
     use GitLabDetailedMergeStatus as S;
@@ -297,6 +299,42 @@ pub fn approval_merge_status(status: &GitLabDetailedMergeStatus) -> Option<Merge
         | S::CiStillRunning => Some(MergeStatus::Clear),
         other => Some(MergeStatus::Other(other.as_wire().to_owned())),
     }
+}
+
+/// Mergeability checks whose gates the approval requirement reads on its
+/// own, as GraphQL names them.
+const OWN_CHECKS: [&str; 5] = [
+    "NOT_APPROVED",
+    "DRAFT_STATUS",
+    "DISCUSSIONS_NOT_RESOLVED",
+    "REQUESTED_CHANGES",
+    "CI_MUST_PASS",
+];
+
+/// An MR's merge status from every mergeability check GitLab ran
+/// (identifier and status, in GitLab's order), for an MR whose REST status
+/// says `not_approved`: that names only the first failing check, and
+/// GitLab runs the conflict and rebase checks after the approval check.
+/// The first failed check not read on its own names the status:
+/// `CONFLICT` is a conflict, `NEED_REBASE` behind, any other is another
+/// gate, written as REST writes it.
+///
+/// # Errors
+/// A check still being worked out (`CHECKING`).
+pub fn checked_merge_status(checks: &[(String, String)]) -> Result<MergeStatus, Failure> {
+    if checks.iter().any(|(_, status)| status == "CHECKING") {
+        return Err(other("a mergeability check is still being worked out"));
+    }
+    let failed = checks.iter().find(|(identifier, status)| {
+        !matches!(status.as_str(), "SUCCESS" | "INACTIVE" | "WARNING")
+            && !OWN_CHECKS.contains(&identifier.as_str())
+    });
+    Ok(match failed.map(|(identifier, _)| identifier.as_str()) {
+        None => MergeStatus::Clear,
+        Some("CONFLICT") => MergeStatus::Conflict,
+        Some("NEED_REBASE") => MergeStatus::Behind,
+        Some(identifier) => MergeStatus::Other(identifier.to_ascii_lowercase()),
+    })
 }
 
 /// What review a blocking status owes: only `not_approved` is an approval.
@@ -1576,7 +1614,20 @@ impl GitLabRunForge<'_> {
             ApprovalTarget::Change { change, head } => (change, head),
         };
         let (path, iid) = issue_parts(change)?;
-        let (request, merge, owed) = self.approval_mr(&path, iid, change).await?;
+        let (request, mut merge, owed) = self.approval_mr(&path, iid, change).await?;
+        if request.detailed_merge_status == GitLabDetailedMergeStatus::NotApproved {
+            // The checks GitLab runs after the approval check, a conflict
+            // and a rebase among them, are read where all are run.
+            merge = tried(self.read_poll, || async {
+                let checks = self
+                    .client
+                    .merge_request_mergeability_checks(&path, iid, self.cancellation)
+                    .await
+                    .map_err(|error| failure(&error))?;
+                checked_merge_status(&checks)
+            })
+            .await;
+        }
         let (branch, settings) = self
             .approval_branch(path.as_str(), &request.target_branch)
             .await?;
