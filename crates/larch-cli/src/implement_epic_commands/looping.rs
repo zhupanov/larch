@@ -517,7 +517,9 @@ fn start_two(
             &locks,
         )?;
         if let Some(done) = &migrated {
-            lines.insert(1, done.summary());
+            let mut printed = vec![done.summary()];
+            printed.extend(done.warnings());
+            lines.splice(1..1, printed);
         }
         Ok(lines)
     })();

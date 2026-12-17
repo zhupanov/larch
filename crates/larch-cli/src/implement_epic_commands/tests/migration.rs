@@ -377,6 +377,34 @@ mod migration_tests {
         }
     }
 
+    /// Finding 10 of round 5: once the body is written, a `migration.md`
+    /// that can't be written is a warning `loop-start` prints after its
+    /// summary, and the epic is migrated.
+    #[test]
+    fn loop_start_prints_a_migration_warning() {
+        for kind in KINDS {
+            let looped = on_fixture(kind, "live");
+            // A directory where `migration.md` goes: the append fails.
+            fs::create_dir_all(looped.dir().join("migration.md")).expect("in the way");
+            let printed = looped.start();
+            assert!(printed[1].starts_with("migration\t"), "{printed:?}");
+            assert!(
+                printed[2].starts_with(
+                    "migration warning: the epic is migrated, but its local records were not all written: "
+                ),
+                "{printed:?}"
+            );
+            assert_eq!(
+                blocks::read_state(&body(&looped), 2)
+                    .expect("read")
+                    .expect("state")
+                    .protocol,
+                2
+            );
+            set_test_histories(None);
+        }
+    }
+
     fn git(repository: &GitRepository, arguments: &[&str]) -> String {
         let output = repository.git(arguments).expect("run git");
         assert!(

@@ -85,12 +85,26 @@ impl Migrated {
         printed
     }
 
+    /// Its `migration warning: …` lines: local records not written after
+    /// the body write.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        self.lines
+            .iter()
+            .map(Line::render)
+            .filter(|line| line.starts_with(WARNING))
+            .collect()
+    }
+
     /// `migration <file> <recorded> <changed> <held>`, tab-separated.
     #[must_use]
     pub fn summary(&self) -> String {
         summary(&self.file.display().to_string(), &self.lines)
     }
 }
+
+/// How a warning line begins.
+const WARNING: &str = "migration warning: ";
 
 /// Whether the epic `body`'s state block is protocol 1's: a block naming no
 /// protocol.
@@ -202,7 +216,7 @@ pub fn migrate_now(request: &Request<'_>) -> Result<Migrated, String> {
         };
         if let Err(why) = local() {
             warnings.push(Line::Note(format!(
-                "migration warning: the epic is migrated, but its local records were not all written: {why}"
+                "{WARNING}the epic is migrated, but its local records were not all written: {why}"
             )));
         }
     }
