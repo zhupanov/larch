@@ -120,13 +120,14 @@ const FORBIDDEN: [&str; 5] = ["rebas", "force-push", "force push", "push -f", "-
 
 /// Articles that make the bare word `rebase` a noun (#9370).
 const ARTICLES: [&str; 3] = ["a", "an", "the"];
-/// Words that still ask for a rebase when next to one that is named (#9370).
-const ASKING: [&str; 13] = [
+/// Words that, anywhere in the sentence of a named rebase, ask for one or
+/// name the branch it would rewrite (#9370).
+const ASKING: [&str; 18] = [
     "do", "run", "perform", "need", "needs", "needed", "require", "requires", "required", "want",
-    "wants", "please", "onto",
+    "wants", "please", "onto", "main", "master", "branch", "branches", "pr",
 ];
-/// First words of a code span that make it a command, not a name (#9370).
-const COMMANDS: [&str; 3] = ["git", "gh", "glab"];
+/// Plain words that may directly follow a one-word code span naming a rebase (#9370).
+const CALLS: [&str; 2] = ["call", "calls"];
 
 /// Refuse text that asks for a rebase or a force-push, in any case. A word
 /// that names a file path (`is_path`) is not judged (#9302), nor is a rebase
@@ -185,11 +186,9 @@ enum Token<'a> {
 
 /// `line` with every rebase that is only named left out (#9370): the bare
 /// word `rebase` after `a`, `an` or `the`, directly or with one plain word
-/// between (`the typed rebase`), and a rebase word in a code span that is no
-/// command (`` `rebase <pr> <head>` ``). A span is a command when its first
-/// word is `git`, `gh` or `glab`, or a word of it starts with `-` or is
-/// `onto`. Neither is left out when an asking word ([`ASKING`]) is the word
-/// before the phrase or one of the two words after it.
+/// between (`the typed rebase`), and a code span that only names it
+/// ([`named_span`]). Neither is left out when its sentence holds an asking
+/// word ([`ASKING`]) or a branch under `origin/` ([`asked`]).
 fn named_rebases(line: &str) -> String {
     let parts: Vec<&str> = line.split('`').collect();
     let mut tokens = Vec::new();
@@ -202,32 +201,49 @@ fn named_rebases(line: &str) -> String {
     }
     let mut kept = Vec::with_capacity(tokens.len());
     for (index, token) in tokens.iter().enumerate() {
-        match *token {
+        let named = match *token {
             Token::Word(word) => {
                 let bare = word
                     .trim_start_matches(['(', '"', '\'', '*'])
                     .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'', '*']);
-                let named = bare.eq_ignore_ascii_case("rebase")
-                    && noun_start(&tokens, index)
-                        .is_some_and(|start| !asked(&tokens, start, index));
-                if !named {
-                    kept.push(word.to_owned());
-                }
+                bare.eq_ignore_ascii_case("rebase") && noun_start(&tokens, index).is_some()
             }
-            Token::Span(span) => {
-                let lower = span.to_ascii_lowercase();
-                let command = lower.split_whitespace().enumerate().any(|(at, word)| {
-                    (at == 0 && COMMANDS.contains(&word)) || word.starts_with('-') || word == "onto"
-                });
-                if lower.contains("rebas") && !command && !asked(&tokens, index, index) {
-                    kept.push(format!("`{}`", lower.replace("rebas", " ")));
-                } else {
-                    kept.push(format!("`{span}`"));
-                }
-            }
+            Token::Span(span) => named_span(span, tokens.get(index + 1)),
+        };
+        if named && !asked(&tokens, index) {
+            continue;
         }
+        kept.push(match *token {
+            Token::Word(word) => word.to_owned(),
+            Token::Span(span) => format!("`{span}`"),
+        });
     }
     kept.join(" ")
+}
+
+/// Whether the code span `span` only names a rebase: its first word is
+/// `rebase`, every other word is a `<placeholder>` (`` `rebase <pr> <head>` ``),
+/// and a span of one word is not directly followed by a plain word other than
+/// `call` or `calls`, so `` `rebase` the branch `` stays judged.
+fn named_span(span: &str, next: Option<&Token>) -> bool {
+    let mut words = span.split_whitespace();
+    if !words
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case("rebase"))
+    {
+        return false;
+    }
+    let rest: Vec<&str> = words.collect();
+    if !rest
+        .iter()
+        .all(|word| word.len() > 2 && word.starts_with('<') && word.ends_with('>'))
+    {
+        return false;
+    }
+    !rest.is_empty()
+        || !matches!(next, Some(Token::Word(word))
+            if word.chars().all(|c| c.is_ascii_alphabetic())
+                && !CALLS.iter().any(|call| word.eq_ignore_ascii_case(call)))
 }
 
 /// Where the noun phrase ending at `tokens[index]` starts: its article,
@@ -244,20 +260,33 @@ fn noun_start(tokens: &[Token], index: usize) -> Option<usize> {
     (plain && is_article(article)).then_some(article)
 }
 
-/// Whether an asking word is the token before `start` or one of the two after `end`.
-fn asked(tokens: &[Token], start: usize, end: usize) -> bool {
-    start
-        .checked_sub(1)
-        .into_iter()
-        .chain([end + 1, end + 2])
-        .filter_map(|at| tokens.get(at))
-        .any(|token| {
-            let (Token::Word(text) | Token::Span(text)) = token;
-            let word = text
-                .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+/// Whether another token of the sentence holding `tokens[index]` holds an
+/// asking word ([`ASKING`], after trimming punctuation and a trailing `'s`)
+/// or a branch under `origin/`. A sentence ends at a word ending in `.`, `!`
+/// or `?`.
+fn asked(tokens: &[Token], index: usize) -> bool {
+    let ends = |token: &Token| {
+        matches!(token, Token::Word(word)
+            if word.trim_end_matches([')', '"', '\'', '*']).ends_with(['.', '!', '?']))
+    };
+    let start = tokens[..index]
+        .iter()
+        .rposition(ends)
+        .map_or(0, |at| at + 1);
+    let end = tokens[index..]
+        .iter()
+        .position(ends)
+        .map_or(tokens.len(), |at| index + at + 1);
+    (start..end).filter(|at| *at != index).any(|at| {
+        let (Token::Word(text) | Token::Span(text)) = &tokens[at];
+        text.split_whitespace().any(|word| {
+            let word = word
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/')
                 .to_ascii_lowercase();
-            ASKING.contains(&word.as_str())
+            let word = word.strip_suffix("'s").unwrap_or(&word);
+            ASKING.contains(&word) || word.starts_with("origin/")
         })
+    })
 }
 
 /// [`refuse_rewrite`] for the value filled in as `key`.
@@ -1065,6 +1094,12 @@ mod tests {
             "the typed rebase, then `--force`",
             "the --rebase flag",
             "an unclosed `rebase onto main",
+            "Fix: `rebase origin/main`",
+            "Fix: `rebase` the branch on main.",
+            "Fix: a rebase of the branch onto main.",
+            "Fix: give the branch a rebase before landing.",
+            "the helper was `rebased`",
+            "`rebasing` it first",
         ] {
             assert!(refuse_rewrite(text).is_err(), "{text}");
             let wrapped = format!("## 1. blocking: a\n{text}\n");
