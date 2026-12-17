@@ -7,6 +7,7 @@
 //! never interpret issue text, comments, or hand-backs beyond their fixed
 //! grammars. Only the session agent writes the state tables.
 
+mod approvals;
 pub mod binding;
 mod bindings;
 mod carrying;
@@ -187,6 +188,9 @@ pub enum ImplementEpicCommand {
     /// Wait for CI on one commit (section 9.1).
     #[command(name = "ci-wait")]
     CiWait(CiWaitArgs),
+    /// Read what a PR owes before it may merge (#9197).
+    #[command(subcommand)]
+    Approvals(ApprovalsCommand),
     /// Land a step's PRs at their agreed heads (section 9.3).
     Land(LandArgs),
     /// Record a landing's outcome (section 9.3).
@@ -430,6 +434,28 @@ pub struct StepOnlyArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
+}
+
+/// The `approvals` verbs.
+#[derive(Subcommand)]
+pub enum ApprovalsCommand {
+    /// Print what one PR at a head owes before it may merge, read from its
+    /// own base branch: `none`, `lift <what>` or `kept <why>`.
+    ///
+    /// Prints one line and exits 0; writes nothing. Exits 1 on a malformed
+    /// argument.
+    Read(ApprovalsReadArgs),
+}
+
+#[derive(Args)]
+pub struct ApprovalsReadArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    pr: String,
+    /// The head the PR must have, 40 hex.
+    #[arg(long)]
+    head: String,
 }
 
 #[derive(Args)]
@@ -1306,6 +1332,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Clone(args) => clone::clone_verb(&args),
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
+        C::Approvals(ApprovalsCommand::Read(args)) => approvals::approvals_read(&args),
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),
         C::Clean(args) => cleaning::clean(&args),

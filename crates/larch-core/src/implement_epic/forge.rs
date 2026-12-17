@@ -517,6 +517,15 @@ impl fmt::Display for Kept {
     }
 }
 
+/// What an approval requirement is read of (#9197).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApprovalTarget<'a> {
+    /// A PR, at the head it must have.
+    Change { change: &'a str, head: &'a str },
+    /// A project's branch with no PR yet: only the branch's reads are made.
+    Branch { project: &'a str, branch: &'a str },
+}
+
 /// What a PR, or a branch with no PR yet, owes before it may merge (#9197):
 /// nothing; an approval alone, with what owes it; or a person's wait.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -984,6 +993,16 @@ pub trait RunForge: Send + Sync {
     /// owed where the paid approvals endpoint is missing. Any other read
     /// that fails is an error, never "not owed".
     fn approval_owed<'a>(&'a self, change: &'a str) -> RunFuture<'a, bool>;
+    /// What `target` owes before it may merge, read from the PR's own base
+    /// branch, never the default branch, and decided by
+    /// [`super::approvals`]. Each read is tried up to
+    /// [`super::approvals::TRIES`] times, a poll apart; one that never reads
+    /// keeps the PR as `unreadable: <which>`. Whether an approval is still
+    /// owed is [`RunForge::approval_owed`]'s answer, read no other way.
+    fn approval_requirement<'a>(
+        &'a self,
+        target: ApprovalTarget<'a>,
+    ) -> RunFuture<'a, Requirement>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
@@ -1210,6 +1229,9 @@ macro_rules! impl_run_forge {
 
             fn approval_owed<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, bool> {
                 Box::pin(self.approval_owed(change))
+            }
+            fn approval_requirement<'a>(&'a self, target: $crate::implement_epic::forge::ApprovalTarget<'a>) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Requirement> {
+                Box::pin(self.approval_requirement(target))
             }
 
             fn source_clone<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::SourceClone> {

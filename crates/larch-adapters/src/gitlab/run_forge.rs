@@ -34,11 +34,11 @@ use larch_core::{
             landed_change, listed_retries, merge_commit_of,
         },
         forge::{
-            AccessTier, Account, Approvals, Branch, ChangeRequest, ChangeSize, ChangeState, Closer,
-            Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind, Gate, Issue,
-            MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
-            Resolution, Review, ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult,
-            cached_account,
+            AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
+            ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
+            ForgeKind, Gate, Issue, Kept, MergeResult, Mergeability, Pipeline, RebaseResult,
+            RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone,
+            SquashPolicy, StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -1937,6 +1937,18 @@ impl GitLabRunForge<'_> {
     /// `approvals_left` above 0. A missing approvals endpoint (a paid
     /// feature) owes nothing, as in [`Self::approvals_state`]; any other
     /// failed read is an error.
+    /// Kept unread until this binding's reads of the base branch land
+    /// (#9197): an unread policy is never taken as satisfied.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn approval_requirement(
+        &self,
+        _target: ApprovalTarget<'_>,
+    ) -> std::future::Ready<Result<Requirement, Failure>> {
+        std::future::ready(Ok(Requirement::Kept(Kept::Unreadable(
+            "approval policy".to_owned(),
+        ))))
+    }
+
     async fn approval_owed(&self, change: &str) -> Result<bool, Failure> {
         Ok(self
             .approvals_state(change)

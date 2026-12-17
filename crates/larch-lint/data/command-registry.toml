@@ -6507,6 +6507,15 @@ clean_install_test = "clean-install-implement-epic-ci-wait"
 
 [[commands]]
 domain = "implement-epic"
+verb = "approvals"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9197
+migration_issue = 9197
+clean_install_test = "clean-install-implement-epic-approvals"
+
+[[commands]]
+domain = "implement-epic"
 verb = "land"
 machine_stdout = false
 owner = "rust"

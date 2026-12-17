@@ -17,7 +17,7 @@
 //! least one item that owes the approval.
 
 use super::ci::{Check, CheckState};
-use super::forge::{Kept, Owed, Requirement};
+use super::forge::{AccessTier, Kept, Owed, Requirement};
 
 /// How many times a binding tries a read before it counts as unreadable.
 pub const TRIES: u32 = 5;
@@ -28,6 +28,19 @@ pub const KEEP_FILE: &str = ".larch-keep-approvals";
 /// GitLab's Maintainer access level, the lowest that may change approval
 /// settings.
 pub const GITLAB_MAINTAINER: u32 = 40;
+
+/// GitLab's access level for a tier: Reporter 20, Developer 30,
+/// Maintainer 40, Owner 50.
+#[must_use]
+pub const fn gitlab_level(tier: AccessTier) -> u32 {
+    match tier {
+        AccessTier::None => 0,
+        AccessTier::Read => 20,
+        AccessTier::Write => 30,
+        AccessTier::Maintain => 40,
+        AccessTier::Admin => 50,
+    }
+}
 
 /// A fact as read: `None` when it never read.
 pub type Fact<T> = Option<T>;
