@@ -253,11 +253,12 @@ fn fix_opens(line: &str) -> bool {
 }
 
 /// The lines of a paragraph, each with whether it is on a Fix line and
-/// whether it opens with the Fix phrase ([`fix_opens`]), with every rebase that is only named
-/// left out (#9370): the bare word `rebase` as `the <word> rebase`
-/// ([`named_noun`]) and a code span that only names it ([`named_span`]).
-/// Neither is left out when its sentence holds an asking word ([`asked`]). On
-/// a Fix line only a span of `<placeholders>` after `that` is left out.
+/// whether it opens with the Fix phrase ([`fix_opens`]), with every rebase
+/// that is only named left out (#9370): the bare word `rebase` as
+/// `the <word> rebase` ([`named_noun`]) and a code span that only names it
+/// ([`named_span`]). Neither is left out when its sentence holds an asking
+/// word ([`asked`]). On a Fix line only a span of `<placeholders>` after
+/// `that` is left out.
 fn named_rebases(lines: &[(String, bool, bool)]) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut on_line = Vec::new();
@@ -1264,8 +1265,9 @@ mod tests {
         }
     }
 
-    // #9379: a colon inside a word ends no Fix phrase, and a Fix line starts
-    // a sentence, so a why line with no final period does not run into it.
+    // #9379: a colon inside a word ends no Fix phrase, and a line that opens
+    // with the Fix phrase starts a sentence, so a why line with no final
+    // period does not run into it.
     #[test]
     fn path_lines_and_why_lines_are_not_fix_requests() {
         for text in [
