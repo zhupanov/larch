@@ -137,14 +137,16 @@ const CALLS: [&str; 2] = ["call", "calls"];
 /// A Fix line ([`fix_line`]), and the lines after it up to a blank line or a
 /// heading, is where a review asks for changes, so fewer rebases count as
 /// named there. A paragraph, the lines up to a blank line or a heading, is
-/// judged as one text, so a sentence runs on across a line break (#9377).
+/// judged as one text, so a sentence runs on across a line break (#9377). A
+/// line that opens with the Fix phrase ([`fix_opens`]) also starts a sentence
+/// (#9379).
 ///
 /// # Errors
 /// Names the word found.
 pub fn refuse_rewrite(text: &str) -> Result<(), String> {
     let mut fix = false;
     let mut judged = Vec::new();
-    let mut paragraph: Vec<(String, bool)> = Vec::new();
+    let mut paragraph: Vec<(String, bool, bool)> = Vec::new();
     for line in text.lines() {
         let heading = line.trim_start().starts_with('#');
         if line.trim().is_empty() || heading {
@@ -152,13 +154,14 @@ pub fn refuse_rewrite(text: &str) -> Result<(), String> {
             judged.extend(named_rebases(&paragraph));
             paragraph.clear();
         }
+        let starts = fix_opens(line);
         fix |= fix_line(line);
         let kept = line
             .split_whitespace()
             .filter(|word| !is_path(word))
             .collect::<Vec<_>>()
             .join(" ");
-        paragraph.push((kept, fix));
+        paragraph.push((kept, fix, starts));
         if heading {
             judged.extend(named_rebases(&paragraph));
             paragraph.clear();
@@ -215,16 +218,22 @@ fn word_in(tokens: &[Token], at: Option<usize>, list: &[&str]) -> bool {
 }
 
 /// Whether `line` is a Fix line: it holds the word `Fix:` (also `**Fix:**`),
-/// or, after list marks and emphasis, starts with the word `Fix`, optionally
-/// followed by words, then `:`, `-`, `--` or an em dash (#9377), as in
-/// `Fix it: ...` or `Fix -- ...`.
+/// or it opens with the Fix phrase ([`fix_opens`]).
 fn fix_line(line: &str) -> bool {
-    if line
-        .split(|c: char| c.is_whitespace() || c == '`')
+    line.split(|c: char| c.is_whitespace() || c == '`')
         .any(|word| word.replace(['*', '_'], "").eq_ignore_ascii_case("fix:"))
-    {
-        return true;
-    }
+        || fix_opens(line)
+}
+
+/// Whether `line` opens with the Fix phrase: after list marks and emphasis,
+/// it starts with the word `Fix`, optionally followed by words, then a
+/// separator (#9377), as in `Fix: ...`, `Fix it: ...` or `Fix -- ...`. Only
+/// such a line starts a sentence, not one holding `Fix:` partway along
+/// (#9379). A separator is `:` or an em dash right after `Fix`, also
+/// glued to the next word (`Fix:the ...`), a word ending in `:` or an em
+/// dash, or a standalone `-`, `--` or em dash, so a colon or em dash inside a
+/// word, as in `brief.rs:12`, is none (#9379).
+fn fix_opens(line: &str) -> bool {
     let line = line.replace(['*', '_', '`'], "");
     let line = line.trim_start_matches(|c: char| {
         c.is_whitespace() || c.is_ascii_digit() || matches!(c, '-' | '+' | '>' | '.' | ')')
@@ -237,21 +246,23 @@ fn fix_line(line: &str) -> bool {
         return false;
     };
     !rest.starts_with(char::is_alphanumeric)
-        && rest
-            .split_whitespace()
-            .any(|word| word.contains([':', '\u{2014}']) || matches!(word, "-" | "--"))
+        && (rest.starts_with([':', '\u{2014}'])
+            || rest
+                .split_whitespace()
+                .any(|word| word.ends_with([':', '\u{2014}']) || matches!(word, "-" | "--")))
 }
 
-/// The lines of a paragraph, each with whether it is on a Fix line, with
-/// every rebase that is only named left out (#9370): the bare word `rebase`
-/// as `the <word> rebase` ([`named_noun`]) and a code span that only names it
+/// The lines of a paragraph, each with whether it is on a Fix line and
+/// whether it opens with the Fix phrase ([`fix_opens`]), with every rebase
+/// that is only named left out (#9370): the bare word `rebase` as
+/// `the <word> rebase` ([`named_noun`]) and a code span that only names it
 /// ([`named_span`]). Neither is left out when its sentence holds an asking
 /// word ([`asked`]). On a Fix line only a span of `<placeholders>` after
 /// `that` is left out.
-fn named_rebases(lines: &[(String, bool)]) -> Vec<String> {
+fn named_rebases(lines: &[(String, bool, bool)]) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut on_line = Vec::new();
-    for (number, (line, _)) in lines.iter().enumerate() {
+    for (number, (line, _, _)) in lines.iter().enumerate() {
         let parts: Vec<&str> = line.split('`').collect();
         for (index, part) in parts.iter().enumerate() {
             if index % 2 == 1 && index + 1 < parts.len() {
@@ -265,6 +276,22 @@ fn named_rebases(lines: &[(String, bool)]) -> Vec<String> {
             }
         }
     }
+    // A token ends its sentence when it ends in `.`, `!` or `?`, or when the
+    // next token is on a later line and a line opening with the Fix phrase
+    // starts after it (#9379).
+    let ends: Vec<bool> = tokens
+        .iter()
+        .enumerate()
+        .map(|(at, token)| {
+            matches!(token, Token::Word(word)
+                if word.trim_end_matches([')', '"', '\'', '*']).ends_with(['.', '!', '?']))
+                || on_line.get(at + 1).is_some_and(|next| {
+                    lines[on_line[at] + 1..=*next]
+                        .iter()
+                        .any(|(_, _, starts)| *starts)
+                })
+        })
+        .collect();
     let mut kept = vec![Vec::new(); lines.len()];
     for (index, token) in tokens.iter().enumerate() {
         let fix = lines[on_line[index]].1;
@@ -274,7 +301,7 @@ fn named_rebases(lines: &[(String, bool)]) -> Vec<String> {
             }
             Token::Span(span) => named_span(&tokens, index, span, fix),
         };
-        if named && !asked(&tokens, &on_line, index, fix) {
+        if named && !asked(&tokens, &on_line, &ends, index, fix) {
             continue;
         }
         kept[on_line[index]].push(match *token {
@@ -318,30 +345,22 @@ fn named_noun(tokens: &[Token], index: usize) -> bool {
 /// Whether another token of the sentence holding `tokens[index]` holds an
 /// asking word ([`ASKING`], and on a Fix line [`BRANCHES`], after trimming
 /// punctuation and a trailing `'s`) or a branch under `origin/`. A sentence
-/// ends at a word ending in `.`, `!` or `?`, and runs on across a line break
-/// of its paragraph. When `tokens[index]` ends its sentence, the next sentence
-/// is read too, and when it ends its line (`on_line` holds each token's line),
+/// ends at a token `ends` marks, and runs on across a line break of its
+/// paragraph. When `tokens[index]` ends its sentence, the next sentence is
+/// read too, and when it ends its line (`on_line` holds each token's line),
 /// the next line is (#9377).
-fn asked(tokens: &[Token], on_line: &[usize], index: usize, fix: bool) -> bool {
-    let ends = |token: &Token| {
-        matches!(token, Token::Word(word)
-            if word.trim_end_matches([')', '"', '\'', '*']).ends_with(['.', '!', '?']))
-    };
+fn asked(tokens: &[Token], on_line: &[usize], ends: &[bool], index: usize, fix: bool) -> bool {
     let sentence_end = |from: usize| {
-        tokens[from..]
+        ends[from..]
             .iter()
-            .position(ends)
+            .position(|end| *end)
             .map_or(tokens.len(), |at| from + at + 1)
     };
-    let start = tokens[..index]
+    let start = ends[..index]
         .iter()
-        .rposition(ends)
+        .rposition(|end| *end)
         .map_or(0, |at| at + 1);
-    let mut end = sentence_end(if ends(&tokens[index]) {
-        index + 1
-    } else {
-        index
-    });
+    let mut end = sentence_end(if ends[index] { index + 1 } else { index });
     let line = on_line[index];
     if on_line.get(index + 1) != Some(&line) {
         end = on_line
@@ -1243,6 +1262,43 @@ mod tests {
             "Fixtures: the typed rebase is skipped",
         ] {
             assert_eq!(refuse_rewrite(text), Ok(()), "{text}");
+        }
+    }
+
+    // #9379: a colon inside a word ends no Fix phrase, and a line that opens
+    // with the Fix phrase starts a sentence, so a why line with no final
+    // period does not run into it.
+    #[test]
+    fn path_lines_and_why_lines_are_not_fix_requests() {
+        for text in [
+            "Fix the parse in brief.rs:12 so the typed rebase is skipped.",
+            "Fix the parse in `brief.rs:12` so the typed rebase is skipped.",
+            "Fix the parse so the typed rebase is skipped (a\u{2014}b).",
+            "The test does not run the merge-in\n\
+             Fix: assert that `rebase <pr> <head>` appears in `calls()` before the merge-in.",
+            "The test does not run the merge-in\n\
+             Fix the order: assert that `rebase <pr> <head>` appears first.",
+        ] {
+            assert_eq!(refuse_rewrite(text), Ok(()), "{text}");
+            let wrapped = format!("## 1. blocking: a\n{text}\n");
+            assert_eq!(refuse_rewrite_in("findings", &wrapped), Ok(()), "{text}");
+        }
+        for text in [
+            "Fix:the usual rebase.",
+            "Fix:now the usual rebase.",
+            "Fix\u{2014}now the usual rebase.",
+            "Fix the order:\nthe usual rebase.",
+            "Fix the parse in brief.rs:12 -- the usual rebase.",
+            "Fix the order\u{2014} the usual rebase.",
+            "Fix the order \u{2014} the usual rebase.",
+            "Please run\nFix: the typed rebase.",
+            "the typed rebase\nFix: do it.",
+            "Please give the PR\nthe usual rebase.",
+            "Please run that\n`rebase <pr> <head>`. Fix: see 2.",
+        ] {
+            assert!(refuse_rewrite(text).is_err(), "{text}");
+            let wrapped = format!("## 1. blocking: a\n{text}\n");
+            assert!(refuse_rewrite_in("findings", &wrapped).is_err(), "{text}");
         }
     }
 
