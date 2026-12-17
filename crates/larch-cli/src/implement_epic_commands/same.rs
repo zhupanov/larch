@@ -7,11 +7,14 @@
 //! replays the merge in a throwaway `--shared --no-checkout` clone, so the
 //! owner's clone is never touched.
 
-use super::{Outcome, Verb, rows::Git};
+use super::{
+    Outcome, Verb,
+    rows::{self, Git},
+};
 use clap::Args;
 use larch_adapters::{
-    CheckoutRequest, CloneRequest, ConfigMutationRequest, ExactDiffRequest, GitCliError,
-    GitConfigKey, GitPath, GitRef, GitUrl, GixRepository, MergeRequest,
+    CheckoutRequest, CloneRequest, CommitRequest, ConfigMutationRequest, ExactDiffRequest,
+    GitCliError, GitConfigKey, GitPath, GitRef, GitUrl, GixRepository, MergeRequest,
 };
 use larch_core::{
     RepositoryRead as _, Revision, StatusOptions,
@@ -28,7 +31,8 @@ pub struct SameArgs {
     /// The owner's clone, which holds every commit named.
     #[arg(long)]
     clone: PathBuf,
-    /// The target branch, `origin/<branch>`.
+    /// The target commit `merge-target` merged (its `target:` line), or any
+    /// revision of it.
     #[arg(long)]
     target: String,
     /// The agreed head.
@@ -88,6 +92,35 @@ impl LocalGit {
                 self.clone.display()
             )
         })
+    }
+}
+
+impl LocalGit {
+    /// A replay's conflict handed to `rows` (#9195): the conflicted `.md`
+    /// paths, with nothing logged. When `rows` leaves nothing unmerged, the
+    /// replay commits with `git commit --no-edit` and its tree is the
+    /// answer; `None` when a conflict is left or no conflicted path is
+    /// Markdown.
+    fn rows_replay(&self, dir: &Path, replay: &GixRepository) -> Result<Option<String>, String> {
+        let markdown = rows::markdown(&rows::unmerged_paths(dir)?);
+        if markdown.is_empty() || rows::merge_rows(dir, &markdown, None)?.1 != 0 {
+            return Ok(None);
+        }
+        let commit = CommitRequest {
+            message: None,
+            amend: false,
+            no_edit: true,
+            allow_empty: false,
+            only: false,
+            pathspec_from_file: None,
+            pathspec_file_nul: false,
+            paths: Vec::new(),
+        };
+        self.git
+            .runtime
+            .block_on(self.git.cli(dir)?.commit(commit, &self.git.cancellation))
+            .map_err(|error| format!("the replay's commit failed: {error}"))?;
+        Self::peeled(replay, "HEAD", "tree").map(Some)
     }
 }
 
@@ -204,7 +237,7 @@ impl SameGit for LocalGit {
                         String::from_utf8_lossy(result.output().stderr()).trim()
                     ));
                 }
-                Ok(None)
+                self.rows_replay(&dir, &replay)
             }
             Err(error) => Err(format!("the replay's merge failed: {error}")),
         }

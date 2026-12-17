@@ -2,30 +2,34 @@
 //! (section 9).
 
 use super::{
-    CiWaitArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, StepOnlyArgs, Verb,
+    CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
     binding::{Pace, with_forge},
     gating::gated_wait,
-    locks::{lock_dir, try_lock, unlock},
+    locks::{Taken, alive, lock_dir, take, try_lock, unlock},
     read_file,
-    scripted::{GitWorkspace, Workspace},
+    scripted::{GitWorkspace, MergeInFailure, Workspace, merge_target_in},
     steps::step_op,
 };
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
         Approvals, ChangeRequest, ChangeState, DefaultCi, FailureKind, ForgeKind, MergeResult,
-        Mergeability, RunForge, RunFuture, UpdateResult,
+        Mergeability, RebaseWait, RunForge, RunFuture, UpdateResult,
     },
+    identity::{StackResult, StepPr, stack_change},
     landing::{
-        Outcome as Landing, SETTLE_POLL_SECONDS, Settle, lock_line, lock_name, merge_methods,
-        same_change, settle, wants_approvals,
+        AfterRebase, BringUp, KeptSquash, Outcome as Landing, SETTLE_POLL_SECONDS, Settle, Ticket,
+        after_rebase, ahead, bring_up, check_given, kept_commit_merged, kept_commit_methods,
+        kept_commit_project, kept_commit_squash, kept_commit_squash_step, lock_line, lock_name,
+        lock_pid, merge_methods, same_change, settle, ticket_holder, ticket_line, tickets_name,
+        wants_approvals,
     },
     ops::{Op, write_heads},
     reviewed::Verdict,
     settings::{MergeMethod, Settings, limits},
-    table::{Step, StepState, project_of},
-    timeline::{self, Holder, LandingNote},
-    utc_now, waiting,
+    table::{Step, StepKind, StepState, project_of},
+    timeline::{self, Holder, LandingNote, RequestKey, Stop, Waiter},
+    utc_now, utc_seconds, waiting,
 };
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -37,7 +41,6 @@ use std::{collections::BTreeMap, fs, path::Path};
 ///
 /// # Errors
 /// A forge read that failed.
-#[cfg_attr(not(test), allow(dead_code))] // the protocol-2 landing (#9138) wires it in
 pub async fn settle_change(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -252,62 +255,390 @@ pub(super) fn queued_commit(change: &ChangeRequest) -> String {
         .unwrap_or_else(|| change.head.clone())
 }
 
-/// Hold the machine-wide lock of one repository, logging a note every 5
-/// minutes while waiting. Under protocol 2 the wait is a `landing: waits`
-/// note when it starts and a `landing: still waits` note every 5 minutes, so
-/// a `wait` line always means CI; under protocol 1 it is version 58's
-/// `wait: landing lock held by ...` every 5 minutes.
-async fn acquire(
+/// Hold the machine-wide lock of one repository under protocol 1, logging
+/// version 58's `wait: landing lock held by ...` every 5 minutes while
+/// waiting. No ticket is taken: the lock goes to whichever landing polls
+/// first.
+async fn acquire_v58(
     pace: &Pace,
     run: &Run,
     step: &str,
-    project: &str,
     path: &Path,
     line: &str,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let protocol = run.protocol()?;
-    let start = pace.now();
-    let mut noted = start;
-    let mut waits_noted = false;
+    let mut noted = pace.now();
     while !try_lock(path, line)? {
-        let holder = || fs::read_to_string(path).unwrap_or_default();
-        let note_due =
-            pace.now() - noted >= i64::try_from(limits::LOCK_NOTE_SECONDS).unwrap_or(300);
-        if protocol == 2 {
-            let note = match Holder::of_lock_line(&holder()) {
-                Some(holder) if !waits_noted => Some(LandingNote::Waits {
-                    project: project.to_owned(),
-                    holder,
-                }),
-                Some(holder) if note_due => Some(LandingNote::StillWaits {
-                    project: project.to_owned(),
-                    holder,
-                    seconds: u64::try_from(pace.now() - start).unwrap_or(0),
-                }),
-                _ => None,
-            };
-            if let Some(note) = note {
-                noted = pace.now();
-                waits_noted = true;
-                run.log(step, &timeline::line(&utc_now(), "note", &note.to_string()))?;
-            }
-        } else if note_due {
+        if pace.now() - noted >= i64::try_from(limits::LOCK_NOTE_SECONDS).unwrap_or(300) {
             noted = pace.now();
+            let holder = fs::read_to_string(path).unwrap_or_default();
             run.log(
                 step,
                 &waiting::log_line(
                     &utc_now(),
                     "wait",
-                    &format!("landing lock held by {}", holder().trim()),
+                    &format!("landing lock held by {}", holder.trim()),
                 ),
             )?;
         }
         pace.sleep(limits::LOCK_POLL_SECONDS).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static TEST_STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Option<&'static str>>>>> =
+        const { std::cell::RefCell::new(None) };
+    static TEST_POLL_MILLIS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Land this thread's steps as process `pid`, so one test runs several
+/// landings of one project.
+#[cfg(test)]
+pub fn set_test_pid(pid: Option<u32>) {
+    TEST_PID.with(|slot| slot.set(pid));
+}
+
+/// Stop this thread's waiting landings by the signal `stop` names, once set.
+#[cfg(test)]
+pub fn set_test_stop(stop: Option<std::sync::Arc<std::sync::Mutex<Option<&'static str>>>>) {
+    TEST_STOP.with(|slot| *slot.borrow_mut() = stop);
+}
+
+/// Make each of this thread's lock polls also take `millis` of real time.
+#[cfg(test)]
+pub fn set_test_poll_millis(millis: u64) {
+    TEST_POLL_MILLIS.with(|slot| slot.set(millis));
+}
+
+/// The landing's process: its pid names its locks and its ticket.
+fn own_pid() -> u32 {
+    #[cfg(test)]
+    if let Some(pid) = TEST_PID.with(std::cell::Cell::get) {
+        return pid;
+    }
+    std::process::id()
+}
+
+/// What stops a protocol-2 landing: `HUP`, `INT` or `TERM`.
+enum Stops {
+    #[cfg_attr(test, allow(dead_code))] // tests catch no signal
+    Signals {
+        hangup: tokio::signal::unix::Signal,
+        interrupt: tokio::signal::unix::Signal,
+        terminate: tokio::signal::unix::Signal,
+    },
+    #[cfg(test)]
+    Test(std::sync::Arc<std::sync::Mutex<Option<&'static str>>>),
+    Never,
+}
+
+impl Stops {
+    /// Catch the stop signals from here on; none when they cannot be caught.
+    /// Tests catch none and read the stop `set_test_stop` gives instead.
+    fn catch() -> Self {
+        #[cfg(test)]
+        {
+            TEST_STOP
+                .with(|slot| slot.borrow().clone())
+                .map_or(Self::Never, Self::Test)
+        }
+        #[cfg(not(test))]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            match (
+                signal(SignalKind::hangup()),
+                signal(SignalKind::interrupt()),
+                signal(SignalKind::terminate()),
+            ) {
+                (Ok(hangup), Ok(interrupt), Ok(terminate)) => Self::Signals {
+                    hangup,
+                    interrupt,
+                    terminate,
+                },
+                _ => Self::Never,
+            }
+        }
+    }
+
+    /// The signal that stops the landing, when it comes; never for a test's
+    /// stop, which only a wait reads.
+    async fn next(&mut self) -> &'static str {
+        match self {
+            Self::Signals {
+                hangup,
+                interrupt,
+                terminate,
+            } => {
+                tokio::select! {
+                    _ = hangup.recv() => "HUP",
+                    _ = interrupt.recv() => "INT",
+                    _ = terminate.recv() => "TERM",
+                }
+            }
+            #[cfg(test)]
+            Self::Test(_) => std::future::pending().await,
+            Self::Never => std::future::pending().await,
+        }
+    }
+
+    /// Sleep one lock poll; the signal that came meanwhile, if one did.
+    async fn pause(&mut self, pace: &Pace) -> Option<&'static str> {
+        #[cfg(test)]
+        {
+            let millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
+            if millis > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(millis));
+            }
+            if let Self::Test(stop) = self {
+                pace.sleep(limits::LOCK_POLL_SECONDS).await;
+                return *stop
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+        tokio::select! {
+            () = pace.sleep(limits::LOCK_POLL_SECONDS) => None,
+            signal = self.next() => Some(signal),
+        }
+    }
+}
+
+/// A lock request under protocol 2: who asks, for which lock, and how.
+struct Request<'a> {
+    step: &'a str,
+    epic: &'a str,
+    run_dir: &'a Path,
+    project: &'a str,
+    lock: &'a Path,
+    /// The queue's directory beside the lock.
+    tickets: &'a Path,
+    line: &'a str,
+    pid: u32,
+    waiter: Waiter,
+}
+
+/// A ticket this landing put in its project's queue, removed when dropped:
+/// on the take, and on any end while waiting.
+struct Placed {
+    path: std::path::PathBuf,
+}
+
+impl Drop for Placed {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Put `ticket` in the queue `dir`, whole: written to a file of this
+/// landing's own, then renamed into place.
+fn place(dir: &Path, ticket: Ticket, line: &str) -> Result<Placed, String> {
+    let name = ticket.name();
+    let temporary = dir.join(format!(".{name}.new-{}", uuid::Uuid::new_v4().simple()));
+    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    let path = dir.join(&name);
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "the landing queue can't be written: {}: {error}",
+            path.display()
+        ));
+    }
+    Ok(Placed { path })
+}
+
+/// The tickets in the queue `dir`. A queue that can't be listed is asked
+/// again, up to 5 tries, and never read as empty.
+fn queue(dir: &Path) -> Result<Vec<Ticket>, String> {
+    let mut last = String::new();
+    for _ in 0..5 {
+        let listed = fs::create_dir_all(dir).and_then(|()| fs::read_dir(dir));
+        match listed {
+            Ok(entries) => {
+                return Ok(entries
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| Ticket::parse(&entry.file_name().to_string_lossy()))
+                    .collect());
+            }
+            Err(error) => last = error.to_string(),
+        }
+    }
+    Err(format!(
+        "the landing queue {} can't be listed after 5 tries: {last}",
+        dir.display()
+    ))
+}
+
+/// The ticket asked at `seconds` by `pid`. A clock that can't be read
+/// names no ticket.
+fn ticket_at(seconds: i64, pid: u32) -> Result<Ticket, String> {
+    let asked = u64::try_from(seconds)
+        .map_err(|_| format!("the clock can't be read ({seconds}): no ticket is named"))?;
+    Ok(Ticket { asked, pid })
+}
+
+/// How a wait in the queue ended.
+enum Waited {
+    Taken,
+    Stopped(&'static str),
+}
+
+/// Hold the machine-wide lock of one repository under protocol 2, in the
+/// order the landings asked for it: `asks` before the first try, a ticket in
+/// the queue while it must wait, the `waits` note when it starts and a
+/// `still waits` note every 5 minutes, and `takes` or `gives up` at the end.
+/// A `wait` line always means CI.
+async fn acquire(
+    pace: &Pace,
+    run: &Run,
+    request: &Request<'_>,
+    stops: &mut Stops,
+) -> Result<(), String> {
+    let asked = pace.now();
+    let key = RequestKey {
+        project: request.project.to_owned(),
+        waiter: request.waiter,
+        asked: utc_seconds(asked),
+        pid: request.pid,
+    };
+    let note = |note: LandingNote| {
+        run.log(
+            request.step,
+            &timeline::line(&utc_now(), "note", &note.to_string()),
+        )
+    };
+    note(LandingNote::Asks(key.clone()))?;
+    let waited = wait_in_turn(pace, request, asked, stops, &note).await;
+    let seconds = u64::try_from(pace.now() - asked).unwrap_or(0);
+    // An error after the take lets the lock go: `unlock` removes it only
+    // while it holds this landing's own line.
+    match waited {
+        Ok(Waited::Taken) => note(LandingNote::Takes { key, seconds })
+            .inspect_err(|_| unlock(request.lock, request.line)),
+        Ok(Waited::Stopped(signal)) => {
+            note(LandingNote::GivesUp {
+                key,
+                seconds,
+                stop: Stop::Signal(signal.to_owned()),
+            })?;
+            Err(format!("stopped by {signal}"))
+        }
+        Err(why) => {
+            unlock(request.lock, request.line);
+            let _ = note(LandingNote::GivesUp {
+                key,
+                seconds,
+                stop: Stop::Exit(1),
+            });
+            Err(why)
+        }
+    }
+}
+
+async fn wait_in_turn(
+    pace: &Pace,
+    request: &Request<'_>,
+    asked: i64,
+    stops: &mut Stops,
+    note: &(dyn Fn(LandingNote) -> Result<(), String> + Sync),
+) -> Result<Waited, String> {
+    let project = request.project;
+    let dir = request.tickets;
+    let ticket_text = ticket_line(
+        request.pid,
+        request.step,
+        request.epic,
+        &request.run_dir.display().to_string(),
+    );
+    let mut own = ticket_at(asked, request.pid)?;
+    let mut placed: Option<Placed> = None;
+    let mut noted = asked;
+    let mut waits_noted = false;
+    loop {
+        let tickets = queue(dir)?;
+        if placed.is_some() && !tickets.contains(&own) {
+            note(LandingNote::TicketGone {
+                project: project.to_owned(),
+            })?;
+            own = ticket_at(pace.now(), request.pid)?;
+            placed = Some(place(dir, own, &ticket_text)?);
+            continue;
+        }
+        let mut behind = None;
+        for other in ahead(&tickets, own) {
+            let path = dir.join(other.name());
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            let holder = ticket_holder(&text).and_then(Holder::parse);
+            if alive(other.pid) {
+                behind = behind.or(Some(holder));
+            } else if fs::remove_file(&path).is_ok()
+                && let Some(holder) = holder
+            {
+                note(LandingNote::PassesOver {
+                    project: project.to_owned(),
+                    holder,
+                    pid: other.pid,
+                })?;
+            }
+        }
+        if behind.is_none() {
+            let taken = take(request.lock, request.line)?;
+            // A ticket that came before this one while the queue was read
+            // and the lock taken keeps its turn: the lock is let go again.
+            let overtaken = taken != Taken::No
+                && ahead(&queue(dir)?, own)
+                    .iter()
+                    .any(|ticket| alive(ticket.pid));
+            if overtaken {
+                unlock(request.lock, request.line);
+            } else if taken != Taken::No {
+                if let Taken::Over(dead) = taken
+                    && let (Some(holder), Some(pid)) =
+                        (Holder::of_lock_line(&dead), lock_pid(&dead))
+                {
+                    note(LandingNote::TakesOver {
+                        project: project.to_owned(),
+                        holder,
+                        pid,
+                    })?;
+                }
+                return Ok(Waited::Taken);
+            }
+        }
+        if placed.is_none() {
+            placed = Some(place(dir, own, &ticket_text)?);
+        }
+        let holder = Holder::of_lock_line(&fs::read_to_string(request.lock).unwrap_or_default());
+        let note_due =
+            pace.now() - noted >= i64::try_from(limits::LOCK_NOTE_SECONDS).unwrap_or(300);
+        let behind = behind.flatten();
+        let wait = match holder {
+            Some(holder) if !waits_noted => Some(LandingNote::Waits {
+                project: project.to_owned(),
+                holder,
+                behind,
+            }),
+            Some(holder) if note_due => Some(LandingNote::StillWaits {
+                project: project.to_owned(),
+                holder,
+                behind,
+                seconds: u64::try_from(pace.now() - asked).unwrap_or(0),
+            }),
+            _ => None,
+        };
+        if let Some(wait) = wait {
+            noted = pace.now();
+            waits_noted = true;
+            note(wait)?;
+        }
+        if let Some(signal) = stops.pause(pace).await {
+            return Ok(Waited::Stopped(signal));
+        }
+    }
 }
 
 /// One landing's context.
@@ -319,6 +650,10 @@ struct Lander<'a> {
     step: Step,
     settings: Settings,
     red: Vec<String>,
+    /// The run's protocol: 2 takes the protocol-2 forge calls (rule 11).
+    protocol: u8,
+    /// The merge commit of each PR of the step merged in this landing.
+    merged: BTreeMap<String, String>,
 }
 
 /// One PR's landing state.
@@ -458,6 +793,12 @@ impl Lander<'_> {
                         "the base does not merge cleanly",
                     ))));
                 }
+                // Under protocol 2 the fallback is the guarded merge-in: from
+                // the source project, at a head it knows, never a default
+                // branch, judged by rule 11.
+                UpdateResult::Unavailable if self.protocol == 2 => {
+                    return self.merge_target(attempt, &project, change_base).await;
+                }
                 UpdateResult::Unavailable => {
                     let settings = self
                         .forge
@@ -493,7 +834,11 @@ impl Lander<'_> {
         base: &str,
         head: String,
     ) -> Result<Next, String> {
-        if !self
+        if self.protocol == 2 {
+            if let Some(end) = self.judge(attempt, &head).await {
+                return Ok(Next::Done(Some(end)));
+            }
+        } else if !self
             .same_change(project, base, &attempt.agreed, &head)
             .await?
         {
@@ -527,7 +872,11 @@ impl Lander<'_> {
         } else {
             self.settings.merge_method.clone()
         };
-        let methods = merge_methods(&order, &repo.methods, self.step.keeps_commits())
+        let kept = self.step.keeps_commits();
+        if self.protocol == 2 && kept {
+            return self.merge_kept(attempt, &order, &repo).await;
+        }
+        let methods = merge_methods(&order, &repo.methods, kept)
             .map_err(|why| why.trim_start_matches("blocked ").to_owned());
         let methods = match methods {
             Ok(methods) => methods,
@@ -637,6 +986,203 @@ impl Lander<'_> {
         }
     }
 
+    /// Read a change; under protocol 2 on GitLab, settle its merge status
+    /// first (rule 11). `Err` is the landing's end: an approval still owed,
+    /// or a change still not ready after it was marked ready.
+    async fn read_settled(
+        &self,
+        pr: &str,
+        marked_ready: bool,
+    ) -> Result<Result<ChangeRequest, Landing>, String> {
+        if self.protocol != 2 || self.forge.kind() != ForgeKind::GitLab {
+            return self
+                .forge
+                .read_change(pr)
+                .await
+                .map(Ok)
+                .map_err(|error| error.to_string());
+        }
+        let (change, settled) = settle_change(self.forge, self.pace, pr, marked_ready).await?;
+        Ok(match settled {
+            Settle::Approval(review) => Err(Landing::ReviewRequired {
+                pr: pr.to_owned(),
+                why: review.why,
+            }),
+            Settle::NotReady(why) => Err(Landing::Blocked(why)),
+            Settle::Settled | Settle::Again { .. } => Ok(change),
+        })
+    }
+
+    /// Judge a head that moved by its change's identity (rule 11): taken
+    /// when it makes the reviewed change, or, in a stack, the reviewed change
+    /// of an upper PR merged into it. `Some` ends the landing.
+    async fn judge(&self, attempt: &Attempt, head: &str) -> Option<Landing> {
+        let step: Vec<StepPr> = self
+            .step
+            .mr
+            .iter()
+            .zip(&self.step.head)
+            .map(|(pr, reviewed)| StepPr {
+                change: pr.clone(),
+                reviewed: reviewed.clone(),
+                merge_commit: self.merged.get(pr).cloned(),
+            })
+            .collect();
+        match stack_change(self.forge, &step, &attempt.pr, &attempt.agreed, head, None).await {
+            Ok(StackResult::Same | StackResult::Stacked(_)) => None,
+            Ok(StackResult::Differs) => Some(conflict(
+                attempt,
+                &format!("{head} doesn't make the reviewed change"),
+            )),
+            Err(error) => Some(Landing::Blocked(format!(
+                "{} {head}: its change can't be read: {error}",
+                attempt.pr
+            ))),
+        }
+    }
+
+    /// Bring a protocol-2 change's base up (rule 11): GitHub's update as
+    /// today; on GitLab the typed rebase for `need_rebase`, falling back to
+    /// merging the target in, and the merge-in at once for a stale base or
+    /// kept commits.
+    async fn bring_up(
+        &mut self,
+        attempt: &mut Attempt,
+        change: &ChangeRequest,
+    ) -> Result<Next, String> {
+        let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        match bring_up(
+            self.forge.kind(),
+            self.step.keeps_commits(),
+            change.stale_base,
+        ) {
+            BringUp::UpdateBranch => {
+                self.bring_base_in(attempt, &change.base, &change.branch)
+                    .await
+            }
+            BringUp::MergeIn => self.merge_target(attempt, &project, &change.base).await,
+            BringUp::Rebase => {
+                let mut timeouts = 0;
+                loop {
+                    let result = self
+                        .forge
+                        .rebase(&attempt.pr, &attempt.expected, RebaseWait::PROTOCOL_2)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    match after_rebase(&result) {
+                        AfterRebase::Adopt(head) => {
+                            return self.adopt(attempt, &project, &change.base, head).await;
+                        }
+                        AfterRebase::MergeIn => {
+                            return self.merge_target(attempt, &project, &change.base).await;
+                        }
+                        AfterRebase::Timeout(_) if timeouts == 0 => timeouts += 1,
+                        AfterRebase::Timeout(why) => {
+                            return Ok(Next::Done(Some(conflict(
+                                attempt,
+                                &format!("the rebase timed out twice: {why}"),
+                            ))));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Merge the target into the change's branch, from its source project,
+    /// and adopt the merged-in head as rule 11 judges it.
+    async fn merge_target(
+        &mut self,
+        attempt: &mut Attempt,
+        project: &str,
+        base: &str,
+    ) -> Result<Next, String> {
+        let heads = [attempt.agreed.clone(), attempt.expected.clone()];
+        match merge_target_in(self.forge, self.workspace, self.pace, &attempt.pr, &heads).await {
+            Ok(head) => self.adopt(attempt, project, base, head).await,
+            Err(MergeInFailure::Conflict { paths, .. }) => {
+                Ok(Next::Done(Some(conflict(attempt, &paths.join(" ")))))
+            }
+            Err(MergeInFailure::Refused(why) | MergeInFailure::Timeout(why)) => {
+                Ok(Next::Done(Some(Landing::Blocked(why))))
+            }
+            Err(MergeInFailure::Failed(why)) => Err(why),
+        }
+    }
+
+    /// Merge a protocol-2 change that keeps its commits (rule 11): on GitLab
+    /// the project's own method, the change's squash turned off at the
+    /// reviewed head and read again, and `squash=false`; GitHub's merge
+    /// commit alone.
+    async fn merge_kept(
+        &self,
+        attempt: &mut Attempt,
+        order: &[MergeMethod],
+        repo: &larch_core::implement_epic::forge::RepoSettings,
+    ) -> Result<Next, String> {
+        let kind = self.forge.kind();
+        if kind == ForgeKind::GitLab {
+            if let Err(line) = kept_commit_project(&attempt.pr, repo.squash) {
+                return Ok(Next::Done(Some(Landing::Blocked(line))));
+            }
+            let mut turned_off = false;
+            loop {
+                let change = self
+                    .forge
+                    .read_change(&attempt.pr)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                match kept_commit_squash_step(&attempt.pr, &change, turned_off) {
+                    KeptSquash::Merge => break,
+                    KeptSquash::TurnOff => {
+                        self.forge
+                            .set_squash(&attempt.pr, false)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        turned_off = true;
+                    }
+                    KeptSquash::Refuse(line) => {
+                        return Ok(Next::Done(Some(Landing::Blocked(line))));
+                    }
+                }
+            }
+        }
+        let methods = match kept_commit_methods(kind, order, &repo.methods) {
+            Ok(methods) => methods,
+            Err(why) => {
+                return Ok(Next::Done(Some(Landing::Blocked(
+                    why.trim_start_matches("blocked ").to_owned(),
+                ))));
+            }
+        };
+        for method in methods {
+            let result = self
+                .forge
+                .merge(
+                    &attempt.pr,
+                    &attempt.expected,
+                    method,
+                    kept_commit_squash(kind),
+                )
+                .await;
+            if matches!(result, Ok(MergeResult::MethodNotAllowed)) {
+                continue;
+            }
+            let squashed = match &result {
+                Ok(MergeResult::Merged { squash_commit, .. }) => squash_commit.clone(),
+                _ => None,
+            };
+            let end = self.merged(attempt, result)?;
+            if let Err(line) = kept_commit_merged(&attempt.pr, squashed.as_deref()) {
+                return Ok(Next::Done(Some(Landing::Blocked(line))));
+            }
+            return Ok(Next::Done(end).or_again());
+        }
+        Ok(Next::Done(Some(Landing::Blocked(
+            "no merge method was allowed".to_owned(),
+        ))))
+    }
+
     /// Land one PR: up to `TRIES` attempts.
     async fn land_one(&mut self, attempt: &mut Attempt) -> Result<Option<Landing>, String> {
         for _ in 0..limits::LANDING_TRIES {
@@ -651,12 +1197,40 @@ impl Lander<'_> {
         ))))
     }
 
+    /// Adopt a head the landing didn't expect: under protocol 2 as rule 11
+    /// judges it, under protocol 1 when it makes the same change. `Some`
+    /// ends the landing.
+    async fn unexpected(
+        &self,
+        attempt: &mut Attempt,
+        project: &str,
+        change: &ChangeRequest,
+    ) -> Option<Landing> {
+        if self.protocol == 2 {
+            if let Some(end) = self.judge(attempt, &change.head).await {
+                return Some(end);
+            }
+            attempt.expected.clone_from(&change.head);
+            return None;
+        }
+        let same = self
+            .same_change(project, &change.base, &attempt.agreed, &change.head)
+            .await;
+        match same {
+            Ok(true) => {
+                attempt.expected.clone_from(&change.head);
+                None
+            }
+            Ok(false) => Some(conflict(attempt, "someone pushed")),
+            Err(_) => Some(Landing::Blocked("the heads cannot be compared".to_owned())),
+        }
+    }
+
     async fn attempt(&mut self, attempt: &mut Attempt) -> Result<Next, String> {
-        let change = self
-            .forge
-            .read_change(&attempt.pr)
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut change = match self.read_settled(&attempt.pr, false).await? {
+            Ok(change) => change,
+            Err(end) => return Ok(Next::Done(Some(end))),
+        };
         match change.state {
             ChangeState::Merged => {
                 attempt.merge_commit = change.merge_commit;
@@ -671,19 +1245,10 @@ impl Lander<'_> {
             ChangeState::Open => {}
         }
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
-        if change.head != attempt.expected {
-            let same = self
-                .same_change(&project, &change.base, &attempt.agreed, &change.head)
-                .await;
-            match same {
-                Ok(true) => attempt.expected.clone_from(&change.head),
-                Ok(false) => return Ok(Next::Done(Some(conflict(attempt, "someone pushed")))),
-                Err(_) => {
-                    return Ok(Next::Done(Some(Landing::Blocked(
-                        "the heads cannot be compared".to_owned(),
-                    ))));
-                }
-            }
+        if change.head != attempt.expected
+            && let Some(end) = self.unexpected(attempt, &project, &change).await
+        {
+            return Ok(Next::Done(Some(end)));
         }
         if change.draft {
             if change.head != attempt.agreed && change.head != attempt.expected {
@@ -696,6 +1261,12 @@ impl Lander<'_> {
                 .mark_ready(&attempt.pr)
                 .await
                 .map_err(|error| error.to_string())?;
+            if self.protocol == 2 && self.forge.kind() == ForgeKind::GitLab {
+                change = match self.read_settled(&attempt.pr, true).await? {
+                    Ok(change) => change,
+                    Err(end) => return Ok(Next::Done(Some(end))),
+                };
+            }
         }
         match change.mergeable {
             Mergeability::ReviewRequired(review) => Ok(Next::Done(Some(Landing::ReviewRequired {
@@ -706,6 +1277,9 @@ impl Lander<'_> {
                 attempt,
                 "the forge reports a conflict",
             )))),
+            Mergeability::Behind if !change.queue && self.protocol == 2 => {
+                self.bring_up(attempt, &change).await
+            }
             Mergeability::Behind if !change.queue => {
                 self.bring_base_in(attempt, &change.base, &change.branch)
                     .await
@@ -773,6 +1347,7 @@ fn conflict(attempt: &Attempt, why: &str) -> Landing {
 ///
 /// # Errors
 /// Fails on a forge or file error before any outcome.
+#[cfg(test)]
 pub async fn land(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -780,12 +1355,39 @@ pub async fn land(
     workspace: &dyn Workspace,
     name: &str,
 ) -> Result<Vec<String>, String> {
+    land_given(forge, pace, run, workspace, name, None).await
+}
+
+/// Land a step, under protocol 2 with the PRs and heads its owner gives
+/// (`--prs`, `--heads`) when `given`: then the step may be `doing`, `review`
+/// or `agreed`, and no table is written. A refused `given` is an error.
+///
+/// # Errors
+/// Fails on refused arguments, or a forge or file error before any outcome.
+pub async fn land_given(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    workspace: &dyn Workspace,
+    name: &str,
+    given: Option<(Vec<String>, Vec<String>)>,
+) -> Result<Vec<String>, String> {
     let table = run.table()?;
-    let step = table
+    let row = table
         .get(name)
         .ok_or_else(|| format!("no step `{name}`"))?
         .clone();
-    if step.state != StepState::Agreed {
+    let mut step = row.clone();
+    let given_any = given.is_some();
+    if let Some((prs, heads)) = given {
+        check_given(table.protocol, row.state, &row.mr, &prs, &heads)?;
+        step.mr = prs;
+        step.head = heads;
+    } else if step.state != StepState::Agreed {
+        // Protocol 2 refuses it (rule 2); protocol 1 keeps version 58's line.
+        if table.protocol == 2 {
+            return Err(format!("{name} is {}, not agreed", step.state));
+        }
         return Ok(vec![
             Landing::Blocked(format!("{name} is {}", step.state)).line(name),
         ]);
@@ -813,8 +1415,15 @@ pub async fn land(
             Landing::Blocked(format!("merge_after {}", unmet.join(","))).line(name),
         ]);
     }
+    let waiter = if given_any {
+        Waiter::Owner
+    } else if step.kind == StepKind::Reformat {
+        Waiter::Reformat
+    } else {
+        Waiter::Driver
+    };
     let dir = run.step_dir(name)?;
-    let line = lock_line(std::process::id(), name, &run.epic());
+    let line = lock_line(own_pid(), name, &run.epic());
     let step_lock = dir.join("landing.lock");
     if !try_lock(&step_lock, &line)? {
         return Ok(vec![
@@ -830,7 +1439,7 @@ pub async fn land(
     };
     let result = match gate {
         Some(blocked) => Ok(vec![blocked.line(name)]),
-        None => land_locked(forge, pace, run, workspace, step, &line).await,
+        None => land_locked(forge, pace, run, workspace, &row, step, &line, waiter).await,
     };
     unlock(&step_lock, &line);
     result
@@ -850,13 +1459,16 @@ async fn reviewed_gate(forge: &dyn RunForge, run: &Run, step: &Step) -> Option<L
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the landing's context and its request
 async fn land_locked(
     forge: &dyn RunForge,
     pace: &Pace,
     run: &Run,
     workspace: &dyn Workspace,
+    row: &Step,
     step: Step,
     line: &str,
+    waiter: Waiter,
 ) -> Result<Vec<String>, String> {
     let settings = Run::settings()?;
     let first = step.mr.first().cloned().ok_or("the step has no PR")?;
@@ -871,9 +1483,35 @@ async fn land_locked(
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("forge");
-    let lock = lock_dir(&settings, &run.dir).join(lock_name(host, &project));
-    acquire(pace, run, &step.name, &project, &lock, line).await?;
-    let result = land_held(forge, pace, run, workspace, step, settings).await;
+    let locks = lock_dir(&settings, &run.dir);
+    let lock = locks.join(lock_name(host, &project));
+    if run.protocol()? != 2 {
+        acquire_v58(pace, run, &step.name, &lock, line).await?;
+        let result = land_held(forge, pace, run, workspace, row, step, settings).await;
+        unlock(&lock, line);
+        return result;
+    }
+    let tickets = locks.join(tickets_name(host, &project));
+    let epic = run.epic();
+    let name = step.name.clone();
+    let request = Request {
+        step: &name,
+        epic: &epic,
+        run_dir: &run.dir,
+        project: &project,
+        lock: &lock,
+        tickets: &tickets,
+        line,
+        pid: own_pid(),
+        waiter,
+    };
+    let mut stops = Stops::catch();
+    acquire(pace, run, &request, &mut stops).await?;
+    // A stop signal after the take ends the landing, and the lock is let go.
+    let result = tokio::select! {
+        result = land_held(forge, pace, run, workspace, row, step, settings) => result,
+        signal = stops.next() => Err(format!("stopped by {signal}")),
+    };
     unlock(&lock, line);
     result
 }
@@ -883,18 +1521,36 @@ async fn land_held(
     pace: &Pace,
     run: &Run,
     workspace: &dyn Workspace,
+    row: &Step,
     step: Step,
     settings: Settings,
 ) -> Result<Vec<String>, String> {
     let name = step.name.clone();
-    let now = run.table()?.get(&name).cloned();
+    let table = run.table()?;
+    let now = table.get(&name).cloned();
     if now
         .as_ref()
-        .is_none_or(|now| now.state != step.state || now.mr != step.mr || now.head != step.head)
+        .is_none_or(|now| now.state != row.state || now.mr != row.mr || now.head != row.head)
     {
         return Ok(vec![
             Landing::Blocked("the step changed".to_owned()).line(&name),
         ]);
+    }
+    // Protocol 2 checks `merge_after` again under the lock: a blocker can be
+    // added, or taken back from `agreed`, while the landing waited.
+    if table.protocol == 2 {
+        let unmet: Vec<&str> = now
+            .as_ref()
+            .map_or(&[][..], |now| now.merge_after.as_slice())
+            .iter()
+            .filter(|item| !table.freed(item))
+            .map(String::as_str)
+            .collect();
+        if !unmet.is_empty() {
+            return Ok(vec![
+                Landing::Blocked(format!("merge_after {}", unmet.join(","))).line(&name),
+            ]);
+        }
     }
     let mut lander = Lander {
         forge,
@@ -904,6 +1560,8 @@ async fn land_held(
         step: step.clone(),
         settings,
         red: Vec::new(),
+        protocol: table.protocol,
+        merged: BTreeMap::new(),
     };
     let mut heads = Vec::new();
     let mut outcome = None;
@@ -922,6 +1580,9 @@ async fn land_held(
             .state;
         let end = lander.land_one(&mut attempt).await?;
         merged_any |= before != ChangeState::Merged && attempt.merge_commit.is_some();
+        if let Some(commit) = &attempt.merge_commit {
+            lander.merged.insert(pr.clone(), commit.clone());
+        }
         heads.push(format!(
             "head {pr} {} {}",
             attempt.expected,
@@ -931,6 +1592,16 @@ async fn land_held(
             outcome = end;
             break;
         }
+    }
+    if let (2, Some(Landing::Conflict { pr, why })) = (table.protocol, &outcome) {
+        let note = LandingNote::Conflict {
+            pr: pr.clone(),
+            why: why.clone(),
+        };
+        run.log(
+            &name,
+            &timeline::line(&utc_now(), "note", &note.to_string()),
+        )?;
     }
     let last = outcome.unwrap_or(if merged_any {
         Landing::Merged
@@ -943,10 +1614,12 @@ async fn land_held(
     Ok(lines)
 }
 
-pub fn land_verb(args: &StepOnlyArgs) -> Verb {
+pub fn land_verb(args: &LandArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    let given = (!args.prs.is_empty() || !args.heads.is_empty())
+        .then(|| (args.prs.clone(), args.heads.clone()));
     with_forge(&run.epic(), async |forge, pace| {
-        let lines = land(forge, pace, &run, &GitWorkspace, &args.step).await?;
+        let lines = land_given(forge, pace, &run, &GitWorkspace, &args.step, given).await?;
         Ok(Outcome::ok(lines))
     })
 }
@@ -1051,7 +1724,12 @@ pub async fn record_landing(
             } else {
                 "red"
             };
-            let round = write_landing_findings(run, name, &landing, output)?;
+            let text = if run.protocol()? == 2 {
+                landing_findings_v2(forge, &step.head, &landing, output).await?
+            } else {
+                landing_findings_v1(&landing, output)
+            };
+            let round = write_round_findings(run, name, &text)?;
             lines.push(format!("findings {name} findings-{round}.md"));
             lines.push(format!("owner {name} why={why}"));
         }
@@ -1060,29 +1738,60 @@ pub async fn record_landing(
     Ok(lines)
 }
 
-/// Write a landing's conflict or failed jobs as the next round's blocking
-/// findings (the conflict is finding 1), and mark the round a fixer starts
-/// at. Returns the round.
+/// Protocol 2's findings for a conflict or red after agreement (#9195): the
+/// round's record lines, then the conflict (rule 4) or one item for each
+/// failed job (rule 8). `merge-target` writes the conflict's `target:` and
+/// `paths:` lines once it has merged.
 ///
 /// # Errors
-/// Names the file that could not be written.
-pub fn write_landing_findings(
-    run: &Run,
-    name: &str,
+/// Fails on a forge error reading a conflicted change.
+pub async fn landing_findings_v2(
+    forge: &dyn RunForge,
+    heads: &[String],
     landing: &Landing,
     output: &str,
-) -> Result<u32, String> {
-    let dir = run.step_dir(name)?;
-    let names: Vec<String> = fs::read_dir(&dir).map_or_else(
-        |_| Vec::new(),
-        |entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .collect()
-        },
-    );
-    let round = larch_core::implement_epic::rounds::next_round(names.iter().map(String::as_str));
+) -> Result<String, String> {
+    use larch_core::implement_epic::conflict_round::{Record, conflict_findings, red_findings};
+    if let Landing::Conflict { pr, why } = landing {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        let record = Record {
+            heads: heads.to_vec(),
+            ..Record::default()
+        };
+        return Ok(conflict_findings(
+            &record,
+            &change.base,
+            &change.branch,
+            why,
+        ));
+    }
+    // A red with no `failed` line (the queue's red, the CI limit's timeout)
+    // is one finding in the failed job's form, so `checks after` takes it
+    // and the landing gate lets the owner dispute it.
+    Ok(red_findings(heads, output).unwrap_or_else(|| {
+        let red = output
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("red "))
+            .unwrap_or_else(|| last_line(output));
+        format!(
+            "{}## 1. blocking: the job pipeline failed\n{red}\n",
+            Record {
+                heads: heads.to_vec(),
+                ..Record::default()
+            }
+            .render(),
+        )
+    }))
+}
+
+/// Version 58's findings for a landing's conflict or failed jobs (protocol
+/// 1): the conflict is finding 1.
+#[must_use]
+pub fn landing_findings_v1(landing: &Landing, output: &str) -> String {
     let mut text = String::new();
     if let Landing::Conflict { pr, why } = landing {
         let _ = writeln!(
@@ -1109,7 +1818,34 @@ pub fn write_landing_findings(
             );
         }
     }
-    super::write_atomic(&dir.join(format!("findings-{round}.md")), &text)?;
+    text
+}
+
+/// Write a landing's findings as the next round's, and mark the round a
+/// fixer starts at. Returns the round. Under protocol 2 it is reserved as
+/// `round` reserves one: one past every round file and reservation of the
+/// step, so no earlier round's file is overwritten (#9195); under protocol 1
+/// it is one past every findings and answers file.
+///
+/// # Errors
+/// Names the file that could not be written.
+pub fn write_round_findings(run: &Run, name: &str, text: &str) -> Result<u32, String> {
+    let dir = run.step_dir(name)?;
+    let round = if run.protocol()? == 2 {
+        super::round_files::reserve_round(run, name)?
+    } else {
+        let names: Vec<String> = fs::read_dir(&dir).map_or_else(
+            |_| Vec::new(),
+            |entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            },
+        );
+        larch_core::implement_epic::rounds::next_round(names.iter().map(String::as_str))
+    };
+    super::write_atomic(&dir.join(format!("findings-{round}.md")), text)?;
     super::write_atomic(&dir.join("fix-round"), &format!("{round}\n"))?;
     Ok(round)
 }

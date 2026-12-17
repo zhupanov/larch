@@ -673,6 +673,7 @@ impl<'a> GitLabRunForge<'a> {
                 .commit
                 .id;
             let stale = request.base_sha().is_some_and(|base| base != tip);
+            view.stale_base = stale && view.mergeable == Mergeability::Clean;
             view.mergeable =
                 larch_core::implement_epic::forge::with_stale_base(view.mergeable, stale);
         }
@@ -1197,6 +1198,7 @@ pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeReque
         url: request.web_url.clone(),
         global_id: Some(larch_core::gitlab::merge_request_global_id(request.id)),
         mergeable: mergeability(&request.detailed_merge_status),
+        stale_base: false,
         queue: false,
         merge_base: request.base_sha().map(str::to_owned),
         merge_base_head: request

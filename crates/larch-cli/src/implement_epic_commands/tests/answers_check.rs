@@ -219,6 +219,104 @@ mod answers_check_tests {
         assert_eq!(lines(check_worker(&empty)), vec!["ok"]);
     }
 
+    fn counted(world: &World, kind: &str, text: &str, counts: &str) -> CheckWorkerArgs {
+        CheckWorkerArgs {
+            file: Some(file(world, &format!("{kind}-1.md"), text)),
+            kind: kind.to_owned(),
+            counts: Some(counts.to_owned()),
+            dir: None,
+            round: None,
+            run: Some(world.run.dir.clone()),
+            step: Some("s1".to_owned()),
+            fixed: None,
+            disputed: None,
+            later: None,
+            findings: None,
+            decisions: None,
+            blocking: None,
+            not_blocking: None,
+            only: None,
+        }
+    }
+
+    // #9363 acceptance 1 to 4: under protocol 1 only `## <n>. ` lines are
+    // headings; any other `## ` line is text.
+    #[test]
+    fn protocol_one_reads_an_unnumbered_heading_as_text() {
+        let world = world(1);
+        let check = |kind: &str, text: &str, counts: &str| {
+            check_worker(&counted(&world, kind, text, counts))
+        };
+        let findings = "## 1. blocking: a\nwhy a\n## 2. not blocking: b\nwhy b\n";
+        // 1: a `## Summary` section passes, before the `heads:` and `read:`
+        // lines or after the findings.
+        for text in [
+            format!("## Summary\nOne of each.\nheads: abc1234\nread: src/a.rs\n{findings}"),
+            format!("heads: abc1234\nread: src/a.rs\n{findings}## Summary\nOne of each.\n"),
+        ] {
+            assert_eq!(lines(check("findings", &text, "1,1")), vec!["ok"], "{text}");
+        }
+        // The preamble ends at the first numbered heading: `heads:` and
+        // `read:` lines after it are not the review's.
+        let late = check(
+            "findings",
+            &format!("## Summary\n{findings}heads: abc1234\nread: src/a.rs\n"),
+            "1,1",
+        )
+        .expect_err("no evidence before the first finding");
+        assert!(late.contains("no `heads:` line"), "{late}");
+        // 2: a `## Notes` section in an answers file.
+        let answers = "## Notes\nAll handled.\n## 1. fixed in abc1234\n## 2. fixed in def5678\n## 3. disputed\nNot a bug.\n";
+        assert_eq!(lines(check("answers", answers, "2,1,0")), vec!["ok"]);
+        assert!(check("answers", answers, "3,0,0").is_err());
+        // 3: `## 3 blocking: x` is text, so a hand-back counting it fails on
+        // the count.
+        let unnumbered = "heads: abc1234\nread: src/a.rs\n## 3 blocking: x\n";
+        let refused = check("findings", unnumbered, "1,0").expect_err("counted text");
+        assert_eq!(refused, "blocking: the hand-back says 1, the file has 0");
+        assert_eq!(lines(check("findings", unnumbered, "0,0")), vec!["ok"]);
+        // 4: an unknown kind and a repeated number are still refused.
+        let evidence = "heads: abc1234\nread: src/a.rs\n";
+        let unknown = check(
+            "findings",
+            &format!("{evidence}## 1. blocking: a\n## 2. maybe: x\n"),
+            "1,1",
+        )
+        .expect_err("unknown kind");
+        assert_eq!(unknown, "heading `## 2. maybe: x` has an unknown kind");
+        let twice = check(
+            "findings",
+            &format!("{evidence}## 1. blocking: a\n## 1. not blocking: b\n"),
+            "1,1",
+        )
+        .expect_err("a number twice");
+        assert_eq!(twice, "finding 1 appears twice");
+        assert!(check("answers", "## 1. maybe\n", "0,0,0").is_err());
+        assert!(check("answers", "## 1. later\n## 1. later\n", "0,0,2").is_err());
+    }
+
+    // #9363 acceptance 5: protocol 2's answers grammar already read a
+    // `## Notes` line as text, and still does.
+    #[test]
+    fn protocol_two_answers_still_read_an_unnumbered_heading_as_text() {
+        let world = world(2);
+        let notes = "## Notes\n## 1. fixed in abc1234\n## 2. later\n## 3. fixed in def5678\n";
+        assert_eq!(
+            lines(check_worker(&args(&world, notes, [2, 0, 1]))),
+            vec!["answers-2.md: 2 fixed, 0 disputed, 1 later"]
+        );
+        let unnumbered = "## 1. fixed in abc1234\n## 2. later\n## 3 fixed in def5678\n";
+        let refused = check_worker(&args(&world, unnumbered, [2, 0, 1])).expect("outcome");
+        assert_eq!(refused.code, 1);
+        assert_eq!(
+            refused.lines,
+            vec![
+                "fixed: --fixed says 2, the file has 1",
+                "finding 3 has no answer"
+            ]
+        );
+    }
+
     #[test]
     fn protocol_one_is_version_58s_count_check_on_github() {
         protocol_one_is_version_58s_count_check(ForgeKind::GitHub);

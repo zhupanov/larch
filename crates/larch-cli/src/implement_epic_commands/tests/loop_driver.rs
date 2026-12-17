@@ -691,8 +691,9 @@ mod loop_driver_tests {
                 .expect("spend");
             assert_eq!(printed[at], "spend 0.00", "{printed:?}");
             assert_eq!(printed[at + 1], "loop 50.00", "{printed:?}");
-            assert_eq!(printed[at + 2], "finished 0 -", "{printed:?}");
-            assert_eq!(printed[at + 3], "started 0 0.00", "{printed:?}");
+            assert_eq!(printed[at + 2], "session 0.00", "{printed:?}");
+            assert_eq!(printed[at + 3], "finished 0 -", "{printed:?}");
+            assert_eq!(printed[at + 4], "started 0 0.00", "{printed:?}");
             assert!(
                 printed.contains(&"tripwire 20.00 ok".to_owned()),
                 "{printed:?}"

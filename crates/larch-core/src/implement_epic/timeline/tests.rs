@@ -33,6 +33,7 @@ mod timeline_tests {
             Text::Findings(v) => v.to_string(),
             Text::Panel(v) => v.to_string(),
             Text::Checked(v) => v.to_string(),
+            Text::Conflict(v) => v.to_string(),
         };
         assert_eq!(again, text, "{phase}");
         assert_eq!(parse(phase, &again), Ok(Some(value.clone())));
@@ -240,6 +241,16 @@ mod timeline_tests {
             "context <go-on|fixer|hand-back>",
         );
         refused("note", "landing: queued", "landing: asks for the lock");
+        refused(
+            "note",
+            "conflict 5 acme/widgets#9: merged x, clean -",
+            "conflict <n> <PR>",
+        );
+        refused(
+            "note",
+            &format!("conflict 5 acme/widgets#9: merged {HEAD}, conflicts -"),
+            "conflict <n> <PR>",
+        );
         for text in [
         format!("pushed {HEAD}: the grammar module"),
         "ran make rust-check: clean".to_owned(),
@@ -255,7 +266,14 @@ mod timeline_tests {
         "landing: gives up the lock of acme/widgets as driver, asked 2026-12-14T10:00:00Z, process 41, after 9s: stopped by TERM".to_owned(),
         "landing: gives up the lock of acme/widgets as owner, asked 2026-12-14T10:00:00Z, process 41, after 9s: exit 2".to_owned(),
         "landing: takes over the lock of acme/widgets from s3 of acme/widgets#9, whose process 77 is gone".to_owned(),
+        "landing: waits for the lock of acme/widgets, held by s3 of acme/widgets#9, behind the ticket of s5 of acme/widgets#9".to_owned(),
+        "landing: still waits for the lock of acme/widgets, held by s3 of g&1, behind the ticket of s5 of g&1, after 600s".to_owned(),
+        "landing: passes over the ticket of s5 of acme/widgets#9 for the lock of acme/widgets, whose process 78 is gone".to_owned(),
+        "landing: finds its ticket for the lock of acme/widgets gone, and takes another".to_owned(),
         "landing: ends conflict acme/widgets!12: main moved under the landing".to_owned(),
+        format!("conflict 5 acme/widgets#9: merged {HEAD}, clean docs/a.md"),
+        format!("conflict 5 acme/widgets#9: merged {HEAD}, clean -"),
+        format!("conflict 6 g/p!3: merged {HEAD}, conflicts src/a.rs,a%2Cb%20c.md"),
     ] {
         round_trip("note", &text);
     }

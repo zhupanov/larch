@@ -24,6 +24,7 @@ mod ledger;
 mod locks;
 mod loop_driver;
 mod looping;
+mod merge_target;
 mod migrating;
 mod operator_answers;
 mod panel_briefs;
@@ -46,6 +47,7 @@ mod waitlist;
 mod watching;
 mod work;
 
+pub use merge_target::MergeTargetArgs;
 pub use rows::RowsArgs;
 
 #[cfg(test)]
@@ -189,7 +191,7 @@ pub enum ImplementEpicCommand {
     #[command(name = "ci-wait")]
     CiWait(CiWaitArgs),
     /// Land a step's PRs at their agreed heads (section 9.3).
-    Land(StepOnlyArgs),
+    Land(LandArgs),
     /// Record a landing's outcome (section 9.3).
     #[command(name = "land-record")]
     LandRecord(LandRecordArgs),
@@ -299,6 +301,14 @@ pub enum ImplementEpicCommand {
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
     Rows(RowsArgs),
+    /// Merge a PR's current target branch into its branch in the owner's
+    /// clone, for a conflict round after agreement (#9195): never a rebase.
+    ///
+    /// Prints `resolver <git|rows>` and `clean <new head>`, or
+    /// `conflicts <paths>` with the merge left in progress; writes the
+    /// round's `findings-<n>.md` and records a `conflict` note.
+    #[command(name = "merge-target")]
+    MergeTarget(MergeTargetArgs),
     /// Write an operator's rule into the epic's description, quoted, under
     /// `### The operator's rules` (#9160).
     ///
@@ -433,6 +443,21 @@ pub struct StepOnlyArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
+}
+
+#[derive(Args)]
+pub struct LandArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// Protocol 2: the step's PRs, in order, when its owner lands it before
+    /// the state records them. Comes with `--heads`.
+    #[arg(long, value_delimiter = ',')]
+    prs: Vec<String>,
+    /// Protocol 2: the agreed head of each `--prs` PR, 40 hex, in the same order.
+    #[arg(long, value_delimiter = ',')]
+    heads: Vec<String>,
 }
 
 #[derive(Args)]
@@ -1347,6 +1372,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopAnswer(args) => looping::answer(&args),
         C::Migrate(args) => migrating::migrate(&args),
         C::Rows(args) => rows::rows(&args),
+        C::MergeTarget(args) => merge_target::merge_target_verb(&args),
         C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),

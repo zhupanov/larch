@@ -1076,6 +1076,17 @@ impl<'a> GitHubRunForge<'a> {
                 .map(str::to_owned)
         });
         let merge_base_head = merge_base.as_ref().map(|_| head.clone());
+        let mergeable = mergeability(
+            &text(&value, "mergeable_state"),
+            review,
+            open_thread(&extra),
+        );
+        let behind = compare
+            .as_ref()
+            .and_then(|compare| compare.get("behind_by"))
+            .and_then(Value::as_u64)
+            .is_some_and(|by| by > 0);
+        let stale_base = behind && mergeable == Mergeability::Clean;
         Ok((
             ChangeRequest {
                 reference: reference.to_owned(),
@@ -1096,18 +1107,8 @@ impl<'a> GitHubRunForge<'a> {
                     .then(|| text(&value, "merge_commit_sha")),
                 url: text(&value, "html_url"),
                 global_id: None,
-                mergeable: larch_core::implement_epic::forge::with_stale_base(
-                    mergeability(
-                        &text(&value, "mergeable_state"),
-                        review,
-                        open_thread(&extra),
-                    ),
-                    compare
-                        .as_ref()
-                        .and_then(|compare| compare.get("behind_by"))
-                        .and_then(Value::as_u64)
-                        .is_some_and(|behind| behind > 0),
-                ),
+                mergeable: larch_core::implement_epic::forge::with_stale_base(mergeable, behind),
+                stale_base,
                 queue,
                 merge_base,
                 merge_base_head,

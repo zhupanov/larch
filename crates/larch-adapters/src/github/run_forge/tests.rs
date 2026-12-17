@@ -591,6 +591,7 @@ mod github_run_forge_tests {
             Mergeability::Behind,
             "the base is ahead of the head"
         );
+        assert!(change.stale_base, "behind for a stale base alone");
         assert_eq!(change.merge_base.as_deref(), Some("base123"));
         assert_eq!(
             change.merge_base_head.as_deref(),

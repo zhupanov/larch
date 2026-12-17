@@ -4,6 +4,7 @@
 //! A hand-back is untrusted text in a fixed `key: value` form. It is checked
 //! whole before anything changes; any fault changes nothing.
 
+use super::answers::numbered;
 use super::ops::{Op, RunLists, apply, remove};
 use super::table::{Review, StateTable, Step, WaitingKind, WaitingRow, is_change_ref, is_sha};
 use std::collections::{BTreeMap, BTreeSet};
@@ -472,25 +473,24 @@ pub enum WorkerClaim {
 ///
 /// The numbered `## <n>. ...` headings must match
 /// the claimed counts, kind by kind, with no duplicate number and no unknown
-/// kind. An empty file is valid when every count is zero.
+/// kind. Any other line, a `## Summary` heading included, is text, as in
+/// protocol 2's answers grammar (#9363). An empty file is valid when every
+/// count is zero.
 ///
 /// # Errors
 /// Names the mismatch.
 pub fn check_worker(text: &str, claim: WorkerClaim) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
-    for heading in text.lines().filter_map(|line| line.strip_prefix("## ")) {
-        let (number, rest) = heading
-            .split_once(". ")
-            .ok_or_else(|| format!("heading `## {heading}` has no `<n>. `"))?;
-        let number = number
-            .parse::<u32>()
-            .map_err(|_| format!("heading `## {heading}` has no number"))?;
+    for (line, (number, rest)) in text
+        .lines()
+        .filter_map(|line| Some((line, numbered(line)?)))
+    {
         if !seen.insert(number) {
             return Err(format!("finding {number} appears twice"));
         }
         let kind = heading_kind(rest, claim)
-            .ok_or_else(|| format!("heading `## {heading}` has an unknown kind"))?;
+            .ok_or_else(|| format!("heading `{line}` has an unknown kind"))?;
         *counts.entry(kind).or_default() += 1;
     }
     let expected: Vec<(&str, usize)> = match claim {
@@ -532,7 +532,7 @@ pub fn check_worker(text: &str, claim: WorkerClaim) -> Result<(), String> {
 pub fn check_review_evidence(text: &str) -> Result<(), String> {
     let preamble: Vec<&str> = text
         .lines()
-        .take_while(|line| !line.starts_with("## "))
+        .take_while(|line| numbered(line).is_none())
         .collect();
     let value = |key: &str| {
         preamble

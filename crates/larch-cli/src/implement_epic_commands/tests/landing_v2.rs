@@ -1,0 +1,722 @@
+//! Protocol 2's landing (#9193) on both fake forges: heads read again after
+//! a merge in a stack, a moved head judged by its change's identity, GitLab's
+//! typed rebase with its merge-in fallback, kept commits, the settled merge
+//! status, the checks before and under the lock, and protocol 1 kept.
+#[cfg(test)]
+mod landing_v2_tests {
+    use super::super::{FakeWorkspace, World, block_on, check, names, reviewed_at};
+    use crate::implement_epic_commands::{
+        Run,
+        binding::Pace,
+        bindings::set_test_env,
+        landing::{land, set_test_pid},
+        locks::{lock_dir, set_test_locks},
+        scripted::{LocalFuture, MergedTarget, Workspace},
+    };
+    use larch_core::implement_epic::{
+        ci::Conclusion,
+        forge::{
+            Approvals, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind, UpdateResult,
+        },
+        identity::{CompareFile, Comparison, Patch},
+        landing::lock_name,
+        reformat::Command,
+        settings::MergeMethod,
+        table::{StateTable, Step, StepKind, StepState},
+        timeline::{Text, parse_timeline},
+    };
+    use larch_test_support::{CallHook, FakeRunForge};
+    use std::{
+        fs,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+
+    /// A full SHA of one repeated hex digit.
+    fn sha(digit: char) -> String {
+        digit.to_string().repeat(40)
+    }
+
+    /// One protocol-2 run whose step `s1` is agreed on `prs`, each
+    /// `(PR, branch, base, reviewed head)`, in one project.
+    struct Landing {
+        world: World,
+        project: String,
+    }
+
+    impl Landing {
+        fn new(kind: ForgeKind, prs: &[(&str, &str, &str, &str)]) -> Self {
+            Self::of(kind, prs, true)
+        }
+
+        /// A protocol-2 run, or with `two` false a protocol-1 run.
+        fn of(kind: ForgeKind, prs: &[(&str, &str, &str, &str)], two: bool) -> Self {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            if two {
+                world.run.write("protocol", "2\n").expect("protocol");
+            }
+            let project = n.lib.to_owned();
+            world.forge.add_project(&project);
+            world.forge.add_issue(&format!("{project}#2"), "Do it", "");
+            let landing = Self { world, project };
+            let mut step = Step::new(
+                "s1",
+                StepKind::Issue,
+                Some(&format!("{}#2", landing.project)),
+            );
+            step.state = StepState::Agreed;
+            for (number, branch, base, head) in prs {
+                let pr = landing.pr(number);
+                landing.world.forge.add_change(&pr, branch, head);
+                (*base).clone_into(
+                    &mut landing
+                        .world
+                        .forge
+                        .state()
+                        .changes
+                        .get_mut(&pr)
+                        .expect("pr")
+                        .base,
+                );
+                landing.green(head);
+                step.mr.push(pr);
+                step.head.push((*head).to_owned());
+            }
+            let heads = step.head.join(",");
+            landing
+                .world
+                .run
+                .save_table(&StateTable::new(vec![step]))
+                .expect("table");
+            reviewed_at(&landing.world.run.step_dir("s1").expect("dir"), &heads);
+            landing
+        }
+
+        fn pr(&self, number: &str) -> String {
+            let change = names(self.world.forge.kind_of()).change;
+            format!("{}{change}{number}", self.project)
+        }
+
+        /// Green CI at `head`.
+        fn green(&self, head: &str) {
+            self.world.forge.state().contents.insert(
+                format!("{}:{head}:.gitlab-ci.yml", self.project),
+                b"test: {}".to_vec(),
+            );
+            self.world.forge.script_checks(
+                &self.project,
+                head,
+                vec![vec![check("test", Conclusion::Success)]],
+            );
+        }
+
+        /// The change `head` makes against `main`: `lines` added at `at`.
+        fn change(&self, head: &str, at: u32, lines: &[&str]) {
+            let added = lines.iter().fold(String::new(), |mut added, line| {
+                added.push('+');
+                added.push_str(line);
+                added.push('\n');
+                added
+            });
+            self.world.forge.state().comparisons.insert(
+                format!("{}:main...{head}", self.project),
+                Comparison {
+                    merge_base: None,
+                    files: vec![CompareFile {
+                        old_path: "src/x.rs".to_owned(),
+                        new_path: "src/x.rs".to_owned(),
+                        old_mode: "100644".to_owned(),
+                        new_mode: "100644".to_owned(),
+                        new: false,
+                        deleted: false,
+                        renamed: false,
+                        patch: Patch::Text(
+                            format!("@@ -{at},0 +{at},{} @@\n{added}", lines.len()).into_bytes(),
+                        ),
+                        blob: None,
+                    }],
+                },
+            );
+        }
+
+        fn mergeable(&self, pr: &str, mergeable: Mergeability) {
+            self.world
+                .forge
+                .state()
+                .changes
+                .get_mut(pr)
+                .expect("pr")
+                .mergeable = mergeable;
+        }
+
+        fn land_with(&self, workspace: &dyn Workspace) -> Vec<String> {
+            block_on(land(
+                self.world.dyn_forge(),
+                &self.world.pace,
+                &self.world.run,
+                workspace,
+                "s1",
+            ))
+            .expect("land")
+        }
+
+        fn land(&self) -> Vec<String> {
+            self.land_with(&FakeWorkspace::default())
+        }
+
+        fn log(&self) -> String {
+            fs::read_to_string(self.world.run.dir.join("steps/s1/log.md")).unwrap_or_default()
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.world.forge.state().calls.clone()
+        }
+
+        /// Every note of the log parses with the notes' grammar.
+        fn notes_parse(&self) {
+            let text = self.log();
+            let (entries, bad) = parse_timeline(&format!("### s1\n{text}"));
+            assert!(bad.is_empty(), "{bad:?}\n{text}");
+            for entry in entries.iter().filter(|entry| entry.phase == "note") {
+                assert!(
+                    matches!(entry.form(), Ok(Some(Text::Landing(_)))),
+                    "{entry:?}"
+                );
+            }
+        }
+    }
+
+    trait KindOf {
+        fn kind_of(&self) -> ForgeKind;
+    }
+
+    impl KindOf for FakeRunForge {
+        fn kind_of(&self) -> ForgeKind {
+            use larch_core::implement_epic::forge::RunForge as _;
+            self.kind()
+        }
+    }
+
+    fn last(lines: &[String]) -> &str {
+        lines.last().map_or("", String::as_str)
+    }
+
+    /// Where `call` first appears in `calls`.
+    fn at(calls: &[String], call: &str) -> Option<usize> {
+        calls.iter().position(|seen| seen == call)
+    }
+
+    /// A merge-in the fake forge sees: a push moves the PR to the new head.
+    struct MergeIn {
+        forge: Arc<FakeRunForge>,
+        pr: String,
+        result: MergedTarget,
+    }
+
+    impl Workspace for MergeIn {
+        fn merge_target<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+        ) -> LocalFuture<'a, MergedTarget> {
+            self.forge
+                .state()
+                .calls
+                .push(format!("merge-in {}", self.pr));
+            if let MergedTarget::Pushed(head) = &self.result {
+                let mut state = self.forge.state();
+                let item = state.changes.get_mut(&self.pr).expect("pr");
+                head.clone_into(&mut item.head);
+                item.mergeable = Mergeability::Clean;
+                drop(state);
+            }
+            Box::pin(std::future::ready(Ok(self.result.clone())))
+        }
+
+        fn merge_in<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> LocalFuture<'a, bool> {
+            Box::pin(std::future::ready(Err("unused".to_owned())))
+        }
+
+        fn format_branch<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a [Command],
+        ) -> LocalFuture<'a, crate::implement_epic_commands::scripted::Formatted> {
+            Box::pin(std::future::ready(Err("unused".to_owned())))
+        }
+
+        fn recheck<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a str,
+            _: &'a [Command],
+        ) -> LocalFuture<'a, Vec<String>> {
+            Box::pin(std::future::ready(Err("unused".to_owned())))
+        }
+    }
+
+    /// A stack: the upper PR `!8`/`#8` targets the lower one's branch and
+    /// lands first; its merge moves the lower PR's head to `moved`.
+    fn stack(kind: ForgeKind, moved: &str, makes_upper: bool) -> Landing {
+        let (upper_head, lower_head) = (sha('a'), sha('b'));
+        let landing = Landing::new(
+            kind,
+            &[
+                ("8", "upper", "lower", &upper_head),
+                ("7", "lower", "main", &lower_head),
+            ],
+        );
+        landing.change(&lower_head, 1, &["lower"]);
+        landing.change(&upper_head, 1, &["lower", "upper"]);
+        if makes_upper {
+            landing.change(moved, 1, &["lower", "upper"]);
+        } else {
+            landing.change(moved, 1, &["lower", "other"]);
+        }
+        landing.green(moved);
+        landing.world.forge.state().merge_bases.insert(
+            format!("{}:{lower_head}:{upper_head}", landing.project),
+            lower_head,
+        );
+        let forge = landing.world.forge.clone();
+        let lower = landing.pr("7");
+        let moved = moved.to_owned();
+        landing.world.forge.state().before.insert(
+            "merge".to_owned(),
+            CallHook(Box::new(move || {
+                let mut state = forge.state();
+                state.changes.get_mut(&lower).expect("lower").head = moved;
+            })),
+        );
+        landing
+    }
+
+    #[test]
+    fn a_stacks_lower_head_is_read_again_after_the_upper_merges() {
+        for kind in KINDS {
+            let moved = sha('c');
+            let landing = stack(kind, &moved, true);
+            let lines = landing.land();
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            let lower = landing.pr("7");
+            let log = landing.log();
+            assert!(log.contains(&format!(" wait: {lower} {moved}\n")), "{log}");
+            assert!(
+                !log.contains(&format!(" wait: {lower} {}\n", sha('b'))),
+                "no CI wait on the head read before the merge: {log}"
+            );
+            assert!(
+                lines.contains(&format!("head {lower} {moved} {}", {
+                    let state = landing.world.forge.state();
+                    state.changes[&lower].merge_commit.clone().expect("merged")
+                })),
+                "{lines:?}"
+            );
+            landing.notes_parse();
+
+            // A moved head that makes neither reviewed change conflicts.
+            let moved = sha('d');
+            let landing = stack(kind, &moved, false);
+            let lines = landing.land();
+            let lower = landing.pr("7");
+            let why = format!("{moved} doesn't make the reviewed change");
+            assert_eq!(last(&lines), format!("conflict {lower} {why}"), "{lines:?}");
+            assert!(
+                landing
+                    .log()
+                    .contains(&format!(" note: landing: ends conflict {lower}: {why}\n")),
+                "{}",
+                landing.log()
+            );
+            landing.notes_parse();
+        }
+    }
+
+    /// One PR `7` behind its target, reviewed at `a…a`, whose base update
+    /// (GitHub's update-branch, GitLab's typed rebase) moves it to `moved`.
+    fn behind(kind: ForgeKind, moved: &str) -> Landing {
+        let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
+        let pr = landing.pr("7");
+        landing.change(&sha('a'), 1, &["one", "two"]);
+        landing.green(moved);
+        landing.mergeable(&pr, Mergeability::Behind);
+        let mut state = landing.world.forge.state();
+        match kind {
+            ForgeKind::GitHub => {
+                state
+                    .updates
+                    .insert(pr, [UpdateResult::Updated(moved.to_owned())].into());
+            }
+            ForgeKind::GitLab => {
+                // A fast-forward project: behind means GitLab needs a rebase.
+                state
+                    .settings
+                    .get_mut(&landing.project)
+                    .expect("settings")
+                    .methods = vec![MergeMethod::Rebase];
+                state
+                    .rebases
+                    .insert(pr, [RebaseResult::Rebased(moved.to_owned())].into());
+            }
+        }
+        drop(state);
+        landing
+    }
+
+    #[test]
+    fn a_moved_head_lands_when_it_only_moved_hunks_and_conflicts_when_lines_swap() {
+        for kind in KINDS {
+            let moved = sha('e');
+            let landing = behind(kind, &moved);
+            landing.change(&moved, 9, &["one", "two"]);
+            let lines = landing.land();
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            let pr = landing.pr("7");
+            assert!(
+                landing
+                    .calls()
+                    .iter()
+                    .any(|call| call.starts_with(&format!("merge {pr} {moved} "))),
+                "{:?}",
+                landing.calls()
+            );
+            if kind == ForgeKind::GitLab {
+                assert!(
+                    landing
+                        .calls()
+                        .contains(&format!("rebase {pr} {}", sha('a'))),
+                    "{:?}",
+                    landing.calls()
+                );
+            }
+
+            let landing = behind(kind, &moved);
+            landing.change(&moved, 1, &["two", "one"]);
+            let lines = landing.land();
+            assert_eq!(
+                last(&lines),
+                format!("conflict {pr} {moved} doesn't make the reviewed change"),
+                "{lines:?}"
+            );
+            assert!(
+                !landing
+                    .calls()
+                    .iter()
+                    .any(|call| call.starts_with("merge ")),
+                "{:?}",
+                landing.calls()
+            );
+            landing.notes_parse();
+        }
+    }
+
+    #[test]
+    fn gitlab_merges_the_target_in_after_a_failed_rebase_and_names_conflicted_paths() {
+        let moved = sha('f');
+        let landing = behind(ForgeKind::GitLab, &moved);
+        let pr = landing.pr("7");
+        landing.change(&moved, 4, &["one", "two"]);
+        landing.world.forge.state().rebases.insert(
+            pr.clone(),
+            [RebaseResult::Failed("rebase failed".to_owned())].into(),
+        );
+        let workspace = MergeIn {
+            forge: landing.world.forge.clone(),
+            pr: pr.clone(),
+            result: MergedTarget::Pushed(moved.clone()),
+        };
+        let lines = landing.land_with(&workspace);
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        assert!(lines.contains(&format!("head {pr} {moved} {}", {
+            let state = landing.world.forge.state();
+            state.changes[&pr].merge_commit.clone().expect("merged")
+        })));
+        let calls = landing.calls();
+        let rebase = at(&calls, &format!("rebase {pr} {}", sha('a'))).expect("rebased");
+        let merge_in = at(&calls, &format!("merge-in {pr}")).expect("merged in");
+        assert!(rebase < merge_in, "{calls:?}");
+
+        let landing = behind(ForgeKind::GitLab, &moved);
+        landing.world.forge.state().rebases.insert(
+            pr.clone(),
+            [RebaseResult::Failed("rebase failed".to_owned())].into(),
+        );
+        let workspace = MergeIn {
+            forge: landing.world.forge.clone(),
+            pr: pr.clone(),
+            result: MergedTarget::Conflict(vec!["src/x.rs".to_owned(), "src/y.rs".to_owned()]),
+        };
+        let lines = landing.land_with(&workspace);
+        assert_eq!(
+            last(&lines),
+            format!("conflict {pr} src/x.rs src/y.rs"),
+            "{lines:?}"
+        );
+        assert!(
+            landing.log().contains(&format!(
+                " note: landing: ends conflict {pr}: src/x.rs src/y.rs\n"
+            )),
+            "{}",
+            landing.log()
+        );
+        landing.notes_parse();
+    }
+
+    #[test]
+    fn a_semi_linear_need_rebase_is_rebased_and_only_a_stale_base_is_merged_in() {
+        let moved = sha('f');
+        for stale_base in [false, true] {
+            let landing = behind(ForgeKind::GitLab, &moved);
+            let pr = landing.pr("7");
+            landing.change(&moved, 4, &["one", "two"]);
+            let mut state = landing.world.forge.state();
+            // Semi-linear history reads as the merge-commit method.
+            state
+                .settings
+                .get_mut(&landing.project)
+                .expect("settings")
+                .methods = vec![MergeMethod::Merge];
+            state.changes.get_mut(&pr).expect("pr").stale_base = stale_base;
+            state.rebases.insert(
+                pr.clone(),
+                [RebaseResult::Failed("rebase failed".to_owned())].into(),
+            );
+            drop(state);
+            let workspace = MergeIn {
+                forge: landing.world.forge.clone(),
+                pr: pr.clone(),
+                result: MergedTarget::Pushed(moved.clone()),
+            };
+            let lines = landing.land_with(&workspace);
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            let calls = landing.calls();
+            let rebase = at(&calls, &format!("rebase {pr} {}", sha('a')));
+            let merge_in = at(&calls, &format!("merge-in {pr}")).expect("merged in");
+            if stale_base {
+                assert_eq!(rebase, None, "{calls:?}");
+            } else {
+                assert!(rebase.expect("rebased") < merge_in, "{calls:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn github_merges_the_target_in_when_update_branch_is_unavailable() {
+        let moved = sha('f');
+        let landing = behind(ForgeKind::GitHub, &moved);
+        let pr = landing.pr("7");
+        landing.change(&moved, 4, &["one", "two"]);
+        landing
+            .world
+            .forge
+            .state()
+            .updates
+            .insert(pr.clone(), [UpdateResult::Unavailable].into());
+        // The unguarded merge-in of protocol 1 fails this workspace.
+        let workspace = MergeIn {
+            forge: landing.world.forge.clone(),
+            pr: pr.clone(),
+            result: MergedTarget::Pushed(moved.clone()),
+        };
+        let lines = landing.land_with(&workspace);
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        assert!(
+            landing
+                .calls()
+                .iter()
+                .any(|call| call.starts_with(&format!("merge {pr} {moved} "))),
+            "{:?}",
+            landing.calls()
+        );
+        landing.notes_parse();
+    }
+
+    #[test]
+    fn gitlab_keeps_commits_with_squash_off_and_settles_a_stale_approval() {
+        let landing = Landing::new(ForgeKind::GitLab, &[("7", "feature", "main", &sha('a'))]);
+        let pr = landing.pr("7");
+        let mut table = landing.world.run.table().expect("table");
+        "its commits kept".clone_into(&mut table.get_mut("s1").expect("s1").note);
+        landing.world.run.save_table(&table).expect("table");
+        // Behind because GitLab needs a rebase, which kept commits never get.
+        let moved = sha('f');
+        landing.change(&sha('a'), 1, &["one", "two"]);
+        landing.change(&moved, 4, &["one", "two"]);
+        landing.green(&moved);
+        landing.mergeable(&pr, Mergeability::Behind);
+        let mut state = landing.world.forge.state();
+        let item = state.changes.get_mut(&pr).expect("pr");
+        item.squash = Some(true);
+        item.squash_on_merge = Some(true);
+        drop(state);
+        let workspace = MergeIn {
+            forge: landing.world.forge.clone(),
+            pr: pr.clone(),
+            result: MergedTarget::Pushed(moved.clone()),
+        };
+        let lines = landing.land_with(&workspace);
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        let calls = landing.calls();
+        let squash = at(&calls, &format!("squash {pr} false")).expect("squash turned off");
+        let merge_in = at(&calls, &format!("merge-in {pr}")).expect("merged in");
+        let merge =
+            at(&calls, &format!("merge {pr} {moved} merge squash=false")).expect("squash=false");
+        assert!(squash < merge && merge_in < merge, "{calls:?}");
+        assert!(
+            !calls.iter().any(|call| call.starts_with("rebase ")),
+            "{calls:?}"
+        );
+
+        // `not_approved` with no approval left turns mergeable after a recheck.
+        let landing = Landing::new(ForgeKind::GitLab, &[("7", "feature", "main", &sha('a'))]);
+        let owed = Mergeability::ReviewRequired(Review::new(ReviewKind::Approval, "notapproved"));
+        landing.world.forge.state().statuses.insert(
+            pr.clone(),
+            [
+                (owed.clone(), false),
+                (owed, false),
+                (Mergeability::Clean, false),
+            ]
+            .into(),
+        );
+        landing.world.forge.state().approvals.insert(
+            pr.clone(),
+            [Approvals {
+                left: Some(0),
+                approved: Some(true),
+            }]
+            .into(),
+        );
+        let lines = landing.land();
+        assert_eq!(last(&lines), "merged s1", "{lines:?}");
+        assert!(
+            landing.calls().contains(&format!("recheck {pr}")),
+            "{:?}",
+            landing.calls()
+        );
+    }
+
+    #[test]
+    fn a_step_changed_while_waiting_is_blocked_under_the_lock() {
+        for kind in KINDS {
+            for (merge_after, change) in [(false, "s1"), (true, "s2")] {
+                let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
+                let mut table = landing.world.run.table().expect("table");
+                let mut other = Step::new(
+                    "s2",
+                    StepKind::Issue,
+                    Some(&format!("{}#3", landing.project)),
+                );
+                other.state = StepState::Agreed;
+                if merge_after {
+                    table.get_mut("s1").expect("s1").merge_after = vec!["s2:agreed".to_owned()];
+                }
+                table.steps.push(other);
+                landing.world.run.save_table(&table).expect("table");
+                let locks = lock_dir(&Run::settings().expect("settings"), &landing.world.run.dir);
+                let lock = locks.join(lock_name("forge.test", &landing.project));
+                fs::create_dir_all(&locks).expect("locks");
+                fs::write(
+                    &lock,
+                    format!(
+                        "{} s9 of {}\n",
+                        std::process::id(),
+                        landing.world.run.epic()
+                    ),
+                )
+                .expect("lock");
+                let forge = landing.world.forge.clone();
+                let run = landing.world.run.clone();
+                let home = landing.world.scratch().join("home").display().to_string();
+                let waiter = std::thread::spawn(move || {
+                    set_test_locks(Some(locks));
+                    set_test_env(Some([("HOME".to_owned(), home)].into()));
+                    set_test_pid(None);
+                    block_on(land(
+                        forge.as_ref(),
+                        &Pace::fake(1_000_000),
+                        &run,
+                        &FakeWorkspace::default(),
+                        "s1",
+                    ))
+                });
+                let start = Instant::now();
+                while !landing.log().contains("landing: waits for the lock") {
+                    assert!(start.elapsed() < Duration::from_secs(60), "no wait note");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let mut table = landing.world.run.table().expect("table");
+                table.get_mut(change).expect("step").state = StepState::Review;
+                landing.world.run.save_table(&table).expect("table");
+                fs::remove_file(&lock).expect("let go");
+                let lines = waiter.join().expect("thread").expect("land");
+                let want = if merge_after {
+                    "blocked merge_after s2:agreed"
+                } else {
+                    "blocked the step changed"
+                };
+                assert_eq!(last(&lines), want, "{lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_gate_ends_before_the_lock_is_asked_for() {
+        for kind in KINDS {
+            let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
+            for name in ["findings-1-codex.md", "findings-1.md", "session-codex.md"] {
+                let _ = fs::remove_file(landing.world.run.step_dir("s1").expect("dir").join(name));
+            }
+            let lines = landing.land();
+            assert!(
+                last(&lines).starts_with(&format!("blocked no review of {}: ", sha('a'))),
+                "{lines:?}"
+            );
+            assert!(
+                !landing.log().contains("landing: asks"),
+                "{}",
+                landing.log()
+            );
+        }
+    }
+
+    #[test]
+    fn protocol_one_refuses_a_review_step_and_a_failed_gitlab_rebase_conflicts() {
+        for kind in KINDS {
+            let landing = Landing::of(kind, &[("7", "feature", "main", &sha('a'))], false);
+            let mut table = landing.world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").state = StepState::Review;
+            landing.world.run.save_table(&table).expect("table");
+            assert_eq!(landing.land(), ["blocked s1 is review"]);
+        }
+        let landing = Landing::of(
+            ForgeKind::GitLab,
+            &[("7", "feature", "main", &sha('a'))],
+            false,
+        );
+        let pr = landing.pr("7");
+        landing.mergeable(&pr, Mergeability::Behind);
+        landing
+            .world
+            .forge
+            .state()
+            .updates
+            .insert(pr.clone(), [UpdateResult::Conflict].into());
+        let lines = landing.land();
+        assert_eq!(
+            last(&lines),
+            format!("conflict {pr} the base does not merge cleanly"),
+            "{lines:?}"
+        );
+        assert!(!landing.log().contains("landing: "), "{}", landing.log());
+    }
+}

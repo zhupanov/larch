@@ -259,6 +259,11 @@ pub struct ChangeRequest {
     /// GitHub, whose closer is the change's `url`.
     pub global_id: Option<String>,
     pub mergeable: Mergeability,
+    /// `mergeable` is `Behind` only because the head lacks the target's tip,
+    /// which the forge would merge untested (section 9.3, stale base). A
+    /// `Behind` the forge reports itself, as GitLab's `need_rebase`, leaves
+    /// it false.
+    pub stale_base: bool,
     /// The base branch merges through a merge queue or train.
     pub queue: bool,
     /// The merge base of the head and its target, when the forge reports it.

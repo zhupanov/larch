@@ -517,7 +517,7 @@ fn start_line(step: &Step, round: u32, fix_round: Option<u32>, protocol: u8) -> 
         // Protocol 2's owner makes each round's fixes itself.
         if let Some(fix) = fix_round {
             return format!(
-                "Agreed at {head}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (merge the default branch in on a conflict)."
+                "Agreed at {head}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (on a conflict, merge-target merges the PR's target branch in)."
             );
         }
         if step.state == StepState::Agreed {

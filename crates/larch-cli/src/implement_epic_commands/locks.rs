@@ -27,8 +27,8 @@ thread_local! {
     static TEST_LOCKS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Keep this thread's locks in `dir` when no `LAND_LOCKS` setting names one,
-/// so tests never share the machine's lock directory.
+/// Keep this thread's locks in `dir`, whatever `LAND_LOCKS` names, so tests
+/// never share the machine's lock directory.
 #[cfg(test)]
 pub fn set_test_locks(dir: Option<PathBuf>) {
     TEST_LOCKS.with(|slot| *slot.borrow_mut() = dir);
@@ -40,16 +40,16 @@ fn uid(path: &Path) -> u32 {
     fs::metadata(path).map_or(0, |metadata| metadata.uid())
 }
 
-/// The machine-wide lock directory: `LAND_LOCKS`, else
+/// The machine-wide lock directory: a test's own directory, `LAND_LOCKS`, else
 /// `$TMPDIR/implement-epic-locks.<uid>` (`/tmp` when `TMPDIR` is unset), the
 /// uid read from `owned`, a directory this user made.
 pub(super) fn lock_dir(settings: &Settings, owned: &Path) -> PathBuf {
-    if let Some(dir) = &settings.land_locks {
-        return PathBuf::from(dir);
-    }
     #[cfg(test)]
     if let Some(dir) = TEST_LOCKS.with(|slot| slot.borrow().clone()) {
         return dir;
+    }
+    if let Some(dir) = &settings.land_locks {
+        return PathBuf::from(dir);
     }
     let base = std::env::var("TMPDIR")
         .ok()
@@ -87,29 +87,106 @@ pub(super) fn create(path: &Path, line: &str) -> Result<bool, String> {
     }
 }
 
-/// Try once to take `path`: create it, or take it over from a dead holder by
-/// an atomic rename. Returns whether this process now holds it.
+/// What one try at a lock did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Taken {
+    /// A live holder holds it.
+    No,
+    /// It was free and is now made.
+    Made,
+    /// It was taken over from this dead holder's line.
+    Over(String),
+}
+
+/// Try once to take `path`: create it, or take it over from a dead holder.
+/// Returns whether this process now holds it.
 pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
+    Ok(take(path, line)? != Taken::No)
+}
+
+/// Try once to take `path`, and say how: made, or taken over from the dead
+/// holder whose line it held.
+pub(super) fn take(path: &Path, line: &str) -> Result<Taken, String> {
     match link_whole(path, line)? {
-        Ok(()) => return Ok(true),
+        Ok(()) => return Ok(Taken::Made),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(format!("{}: {error}", path.display())),
     }
     let holder = fs::read_to_string(path).unwrap_or_default();
     if lock_pid(&holder).is_some_and(alive) {
-        return Ok(false);
+        return Ok(Taken::No);
     }
-    // Take over a dead holder's lock: only one process renames it away, and
-    // every process then competes again to create it.
-    let stale = path.with_extension(format!("stale-{}", std::process::id()));
-    if fs::rename(path, &stale).is_ok() {
-        if lock_pid(&fs::read_to_string(&stale).unwrap_or_default()).is_some_and(alive) {
-            let _ = fs::rename(&stale, path);
-            return Ok(false);
+    take_over(path, &holder, line)
+}
+
+/// How long a take-over waits for another one under way before it gives
+/// way.
+const TAKEOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Take over the lock at `path` from the dead holder whose line `read` was.
+/// Take-overs of one lock go one at a time, under `<lock>.takeover`, an
+/// advisory lock of the system's that is let go when its holder's process
+/// ends, so a dead taker never holds the others up. Holding it, the lock is
+/// read again and replaced only while it still holds `read`. Nothing but a
+/// take-over replaces a lock that holds a line, so a successor's live lock is
+/// never replaced or removed. Another take-over still under way after
+/// [`TAKEOVER_WAIT`] is `No`.
+pub(super) fn take_over(path: &Path, read: &str, line: &str) -> Result<Taken, String> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".takeover");
+    let marker_path = PathBuf::from(name);
+    let marker = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&marker_path)
+        .map_err(|error| format!("{}: {error}", marker_path.display()))?;
+    // A child started between fork and exec shares the marker for a moment,
+    // so another take-over is waited for a little before this one gives way.
+    let start = std::time::Instant::now();
+    loop {
+        match marker.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < TAKEOVER_WAIT => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => return Ok(Taken::No),
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(format!("{}: {error}", marker_path.display()));
+            }
         }
-        let _ = fs::remove_file(&stale);
     }
-    Ok(link_whole(path, line)?.is_ok())
+    let taken = match fs::read_to_string(path) {
+        Ok(now) if now == read => {
+            replace(path, line)?;
+            Taken::Over(read.to_owned())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if create(path, line)? {
+                Taken::Made
+            } else {
+                Taken::No
+            }
+        }
+        _ => Taken::No,
+    };
+    drop(marker);
+    Ok(taken)
+}
+
+/// Replace the file at `path` with `line`, whole: the line is written beside
+/// it, then renamed over it.
+fn replace(path: &Path, line: &str) -> Result<(), String> {
+    let temporary = path.with_extension(format!(
+        "new-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, path).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        format!("{}: {error}", path.display())
+    })
 }
 
 /// Remove a lock only when this holder holds it.
