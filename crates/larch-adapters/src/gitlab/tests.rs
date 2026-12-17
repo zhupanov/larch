@@ -2083,6 +2083,9 @@ mod gitlab_tests {
             id: "2".to_owned(),
             login: "bob".to_owned(),
         };
+        // `members/all` counts inherited membership, so bob at Maintain
+        // through the parent group `group` reads Maintain, and a lift
+        // section he wrote is honoured (#9201).
         assert_eq!(
             harness
                 .run(forge.access_level("group/sub/project", &bob))

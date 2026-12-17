@@ -1118,6 +1118,12 @@ mod github_run_forge_tests {
             (
                 "GET",
                 "/repos/o/r/collaborators/ann/permission",
+                200,
+                json!({"permission": "write", "role_name": "write"}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
                 502,
                 json!({"message": "Bad Gateway"}),
             ),
@@ -1133,6 +1139,12 @@ mod github_run_forge_tests {
         assert_eq!(
             forge.access_level("o/r", &ann).await.expect("tier"),
             AccessTier::Maintain
+        );
+        // A `write` collaborator is below Maintain, so no lift section they
+        // wrote or edited is honoured (#9201).
+        assert_eq!(
+            forge.access_level("o/r", &ann).await.expect("tier"),
+            AccessTier::Write
         );
         let outage = forge
             .access_level("o/r", &ann)
