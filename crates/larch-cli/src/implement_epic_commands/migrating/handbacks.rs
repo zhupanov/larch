@@ -8,7 +8,7 @@ use crate::implement_epic_commands::{
     FoundArgs, Run,
     binding::with_forge,
     checkpoint::{durable, save_state},
-    ledger::v58_dir_running,
+    ledger::{pin_of, v58_dir_running},
     looping::loop_dir,
     recording::{read_handback, replay_line},
     steps::{self, add_question, write_status},
@@ -89,6 +89,14 @@ fn last_run(scratch: &Path, epic: &str) -> Result<PathBuf, NoRun> {
     if !old.is_dir() || read(&old.join("epic")).trim() != epic {
         return Err(NoRun::None(format!(
             "no version-58 loop directory of {epic} here"
+        )));
+    }
+    // An old-named directory pinned to protocol 2 is an ended trial loop
+    // of protocol 2, as `locate` reads it: no version-58 loop.
+    if pin_of(&old).is_ok_and(|pin| pin == Some(2)) {
+        return Err(NoRun::None(format!(
+            "{} holds an ended protocol-2 trial loop, no version-58 loop",
+            old.display()
         )));
     }
     if v58_dir_running(&old) {

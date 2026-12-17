@@ -106,7 +106,7 @@ pub enum Located {
 }
 
 /// A loop directory's `protocol` pin: none without the file.
-fn pin_of(dir: &Path) -> Result<Option<u8>, String> {
+pub(super) fn pin_of(dir: &Path) -> Result<Option<u8>, String> {
     let path = dir.join("protocol");
     if !path.exists() {
         return Ok(None);

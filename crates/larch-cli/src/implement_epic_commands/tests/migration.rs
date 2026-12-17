@@ -1115,6 +1115,34 @@ mod migration_tests {
         }
     }
 
+    /// Finding 20 of round 5: an old-named directory pinned to protocol 2 is
+    /// an ended trial loop, not a running version-58 loop: a protocol-2
+    /// start beside it migrates the protocol-1 epic.
+    #[test]
+    fn an_ended_protocol_two_trial_loop_does_not_block_the_migration() {
+        for kind in KINDS {
+            let looped = on_fixture(kind, "live");
+            let old = loop_dir(&looped.scratch(), looped.epic);
+            fs::create_dir_all(&old).expect("old");
+            fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+            fs::write(old.join("protocol"), "2\n").expect("pin");
+            fs::write(old.join("sessions"), "1\n").expect("sessions");
+            let printed = looped.start();
+            assert_eq!(printed[0], "protocol\t2", "{printed:?}");
+            assert!(printed[1].starts_with("migration\t"), "{printed:?}");
+            let written = file_lines(&looped.dir().join("migration.md"));
+            assert_eq!(
+                written[0],
+                format!(
+                    "migration hand-backs none: {} holds an ended protocol-2 trial loop, no version-58 loop",
+                    old.display()
+                )
+            );
+            assert_eq!(migrated_state(&looped).table.protocol, 2);
+            set_test_histories(None);
+        }
+    }
+
     /// Findings 13, 15 and 17 of round 2: each escalation is acted on; a
     /// hand-back finished only by its follow-ups gets its `recorded` and
     /// `recorded.tsv` lines; one of more than 20 lines is held.
