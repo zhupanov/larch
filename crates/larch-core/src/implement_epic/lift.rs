@@ -428,6 +428,10 @@ pub struct RecordedSetting {
     pub original: String,
     /// The value the lift set.
     pub lifted: String,
+    /// Its other fields as read before the lift, so a restore can tell
+    /// whether they changed meanwhile (`differs`).
+    #[serde(default)]
+    pub rest: String,
     /// Whether it is one of the lifted MR's own rules.
     #[serde(default)]
     pub mr_rule: bool,
@@ -458,6 +462,10 @@ pub struct LiftState {
     pub host: String,
     pub project_id: u64,
     pub pr: u64,
+    /// The lifted MR's reference, such as `g/p!12`, which a later restore
+    /// reads and writes through.
+    #[serde(default)]
+    pub change: String,
     pub head: String,
     pub pid: u32,
     /// The settings recorded, in the order they were lifted.
@@ -485,6 +493,7 @@ impl LiftState {
             host,
             project_id,
             pr,
+            change: String::new(),
             head,
             pid,
             settings: Vec::new(),
@@ -544,6 +553,7 @@ impl LiftState {
     }
 }
 
+pub mod binding;
 pub mod disk;
 
 #[cfg(test)]

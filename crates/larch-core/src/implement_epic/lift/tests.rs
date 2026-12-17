@@ -259,6 +259,7 @@ fn state_file_round_trips_and_tracks_what_is_outstanding() {
         name: "rule Default".into(),
         original: "2".into(),
         lifted: "0".into(),
+        rest: "branches=main".into(),
         mr_rule: false,
         outcome: None,
     });

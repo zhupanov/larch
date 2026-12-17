@@ -1,0 +1,691 @@
+//! The GitLab approval lift (#9198), on the fake GitLab forge.
+#![expect(
+    clippy::significant_drop_tightening,
+    reason = "each setup holds the fake's state for its whole edit"
+)]
+
+use larch_core::implement_epic::{
+    approvals::{GitLabBranch, ProjectRule, RuleKind},
+    forge::{
+        AccessTier, ApprovalSetting, AutoMerge, ChangeState, Failure, FailureKind, ForgeKind,
+        MergeMethod, MergeResult, RunForge,
+    },
+    lift::{
+        Authorization, LiftSettings, ReportLine, RestoreWord,
+        binding::{LiftClock, LiftReport, LiftRun, Pause, merge_lifting_approval, restore_state},
+        disk, lock_path,
+    },
+};
+use larch_test_support::{CallHook, FakeApprovalBranch, FakeLiftProject, FakeRunForge};
+use std::{
+    future::Future,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
+
+const PR: &str = "g/p!12";
+const PID: u32 = 4242;
+
+fn head() -> String {
+    "a".repeat(40)
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut context = Context::from_waker(Waker::noop());
+    let mut future = std::pin::pin!(future);
+    match future.as_mut().poll(&mut context) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("test future unexpectedly yielded"),
+    }
+}
+
+struct Clock(AtomicU64);
+
+impl LiftClock for Clock {
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn pause(&self, seconds: u64) -> Pause<'_> {
+        self.0.fetch_add(seconds, Ordering::SeqCst);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+const fn alive(pid: u32) -> bool {
+    pid == PID
+}
+
+const fn nobody_alive(_: u32) -> bool {
+    false
+}
+
+struct World {
+    forge: Arc<FakeRunForge>,
+    _dir: tempfile::TempDir,
+    settings: LiftSettings,
+    clock: Clock,
+    term: Arc<AtomicBool>,
+}
+
+fn setting(name: &str, value: &str, branches: &[&str]) -> ApprovalSetting {
+    ApprovalSetting {
+        name: name.to_owned(),
+        value: value.to_owned(),
+        lifted: "0".to_owned(),
+        rest: "users=alice".to_owned(),
+        branches: branches.iter().map(|&branch| branch.to_owned()).collect(),
+        mr_rule: false,
+        satisfied: false,
+    }
+}
+
+fn other_mr(iid: u64, target: &str) -> AutoMerge {
+    AutoMerge {
+        iid,
+        state: ChangeState::Open,
+        target: target.to_owned(),
+        head: format!("{iid:040}"),
+        set: true,
+        merge_user: "bob".to_owned(),
+        strategy: "merge_when_pipeline_succeeds".to_owned(),
+        squash: true,
+        should_remove_source_branch: true,
+        force_remove_source_branch: false,
+    }
+}
+
+fn world() -> World {
+    let forge = FakeRunForge::new(ForgeKind::GitLab);
+    forge.add_change(PR, "feature", &head());
+    {
+        let mut state = forge.state();
+        state
+            .tiers
+            .entry("g/p".to_owned())
+            .or_default()
+            .insert("run-bot".to_owned(), AccessTier::Maintain);
+        state.approval_branches.insert(
+            "g/p:main".to_owned(),
+            FakeApprovalBranch::GitLab(GitLabBranch {
+                branch: "main".to_owned(),
+                keep: None,
+                access: None,
+                protected: Some(true),
+                rules: Some(vec![ProjectRule {
+                    name: "Security".to_owned(),
+                    kind: RuleKind::Regular,
+                    required: 2,
+                    branches: vec!["main".to_owned()],
+                    all_protected: false,
+                    hidden_groups: false,
+                }]),
+                protections: Some(Vec::new()),
+                codeowners: Some(false),
+                approvals_before_merge: Some(0),
+                merge_trains: Some(false),
+            }),
+        );
+        state.owed.insert(PR.to_owned(), true);
+        state.lift_projects.insert(
+            "g/p".to_owned(),
+            FakeLiftProject {
+                host: "gitlab.example.com".to_owned(),
+                id: 42,
+                settings: vec![setting("rule Security", "2", &["main"])],
+                ..FakeLiftProject::default()
+            },
+        );
+    }
+    let dir = tempfile::tempdir().expect("state dir");
+    World {
+        forge: Arc::new(forge),
+        settings: LiftSettings {
+            state_dir: dir.path().to_path_buf(),
+            lifts: 3,
+            lift_seconds: 30,
+        },
+        _dir: dir,
+        clock: Clock(AtomicU64::new(1_800_000_000)),
+        term: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+impl World {
+    fn project(&self, edit: impl FnOnce(&mut FakeLiftProject)) {
+        edit(self.forge.state().lift_projects.get_mut("g/p").expect("project"));
+    }
+
+    fn add_other(&self, iid: u64, target: &str) {
+        let reference = format!("g/p!{iid}");
+        self.forge
+            .add_change(&reference, &format!("b{iid}"), &format!("{iid:040}"));
+        let mut state = self.forge.state();
+        target.clone_into(&mut state.changes.get_mut(&reference).expect("other").base);
+        state
+            .lift_projects
+            .get_mut("g/p")
+            .expect("project")
+            .auto_merge
+            .insert(iid, other_mr(iid, target));
+    }
+
+    fn lift_with(
+        &self,
+        authorization: &Authorization,
+        still: Result<(), String>,
+        alive: &(dyn Fn(u32) -> bool + Sync),
+    ) -> LiftReport {
+        let term = Arc::clone(&self.term);
+        let signalled = move || term.load(Ordering::SeqCst);
+        let run = LiftRun {
+            forge: &*self.forge,
+            lift: &*self.forge,
+            settings: &self.settings,
+            pid: PID,
+            alive,
+            clock: &self.clock,
+            signalled: &signalled,
+        };
+        let head = head();
+        block_on(merge_lifting_approval(
+            &run,
+            PR,
+            &head,
+            authorization,
+            || still,
+            || async {
+                match self.forge.merge(PR, &head, MergeMethod::Merge, None).await {
+                    Ok(MergeResult::Merged { .. }) => "merged".to_owned(),
+                    other => format!("not merged: {other:?}"),
+                }
+            },
+        ))
+    }
+
+    fn lift(&self) -> LiftReport {
+        self.lift_with(&answer(), Ok(()), &alive)
+    }
+
+    fn restore(&self, path: &std::path::Path) -> (RestoreWord, Vec<ReportLine>) {
+        let signalled = || false;
+        let run = LiftRun {
+            forge: &*self.forge,
+            lift: &*self.forge,
+            settings: &self.settings,
+            pid: PID,
+            alive: &alive,
+            clock: &self.clock,
+            signalled: &signalled,
+        };
+        let restored = block_on(restore_state(&run, path)).expect("restore");
+        (restored.word, restored.lines)
+    }
+
+    fn value(&self, name: &str) -> String {
+        let state = self.forge.state();
+        let project = &state.lift_projects["g/p"];
+        project
+            .settings
+            .iter()
+            .chain(project.mr_rules.get(PR).into_iter().flatten())
+            .find(|setting| setting.name == name)
+            .map_or_else(String::new, |setting| setting.value.clone())
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.forge.state().calls.clone()
+    }
+
+    fn notes(&self, change: &str) -> Vec<String> {
+        self.forge.state().changes[change]
+            .comments
+            .iter()
+            .map(|comment| comment.body.clone())
+            .collect()
+    }
+
+    fn merged(&self) -> bool {
+        self.forge.state().changes[PR].state == ChangeState::Merged
+    }
+
+    fn files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.settings.state_dir)
+            .expect("dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn lock(&self) -> PathBuf {
+        lock_path(&self.settings.state_dir, "gitlab.example.com", 42)
+    }
+
+    fn unrestored(&self) -> Vec<PathBuf> {
+        disk::unrestored(&self.settings.state_dir, None)
+    }
+}
+
+fn answer() -> Authorization {
+    Authorization::Answer {
+        question: "q3".to_owned(),
+    }
+}
+
+fn lines(report: &LiftReport) -> Vec<String> {
+    report.lines.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn lift_merge_restore() {
+    let world = world();
+    let report = world.lift();
+    assert_eq!(report.landing.as_deref(), Some("merged"), "{report:?}");
+    assert!(!report.left);
+    assert!(world.merged());
+    assert_eq!(world.value("rule Security"), "2");
+    assert!(!world.lock().exists());
+    assert_eq!(world.unrestored().len(), 0);
+    assert_eq!(lines(&report), ["restored\trule Security\t0"]);
+    let notes = world.notes(PR);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].starts_with(&format!(
+        "<!-- larch:approval-lift answer q3 !12 {} -->\n",
+        head()
+    )));
+    assert!(notes[0].contains("authorized by the operator's answer \"lift\" to q3."));
+    assert!(notes[0].contains("`rule Security` is lifted to `0`"));
+    assert!(notes[1].contains("lifted for 0 seconds"));
+    // The cached status was computed again by a title save before the merge.
+    let calls = world.calls();
+    let save = calls.iter().position(|call| call == "save title !12");
+    let merge = calls.iter().position(|call| call.starts_with("merge g/p!12"));
+    assert!(save < merge, "{calls:?}");
+}
+
+#[test]
+fn a_cached_status_needs_the_title_save_and_a_refused_recheck_lifts_nothing() {
+    let world = world();
+    world.forge.script_refusal("save_title", FailureKind::Other, "502");
+    let report = world.lift();
+    assert_eq!(report.landing, None);
+    assert!(!world.merged());
+    assert_eq!(world.value("rule Security"), "2");
+    let refused = self::world();
+    refused.forge.state().failing.insert("approval_policy".to_owned());
+    let report = refused.lift();
+    assert!(lines(&report)[0].starts_with("lifted none\tthe requirement is kept unreadable"));
+    assert!(
+        !refused
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("write approval"))
+    );
+}
+
+#[test]
+fn other_mrs_are_paused_and_set_again_with_their_options() {
+    let world = world();
+    world.add_other(13, "main");
+    world.add_other(14, "release");
+    let report = world.lift();
+    assert_eq!(report.landing.as_deref(), Some("merged"), "{report:?}");
+    assert_eq!(lines(&report)[0], "paused\t!13");
+    let calls = world.calls();
+    assert!(calls.contains(&"cancel auto-merge !13".to_owned()));
+    assert!(calls.contains(&format!(
+        "set auto-merge !13 {:040} merge_when_pipeline_succeeds squash=true remove=true force=false",
+        13
+    )));
+    assert!(!calls.iter().any(|call| call.contains("!14")));
+    assert!(world.notes("g/p!13")[0].contains("paused this MR's auto-merge"));
+}
+
+#[test]
+fn one_set_during_the_window_is_paused_before_the_merge() {
+    let world = world();
+    world.add_other(15, "main");
+    world.project(|project| project.auto_merge.get_mut(&15).expect("mr").set = false);
+    let forge = Arc::clone(&world.forge);
+    world.forge.state().before.insert(
+        "save_title".to_owned(),
+        CallHook(Box::new(move || {
+            let mut state = forge.state();
+            let project = state.lift_projects.get_mut("g/p").expect("project");
+            project.auto_merge.get_mut(&15).expect("mr").set = true;
+        })),
+    );
+    let report = world.lift();
+    assert_eq!(report.landing.as_deref(), Some("merged"), "{report:?}");
+    assert_eq!(lines(&report)[0], "paused\t!15");
+    let calls = world.calls();
+    let cancel = calls.iter().position(|call| call == "cancel auto-merge !15");
+    let merge = calls.iter().position(|call| call.starts_with("merge g/p!12"));
+    assert!(cancel.is_some() && cancel < merge, "{calls:?}");
+    assert!(calls.iter().any(|call| call.starts_with("set auto-merge !15")));
+}
+
+#[test]
+fn a_403_cancel_ends_the_window_and_that_mr_is_never_set_again() {
+    let world = world();
+    world.add_other(13, "main");
+    world
+        .forge
+        .state()
+        .lift_projects
+        .get_mut("g/p")
+        .expect("project")
+        .cancel_answers
+        .insert(13, (false, Failure::new(FailureKind::Denied, "403")));
+    let report = world.lift();
+    assert_eq!(report.landing, None);
+    assert!(lines(&report)[0].starts_with("lifted none\tthe cancel of !13 was refused"));
+    assert!(!world.calls().iter().any(|call| call.contains("!13")));
+    assert!(!world.merged());
+}
+
+#[test]
+fn a_406_with_auto_merge_unset_drops_it_and_a_lost_answer_is_set_again() {
+    let world = world();
+    world.add_other(13, "main");
+    world.add_other(14, "main");
+    {
+        let mut state = world.forge.state();
+        let project = state.lift_projects.get_mut("g/p").expect("project");
+        project
+            .cancel_answers
+            .insert(13, (true, Failure::new(FailureKind::Rejected, "406")));
+        project
+            .cancel_answers
+            .insert(14, (true, Failure::new(FailureKind::Timeout, "timed out")));
+    }
+    let report = world.lift();
+    assert_eq!(report.landing.as_deref(), Some("merged"), "{report:?}");
+    assert_eq!(lines(&report)[0], "paused\t!14");
+    let calls = world.calls();
+    assert!(!calls.iter().any(|call| call.starts_with("set auto-merge !13")));
+    assert!(calls.iter().any(|call| call.starts_with("set auto-merge !14")));
+}
+
+#[test]
+fn a_rule_with_no_branches_pauses_every_branch_and_merge_trains_lift_nothing() {
+    let world = world();
+    world
+        .forge
+        .state()
+        .lift_projects
+        .get_mut("g/p")
+        .expect("project")
+        .settings = vec![setting("rule Security", "2", &[])];
+    world.add_other(14, "release");
+    let report = world.lift();
+    assert_eq!(lines(&report)[0], "paused\t!14");
+    let trains = self::world();
+    if let Some(FakeApprovalBranch::GitLab(branch)) =
+        trains.forge.state().approval_branches.get_mut("g/p:main")
+    {
+        branch.merge_trains = Some(true);
+    }
+    let report = trains.lift();
+    assert_eq!(lines(&report), ["lifted none\tthe requirement is kept merge trains"]);
+    assert!(
+        !trains
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("write approval"))
+    );
+}
+
+#[test]
+fn a_failed_restore_is_left_lifted_and_approvals_restore_finishes_it() {
+    let world = world();
+    world.add_other(13, "main");
+    // The lift's write passes; the restore's write is refused.
+    world.forge.state().pass_first.insert("write_approval".to_owned(), 1);
+    world.forge.state().fail_times.insert("write_approval".to_owned(), 1);
+    let report = world.lift();
+    assert!(report.left, "{report:?}");
+    assert!(lines(&report).contains(&
+        "left lifted\trule Security\t0\tset `rule Security` back to 2".to_owned()));
+    assert!(world.lock().exists());
+    let left = world.unrestored();
+    assert_eq!(left.len(), 1);
+    assert_eq!(world.value("rule Security"), "0");
+    // The paused MR stays paused until every setting reads back.
+    assert!(!world.calls().iter().any(|call| call.starts_with("set auto-merge")));
+    // A later process: the lifting one is gone.
+    let signalled = || false;
+    let run = LiftRun {
+        forge: &*world.forge,
+        lift: &*world.forge,
+        settings: &world.settings,
+        pid: PID + 1,
+        alive: &nobody_alive,
+        clock: &world.clock,
+        signalled: &signalled,
+    };
+    let restored = block_on(restore_state(&run, &left[0])).expect("restore");
+    assert_eq!(restored.word, RestoreWord::Restored, "{restored:?}");
+    assert_eq!(world.value("rule Security"), "2");
+    assert!(world.calls().iter().any(|call| call.starts_with("set auto-merge !13")));
+    assert_eq!(world.unrestored().len(), 0);
+    assert!(!world.lock().exists());
+    assert_eq!(
+        block_on(restore_state(&run, &left[0])).expect("again").word,
+        RestoreWord::AlreadyRestored
+    );
+}
+
+fn in_window(world: &World, operation: &str, edit: fn(&mut FakeLiftProject)) {
+    let forge = Arc::clone(&world.forge);
+    world.forge.state().before.insert(
+        operation.to_owned(),
+        CallHook(Box::new(move || {
+            edit(forge.state().lift_projects.get_mut("g/p").expect("project"));
+        })),
+    );
+}
+
+#[test]
+fn a_setting_changed_or_deleted_in_the_window_is_left_and_a_differing_read_back_aborts() {
+    let changed = world();
+    in_window(&changed, "save_title", |project| {
+        project.settings[0].value = "1".to_owned();
+    });
+    let report = changed.lift();
+    assert!(lines(&report).contains(&"changed, left\trule Security".to_owned()), "{report:?}");
+    assert_eq!(changed.value("rule Security"), "1");
+    assert_eq!(changed.unrestored().len(), 0);
+    let deleted = world();
+    in_window(&deleted, "save_title", |project| project.settings.clear());
+    let report = deleted.lift();
+    assert!(lines(&report).contains(&"changed, left\trule Security".to_owned()), "{report:?}");
+    let differs = world();
+    in_window(&differs, "write_approval", |project| {
+        project.settings[0].rest = "users=carol".to_owned();
+    });
+    let report = differs.lift();
+    assert_eq!(report.landing, None);
+    assert_eq!(
+        lines(&report),
+        [
+            "lifted none\trule Security reads back other than lifted",
+            "differs\trule Security",
+            "restored\trule Security\t0",
+        ]
+    );
+    assert_eq!(differs.value("rule Security"), "2");
+    assert!(!differs.merged());
+}
+
+#[test]
+fn the_window_cap_passing_before_the_merge_merges_nothing() {
+    let world = world();
+    // A rule the lift does not cover keeps the approval owed.
+    world.project(|project| project.settings.push(setting("rule Other", "1", &["main"])));
+    let report = world.lift();
+    assert_eq!(report.landing, None, "{report:?}");
+    assert!(lines(&report).contains(
+        &"lifted none\tthe window's cap passed before the merge".to_owned()
+    ));
+    assert!(!world.merged());
+    assert_eq!(world.value("rule Security"), "2");
+    assert_eq!(world.unrestored().len(), 0);
+}
+
+#[test]
+fn term_before_the_lift_and_inside_the_window_both_restore() {
+    let world = world();
+    world.term.store(true, Ordering::SeqCst);
+    let report = world.lift();
+    assert_eq!(lines(&report), ["lifted none\tinterrupted by a signal"]);
+    assert_eq!(world.files().len(), 0);
+    let inside = self::world();
+    let term = Arc::clone(&inside.term);
+    inside.forge.state().before.insert(
+        "save_title".to_owned(),
+        CallHook(Box::new(move || term.store(true, Ordering::SeqCst))),
+    );
+    let report = inside.lift();
+    assert_eq!(report.landing, None);
+    assert!(lines(&report).contains(&"lifted none\tinterrupted by a signal".to_owned()));
+    assert_eq!(inside.value("rule Security"), "2");
+    assert!(!inside.merged());
+    assert_eq!(inside.unrestored().len(), 0);
+    assert!(!inside.lock().exists());
+}
+
+#[test]
+fn the_fourth_lift_of_one_mr_is_refused_and_a_refused_first_note_counts_none() {
+    let world = world();
+    world.forge.script_refusal("post_comment", FailureKind::Denied, "403");
+    let report = world.lift();
+    assert!(lines(&report)[0].starts_with("lifted none\tthe first note was refused"));
+    for _ in 0..3 {
+        world.forge.state().changes.get_mut(PR).expect("pr").state = ChangeState::Open;
+        world.forge.state().owed.insert(PR.to_owned(), true);
+        let report = world.lift();
+        assert_eq!(report.landing.as_deref(), Some("merged"), "{report:?}");
+    }
+    world.forge.state().changes.get_mut(PR).expect("pr").state = ChangeState::Open;
+    world.forge.state().owed.insert(PR.to_owned(), true);
+    let report = world.lift();
+    assert!(lines(&report).contains(
+        &"lifted none\tthe lifts-per-PR cap (3) is used".to_owned()
+    ));
+    assert!(!world.merged());
+}
+
+#[test]
+fn the_mr_s_own_rules_are_left_on_a_merged_mr_and_a_satisfied_one_is_never_written() {
+    let world = world();
+    {
+        let mut state = world.forge.state();
+        if let Some(FakeApprovalBranch::GitLab(branch)) = state.approval_branches.get_mut("g/p:main")
+        {
+            branch.rules = Some(Vec::new());
+        }
+        state.approval_changes.insert(
+            PR.to_owned(),
+            larch_test_support::FakeApprovalChange::GitLab(
+                larch_core::implement_epic::approvals::GitLabChange {
+                    pr: larch_core::implement_epic::approvals::PrState::default(),
+                    overwritten: Some(true),
+                    mr_rules: Some(vec![
+                        larch_core::implement_epic::approvals::MrRule {
+                            name: "Owners".to_owned(),
+                            kind: RuleKind::Regular,
+                            required: 1,
+                            approved: false,
+                            hidden_groups: false,
+                            policy: None,
+                        },
+                    ]),
+                    changes_requested: Some(false),
+                    blocking_threads: Some(false),
+                    pipeline: Some(None),
+                    approval_owed: None,
+                },
+            ),
+        );
+        let project = state.lift_projects.get_mut("g/p").expect("project");
+        project.settings.clear();
+        let mut owners = setting("MR rule Owners", "1", &[]);
+        owners.mr_rule = true;
+        let mut done = setting("MR rule Done", "1", &[]);
+        done.mr_rule = true;
+        done.satisfied = true;
+        project.mr_rules.insert(PR.to_owned(), vec![owners, done]);
+    }
+    let report = world.lift();
+    assert_eq!(report.landing.as_deref(), Some("merged"), "{report:?}");
+    assert!(lines(&report).contains(&"merged, left\tMR rule Owners".to_owned()));
+    assert!(!world.calls().iter().any(|call| call.contains("MR rule Done")));
+    assert_eq!(world.unrestored().len(), 0);
+}
+
+#[test]
+fn not_authorized_after_the_lock_writes_nothing() {
+    let world = world();
+    world.add_other(13, "main");
+    let report = world.lift_with(&answer(), Err("a hold".to_owned()), &alive);
+    assert_eq!(lines(&report), ["lifted none\tno longer authorized: a hold"]);
+    assert_eq!(world.calls(), Vec::<String>::new());
+    assert!(!world.lock().exists());
+}
+
+#[test]
+fn a_grant_s_words_never_appear_in_any_note() {
+    let world = world();
+    world.add_other(13, "main");
+    let grant = Authorization::Grant {
+        grant: "g1".to_owned(),
+        words: "lift anything in private/secret-project".to_owned(),
+    };
+    let report = world.lift_with(&grant, Ok(()), &alive);
+    assert_eq!(report.landing.as_deref(), Some("merged"));
+    let notes: Vec<String> = [PR, "g/p!13"]
+        .iter()
+        .flat_map(|change| world.notes(change))
+        .collect();
+    assert!(notes[0].contains("authorized by the operator's standing grant g1."));
+    assert!(notes.iter().all(|note| !note.contains("secret-project")));
+}
+
+#[test]
+fn approvals_restore_skips_a_live_window_as_under_way() {
+    let world = world();
+    world.forge.state().pass_first.insert("write_approval".to_owned(), 1);
+    world.forge.state().fail_times.insert("write_approval".to_owned(), 1);
+    let report = world.lift();
+    assert!(report.left);
+    let left = world.unrestored();
+    // The lifting process (PID) still lives.
+    assert_eq!(world.restore(&left[0]).0, RestoreWord::UnderWay);
+}
+
+#[test]
+fn an_earlier_run_s_leftover_lifts_nothing() {
+    let world = world();
+    world.forge.state().pass_first.insert("write_approval".to_owned(), 1);
+    world.forge.state().fail_times.insert("write_approval".to_owned(), 1);
+    assert!(world.lift().left);
+    let left = world.unrestored();
+    world.forge.state().changes.get_mut(PR).expect("pr").state = ChangeState::Open;
+    world.forge.state().owed.insert(PR.to_owned(), true);
+    // The earlier process died, so its lock is taken over.
+    let report = world.lift_with(&answer(), Ok(()), &|pid| pid == PID + 100);
+    assert_eq!(
+        lines(&report),
+        [format!(
+            "lifted none\tleft lifted by an earlier run: {}",
+            left[0].display()
+        )]
+    );
+}
