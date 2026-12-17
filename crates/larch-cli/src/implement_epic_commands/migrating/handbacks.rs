@@ -104,18 +104,7 @@ fn last_run(scratch: &Path, epic: &str) -> Result<PathBuf, NoRun> {
             .find_map(|line| line.strip_prefix("run: "))
             .map(|path| PathBuf::from(path.trim()))
     });
-    let slug = format!("{}-", epic.replace(['/', '#', '&', '!'], "-"));
-    let found = named.or_else(|| {
-        let mut runs: Vec<PathBuf> = fs::read_dir(&root)
-            .ok()?
-            .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&slug))
-            .map(|entry| entry.path())
-            .filter(|dir| read(&dir.join("epic")).trim() == epic)
-            .collect();
-        runs.sort();
-        runs.pop()
-    });
+    let found = named.or_else(|| epic_runs(&root, epic).pop());
     let run = found.ok_or_else(|| {
         NoRun::None(format!(
             "no run directory of {epic} under {}",
@@ -141,6 +130,37 @@ fn last_run(scratch: &Path, epic: &str) -> Result<PathBuf, NoRun> {
         return Err(anomaly(&format!("records no run of {epic}")));
     }
     Ok(run)
+}
+
+/// The run directories of `epic` under `root`, oldest first: version 58
+/// names each `<epic slug>-<UTC start>`.
+fn epic_runs(root: &Path, epic: &str) -> Vec<PathBuf> {
+    let slug = format!("{}-", epic.replace(['/', '#', '&', '!'], "-"));
+    let mut runs: Vec<PathBuf> = fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with(&slug))
+                .map(|entry| entry.path())
+                .filter(|dir| read(&dir.join("epic")).trim() == epic)
+                .collect()
+        })
+        .unwrap_or_default();
+    runs.sort();
+    runs
+}
+
+/// The run directory of `epic` before `run`, the previous session's: its
+/// found table is the epic's as `run` started, since each version-58
+/// session starts from the epic its last checkpoint wrote. None for a
+/// first session, or one that is a symlink.
+fn run_before(scratch: &Path, epic: &str, run: &Path) -> Option<PathBuf> {
+    let name = run.file_name()?;
+    epic_runs(&scratch.join("implement-epic"), epic)
+        .into_iter()
+        .filter(|dir| dir.file_name().is_some_and(|other| other < name))
+        .filter(|dir| fs::symlink_metadata(dir).is_ok_and(|meta| !meta.file_type().is_symlink()))
+        .next_back()
 }
 
 /// The issues earlier migration runs filed for each step: `migration.md`'s
@@ -217,9 +237,14 @@ pub fn record_old(request: &Request<'_>, work: &Work) -> Result<OldPart, String>
             run_dir.display()
         )));
     }
+    let before = run_before(request.scratch, epic, &run_dir);
     let read_old = || -> Result<OldRun, String> {
         Ok(OldRun {
             found: run_table(&run_dir.join("found.tsv"), |text| parse_found_for(text, 1))?,
+            seed: match &before {
+                Some(dir) => run_table(&dir.join("found.tsv"), |text| parse_found_for(text, 1))?,
+                None => Vec::new(),
+            },
             waiting: run_table(&run_dir.join("waiting.tsv"), |text| {
                 parse_waiting_for(text, 1)
             })?,
@@ -269,6 +294,8 @@ pub fn record_old(request: &Request<'_>, work: &Work) -> Result<OldPart, String>
 /// The version-58 run directory's tables.
 struct OldRun {
     found: Vec<FoundRow>,
+    /// The found table the run started with: the run before it's.
+    seed: Vec<FoundRow>,
     waiting: Vec<WaitingRow>,
     table: StateTable,
 }
@@ -496,7 +523,14 @@ impl Walk<'_> {
     ) -> Result<Owed, String> {
         let found = self.copy.found()?;
         let earlier = self.filed.get(step).cloned().unwrap_or_default();
-        let plan = plan_found(step, &handback.found, &self.old.found, &earlier, &found);
+        let plan = plan_found(
+            step,
+            &handback.found,
+            &self.old.found,
+            &self.old.seed,
+            &earlier,
+            &found,
+        );
         let lost: Vec<String> = earlier
             .iter()
             .filter(|issue| !found.iter().any(|row| &row.issue == *issue))

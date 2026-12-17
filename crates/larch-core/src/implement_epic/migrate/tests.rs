@@ -268,34 +268,42 @@ mod migrate_tests {
             FoundRow::new("o/r#8", "s1", None),
             FoundRow::new("o/r#7", "s2", None),
         ];
-        let plan = plan_found("s1", &lines, &run, &[], &[]);
+        let plan = plan_found("s1", &lines, &run, &[], &[], &[]);
         assert_eq!(plan.carried, vec![FoundRow::new("o/r#8", "s1", None)]);
         assert_eq!(plan.to_file, vec!["second bug".to_owned()]);
         // A second run after a crash: the epic is as it was (the crash came
         // before the one body write), and the first run filed #9.
-        let again = plan_found("s1", &lines, &run, &["o/r#9".to_owned()], &[]);
+        let again = plan_found("s1", &lines, &run, &[], &["o/r#9".to_owned()], &[]);
         assert_eq!(again.carried, vec![FoundRow::new("o/r#8", "s1", None)]);
         assert_eq!(again.to_file, Vec::<String>::new());
     }
 
-    /// Rule 6 counts only the run rows the epic's found table lacks: rows it
-    /// already holds are earlier hand-backs' and use up no `found` line.
+    /// Rule 6 counts only the rows the run filed: rows its found table was
+    /// seeded with (the epic's as the run started) are earlier hand-backs'
+    /// and use up no `found` line, and a row the run filed uses one up
+    /// though a checkpoint already wrote it to the epic.
     #[test]
-    fn run_rows_the_epic_holds_use_up_no_found_line() {
+    fn only_rows_the_run_filed_use_up_found_lines() {
         let epic = vec![
             FoundRow::new("a/app#101", "s2", None),
             FoundRow::new("a/lib#102", "s2", Some("s1")),
         ];
+        // Seeded from the epic, nothing filed: the new line is filed.
         let lines = vec!["a new finding".to_owned()];
-        let plan = plan_found("s2", &lines, &epic, &[], &epic);
+        let plan = plan_found("s2", &lines, &epic, &epic, &[], &epic);
         assert_eq!(plan.carried, Vec::<FoundRow>::new());
         assert_eq!(plan.to_file, lines);
+        // One row filed and not checkpointed: carried, and it uses one up.
         let mut run = epic.clone();
         run.push(FoundRow::new("a/lib#110", "s2", None));
         let two = vec!["filed in the run".to_owned(), "a new finding".to_owned()];
-        let plan = plan_found("s2", &two, &run, &[], &epic);
+        let plan = plan_found("s2", &two, &run, &epic, &[], &epic);
         assert_eq!(plan.carried, vec![FoundRow::new("a/lib#110", "s2", None)]);
         assert_eq!(plan.to_file, vec!["a new finding".to_owned()]);
+        // The same row filed and checkpointed: nothing carried, nothing filed.
+        let plan = plan_found("s2", &["filed in the run".to_owned()], &run, &epic, &[], &run);
+        assert_eq!(plan.carried, Vec::<FoundRow>::new());
+        assert_eq!(plan.to_file, Vec::<String>::new());
     }
 
     #[test]

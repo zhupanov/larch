@@ -612,6 +612,69 @@ mod migration_tests {
         }
     }
 
+    /// The run directory of the session before `old_loop`'s, holding
+    /// `found.tsv` rows: the found table `old_loop`'s run started with.
+    fn previous_run(looped: &Loop, found: &[(&str, &str)]) {
+        let slug = looped.epic.replace(['/', '#', '&', '!'], "-");
+        let run = looped
+            .scratch()
+            .join("implement-epic")
+            .join(format!("{slug}-20261213T000000Z"));
+        fs::create_dir_all(&run).expect("run");
+        fs::write(run.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+        let mut tsv = "issue\tstep\tbug_of\n".to_owned();
+        for (issue, step) in found {
+            let _ = writeln!(tsv, "{issue}\t{step}\t-");
+        }
+        fs::write(run.join("found.tsv"), tsv).expect("found");
+    }
+
+    /// Finding 19 of round 5: the last run's found table is seeded from the
+    /// epic, as version 58's `start-run` seeds it. A found line the run
+    /// filed and a checkpoint wrote to the epic is not filed again; with
+    /// nothing filed in the run (finding 5 of round 2), the new line is.
+    #[test]
+    fn found_lines_count_only_rows_the_run_filed() {
+        for kind in KINDS {
+            let n = names(kind);
+            let s2 = format!(
+                "step: s2\nverdict: escalate\nmr: {}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 2\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-3.md 2\nfound: Base leaks more\n",
+                pr_of(kind, n.app, 12)
+            );
+            let (app, lib, filed) = (
+                format!("{}#101", n.app),
+                format!("{}#102", n.lib),
+                format!("{}#110", n.lib),
+            );
+            let seeded = [(app.as_str(), "s2"), (lib.as_str(), "s2")];
+            let looped = on_fixture(kind, "live");
+            add_rows(&looped, "found.tsv", &[format!("{filed}\ts2\t-")]);
+            previous_run(&looped, &seeded);
+            let mut run_rows = seeded.to_vec();
+            run_rows.push((&filed, "s2"));
+            old_loop(&looped, &[("s2", &s2)], &run_rows);
+            looped.start();
+            assert_eq!(titled(&looped, "s2: "), Vec::<String>::new());
+            let written = file_lines(&looped.dir().join("migration.md"));
+            assert!(
+                written.contains(&"recorded-already s2".to_owned()),
+                "{written:?}"
+            );
+
+            let fresh = on_fixture(kind, "live");
+            previous_run(&fresh, &seeded);
+            old_loop(&fresh, &[("s2", &s2)], &seeded);
+            fresh.start();
+            assert_eq!(titled(&fresh, "s2: ").len(), 1);
+            let written = file_lines(&fresh.dir().join("migration.md"));
+            assert!(
+                written.contains(&"recorded s2 escalate".to_owned()),
+                "{written:?}"
+            );
+            set_test_histories(None);
+        }
+    }
+
     /// Acceptance 4: a hand-back version 58's check refuses holds its step
     /// with a question row; it is not skipped.
     #[test]

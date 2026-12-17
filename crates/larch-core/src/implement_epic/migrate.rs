@@ -215,8 +215,8 @@ pub fn found_title(step: &str, line: &str) -> String {
 /// A partly recorded hand-back's found items (rule 6).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FoundPlan {
-    /// Rows the run directory filed for the step that the epic lacks: carried
-    /// into the epic as they are, never filed again.
+    /// Rows the run directory holds for the step that the epic lacks:
+    /// carried into the epic as they are, never filed again.
     pub carried: Vec<FoundRow>,
     /// The hand-back's `found` lines past those already filed: filed now.
     pub to_file: Vec<String>,
@@ -224,17 +224,21 @@ pub struct FoundPlan {
 
 /// Split `step`'s hand-back `found` lines (rule 6).
 ///
-/// Rows the run directory filed for the step (`run_found`) that the epic's
-/// found table (`epic_found`) lacks are carried. They and the issues an
-/// earlier migration run filed for it (`filed_before`, from `migration.md`'s
-/// `filed` lines) count against the lines in order; only the lines past them
-/// are filed. A run row the epic already holds is an earlier hand-back's and
-/// counts against none.
+/// Version 58's `start-run` seeds a run's found table from the epic, and
+/// its checkpoints write the run's rows back. So the rows the run itself
+/// filed for the step are its rows (`run_found`) that the found table it
+/// started with (`seed`) lacks, whether or not the epic (`epic_found`)
+/// holds them by now. Those and the issues an earlier migration run filed
+/// for it (`filed_before`, from `migration.md`'s `filed` lines) count
+/// against the lines in order; only the lines past them are filed. A row
+/// the run started with is an earlier hand-back's and counts against none.
+/// Run rows the epic lacks are carried.
 #[must_use]
 pub fn plan_found(
     step: &str,
     lines: &[String],
     run_found: &[FoundRow],
+    seed: &[FoundRow],
     filed_before: &[String],
     epic_found: &[FoundRow],
 ) -> FoundPlan {
@@ -247,15 +251,15 @@ pub fn plan_found(
         .filter(|row| !epic_found.iter().any(|known| known.issue == row.issue))
         .map(|row| (*row).clone())
         .collect();
+    let filed = run_rows
+        .iter()
+        .filter(|row| !seed.iter().any(|known| known.issue == row.issue))
+        .count();
     let earlier = filed_before
         .iter()
         .filter(|issue| !run_rows.iter().any(|row| &row.issue == *issue))
         .count();
-    let to_file = lines
-        .iter()
-        .skip(carried.len() + earlier)
-        .cloned()
-        .collect();
+    let to_file = lines.iter().skip(filed + earlier).cloned().collect();
     FoundPlan { carried, to_file }
 }
 
