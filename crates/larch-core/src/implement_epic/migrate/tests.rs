@@ -301,7 +301,14 @@ mod migrate_tests {
         assert_eq!(plan.carried, vec![FoundRow::new("a/lib#110", "s2", None)]);
         assert_eq!(plan.to_file, vec!["a new finding".to_owned()]);
         // The same row filed and checkpointed: nothing carried, nothing filed.
-        let plan = plan_found("s2", &["filed in the run".to_owned()], &run, &epic, &[], &run);
+        let plan = plan_found(
+            "s2",
+            &["filed in the run".to_owned()],
+            &run,
+            &epic,
+            &[],
+            &run,
+        );
         assert_eq!(plan.carried, Vec::<FoundRow>::new());
         assert_eq!(plan.to_file, Vec::<String>::new());
     }

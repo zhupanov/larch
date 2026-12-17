@@ -741,9 +741,12 @@ mod migration_tests {
             let state = migrated_state(&looped);
             for step in ["b102", "k5"] {
                 assert!(
-                    state.waiting.iter().any(|row| row.kind == WaitingKind::Question
-                        && row.holds == [step]
-                        && row.why.ends_with(": stream did not contain valid UTF-8")),
+                    state
+                        .waiting
+                        .iter()
+                        .any(|row| row.kind == WaitingKind::Question
+                            && row.holds == [step]
+                            && row.why.ends_with(": stream did not contain valid UTF-8")),
                     "{step}: {:?}",
                     state.waiting
                 );

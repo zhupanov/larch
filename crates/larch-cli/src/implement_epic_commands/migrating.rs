@@ -35,9 +35,7 @@ use larch_core::{
         },
         ops::RunLists,
         skill_step::{self, SkillHandback},
-        table::{
-            Review, SKILL_PR_STATES, StateTable, Step, StepKind, StepState, WaitingKind,
-        },
+        table::{Review, SKILL_PR_STATES, StateTable, Step, StepKind, StepState, WaitingKind},
         utc_now, waiting,
     },
     parse_single_kv_row,
