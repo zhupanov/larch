@@ -45,7 +45,7 @@ fn a_conflict_record_round_trips() {
         }),
         paths: vec!["docs/a.md".to_owned(), "a,b.md".to_owned()],
     };
-    let text = conflict_findings(&record, "feature", "acme/widgets#9 conflicts");
+    let text = conflict_findings(&record, "main", "feature", "acme/widgets#9 conflicts");
     assert_eq!(
         text,
         format!(

@@ -1724,7 +1724,12 @@ pub async fn record_landing(
             } else {
                 "red"
             };
-            let round = write_landing_findings(run, name, &landing, output)?;
+            let text = if run.protocol()? == 2 {
+                landing_findings_v2(forge, &step.head, &landing, output).await?
+            } else {
+                landing_findings_v1(&landing, output)
+            };
+            let round = write_round_findings(run, name, &text)?;
             lines.push(format!("findings {name} findings-{round}.md"));
             lines.push(format!("owner {name} why={why}"));
         }
@@ -1733,29 +1738,53 @@ pub async fn record_landing(
     Ok(lines)
 }
 
-/// Write a landing's conflict or failed jobs as the next round's blocking
-/// findings (the conflict is finding 1), and mark the round a fixer starts
-/// at. Returns the round.
+/// Protocol 2's findings for a conflict or red after agreement (#9195): the
+/// round's record lines, then the conflict (rule 4) or one item for each
+/// failed job (rule 8). `merge-target` writes the conflict's `target:` and
+/// `paths:` lines once it has merged.
 ///
 /// # Errors
-/// Names the file that could not be written.
-pub fn write_landing_findings(
-    run: &Run,
-    name: &str,
+/// Fails on a forge error reading a conflicted change.
+pub async fn landing_findings_v2(
+    forge: &dyn RunForge,
+    heads: &[String],
     landing: &Landing,
     output: &str,
-) -> Result<u32, String> {
-    let dir = run.step_dir(name)?;
-    let names: Vec<String> = fs::read_dir(&dir).map_or_else(
-        |_| Vec::new(),
-        |entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .collect()
-        },
-    );
-    let round = larch_core::implement_epic::rounds::next_round(names.iter().map(String::as_str));
+) -> Result<String, String> {
+    use larch_core::implement_epic::conflict_round::{Record, conflict_findings, red_findings};
+    if let Landing::Conflict { pr, why } = landing {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        let record = Record {
+            heads: heads.to_vec(),
+            ..Record::default()
+        };
+        return Ok(conflict_findings(
+            &record,
+            &change.base,
+            &change.branch,
+            why,
+        ));
+    }
+    Ok(red_findings(heads, output).unwrap_or_else(|| {
+        format!(
+            "{}## 1. blocking: CI failed after agreement\n{}\n",
+            Record {
+                heads: heads.to_vec(),
+                ..Record::default()
+            }
+            .render(),
+            last_line(output)
+        )
+    }))
+}
+
+/// Version 58's findings for a landing's conflict or failed jobs (protocol
+/// 1): the conflict is finding 1.
+#[must_use]
+pub fn landing_findings_v1(landing: &Landing, output: &str) -> String {
     let mut text = String::new();
     if let Landing::Conflict { pr, why } = landing {
         let _ = writeln!(
@@ -1782,7 +1811,27 @@ pub fn write_landing_findings(
             );
         }
     }
-    super::write_atomic(&dir.join(format!("findings-{round}.md")), &text)?;
+    text
+}
+
+/// Write a landing's findings as the next round's, and mark the round a
+/// fixer starts at. Returns the round: one past every round file.
+///
+/// # Errors
+/// Names the file that could not be written.
+pub fn write_round_findings(run: &Run, name: &str, text: &str) -> Result<u32, String> {
+    let dir = run.step_dir(name)?;
+    let names: Vec<String> = fs::read_dir(&dir).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        },
+    );
+    let round = larch_core::implement_epic::rounds::next_round(names.iter().map(String::as_str));
+    super::write_atomic(&dir.join(format!("findings-{round}.md")), text)?;
     super::write_atomic(&dir.join("fix-round"), &format!("{round}\n"))?;
     Ok(round)
 }

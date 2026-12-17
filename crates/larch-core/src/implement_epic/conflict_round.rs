@@ -147,13 +147,14 @@ impl Record {
 /// A conflict round's findings file (rule 4): the record lines, then its one
 /// blocking finding.
 #[must_use]
-pub fn conflict_findings(record: &Record, source_branch: &str, why: &str) -> String {
-    let branch = record
-        .target
-        .as_ref()
-        .map_or("the target", |target| target.branch.as_str());
+pub fn conflict_findings(
+    record: &Record,
+    target_branch: &str,
+    source_branch: &str,
+    why: &str,
+) -> String {
     format!(
-        "{}## 1. blocking: a conflict with {branch}\n{why}\nFix: merge {branch} into {source_branch}; never a rebase or a force-push.\n",
+        "{}## 1. blocking: a conflict with {target_branch}\n{why}\nFix: merge {target_branch} into {source_branch}; never a rebase or a force-push.\n",
         record.render()
     )
 }
