@@ -533,7 +533,7 @@ mod landing_rules_tests {
             let dir = world.run.step_dir("s1").expect("dir");
             assert_eq!(
                 std::fs::read_to_string(dir.join("findings-1.md")).expect("findings"),
-                "heads: abcdef1\n## 1. blocking: the job test-1 failed\nfailed test-1 ci/test failure https://ci/1\n"
+                "heads: abcdef1\n## 1. blocking: the job ci/test failed\nfailed test-1 ci/test failure https://ci/1\n"
             );
             assert_eq!(red_after(&world), 1);
         }

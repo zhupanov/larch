@@ -88,13 +88,13 @@ mod conflict_round_tests {
 
     #[test]
     fn a_red_round_has_one_item_per_failed_line_before_the_heads() {
-        let output = "failed build https://ci/1\nfailed lint https://ci/2\nhead acme/w#1 x -\nfailed late https://ci/3\nred acme/w#1 failed https://ci\n";
+        let output = "failed 101 ci/build failure https://ci/1\nfailed 102 ci/lint failure https://ci/2\nhead acme/w#1 x -\nfailed 103 ci/late failure https://ci/3\nred acme/w#1 failed https://ci\n";
         let text = red_findings(&[A.to_owned()], output).expect("red findings");
         assert_eq!(
             text,
             format!(
-                "heads: {A}\n## 1. blocking: the job build failed\nfailed build https://ci/1\n\
-                 ## 2. blocking: the job lint failed\nfailed lint https://ci/2\n"
+                "heads: {A}\n## 1. blocking: the job ci/build failed\nfailed 101 ci/build failure https://ci/1\n\
+                 ## 2. blocking: the job ci/lint failed\nfailed 102 ci/lint failure https://ci/2\n"
             )
         );
         let record = Record::parse(&text).expect("record");

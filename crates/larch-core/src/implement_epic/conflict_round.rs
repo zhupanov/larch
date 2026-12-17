@@ -176,10 +176,7 @@ pub fn red_findings(heads: &[String], output: &str) -> Option<String> {
         .filter(|line| line.starts_with("failed "))
     {
         count += 1;
-        let name = line
-            .strip_prefix("failed ")
-            .and_then(|rest| rest.split(' ').next())
-            .unwrap_or("-");
+        let name = super::checks::failed_job(line).map_or("-", |(name, _)| name);
         let _ = writeln!(text, "## {count}. blocking: the job {name} failed\n{line}");
     }
     (count > 0).then_some(text)
