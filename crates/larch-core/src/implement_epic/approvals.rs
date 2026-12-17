@@ -366,10 +366,10 @@ fn gitlab_decide(
     }
     let mr_rules = match change {
         Some((change, _)) => {
-            let rules = got(change.mr_rules.as_ref(), "MR approval state")?;
             if !*got(change.approval_owed.as_ref(), "approvals")? {
                 return Ok(Requirement::None);
             }
+            let rules = got(change.mr_rules.as_ref(), "MR approval state")?;
             if let Some(rule) = rules
                 .iter()
                 .find(|rule| rule.policy.is_some() && rule.required > 0 && !rule.approved)

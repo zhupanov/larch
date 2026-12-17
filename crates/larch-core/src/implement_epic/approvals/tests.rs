@@ -231,6 +231,16 @@ mod approvals_tests {
     }
 
     #[test]
+    fn gitlab_nothing_owed_needs_no_approval_state() {
+        let mut branch = gl_branch("main");
+        branch.rules = Some(vec![rule("r", 1, &[])]);
+        let mut change = gl_change();
+        change.mr_rules = None;
+        change.approval_owed = Some(false);
+        assert_eq!(gl(&branch, &change), "none");
+    }
+
+    #[test]
     fn gitlab_kept_cases() {
         let mut branch = gl_branch("main");
         branch.rules = Some(vec![rule("r", 1, &[])]);
