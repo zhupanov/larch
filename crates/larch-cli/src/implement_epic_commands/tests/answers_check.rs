@@ -308,6 +308,13 @@ mod answers_check_tests {
         let unnumbered = "## 1. fixed in abc1234\n## 2. later\n## 3 fixed in def5678\n";
         let refused = check_worker(&args(&world, unnumbered, [2, 0, 1])).expect("outcome");
         assert_eq!(refused.code, 1);
+        assert_eq!(
+            refused.lines,
+            vec![
+                "fixed: --fixed says 2, the file has 1",
+                "finding 3 has no answer"
+            ]
+        );
     }
 
     #[test]

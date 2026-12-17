@@ -251,8 +251,17 @@ mod handback_tests {
         );
         assert!(check_worker("## 1. blocking: a\n## 1. blocking: b\n", claim).is_err());
         assert!(check_worker("## 1. maybe: a\n", claim).is_err());
-        assert!(check_worker("## x. blocking: a\n", claim).is_err());
-        assert!(check_worker("## blocking\n", claim).is_err());
+        // #9363: a `## ` line with no `<n>. ` number is text.
+        assert_eq!(
+            check_worker(
+                "## x. blocking: a\n## blocking\n",
+                WorkerClaim::Findings {
+                    blocking: 0,
+                    not_blocking: 0
+                }
+            ),
+            Ok(())
+        );
         let answers = "## 1. fixed in abcdef1\n## 2. disputed\n## 3. later\n";
         let claim = WorkerClaim::Answers {
             fixed: 1,
