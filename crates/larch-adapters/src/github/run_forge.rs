@@ -1203,7 +1203,9 @@ impl<'a> GitHubRunForge<'a> {
             .await?;
         let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewDecision isMergeQueueEnabled reviewThreads(first:100){nodes{isResolved}}}}}";
         let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
-        let extra = self.graphql(query, variables).await.unwrap_or(Value::Null);
+        // A failed read fails the call: the merge queue and the review
+        // decision are never guessed.
+        let extra = self.graphql(query, variables).await?;
         let review = extra
             .pointer("/repository/pullRequest/reviewDecision")
             .and_then(Value::as_str)
@@ -1211,7 +1213,12 @@ impl<'a> GitHubRunForge<'a> {
         let queue = extra
             .pointer("/repository/pullRequest/isMergeQueueEnabled")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .ok_or_else(|| {
+                failure(
+                    FailureKind::Other,
+                    "the PR's answer says nothing of a merge queue",
+                )
+            })?;
         let state = match (
             text(&value, "state").as_str(),
             value.get("merged").and_then(Value::as_bool),

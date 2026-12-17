@@ -568,6 +568,9 @@ mod github_run_forge_tests {
             });
     }
 
+    /// A PR's GraphQL answer with no review required, no queue and no thread.
+    const PR_STATE: &str = r#"{"data":{"repository":{"pullRequest":{"reviewDecision":null,"isMergeQueueEnabled":false,"reviewThreads":{"nodes":[]}}}}}"#;
+
     #[test]
     fn trust_fails_closed_a_stale_base_is_behind_and_a_denied_merge_is_denied() {
         crate::runtime::LarchRuntime::new()
@@ -585,6 +588,20 @@ mod github_run_forge_tests {
             !issue.editor_trusted,
             "a failed editor lookup leaves the edit untrusted"
         );
+        // The PR's GraphQL read failing fails the read, so the landing tries
+        // again: no merge queue and no review decision are ever guessed.
+        let unread = forge.read_change("o/r#7").await.expect_err("unread");
+        assert_eq!(unread.kind, FailureKind::Rejected);
+        let missing = routed(r#"{"data":{"repository":{"pullRequest":{"reviewDecision":null}}}}"#);
+        assert!(
+            GitHubRunForge::new(&missing, &cancellation)
+                .read_change("o/r#7")
+                .await
+                .is_err(),
+            "an answer that says nothing of a merge queue"
+        );
+        let answered = routed(PR_STATE);
+        let forge = GitHubRunForge::new(&answered, &cancellation);
         let change = forge.read_change("o/r#7").await.expect("change");
         assert_eq!(
             change.mergeable,
@@ -1151,6 +1168,18 @@ mod github_run_forge_tests {
                     &[json!({"editedAt": "2026-01-01T00:00:00Z", "editor": null})],
                     None,
                 ),
+            ),
+            (
+                "POST",
+                "/graphql",
+                200,
+                serde_json::from_str(PR_STATE).expect("PR state"),
+            ),
+            (
+                "POST",
+                "/graphql",
+                200,
+                serde_json::from_str(PR_STATE).expect("PR state"),
             ),
             (
                 "GET",
