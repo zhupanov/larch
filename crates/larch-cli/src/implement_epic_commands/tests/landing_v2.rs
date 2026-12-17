@@ -440,6 +440,10 @@ mod landing_v2_tests {
             let state = landing.world.forge.state();
             state.changes[&pr].merge_commit.clone().expect("merged")
         })));
+        let calls = landing.calls();
+        let rebase = at(&calls, &format!("rebase {pr} {}", sha('a'))).expect("rebased");
+        let merge_in = at(&calls, &format!("merge-in {pr}")).expect("merged in");
+        assert!(rebase < merge_in, "{calls:?}");
 
         let landing = behind(ForgeKind::GitLab, &moved);
         landing.world.forge.state().rebases.insert(
@@ -543,23 +547,30 @@ mod landing_v2_tests {
         let mut table = landing.world.run.table().expect("table");
         "its commits kept".clone_into(&mut table.get_mut("s1").expect("s1").note);
         landing.world.run.save_table(&table).expect("table");
+        // Behind because GitLab needs a rebase, which kept commits never get.
+        let moved = sha('f');
+        landing.change(&sha('a'), 1, &["one", "two"]);
+        landing.change(&moved, 4, &["one", "two"]);
+        landing.green(&moved);
+        landing.mergeable(&pr, Mergeability::Behind);
         let mut state = landing.world.forge.state();
         let item = state.changes.get_mut(&pr).expect("pr");
         item.squash = Some(true);
         item.squash_on_merge = Some(true);
         drop(state);
-        let lines = landing.land();
+        let workspace = MergeIn {
+            forge: landing.world.forge.clone(),
+            pr: pr.clone(),
+            result: MergedTarget::Pushed(moved.clone()),
+        };
+        let lines = landing.land_with(&workspace);
         assert_eq!(last(&lines), "merged s1", "{lines:?}");
         let calls = landing.calls();
-        let squash = calls
-            .iter()
-            .position(|call| *call == format!("squash {pr} false"))
-            .expect("squash turned off");
-        let merge = calls
-            .iter()
-            .position(|call| *call == format!("merge {pr} {} merge squash=false", sha('a')))
-            .expect("merged with squash=false");
-        assert!(squash < merge, "{calls:?}");
+        let squash = at(&calls, &format!("squash {pr} false")).expect("squash turned off");
+        let merge_in = at(&calls, &format!("merge-in {pr}")).expect("merged in");
+        let merge =
+            at(&calls, &format!("merge {pr} {moved} merge squash=false")).expect("squash=false");
+        assert!(squash < merge && merge_in < merge, "{calls:?}");
         assert!(
             !calls.iter().any(|call| call.starts_with("rebase ")),
             "{calls:?}"
