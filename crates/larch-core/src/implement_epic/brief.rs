@@ -134,31 +134,37 @@ const CALLS: [&str; 2] = ["call", "calls"];
 /// that names a file path (`is_path`) is not judged (#9302), nor is a rebase
 /// that is only named (`named_rebases`, #9370).
 ///
-/// A line holding the word `Fix:`, and the lines after it up to a blank line
-/// or a heading, is where a review asks for changes, so fewer rebases count
-/// as named there.
+/// A Fix line ([`fix_line`]), and the lines after it up to a blank line or a
+/// heading, is where a review asks for changes, so fewer rebases count as
+/// named there. A paragraph, the lines up to a blank line or a heading, is
+/// judged as one text, so a sentence runs on across a line break (#9377).
 ///
 /// # Errors
 /// Names the word found.
 pub fn refuse_rewrite(text: &str) -> Result<(), String> {
     let mut fix = false;
-    let judged: Vec<String> = text
-        .lines()
-        .map(|line| {
-            if line.trim().is_empty() || line.trim_start().starts_with('#') {
-                fix = false;
-            }
-            fix |= line
-                .split(|c: char| c.is_whitespace() || c == '`')
-                .any(|word| word.replace(['*', '_'], "").eq_ignore_ascii_case("fix:"));
-            let line = line
-                .split_whitespace()
-                .filter(|word| !is_path(word))
-                .collect::<Vec<_>>()
-                .join(" ");
-            named_rebases(&line, fix)
-        })
-        .collect();
+    let mut judged = Vec::new();
+    let mut paragraph: Vec<(String, bool)> = Vec::new();
+    for line in text.lines() {
+        let heading = line.trim_start().starts_with('#');
+        if line.trim().is_empty() || heading {
+            fix = false;
+            judged.extend(named_rebases(&paragraph));
+            paragraph.clear();
+        }
+        fix |= fix_line(line);
+        let kept = line
+            .split_whitespace()
+            .filter(|word| !is_path(word))
+            .collect::<Vec<_>>()
+            .join(" ");
+        paragraph.push((kept, fix));
+        if heading {
+            judged.extend(named_rebases(&paragraph));
+            paragraph.clear();
+        }
+    }
+    judged.extend(named_rebases(&paragraph));
     let mut lower = judged.join("\n").to_ascii_lowercase();
     for exempt in EXEMPT {
         lower = lower.replace(exempt, " ");
@@ -208,38 +214,75 @@ fn word_in(tokens: &[Token], at: Option<usize>, list: &[&str]) -> bool {
         if list.iter().any(|item| bare(word).eq_ignore_ascii_case(item)))
 }
 
-/// `line` with every rebase that is only named left out (#9370): the bare
-/// word `rebase` as `the <word> rebase` ([`named_noun`]) and a code span that
-/// only names it ([`named_span`]). Neither is left out when its sentence holds
-/// an asking word ([`asked`]). On a `Fix:` line (`fix`) only a span of
-/// `<placeholders>` after `that` is left out.
-fn named_rebases(line: &str, fix: bool) -> String {
-    let parts: Vec<&str> = line.split('`').collect();
+/// Whether `line` is a Fix line: it holds the word `Fix:` (also `**Fix:**`),
+/// or, after list marks and emphasis, starts with the word `Fix`, optionally
+/// followed by words, then `:`, `-`, `--` or an em dash (#9377), as in
+/// `Fix it: ...` or `Fix -- ...`.
+fn fix_line(line: &str) -> bool {
+    if line
+        .split(|c: char| c.is_whitespace() || c == '`')
+        .any(|word| word.replace(['*', '_'], "").eq_ignore_ascii_case("fix:"))
+    {
+        return true;
+    }
+    let line = line.replace(['*', '_', '`'], "");
+    let line = line.trim_start_matches(|c: char| {
+        c.is_whitespace() || c.is_ascii_digit() || matches!(c, '-' | '+' | '>' | '.' | ')')
+    });
+    let Some(rest) = line
+        .get(..3)
+        .filter(|word| word.eq_ignore_ascii_case("fix"))
+        .map(|_| &line[3..])
+    else {
+        return false;
+    };
+    !rest.starts_with(char::is_alphanumeric)
+        && rest
+            .split_whitespace()
+            .any(|word| word.contains([':', '\u{2014}']) || matches!(word, "-" | "--"))
+}
+
+/// The lines of a paragraph, each with whether it is on a Fix line, with
+/// every rebase that is only named left out (#9370): the bare word `rebase`
+/// as `the <word> rebase` ([`named_noun`]) and a code span that only names it
+/// ([`named_span`]). Neither is left out when its sentence holds an asking
+/// word ([`asked`]). On a Fix line only a span of `<placeholders>` after
+/// `that` is left out.
+fn named_rebases(lines: &[(String, bool)]) -> Vec<String> {
     let mut tokens = Vec::new();
-    for (index, part) in parts.iter().enumerate() {
-        if index % 2 == 1 && index + 1 < parts.len() {
-            tokens.push(Token::Span(part));
-        } else {
-            tokens.extend(part.split_whitespace().map(Token::Word));
+    let mut on_line = Vec::new();
+    for (number, (line, _)) in lines.iter().enumerate() {
+        let parts: Vec<&str> = line.split('`').collect();
+        for (index, part) in parts.iter().enumerate() {
+            if index % 2 == 1 && index + 1 < parts.len() {
+                tokens.push(Token::Span(part));
+                on_line.push(number);
+            } else {
+                for word in part.split_whitespace() {
+                    tokens.push(Token::Word(word));
+                    on_line.push(number);
+                }
+            }
         }
     }
-    let mut kept = Vec::with_capacity(tokens.len());
+    let mut kept = vec![Vec::new(); lines.len()];
     for (index, token) in tokens.iter().enumerate() {
+        let fix = lines[on_line[index]].1;
         let named = match *token {
             Token::Word(word) => {
                 !fix && bare(word).eq_ignore_ascii_case("rebase") && named_noun(&tokens, index)
             }
             Token::Span(span) => named_span(&tokens, index, span, fix),
         };
-        if named && !asked(&tokens, index, fix) {
+        if named && !asked(&tokens, &on_line, index, fix) {
             continue;
         }
-        kept.push(match *token {
+        kept[on_line[index]].push(match *token {
             Token::Word(word) => word.to_owned(),
             Token::Span(span) => format!("`{span}`"),
         });
     }
-    kept.join(" ")
+    kept.into_iter().map(|words| words.join(" ")).collect()
 }
 
 /// Whether the code span `span` at `tokens[index]` only names a rebase: its
@@ -273,22 +316,39 @@ fn named_noun(tokens: &[Token], index: usize) -> bool {
 }
 
 /// Whether another token of the sentence holding `tokens[index]` holds an
-/// asking word ([`ASKING`], and on a `Fix:` line [`BRANCHES`], after trimming
+/// asking word ([`ASKING`], and on a Fix line [`BRANCHES`], after trimming
 /// punctuation and a trailing `'s`) or a branch under `origin/`. A sentence
-/// ends at a word ending in `.`, `!` or `?`.
-fn asked(tokens: &[Token], index: usize, fix: bool) -> bool {
+/// ends at a word ending in `.`, `!` or `?`, and runs on across a line break
+/// of its paragraph. When `tokens[index]` ends its sentence, the next sentence
+/// is read too, and when it ends its line (`on_line` holds each token's line),
+/// the next line is (#9377).
+fn asked(tokens: &[Token], on_line: &[usize], index: usize, fix: bool) -> bool {
     let ends = |token: &Token| {
         matches!(token, Token::Word(word)
             if word.trim_end_matches([')', '"', '\'', '*']).ends_with(['.', '!', '?']))
+    };
+    let sentence_end = |from: usize| {
+        tokens[from..]
+            .iter()
+            .position(ends)
+            .map_or(tokens.len(), |at| from + at + 1)
     };
     let start = tokens[..index]
         .iter()
         .rposition(ends)
         .map_or(0, |at| at + 1);
-    let end = tokens[index..]
-        .iter()
-        .position(ends)
-        .map_or(tokens.len(), |at| index + at + 1);
+    let mut end = sentence_end(if ends(&tokens[index]) {
+        index + 1
+    } else {
+        index
+    });
+    let line = on_line[index];
+    if on_line.get(index + 1) != Some(&line) {
+        end = on_line
+            .iter()
+            .rposition(|other| *other == line + 1)
+            .map_or(end, |at| end.max(at + 1));
+    }
     (start..end).filter(|at| *at != index).any(|at| {
         let (Token::Word(text) | Token::Span(text)) = &tokens[at];
         text.split_whitespace().any(|word| {
@@ -1154,6 +1214,35 @@ mod tests {
             assert!(refuse_rewrite(text).is_err(), "{text}");
             let wrapped = format!("## 1. blocking: a\n{text}\n");
             assert!(refuse_rewrite_in("findings", &wrapped).is_err(), "{text}");
+        }
+    }
+
+    // #9377: a Fix line may have words before its `:` or use a dash, and a
+    // request may run over a line break or into the next sentence.
+    #[test]
+    fn fix_lines_and_split_requests_are_refused() {
+        for text in [
+            "Fix it: the usual rebase.",
+            "Fix -- the usual rebase.",
+            "Please give the PR\nthe usual rebase.",
+            "the typed rebase. Do it.",
+            "Fix - the usual rebase.",
+            "Fix\u{2014}the usual rebase.",
+            "1. Fix the order: the usual rebase.",
+            "the typed rebase\nwould help. Please.",
+            "it never gets the typed rebase\nso do it",
+        ] {
+            assert!(refuse_rewrite(text).is_err(), "{text}");
+            let wrapped = format!("## 1. blocking: a\n{text}\n");
+            assert!(refuse_rewrite_in("findings", &wrapped).is_err(), "{text}");
+        }
+        for text in [
+            "on GitLab, it never gets\nthe typed rebase",
+            "the typed rebase is skipped.\nThe test misses it.",
+            "the typed rebase.\n\nDo it.",
+            "Fixtures: the typed rebase is skipped",
+        ] {
+            assert_eq!(refuse_rewrite(text), Ok(()), "{text}");
         }
     }
 
