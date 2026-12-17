@@ -390,6 +390,9 @@ async fn migrate_tables(
                 .any(|head| !SKILL_PR_STATES.contains(&head.as_str()))
         {
             step.head.clear();
+            lines.push(Line::SkillHeads {
+                step: step.name.clone(),
+            });
         }
     }
     Ok(())

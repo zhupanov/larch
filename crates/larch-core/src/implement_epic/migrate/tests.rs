@@ -239,6 +239,7 @@ mod migrate_tests {
                 step: "k1".into(),
                 states: vec!["merged".into(), "open".into()],
             },
+            Line::SkillHeads { step: "k2".into() },
         ];
         let rendered: Vec<String> = lines.iter().map(Line::render).collect();
         assert_eq!(
@@ -253,12 +254,34 @@ mod migrate_tests {
                 "review s3: agreed under protocol 1, no panel evidence".to_owned(),
                 "kept s5 disputed review".to_owned(),
                 "kept k1 skill: its PRs are merged,open".to_owned(),
+                "kept k2 skill: commit heads cleared".to_owned(),
             ]
         );
         assert_eq!(
             summary("/l/migration.md", &lines),
-            "migration\t/l/migration.md\t1\t2\t1"
+            "migration\t/l/migration.md\t1\t3\t1"
         );
+    }
+
+    /// The sources of `step`'s lines with no person issue and one owner.
+    fn sources<'a>(
+        step: &'a str,
+        lines: &'a [String],
+        run_found: &'a [FoundRow],
+        seed: Option<&'a [FoundRow]>,
+        filed_before: &'a [String],
+        epic_found: &'a [FoundRow],
+    ) -> FoundSources<'a> {
+        FoundSources {
+            step,
+            lines,
+            run_found,
+            seed,
+            filed_before,
+            epic_found,
+            person_issues: &[],
+            successor: false,
+        }
     }
 
     #[test]
@@ -268,12 +291,15 @@ mod migrate_tests {
             FoundRow::new("o/r#8", "s1", None),
             FoundRow::new("o/r#7", "s2", None),
         ];
-        let plan = plan_found("s1", &lines, &run, &[], &[], &[]);
+        // With no seed known, a run row the epic lacks is still the run's.
+        let plan = plan_found(&sources("s1", &lines, &run, None, &[], &[]));
         assert_eq!(plan.carried, vec![FoundRow::new("o/r#8", "s1", None)]);
         assert_eq!(plan.to_file, vec!["second bug".to_owned()]);
+        assert_eq!(plan.unsure, None);
         // A second run after a crash: the epic is as it was (the crash came
         // before the one body write), and the first run filed #9.
-        let again = plan_found("s1", &lines, &run, &[], &["o/r#9".to_owned()], &[]);
+        let filed = ["o/r#9".to_owned()];
+        let again = plan_found(&sources("s1", &lines, &run, None, &filed, &[]));
         assert_eq!(again.carried, vec![FoundRow::new("o/r#8", "s1", None)]);
         assert_eq!(again.to_file, Vec::<String>::new());
     }
@@ -290,27 +316,90 @@ mod migrate_tests {
         ];
         // Seeded from the epic, nothing filed: the new line is filed.
         let lines = vec!["a new finding".to_owned()];
-        let plan = plan_found("s2", &lines, &epic, &epic, &[], &epic);
+        let plan = plan_found(&sources("s2", &lines, &epic, Some(&epic), &[], &epic));
         assert_eq!(plan.carried, Vec::<FoundRow>::new());
         assert_eq!(plan.to_file, lines);
         // One row filed and not checkpointed: carried, and it uses one up.
         let mut run = epic.clone();
         run.push(FoundRow::new("a/lib#110", "s2", None));
         let two = vec!["filed in the run".to_owned(), "a new finding".to_owned()];
-        let plan = plan_found("s2", &two, &run, &epic, &[], &epic);
+        let plan = plan_found(&sources("s2", &two, &run, Some(&epic), &[], &epic));
         assert_eq!(plan.carried, vec![FoundRow::new("a/lib#110", "s2", None)]);
         assert_eq!(plan.to_file, vec!["a new finding".to_owned()]);
         // The same row filed and checkpointed: nothing carried, nothing filed.
-        let plan = plan_found(
-            "s2",
-            &["filed in the run".to_owned()],
-            &run,
-            &epic,
-            &[],
-            &run,
-        );
+        let one = ["filed in the run".to_owned()];
+        let plan = plan_found(&sources("s2", &one, &run, Some(&epic), &[], &run));
         assert_eq!(plan.carried, Vec::<FoundRow>::new());
         assert_eq!(plan.to_file, Vec::<String>::new());
+        assert_eq!(plan.unsure, None);
+    }
+
+    /// Finding 23 of round 7: with no seed known, rows the epic holds may
+    /// be the run's filings or what it started with. The lines past the
+    /// rows known to be the run's are named for a question, never skipped;
+    /// a step with no run row the epic holds files them.
+    #[test]
+    fn an_unknown_seed_holds_lines_it_cannot_place() {
+        let epic = vec![
+            FoundRow::new("a/app#101", "s2", None),
+            FoundRow::new("a/lib#102", "s2", None),
+        ];
+        let lines = vec!["a new finding".to_owned()];
+        let plan = plan_found(&sources("s2", &lines, &epic, None, &[], &epic));
+        assert_eq!(plan.to_file, Vec::<String>::new());
+        assert_eq!(
+            plan.unsure.as_deref(),
+            Some(
+                "found lines of s2 not known to be filed (the found table the last run started with is unknown, so found rows of s2 the epic holds may be its filings): a new finding"
+            )
+        );
+        let plan = plan_found(&sources("s3", &lines, &epic, None, &[], &epic));
+        assert_eq!((plan.to_file, plan.unsure), (lines.clone(), None));
+        // Rows known to be the run's that cover every line ask nothing.
+        let mut run = epic.clone();
+        run.push(FoundRow::new("a/lib#110", "s2", None));
+        let plan = plan_found(&sources("s2", &lines, &run, None, &[], &epic));
+        assert_eq!((plan.to_file, plan.unsure), (Vec::new(), None));
+    }
+
+    /// Finding 24 of round 7: a person step's issue (a `disputed`
+    /// escalation's) uses up no line, and rows filed while the step had an
+    /// earlier owner in the run can't be tied to the last hand-back.
+    #[test]
+    fn only_rows_tied_to_the_handback_use_up_its_lines() {
+        let seed = vec![FoundRow::new("a/lib#102", "s2", None)];
+        let mut run = seed.clone();
+        run.push(FoundRow::new("a/app#101", "s2", None));
+        let lines = vec!["a new finding".to_owned()];
+        let person = ["a/app#101".to_owned()];
+        let plan = plan_found(&FoundSources {
+            person_issues: &person,
+            ..sources("s2", &lines, &run, Some(&seed), &[], &run)
+        });
+        assert_eq!((plan.to_file, plan.unsure), (lines.clone(), None));
+        // An earlier owner's line filed and checkpointed: the successor's
+        // line is held, not skipped.
+        let mut run = seed.clone();
+        run.push(FoundRow::new("a/lib#110", "s2", None));
+        let successor = FoundSources {
+            successor: true,
+            ..sources("s2", &lines, &run, Some(&seed), &[], &run)
+        };
+        let plan = plan_found(&successor);
+        assert_eq!(plan.to_file, Vec::<String>::new());
+        assert_eq!(
+            plan.unsure.as_deref(),
+            Some(
+                "found lines of s2 not known to be filed (s2 had an earlier owner in the last run, which filed found rows for it): a new finding"
+            )
+        );
+        // With nothing filed in the run, the successor's line is filed.
+        let plan = plan_found(&FoundSources {
+            run_found: &seed,
+            epic_found: &seed,
+            ..successor
+        });
+        assert_eq!((plan.to_file, plan.unsure), (lines, None));
     }
 
     #[test]

@@ -489,8 +489,8 @@ mod migration_tests {
         }
     }
 
-    /// An ended version-58 loop whose last session names its run directory,
-    /// holding `handbacks` (step, text), and `found.tsv` rows.
+    /// An ended version-58 loop whose last session, its second, names its
+    /// run directory, holding `handbacks` (step, text), and `found.tsv` rows.
     fn old_loop(looped: &Loop, handbacks: &[(&str, &str)], found: &[(&str, &str)]) -> PathBuf {
         let scratch = looped.scratch();
         let slug = looped.epic.replace(['/', '#', '&', '!'], "-");
@@ -504,6 +504,7 @@ mod migration_tests {
         }
         fs::create_dir_all(&run).expect("run");
         fs::write(run.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+        fs::write(run.join("session"), "2 20261214T000000Z\n").expect("session");
         let mut tsv = "issue\tstep\tbug_of\n".to_owned();
         for (issue, step) in found {
             let _ = writeln!(tsv, "{issue}\t{step}\t-");
@@ -512,11 +513,11 @@ mod migration_tests {
         let old = loop_dir(&scratch, looped.epic);
         fs::create_dir_all(&old).expect("old loop");
         fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
-        fs::write(old.join("sessions"), "1\n").expect("sessions");
+        fs::write(old.join("sessions"), "1\n2\n").expect("sessions");
         fs::write(
-            old.join("session-1.md"),
+            old.join("session-2.md"),
             format!(
-                "session: 1\nverdict: done\nrun: {}\ncontinuation: /c\nsummary: /s.md\nwhy: w\n",
+                "session: 2\nverdict: done\nrun: {}\ncontinuation: /c\nsummary: /s.md\nwhy: w\n",
                 run.display()
             ),
         )
@@ -620,7 +621,7 @@ mod migration_tests {
 
     /// The run directory of the session before `old_loop`'s, holding
     /// `found.tsv` rows: the found table `old_loop`'s run started with.
-    fn previous_run(looped: &Loop, found: &[(&str, &str)]) {
+    fn previous_run(looped: &Loop, found: &[(&str, &str)]) -> PathBuf {
         let slug = looped.epic.replace(['/', '#', '&', '!'], "-");
         let run = looped
             .scratch()
@@ -628,11 +629,13 @@ mod migration_tests {
             .join(format!("{slug}-20261213T000000Z"));
         fs::create_dir_all(&run).expect("run");
         fs::write(run.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+        fs::write(run.join("session"), "1 20261213T000000Z\n").expect("session");
         let mut tsv = "issue\tstep\tbug_of\n".to_owned();
         for (issue, step) in found {
             let _ = writeln!(tsv, "{issue}\t{step}\t-");
         }
         fs::write(run.join("found.tsv"), tsv).expect("found");
+        run
     }
 
     /// Finding 19 of round 5: the last run's found table is seeded from the
@@ -643,10 +646,7 @@ mod migration_tests {
     fn found_lines_count_only_rows_the_run_filed() {
         for kind in KINDS {
             let n = names(kind);
-            let s2 = format!(
-                "step: s2\nverdict: escalate\nmr: {}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 2\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-3.md 2\nfound: Base leaks more\n",
-                pr_of(kind, n.app, 12)
-            );
+            let s2 = s2_handback(kind);
             let (app, lib, filed) = (
                 format!("{}#101", n.app),
                 format!("{}#102", n.lib),
@@ -676,6 +676,143 @@ mod migration_tests {
             assert!(
                 written.contains(&"recorded s2 escalate".to_owned()),
                 "{written:?}"
+            );
+            set_test_histories(None);
+        }
+    }
+
+    /// `s2`'s hand-back: a `disputed` escalation p101 already answers, and
+    /// one found line.
+    fn s2_handback(kind: ForgeKind) -> String {
+        let n = names(kind);
+        format!(
+            "step: s2\nverdict: escalate\nmr: {}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 2\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-3.md 2\nfound: Base leaks more\n",
+            pr_of(kind, n.app, 12)
+        )
+    }
+
+    /// That `looped`'s migration filed no `s2: ` issue, and held `s2` with
+    /// a question for its found line, why `found lines of s2 not known to be
+    /// filed (<reason>): Base leaks more`.
+    fn asks_for_the_line(looped: &Loop, reason: &str) {
+        assert_eq!(titled(looped, "s2: "), Vec::<String>::new());
+        let why = format!("found lines of s2 not known to be filed ({reason}): Base leaks more");
+        let written = file_lines(&looped.dir().join("migration.md"));
+        assert!(
+            written
+                .iter()
+                .any(|line| line.starts_with("held s2 q") && line.ends_with(&why)),
+            "{why}\n{written:?}"
+        );
+        assert!(
+            written.contains(&"recorded s2 escalate".to_owned()),
+            "{written:?}"
+        );
+        let state = migrated_state(looped);
+        assert!(
+            state
+                .waiting
+                .iter()
+                .any(|row| row.kind == WaitingKind::Question
+                    && row.holds == ["s2"]
+                    && row.why == why),
+            "{:?}",
+            state.waiting
+        );
+    }
+
+    /// Finding 23 of round 7: with no run directory of the session before
+    /// the last, or one whose `found.tsv` does not parse, the found table
+    /// the last run started with is unknown. The found line is held with a
+    /// question, never skipped, and a seed that does not parse costs no
+    /// other hand-back.
+    #[test]
+    fn an_unknown_seed_holds_found_lines_it_cannot_place() {
+        for kind in KINDS {
+            let n = names(kind);
+            let (app, lib) = (format!("{}#101", n.app), format!("{}#102", n.lib));
+            let seeded = [(app.as_str(), "s2"), (lib.as_str(), "s2")];
+            let s2 = s2_handback(kind);
+            let reason = "the found table the last run started with is unknown, so found rows of s2 the epic holds may be its filings";
+
+            let alone = on_fixture(kind, "live");
+            old_loop(&alone, &[("s2", &s2)], &seeded);
+            alone.start();
+            asks_for_the_line(&alone, reason);
+
+            let unread = on_fixture(kind, "live");
+            let before = previous_run(&unread, &seeded);
+            let found = before.join("found.tsv");
+            fs::write(&found, "issue\tfound_in\tagainst\tfiled\tadopt\n").expect("found");
+            old_loop(&unread, &[("s2", &s2), ("b102", B102)], &seeded);
+            unread.start();
+            asks_for_the_line(&unread, reason);
+            let written = file_lines(&unread.dir().join("migration.md"));
+            let anomaly = format!("migration anomaly: {}: ", found.display());
+            assert!(
+                written.iter().any(|line| line.starts_with(&anomaly)),
+                "{anomaly}\n{written:?}"
+            );
+            assert!(
+                written.contains(&"recorded b102 escalate".to_owned()),
+                "{written:?}"
+            );
+            assert_eq!(
+                titled(&unread, "b102: ").len(),
+                3,
+                "two found lines, one person step"
+            );
+            set_test_histories(None);
+        }
+    }
+
+    /// Finding 24 of round 7: only the run's rows tied to the hand-back use
+    /// up its found lines. A `disputed` escalation's person issue, filed
+    /// and checkpointed in the run, uses up none; a row filed while the
+    /// step had an earlier owner in the run holds the successor's line
+    /// with a question.
+    #[test]
+    fn only_rows_tied_to_the_handback_use_up_its_lines() {
+        for kind in KINDS {
+            let n = names(kind);
+            let (app, lib, filed) = (
+                format!("{}#101", n.app),
+                format!("{}#102", n.lib),
+                format!("{}#110", n.lib),
+            );
+            let s2 = s2_handback(kind);
+            let seeded = [(app.as_str(), "s2"), (lib.as_str(), "s2")];
+
+            // p101's issue was filed in the run and checkpointed.
+            let person = on_fixture(kind, "live");
+            previous_run(&person, &[(lib.as_str(), "s2")]);
+            old_loop(&person, &[("s2", &s2)], &seeded);
+            person.start();
+            assert_eq!(titled(&person, "s2: ").len(), 1);
+            let written = file_lines(&person.dir().join("migration.md"));
+            assert!(
+                written.contains(&"recorded s2 escalate".to_owned()),
+                "{written:?}"
+            );
+            assert!(
+                !written.iter().any(|line| line.starts_with("held s2 ")),
+                "{written:?}"
+            );
+
+            // An earlier owner's line was filed and checkpointed.
+            let successor = on_fixture(kind, "live");
+            add_rows(&successor, "found.tsv", &[format!("{filed}\ts2\t-")]);
+            previous_run(&successor, &seeded);
+            let mut run_rows = seeded.to_vec();
+            run_rows.push((&filed, "s2"));
+            let run = old_loop(&successor, &[("s2", &s2)], &run_rows);
+            for brief in ["brief-own.md", "brief-own-2.md"] {
+                fs::write(run.join("steps/s2").join(brief), "brief\n").expect("brief");
+            }
+            successor.start();
+            asks_for_the_line(
+                &successor,
+                "s2 had an earlier owner in the last run, which filed found rows for it",
             );
             set_test_histories(None);
         }
@@ -1015,9 +1152,14 @@ mod migration_tests {
             let file = looped.dir().join("migration.md");
             assert_eq!(
                 printed[1],
-                format!("migration\t{}\t0\t5\t0", file.display()),
+                format!("migration\t{}\t0\t8\t0", file.display()),
                 "{printed:?}"
             );
+            let written = file_lines(&file);
+            for name in ["k6", "k7", "k8"] {
+                let line = format!("kept {name} skill: commit heads cleared");
+                assert!(written.contains(&line), "{line}\n{written:?}");
+            }
             let state = migrated_state(&looped);
             for name in ["k6", "k7", "k8"] {
                 let step = state.table.get(name).expect(name);
@@ -1196,14 +1338,10 @@ mod migration_tests {
     #[test]
     fn escalations_follow_ups_and_the_line_limit() {
         for kind in KINDS {
-            let n = names(kind);
             let looped = on_fixture(kind, "live");
             let questions = "step: b102\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 0\nblocking: 0\nother: 0\ncapped: 0\nescalate: question Which base?\nescalate: question Which flag?\nfound: none\n";
             // s2's table already shows this hand-back; only its found line is owed.
-            let s2 = format!(
-                "step: s2\nverdict: escalate\nmr: {}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 2\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-3.md 2\nfound: Base leaks more\n",
-                pr_of(kind, n.app, 12)
-            );
+            let s2 = s2_handback(kind);
             let long = format!("{B102}{}", "found: more\n".repeat(6));
             let run = old_loop(
                 &looped,

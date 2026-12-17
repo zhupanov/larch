@@ -15,13 +15,16 @@ use crate::implement_epic_commands::{
 };
 use larch_core::implement_epic::{
     blocks::{self, DurableState, parts},
+    brief::owner_brief_number,
     forge::ChangeState,
     found::{FoundKind, found_step},
     handback::{
         OwnerHandback, Verdict, parse_owner, record_owner,
         recording::{RecordLine, digest, last_record},
     },
-    migrate::{Line, PersonStep, effects_present, found_title, person_step, plan_found},
+    migrate::{
+        FoundSources, Line, PersonStep, effects_present, found_title, person_step, plan_found,
+    },
     ops::{RunLists, add_step, shared_status},
     skill_step,
     table::{
@@ -159,16 +162,54 @@ fn epic_runs(root: &Path, epic: &str) -> Vec<PathBuf> {
     runs
 }
 
-/// The run directory of `epic` before `run`, the previous session's: its
-/// found table is the epic's as `run` started, since each version-58
-/// session starts from the epic its last checkpoint wrote. None for a
-/// first session, or one that is a symlink.
+/// The session number a version-58 run directory records: the first word
+/// of its `session` file, as `start-run` writes it.
+fn session_of(run: &Path) -> Option<u32> {
+    read(&run.join("session"))
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// The run directory of the session before `run`'s: its found table is
+/// the epic's as `run` started, since each version-58 session starts from
+/// the epic its previous session's checkpoints wrote. Version 58 numbers a
+/// loop's sessions once each, so it is the one other run directory of
+/// `epic`, older than `run` and no symlink, that records that number.
+/// None when `run` records no session or the first, or not exactly one
+/// directory records the one before.
 fn run_before(scratch: &Path, epic: &str, run: &Path) -> Option<PathBuf> {
     let name = run.file_name()?;
-    epic_runs(&scratch.join("implement-epic"), epic)
+    let before = session_of(run)?.checked_sub(1)?;
+    let mut named = epic_runs(&scratch.join("implement-epic"), epic)
         .into_iter()
         .filter(|dir| dir.file_name().is_some_and(|other| other < name))
-        .rfind(|dir| fs::symlink_metadata(dir).is_ok_and(|meta| !meta.file_type().is_symlink()))
+        .filter(|dir| fs::symlink_metadata(dir).is_ok_and(|meta| !meta.file_type().is_symlink()))
+        .filter(|dir| session_of(dir) == Some(before));
+    let first = named.next()?;
+    named.next().is_none().then_some(first)
+}
+
+/// The found table `run` started with: `before`'s. A missing file gives
+/// none; one that can't be read or does not parse gives none and an
+/// anomaly line, and costs nothing else.
+fn seed_of(before: Option<&Path>, run: &Path, lines: &mut Vec<Line>) -> Option<Vec<FoundRow>> {
+    let path = before?.join("found.tsv");
+    let why = match fs::read_to_string(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => error.to_string(),
+        Ok(text) => match parse_found_for(&text, 1) {
+            Ok(rows) => return Some(rows),
+            Err(why) => why,
+        },
+    };
+    lines.push(Line::Note(format!(
+        "migration anomaly: {}: {why}; not read as the found table {} started with",
+        path.display(),
+        run.display()
+    )));
+    None
 }
 
 /// The issues earlier migration runs filed for each step: `migration.md`'s
@@ -245,14 +286,10 @@ pub fn record_old(request: &Request<'_>, work: &Work) -> Result<OldPart, String>
             run_dir.display()
         )));
     }
-    let before = run_before(request.scratch, epic, &run_dir);
     let read_old = || -> Result<OldRun, String> {
         Ok(OldRun {
             found: run_table(&run_dir.join("found.tsv"), |text| parse_found_for(text, 1))?,
-            seed: match &before {
-                Some(dir) => run_table(&dir.join("found.tsv"), |text| parse_found_for(text, 1))?,
-                None => Vec::new(),
-            },
+            seed: None,
             waiting: run_table(&run_dir.join("waiting.tsv"), |text| {
                 parse_waiting_for(text, 1)
             })?,
@@ -261,10 +298,13 @@ pub fn record_old(request: &Request<'_>, work: &Work) -> Result<OldPart, String>
             })?,
         })
     };
-    let old = match read_old() {
+    let mut old = match read_old() {
         Ok(old) => old,
         Err(why) => return Ok(anomaly(&format!("anomaly: {why}"))),
     };
+    let mut notes = Vec::new();
+    let before = run_before(request.scratch, epic, &run_dir);
+    old.seed = seed_of(before.as_deref(), &run_dir, &mut notes);
     let (raw, body) = with_forge(epic, async |forge, _| {
         let view = forge
             .read_epic(epic)
@@ -284,6 +324,7 @@ pub fn record_old(request: &Request<'_>, work: &Work) -> Result<OldPart, String>
         old: &old,
         filed: filed_before(&request.loop_dir.join("migration.md")),
         part: OldPart {
+            lines: notes,
             body: Some(raw),
             ..OldPart::default()
         },
@@ -302,8 +343,9 @@ pub fn record_old(request: &Request<'_>, work: &Work) -> Result<OldPart, String>
 /// The version-58 run directory's tables.
 struct OldRun {
     found: Vec<FoundRow>,
-    /// The found table the run started with: the run before it's.
-    seed: Vec<FoundRow>,
+    /// The found table the run started with, when known: the run before
+    /// it's.
+    seed: Option<Vec<FoundRow>>,
     waiting: Vec<WaitingRow>,
     table: StateTable,
 }
@@ -385,7 +427,7 @@ impl Walk<'_> {
             Err(why) => return self.hold(step, &refused(&why)),
         };
         let waiting = self.copy.waiting()?;
-        let owed = self.owed(step, &row, &handback, &waiting)?;
+        let owed = self.owed(step, dir, &row, &handback, &waiting)?;
         let table_done = effects_present(&row, &handback, &waiting);
         if table_done && owed.is_empty() {
             self.part.lines.push(Line::RecordedAlready {
@@ -528,20 +570,32 @@ impl Walk<'_> {
     fn owed(
         &self,
         step: &str,
+        dir: &Path,
         row: &Step,
         handback: &OwnerHandback,
         waiting: &[WaitingRow],
     ) -> Result<Owed, String> {
         let found = self.copy.found()?;
         let earlier = self.filed.get(step).cloned().unwrap_or_default();
-        let plan = plan_found(
+        let person_issues: Vec<String> = self
+            .old
+            .table
+            .steps
+            .iter()
+            .chain(&self.copy.table()?.steps)
+            .filter(|row| row.kind == StepKind::Person)
+            .filter_map(|row| row.issue.clone())
+            .collect();
+        let plan = plan_found(&FoundSources {
             step,
-            &handback.found,
-            &self.old.found,
-            &self.old.seed,
-            &earlier,
-            &found,
-        );
+            lines: &handback.found,
+            run_found: &self.old.found,
+            seed: self.old.seed.as_deref(),
+            filed_before: &earlier,
+            epic_found: &found,
+            person_issues: &person_issues,
+            successor: successor(dir),
+        });
         let lost: Vec<String> = earlier
             .iter()
             .filter(|issue| !found.iter().any(|row| &row.issue == *issue))
@@ -554,13 +608,7 @@ impl Walk<'_> {
         };
         // An escalation is met by a row of its kind holding the step with
         // its own words, not by any row of that kind.
-        let unmet = |kind: WaitingKind, line: &String| {
-            !waiting.iter().any(|row| {
-                row.kind == kind
-                    && row.holds.iter().any(|held| held == step)
-                    && row.why == one_line(line)
-            })
-        };
+        let unmet = |kind: WaitingKind, line: &String| !holds_why(waiting, kind, step, line);
         let disputed = escalations(handback, "disputed").into_iter().next();
         let person = disputed.as_ref().map(|_| {
             person_step(
@@ -568,10 +616,15 @@ impl Walk<'_> {
                 holds(&self.old.waiting, WaitingKind::Person),
             )
         });
+        // A question already asked for the same lines is not asked again.
+        let unsure = plan
+            .unsure
+            .filter(|why| !holds_why(waiting, WaitingKind::Question, step, why));
         Ok(Owed {
             carried: plan.carried,
             lost,
             to_file: plan.to_file,
+            unsure,
             person: person.filter(|person| *person != PersonStep::InEpic),
             disputed: disputed.unwrap_or_default(),
             question: escalations(handback, "question")
@@ -630,6 +683,9 @@ impl Walk<'_> {
         self.rebuild(step, &owed.lost)?;
         for line in &owed.to_file {
             self.file(step, "work", project, line, None)?;
+        }
+        if let Some(why) = &owed.unsure {
+            self.ask(step, why)?;
         }
         match owed.person {
             // A rerun finds the person step's issue by its title.
@@ -695,8 +751,17 @@ impl Walk<'_> {
         self.copy.save_found(&found)
     }
 
-    /// Hold `step` with a question row whose why is `why` (rule 5).
+    /// Hold `step` with a question row whose why is `why` (rule 5); its
+    /// part (b) waits for the answer.
     fn hold(&mut self, step: &str, why: &str) -> Result<(), String> {
+        self.ask(step, why)?;
+        self.part.held.push(step.to_owned());
+        Ok(())
+    }
+
+    /// A question row holding `step` whose why is `why`; its part (b)
+    /// still runs.
+    fn ask(&mut self, step: &str, why: &str) -> Result<(), String> {
         let mut rows = self.copy.waiting()?;
         let added = waiting::add(
             &mut rows,
@@ -709,7 +774,6 @@ impl Walk<'_> {
         )?;
         self.copy.save_waiting(&rows)?;
         self.changed = true;
-        self.part.held.push(step.to_owned());
         self.part.lines.push(Line::Held {
             step: step.to_owned(),
             question: added.reference,
@@ -866,6 +930,8 @@ struct Owed {
     /// Issues an earlier migration run filed that the copy lacks.
     lost: Vec<String>,
     to_file: Vec<String>,
+    /// The why of a question for found lines not known to be filed.
+    unsure: Option<String>,
     person: Option<PersonStep>,
     /// The `disputed` escalation, for a person step made.
     disputed: String,
@@ -879,6 +945,7 @@ impl Owed {
         self.carried.is_empty()
             && self.lost.is_empty()
             && self.to_file.is_empty()
+            && self.unsure.is_none()
             && self.person.is_none()
             && self.question.is_empty()
             && self.infra.is_empty()
@@ -900,6 +967,24 @@ fn escalations(handback: &OwnerHandback, kind: &str) -> Vec<String> {
         .filter(|item| item.split_whitespace().next() == Some(kind))
         .cloned()
         .collect()
+}
+
+/// Whether a row of `kind` holds `step` with the why `why`, as written.
+fn holds_why(rows: &[WaitingRow], kind: WaitingKind, step: &str, why: &str) -> bool {
+    rows.iter().any(|row| {
+        row.kind == kind && row.holds.iter().any(|held| held == step) && row.why == one_line(why)
+    })
+}
+
+/// Whether the step whose run directory is `dir` had more than one owner
+/// in the run: version 58's `brief` writes `brief-own.md` for its first
+/// owner there and `brief-own-<n>.md` for each later one.
+fn successor(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            owner_brief_number(&entry.file_name().to_string_lossy()).is_some_and(|n| n > 1)
+        })
+    })
 }
 
 /// Whether two waiting rows are one: a question by its holds and why (its

@@ -220,47 +220,120 @@ pub struct FoundPlan {
     pub carried: Vec<FoundRow>,
     /// The hand-back's `found` lines past those already filed: filed now.
     pub to_file: Vec<String>,
+    /// The why of a question holding the step, when the run's found rows
+    /// for it can't be tied to the hand-back's lines: the lines it names
+    /// are neither filed nor skipped.
+    pub unsure: Option<String>,
 }
 
-/// Split `step`'s hand-back `found` lines (rule 6).
+/// What [`plan_found`] reads for one step's hand-back.
+#[derive(Clone, Copy, Debug)]
+pub struct FoundSources<'a> {
+    pub step: &'a str,
+    /// The hand-back's `found` lines, in order.
+    pub lines: &'a [String],
+    /// The last run directory's found table.
+    pub run_found: &'a [FoundRow],
+    /// The found table the run started with, when it is known: the found
+    /// table of the run directory of the session before it. `None` when
+    /// there is no such directory, or its table is not read.
+    pub seed: Option<&'a [FoundRow]>,
+    /// The issues earlier migration runs filed for the step
+    /// (`migration.md`'s `filed` lines).
+    pub filed_before: &'a [String],
+    /// The epic's found table.
+    pub epic_found: &'a [FoundRow],
+    /// The issues of person steps, in the run's table or the epic's: a
+    /// `disputed` escalation's or a decision's issue, which no `found` line
+    /// filed.
+    pub person_issues: &'a [String],
+    /// Whether the step had more than one owner in the run: rows the run
+    /// filed for it may be an earlier owner's.
+    pub successor: bool,
+}
+
+/// Split a step's hand-back `found` lines (rule 6).
 ///
 /// Version 58's `start-run` seeds a run's found table from the epic, and
-/// its checkpoints write the run's rows back. So the rows the run itself
-/// filed for the step are its rows (`run_found`) that the found table it
-/// started with (`seed`) lacks, whether or not the epic (`epic_found`)
-/// holds them by now. Those and the issues an earlier migration run filed
-/// for it (`filed_before`, from `migration.md`'s `filed` lines) count
-/// against the lines in order; only the lines past them are filed. A row
-/// the run started with is an earlier hand-back's and counts against none.
-/// Run rows the epic lacks are carried.
+/// its checkpoints write the run's rows back. The rows the run filed for
+/// the step from the hand-back's lines are its rows for the step that no
+/// person step owns and that the found table it started with lacks: a run
+/// row the epic lacks is one, and a row the epic holds is one when the
+/// seed lacks it. Those and the issues an earlier migration run filed
+/// count against the lines in order; only the lines past them are filed.
+///
+/// A row the epic holds while the seed is unknown, or a filed row while
+/// the step had an earlier owner in the run, can't be tied to the lines:
+/// the lines not known to be filed are then named by [`FoundPlan::unsure`]
+/// instead, never filed or skipped. Run rows the epic lacks are carried.
 #[must_use]
-pub fn plan_found(
-    step: &str,
-    lines: &[String],
-    run_found: &[FoundRow],
-    seed: &[FoundRow],
-    filed_before: &[String],
-    epic_found: &[FoundRow],
-) -> FoundPlan {
-    let run_rows: Vec<&FoundRow> = run_found
+pub fn plan_found(sources: &FoundSources<'_>) -> FoundPlan {
+    let step = sources.step;
+    let has = |rows: &[FoundRow], issue: &str| rows.iter().any(|row| row.issue == issue);
+    let run_rows: Vec<&FoundRow> = sources
+        .run_found
         .iter()
         .filter(|row| row.found_in == step)
         .collect();
     let carried: Vec<FoundRow> = run_rows
         .iter()
-        .filter(|row| !epic_found.iter().any(|known| known.issue == row.issue))
+        .filter(|row| !has(sources.epic_found, &row.issue))
         .map(|row| (*row).clone())
         .collect();
-    let filed = run_rows
-        .iter()
-        .filter(|row| !seed.iter().any(|known| known.issue == row.issue))
-        .count();
-    let earlier = filed_before
+    let (mut filed, mut unknown) = (0, 0);
+    for row in run_rows.iter().filter(|row| {
+        !sources.person_issues.contains(&row.issue) && !sources.filed_before.contains(&row.issue)
+    }) {
+        match sources.seed {
+            _ if !has(sources.epic_found, &row.issue) => filed += 1,
+            Some(seed) if !has(seed, &row.issue) => filed += 1,
+            Some(_) => {}
+            None => unknown += 1,
+        }
+    }
+    let earlier = sources
+        .filed_before
         .iter()
         .filter(|issue| !run_rows.iter().any(|row| &row.issue == *issue))
         .count();
-    let to_file = lines.iter().skip(filed + earlier).cloned().collect();
-    FoundPlan { carried, to_file }
+    let past =
+        |count: usize| -> Vec<String> { sources.lines.iter().skip(count).cloned().collect() };
+    let (rest, reason) = if filed + unknown == 0 {
+        (past(earlier), None)
+    } else if sources.successor {
+        (
+            past(earlier),
+            Some(format!(
+                "{step} had an earlier owner in the last run, which filed found rows for it"
+            )),
+        )
+    } else if unknown > 0 {
+        (
+            past(filed + earlier),
+            Some(format!(
+                "the found table the last run started with is unknown, so found rows of {step} the epic holds may be its filings"
+            )),
+        )
+    } else {
+        (past(filed + earlier), None)
+    };
+    match reason {
+        None => FoundPlan {
+            carried,
+            to_file: rest,
+            unsure: None,
+        },
+        Some(reason) => FoundPlan {
+            carried,
+            to_file: Vec::new(),
+            unsure: (!rest.is_empty()).then(|| {
+                format!(
+                    "found lines of {step} not known to be filed ({reason}): {}",
+                    rest.join("; ")
+                )
+            }),
+        },
+    }
 }
 
 /// Where a `disputed` escalation's person step comes from (rule 6): exactly
@@ -419,6 +492,11 @@ pub enum Line {
         step: String,
         states: Vec<String>,
     },
+    /// A skill step that took no PR states, its commit heads cleared
+    /// (rule 11): written as a `kept` line, and counted as a changed step.
+    SkillHeads {
+        step: String,
+    },
     /// A line kept as it is: a hand-back's `replay` line, an anomaly, or
     /// why no hand-back was read.
     Note(String),
@@ -451,6 +529,7 @@ impl Line {
             Self::Skill { step, states } => {
                 format!("kept {step} skill: its PRs are {}", states.join(","))
             }
+            Self::SkillHeads { step } => format!("kept {step} skill: commit heads cleared"),
             Self::Note(text) => text.clone(),
         }
     }
@@ -467,9 +546,10 @@ pub fn summary(file: &str, lines: &[Line]) -> String {
     let mut changed: Vec<&str> = lines
         .iter()
         .filter_map(|line| match line {
-            Line::Head { step, .. } | Line::Review { step } | Line::Skill { step, .. } => {
-                Some(step.as_str())
-            }
+            Line::Head { step, .. }
+            | Line::Review { step }
+            | Line::Skill { step, .. }
+            | Line::SkillHeads { step } => Some(step.as_str()),
             _ => None,
         })
         .collect();
