@@ -280,9 +280,9 @@ pub fn mergeability(status: &GitLabDetailedMergeStatus) -> Mergeability {
 /// A merge request's detailed status as the approval requirement reads it:
 /// `None` while GitLab is still working it out. `not_approved` and the
 /// statuses whose gate is read on its own (a draft, threads, requested
-/// changes, CI) are clear here, though `not_approved` then has the checks
-/// it hides read by [`checked_merge_status`]; every other status names
-/// another gate.
+/// changes, CI) are clear here, though each then has the checks it hides
+/// read by [`checked_merge_status`]; every other status names another
+/// gate.
 #[must_use]
 pub fn approval_merge_status(status: &GitLabDetailedMergeStatus) -> Option<MergeStatus> {
     use GitLabDetailedMergeStatus as S;
@@ -313,16 +313,20 @@ const OWN_CHECKS: [&str; 5] = [
 
 /// An MR's merge status from every mergeability check GitLab ran
 /// (identifier and status, in GitLab's order), for an MR whose REST status
-/// says `not_approved`: that names only the first failing check, and
-/// GitLab runs the conflict and rebase checks after the approval check.
-/// The first failed check not read on its own names the status:
-/// `CONFLICT` is a conflict, `NEED_REBASE` behind, any other is another
-/// gate, written as REST writes it.
+/// names a gate read on its own (`not_approved`, a draft, threads,
+/// requested changes, CI): that names only the first failing check, and
+/// GitLab runs the conflict and rebase checks after those. The first
+/// failed check not read on its own names the status: `CONFLICT` is a
+/// conflict, `NEED_REBASE` behind, any other is another gate, written as
+/// REST writes it. A check read on its own is skipped while still
+/// `CHECKING` too, so a running pipeline stays its own reason.
 ///
 /// # Errors
-/// A check still being worked out (`CHECKING`).
+/// A check not read on its own still being worked out (`CHECKING`).
 pub fn checked_merge_status(checks: &[(String, String)]) -> Result<MergeStatus, Failure> {
-    if checks.iter().any(|(_, status)| status == "CHECKING") {
+    if checks.iter().any(|(identifier, status)| {
+        status == "CHECKING" && !OWN_CHECKS.contains(&identifier.as_str())
+    }) {
         return Err(other("a mergeability check is still being worked out"));
     }
     let failed = checks.iter().find(|(identifier, status)| {
@@ -1617,9 +1621,12 @@ impl GitLabRunForge<'_> {
         };
         let (path, iid) = issue_parts(change)?;
         let (request, mut merge, owed) = self.approval_mr(&path, iid, change).await?;
-        if request.detailed_merge_status == GitLabDetailedMergeStatus::NotApproved {
-            // The checks GitLab runs after the approval check, a conflict
-            // and a rebase among them, are read where all are run.
+        if merge == Some(MergeStatus::Clear)
+            && request.detailed_merge_status != GitLabDetailedMergeStatus::Mergeable
+        {
+            // A status whose gate is read on its own hides the checks GitLab
+            // runs after it, a conflict and a rebase among them: they are
+            // read where all are run.
             merge = tried(self.read_poll, || async {
                 let checks = self
                     .client

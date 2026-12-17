@@ -1296,9 +1296,63 @@ mod gitlab_run_forge_tests {
             "gates read on their own"
         );
         assert_eq!(
+            checked_merge_status(&checks(&[
+                ("CI_MUST_PASS", "CHECKING"),
+                ("CONFLICT", "FAILED")
+            ])),
+            Ok(MergeStatus::Conflict),
+            "a check read on its own is skipped while still checking"
+        );
+        assert_eq!(
             checked_merge_status(&checks(&[("CONFLICT", "A_STATUS_NOT_YET_KNOWN")])),
             Ok(MergeStatus::Conflict),
             "a status not known is no success"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_status_read_on_its_own_reads_the_checks_it_hides() {
+        let rule =
+            serde_json::json!([{"name": "r", "rule_type": "regular", "approvals_required": 1}]);
+        let ci = |ci: &str, conflict: &str| {
+            serde_json::json!([
+                {"identifier": "NOT_APPROVED", "status": "FAILED"},
+                {"identifier": "CI_MUST_PASS", "status": ci},
+                {"identifier": "NEED_REBASE", "status": "INACTIVE"},
+                {"identifier": "CONFLICT", "status": conflict}
+            ])
+        };
+        // larch's own pipeline read finds none required, so only the checks
+        // tell the conflict GitLab's `ci_must_pass` hides.
+        for (status, checks, expected) in [
+            ("ci_must_pass", ci("FAILED", "FAILED"), "kept conflict"),
+            ("ci_must_pass", ci("FAILED", "SUCCESS"), "lift rule r (1)"),
+            (
+                "ci_still_running",
+                ci("CHECKING", "SUCCESS"),
+                "lift rule r (1)",
+            ),
+            (
+                "discussions_not_resolved",
+                ci("SUCCESS", "FAILED"),
+                "kept conflict",
+            ),
+        ] {
+            let mut case = approval_case("main", rule.clone());
+            case.status = (status, status);
+            case.checks = checks.clone();
+            let (line, _) = gitlab_requirement(case).await;
+            assert_eq!(line, expected, "{status} {checks}");
+        }
+        // `mergeable` hides nothing: no check is read.
+        let mut case = approval_case("main", rule);
+        case.status = ("mergeable", "mergeable");
+        case.checks = Value::Null;
+        let (line, paths) = gitlab_requirement(case).await;
+        assert_eq!(line, "lift rule r (1)");
+        assert!(
+            !paths.iter().any(|path| path == "/api/graphql"),
+            "{paths:?}"
         );
     }
 
