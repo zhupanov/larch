@@ -449,7 +449,15 @@ fn parse_driver(line: &str) -> Option<DriverLine> {
 
 /// The price lines a checkpoint writes after the tripwire line's siblings,
 /// protocol 2's `loop` line among them (#9155).
-const PRICE_PREFIXES: [&str; 5] = ["spend ", "loop ", "finished ", "started ", "skills "];
+const PRICE_PREFIXES: [&str; 7] = [
+    "spend ",
+    "loop ",
+    "session ",
+    "finished ",
+    "started ",
+    "skills ",
+    "steps ",
+];
 
 /// Parse a joined costs block, version 58's or protocol 2's.
 ///
