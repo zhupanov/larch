@@ -1046,7 +1046,9 @@ impl Holder {
         Self::parse(rest)
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    /// The holder `<step> of <epic>` names.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
         let (name, epic) = text.split_once(" of ")?;
         Some(Self {
             step: step(name)?,
@@ -1107,12 +1109,19 @@ impl Stop {
 pub enum LandingNote {
     /// `asks for the lock of <project> as <waiter>, asked <time>, process <pid>`.
     Asks(RequestKey),
-    /// `waits for the lock of <project>, held by <step> of <epic>`.
-    Waits { project: String, holder: Holder },
-    /// `still waits for the lock of <project>, held by <step> of <epic>, after <n>s`.
+    /// `waits for the lock of <project>, held by <step> of <epic>[, behind
+    /// the ticket of <step> of <epic>]`.
+    Waits {
+        project: String,
+        holder: Holder,
+        behind: Option<Holder>,
+    },
+    /// `still waits for the lock of <project>, held by <step> of <epic>[,
+    /// behind the ticket of <step> of <epic>], after <n>s`.
     StillWaits {
         project: String,
         holder: Holder,
+        behind: Option<Holder>,
         seconds: u64,
     },
     /// `takes the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s`.
@@ -1129,6 +1138,14 @@ pub enum LandingNote {
         holder: Holder,
         pid: u32,
     },
+    /// `passes over the ticket of <step> of <epic> for the lock of <project>, whose process <pid> is gone`.
+    PassesOver {
+        project: String,
+        holder: Holder,
+        pid: u32,
+    },
+    /// `finds its ticket for the lock of <project> gone, and takes another`.
+    TicketGone { project: String },
     /// `ends conflict <PR>: <why>`.
     Conflict { pr: String, why: String },
 }
@@ -1143,7 +1160,9 @@ impl LandingNote {
             }
             Self::Waits { project, .. }
             | Self::StillWaits { project, .. }
-            | Self::TakesOver { project, .. } => Some(project),
+            | Self::TakesOver { project, .. }
+            | Self::PassesOver { project, .. }
+            | Self::TicketGone { project } => Some(project),
             Self::Conflict { .. } => None,
         }
     }
@@ -1171,16 +1190,24 @@ impl fmt::Display for LandingNote {
         out.write_str("landing: ")?;
         match self {
             Self::Asks(key) => write!(out, "asks for the lock of {}", request(key)),
-            Self::Waits { project, holder } => {
-                write!(out, "waits for the lock of {project}, held by {holder}")
-            }
+            Self::Waits {
+                project,
+                holder,
+                behind,
+            } => write!(
+                out,
+                "waits for the lock of {project}, held by {}",
+                held_by(holder, behind.as_ref())
+            ),
             Self::StillWaits {
                 project,
                 holder,
+                behind,
                 seconds,
             } => write!(
                 out,
-                "still waits for the lock of {project}, held by {holder}, after {seconds}s"
+                "still waits for the lock of {project}, held by {}, after {seconds}s",
+                held_by(holder, behind.as_ref())
             ),
             Self::Takes { key, seconds } => {
                 write!(out, "takes the lock of {}, after {seconds}s", request(key))
@@ -1198,8 +1225,37 @@ impl fmt::Display for LandingNote {
                 out,
                 "takes over the lock of {project} from {holder}, whose process {pid} is gone"
             ),
+            Self::PassesOver {
+                project,
+                holder,
+                pid,
+            } => write!(
+                out,
+                "passes over the ticket of {holder} for the lock of {project}, whose process {pid} is gone"
+            ),
+            Self::TicketGone { project } => write!(
+                out,
+                "finds its ticket for the lock of {project} gone, and takes another"
+            ),
             Self::Conflict { pr, why } => write!(out, "ends conflict {pr}: {why}"),
         }
+    }
+}
+
+const BEHIND: &str = ", behind the ticket of ";
+
+/// A wait's `held by` text: the holder, and the ticket it waits behind.
+fn held_by(holder: &Holder, behind: Option<&Holder>) -> String {
+    behind.map_or_else(
+        || holder.to_string(),
+        |ticket| format!("{holder}{BEHIND}{ticket}"),
+    )
+}
+
+fn parse_held(text: &str) -> Option<(Holder, Option<Holder>)> {
+    match text.split_once(BEHIND) {
+        Some((holder, ticket)) => Some((Holder::parse(holder)?, Some(Holder::parse(ticket)?))),
+        None => Some((Holder::parse(text)?, None)),
     }
 }
 
@@ -1228,10 +1284,14 @@ fn parse_landing(text: &str) -> Option<LandingNote> {
         return take!(
             rest,
             ["waits for the lock of ", ", held by ", ""],
-            |p, h| Some(LandingNote::Waits {
-                project: project(p)?,
-                holder: Holder::parse(h)?,
-            })
+            |p, h| {
+                let (holder, behind) = parse_held(h)?;
+                Some(LandingNote::Waits {
+                    project: project(p)?,
+                    holder,
+                    behind,
+                })
+            }
         );
     }
     if rest.starts_with("still ") {
@@ -1243,11 +1303,15 @@ fn parse_landing(text: &str) -> Option<LandingNote> {
                 ", after ",
                 "s"
             ],
-            |p, h, n| Some(LandingNote::StillWaits {
-                project: project(p)?,
-                holder: Holder::parse(h)?,
-                seconds: number(n)?,
-            })
+            |p, h, n| {
+                let (holder, behind) = parse_held(h)?;
+                Some(LandingNote::StillWaits {
+                    project: project(p)?,
+                    holder,
+                    behind,
+                    seconds: number(n)?,
+                })
+            }
         );
     }
     parse_landing_end(rest)
@@ -1300,6 +1364,34 @@ fn parse_landing_end(rest: &str) -> Option<LandingNote> {
             })
         );
     }
+    if rest.starts_with("passes ") {
+        return take!(
+            rest,
+            [
+                "passes over the ticket of ",
+                " for the lock of ",
+                ", whose process ",
+                " is gone"
+            ],
+            |h, p, pid| Some(LandingNote::PassesOver {
+                project: project(p)?,
+                holder: Holder::parse(h)?,
+                pid: number(pid)?,
+            })
+        );
+    }
+    if rest.starts_with("finds ") {
+        return take!(
+            rest,
+            [
+                "finds its ticket for the lock of ",
+                " gone, and takes another"
+            ],
+            |p| Some(LandingNote::TicketGone {
+                project: project(p)?
+            })
+        );
+    }
     take!(rest, ["ends conflict ", ": ", ""], |p, why| Some(
         LandingNote::Conflict {
             pr: pr(p)?,
@@ -1309,7 +1401,7 @@ fn parse_landing_end(rest: &str) -> Option<LandingNote> {
 }
 
 impl Form for LandingNote {
-    const FORM: &'static str = "landing: asks for the lock of <project> as <owner|reformat|driver>, asked <time>, process <pid> | landing: waits for the lock of <project>, held by <step> of <epic> | landing: still waits for the lock of <project>, held by <step> of <epic>, after <n>s | landing: takes the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s | landing: gives up the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s: <stopped by HUP|INT|TERM or exit <status>> | landing: takes over the lock of <project> from <step> of <epic>, whose process <pid> is gone | landing: ends conflict <PR>: <why>";
+    const FORM: &'static str = "landing: asks for the lock of <project> as <owner|reformat|driver>, asked <time>, process <pid> | landing: waits for the lock of <project>, held by <step> of <epic>[, behind the ticket of <step> of <epic>] | landing: still waits for the lock of <project>, held by <step> of <epic>[, behind the ticket of <step> of <epic>], after <n>s | landing: takes the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s | landing: gives up the lock of <project> as <waiter>, asked <time>, process <pid>, after <n>s: <stopped by HUP|INT|TERM or exit <status>> | landing: takes over the lock of <project> from <step> of <epic>, whose process <pid> is gone | landing: passes over the ticket of <step> of <epic> for the lock of <project>, whose process <pid> is gone | landing: finds its ticket for the lock of <project> gone, and takes another | landing: ends conflict <PR>: <why>";
 
     fn parse(text: &str) -> Option<Self> {
         parse_landing(text)

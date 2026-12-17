@@ -63,6 +63,10 @@ pub struct FakeIssue {
 
 /// One fake PR or MR.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the forge's change flags"
+)]
 pub struct FakeChange {
     pub project: String,
     pub state: ChangeState,
@@ -73,6 +77,8 @@ pub struct FakeChange {
     pub draft: bool,
     pub merge_commit: Option<String>,
     pub mergeable: Mergeability,
+    /// `Behind` is a stale base, not a rebase the forge asks for.
+    pub stale_base: bool,
     pub queue: bool,
     pub merge_base: Option<String>,
     /// The head the forge reports `merge_base` for; `None` reads as the
@@ -336,6 +342,7 @@ impl FakeRunForge {
                 draft: false,
                 merge_commit: None,
                 mergeable: Mergeability::Clean,
+                stale_base: false,
                 queue: false,
                 merge_base: Some("ba5e000".to_owned()),
                 merge_base_head: None,
@@ -522,6 +529,7 @@ impl FakeRunForge {
                 .rsplit_once('!')
                 .map(|(_, iid)| format!("gid://gitlab/MergeRequest/{iid}")),
             mergeable: change.mergeable.clone(),
+            stale_base: change.stale_base,
             queue: change.queue,
             merge_base: change.merge_base.clone(),
             merge_base_head: change.merge_base.as_ref().map(|_| {
