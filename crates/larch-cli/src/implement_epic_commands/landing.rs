@@ -1815,22 +1815,29 @@ pub fn landing_findings_v1(landing: &Landing, output: &str) -> String {
 }
 
 /// Write a landing's findings as the next round's, and mark the round a
-/// fixer starts at. Returns the round: one past every round file.
+/// fixer starts at. Returns the round. Under protocol 2 it is reserved as
+/// `round` reserves one: one past every round file and reservation of the
+/// step, so no earlier round's file is overwritten (#9195); under protocol 1
+/// it is one past every findings and answers file.
 ///
 /// # Errors
 /// Names the file that could not be written.
 pub fn write_round_findings(run: &Run, name: &str, text: &str) -> Result<u32, String> {
     let dir = run.step_dir(name)?;
-    let names: Vec<String> = fs::read_dir(&dir).map_or_else(
-        |_| Vec::new(),
-        |entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .collect()
-        },
-    );
-    let round = larch_core::implement_epic::rounds::next_round(names.iter().map(String::as_str));
+    let round = if run.protocol()? == 2 {
+        super::round_files::reserve_round(run, name)?
+    } else {
+        let names: Vec<String> = fs::read_dir(&dir).map_or_else(
+            |_| Vec::new(),
+            |entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            },
+        );
+        larch_core::implement_epic::rounds::next_round(names.iter().map(String::as_str))
+    };
     super::write_atomic(&dir.join(format!("findings-{round}.md")), text)?;
     super::write_atomic(&dir.join("fix-round"), &format!("{round}\n"))?;
     Ok(round)

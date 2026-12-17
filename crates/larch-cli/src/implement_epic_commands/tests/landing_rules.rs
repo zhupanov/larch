@@ -474,6 +474,12 @@ mod landing_rules_tests {
                     "## 1. blocking: {pr} conflicts at landing\ndirty\nFix: merge the default branch in, never rewriting history.\n"
                 )
             );
+            let dir = world.run.step_dir("s1").expect("dir");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("fix-round")).expect("marker"),
+                "1\n"
+            );
+            assert!(!dir.join("round-1").exists(), "protocol 1 reserves nothing");
         }
     }
 

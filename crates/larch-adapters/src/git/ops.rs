@@ -528,11 +528,13 @@ impl CommitRequest {
                 a.push("--file".into());
                 a.push(path.as_os_str().into());
             }
-            None if self.no_edit && self.amend => {}
+            // `--no-edit` amends with the old message, or concludes a merge
+            // with the message the merge prepared.
+            None if self.no_edit => {}
             None => {
                 return Err(err(
                     GitCliInputErrorKind::UnsupportedCombination,
-                    "commit requires a message unless amending with --no-edit",
+                    "commit requires a message unless --no-edit",
                 ));
             }
         }

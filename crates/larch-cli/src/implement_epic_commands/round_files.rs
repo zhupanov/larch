@@ -371,16 +371,31 @@ pub fn round(args: &RoundArgs) -> Verb {
         }
         return steps::round(&opened.step_dir(step)?);
     }
+    // A malformed lock setting is refused before anything is fetched.
     let seconds = lock_seconds()?;
     let context = Context::new(&opened, step, &args.prs)?;
     let mut lines = with_forge(&opened.epic(), async |forge, _| {
         fetch(forge, &context).await
     })?;
-    let lock = RoundLock::take(&context.dir, &format!("round of {step}"), seconds)?;
-    let number = reserve(&context)?;
-    drop(lock);
+    let number = reserve_locked(&context, seconds)?;
     lines.push(format!("round {number}"));
     Ok(Outcome::ok(lines))
+}
+
+/// Reserve a step's next round under its round lock, as `round` does under
+/// protocol 2, with no fetch: `land-record`'s round after agreement (#9195).
+///
+/// # Errors
+/// Names an unknown step, a lock not taken, or a reservation not written.
+pub(super) fn reserve_round(run: &Run, step: &str) -> Result<u32, String> {
+    reserve_locked(&Context::new(run, step, &[])?, lock_seconds()?)
+}
+
+fn reserve_locked(context: &Context, seconds: f64) -> Result<u32, String> {
+    let lock = RoundLock::take(&context.dir, &format!("round of {}", context.step), seconds)?;
+    let number = reserve(context)?;
+    drop(lock);
+    Ok(number)
 }
 
 /// `round-post`: version 58's under protocol 1, where `--pr` may name the
