@@ -378,6 +378,41 @@ mod reviewed_gate_tests {
         }
     }
 
+    /// #9141, rule 10: a migrated step's version-58 round counts toward its
+    /// cap, so its panel fix lands at the cap; unmigrated, the same files
+    /// leave the step a review round and the fix unchecked.
+    #[test]
+    fn a_migrated_steps_version_58_round_counts_toward_the_cap_on_both_forges() {
+        for kind in KINDS {
+            let (read, fix) = (sha('a'), sha('f'));
+            let gate = Gate::new(kind, StepState::Agreed, &fix);
+            gate.capped(&read, &fix);
+            fs::remove_file(gate.dir().join("findings-3-codex.md")).expect("rm");
+            gate.file(
+                "findings-3.md",
+                &format!("heads: {read}\nread: src/x.rs\n\n## 1. blocking: a bug\n\nx\n"),
+            );
+            let blocked = gate.verb(&fix, false).expect("blocked");
+            assert_eq!(blocked.code, 4, "{:?}", blocked.lines);
+            assert!(
+                blocked.lines[0].contains("within the step's review rounds a fix is checked"),
+                "{:?}",
+                blocked.lines
+            );
+            gate.world
+                .run
+                .write(
+                    "migrated",
+                    "Migrated from protocol 1 at 2026-12-16T00:00:00Z: s0 s1\n",
+                )
+                .expect("migrated");
+            assert_eq!(
+                lines(gate.verb(&fix, false)),
+                ["reviewed\ts1\tits 3 review rounds ran, the cap"]
+            );
+        }
+    }
+
     /// Acceptance 12: a findings comment by another account is skipped and
     /// logged, and the gate blocks as if it were absent; the run's own is
     /// fetched and counts.

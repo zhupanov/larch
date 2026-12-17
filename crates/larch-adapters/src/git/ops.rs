@@ -727,10 +727,15 @@ git_op!(WorktreeRequest, Worktree);
 pub struct InitRequest {
     pub directory: Option<GitPath>,
     pub initial_branch: Option<GitRef>,
+    /// A repository with no working tree (`--bare`).
+    pub bare: bool,
 }
 impl InitRequest {
     fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
         let mut a = Vec::new();
+        if self.bare {
+            a.push("--bare".into());
+        }
         if let Some(branch) = &self.initial_branch {
             a.push("--initial-branch".into());
             a.push(branch.as_os_str().into());

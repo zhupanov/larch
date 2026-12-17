@@ -50,7 +50,7 @@ mod settle_tests {
     }
 
     fn lines(files: &Files) -> Vec<String> {
-        settle(1, files).unwrap_or_else(|faults| panic!("refused: {faults:?}"))
+        settle(1, files, false).unwrap_or_else(|faults| panic!("refused: {faults:?}"))
     }
 
     fn item(files: &Files, m: u32) -> String {
@@ -65,7 +65,7 @@ mod settle_tests {
     }
 
     fn refused(files: &Files, round: u32, want: &str) {
-        match settle(round, files) {
+        match settle(round, files, false) {
             Ok(lines) => panic!("not refused, printed {lines:?}"),
             Err(faults) => assert!(
                 faults.iter().any(|fault| fault.contains(want)),
@@ -746,7 +746,7 @@ mod settle_tests {
     fn a_panel_rounds_check_items_need_no_findings_files() {
         let files = panel(3, &format!("{PANEL_ONE}{PANEL_TWO}"));
         assert_eq!(
-            settle(4, &files),
+            settle(4, &files, false),
             Ok(vec![
                 "item\t1\topen\t-\t-\topen".to_owned(),
                 "item\t2\topen\t-\t-\topen".to_owned(),
@@ -797,7 +797,7 @@ mod settle_tests {
     #[test]
     fn past_three_review_rounds_every_blocking_finding_of_the_last_check_is_an_item() {
         let files = panel(3, &format!("{PANEL_ONE}{PANEL_TWO}"));
-        assert!(settle(4, &files).is_ok());
+        assert!(settle(4, &files, false).is_ok());
         let files = panel(3, PANEL_ONE);
         refused(
             &files,
@@ -809,6 +809,32 @@ mod settle_tests {
             &format!("{PANEL_ONE}{}", PANEL_TWO.replace("contested", "accepted")),
         );
         refused(&files, 4, "no contested item 2");
+    }
+
+    // #9141, rule 10: a migrated step's version-58 round counts toward the cap.
+
+    #[test]
+    fn a_migrated_steps_version_58_round_counts_toward_the_cap() {
+        let mut files = Files::new();
+        files.insert(
+            "findings-1.md".to_owned(),
+            "heads: abcdef1\nread: src/lib.rs\n## 1. blocking: off by one\n".to_owned(),
+        );
+        files.insert(
+            "findings-2-codex.md".to_owned(),
+            "## 1. blocking: x\n".to_owned(),
+        );
+        files.insert("findings-3.md".to_owned(), CHECK.to_owned());
+        files.insert(
+            "triage-4.md".to_owned(),
+            format!("reviewers: codex cursor\n{PANEL_ONE}{PANEL_TWO}"),
+        );
+        assert!(settle(4, &files, true).is_ok());
+        refused(
+            &files,
+            4,
+            "item 1 raises `check-1`, open in 1 check rounds of 2 while the step has a review round left",
+        );
     }
 
     /// Three review rounds, then round 4's check after agreement in check
@@ -835,7 +861,7 @@ mod settle_tests {
         ];
         for mark in forms {
             let files = after_agreement(mark, &items);
-            assert!(settle(5, &files).is_ok(), "{mark:?}");
+            assert!(settle(5, &files, false).is_ok(), "{mark:?}");
             refused(
                 &after_agreement(mark, PANEL_ONE),
                 5,
@@ -1234,7 +1260,7 @@ mod settle_tests {
     fn every_fault_found_is_listed() {
         let mut files = world(&THREE);
         put(&mut files, 1, "owner", "none:\n");
-        let Err(faults) = settle(1, &files) else {
+        let Err(faults) = settle(1, &files, false) else {
             panic!("not refused");
         };
         assert_eq!(faults.len(), 2, "{faults:?}");

@@ -20,7 +20,7 @@ use super::identity::{
 };
 use super::panel_pins::{Cli, Role};
 use super::panel_sessions::generation;
-use super::rounds::{after_of, finding_heading, is_check, review_rounds};
+use super::rounds::{after_of, cap_rounds, finding_heading, is_check, review_rounds};
 use super::table::{StepKind, project_of};
 use std::collections::BTreeMap;
 
@@ -44,6 +44,9 @@ pub struct Step<'a> {
     pub heads: &'a [String],
     /// Each PR's merge commit, when it has one.
     pub merged: &'a [Option<String>],
+    /// The step was migrated from protocol 1 (#9141): its version-58 rounds
+    /// count toward its cap of review rounds, never as a review that ran.
+    pub migrated: bool,
 }
 
 /// The gate's answer.
@@ -327,7 +330,8 @@ impl Local {
         let (past_after, exhausted) = Self::after_ended(files, &names)?;
         // Rule 6: every blocking finding of the last round file has an
         // allowed disposition.
-        let capped = ran.len() >= REVIEW_CAP;
+        let capped =
+            cap_rounds(&names, |name| files.get(name).cloned(), step.migrated).len() >= REVIEW_CAP;
         let last = names
             .iter()
             .filter_map(|name| list_round(name))

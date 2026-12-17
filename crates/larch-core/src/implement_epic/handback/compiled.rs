@@ -213,18 +213,23 @@ const fn severity(blocking: bool) -> &'static str {
 }
 
 /// Check round `round`'s compiled list, `findings-<n>.md` among `files`,
-/// against the tally of `settle` over the same files.
+/// against the tally of `settle` over the same files. `migrated` is
+/// `settle`'s: the step was migrated from protocol 1 (#9141).
 ///
 /// # Errors
 /// Every fault found, one per entry.
-pub fn check(round: u32, files: &BTreeMap<String, String>) -> Result<Compiled, Vec<String>> {
+pub fn check(
+    round: u32,
+    files: &BTreeMap<String, String>,
+    migrated: bool,
+) -> Result<Compiled, Vec<String>> {
     let name = format!("findings-{round}.md");
     let mut faults = Vec::new();
     let list = files.get(&name);
     if list.is_none() {
         faults.push(format!("no {name}"));
     }
-    let tallied = match tally(round, files) {
+    let tallied = match tally(round, files, migrated) {
         Ok(tallied) if tallied.due_compile() => Some(tallied),
         Ok(tallied) => {
             faults.push(format!(

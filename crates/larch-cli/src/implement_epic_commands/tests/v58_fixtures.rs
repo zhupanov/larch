@@ -542,11 +542,21 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
 
     /// A fresh world on the frozen fake forge.
     pub(in crate::implement_epic_commands::tests) fn load(kind: ForgeKind, dir: &Path) -> World {
+        let world = World::new(kind, names(kind).epic);
+        load_into(&world, kind, dir);
+        world
+    }
+
+    /// Put the fixture in `dir` on `world`'s fake forge.
+    pub(in crate::implement_epic_commands::tests) fn load_into(
+        world: &World,
+        kind: ForgeKind,
+        dir: &Path,
+    ) {
         let n = names(kind);
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect(name);
         let epic_body = read("epic.txt");
         let forge: Value = serde_json::from_str(&read("forge.json")).expect("forge.json");
-        let world = World::new(kind, n.epic);
         for project in forge["projects"].as_array().expect("projects") {
             world.forge.add_project(project.as_str().expect("project"));
         }
@@ -630,7 +640,6 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
         }
         state.calls.clear();
         drop(state);
-        world
     }
 
     // ---- Resuming under protocol 1 -------------------------------------
@@ -815,7 +824,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
         let refused = start_run(&start_run_v58(&scratch, n.epic, 2, &["--protocol", "2"]));
         assert_eq!(
             refused.map(|outcome| outcome.lines),
-            Err("protocol-1 records: migration not available in this larch".to_owned())
+            Err("protocol-1 records: the first loop-start of a protocol-2 loop, or `implement-epic migrate`, moves them to protocol 2 first".to_owned())
         );
         assert!(!scratch.exists(), "nothing written");
         assert_eq!(world.forge.state().issues[n.epic].body, before);

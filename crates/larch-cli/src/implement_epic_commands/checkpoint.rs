@@ -79,7 +79,10 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
                 );
             }
             (2, Some(1)) => {
-                return Err("protocol-1 records: migration not available in this larch".to_owned());
+                return Err(
+                    "protocol-1 records: the first loop-start of a protocol-2 loop, or `implement-epic migrate`, moves them to protocol 2 first"
+                        .to_owned(),
+                );
             }
             _ => {}
         }
@@ -394,7 +397,7 @@ fn write_protocol(
     Ok(())
 }
 
-fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
+pub(super) fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
     run.save_table(&state.table)?;
     run.save_waiting(&state.waiting)?;
     run.save_found(&state.found)?;
@@ -402,7 +405,22 @@ fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
     if state.no_skill_steps {
         run.write("no-skill-steps", "\n")?;
     }
+    if let Some(line) = &state.migrated {
+        run.write(MIGRATED_FILE, &format!("{line}\n"))?;
+    }
     Ok(())
+}
+
+/// A protocol-2 run's copy of the state block's migration line (#9141).
+pub(super) const MIGRATED_FILE: &str = "migrated";
+
+/// Whether the run's migration line names `step` (#9141, rule 10): its
+/// version-58 round files count toward its cap of review rounds.
+pub(super) fn migrated(run: &Run, step: &str) -> bool {
+    let line = run.read(MIGRATED_FILE);
+    larch_core::implement_epic::migrate::migrated_steps(Some(line.trim()))
+        .iter()
+        .any(|name| name == step)
 }
 
 pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
@@ -421,6 +439,7 @@ pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
         moved: run.moved()?,
         no_skill_steps: run.exists("no-skill-steps"),
         limit,
+        migrated: Some(run.read(MIGRATED_FILE).trim().to_owned()).filter(|line| !line.is_empty()),
     })
 }
 
