@@ -447,6 +447,8 @@ pub enum Kept {
     Conflict,
     /// The PR is behind where its base branch requires it up to date.
     Behind,
+    /// The forge's merge status names another gate: the status.
+    MergeStatus(String),
     /// The run's GitLab account is below the Maintain tier.
     BelowMaintain(u32),
     /// A GitLab security policy's MR rule is still owed: its name and type.
@@ -487,6 +489,7 @@ impl fmt::Display for Kept {
             Self::HeadMoved(head) => write!(formatter, "head moved to {head}"),
             Self::Conflict => formatter.write_str("conflict"),
             Self::Behind => formatter.write_str("behind its base"),
+            Self::MergeStatus(status) => write!(formatter, "merge status {status}"),
             Self::BelowMaintain(access) => {
                 write!(formatter, "below the Maintain tier (access {access})")
             }

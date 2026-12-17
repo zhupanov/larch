@@ -1177,6 +1177,38 @@ mod gitlab_run_forge_tests {
     }
 
     #[tokio::test]
+    async fn a_merge_status_is_read_until_it_settles_and_names_its_gate() {
+        let mut case = approval_case("main", serde_json::json!([]));
+        case.status = ("checking", "checking");
+        let (line, paths) = gitlab_requirement(case).await;
+        assert_eq!(line, "kept unreadable: merge status");
+        assert!(
+            paths
+                .iter()
+                .filter(|path| path.starts_with("/api/v4/projects/g%2Fp/merge_requests/12")
+                    && !path.contains("/merge_requests/12/"))
+                .count()
+                >= 5,
+            "tried 5 times: {paths:?}"
+        );
+        for left in [1, 0] {
+            let mut case = approval_case("main", serde_json::json!([]));
+            case.approvals_left = left;
+            case.status = ("merge_request_blocked", "merge_request_blocked");
+            let (line, _) = gitlab_requirement(case).await;
+            assert_eq!(line, "kept merge status merge_request_blocked", "{left} left");
+        }
+        use GitLabDetailedMergeStatus as S;
+        assert_eq!(approval_merge_status(&S::Checking), None);
+        assert_eq!(approval_merge_status(&S::NotApproved), Some(MergeStatus::Clear));
+        assert_eq!(approval_merge_status(&S::NeedRebase), Some(MergeStatus::Behind));
+        assert_eq!(
+            approval_merge_status(&S::Other("new_gate".to_owned())),
+            Some(MergeStatus::Other("new_gate".to_owned()))
+        );
+    }
+
+    #[tokio::test]
     async fn a_stale_not_approved_is_rechecked_once_and_read_again() {
         let mut case = approval_case("main", serde_json::json!([]));
         case.approvals_left = 0;

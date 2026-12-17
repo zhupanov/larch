@@ -2302,6 +2302,72 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_merge_status_still_worked_out_is_read_again() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(unknown_status_reads());
+    }
+
+    /// The PR's answers on a `main` owing one review, its first REST answer
+    /// `unknown`, then `later` more answers with the state each names.
+    fn unknown_then(later: &[&str]) -> Vec<(&'static str, &'static str, u16, Value)> {
+        let mut answers = approval_pull("main");
+        answers.extend([
+            no_keep("/repos/o/r/git/trees/main"),
+            (
+                "GET",
+                "/repos/o/r/branches/main/protection",
+                200,
+                json!({
+                    "enforce_admins": {"enabled": false},
+                    "required_pull_request_reviews": {"required_approving_review_count": 1}
+                }),
+            ),
+            ("GET", "/repos/o/r/rules/branches/main", 200, json!([])),
+        ]);
+        let pull = answers[0].clone();
+        let graphql = answers[1].clone();
+        answers[0].3["mergeable_state"] = json!("unknown");
+        for state in later {
+            let mut next = pull.clone();
+            next.3["mergeable_state"] = json!(state);
+            answers.push(next);
+            answers.push(graphql.clone());
+        }
+        answers
+    }
+
+    async fn unknown_status_reads() {
+        let pulls = |log: &[String]| {
+            log.iter()
+                .filter(|line| line.starts_with("GET /repos/o/r/pulls/7 "))
+                .count()
+        };
+        let (line, log) = requirement_of(unknown_then(&["unknown"; 4])).await;
+        assert_eq!(line, "kept unreadable: merge status");
+        assert_eq!(pulls(&log), 5, "tried 5 times");
+        let (line, log) = requirement_of(unknown_then(&["blocked"])).await;
+        assert_eq!(line, "lift protection on main: 1 approving review(s)");
+        assert_eq!(pulls(&log), 2, "read again once");
+        let (line, _) = requirement_of(unknown_then(&["dirty"])).await;
+        assert_eq!(line, "kept conflict");
+        for (state, status) in [
+            ("unknown", None),
+            ("", None),
+            ("blocked", Some(MergeStatus::Clear)),
+            ("dirty", Some(MergeStatus::Conflict)),
+            ("behind", Some(MergeStatus::Behind)),
+            ("odd", Some(MergeStatus::Other("odd".to_owned()))),
+        ] {
+            assert_eq!(
+                pr_merge_status(&json!({"mergeable_state": state})),
+                status,
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
     fn a_policy_read_that_fails_every_try_is_unreadable() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")

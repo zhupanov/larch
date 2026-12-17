@@ -13,7 +13,7 @@ use super::{
     GitLabIssueUpdate, GitLabMergeOptions, GitLabMergeRequestCreate, GitLabPipelineStart,
     GitLabPoll, GitLabRebaseOutcome,
 };
-use crate::github::{LiveMutationRequest, tried};
+use crate::github::{LiveMutationRequest, settled_read, tried};
 use larch_core::{
     ProcessCancellation,
     epic_forge::EpicForge,
@@ -28,8 +28,8 @@ use larch_core::{
     },
     implement_epic::{
         approvals::{
-            self, GitLabBranch, GitLabChange, MrRule, PrState, ProjectRule, Protection, RuleKind,
-            branch_matches,
+            self, GitLabBranch, GitLabChange, MergeStatus, MrRule, PrState, ProjectRule, Protection,
+            RuleKind, branch_matches,
         },
         blocks::parts::comment_number,
         ci::{
@@ -274,6 +274,28 @@ pub fn mergeability(status: &GitLabDetailedMergeStatus) -> Mergeability {
             review_kind(other),
             format!("{other:?}").to_ascii_lowercase(),
         )),
+    }
+}
+
+/// A merge request's detailed status as the approval requirement reads it:
+/// `None` while GitLab is still working it out. `not_approved` and the
+/// statuses whose gate is read on its own (a draft, threads, requested
+/// changes, CI) are clear here; every other status names another gate.
+#[must_use]
+pub fn approval_merge_status(status: &GitLabDetailedMergeStatus) -> Option<MergeStatus> {
+    use GitLabDetailedMergeStatus as S;
+    match status {
+        S::Checking | S::Unchecked | S::Preparing | S::ApprovalsSyncing => None,
+        S::Conflict => Some(MergeStatus::Conflict),
+        S::NeedRebase => Some(MergeStatus::Behind),
+        S::Mergeable
+        | S::NotApproved
+        | S::DraftStatus
+        | S::DiscussionsNotResolved
+        | S::RequestedChanges
+        | S::CiMustPass
+        | S::CiStillRunning => Some(MergeStatus::Clear),
+        other => Some(MergeStatus::Other(other.as_wire().to_owned())),
     }
 }
 
@@ -1510,21 +1532,26 @@ impl GitLabRunForge<'_> {
         Ok((gitlab, settings))
     }
 
-    /// The MR `iid` of `path` as read; on a stale `not_approved` with no
-    /// approval owed, rechecked once and read again.
+    /// The MR `iid` of `path` as read, read again while its merge status
+    /// is still being worked out, with that status and whether an approval
+    /// is owed; on a stale `not_approved` with no approval owed, rechecked
+    /// once and read again.
     async fn approval_mr(
         &self,
         path: &GitLabProjectPath,
         iid: u64,
         change: &str,
-    ) -> Result<(GitLabMergeRequest, Option<bool>), Failure> {
+    ) -> Result<(GitLabMergeRequest, Option<MergeStatus>, Option<bool>), Failure> {
         let read = || async {
             self.client
                 .merge_request(path, iid, self.cancellation)
                 .await
                 .map_err(|error| failure(&error))
         };
-        let mut request = tried(self.read_poll, read)
+        let settle = |request: &GitLabMergeRequest| {
+            approval_merge_status(&request.detailed_merge_status)
+        };
+        let (mut request, mut merge) = settled_read(self.read_poll, read, settle)
             .await
             .ok_or_else(|| other(format!("{change} could not be read")))?;
         let owed = tried(self.read_poll, || self.approval_owed(change)).await;
@@ -1532,11 +1559,11 @@ impl GitLabRunForge<'_> {
             && owed == Some(false)
         {
             self.recheck_mergeability(change).await?;
-            request = tried(self.read_poll, read)
+            (request, merge) = settled_read(self.read_poll, read, settle)
                 .await
                 .ok_or_else(|| other(format!("{change} could not be read")))?;
         }
-        Ok((request, owed))
+        Ok((request, merge, owed))
     }
 
     /// What the MR `change` at `head`, or a branch alone, owes before it
@@ -1550,7 +1577,7 @@ impl GitLabRunForge<'_> {
             ApprovalTarget::Change { change, head } => (change, head),
         };
         let (path, iid) = issue_parts(change)?;
-        let (request, owed) = self.approval_mr(&path, iid, change).await?;
+        let (request, merge, owed) = self.approval_mr(&path, iid, change).await?;
         let (branch, settings) = self
             .approval_branch(path.as_str(), &request.target_branch)
             .await?;
@@ -1572,8 +1599,7 @@ impl GitLabRunForge<'_> {
                 open: change_view(change, &request).state == ChangeState::Open,
                 draft: request.draft || *status == GitLabDetailedMergeStatus::DraftStatus,
                 head: request.sha.clone().unwrap_or_default(),
-                conflict: *status == GitLabDetailedMergeStatus::Conflict,
-                behind: *status == GitLabDetailedMergeStatus::NeedRebase,
+                merge,
             },
             overwritten: state
                 .as_ref()

@@ -28,20 +28,44 @@ pub const POLL_SECONDS: u64 = 10;
 
 /// `read`, tried up to [`TRIES`] times with `pause` between two tries:
 /// `None` when no try read.
-pub async fn tried<T, E, R, P>(mut read: impl FnMut() -> R, mut pause: impl FnMut() -> P) -> Fact<T>
+pub async fn tried<T, E, R, P>(read: impl FnMut() -> R, pause: impl FnMut() -> P) -> Fact<T>
 where
     R: Future<Output = Result<T, E>>,
     P: Future<Output = ()>,
 {
+    settled(read, pause, |_| Some(()))
+        .await
+        .map(|(value, _)| value)
+}
+
+/// `read`, tried up to [`TRIES`] times, read again while `settle` finds the
+/// answer still being worked out.
+///
+/// `pause` runs between two tries. The answer is the last one read, with
+/// what `settle` found in it (`None` when it never settled); `None` when
+/// no try read.
+pub async fn settled<T, S, E, R, P>(
+    mut read: impl FnMut() -> R,
+    mut pause: impl FnMut() -> P,
+    settle: impl Fn(&T) -> Option<S>,
+) -> Option<(T, Fact<S>)>
+where
+    R: Future<Output = Result<T, E>>,
+    P: Future<Output = ()>,
+{
+    let mut last = None;
     for attempt in 0..TRIES {
         if attempt > 0 {
             pause().await;
         }
         if let Ok(value) = read().await {
-            return Some(value);
+            if let Some(found) = settle(&value) {
+                return Some((value, Some(found)));
+            }
+            last = Some(value);
         }
     }
-    None
+    last.map(|value| (value, None))
 }
 
 /// The keep file at the top of a base branch.
@@ -81,19 +105,28 @@ pub fn keep_reason(bytes: &[u8]) -> String {
     words.join(" ")
 }
 
+/// A PR's merge status as the forge worked it out, apart from the gates
+/// read on their own (approvals, reviews, threads, CI, a draft).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MergeStatus {
+    /// No conflict, not behind, and no other gate named.
+    Clear,
+    Conflict,
+    /// Behind where the base branch requires it up to date.
+    Behind,
+    /// Another gate the forge's status names: the status as the forge
+    /// spells it.
+    Other(String),
+}
+
 /// A PR's own state, as read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag is one of the forge's own PR states"
-)]
 pub struct PrState {
     pub open: bool,
     pub draft: bool,
     pub head: String,
-    pub conflict: bool,
-    /// Behind where the base branch requires it up to date.
-    pub behind: bool,
+    /// `None` when the forge was still working it out after every try.
+    pub merge: Fact<MergeStatus>,
 }
 
 /// What kind of GitLab approval rule it is.
@@ -313,14 +346,13 @@ fn pr_open(pr: &PrState, head: &str) -> Result<(), Kept> {
     Ok(())
 }
 
-const fn pr_merges(pr: &PrState) -> Result<(), Kept> {
-    if pr.conflict {
-        return Err(Kept::Conflict);
+fn pr_merges(pr: &PrState) -> Result<(), Kept> {
+    match got(pr.merge.as_ref(), "merge status")? {
+        MergeStatus::Clear => Ok(()),
+        MergeStatus::Conflict => Err(Kept::Conflict),
+        MergeStatus::Behind => Err(Kept::Behind),
+        MergeStatus::Other(status) => Err(Kept::MergeStatus(status.clone())),
     }
-    if pr.behind {
-        return Err(Kept::Behind);
-    }
-    Ok(())
 }
 
 fn flag(fact: Fact<bool>, which: &str, kept: Kept) -> Result<(), Kept> {

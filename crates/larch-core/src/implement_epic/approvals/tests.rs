@@ -5,10 +5,22 @@ mod approvals_tests {
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
 
+    fn block_on<F: Future>(future: F) -> F::Output {
+        use std::task::{Context, Poll, Waker};
+        let mut context = Context::from_waker(Waker::noop());
+        let mut future = Box::pin(future);
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+                return output;
+            }
+        }
+    }
+
     fn pr() -> PrState {
         PrState {
             open: true,
             head: HEAD.to_owned(),
+            merge: Some(MergeStatus::Clear),
             ..PrState::default()
         }
     }
@@ -318,6 +330,52 @@ mod approvals_tests {
         change = gl_change();
         change.approval_owed = None;
         assert_eq!(gl(&branch, &change), "kept unreadable: approvals");
+    }
+
+    #[test]
+    fn a_merge_status_is_a_fact_read() {
+        let mut branch = gl_branch("main");
+        branch.rules = Some(vec![rule("r", 1, &[])]);
+        for owed in [true, false] {
+            let mut change = gl_change();
+            change.approval_owed = Some(owed);
+            change.pr.merge = None;
+            assert_eq!(gl(&branch, &change), "kept unreadable: merge status");
+            change.pr.merge = Some(MergeStatus::Other("merge_request_blocked".to_owned()));
+            assert_eq!(gl(&branch, &change), "kept merge status merge_request_blocked");
+            change.pr.merge = Some(MergeStatus::Conflict);
+            assert_eq!(gl(&branch, &change), "kept conflict");
+            change.pr.merge = Some(MergeStatus::Behind);
+            assert_eq!(gl(&branch, &change), "kept behind its base");
+            let mut hub = gh_change();
+            hub.approval_owed = Some(owed);
+            hub.pr.merge = None;
+            assert_eq!(gh(&gh_branch(), &hub), "kept unreadable: merge status");
+        }
+    }
+
+    #[test]
+    fn settled_reads_again_while_still_worked_out() {
+        use std::cell::Cell;
+        let answers = ["unknown", "unknown", "clean"];
+        let calls = Cell::new(0);
+        let read = || {
+            let index = calls.get();
+            calls.set(index + 1);
+            std::future::ready(Ok::<_, ()>(answers.get(index).copied().unwrap_or("unknown")))
+        };
+        let settle = |answer: &&str| (*answer != "unknown").then(|| answer.to_uppercase());
+        let found = block_on(settled(read, || std::future::ready(()), settle));
+        assert_eq!(found, Some(("clean", Some("CLEAN".to_owned()))));
+        assert_eq!(calls.get(), 3);
+        let never = || std::future::ready(Ok::<_, ()>("unknown"));
+        let found = block_on(settled(never, || std::future::ready(()), settle));
+        assert_eq!(found, Some(("unknown", None)), "never settled");
+        let failing = || std::future::ready(Err::<&str, _>(()));
+        assert_eq!(
+            block_on(settled(failing, || std::future::ready(()), settle)),
+            None
+        );
     }
 
     #[test]

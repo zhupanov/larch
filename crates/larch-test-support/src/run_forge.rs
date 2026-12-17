@@ -18,7 +18,9 @@
 
 use larch_core::gitlab::GitLabCiConfigSource;
 use larch_core::implement_epic::{
-    approvals::{self, GitHubBranch, GitHubChange, GitLabBranch, GitLabChange, PrState},
+    approvals::{
+        self, GitHubBranch, GitHubChange, GitLabBranch, GitLabChange, MergeStatus, PrState,
+    },
     ci::{self, ChangedFile, Check, HeadPipeline},
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
@@ -158,8 +160,8 @@ pub enum FakeApprovalBranch {
     GitHub(GitHubBranch),
 }
 
-/// A change's own approval facts (#9197). Its state, head, conflict,
-/// staleness and queue come from the change, the owed approval from
+/// A change's own approval facts (#9197). Its state, head, merge status
+/// and queue come from the change, the owed approval from
 /// `owed`, and GitHub's checks from `checks`, whatever is set here.
 #[derive(Clone, Debug)]
 pub enum FakeApprovalChange {
@@ -482,8 +484,7 @@ impl FakeRunForge {
                         open: item.state == ChangeState::Open,
                         draft: item.draft,
                         head: item.head.clone(),
-                        conflict: item.mergeable == Mergeability::Conflict,
-                        behind: item.mergeable == Mergeability::Behind,
+                        merge: merge_status(item),
                     },
                 };
                 let found = (item.project.clone(), item.base.clone());
@@ -989,6 +990,19 @@ fn rebuild_with_git(old: Option<&[u8]>, new: Option<&[u8]>) -> Result<Vec<u8>, F
         ));
     }
     Ok(rebuilt_patch(&output.stdout).to_vec())
+}
+
+/// A fake change's merge status for the approval requirement: unread
+/// while GitLab is still working it out, else its conflict or staleness.
+const fn merge_status(item: &FakeChange) -> Option<MergeStatus> {
+    if item.checking {
+        return None;
+    }
+    Some(match item.mergeable {
+        Mergeability::Conflict => MergeStatus::Conflict,
+        Mergeability::Behind if !item.stale_base => MergeStatus::Behind,
+        _ => MergeStatus::Clear,
+    })
 }
 
 /// A change the fake's approval requirement reads.

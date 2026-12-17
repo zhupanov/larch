@@ -16,7 +16,9 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::{EpicChildRef, LIST_PAGE_SIZES, smaller_page_size},
     implement_epic::{
-        approvals::{self, ClassicProtection, GitHubBranch, GitHubChange, PrState, Ruleset},
+        approvals::{
+            self, ClassicProtection, GitHubBranch, GitHubChange, MergeStatus, PrState, Ruleset,
+        },
         ci::{
             ChangedFile, Check, CheckState, Conclusion, github_action_build, github_checkout_error,
             github_default_infra, github_infra, landed_change, wall_seconds,
@@ -889,6 +891,22 @@ pub fn branch_rulesets(rules: &[Value], details: &BTreeMap<u64, Value>) -> Optio
     Some(rulesets.into_iter().map(|(_, ruleset)| ruleset).collect())
 }
 
+/// A PR's merge status from its REST answer's `mergeable_state`, as the
+/// approval requirement reads it: `None` while GitHub is still working it
+/// out (`unknown`, or no state). `blocked` is clear here: what blocks it
+/// (reviews, threads, required checks, a queue) is read on its own. A
+/// state this larch version does not know is another gate.
+#[must_use]
+pub fn pr_merge_status(value: &Value) -> Option<MergeStatus> {
+    match text(value, "mergeable_state").as_str() {
+        "" | "unknown" => None,
+        "dirty" => Some(MergeStatus::Conflict),
+        "behind" => Some(MergeStatus::Behind),
+        "clean" | "has_hooks" | "unstable" | "blocked" | "draft" => Some(MergeStatus::Clear),
+        other => Some(MergeStatus::Other(other.to_owned())),
+    }
+}
+
 /// A PR's review decision and whether a review thread is open, from its
 /// GraphQL answer: `None` for the threads when none of the first 100 is open
 /// and more are listed.
@@ -1611,11 +1629,33 @@ pub async fn tried<T, R>(poll: Duration, read: impl FnMut() -> R) -> Option<T>
 where
     R: Future<Output = Result<T, Failure>>,
 {
-    approvals::tried(read, || async move {
-        if !poll.is_zero() {
-            tokio::time::sleep(poll).await;
-        }
-    })
+    settled_read(poll, read, |_| Some(()))
+        .await
+        .map(|(value, _)| value)
+}
+
+/// `read`, tried as [`tried`] does, read again while `settle` finds the
+/// answer still being worked out.
+///
+/// The answer is the last one read, with what `settle` found (`None` when
+/// it never settled).
+pub async fn settled_read<T, S, R>(
+    poll: Duration,
+    read: impl FnMut() -> R,
+    settle: impl Fn(&T) -> Option<S>,
+) -> Option<(T, Option<S>)>
+where
+    R: Future<Output = Result<T, Failure>>,
+{
+    approvals::settled(
+        read,
+        || async move {
+            if !poll.is_zero() {
+                tokio::time::sleep(poll).await;
+            }
+        },
+        settle,
+    )
     .await
 }
 
@@ -1727,9 +1767,13 @@ impl GitHubRunForge<'_> {
         };
         let project = project_of(change)
             .ok_or_else(|| failure(FailureKind::Rejected, format!("`{change}` is no PR")))?;
-        let (pull, _) = tried(self.read_poll, || self.change(change))
-            .await
-            .ok_or_else(|| failure(FailureKind::Other, format!("{change} could not be read")))?;
+        let ((pull, _), merge) = settled_read(
+            self.read_poll,
+            || self.change(change),
+            |(_, value): &(ChangeRequest, Value)| pr_merge_status(value),
+        )
+        .await
+        .ok_or_else(|| failure(FailureKind::Other, format!("{change} could not be read")))?;
         let branch = self.approval_branch(project, &pull.base).await?;
         let reviews = tried(self.read_poll, || self.reviews_of(change)).await;
         let any_required = branch
@@ -1756,8 +1800,7 @@ impl GitHubRunForge<'_> {
                 open: pull.state == ChangeState::Open,
                 draft: pull.draft,
                 head: pull.head.clone(),
-                conflict: pull.mergeable == Mergeability::Conflict,
-                behind: pull.mergeable == Mergeability::Behind && !pull.stale_base,
+                merge,
             },
             queue: pull.queue,
             changes_requested: reviews
