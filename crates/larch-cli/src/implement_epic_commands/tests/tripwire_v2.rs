@@ -6,13 +6,14 @@
 mod tripwire_v2_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
-        Outcome, Run, TripwireArgs,
-        checkpoint::checkpoint,
+        Outcome, Run, StartRunArgs, TripwireArgs,
+        checkpoint::{carry_costs, checkpoint, start_run},
         ledger::{RUN_TSV, render_pairs},
         watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_trip, tripwire_verb, watch_once},
     };
     use larch_core::implement_epic::{
-        forge::ForgeKind,
+        cost::{CARRIED_PARTIAL_FILE, cli},
+        forge::{FailureKind, ForgeKind},
         settings::Settings,
         table::{StateTable, Step, StepKind},
     };
@@ -105,28 +106,31 @@ mod tripwire_v2_tests {
 
         /// Step `step`'s owner, with one Opus request of `output` tokens.
         fn owner(&self, step: &str, output: u64) {
-            let subagents = self.transcripts.join("subagents");
+            owner_in(&self.transcripts, step, step, output);
+        }
+
+        /// The session agent, with one Opus request of `output` tokens
+        /// besides its Agent calls.
+        fn session_agent(&self, output: u64) {
+            let calls: Vec<serde_json::Value> = STEPS
+                .iter()
+                .map(|step| json!({"type": "tool_use", "name": "Agent", "id": format!("t-{step}")}))
+                .collect();
             let request = json!({
                 "type": "assistant",
-                "timestamp": "2026-01-01T00:01:00Z",
+                "timestamp": "2026-01-01T00:02:00Z",
                 "message": {
-                    "id": format!("m-{step}"),
+                    "id": "m-root",
                     "model": "claude-opus-5-5",
-                    "content": [],
+                    "content": calls,
                     "usage": {"input_tokens": 0, "output_tokens": output},
                 },
             });
             fs::write(
-                subagents.join(format!("agent-{step}.jsonl")),
+                self.transcripts.join("subagents/agent-root.jsonl"),
                 format!("{request}\n"),
             )
-            .expect("owner");
-            fs::write(
-                subagents.join(format!("agent-{step}.meta.json")),
-                json!({"description": format!("{step} own"), "toolUseId": format!("t-{step}")})
-                    .to_string(),
-            )
-            .expect("meta");
+            .expect("session agent");
         }
 
         /// An agent of a model no price file names.
@@ -217,6 +221,33 @@ mod tripwire_v2_tests {
         }
     }
 
+    /// Step `step`'s owner in `transcripts`, agent `agent`, with one Opus
+    /// request of `output` tokens.
+    fn owner_in(transcripts: &Path, agent: &str, step: &str, output: u64) {
+        let subagents = transcripts.join("subagents");
+        let request = json!({
+            "type": "assistant",
+            "timestamp": "2026-01-01T00:01:00Z",
+            "message": {
+                "id": format!("m-{step}"),
+                "model": "claude-opus-5-5",
+                "content": [],
+                "usage": {"input_tokens": 0, "output_tokens": output},
+            },
+        });
+        fs::write(
+            subagents.join(format!("agent-{agent}.jsonl")),
+            format!("{request}\n"),
+        )
+        .expect("owner");
+        fs::write(
+            subagents.join(format!("agent-{agent}.meta.json")),
+            json!({"description": format!("{step} own"), "toolUseId": format!("t-{step}")})
+                .to_string(),
+        )
+        .expect("meta");
+    }
+
     fn settings(await_seconds: u64) -> Settings {
         Settings {
             await_seconds,
@@ -240,15 +271,16 @@ mod tripwire_v2_tests {
         let tripped = session.checkpoint();
         assert_eq!(tripped.code, EXIT_TRIPWIRE, "{:?}", tripped.lines);
         assert!(has(&tripped, "finished 3 25.00"), "{:?}", tripped.lines);
-        assert!(has(&tripped, "tripwire 20.00 tripped finished 25.00"));
-        let first = Some("tripped 20.00 finished 25.00\n".to_owned());
+        assert!(has(&tripped, "steps 3 s1 25.00"), "{:?}", tripped.lines);
+        assert!(has(&tripped, "tripwire 20.00 tripped s1 25.00"));
+        let first = Some("tripped 20.00 s1 25.00\n".to_owned());
         assert_eq!(session.kept(), first);
         for step in STEPS {
             session.owner(step, DOLLARS_25 / 5 * 6);
         }
         let waited = session.wait(&settings(150), false);
         assert_eq!(waited.code, EXIT_TRIPWIRE, "{:?}", waited.lines);
-        assert!(has(&waited, "tripwire 20.00 tripped finished 30.00"));
+        assert!(has(&waited, "tripwire 20.00 tripped s1 30.00"));
         assert_eq!(session.kept(), first);
         session.unpriced_agent(true);
         assert_eq!(session.checkpoint().code, EXIT_UNPRICED);
@@ -295,7 +327,7 @@ mod tripwire_v2_tests {
             assert!(costs.contains("\ntripwire 40.00 ok\n"), "{costs}");
             let lower = session.set(Some("7.50"));
             assert_eq!(lower.code, EXIT_TRIPWIRE, "{:?}", lower.lines);
-            assert_eq!(last(&lower), Some("tripwire 7.50 tripped finished 30.00"));
+            assert_eq!(last(&lower), Some("tripwire 7.50 tripped s1 30.00"));
         }
     }
 
@@ -411,10 +443,7 @@ mod tripwire_v2_tests {
                 "{}",
                 session.costs()
             );
-            assert_eq!(
-                session.kept().as_deref(),
-                Some("tripped 20.00 finished 25.00\n")
-            );
+            assert_eq!(session.kept().as_deref(), Some("tripped 20.00 s1 25.00\n"));
             fs::write(step.join("handback.md"), "step: s1\n").expect("hand-back");
             let back = session.wait(&settings(150), true);
             assert_eq!((back.code, back.lines), (0, vec!["handback s1".to_owned()]));
@@ -458,6 +487,259 @@ mod tripwire_v2_tests {
         let all = Session::new(ForgeKind::GitHub, Some(2), 1000).checkpoint();
         assert!(all.lines.iter().any(|line| line.starts_with("finished 3 ")));
         assert!(all.lines.iter().any(|line| line.starts_with("started 3 ")));
+    }
+
+    /// #9354 acceptance 3: the session agent's rows print on their own
+    /// line and count toward no step, so a costly session agent with cheap
+    /// steps does not trip, though the `started` average passes the limit.
+    #[test]
+    fn the_session_agents_rows_count_toward_no_step() {
+        for kind in KINDS {
+            let session = Session::new(kind, Some(2), DOLLARS_25 / 5);
+            session.session_agent(DOLLARS_25 * 4);
+            let priced = session.checkpoint();
+            assert_eq!(priced.code, 0, "{:?}", priced.lines);
+            assert!(has(&priced, "session 100.00"), "{:?}", priced.lines);
+            assert!(has(&priced, "started 3 38.33"), "{:?}", priced.lines);
+            assert!(has(&priced, "steps 3 s1 5.00"), "{:?}", priced.lines);
+            assert!(has(&priced, "tripwire 20.00 ok"), "{:?}", priced.lines);
+            assert!(session.costs().contains("\nsession 100.00\n"));
+        }
+    }
+
+    /// Session 1 of two, priced: s1 costs 25.00 under its limit of 100;
+    /// s2's owner 5.00 and two check calls of one key, 8.00 and 5.00.
+    fn first_session(kind: ForgeKind) -> Session {
+        let first = Session::new(kind, Some(2), DOLLARS_25 / 5);
+        first.owner("s1", DOLLARS_25);
+        first.session_agent(DOLLARS_25);
+        first.run().write("tripwire", "100.00\n").expect("limit");
+        let call = |minute: u32, output: u64| {
+            format!(
+                "s2\tcheck\t2\topus\t1\tclaude-opus-5-5\t0\t0\t0\t{output}\t0\t9\t2026-01-01T00:0{minute}:00Z\t2026-01-01T00:0{minute}:30Z\tok\t0\tmetered\n"
+            )
+        };
+        let usage = format!(
+            "{}\n{}{}",
+            cli::USAGE_HEADER,
+            call(3, 400_000),
+            call(4, 250_000)
+        );
+        let dir = first.run().step_dir("s2").expect("step dir");
+        fs::write(dir.join(cli::USAGE_FILE), usage).expect("usage rows");
+        let priced = first.checkpoint();
+        assert_eq!(priced.code, 0, "{:?}", priced.lines);
+        assert!(has(&priced, "steps 3 s1 25.00"), "{:?}", priced.lines);
+        first
+    }
+
+    /// Session 2, started through `start-run` after `first`, spending 3.00
+    /// on s2 alone: what `start-run` printed, its run and its transcripts.
+    fn second_session(first: &Session) -> (Outcome, Run, PathBuf) {
+        first.world.claude_session("0b6fd1c2");
+        let started = start_run(&StartRunArgs {
+            scratch: first.world.scratch().join("second"),
+            epic: first.epic.to_owned(),
+            session: 2,
+            protocol: 2,
+            transcript: None,
+            session_id: None,
+            loop_dir: None,
+            limit: None,
+        })
+        .expect("start-run");
+        let dir = started.lines[0].strip_prefix("run ").expect("run line");
+        let second = Run {
+            dir: PathBuf::from(dir),
+        };
+        let transcripts = first.world.scratch().join("second transcripts");
+        fs::create_dir_all(transcripts.join("subagents")).expect("subagents");
+        let calls = json!([{"type": "tool_use", "name": "Agent", "id": "t-s2"}]);
+        fs::write(
+            transcripts.join("subagents/agent-root.jsonl"),
+            json!({"type": "assistant", "message": {"content": calls}}).to_string() + "\n",
+        )
+        .expect("session agent");
+        fs::write(
+            transcripts.join("subagents/agent-root.meta.json"),
+            json!({"description": "session 2"}).to_string(),
+        )
+        .expect("meta");
+        owner_in(&transcripts, "s2-again", "s2", 150_000);
+        (started, second, transcripts)
+    }
+
+    fn price_second(first: &Session, second: &Run, transcripts: &Path) -> Outcome {
+        block_on(checkpoint(
+            first.world.dyn_forge(),
+            second,
+            Some(transcripts),
+            false,
+            false,
+        ))
+        .expect("checkpoint")
+    }
+
+    /// #9354 acceptance 1 and 2: each step's total is its own rows across
+    /// sessions, each row once; the step that passes the limit trips the
+    /// tripwire, named with its figure, while the others stay under. The
+    /// second session starts through `start-run`, which carries the first
+    /// one's rows; a step done in the first session over the limit is not
+    /// judged, and a CLI call that shares its key with another decides.
+    #[test]
+    fn a_step_trips_on_its_own_cost_across_sessions() {
+        for kind in KINDS {
+            let first = first_session(kind);
+            // The session's own comment is not carried.
+            let (_, key) = first.run().session();
+            let own = block_on(carry_costs(
+                first.world.dyn_forge(),
+                first.epic,
+                first.run(),
+                &key,
+            ));
+            assert_eq!(own, ["carried 0 rows of 0 sessions"]);
+            // Session 2 carries session 1's step rows, not its session
+            // agent's: s2 is 21.00 with both calls, 16.00 with one, and s1's
+            // 25.00 is not judged.
+            let (started, second, transcripts) = second_session(&first);
+            assert!(
+                has(&started, "carried 5 rows of 1 sessions"),
+                "{:?}",
+                started.lines
+            );
+            assert_eq!(second.read(CARRIED_PARTIAL_FILE), "");
+            let tripped = price_second(&first, &second, &transcripts);
+            assert_eq!(tripped.code, EXIT_TRIPWIRE, "{:?}", tripped.lines);
+            assert!(has(&tripped, "steps 1 s2 21.00"), "{:?}", tripped.lines);
+            assert!(has(&tripped, "tripwire 20.00 tripped s2 21.00"));
+        }
+    }
+
+    /// #9354: a carry made only in part, by a row that can't be read or a
+    /// failed read, is kept in the run's mark and shown on the steps line.
+    #[test]
+    fn a_partial_carry_is_marked_on_the_steps_line() {
+        for kind in KINDS {
+            let first = first_session(kind);
+            let (_, key) = first.run().session();
+            let (_, second, transcripts) = second_session(&first);
+            let header = larch_core::implement_epic::cost::AGENTS_HEADER;
+            let mut copy = first.world.forge.state().issues[first.epic]
+                .comments
+                .iter()
+                .find(|comment| {
+                    comment
+                        .body
+                        .contains(&format!("implement-epic:costs:{key}"))
+                })
+                .cloned()
+                .expect("costs comment");
+            copy.id = "copy".to_owned();
+            copy.body = copy.body.replace(&key, "20251230T000000Z").replacen(
+                &format!("{header}\n"),
+                &format!("{header}\nnot a row\n"),
+                1,
+            );
+            first
+                .world
+                .forge
+                .state()
+                .issues
+                .get_mut(first.epic)
+                .expect("epic")
+                .comments
+                .push(copy);
+            let carried = block_on(carry_costs(
+                first.world.dyn_forge(),
+                first.epic,
+                &second,
+                "20261231T000000Z",
+            ));
+            let rejected = "carried unread session 20251230T000000Z: 1 lines rejected";
+            assert!(carried.contains(&rejected.to_owned()), "{carried:?}");
+            assert_eq!(second.read(CARRIED_PARTIAL_FILE), format!("{rejected}\n"));
+            let partial = price_second(&first, &second, &transcripts);
+            assert!(
+                has(&partial, "steps 1 s2 21.00 partial"),
+                "{:?}",
+                partial.lines
+            );
+            // A failed read keeps the mark.
+            first
+                .world
+                .forge
+                .script_refusal("comments", FailureKind::Rejected, "down");
+            let unread = block_on(carry_costs(
+                first.world.dyn_forge(),
+                first.epic,
+                &second,
+                "20261231T000000Z",
+            ));
+            assert_eq!(unread.len(), 1, "{unread:?}");
+            assert!(unread[0].starts_with("carried unread "), "{unread:?}");
+            assert_eq!(
+                second.read(CARRIED_PARTIAL_FILE),
+                format!("{}\n", unread[0])
+            );
+        }
+    }
+
+    /// #9354: an earlier session with a timeline and no costs comment (it
+    /// stopped before a priced checkpoint) spent what no row shows, so the
+    /// carry is marked partial.
+    #[test]
+    fn a_session_with_no_costs_comment_marks_the_carry_partial() {
+        for kind in KINDS {
+            let first = first_session(kind);
+            let (_, key) = first.run().session();
+            let (_, second, transcripts) = second_session(&first);
+            let mut copy = first.world.forge.state().issues[first.epic]
+                .comments
+                .iter()
+                .find(|comment| {
+                    comment
+                        .body
+                        .contains(&format!("implement-epic:costs:{key}"))
+                })
+                .cloned()
+                .expect("costs comment");
+            copy.id = "timeline-only".to_owned();
+            copy.body = larch_core::implement_epic::blocks::compose_comments(
+                "timeline",
+                "20251229T000000Z",
+                "- 2025-12-29T00:00:00Z started\n",
+            )
+            .remove(0);
+            first
+                .world
+                .forge
+                .state()
+                .issues
+                .get_mut(first.epic)
+                .expect("epic")
+                .comments
+                .push(copy);
+            let carried = block_on(carry_costs(
+                first.world.dyn_forge(),
+                first.epic,
+                &second,
+                "20261231T000000Z",
+            ));
+            let missing = "carried unread session 20251229T000000Z: no costs comment";
+            assert_eq!(
+                carried,
+                ["carried 5 rows of 1 sessions", missing],
+                "{carried:?}"
+            );
+            assert_eq!(second.read(CARRIED_PARTIAL_FILE), format!("{missing}\n"));
+            let partial = price_second(&first, &second, &transcripts);
+            assert!(
+                has(&partial, "steps 1 s2 21.00 partial"),
+                "{:?}",
+                partial.lines
+            );
+        }
     }
 
     /// Acceptance 12: protocol 1 keeps version 58's lines, an empty marker,

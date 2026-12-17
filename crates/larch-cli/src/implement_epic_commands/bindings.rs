@@ -39,18 +39,6 @@ pub fn set_test_var(name: &str, value: &str) {
     });
 }
 
-/// A variable of this thread's test environment alone: none unless a test
-/// set it.
-#[cfg(test)]
-#[must_use]
-pub fn test_var(name: &str) -> Option<String> {
-    TEST_ENV.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|values| values.get(name).cloned())
-    })
-}
-
 /// An environment variable the transcript and binding rules read.
 #[must_use]
 pub fn env(name: &str) -> Option<String> {

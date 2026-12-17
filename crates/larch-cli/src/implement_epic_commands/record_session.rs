@@ -8,18 +8,19 @@ use super::{
     bindings::read_binding,
     checkpoint::write_comments,
     loop_driver::{LoopRow, recorded_late},
-    watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of},
+    watching::{agent_files, check_transcript, cli_costs, price_table, session_dir_of, step_names},
 };
 use larch_core::implement_epic::{
     audit::{Costs, gather, is_session_key, parse_costs},
     bindings::transcript_id,
+    blocks::{self, parts},
     cost::{
-        AgentRow, CheckpointLine, Pricing, Skills, StepFigures, cents, check_note,
-        cli::recorded_row, parse_context_line, parse_drain, parse_trip_line, price_agents,
+        AgentFile, AgentRow, CheckpointLine, Pricing, Skills, StepFigures, cents, check_note,
+        cli::recorded_row, parse_context_line, parse_drain, parse_trip_line, price_agents_in,
         prices_read_line, recorded_late_line, render_agents, render_checkpoints, render_drains,
         render_session, session_rows, transcript_line,
     },
-    forge::Comment,
+    forge::{Comment, RunForge},
     settings::dollars,
     utc_now,
     version::parse_skill_line,
@@ -200,6 +201,70 @@ fn compose(
     parts.join("\n")
 }
 
+/// The step names of the state table the run kept in the epic's body,
+/// none when it has no state block: with no run directory, they keep a
+/// step's agent from being charged to a work (#9184).
+///
+/// # Errors
+/// Fails on a forge error, and on a state block that cannot be read.
+async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>, String> {
+    let view = forge
+        .read_epic(epic)
+        .await
+        .map_err(|error| error.to_string())?;
+    let body = parts::unfold(forge, epic, &view.body).await?;
+    Ok(blocks::read_state(&body, 2)?.map_or_else(Vec::new, |read| {
+        read.state
+            .table
+            .steps
+            .into_iter()
+            .map(|step| step.name)
+            .collect()
+    }))
+}
+
+/// The agents of `session` priced, and under protocol 2 the run's panel
+/// CLI calls as a checkpoint prices them (#9183); `Ok(Err(why))` names an
+/// unpriced model. A work agent's description a step's could also have
+/// stays the step's: the run's state table names the steps, else the
+/// state table the run kept in the epic (#9184).
+///
+/// # Errors
+/// Fails on a state table that cannot be read, and when no agent is
+/// described `session <session>` in `transcript`'s session.
+async fn price_session(
+    forge: &dyn RunForge,
+    run: Option<&Run>,
+    epic: &str,
+    files: &[AgentFile],
+    pricing: &Pricing,
+    session: u32,
+    transcript: &Path,
+) -> Result<Result<Vec<AgentRow>, String>, String> {
+    let steps = match run {
+        Some(run) => step_names(run)?,
+        None => epic_step_names(forge, epic).await?,
+    };
+    let all = match price_agents_in(files, pricing, &steps) {
+        Ok(rows) => rows,
+        Err(why) => return Ok(Err(why)),
+    };
+    let mut rows = session_rows(&all, session);
+    if rows.is_empty() {
+        return Err(format!(
+            "no agent described `session {session}` in {}",
+            transcript.display()
+        ));
+    }
+    if let Some(run) = run.filter(|run| run.protocol() == Ok(2)) {
+        match cli_costs(run, pricing) {
+            Ok(cli) => rows.extend(cli),
+            Err(why) => return Ok(Err(why)),
+        }
+    }
+    Ok(Ok(rows))
+}
+
 pub fn record_session(args: &RecordSessionArgs) -> Verb {
     check_note(&args.note)?;
     let epic = normalize_epic(&args.epic)?;
@@ -232,32 +297,27 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
     let table = price_table(&Run::settings()?)?;
     let read_date = table.read_date().to_owned();
     let pricing = Pricing::Table(table);
-    let all = match price_agents(&agent_files(&session_dir_of(&transcript)), &pricing) {
-        Ok(rows) => rows,
-        Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
-    };
-    let mut rows = session_rows(&all, args.session);
-    if rows.is_empty() {
-        return Err(format!(
-            "no agent described `session {}` in {}",
-            args.session,
-            transcript.display()
-        ));
-    }
-    // Protocol 2's panel CLI calls of the run's steps, as a checkpoint
-    // prices them (#9183).
-    if let Some(run) = run.as_ref().filter(|run| run.protocol() == Ok(2)) {
-        match cli_costs(run, &pricing) {
-            Ok(cli) => rows.extend(cli),
-            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
-        }
-    }
+    let files = agent_files(&session_dir_of(&transcript));
     let transcript_id = transcript
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
+        let mut rows = match price_session(
+            forge,
+            run.as_ref(),
+            &epic,
+            &files,
+            &pricing,
+            args.session,
+            &transcript,
+        )
+        .await?
+        {
+            Ok(rows) => rows,
+            Err(why) => return Ok(Outcome::with_code(vec![format!("unpriced {why}")], 1)),
+        };
         let comments = forge
             .comments(&epic)
             .await

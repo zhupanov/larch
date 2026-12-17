@@ -321,6 +321,96 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_failed_action_image_build_is_infrastructure_until_retries_run_out() {
+        use larch_core::implement_epic::ci::{CiVerdict, Decision, decide, render};
+        let image = json!({"id": 5, "name": "rust-deny", "status": "completed", "conclusion": "failure", "html_url": "j", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Build EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa", "conclusion": "failure"},
+            {"name": "Run actions/checkout@v4", "conclusion": "skipped"},
+            {"name": "Run cargo deny", "conclusion": "skipped"}
+        ]});
+        let check = job_check("ci", &image, &[]);
+        assert_eq!(check.infra.as_deref(), Some("action-image"));
+        let mut retries = BTreeMap::new();
+        assert_eq!(
+            decide(std::slice::from_ref(&check), &retries, 0, false),
+            Decision::Retry(vec![check.clone()])
+        );
+        retries.insert(check.label(), 2);
+        assert_eq!(
+            decide(std::slice::from_ref(&check), &retries, 0, false),
+            Decision::Final(CiVerdict::Red)
+        );
+        let lines = render(
+            CiVerdict::Red,
+            std::slice::from_ref(&check),
+            &[],
+            &BTreeMap::new(),
+            "U",
+            false,
+        );
+        assert_eq!(lines.last().map(String::as_str), Some("infra U"));
+
+        let test = json!({"id": 6, "name": "test", "status": "completed", "conclusion": "failure", "html_url": "t", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run tests", "conclusion": "failure"}
+        ]});
+        let test = job_check("ci", &test, &[]);
+        assert_eq!(test.infra, None);
+        let mixed = [check, test];
+        assert_eq!(
+            decide(&mixed, &BTreeMap::new(), 0, false),
+            Decision::Final(CiVerdict::Red),
+            "one code failure keeps the red as it is"
+        );
+        let lines = render(CiVerdict::Red, &mixed, &[], &BTreeMap::new(), "U", false);
+        assert!(!lines.iter().any(|line| line.starts_with("infra ")));
+
+        let late = json!({"id": 7, "name": "deny", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Build o/first@v1", "conclusion": "success"},
+            {"name": "Run lint", "conclusion": "success"},
+            {"name": "Build o/a@v1", "conclusion": "failure"}
+        ]});
+        assert_eq!(job_check("ci", &late, &[]).infra, None);
+        let second = json!({"id": 8, "name": "deny", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Build o/first@v1", "conclusion": "success"},
+            {"name": "Build o/a@v1", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            job_check("ci", &second, &[]).infra.as_deref(),
+            Some("action-image"),
+            "another action's image build is not a step of the job's own"
+        );
+        assert_eq!(
+            default_job_check("ci", &image, &[]).infra.as_deref(),
+            Some("action-image")
+        );
+        let named = json!({"id": 9, "name": "web", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run actions/checkout@v4", "conclusion": "success"},
+            {"name": "Build web/app@v2", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            job_check("ci", &named, &[]).infra,
+            None,
+            "a workflow step named like an image build after checkout is the code's"
+        );
+        let after = json!({"id": 10, "name": "web", "status": "completed", "conclusion": "failure", "steps": [
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Run actions/checkout@v4", "conclusion": "success"},
+            {"name": "Build web/app@v2", "conclusion": "success"},
+            {"name": "Run actions/checkout@v4", "conclusion": "failure"}
+        ]});
+        assert_eq!(
+            job_check("ci", &after, &[]).infra,
+            None,
+            "a workflow step named like an image build is a step of the job's own"
+        );
+    }
+
+    #[test]
     fn actions_jobs_classify_infrastructure_narrowly() {
         let job = json!({
             "id": 9,
@@ -1445,6 +1535,64 @@ mod github_run_forge_tests {
     }
 
     #[test]
+    fn a_comment_page_too_large_to_read_is_read_again_in_smaller_pages() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(comments_in_smaller_pages());
+    }
+
+    /// Page 1 of 100 passes the 2 MiB response limit, as #9138's epic does
+    /// (#9356): it is read again in pages of 50, then 25, which go on from
+    /// where the larger pages stopped.
+    async fn comments_in_smaller_pages() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let large = json!([{"body": "x".repeat(2 * 1024 * 1024)}]);
+        let (service, log) = scripted(vec![
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=100&page=1",
+                200,
+                large.clone(),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=1",
+                200,
+                comment_rows(1, 50),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=50&page=2",
+                200,
+                large,
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=25&page=3",
+                200,
+                comment_rows(51, 25),
+            ),
+            (
+                "GET",
+                "/repos/o/r/issues/5/comments?per_page=25&page=4",
+                200,
+                comment_rows(76, 3),
+            ),
+        ]);
+        let forge = GitHubRunForge::new(&service, &cancellation);
+        let comments = forge.comments("o/r#5").await.expect("comments");
+        assert!(
+            comments
+                .iter()
+                .zip(1..)
+                .all(|(comment, id)| comment.id == id.to_string()),
+            "every comment once, oldest first"
+        );
+        assert_eq!(comments.len(), 78);
+        assert_eq!(log.lock().expect("log").len(), 5);
+    }
+
+    #[test]
     fn a_comment_is_read_and_deleted_by_id_on_the_epic_only() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
@@ -1596,6 +1744,28 @@ mod github_run_forge_tests {
             child_limit(denied.clone(), &parent(SUB_ISSUE_LIMIT)),
             denied
         );
+    }
+
+    #[test]
+    fn a_sub_issue_add_refused_for_its_parent_is_another_parent() {
+        let route = "/repos/o/r/issues/1/sub_issues";
+        let errors = json!({
+            "message": "Validation Failed",
+            "errors": [{"resource": "Issue", "code": "custom", "field": "sub_issue_id", "message": "Sub issue may only have one parent"}],
+            "status": "422"
+        });
+        let refused = other_parent(status_failure(422, &errors, route), &errors);
+        assert_eq!(refused.kind, FailureKind::OtherParent);
+        let message = json!({"message": "Sub issue may only have one parent"});
+        assert_eq!(
+            other_parent(status_failure(422, &message, route), &message).kind,
+            FailureKind::OtherParent
+        );
+        let plain = json!({"message": "Validation Failed", "errors": [{"code": "custom"}]});
+        let rejected = status_failure(422, &plain, route);
+        assert_eq!(other_parent(rejected.clone(), &plain), rejected);
+        let denied = status_failure(403, &message, route);
+        assert_eq!(other_parent(denied.clone(), &message), denied);
     }
 
     #[test]

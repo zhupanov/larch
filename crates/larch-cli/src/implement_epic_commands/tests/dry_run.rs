@@ -679,6 +679,7 @@ mod dry_run_tests {
         crate::implement_epic_commands::BriefArgs {
             run: fixture.world.run.dir.clone(),
             step: "s1".to_owned(),
+            work: None,
             role: role.to_owned(),
             template: template.to_path_buf(),
             why: why.map(str::to_owned),

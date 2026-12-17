@@ -128,6 +128,43 @@ mod cost_tests {
         );
     }
 
+    #[test]
+    fn protocol_two_charges_a_work_agent_to_its_work() {
+        for (description, item, role) in [
+            ("q6 review", "@q6", "review"),
+            ("q6 rewrite 2", "@q6", "rewrite"),
+            ("q6 own", "q6", "own"),
+            ("7b own 2", "7b", "own"),
+            ("session 4", "4", "session"),
+        ] {
+            assert_eq!(
+                classify_v2(description, &[]),
+                (item.to_owned(), role.to_owned()),
+                "{description}"
+            );
+        }
+        // A step named `q6` keeps its reviewer `q6 review[ n]`; a work role
+        // no step's agent takes is still the work's.
+        let steps = ["q6".to_owned()];
+        for (description, item, role) in [
+            ("q6 review", "q6", "review"),
+            ("q6 review 2", "q6", "review"),
+            ("q6 rewrite", "@q6", "rewrite"),
+            ("q7 review", "@q7", "review"),
+        ] {
+            assert_eq!(
+                classify_v2(description, &steps),
+                (item.to_owned(), role.to_owned()),
+                "{description}"
+            );
+        }
+        // Protocol 1 is unchanged: `q6 review` is a step's reviewer.
+        assert_eq!(
+            classify("q6 review"),
+            ("q6".to_owned(), "review".to_owned())
+        );
+    }
+
     fn file(id: &str, description: &str, tool_use: Option<&str>, lines: &[String]) -> AgentFile {
         AgentFile {
             id: id.to_owned(),
@@ -715,7 +752,7 @@ mod agent_rows_tests {
         ] {
             let rows = [read_row("a", "s4 own 2", "t1", None, tokens)];
             assert_eq!(
-                measure_tiered(&rows, "s4 own 2", TIERS, 150_000),
+                measure_tiered(&rows, "s4 own 2", TIERS, 150_000, &[]),
                 Some(format!("{verdict} {tokens} 7"))
             );
             assert_eq!(tier(tokens, TIERS).as_str(), verdict);
@@ -723,10 +760,26 @@ mod agent_rows_tests {
         // A fixer keeps today's two verdicts against `CONTEXT`.
         let rows = [read_row("f", "s4 fix 2", "t1", None, 160_000)];
         assert_eq!(
-            measure_tiered(&rows, "s4 fix 2", TIERS, 150_000).as_deref(),
+            measure_tiered(&rows, "s4 fix 2", TIERS, 150_000, &[]).as_deref(),
             Some("hand-back 160000 7")
         );
-        assert_eq!(measure_tiered(&rows, "s4 own", TIERS, 1), None);
+        assert_eq!(measure_tiered(&rows, "s4 own", TIERS, 1, &[]), None);
+        // A work agent (#9184) reads against the hand-back limit alone: no
+        // fixer tier, whatever `CONTEXT` is.
+        for (tokens, verdict) in [(160_000, "go-on"), (250_000, "hand-back")] {
+            let rows = [read_row("w", "q6 review 2", "t1", None, tokens)];
+            assert_eq!(
+                measure_tiered(&rows, "q6 review 2", TIERS, 150_000, &[]),
+                Some(format!("{verdict} {tokens} 7"))
+            );
+        }
+        // Step `q6`'s reviewer `q6 review 2` is read against `CONTEXT`, as
+        // any other step agent is, never as the work's.
+        let rows = [read_row("r", "q6 review 2", "t1", None, 160_000)];
+        assert_eq!(
+            measure_tiered(&rows, "q6 review 2", TIERS, 150_000, &["q6".to_owned()]).as_deref(),
+            Some("hand-back 160000 7")
+        );
         assert_eq!(owner_step("s4 own"), Some("s4"));
         assert_eq!(owner_step("s4 own 12"), Some("s4"));
         for other in [
@@ -1014,5 +1067,242 @@ mod tripwire_tests {
             Some("tripwire 24.00 tripped finished 25.00")
         );
         assert!(rejudge(&owned(&["tripwire - unpriced x"]), 100).is_none());
+    }
+
+    fn row(id: &str, item: &str, role: &str, dollars: u128) -> AgentRow {
+        AgentRow {
+            id: id.to_owned(),
+            item: item.to_owned(),
+            role: role.to_owned(),
+            cost: dollars * 1_000_000_000_000,
+            ..AgentRow::default()
+        }
+    }
+
+    fn carried(key: &str, agent: &str, item: &str, role: &str, dollars: u128) -> CarriedRow {
+        CarriedRow {
+            key: key.to_owned(),
+            agent: agent.to_owned(),
+            item: item.to_owned(),
+            role: role.to_owned(),
+            first: "-".to_owned(),
+            last: "-".to_owned(),
+            cost: dollars * 1_000_000_000_000,
+        }
+    }
+
+    /// A panel CLI call carried from an earlier session, started at `first`.
+    fn call(key: &str, item: &str, first: &str, dollars: u128) -> CarriedRow {
+        CarriedRow {
+            first: first.to_owned(),
+            last: first.to_owned(),
+            ..carried(key, "-", item, "review-codex", dollars)
+        }
+    }
+
+    #[test]
+    fn each_step_is_limited_by_its_own_cost() {
+        let rows = vec![
+            row("agent-root", "1", "session", 90),
+            row("agent-a", "a", "own", 5),
+            row("agent-b", "b", "own", 4),
+            row("agent-k", "k", "skill", 2),
+            row("agent-x", "-", "other", 7),
+        ];
+        let inputs = TripInputs {
+            started: owned(&["a", "b", "c", "d"]),
+            finished: owned(&["e", "f"]),
+            skill_targets: 1,
+            ..TripInputs::default()
+        };
+        // Steps e and f were done in an earlier session, e over the limit:
+        // this session spent nothing on them, so neither is judged.
+        let mut steps = StepInputs {
+            steps: owned(&["a", "b", "e", "f"]),
+            carried: vec![
+                carried("k0.1", "old-e", "e", "fix", 25),
+                carried("k0.1", "old-f", "f", "check", 3),
+                carried("k0.1", "a", "a", "own", 5),
+                carried("k0.1", "old-root", "1", "session", 50),
+            ],
+            partial: false,
+        };
+        let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
+        assert_eq!(
+            trip.lines,
+            [
+                "spend 108.00",
+                "session 90.00",
+                "finished 2 -",
+                "started 4 26.50",
+                "skills 1 0.66",
+                "steps 2 a 5.00",
+                "tripwire 20.00 ok",
+            ]
+        );
+        assert!(!trip.tripped);
+        steps
+            .carried
+            .push(carried("k0.1", "old-b", "b", "review", 17));
+        let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
+        assert!(trip.tripped);
+        assert_eq!(trip.lines[5], "steps 2 b 21.00");
+        assert_eq!(trip.lines[6], "tripwire 20.00 tripped b 21.00");
+        // A carry made only in part is shown on the steps line.
+        steps.partial = true;
+        let trip = step_tripwire(&rows, &inputs, &steps, 2_000, 3);
+        assert_eq!(trip.lines[5], "steps 2 b 21.00 partial");
+        let none = step_tripwire(&[], &TripInputs::default(), &StepInputs::default(), 100, 3);
+        assert_eq!(none.lines[5], "steps 0 - -");
+        assert_eq!(none.lines[6], "tripwire 1.00 ok");
+    }
+
+    /// #9354: a reviewer's own check call and its substitute call (`--for`,
+    /// a check's only) in one round share a `cli:` key; their start times
+    /// keep both, so the second call's cost decides the verdict.
+    #[test]
+    fn calls_that_share_a_key_count_apart_by_their_start() {
+        let rows = vec![row("agent-a", "a", "own", 5)];
+        let key = "cli:a:check:1:codex:1:ok";
+        let check = |first: &str, dollars: u128| CarriedRow {
+            role: "check-codex".to_owned(),
+            ..call(key, "a", first, dollars)
+        };
+        let mut steps = StepInputs {
+            steps: owned(&["a"]),
+            carried: vec![check("2026-01-01T00:01:00Z", 6)],
+            partial: false,
+        };
+        let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 20.00 ok")
+        );
+        steps.carried.push(check("2026-01-01T00:01:07Z", 10));
+        let read = parse_carried(&render_carried(&steps.carried));
+        assert_eq!(read.len(), 2, "{read:?}");
+        steps.carried = read;
+        let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 20.00 tripped a 21.00")
+        );
+        // The same call carried twice, or held live too, counts once.
+        let mut live = row("-", "a", "check-codex", 6);
+        live.cli_key = Some(key.to_owned());
+        live.first = "2026-01-01T00:01:00.250Z".to_owned();
+        live.last = live.first.clone();
+        let rows = vec![row("agent-a", "a", "own", 5), live];
+        let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
+        assert_eq!(trip.lines[5], "steps 1 a 21.00");
+    }
+
+    /// #9354 after #9184: a work outside the steps (`@<qref>`) is judged
+    /// by its own total across sessions, as a step is, and named.
+    #[test]
+    fn a_works_own_cost_is_limited_like_a_steps() {
+        let mut live = row("-", "@q6", "review-codex", 6);
+        live.cli_key = Some("cli:@q6:review:2:codex:1:ok".to_owned());
+        live.first = "2026-01-01T00:02:00Z".to_owned();
+        live.last = live.first.clone();
+        let rows = vec![
+            row("agent-a", "a", "own", 5),
+            row("agent-w", "@q6", "review", 4),
+            live,
+        ];
+        let mut steps = StepInputs {
+            steps: owned(&["a"]),
+            carried: vec![
+                call(
+                    "cli:@q6:review:1:codex:1:ok",
+                    "@q6",
+                    "2026-01-01T00:01:00Z",
+                    7,
+                ),
+                // Work @q7 passed the limit in an earlier session only.
+                carried("k0.1", "old-w", "@q7", "rewrite", 30),
+            ],
+            partial: false,
+        };
+        let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
+        assert_eq!(trip.lines[5], "steps 2 @q6 17.00");
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 20.00 ok")
+        );
+        assert!(!trip.tripped);
+        steps
+            .carried
+            .push(carried("k0.1", "old-w6", "@q6", "rewrite", 4));
+        let trip = step_tripwire(&rows, &TripInputs::default(), &steps, 2_000, 3);
+        assert!(trip.tripped);
+        assert_eq!(trip.lines[5], "steps 2 @q6 21.00");
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 20.00 tripped @q6 21.00")
+        );
+        assert_eq!(
+            kept_trip_line(&trip.lines).as_deref(),
+            Some("tripped 20.00 @q6 21.00")
+        );
+        let again = rejudge(&trip.lines, 2_200).expect("figures");
+        assert!(!again.tripped);
+    }
+
+    #[test]
+    fn carried_rows_round_trip_once_each() {
+        let first = call("cli:a:review:1:codex:1:ok", "a", "2026-01-01T00:01:00Z", 1);
+        let rows = vec![
+            first.clone(),
+            first,
+            carried("k.1", "x", "a", "own", 2),
+            carried("k.2", "x", "a", "own", 2),
+            carried("k.1", "-", "b", "own", 3),
+            carried("k.2", "-", "b", "own", 3),
+        ];
+        let read = parse_carried(&render_carried(&rows));
+        assert_eq!(read.len(), 4, "{read:?}");
+        assert_eq!(read[0].cost, 1_000_000_000_000);
+        assert_eq!(read[0].first, "2026-01-01T00:01:00Z");
+        assert_eq!(parse_carried("key\tother\n"), Vec::new());
+        assert!(may_count("a", "own"));
+        assert!(!may_count("-", "other"));
+        assert!(!may_count("1", "session"));
+        assert!(!may_count("-", "loop"));
+    }
+
+    #[test]
+    fn rejudge_reads_the_costliest_step_at_a_new_limit() {
+        let lines = owned(&[
+            "spend 75.00",
+            "session 10.00",
+            "finished 3 25.00",
+            "started 3 25.00",
+            "skills 0 0.00",
+            "steps 3 s2 21.00",
+            "tripwire 20.00 tripped s2 21.00",
+        ]);
+        let trip = rejudge(&lines, 2_200).expect("figures");
+        assert!(!trip.tripped);
+        assert_eq!(trip.lines.len(), 7);
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 22.00 ok")
+        );
+        let trip = rejudge(&lines, 2_000).expect("figures");
+        assert_eq!(
+            trip.lines.last().map(String::as_str),
+            Some("tripwire 20.00 tripped s2 21.00")
+        );
+        let none = owned(&["skills 0 0.00", "steps 0 - -", "tripwire 1.00 ok"]);
+        assert!(!rejudge(&none, 100).expect("figures").tripped);
+        let partial = owned(&[
+            "skills 0 0.00",
+            "steps 1 s2 21.00 partial",
+            "tripwire 30.00 ok",
+        ]);
+        let trip = rejudge(&partial, 2_000).expect("figures");
+        assert_eq!(trip.lines[1], "steps 1 s2 21.00 partial");
+        assert_eq!(trip.lines[2], "tripwire 20.00 tripped s2 21.00");
     }
 }
