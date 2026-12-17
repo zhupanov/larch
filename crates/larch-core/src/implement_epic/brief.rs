@@ -219,9 +219,10 @@ fn word_in(tokens: &[Token], at: Option<usize>, list: &[&str]) -> bool {
 /// Whether `line` is a Fix line: it holds the word `Fix:` (also `**Fix:**`),
 /// or, after list marks and emphasis, starts with the word `Fix`, optionally
 /// followed by words, then a separator (#9377), as in `Fix it: ...` or
-/// `Fix -- ...`. A separator is `:` or an em dash right after `Fix`, a word
-/// ending in `:` or an em dash, or a standalone `-`, `--` or em dash, so a
-/// colon or em dash inside a word, as in `brief.rs:12`, is none (#9379).
+/// `Fix -- ...`. A separator is `:` or an em dash right after `Fix`, also
+/// glued to the next word (`Fix:the ...`), a word ending in `:` or an em
+/// dash, or a standalone `-`, `--` or em dash, so a colon or em dash inside a
+/// word, as in `brief.rs:12`, is none (#9379).
 fn fix_line(line: &str) -> bool {
     if line
         .split(|c: char| c.is_whitespace() || c == '`')
