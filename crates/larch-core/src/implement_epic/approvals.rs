@@ -127,20 +127,52 @@ pub struct ProjectRule {
     pub name: String,
     pub kind: RuleKind,
     pub required: u32,
-    /// The protected branches it names; empty for every branch.
+    /// The protected branch names it is scoped to, `*` a wildcard; empty
+    /// for every branch unless `all_protected`.
     pub branches: Vec<String>,
     pub all_protected: bool,
     pub hidden_groups: bool,
 }
 
 impl ProjectRule {
+    /// Whether the rule applies to `branch`, as GitLab decides it: a rule
+    /// over all protected branches when `branch` is protected; else one
+    /// naming no branch everywhere; else one naming a protected branch name
+    /// that matches `branch`.
     fn applies(&self, branch: &str, protected: bool) -> bool {
-        self.kind.counts()
-            && self.required > 0
-            && (self.branches.is_empty()
-                || self.branches.iter().any(|name| name == branch)
-                || (self.all_protected && protected))
+        let scoped = if self.all_protected {
+            protected
+        } else {
+            self.branches.is_empty()
+                || self
+                    .branches
+                    .iter()
+                    .any(|name| branch_matches(name, branch))
+        };
+        self.kind.counts() && self.required > 0 && scoped
     }
+}
+
+/// Whether a protected branch name, `*` matching any run of characters,
+/// covers `branch`.
+#[must_use]
+pub fn branch_matches(pattern: &str, branch: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = branch.strip_prefix(first) else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else {
+        return rest.is_empty();
+    };
+    for part in middle {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
 }
 
 /// A GitLab protection that matches the base branch.

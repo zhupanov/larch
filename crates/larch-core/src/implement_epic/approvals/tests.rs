@@ -157,6 +157,41 @@ mod approvals_tests {
     }
 
     #[test]
+    fn gitlab_rule_matches_a_wildcard_protected_branch() {
+        let mut branch = gl_branch("release/1.0");
+        branch.rules = Some(vec![rule("rel", 1, &["release/*"])]);
+        assert_eq!(gitlab(&branch, None).to_string(), "lift rule rel (1)");
+        assert_eq!(gl(&branch, &gl_change()), "lift rule rel (1)");
+        branch.branch = "main".to_owned();
+        assert_eq!(gitlab(&branch, None).to_string(), "none");
+    }
+
+    #[test]
+    fn gitlab_all_protected_rule_with_no_branches_skips_an_unprotected_base() {
+        let mut all = rule("all", 1, &[]);
+        all.all_protected = true;
+        let mut branch = gl_branch("feature");
+        branch.protected = Some(false);
+        branch.rules = Some(vec![all]);
+        assert_eq!(gitlab(&branch, None).to_string(), "none");
+        let mut change = gl_change();
+        change.approval_owed = Some(false);
+        assert_eq!(gl(&branch, &change), "none");
+        branch.protected = Some(true);
+        assert_eq!(gitlab(&branch, None).to_string(), "lift rule all (1)");
+    }
+
+    #[test]
+    fn protected_branch_names_match_with_wildcards() {
+        assert!(branch_matches("main", "main"));
+        assert!(branch_matches("release/*", "release/1.0"));
+        assert!(branch_matches("*-stable", "16-stable"));
+        assert!(branch_matches("a*b*c", "axxbyyc"));
+        assert!(!branch_matches("release/*", "main"));
+        assert!(!branch_matches("main", "mainline"));
+    }
+
+    #[test]
     fn gitlab_code_owners_need_the_file() {
         let mut branch = gl_branch("main");
         branch.protections = Some(vec![protection("main")]);

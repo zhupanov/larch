@@ -1196,12 +1196,6 @@ mod gitlab_run_forge_tests {
     #[test]
     fn approval_answers_map() {
         use serde_json::json;
-        assert!(branch_matches("main", "main"));
-        assert!(branch_matches("release/*", "release/1.0"));
-        assert!(branch_matches("*-stable", "16-stable"));
-        assert!(branch_matches("a*b*c", "axxbyyc"));
-        assert!(!branch_matches("release/*", "main"));
-        assert!(!branch_matches("main", "mainline"));
         let (protected, covering) = branch_protections(
             &[
                 json!({"name": "main", "code_owner_approval_required": true}),

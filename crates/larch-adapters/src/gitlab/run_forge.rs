@@ -29,6 +29,7 @@ use larch_core::{
     implement_epic::{
         approvals::{
             self, GitLabBranch, GitLabChange, MrRule, PrState, ProjectRule, Protection, RuleKind,
+            branch_matches,
         },
         blocks::parts::comment_number,
         ci::{
@@ -1178,28 +1179,6 @@ impl<'a> GitLabRunForge<'a> {
         }
         Ok(watch.at_limit(&last))
     }
-}
-
-/// Whether a protected branch name, `*` matching any run of characters,
-/// covers `branch`.
-#[must_use]
-pub fn branch_matches(pattern: &str, branch: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let first = parts.next().unwrap_or_default();
-    let Some(mut rest) = branch.strip_prefix(first) else {
-        return false;
-    };
-    let parts: Vec<&str> = parts.collect();
-    let Some((last, middle)) = parts.split_last() else {
-        return rest.is_empty();
-    };
-    for part in middle {
-        let Some(at) = rest.find(part) else {
-            return false;
-        };
-        rest = &rest[at + part.len()..];
-    }
-    rest.ends_with(last)
 }
 
 /// Whether `branch` is protected, and the protections of a
