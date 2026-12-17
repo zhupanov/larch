@@ -282,7 +282,8 @@ pub struct ClassicProtection {
     /// A PR must be up to date with the branch before it merges.
     pub strict: bool,
     /// Its other settings a merge must meet (`required_signatures`,
-    /// `lock_branch`, `required_linear_history`), each by its API name.
+    /// `lock_branch`, `required_linear_history`, `required_deployments`),
+    /// each by its API name.
     pub gates: Vec<String>,
 }
 

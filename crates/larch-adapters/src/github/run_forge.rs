@@ -845,6 +845,28 @@ pub fn classic_protection(value: &Value, login: &str) -> Option<ClassicProtectio
     })
 }
 
+/// Classic protection's "Require deployments to succeed", by the name the
+/// ruleset rule has.
+const REQUIRED_DEPLOYMENTS: &str = "required_deployments";
+
+/// Whether a branch's classic protection requires deployments to succeed,
+/// from a GraphQL answer to `ref { branchProtectionRule { requiresDeployments } }`:
+/// the REST protection never says.
+///
+/// # Errors
+/// An answer with no rule for the branch or no Boolean
+/// `requiresDeployments`.
+pub fn requires_deployments(data: &Value) -> Result<bool, Failure> {
+    data.pointer("/repository/ref/branchProtectionRule/requiresDeployments")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            failure(
+                FailureKind::Other,
+                "the answer says nothing of required deployments",
+            )
+        })
+}
+
 /// Ruleset rule types that never gate a PR's merge into an existing
 /// branch: they govern creating, deleting or force-pushing the branch, or
 /// only request a review.
@@ -1725,7 +1747,9 @@ where
 impl GitHubRunForge<'_> {
     /// Classic protection of `branch`: `None` inside when GitHub says the
     /// branch is not protected. Any other answer that is no protection, a
-    /// run without admin rights included, is a failure.
+    /// run without admin rights included, is a failure. "Require
+    /// deployments to succeed" shows only in GraphQL, so a protected branch
+    /// has it read there too, as the gate `required_deployments`.
     async fn protection_of(
         &self,
         repository: &GitHubRepositoryRef,
@@ -1738,9 +1762,15 @@ impl GitHubRunForge<'_> {
             return Ok(None);
         }
         let value = success(status, value, &route)?;
-        classic_protection(&value, login)
-            .map(Some)
-            .ok_or_else(|| failure(FailureKind::Other, format!("{route} named no protection")))
+        let mut protection = classic_protection(&value, login)
+            .ok_or_else(|| failure(FailureKind::Other, format!("{route} named no protection")))?;
+        let query = "query($o:String!,$r:String!,$q:String!){repository(owner:$o,name:$r){ref(qualifiedName:$q){branchProtectionRule{requiresDeployments}}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(),
+            "q": format!("refs/heads/{branch}")});
+        if requires_deployments(&self.graphql(query, variables).await?)? {
+            protection.gates.push(REQUIRED_DEPLOYMENTS.to_owned());
+        }
+        Ok(Some(protection))
     }
 
     /// The rulesets whose rules apply to `branch`, each read for its name

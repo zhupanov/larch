@@ -2185,13 +2185,14 @@ mod github_run_forge_tests {
     }
 
     /// The PR `o/r#7` at [`APPROVAL_HEAD`] on `base`, owing a review, with
-    /// no open thread and no merge queue: its REST and GraphQL answers, and
-    /// a compare not behind for each of up to 5 reads of the PR.
+    /// no open thread, no merge queue and no required deployments: its REST
+    /// and GraphQL answers, and a compare not behind for each of up to 5
+    /// reads of the PR.
     fn approval_pull(base: &str) -> Vec<(&'static str, &'static str, u16, Value)> {
         let graphql = json!({"data": {"repository": {"mergeQueue": null, "pullRequest": {
             "reviewDecision": "REVIEW_REQUIRED", "isMergeQueueEnabled": false,
             "reviewThreads": {"pageInfo": {"hasNextPage": false}, "nodes": [{"isResolved": true}]}
-        }}}});
+        }, "ref": {"branchProtectionRule": {"requiresDeployments": false}}}}});
         let mut answers = vec![
             (
                 "GET",
@@ -2203,6 +2204,7 @@ mod github_run_forge_tests {
                     "base": {"ref": base}, "mergeable_state": "blocked"
                 }),
             ),
+            ("POST", "/graphql", 200, graphql.clone()),
             ("POST", "/graphql", 200, graphql.clone()),
             ("POST", "/graphql", 200, graphql.clone()),
             ("POST", "/graphql", 200, graphql.clone()),
@@ -2487,7 +2489,8 @@ mod github_run_forge_tests {
             .into_iter()
             .find(|answer| answer.1 == "/graphql")
             .expect("graphql");
-        answers.push(good.clone());
+        // The PR's read and the protection's come before the queue's.
+        answers.extend([good.clone(), good.clone()]);
         for _ in 0..approvals::TRIES {
             answers.push(("POST", "/graphql", 502, json!({"message": "Bad Gateway"})));
         }
@@ -2497,7 +2500,8 @@ mod github_run_forge_tests {
         assert_eq!(line, "kept unreadable: merge queue");
         // Classic protection's "Require merge queue" shows only as the
         // branch's queue; a branch read with no PR looks for it too.
-        let queued = json!({"data": {"repository": {"mergeQueue": {"id": "MQ_1"}}}});
+        let queued = json!({"data": {"repository": {"mergeQueue": {"id": "MQ_1"},
+            "ref": {"branchProtectionRule": {"requiresDeployments": false}}}}});
         let mut answers = vec![
             ("GET", "/user", 200, json!({"id": 5, "login": "run-bot"})),
             (
@@ -2506,6 +2510,7 @@ mod github_run_forge_tests {
                 200,
                 json!({"permission": "admin", "role_name": "admin"}),
             ),
+            ("POST", "/graphql", 200, queued.clone()),
             ("POST", "/graphql", 200, queued),
         ];
         answers.extend(plain_main());
@@ -2583,6 +2588,27 @@ mod github_run_forge_tests {
         ))
         .await;
         assert_eq!(line, "kept protection on main: required_signatures");
+        // "Require deployments to succeed" shows only in GraphQL.
+        let deployments = |rule: Value| {
+            let mut answers = main_with(
+                json!({"enforce_admins": {"enabled": false}, "required_pull_request_reviews": reviews}),
+                json!([]),
+            );
+            for answer in answers.iter_mut().filter(|answer| answer.1 == "/graphql") {
+                answer.3["data"]["repository"]["ref"] = rule.clone();
+            }
+            answers
+        };
+        let (line, _) = requirement_of(deployments(
+            json!({"branchProtectionRule": {"requiresDeployments": true}}),
+        ))
+        .await;
+        assert_eq!(line, "kept protection on main: required_deployments");
+        let (line, _) = requirement_of(deployments(json!({"branchProtectionRule": null}))).await;
+        assert_eq!(
+            line, "kept unreadable: branch protection",
+            "a protected branch whose rule GraphQL does not name"
+        );
         // Linear history keeps the PR only where the landing would try a
         // merge commit.
         let linear = json!({"enforce_admins": {"enabled": false},
