@@ -1616,6 +1616,23 @@ async fn land_held(
 
 pub fn land_verb(args: &LandArgs) -> Verb {
     let run = Run::open(&args.run)?;
+    if args.check {
+        if run.protocol()? != 2 {
+            return Err("--check needs a protocol-2 run; this run is protocol 1".to_owned());
+        }
+        return with_forge(&run.epic(), async |forge, pace| {
+            let lines = super::land_check::land_check(
+                forge,
+                pace,
+                &run,
+                &args.step,
+                &args.prs,
+                &args.heads,
+            )
+            .await?;
+            Ok(Outcome::ok(lines))
+        });
+    }
     let given = (!args.prs.is_empty() || !args.heads.is_empty())
         .then(|| (args.prs.clone(), args.heads.clone()));
     with_forge(&run.epic(), async |forge, pace| {

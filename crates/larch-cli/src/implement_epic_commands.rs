@@ -20,6 +20,7 @@ mod deciding;
 mod finding;
 mod fixing;
 mod gating;
+mod land_check;
 mod landing;
 mod ledger;
 mod locks;
@@ -471,6 +472,10 @@ pub struct LandArgs {
     /// Protocol 2: the agreed head of each `--prs` PR, 40 hex, in the same order.
     #[arg(long, value_delimiter = ',')]
     heads: Vec<String>,
+    /// Protocol 2: run every check the landing makes and merge nothing; one
+    /// line a PR. Writes nothing and takes no lock. Refused under protocol 1.
+    #[arg(long)]
+    check: bool,
 }
 
 #[derive(Args)]
