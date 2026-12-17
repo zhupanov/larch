@@ -6,7 +6,7 @@ mod gating_tests {
     use crate::implement_epic_commands::{
         CiWaitArgs,
         gating::gated_wait,
-        landing::{CiResult, ci_wait_for, ci_wait_verb, land, patient},
+        landing::{CiResult, ci_wait_for, ci_wait_verb, land, land_given, patient},
     };
     use larch_core::implement_epic::{
         ci::{CheckState, CiVerdict, Conclusion},
@@ -789,5 +789,129 @@ mod gating_tests {
             "{lines:?}"
         );
         assert_eq!(starts(&world), 1);
+    }
+
+    /// A protocol-2 world whose step `s1` is in `state` with no PR recorded,
+    /// reviewed at `HEAD`, CI green.
+    fn owners(kind: ForgeKind, state: StepState, merge_after: &[&str]) -> (World, String) {
+        let (world, pr, project) = world(kind);
+        world.run.write("protocol", "2\n").expect("protocol");
+        configure(&world, &project);
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![vec![check("build", Conclusion::Success)]],
+        );
+        world.forge.add_issue(&format!("{project}#2"), "Do it", "");
+        world
+            .forge
+            .add_issue(&format!("{project}#3"), "Do it first", "");
+        let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{project}#2")));
+        step.state = state;
+        step.merge_after = merge_after.iter().map(|item| (*item).to_owned()).collect();
+        let mut other = Step::new("s2", StepKind::Issue, Some(&format!("{project}#3")));
+        other.state = StepState::Review;
+        world
+            .run
+            .save_table(&StateTable::new(vec![step, other]))
+            .expect("table");
+        super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), HEAD);
+        (world, pr)
+    }
+
+    fn owner_lands(world: &World, prs: &[&str], heads: &[&str]) -> Result<Vec<String>, String> {
+        let owned = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+        block_on(land_given(
+            world.dyn_forge(),
+            &world.pace,
+            &world.run,
+            &FakeWorkspace::default(),
+            "s1",
+            Some((owned(prs), owned(heads))),
+        ))
+    }
+
+    #[test]
+    fn an_owner_lands_a_review_step_and_writes_no_table() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = owners(kind, StepState::Review, &[]);
+            let before = world.run.read("state.tsv");
+            let lines = owner_lands(&world, &[&pr], &[HEAD]).expect("land");
+            assert_eq!(
+                lines.last().map(String::as_str),
+                Some("merged s1"),
+                "{lines:?}"
+            );
+            assert_eq!(world.run.read("state.tsv"), before);
+            let log = std::fs::read_to_string(world.run.dir.join("steps/s1/log.md")).expect("log");
+            let project = pr
+                .rsplit_once(['#', '!'])
+                .map_or("", |(project, _)| project);
+            for note in [
+                format!(" note: landing: asks for the lock of {project} as owner, asked "),
+                format!(" note: landing: takes the lock of {project} as owner, asked "),
+                format!(" merged: {pr} "),
+            ] {
+                assert!(log.contains(&note), "{note}\n{log}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_owners_arguments_are_refused_before_anything_is_locked() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = owners(kind, StepState::Todo, &[]);
+            assert!(owner_lands(&world, &[&pr], &[HEAD]).is_err(), "todo");
+            let (world, pr) = owners(kind, StepState::Review, &[]);
+            assert_eq!(
+                block_on(land(
+                    world.dyn_forge(),
+                    &world.pace,
+                    &world.run,
+                    &FakeWorkspace::default(),
+                    "s1",
+                )),
+                Err("s1 is review, not agreed".to_owned()),
+                "no PRs given and not agreed"
+            );
+            assert!(owner_lands(&world, &[&pr], &[]).is_err(), "no heads");
+            assert!(owner_lands(&world, &[&pr], &["abc"]).is_err(), "short head");
+            assert!(
+                owner_lands(&world, &[&pr, "other/repo#4"], &[HEAD, HEAD]).is_err(),
+                "two projects"
+            );
+            let mut table = world.run.table().expect("table");
+            let row = table.get_mut("s1").expect("s1");
+            row.mr = vec![pr.clone()];
+            row.head = vec![HEAD.to_owned()];
+            world.run.save_table(&table).expect("table");
+            let other = format!("{}8", &pr[..pr.len() - 1]);
+            assert!(
+                owner_lands(&world, &[&other], &[HEAD]).is_err(),
+                "PRs that differ from the state's"
+            );
+            assert!(
+                !world
+                    .run
+                    .step_dir("s1")
+                    .expect("dir")
+                    .join("landing.lock")
+                    .exists(),
+                "nothing locked"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmet_agreed_merge_after_blocks_at_the_start() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = owners(kind, StepState::Review, &["s2:agreed"]);
+            let lines = owner_lands(&world, &[&pr], &[HEAD]).expect("land");
+            assert_eq!(
+                lines.last().map(String::as_str),
+                Some("blocked merge_after s2:agreed"),
+                "{lines:?}"
+            );
+        }
     }
 }

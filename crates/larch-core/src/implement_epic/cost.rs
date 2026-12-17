@@ -776,11 +776,17 @@ pub struct Trip {
     pub tripped: bool,
 }
 
-/// Compute the three averages and check them against `limit` cents.
-#[must_use]
-pub fn tripwire(rows: &[AgentRow], inputs: &TripInputs, limit: u64, minimum: u64) -> Trip {
+/// The three averages of a session's rows and their lines.
+struct Averages {
+    lines: Vec<String>,
+    finished: Option<u64>,
+    started: u64,
+    skills: u64,
+}
+
+fn averages(rows: &[AgentRow], inputs: &TripInputs, minimum: u64) -> Averages {
     let total: u128 = rows.iter().map(|row| row.cost).sum();
-    let is_skill = |row: &AgentRow| row.role == "skill" || row.role == "skill/sub";
+    let is_skill = |row: &AgentRow| is_skill_role(&row.role);
     let counted = |step: &String| !inputs.excluded.contains(step);
     let finished: Vec<&String> = inputs
         .finished
@@ -809,7 +815,7 @@ pub fn tripwire(rows: &[AgentRow], inputs: &TripInputs, limit: u64, minimum: u64
     let started_average = average(started_cost, started);
     let skills_average = average(skills_cost, inputs.skill_targets);
     let dollars = super::settings::dollars;
-    let mut lines = vec![
+    let lines = vec![
         format!("spend {}", dollars(cents(total))),
         format!(
             "finished {} {}",
@@ -823,18 +829,281 @@ pub fn tripwire(rows: &[AgentRow], inputs: &TripInputs, limit: u64, minimum: u64
             dollars(skills_average)
         ),
     ];
+    Averages {
+        lines,
+        finished: finished_average,
+        started: started_average,
+        skills: skills_average,
+    }
+}
+
+fn is_skill_role(role: &str) -> bool {
+    role == "skill" || role == "skill/sub"
+}
+
+/// The verdict line: `ok`, or the first of `over` past `limit` cents.
+fn verdict(over: Option<(&str, u64)>, limit: u64) -> String {
+    let dollars = super::settings::dollars;
+    let limit_text = dollars(limit);
+    over.map_or_else(
+        || format!("tripwire {limit_text} ok"),
+        |(which, figure)| format!("tripwire {limit_text} tripped {which} {}", dollars(figure)),
+    )
+}
+
+/// Compute the three averages and check them against `limit` cents.
+#[must_use]
+pub fn tripwire(rows: &[AgentRow], inputs: &TripInputs, limit: u64, minimum: u64) -> Trip {
+    let figures = averages(rows, inputs, minimum);
+    let mut lines = figures.lines;
     let over = [
-        ("finished", finished_average.unwrap_or(0)),
-        ("started", started_average),
-        ("skills", skills_average),
+        ("finished", figures.finished.unwrap_or(0)),
+        ("started", figures.started),
+        ("skills", figures.skills),
     ]
     .into_iter()
     .find(|(_, figure)| *figure > limit);
-    let limit_text = dollars(limit);
-    lines.push(over.map_or_else(
-        || format!("tripwire {limit_text} ok"),
-        |(which, figure)| format!("tripwire {limit_text} tripped {which} {}", dollars(figure)),
+    lines.push(verdict(over, limit));
+    Trip {
+        lines,
+        tripped: over.is_some(),
+    }
+}
+
+/// A costs row of an earlier session that may count toward a step: read
+/// from the epic's costs comments when the session's run starts (#9354).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CarriedRow {
+    /// The row's `key`: a `cli:` key for a panel CLI call.
+    pub key: String,
+    /// The row's `agent`, `-` when it has none.
+    pub agent: String,
+    pub item: String,
+    pub role: String,
+    /// The row's first and last request, to the second; `-` when unknown.
+    pub first: String,
+    pub last: String,
+    /// Picodollars.
+    pub cost: u128,
+}
+
+impl CarriedRow {
+    /// What names the row once across sessions: a CLI call by its `cli:`
+    /// key and times, else its agent; `None` when it has neither.
+    fn identity(&self) -> Option<String> {
+        if self.key.starts_with("cli:") {
+            Some(cli_identity(&self.key, &self.first, &self.last))
+        } else {
+            (self.agent != "-" && !self.agent.is_empty()).then(|| format!("agent:{}", self.agent))
+        }
+    }
+}
+
+/// A row's identity, as [`CarriedRow::identity`] reads a carried one.
+fn row_identity(row: &AgentRow) -> String {
+    row.cli_key.as_ref().map_or_else(
+        || format!("agent:{}", agent_id(&row.id)),
+        |key| cli_identity(key, &row.first, &row.last),
+    )
+}
+
+/// A panel CLI call's identity: its `cli:` key names its step, role, round,
+/// reviewer, attempt and status but not the reviewer it stood in for, so
+/// a reviewer's own call and its substitute call in one round share it; its
+/// start and end to the second tell them apart (#9354).
+fn cli_identity(key: &str, first: &str, last: &str) -> String {
+    format!("{key}@{}/{}", to_second(first), to_second(last))
+}
+
+/// The header of the run's carried rows file.
+pub const CARRIED_HEADER: &str = "key\tagent\titem\trole\tfirst\tlast\tcost";
+
+/// The run's file of carried rows.
+pub const CARRIED_FILE: &str = "carried-costs.tsv";
+
+/// The run's mark that `start-run` carried earlier sessions' rows only in
+/// part: written before it reads them and emptied when it read them all,
+/// else left holding its faults one per line (#9354).
+pub const CARRIED_PARTIAL_FILE: &str = "carried-partial";
+
+/// Whether a row of `item` and `role` may count toward a step: a row of
+/// the session agent or the loop driver, or of no step, never does.
+#[must_use]
+pub fn may_count(item: &str, role: &str) -> bool {
+    item != "-" && !item.is_empty() && role != "session" && role != "loop"
+}
+
+/// Render carried rows as the run's file, each row once by its identity.
+#[must_use]
+pub fn render_carried(rows: &[CarriedRow]) -> String {
+    let mut seen = BTreeSet::new();
+    let mut text = format!("{CARRIED_HEADER}\n");
+    for row in rows {
+        if row
+            .identity()
+            .is_some_and(|identity| !seen.insert(identity))
+        {
+            continue;
+        }
+        let cells = [
+            super::table::one_line(&row.key),
+            super::table::one_line(&row.agent),
+            super::table::one_line(&row.item),
+            super::table::one_line(&row.role),
+            to_second(&row.first),
+            to_second(&row.last),
+            dollars4(row.cost),
+        ];
+        text.push_str(&cells.join("\t"));
+        text.push('\n');
+    }
+    text
+}
+
+/// Read the run's carried rows file; a line that is no row is skipped.
+#[must_use]
+pub fn parse_carried(text: &str) -> Vec<CarriedRow> {
+    let mut lines = text.lines();
+    if lines.next() != Some(CARRIED_HEADER) {
+        return Vec::new();
+    }
+    lines
+        .filter_map(
+            |line| match line.split('\t').collect::<Vec<_>>().as_slice() {
+                [key, agent, item, role, first, last, cost] => Some(CarriedRow {
+                    key: (*key).to_owned(),
+                    agent: (*agent).to_owned(),
+                    item: (*item).to_owned(),
+                    role: (*role).to_owned(),
+                    first: (*first).to_owned(),
+                    last: (*last).to_owned(),
+                    cost: u128::from(parse_dollars4(cost)?) * TEN_THOUSANDTH,
+                }),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// Protocol 2's tripwire inputs beyond the averages' (#9354).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct StepInputs {
+    /// The steps whose own cost is limited, in the state table's order:
+    /// every step but skill steps and the steps excluded from the averages.
+    pub steps: Vec<String>,
+    /// Earlier sessions' rows.
+    pub carried: Vec<CarriedRow>,
+    /// Whether `start-run` carried them only in part.
+    pub partial: bool,
+}
+
+impl StepInputs {
+    /// Whether a row of `item` and `role` counts toward a limited step or
+    /// a work outside the steps (`@<qref>`), which is limited like one.
+    fn counts(&self, item: &str, role: &str) -> bool {
+        may_count(item, role)
+            && !is_skill_role(role)
+            && (self.steps.iter().any(|s| s == item) || super::work::is_key(item))
+    }
+}
+
+/// Each limited step's and work's own cost: its rows in this session and
+/// the carried rows of earlier ones, each row once (this session's when
+/// both hold it).
+#[must_use]
+pub fn step_totals(rows: &[AgentRow], inputs: &StepInputs) -> BTreeMap<String, u128> {
+    let counts = |item: &str, role: &str| inputs.counts(item, role);
+    let mut totals: BTreeMap<String, u128> = BTreeMap::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        seen.insert(row_identity(row));
+        if counts(&row.item, &row.role) {
+            *totals.entry(row.item.clone()).or_default() += row.cost;
+        }
+    }
+    for row in &inputs.carried {
+        if row
+            .identity()
+            .is_some_and(|identity| !seen.insert(identity))
+        {
+            continue;
+        }
+        if counts(&row.item, &row.role) {
+            *totals.entry(row.item.clone()).or_default() += row.cost;
+        }
+    }
+    totals
+}
+
+/// Protocol 2's tripwire (#9354): each step's own cost across the run's
+/// sessions, each work's (`@<qref>`) as a step's, and the skills average.
+///
+/// Only the steps and works this session spent on, those with a row of
+/// its own, are judged, so a step that passed the limit in an earlier
+/// session does not trip every later one. The lines are the averages'
+/// with `session <dollars>` (the session agent's own rows, which count
+/// toward no step) after `spend` and `steps <n> <costliest> <dollars>`
+/// (`steps 0 - -` with none), ` partial` added when the earlier sessions'
+/// rows were carried only in part, before the verdict. It trips on the
+/// costliest judged step or work past the limit, naming it, else on the
+/// skills average.
+#[must_use]
+pub fn step_tripwire(
+    rows: &[AgentRow],
+    inputs: &TripInputs,
+    steps: &StepInputs,
+    limit: u64,
+    minimum: u64,
+) -> Trip {
+    let figures = averages(rows, inputs, minimum);
+    let totals = step_totals(rows, steps);
+    let session: u128 = rows
+        .iter()
+        .filter(|row| row.role == "session")
+        .map(|row| row.cost)
+        .sum();
+    let live: BTreeSet<&str> = rows
+        .iter()
+        .filter(|row| steps.counts(&row.item, &row.role))
+        .map(|row| row.item.as_str())
+        .collect();
+    let mut costliest: Option<(&str, u128)> = None;
+    let works = live
+        .iter()
+        .copied()
+        .filter(|item| super::work::is_key(item));
+    for step in steps
+        .steps
+        .iter()
+        .map(String::as_str)
+        .filter(|step| live.contains(step))
+        .chain(works)
+    {
+        if let Some(cost) = totals.get(step)
+            && costliest.is_none_or(|(_, top)| *cost > top)
+        {
+            costliest = Some((step, *cost));
+        }
+    }
+    let dollars = super::settings::dollars;
+    let mut lines = figures.lines;
+    lines.insert(1, format!("session {}", dollars(cents(session))));
+    let partial = if steps.partial { " partial" } else { "" };
+    lines.push(costliest.map_or_else(
+        || format!("steps 0 - -{partial}"),
+        |(step, cost)| {
+            format!(
+                "steps {} {step} {}{partial}",
+                live.len(),
+                dollars(cents(cost))
+            )
+        },
     ));
+    let over = costliest
+        .map(|(step, cost)| (step, cents(cost)))
+        .filter(|(_, figure)| *figure > limit)
+        .or_else(|| (figures.skills > limit).then_some(("skills", figures.skills)));
+    lines.push(verdict(over, limit));
     Trip {
         lines,
         tripped: over.is_some(),
@@ -873,44 +1142,59 @@ pub fn unpriced_trip_line(why: &str) -> String {
 }
 
 /// The tripwire's lines judged again at `limit` cents from their own
-/// averages, pricing nothing: every line but the verdict kept, the verdict
-/// rewritten. `None` when the lines hold no averages.
+/// figures, pricing nothing.
+///
+/// Every line but the verdict is kept, the verdict rewritten. Lines with a `steps` line are protocol 2's (#9354), judged by
+/// the costliest step and the skills average; older lines by their three
+/// averages. `None` when the lines hold no figures.
 #[must_use]
 pub fn rejudge(lines: &[String], limit: u64) -> Option<Trip> {
-    let figure = |name: &str| {
+    let words = |name: &str| {
         lines.iter().find_map(|line| {
             let mut words = line.split(' ');
-            if words.next() != Some(name) {
-                return None;
-            }
-            words.nth(1).map(super::settings::parse_dollars)
+            (words.next() == Some(name)).then(|| words.map(str::to_owned).collect::<Vec<_>>())
         })
     };
-    let finished = figure("finished")?;
-    let started = figure("started")??;
+    let figure = |name: &str| {
+        words(name)
+            .and_then(|words| words.get(1).cloned())
+            .map(|text| super::settings::parse_dollars(&text))
+    };
     let skills = figure("skills")??;
-    let over = [
-        ("finished", finished.unwrap_or(0)),
-        ("started", started),
-        ("skills", skills),
-    ]
-    .into_iter()
-    .find(|(_, figure)| *figure > limit);
-    let dollars = super::settings::dollars;
+    let over = if let Some(mut step_words) = words("steps") {
+        if step_words.len() == 4 && step_words[3] == "partial" {
+            step_words.pop();
+        }
+        let step = match step_words.as_slice() {
+            [_, step, cost] if step != "-" => {
+                Some((step.clone(), super::settings::parse_dollars(cost)?))
+            }
+            [_, _, _] => None,
+            _ => return None,
+        };
+        step.filter(|(_, figure)| *figure > limit)
+            .or_else(|| (skills > limit).then(|| ("skills".to_owned(), skills)))
+    } else {
+        let finished = figure("finished")?;
+        let started = figure("started")??;
+        [
+            ("finished", finished.unwrap_or(0)),
+            ("started", started),
+            ("skills", skills),
+        ]
+        .into_iter()
+        .find(|(_, figure)| *figure > limit)
+        .map(|(which, figure)| (which.to_owned(), figure))
+    };
     let mut kept: Vec<String> = lines
         .iter()
         .filter(|line| !line.starts_with("tripwire "))
         .cloned()
         .collect();
-    kept.push(over.map_or_else(
-        || format!("tripwire {} ok", dollars(limit)),
-        |(which, figure)| {
-            format!(
-                "tripwire {} tripped {which} {}",
-                dollars(limit),
-                dollars(figure)
-            )
-        },
+    kept.push(verdict(
+        over.as_ref()
+            .map(|(which, figure)| (which.as_str(), *figure)),
+        limit,
     ));
     Some(Trip {
         lines: kept,

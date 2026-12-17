@@ -613,6 +613,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
                         "Pending" => Mergeability::Pending,
                         other => panic!("unknown mergeability {other}"),
                     },
+                    stale_base: false,
                     queue: false,
                     merge_base: optional(&change["merge_base"]),
                     comments: comments_from(&change["comments"]),

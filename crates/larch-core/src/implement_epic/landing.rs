@@ -7,6 +7,7 @@ use super::forge::{
     SquashPolicy,
 };
 use super::settings::MergeMethod;
+use super::table::{StepState, project_of};
 use std::collections::BTreeMap;
 
 /// One file of a diff against the target: its added and removed lines.
@@ -419,6 +420,123 @@ pub fn lock_pid(line: &str) -> Option<u32> {
     line.split_whitespace().next()?.parse().ok()
 }
 
+/// Check the PRs and heads an owner gives `land` (`--prs`, `--heads`).
+///
+/// They are given together, one 40-hex head a PR, all PRs in one
+/// project, the row's own PRs when it names any, and a step that is `doing`,
+/// `review` or `agreed`. Only a protocol-2 run takes them.
+///
+/// # Errors
+/// The refusal's reason.
+pub fn check_given(
+    protocol: u8,
+    state: StepState,
+    recorded: &[String],
+    prs: &[String],
+    heads: &[String],
+) -> Result<(), String> {
+    if protocol != 2 {
+        return Err("--prs and --heads need a protocol-2 run; this run is protocol 1".to_owned());
+    }
+    if prs.is_empty() || heads.is_empty() {
+        return Err("--prs and --heads come together".to_owned());
+    }
+    if prs.len() != heads.len() {
+        return Err(format!(
+            "{} PRs but {} heads: give one head a PR",
+            prs.len(),
+            heads.len()
+        ));
+    }
+    if let Some(head) = heads
+        .iter()
+        .find(|head| head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(format!("head `{head}` is not 40 hex"));
+    }
+    let projects: Vec<Option<&str>> = prs.iter().map(|pr| project_of(pr)).collect();
+    if projects.iter().any(Option::is_none) || projects.windows(2).any(|pair| pair[0] != pair[1]) {
+        return Err("the PRs are not all PRs of one project".to_owned());
+    }
+    if !recorded.is_empty() && recorded != prs {
+        return Err(format!(
+            "the step's PRs are {}, not {}",
+            recorded.join(","),
+            prs.join(",")
+        ));
+    }
+    if !matches!(
+        state,
+        StepState::Doing | StepState::Review | StepState::Agreed
+    ) {
+        return Err(format!("the step is {state}, not doing, review or agreed"));
+    }
+    Ok(())
+}
+
+/// The queue directory beside a lock: `<host>_<repo>.tickets`.
+#[must_use]
+pub fn tickets_name(host: &str, repo: &str) -> String {
+    format!("{host}_{}.tickets", repo.replace('/', "_"))
+}
+
+/// A landing's place in a project's queue: the epoch second of its request
+/// and its process.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct Ticket {
+    pub asked: u64,
+    pub pid: u32,
+}
+
+impl Ticket {
+    /// The ticket's file name, `<asked>.<pid>`.
+    #[must_use]
+    pub fn name(self) -> String {
+        format!("{}.{}", self.asked, self.pid)
+    }
+
+    /// The ticket a file name `<asked>.<pid>` names; `None` for any other
+    /// file, such as a ticket still being written.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        let (asked, pid) = name.split_once('.')?;
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        if !digits(asked) || !digits(pid) {
+            return None;
+        }
+        Some(Self {
+            asked: asked.parse().ok()?,
+            pid: pid.parse().ok()?,
+        })
+    }
+}
+
+/// A ticket's line: `<pid>\t<step> of <epic>\t<run dir>\t<step>`.
+#[must_use]
+pub fn ticket_line(pid: u32, step: &str, epic: &str, run: &str) -> String {
+    format!("{pid}\t{step} of {epic}\t{run}\t{step}\n")
+}
+
+/// The `<step> of <epic>` a ticket's line names.
+#[must_use]
+pub fn ticket_holder(line: &str) -> Option<&str> {
+    line.split('\t').nth(1).filter(|holder| !holder.is_empty())
+}
+
+/// The tickets that come before `own`, in queue order: by asking second,
+/// then by process. Two landings that asked in one second asked at once, so
+/// either order is fair.
+#[must_use]
+pub fn ahead(tickets: &[Ticket], own: Ticket) -> Vec<Ticket> {
+    let mut before: Vec<Ticket> = tickets
+        .iter()
+        .copied()
+        .filter(|ticket| *ticket < own)
+        .collect();
+    before.sort_unstable();
+    before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,6 +603,7 @@ mod tests {
             url: "u".into(),
             global_id: None,
             mergeable: Mergeability::Clean,
+            stale_base: false,
             queue: false,
             merge_base: None,
             merge_base_head: None,
@@ -677,6 +796,96 @@ mod tests {
             branch_protection_blocks().why,
             "branch protection blocks the merge"
         );
+    }
+
+    #[test]
+    fn given_prs_and_heads_are_checked() {
+        let pr = |n: u32| format!("acme/widgets#{n}");
+        let head = "a".repeat(40);
+        let ok = |state, recorded: &[String]| {
+            check_given(2, state, recorded, &[pr(1)], std::slice::from_ref(&head))
+        };
+        assert_eq!(ok(StepState::Review, &[]), Ok(()));
+        assert_eq!(ok(StepState::Doing, &[pr(1)]), Ok(()));
+        assert_eq!(ok(StepState::Agreed, &[pr(1)]), Ok(()));
+        assert!(ok(StepState::Todo, &[]).is_err());
+        assert!(ok(StepState::Review, &[pr(2)]).is_err());
+        assert!(
+            check_given(
+                1,
+                StepState::Review,
+                &[],
+                &[pr(1)],
+                std::slice::from_ref(&head)
+            )
+            .is_err()
+        );
+        assert!(check_given(2, StepState::Review, &[], &[pr(1)], &[]).is_err());
+        assert!(check_given(2, StepState::Review, &[], &[pr(1)], &["abc".to_owned()]).is_err());
+        assert!(check_given(2, StepState::Review, &[], &[pr(1)], &["g".repeat(40)]).is_err());
+        assert!(
+            check_given(
+                2,
+                StepState::Review,
+                &[],
+                &[pr(1), "other/repo#2".to_owned()],
+                &[head.clone(), head.clone()]
+            )
+            .is_err()
+        );
+        assert!(
+            check_given(
+                2,
+                StepState::Review,
+                &[],
+                &[pr(1), pr(2)],
+                std::slice::from_ref(&head)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn tickets_order_by_second_then_process() {
+        let own = Ticket {
+            asked: 100,
+            pid: 50,
+        };
+        assert_eq!(own.name(), "100.50");
+        assert_eq!(Ticket::parse("100.50"), Some(own));
+        for name in ["100", ".50", "100.", "100.5x", "tmp.100.50", "+1.2"] {
+            assert_eq!(Ticket::parse(name), None, "{name}");
+        }
+        let tickets = [
+            Ticket { asked: 101, pid: 1 },
+            Ticket {
+                asked: 100,
+                pid: 60,
+            },
+            own,
+            Ticket {
+                asked: 100,
+                pid: 40,
+            },
+            Ticket { asked: 99, pid: 70 },
+        ];
+        assert_eq!(
+            ahead(&tickets, own),
+            [
+                Ticket { asked: 99, pid: 70 },
+                Ticket {
+                    asked: 100,
+                    pid: 40
+                }
+            ]
+        );
+        assert_eq!(
+            tickets_name("github.com", "acme/widgets"),
+            "github.com_acme_widgets.tickets"
+        );
+        let line = ticket_line(50, "s3", "acme/widgets#9", "/runs/r1");
+        assert_eq!(line, "50\ts3 of acme/widgets#9\t/runs/r1\ts3\n");
+        assert_eq!(ticket_holder(&line), Some("s3 of acme/widgets#9"));
     }
 
     #[test]

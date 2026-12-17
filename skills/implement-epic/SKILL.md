@@ -12,7 +12,7 @@ allowed-tools: Bash, Agent, AskUserQuestion, SendMessage
 
 **MANDATORY: READ ENTIRE FILE before composing user-facing prose: `${CLAUDE_PLUGIN_ROOT}/skills/shared/readability-style.md`.**
 
-This skill drives one epic's plan of steps to done: an `[EPIC]` GitHub issue or a GitLab group epic whose children may be cross-repo issues. Each step ends as merged PRs reviewed to agreement by agents other than their author, across a chain of fresh sessions, and a cost tripwire stops the run when any average cost per step passes its limit.
+This skill drives one epic's plan of steps to done: an `[EPIC]` GitHub issue or a GitLab group epic whose children may be cross-repo issues. Each step ends as merged PRs reviewed to agreement by agents other than their author, across a chain of fresh sessions, and a cost tripwire stops the run when any per-step average passes its limit in protocol 1, or any child issue's or work's own cost in protocol 2.
 
 You are the loop driver (section 19 of `${CLAUDE_PLUGIN_ROOT}/docs/implement-epic.md`). You keep your context tiny: you run one helper, read its output and one hand-back per session, and never read a state table, a diff, or a log. Each session is a fresh session agent that works from the epic alone; the epic's blocks are the run's durable state.
 

@@ -290,7 +290,7 @@ pub fn tripped_line(kept: &str, last: &str) -> String {
             format!("tripped\t{limit}\t{which}\t{figure}")
         }
         Some(["tripwire", limit, "ok"]) => {
-            format!("tripped\t{limit}\tunread: its averages are under the limit, as last priced")
+            format!("tripped\t{limit}\tunread: its figures are under the limit, as last priced")
         }
         Some(words) => format!("tripped\t-\tunread: {}", words[1..].join(" ")),
         None => "tripped\t-\tunread: the session's tripwire lines were never kept".to_owned(),
@@ -456,7 +456,7 @@ mod tests {
         );
         assert_eq!(
             tripped_line("\n", "spend 1.00\ntripwire 20.00 ok\n"),
-            "tripped\t20.00\tunread: its averages are under the limit, as last priced"
+            "tripped\t20.00\tunread: its figures are under the limit, as last priced"
         );
         assert!(tripped_line("", "").starts_with("tripped\t-\tunread: "));
         assert_eq!(no_run_line(3), "tripped\t-\tunread: no run of session 3");

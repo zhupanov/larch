@@ -490,6 +490,8 @@ mod prices_tests {
         let world = world(kind, Some(2));
         let dir = transcripts(&world, "claude-haiku-5-5");
         usage_rows(&world, "subscription");
+        // Step s1's own cost, 47.20, is over the default limit (#9354).
+        world.run.write("tripwire", "100.00\n").expect("limit");
         for _ in 0..2 {
             let (written, code) = run_checkpoint(&world, &dir);
             assert_eq!(code, 0, "{written:?}");

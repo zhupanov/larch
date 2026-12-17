@@ -17,7 +17,7 @@ use larch_core::{
     forge::{EpicChildRef, LIST_PAGE_SIZES, smaller_page_size},
     implement_epic::{
         ci::{
-            ChangedFile, Check, CheckState, Conclusion, github_checkout_error,
+            ChangedFile, Check, CheckState, Conclusion, github_action_build, github_checkout_error,
             github_default_infra, github_infra, landed_change, wall_seconds,
         },
         forge::{
@@ -675,8 +675,21 @@ fn job_check_by(workflow: &str, job: &Value, messages: &[String], default_branch
         .iter()
         .position(|step| text(step, "conclusion") == "failure");
     let failed_name = failed.map(|index| text(&steps[index], "name"));
+    // GitHub builds container action images right after `Set up job`, ahead
+    // of every workflow step. Only a `Build ...` step in that leading block
+    // is GitHub's; one after it, checkout included, is a step of the job's own.
+    let lead = steps
+        .iter()
+        .take_while(|step| {
+            let name = text(step, "name");
+            name.trim().eq_ignore_ascii_case("set up job") || github_action_build(&name)
+        })
+        .count();
     let ran_before = failed.is_some_and(|index| {
-        steps[..index].iter().any(|step| {
+        if failed_name.as_deref().is_some_and(github_action_build) {
+            return index >= lead;
+        }
+        steps[..index].iter().skip(lead).any(|step| {
             let name = text(step, "name").to_ascii_lowercase();
             text(step, "conclusion") == "success"
                 && name != "set up job"
@@ -1063,6 +1076,17 @@ impl<'a> GitHubRunForge<'a> {
                 .map(str::to_owned)
         });
         let merge_base_head = merge_base.as_ref().map(|_| head.clone());
+        let mergeable = mergeability(
+            &text(&value, "mergeable_state"),
+            review,
+            open_thread(&extra),
+        );
+        let behind = compare
+            .as_ref()
+            .and_then(|compare| compare.get("behind_by"))
+            .and_then(Value::as_u64)
+            .is_some_and(|by| by > 0);
+        let stale_base = behind && mergeable == Mergeability::Clean;
         Ok((
             ChangeRequest {
                 reference: reference.to_owned(),
@@ -1083,18 +1107,8 @@ impl<'a> GitHubRunForge<'a> {
                     .then(|| text(&value, "merge_commit_sha")),
                 url: text(&value, "html_url"),
                 global_id: None,
-                mergeable: larch_core::implement_epic::forge::with_stale_base(
-                    mergeability(
-                        &text(&value, "mergeable_state"),
-                        review,
-                        open_thread(&extra),
-                    ),
-                    compare
-                        .as_ref()
-                        .and_then(|compare| compare.get("behind_by"))
-                        .and_then(Value::as_u64)
-                        .is_some_and(|behind| behind > 0),
-                ),
+                mergeable: larch_core::implement_epic::forge::with_stale_base(mergeable, behind),
+                stale_base,
                 queue,
                 merge_base,
                 merge_base_head,
