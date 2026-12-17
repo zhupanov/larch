@@ -13,7 +13,6 @@ use larch_core::implement_epic::{
 };
 use std::{
     collections::BTreeMap,
-    env,
     fmt::Write as _,
     fs,
     io::Write as _,
@@ -31,7 +30,7 @@ pub const LOG: &str = "reviewers.log";
 /// probe setting, or a pins file that is missing or broken.
 pub fn reviewers(run: Option<&Path>) -> Verb {
     let run = run.map(Run::open).transpose()?;
-    let lookup = |name: &str| env::var(name).ok();
+    let lookup = |name: &str| super::bindings::env(name);
     let limits = probe_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
     let probes = probe(&pins, &limits)?;
