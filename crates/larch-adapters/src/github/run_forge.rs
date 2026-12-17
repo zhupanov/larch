@@ -26,12 +26,13 @@ use larch_core::{
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
             ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
-            ForgeKind, Gate, Issue, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait,
-            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
-            StartResult, UpdateResult, cached_account,
+            ForgeKind, Gate, Issue, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
+            RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
+        lift::{self, LiftPlace},
         ops::ChildStatus,
         settings::MergeMethod,
         table::{project_of, reference_parts},
@@ -52,6 +53,8 @@ const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 const PAGES: usize = 10;
 /// The most changed files GitHub lists in a comparison.
 const COMPARE_FILES: usize = 300;
+/// The host lifts name GitHub by in their lock and count files.
+const GITHUB_HOST: &str = "github.com";
 /// The most sub-issues a GitHub issue may have.
 pub const SUB_ISSUE_LIMIT: u64 = 100;
 
@@ -2666,6 +2669,30 @@ impl GitHubRunForge<'_> {
         target: ApprovalTarget<'_>,
     ) -> Result<Requirement, Failure> {
         self.requirement(target).await
+    }
+
+    /// GitHub's lift (#9199): one admin merge at the agreed head
+    /// ([`lift::admin_merge`]), under the approvals lock of the repository's
+    /// numeric `id`, so a renamed repository keeps its lock and its counts.
+    /// It changes no repository setting. GitHub merges an admin's PUT
+    /// `pulls/{n}/merge` past the review rules it may bypass and records the
+    /// bypass; `sha` is the agreed head, so a moved head is refused.
+    async fn merge_lifting_approval(
+        &self,
+        request: LiftRequest<'_>,
+    ) -> Result<LiftReport, Failure> {
+        parts(request.change)?;
+        let project = project_of(request.change).unwrap_or_default();
+        let (_, value) = self.repo(project).await?;
+        let project_id = value
+            .get("id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| failure(FailureKind::Other, "the repository has no numeric id"))?;
+        let place = LiftPlace {
+            host: GITHUB_HOST.to_owned(),
+            project_id,
+        };
+        lift::admin_merge(self, &place, &request).await
     }
 
     /// Whether a review is still owed: the PR's review decision.

@@ -364,6 +364,27 @@ mod handback_v2_tests {
         }
     }
 
+    /// #9199 acceptance 12: a hand-back's `approvals bypassed` line joins
+    /// the step's note once, `|` in what it bypassed written as `/`.
+    #[test]
+    fn a_bypassed_approvals_line_joins_the_note() {
+        let kind = ForgeKind::GitHub;
+        let world = world(kind);
+        let line = format!(
+            "approvals|bypassed|ruleset a|b: 1 approving review(s)|https://forge.test/{}",
+            pr(kind, 51)
+        );
+        let text = form(kind, "s4", "agreed", &[("approvals", &line)]);
+        assert_eq!(lines(record(&world, "s4", &text)), ["next agreed"]);
+        let added = "approvals bypassed ruleset a/b: 1 approving review(s)";
+        assert_eq!(row(&world, "s4").note, added);
+        let mut table = world.run.table().expect("table");
+        table.get_mut("s4").expect("s4").note = format!("carried from s3; {added}");
+        world.run.save_table(&table).expect("table");
+        record(&world, "s4", &format!("{text}\n")).expect("again");
+        assert_eq!(row(&world, "s4").note, format!("carried from s3; {added}"));
+    }
+
     /// #9195 acceptance 7: every red after agreement is counted once. The
     /// owner's own landing writes no table, so its red is the hand-back's
     /// `red_after` 1; a red the session agent's landing found is

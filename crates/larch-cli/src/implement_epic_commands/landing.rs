@@ -24,6 +24,7 @@ use larch_core::implement_epic::{
         lock_pid, merge_methods, same_change, settle, ticket_holder, ticket_line, tickets_name,
         wants_approvals,
     },
+    lift,
     ops::{Op, write_heads},
     reviewed::Verdict,
     settings::{MergeMethod, Settings, limits},
@@ -1705,6 +1706,12 @@ pub async fn record_landing(
     }
     if let Ok(step) = table.get_mut(name) {
         write_heads(step, &heads)?;
+        // A lift that bypassed the review rules says so in the note (#9199).
+        if run.protocol()? == 2 {
+            for added in output.lines().filter_map(lift::bypassed_note) {
+                step.note = lift::with_note(&step.note, &added);
+            }
+        }
     }
     run.save_table(&table)?;
     let mut lines = Vec::new();
