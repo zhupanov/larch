@@ -1960,6 +1960,7 @@ mod gitlab_tests {
             Mergeability::Behind,
             "the base moved past the head"
         );
+        assert!(change.stale_base, "behind for a stale base alone");
         let owed = harness
             .run(forge.read_change("group/sub/project!7"))
             .expect("owed");

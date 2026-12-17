@@ -204,6 +204,11 @@ mod landing_v2_tests {
         lines.last().map_or("", String::as_str)
     }
 
+    /// Where `call` first appears in `calls`.
+    fn at(calls: &[String], call: &str) -> Option<usize> {
+        calls.iter().position(|seen| seen == call)
+    }
+
     /// A merge-in the fake forge sees: a push moves the PR to the new head.
     struct MergeIn {
         forge: Arc<FakeRunForge>,
@@ -220,6 +225,10 @@ mod landing_v2_tests {
             _: &'a str,
             _: &'a str,
         ) -> LocalFuture<'a, MergedTarget> {
+            self.forge
+                .state()
+                .calls
+                .push(format!("merge-in {}", self.pr));
             if let MergedTarget::Pushed(head) = &self.result {
                 let mut state = self.forge.state();
                 let item = state.changes.get_mut(&self.pr).expect("pr");
@@ -456,6 +465,44 @@ mod landing_v2_tests {
             landing.log()
         );
         landing.notes_parse();
+    }
+
+    #[test]
+    fn a_semi_linear_need_rebase_is_rebased_and_only_a_stale_base_is_merged_in() {
+        let moved = sha('f');
+        for stale_base in [false, true] {
+            let landing = behind(ForgeKind::GitLab, &moved);
+            let pr = landing.pr("7");
+            landing.change(&moved, 4, &["one", "two"]);
+            let mut state = landing.world.forge.state();
+            // Semi-linear history reads as the merge-commit method.
+            state
+                .settings
+                .get_mut(&landing.project)
+                .expect("settings")
+                .methods = vec![MergeMethod::Merge];
+            state.changes.get_mut(&pr).expect("pr").stale_base = stale_base;
+            state.rebases.insert(
+                pr.clone(),
+                [RebaseResult::Failed("rebase failed".to_owned())].into(),
+            );
+            drop(state);
+            let workspace = MergeIn {
+                forge: landing.world.forge.clone(),
+                pr: pr.clone(),
+                result: MergedTarget::Pushed(moved.clone()),
+            };
+            let lines = landing.land_with(&workspace);
+            assert_eq!(last(&lines), "merged s1", "{lines:?}");
+            let calls = landing.calls();
+            let rebase = at(&calls, &format!("rebase {pr} {}", sha('a')));
+            let merge_in = at(&calls, &format!("merge-in {pr}")).expect("merged in");
+            if stale_base {
+                assert_eq!(rebase, None, "{calls:?}");
+            } else {
+                assert!(rebase.expect("rebased") < merge_in, "{calls:?}");
+            }
+        }
     }
 
     #[test]

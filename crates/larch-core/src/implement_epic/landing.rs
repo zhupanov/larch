@@ -603,6 +603,7 @@ mod tests {
             url: "u".into(),
             global_id: None,
             mergeable: Mergeability::Clean,
+            stale_base: false,
             queue: false,
             merge_base: None,
             merge_base_head: None,

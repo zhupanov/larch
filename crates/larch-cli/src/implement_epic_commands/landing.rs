@@ -1051,15 +1051,11 @@ impl Lander<'_> {
         change: &ChangeRequest,
     ) -> Result<Next, String> {
         let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
-        let repo = self
-            .forge
-            .settings(&project)
-            .await
-            .map_err(|error| error.to_string())?;
-        // Only a merge-commit project has a stale base; another is behind
-        // because GitLab needs a rebase.
-        let stale = repo.methods == [MergeMethod::Merge];
-        match bring_up(self.forge.kind(), self.step.keeps_commits(), stale) {
+        match bring_up(
+            self.forge.kind(),
+            self.step.keeps_commits(),
+            change.stale_base,
+        ) {
             BringUp::UpdateBranch => {
                 self.bring_base_in(attempt, &change.base, &change.branch)
                     .await
