@@ -377,6 +377,175 @@ pub struct Approvals {
     pub approved: Option<bool>,
 }
 
+/// One thing that owes a PR an approval on its base branch: an item of a
+/// `lift` line (#9197).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Owed {
+    /// A GitLab project approval rule: `rule <name> (<n>)`.
+    Rule { name: String, required: u32 },
+    /// Code owners on the base branch: `code owners on <branch>`.
+    CodeOwners { branch: String },
+    /// GitLab's legacy `approvals_before_merge`: `approvals before merge (<n>)`.
+    ApprovalsBeforeMerge(u32),
+    /// A GitLab MR's own rule: `MR rule <name> (<n>)`.
+    MrRule { name: String, required: u32 },
+    /// GitHub classic protection's reviews:
+    /// `protection on <branch>: <n> approving review(s)`.
+    Protection {
+        branch: String,
+        reviews: u32,
+        last_push: bool,
+    },
+    /// A GitHub ruleset's reviews: `ruleset <name>: <n> approving review(s)`.
+    RulesetReviews { name: String, reviews: u32 },
+    /// A GitHub ruleset's code owners: `ruleset <name>: code owners`.
+    RulesetCodeOwners { name: String },
+}
+
+impl fmt::Display for Owed {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rule { name, required } => write!(formatter, "rule {name} ({required})"),
+            Self::CodeOwners { branch } => write!(formatter, "code owners on {branch}"),
+            Self::ApprovalsBeforeMerge(required) => {
+                write!(formatter, "approvals before merge ({required})")
+            }
+            Self::MrRule { name, required } => write!(formatter, "MR rule {name} ({required})"),
+            Self::Protection {
+                branch,
+                reviews,
+                last_push,
+            } => {
+                write!(
+                    formatter,
+                    "protection on {branch}: {reviews} approving review(s)"
+                )?;
+                if *last_push {
+                    formatter.write_str(", last push approval")?;
+                }
+                Ok(())
+            }
+            Self::RulesetReviews { name, reviews } => {
+                write!(formatter, "ruleset {name}: {reviews} approving review(s)")
+            }
+            Self::RulesetCodeOwners { name } => write!(formatter, "ruleset {name}: code owners"),
+        }
+    }
+}
+
+/// Why a PR must wait for a person: the reason of a `kept` line (#9197).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Kept {
+    /// The base branch's `.larch-keep-approvals`, with its reason.
+    KeepFile(String),
+    /// The PR is merged or closed.
+    NotOpen,
+    /// The PR is not marked ready.
+    Draft,
+    /// The PR's head is not the one asked about; the head it has.
+    HeadMoved(String),
+    Conflict,
+    /// The PR is behind where its base branch requires it up to date.
+    Behind,
+    /// The run's GitLab account is below the Maintain tier.
+    BelowMaintain(u32),
+    /// A GitLab security policy's MR rule is still owed: its name and type.
+    SecurityPolicy {
+        name: String,
+        kind: String,
+    },
+    HiddenGroups(String),
+    HiddenGroupsMr(String),
+    WildcardCodeOwners(String),
+    GroupCodeOwners(String),
+    MergeTrains,
+    MergeQueue,
+    /// The run's GitHub account can't bypass what the lift needs.
+    NoBypass(String),
+    ChangesRequested,
+    /// GitLab's unresolved threads.
+    UnresolvedThreads,
+    /// GitHub's unresolved conversations.
+    UnresolvedConversations,
+    /// GitLab's required pipeline, not succeeded: its status.
+    RequiredPipeline(String),
+    /// A GitHub required check at the head: its name and state.
+    RequiredCheck {
+        name: String,
+        state: String,
+    },
+    /// A read that failed its tries, or answered nothing usable.
+    Unreadable(String),
+}
+
+impl fmt::Display for Kept {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeepFile(reason) => write!(formatter, ".larch-keep-approvals: {reason}"),
+            Self::NotOpen => formatter.write_str("not open"),
+            Self::Draft => formatter.write_str("not ready"),
+            Self::HeadMoved(head) => write!(formatter, "head moved to {head}"),
+            Self::Conflict => formatter.write_str("conflict"),
+            Self::Behind => formatter.write_str("behind its base"),
+            Self::BelowMaintain(access) => {
+                write!(formatter, "below the Maintain tier (access {access})")
+            }
+            Self::SecurityPolicy { name, kind } => {
+                write!(formatter, "a security policy's rule: {name} ({kind})")
+            }
+            Self::HiddenGroups(name) => write!(formatter, "hidden groups in rule {name}"),
+            Self::HiddenGroupsMr(name) => write!(formatter, "hidden groups in MR rule {name}"),
+            Self::WildcardCodeOwners(name) => {
+                write!(formatter, "code owners on a wildcard protection: {name}")
+            }
+            Self::GroupCodeOwners(name) => write!(
+                formatter,
+                "code owners on a protection inherited from the group: {name}"
+            ),
+            Self::MergeTrains => formatter.write_str("merge trains"),
+            Self::MergeQueue => formatter.write_str("merge queue required"),
+            Self::NoBypass(why) => write!(formatter, "no bypass right: {why}"),
+            Self::ChangesRequested => formatter.write_str("changes requested"),
+            Self::UnresolvedThreads => formatter.write_str("unresolved threads"),
+            Self::UnresolvedConversations => formatter.write_str("unresolved conversations"),
+            Self::RequiredPipeline(status) => write!(formatter, "required pipeline {status}"),
+            Self::RequiredCheck { name, state } => {
+                write!(formatter, "required check {name} {state}")
+            }
+            Self::Unreadable(which) => write!(formatter, "unreadable: {which}"),
+        }
+    }
+}
+
+/// What a PR, or a branch with no PR yet, owes before it may merge (#9197):
+/// nothing; an approval alone, with what owes it; or a person's wait.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Requirement {
+    None,
+    /// An approval is the single thing left: what owes it, never empty.
+    Lift(Vec<Owed>),
+    Kept(Kept),
+}
+
+impl fmt::Display for Requirement {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => formatter.write_str("none"),
+            Self::Lift(owed) => {
+                formatter.write_str("lift ")?;
+                for (index, item) in owed.iter().enumerate() {
+                    if index > 0 {
+                        formatter.write_str("; ")?;
+                    }
+                    write!(formatter, "{item}")?;
+                }
+                Ok(())
+            }
+            Self::Kept(why) => write!(formatter, "kept {why}"),
+        }
+    }
+}
+
 /// Where a change's branch lives: its source project's clone URL (the fork,
 /// for a fork PR) and that project's default branch.
 #[derive(Clone, Debug, Eq, PartialEq)]
