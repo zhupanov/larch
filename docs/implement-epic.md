@@ -1122,10 +1122,11 @@ larch implement-epic land --check --run <dir> --step <step> --prs <PR>,... --hea
 Under protocol 2, `land --check` runs every check the landing makes on each PR at its agreed head, stale base included, and merges nothing. It writes nothing, takes no lock, marks no PR ready, and changes no PR's squash setting. It prints one line a PR, in order:
 
 - `mergeable - <PR URL>`: nothing is owed, and the landing would merge it.
-- `approval <why> <PR URL>`: an approval is all that is owed, and the requirement is `lift`. `<why>` is `<n> approval(s) left` or `not approved` on GitLab, and `review required` on GitHub.
+- `merged - <PR URL>`: the PR is already merged, as in a partly landed stacked step; the landing takes it as done and goes on to the next PR.
+- `approval <why> <PR URL>`: an approval is all that is owed, the requirement is `lift`, and the landing's CI gate and merge method checks pass; when one of them fails, its line is printed instead. `<why>` is `<n> approval(s) left` or `not approved` on GitLab, and `review required` on GitHub.
 - Otherwise, the line the landing would act on: `review-required <why> <PR URL>` (a thread, a request for changes, or a `kept` requirement, with its `kept` reason as `<why>`), `blocked pipeline <status> <PR URL>`, `blocked stale_base <PR URL>`, or `blocked <merge status> <PR URL>`, such as `blocked draft` for a PR not yet marked ready, which it leaves as it is.
 
-A `review-required` line is never liftable. A PR that keeps its commits is checked as the landing would merge it: a project or PR that would squash anyway is refused, as the landing refuses it. Under protocol 1, `--check` is refused with exit 1, and `land` takes and prints exactly what it did in version 58.
+On GitHub, a merge status still being worked out after green CI is read again within the landing's merge-status wait, as the landing does, and the check acts on what it settles to; only a status still unsettled at the end gives `review-required branch protection blocks the merge`. A `review-required` line is never liftable. A PR that keeps its commits is checked as the landing would merge it: a project or PR that would squash anyway is refused, as the landing refuses it. Under protocol 1, `--check` is refused with exit 1, and `land` takes and prints exactly what it did in version 58.
 
 ## Decisions on the open questions
 

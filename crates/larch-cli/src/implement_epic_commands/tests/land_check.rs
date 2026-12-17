@@ -12,7 +12,10 @@ mod land_check_tests {
     use larch_core::implement_epic::{
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
         ci::Conclusion,
-        forge::{AccessTier, ForgeKind, Mergeability, Review, ReviewKind, RunForge as _},
+        forge::{
+            AccessTier, ChangeState, ForgeKind, Mergeability, Review, ReviewKind, RunForge as _,
+            SquashPolicy,
+        },
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{FakeApprovalBranch, FakePipeline, run_account};
@@ -248,6 +251,97 @@ mod land_check_tests {
             assert_eq!(
                 checked(&world, &pr),
                 [format!("blocked pipeline failed {}", url(&world, &pr))],
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// `pr` owing an approval that may be lifted.
+    fn owe_approval(world: &World, kind: ForgeKind, pr: &str) {
+        world.forge.state().owed.insert(pr.to_owned(), true);
+        let mut review = Review::new(ReviewKind::Approval, "notapproved");
+        if kind == ForgeKind::GitLab {
+            review.approvals_left = Some(1);
+        }
+        set(world, pr, Mergeability::ReviewRequired(review), false);
+    }
+
+    #[test]
+    fn an_owed_approval_with_red_ci_is_the_pipeline_line() {
+        for kind in KINDS {
+            let (world, pr) = agreed(kind);
+            owe_approval(&world, kind, &pr);
+            world.forge.script_checks(
+                names(kind).lib,
+                &head(),
+                vec![vec![check("test", Conclusion::Failure)]],
+            );
+            assert_eq!(
+                checked(&world, &pr),
+                [format!("blocked pipeline failed {}", url(&world, &pr))],
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_owed_approval_on_a_kept_commit_step_the_project_would_squash_is_refused() {
+        let kind = ForgeKind::GitLab;
+        let (world, pr) = agreed(kind);
+        owe_approval(&world, kind, &pr);
+        let mut table = world.run.table().expect("table");
+        table.get_mut("s1").expect("s1").note = "commits kept".to_owned();
+        world.run.save_table(&table).expect("save");
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(names(kind).lib)
+            .expect("settings")
+            .squash = SquashPolicy::Always;
+        assert_eq!(
+            checked(&world, &pr),
+            [format!(
+                "blocked {pr}: its project squashes every merge (squash_option always), so its commits can't be kept: not merged {}",
+                url(&world, &pr)
+            )]
+        );
+    }
+
+    #[test]
+    fn github_settles_its_merge_status_after_ci_as_the_landing_does() {
+        let (world, pr) = agreed(ForgeKind::GitHub);
+        world.forge.state().statuses.insert(
+            pr.clone(),
+            [(Mergeability::Pending, false), (Mergeability::Clean, false)].into(),
+        );
+        assert_eq!(
+            checked(&world, &pr),
+            [format!("mergeable - {}", url(&world, &pr))]
+        );
+        world
+            .forge
+            .state()
+            .statuses
+            .insert(pr.clone(), [(Mergeability::Pending, false)].into());
+        set(&world, &pr, Mergeability::Pending, false);
+        assert_eq!(
+            checked(&world, &pr),
+            [format!(
+                "review-required branch protection blocks the merge {}",
+                url(&world, &pr)
+            )]
+        );
+    }
+
+    #[test]
+    fn a_merged_pr_is_a_merged_line() {
+        for kind in KINDS {
+            let (world, pr) = agreed(kind);
+            world.forge.state().changes.get_mut(&pr).expect("pr").state = ChangeState::Merged;
+            assert_eq!(
+                checked(&world, &pr),
+                [format!("merged - {}", url(&world, &pr))],
                 "{kind:?}"
             );
         }

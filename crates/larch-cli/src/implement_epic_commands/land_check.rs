@@ -3,10 +3,16 @@
 //!
 //! It writes nothing, takes no lock, marks no PR ready, and changes no PR's
 //! squash setting. Each PR gets one line, in order: `mergeable - <URL>`,
-//! `approval <why> <URL>` when an approval that may be lifted is all that is
-//! owed, or the line the landing would act on.
+//! `merged - <URL>` for a PR already merged, `approval <why> <URL>` when an
+//! approval that may be lifted is all that is owed, or the line the landing
+//! would act on.
 
-use super::{Run, binding::Pace, landing::settle_change, reviewing};
+use super::{
+    Run,
+    binding::Pace,
+    landing::{settle_change, settled_mergeability},
+    reviewing,
+};
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
@@ -108,7 +114,8 @@ struct Checker<'a> {
 
 impl Checker<'_> {
     /// The PR as the landing reads it: on GitLab its merge status settled,
-    /// an approval still owed at the end of the wait standing as owed.
+    /// an approval still owed at the end of the wait standing as owed. On
+    /// GitHub the status is settled after CI, as the landing does.
     async fn read(&self, pr: &str) -> Result<ChangeRequest, String> {
         if self.forge.kind() != ForgeKind::GitLab {
             return self
@@ -124,42 +131,61 @@ impl Checker<'_> {
         Ok(change)
     }
 
-    async fn check(&self, pr: &str, agreed: &str, change: ChangeRequest) -> Result<String, String> {
-        let url = change.url.clone();
-        let blocked = |why: &str| format!("blocked {why} {url}");
-        match change.state {
-            ChangeState::Merged => return Ok(blocked("merged")),
-            ChangeState::Closed => return Ok(blocked("closed")),
-            ChangeState::Open => {}
-        }
-        let head = if change.head == agreed {
-            agreed.to_owned()
-        } else if self.same(pr, agreed, &change.head).await {
-            change.head.clone()
-        } else {
-            return Ok(blocked("head-moved"));
-        };
-        if change.draft {
-            return Ok(blocked("draft"));
-        }
-        match &change.mergeable {
-            Mergeability::ReviewRequired(review) => Ok(self.review(pr, &head, review, &url).await),
-            Mergeability::Conflict => Ok(blocked("conflict")),
-            Mergeability::Behind if !change.queue && change.stale_base => Ok(blocked("stale_base")),
-            Mergeability::Behind if !change.queue => Ok(blocked("behind")),
-            mergeable => {
-                if let Some(line) = self.ci(pr, &head, &url).await? {
-                    return Ok(line);
-                }
-                if *mergeable == Mergeability::Pending && self.forge.kind() == ForgeKind::GitHub {
-                    let review =
-                        Review::new(ReviewKind::Other, "branch protection blocks the merge");
-                    return Ok(self.review(pr, &head, &review, &url).await);
-                }
-                Ok(self
-                    .methods(pr, &change)
-                    .map_or_else(|why| blocked(&why), |()| format!("mergeable - {url}")))
+    async fn check(
+        &self,
+        pr: &str,
+        agreed: &str,
+        mut change: ChangeRequest,
+    ) -> Result<String, String> {
+        loop {
+            let url = change.url.clone();
+            let blocked = |why: &str| format!("blocked {why} {url}");
+            match change.state {
+                // The landing takes a merged PR as done and goes on.
+                ChangeState::Merged => return Ok(format!("merged - {url}")),
+                ChangeState::Closed => return Ok(blocked("closed")),
+                ChangeState::Open => {}
             }
+            let head = if change.head == agreed {
+                agreed.to_owned()
+            } else if self.same(pr, agreed, &change.head).await {
+                change.head.clone()
+            } else {
+                return Ok(blocked("head-moved"));
+            };
+            if change.draft {
+                return Ok(blocked("draft"));
+            }
+            return match &change.mergeable {
+                Mergeability::ReviewRequired(review) => {
+                    self.review(pr, &head, review, &change).await
+                }
+                Mergeability::Conflict => Ok(blocked("conflict")),
+                Mergeability::Behind if !change.queue && change.stale_base => {
+                    Ok(blocked("stale_base"))
+                }
+                Mergeability::Behind if !change.queue => Ok(blocked("behind")),
+                mergeable => {
+                    if let Some(line) = self.ci(pr, &head, &url).await? {
+                        return Ok(line);
+                    }
+                    let pending = *mergeable == Mergeability::Pending;
+                    if pending && self.forge.kind() == ForgeKind::GitHub {
+                        // As the landing does: CI is green, so wait for the
+                        // status to settle and act on what it settles to.
+                        change = settled_mergeability(self.forge, self.pace, pr).await?;
+                        if change.mergeable != Mergeability::Pending {
+                            continue;
+                        }
+                        let review =
+                            Review::new(ReviewKind::Other, "branch protection blocks the merge");
+                        return self.review(pr, &head, &review, &change).await;
+                    }
+                    Ok(self
+                        .methods(pr, &change)
+                        .map_or_else(|why| blocked(&why), |()| format!("mergeable - {url}")))
+                }
+            };
         }
     }
 
@@ -183,16 +209,30 @@ impl Checker<'_> {
         )
     }
 
-    /// A review the forge wants: `approval` only when it owes an approval
-    /// and the requirement is `lift`; else the `review-required` line, a
-    /// `kept` requirement's reason first.
-    async fn review(&self, pr: &str, head: &str, review: &Review, url: &str) -> String {
+    /// A review the forge wants: `approval` only when it owes an approval,
+    /// the requirement is `lift`, and the landing's CI gate and merge method
+    /// pass (else their line); else the `review-required` line, a `kept`
+    /// requirement's reason first.
+    async fn review(
+        &self,
+        pr: &str,
+        head: &str,
+        review: &Review,
+        change: &ChangeRequest,
+    ) -> Result<String, String> {
+        let url = &change.url;
         let requirement = self
             .forge
             .approval_requirement(ApprovalTarget::Change { change: pr, head })
             .await;
-        match requirement {
+        Ok(match requirement {
             Ok(Requirement::Lift(_)) if review.kind == ReviewKind::Approval => {
+                if let Some(line) = self.ci(pr, head, url).await? {
+                    return Ok(line);
+                }
+                if let Err(why) = self.methods(pr, change) {
+                    return Ok(format!("blocked {why} {url}"));
+                }
                 let why = match (self.forge.kind(), review.approvals_left) {
                     (ForgeKind::GitHub, _) => "review required".to_owned(),
                     (ForgeKind::GitLab, Some(left)) => format!("{left} approval(s) left"),
@@ -202,7 +242,7 @@ impl Checker<'_> {
             }
             Ok(Requirement::Kept(why)) => format!("review-required {why} {url}"),
             _ => format!("review-required {} {url}", review.why),
-        }
+        })
     }
 
     /// The gating CI at `head`, read once: `Some` is the line that ends the
