@@ -689,3 +689,16 @@ fn an_earlier_run_s_leftover_lifts_nothing() {
         )]
     );
 }
+
+#[test]
+fn other_mrs_merged_while_lifted_are_listed() {
+    let world = world();
+    world.project(|project| {
+        project.merged_at.insert(16, 1_800_000_000);
+        project.merged_at.insert(17, 1_700_000_000);
+    });
+    let report = world.lift();
+    assert_eq!(report.landing.as_deref(), Some("merged"));
+    assert!(lines(&report).contains(&"merged in the window\t!16".to_owned()), "{report:?}");
+    assert!(world.notes(PR)[1].contains("Merged while the settings were lifted: !16."));
+}

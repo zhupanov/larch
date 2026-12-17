@@ -167,6 +167,8 @@ struct Lifting<'r, 'a> {
     noted: bool,
     /// Every paused MR's note was posted this window.
     paused_list: Vec<u64>,
+    /// Other MRs GitLab merged while the settings were lifted.
+    merged_window: Vec<u64>,
 }
 
 impl Lifting<'_, '_> {
@@ -357,6 +359,20 @@ impl Lifting<'_, '_> {
         }
     }
 
+    /// List the other MRs GitLab merged while the settings were lifted.
+    async fn merged_in_window(&mut self) {
+        let (Some(from), Some(to)) = (self.state.window_opened, self.state.window_closed) else {
+            return;
+        };
+        if let Ok(merged) = self.run.lift.merged_between(&self.change, from, to).await {
+            let merged: Vec<u64> = merged.into_iter().filter(|iid| *iid != self.iid).collect();
+            if !merged.is_empty() {
+                self.merged_window.clone_from(&merged);
+                self.lines.push(ReportLine::MergedInWindow(merged));
+            }
+        }
+    }
+
     /// Set each paused MR's auto-merge again, once every setting is settled.
     async fn restore_paused(&mut self) {
         let lift = self.run.lift;
@@ -436,6 +452,7 @@ impl Lifting<'_, '_> {
             if self.state.window_opened.is_some() && self.state.window_closed.is_none() {
                 self.state.window_closed = Some(self.run.clock.now());
             }
+            self.merged_in_window().await;
             self.restore_paused().await;
         }
         let _ = self.save();
@@ -482,13 +499,25 @@ impl Lifting<'_, '_> {
         if !left.is_empty() {
             let _ = writeln!(note, "Left lifted on this merged MR: {}.", left.join(", "));
         }
-        if !self.paused_list.is_empty() {
-            let list: Vec<String> = self
-                .paused_list
-                .iter()
+        let named = |list: &[u64]| {
+            list.iter()
                 .map(|iid| format!("!{iid}"))
-                .collect();
-            let _ = writeln!(note, "Auto-merge paused meanwhile: {}.", list.join(", "));
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !self.paused_list.is_empty() {
+            let _ = writeln!(
+                note,
+                "Auto-merge paused meanwhile: {}.",
+                named(&self.paused_list)
+            );
+        }
+        if !self.merged_window.is_empty() {
+            let _ = writeln!(
+                note,
+                "Merged while the settings were lifted: {}.",
+                named(&self.merged_window)
+            );
         }
         note
     }
@@ -727,6 +756,7 @@ async fn start<'r, 'a>(
         lines: Vec::new(),
         noted: false,
         paused_list: Vec::new(),
+        merged_window: Vec::new(),
     })
 }
 
@@ -854,6 +884,7 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         lines: Vec::new(),
         noted: false,
         paused_list: Vec::new(),
+        merged_window: Vec::new(),
     };
     let left = lifting.restore().await;
     let word = if left {

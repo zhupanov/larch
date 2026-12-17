@@ -4,8 +4,11 @@
 //! 403 are denied, 405 and 406 rejected, anything else unclear.
 
 use super::{GitLabRunForge, failure, issue_parts, other};
-use larch_core::implement_epic::forge::{
-    ApprovalLift, ApprovalSetting, AutoMerge, ChangeState, Failure, FailureKind, RunFuture,
+use larch_core::implement_epic::{
+    forge::{
+        ApprovalLift, ApprovalSetting, AutoMerge, ChangeState, Failure, FailureKind, RunFuture,
+    },
+    parse_utc,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -89,6 +92,20 @@ pub fn auto_merge_row(row: &Value) -> Option<AutoMerge> {
         should_remove_source_branch: flag(row, "should_remove_source_branch"),
         force_remove_source_branch: flag(row, "force_remove_source_branch"),
     })
+}
+
+/// The iids of `rows` merged from `from` to `to`, Unix seconds, `own` left
+/// out.
+#[must_use]
+pub fn merged_in(rows: &[Value], own: u64, from: u64, to: u64) -> Vec<u64> {
+    rows.iter()
+        .filter_map(|row| {
+            let iid = row.get("iid")?.as_u64()?;
+            let at = parse_utc(row.get("merged_at")?.as_str()?)?;
+            let at = u64::try_from(at).ok()?;
+            (iid != own && (from..=to).contains(&at)).then_some(iid)
+        })
+        .collect()
 }
 
 impl GitLabRunForge<'_> {
@@ -289,6 +306,30 @@ impl GitLabRunForge<'_> {
             .collect())
     }
 
+    async fn lift_merged_between(
+        &self,
+        change: &str,
+        from: u64,
+        to: u64,
+    ) -> Result<Vec<u64>, Failure> {
+        let (path, own) = issue_parts(change)?;
+        let after = i64::try_from(from)
+            .ok()
+            .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+            .ok_or_else(|| other("the window's start is no time"))?
+            .to_string();
+        let rows: Vec<Value> = self
+            .client
+            .get_paged(
+                &["projects", path.as_str(), "merge_requests"],
+                &[("state", "merged"), ("updated_after", after.as_str())],
+                self.cancellation,
+            )
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(merged_in(&rows, own, from, to))
+    }
+
     async fn lift_read_mr(&self, change: &str, iid: u64) -> Result<Value, Failure> {
         let (path, _) = issue_parts(change)?;
         let iid = iid.to_string();
@@ -385,6 +426,15 @@ impl ApprovalLift for GitLabRunForge<'_> {
     fn save_title<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()> {
         Box::pin(self.lift_save_title(change, iid))
     }
+
+    fn merged_between<'a>(
+        &'a self,
+        change: &'a str,
+        from: u64,
+        to: u64,
+    ) -> RunFuture<'a, Vec<u64>> {
+        Box::pin(self.lift_merged_between(change, from, to))
+    }
 }
 
 #[cfg(test)]
@@ -413,6 +463,19 @@ mod tests {
         );
         assert!(mr.squash && !mr.should_remove_source_branch && mr.force_remove_source_branch);
         assert_eq!(auto_merge_row(&json!({"iid": 13, "state": "?"})), None);
+    }
+
+    #[test]
+    fn merged_in_lists_other_mrs_merged_in_the_window() {
+        let rows = json!([
+            {"iid": 12, "merged_at": "2027-01-15T08:00:05Z"},
+            {"iid": 16, "merged_at": "2027-01-15T08:00:05Z"},
+            {"iid": 17, "merged_at": "2027-01-15T09:00:00Z"},
+            {"iid": 18}
+        ]);
+        let from = 1_800_000_000;
+        let rows = rows.as_array().expect("rows");
+        assert_eq!(merged_in(rows, 12, from, from + 30), vec![16]);
     }
 
     #[test]

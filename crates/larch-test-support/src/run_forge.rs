@@ -181,6 +181,8 @@ pub struct FakeLiftProject {
     /// A cancel's scripted answer by iid: whether GitLab applied it, and the
     /// failure it answered.
     pub cancel_answers: BTreeMap<u64, (bool, Failure)>,
+    /// When other MRs merged, Unix seconds, by iid.
+    pub merged_at: BTreeMap<u64, u64>,
 }
 
 /// A change's own approval facts (#9197). Its state, head, merge status
@@ -2162,6 +2164,23 @@ impl ApprovalLift for FakeRunForge {
             let owed = Self::live_owed(&state, &target);
             state.owed.insert(target, owed);
             state.calls.push(format!("save title !{iid}"));
+        }))
+    }
+
+    fn merged_between<'a>(
+        &'a self,
+        change: &'a str,
+        from: u64,
+        to: u64,
+    ) -> RunFuture<'a, Vec<u64>> {
+        boxed(self.check("merged_between").and_then(|()| {
+            let mut state = self.state();
+            Ok(Self::lift_project(&mut state, change)?
+                .merged_at
+                .iter()
+                .filter(|(_, at)| (from..=to).contains(*at))
+                .map(|(iid, _)| *iid)
+                .collect())
         }))
     }
 }

@@ -662,6 +662,10 @@ pub trait ApprovalLift: Send + Sync {
     /// Save an MR's own title unchanged, which posts no note, so GitLab
     /// computes its merge status again.
     fn save_title<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()>;
+    /// The iids of the project's MRs merged from `from` to `to`, Unix
+    /// seconds, the change itself left out.
+    fn merged_between<'a>(&'a self, change: &'a str, from: u64, to: u64)
+    -> RunFuture<'a, Vec<u64>>;
 }
 
 /// Where a change's branch lives: its source project's clone URL (the fork,

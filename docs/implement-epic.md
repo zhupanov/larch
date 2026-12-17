@@ -1172,7 +1172,7 @@ auto-merge unresolved\t!<iid>: <why>
 
 `left lifted` and `auto-merge unresolved` mean the restore did not finish: the state file and the lock are kept. `differs` means a setting was restored but its other fields changed meanwhile.
 
-Every note says only what the operator may show anyone who can read the project. The first note starts with `<!-- larch:approval-lift <kind> <ref> <PR> <head> -->` and ``larch merges this PR without its approval, at `<head>`, authorized by <text>.``, where `<kind>` is `section`, `answer` or `grant`. It then names each setting and the value it is lifted to, and never carries the operator's own words. The second note says how long the settings were lifted, what was left lifted on the merged MR, and which MRs were paused.
+Every note says only what the operator may show anyone who can read the project. The first note starts with `<!-- larch:approval-lift <kind> <ref> <PR> <head> -->` and ``larch merges this PR without its approval, at `<head>`, authorized by <text>.``, where `<kind>` is `section`, `answer` or `grant`. It then names each setting and the value it is lifted to, and never carries the operator's own words. The second note says how long the settings were lifted, what was left lifted on the merged MR, which MRs were paused, and which merged in the window.
 
 ```text
 larch implement-epic approvals restore [--state <file>]...
