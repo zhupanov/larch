@@ -2112,4 +2112,306 @@ mod github_run_forge_tests {
             "not one object"
         );
     }
+
+    const APPROVAL_HEAD: &str = "1111111111111111111111111111111111111111";
+
+    /// The PR `o/r#7` at [`APPROVAL_HEAD`] on `base`, owing a review, with
+    /// no open thread: its REST and GraphQL answers.
+    fn approval_pull(base: &str) -> Vec<(&'static str, &'static str, u16, Value)> {
+        let graphql = json!({"data": {"repository": {"pullRequest": {
+            "reviewDecision": "REVIEW_REQUIRED", "isMergeQueueEnabled": false,
+            "reviewThreads": {"pageInfo": {"hasNextPage": false}, "nodes": [{"isResolved": true}]}
+        }}}});
+        vec![
+            (
+                "GET",
+                "/repos/o/r/pulls/7",
+                200,
+                json!({
+                    "state": "open", "merged": false, "draft": false, "html_url": "u",
+                    "head": {"sha": APPROVAL_HEAD, "ref": "b", "repo": null},
+                    "base": {"ref": base}, "mergeable_state": "blocked"
+                }),
+            ),
+            ("POST", "/graphql", 200, graphql.clone()),
+            ("POST", "/graphql", 200, graphql.clone()),
+            ("POST", "/graphql", 200, graphql),
+            ("GET", "/user", 200, json!({"id": 5, "login": "run-bot"})),
+            (
+                "GET",
+                "/repos/o/r/collaborators/run-bot/permission",
+                200,
+                json!({"permission": "admin", "role_name": "admin"}),
+            ),
+        ]
+    }
+
+    /// A tree with no keep file, at `tree`.
+    fn no_keep(tree: &'static str) -> (&'static str, &'static str, u16, Value) {
+        (
+            "GET",
+            tree,
+            200,
+            json!({"sha": "t", "tree": [{"path": "README.md", "type": "blob", "sha": "r"}]}),
+        )
+    }
+
+    fn not_protected(route: &'static str) -> (&'static str, &'static str, u16, Value) {
+        (
+            "GET",
+            route,
+            404,
+            json!({"message": "Branch not protected"}),
+        )
+    }
+
+    /// A ruleset's own answer: its name and whether the user may bypass it.
+    fn ruleset_answer(route: &'static str, name: &str) -> (&'static str, &'static str, u16, Value) {
+        (
+            "GET",
+            route,
+            200,
+            json!({"id": 5, "name": name, "current_user_can_bypass": "always"}),
+        )
+    }
+
+    async fn requirement_of(
+        answers: Vec<(&'static str, &'static str, u16, Value)>,
+    ) -> (String, Vec<String>) {
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(answers);
+        let mut forge = GitHubRunForge::new(&service, &cancellation);
+        forge.read_poll = Duration::ZERO;
+        let target = ApprovalTarget::Change {
+            change: "o/r#7",
+            head: APPROVAL_HEAD,
+        };
+        let requirement = forge.approval_requirement(target).await.expect("read");
+        let log = log.lock().expect("log").clone();
+        (requirement.to_string(), log)
+    }
+
+    #[test]
+    fn a_stacked_pr_reads_its_own_base_branch() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(stacked_reads());
+    }
+
+    async fn stacked_reads() {
+        // `main` is protected with a review; the PR's base `feat` has no rule.
+        let mut answers = approval_pull("feat");
+        answers.extend([
+            no_keep("/repos/o/r/git/trees/feat"),
+            not_protected("/repos/o/r/branches/feat/protection"),
+            ("GET", "/repos/o/r/rules/branches/feat", 200, json!([])),
+            (
+                "GET",
+                "/repos/o/r/branches/main/protection",
+                200,
+                json!({
+                    "enforce_admins": {"enabled": false},
+                    "required_pull_request_reviews": {"required_approving_review_count": 1}
+                }),
+            ),
+        ]);
+        // The review decision is of `feat`'s rules: none owed there.
+        for answer in answers.iter_mut().filter(|answer| answer.1 == "/graphql") {
+            answer.3 = json!({"data": {"repository": {"pullRequest": {"reviewDecision": null,
+                "isMergeQueueEnabled": false,
+                "reviewThreads": {"pageInfo": {"hasNextPage": false}, "nodes": []}}}}});
+        }
+        let (line, log) = requirement_of(answers).await;
+        assert_eq!(line, "none");
+        assert!(
+            !log.iter().any(|line| line.contains("/branches/main/")),
+            "the default branch's rules are never read: {log:?}"
+        );
+        // A ruleset over every branch applies to `feat` too.
+        let mut answers = approval_pull("feat");
+        answers.extend([
+            no_keep("/repos/o/r/git/trees/feat"),
+            not_protected("/repos/o/r/branches/feat/protection"),
+            (
+                "GET",
+                "/repos/o/r/rules/branches/feat",
+                200,
+                json!([{
+                    "type": "pull_request", "ruleset_id": 5,
+                    "parameters": {"required_approving_review_count": 1}
+                }]),
+            ),
+            ruleset_answer("/repos/o/r/rulesets/5", "all"),
+        ]);
+        let (line, _) = requirement_of(answers).await;
+        assert_eq!(line, "lift ruleset all: 1 approving review(s)");
+    }
+
+    #[test]
+    fn a_required_merge_queue_keeps_the_pr() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(queue_reads());
+    }
+
+    async fn queue_reads() {
+        let mut answers = approval_pull("main");
+        answers.extend([
+            no_keep("/repos/o/r/git/trees/main"),
+            (
+                "GET",
+                "/repos/o/r/branches/main/protection",
+                200,
+                json!({
+                    "enforce_admins": {"enabled": false},
+                    "required_pull_request_reviews": {"required_approving_review_count": 1}
+                }),
+            ),
+            (
+                "GET",
+                "/repos/o/r/rules/branches/main",
+                200,
+                json!([
+                    {"type": "merge_queue", "ruleset_id": 5, "parameters": {}}
+                ]),
+            ),
+            ruleset_answer("/repos/o/r/rulesets/5", "queue"),
+        ]);
+        let (line, _) = requirement_of(answers).await;
+        assert_eq!(line, "kept merge queue required");
+        let mut answers = approval_pull("main");
+        answers.extend([
+            no_keep("/repos/o/r/git/trees/main"),
+            (
+                "GET",
+                "/repos/o/r/branches/main/protection",
+                200,
+                json!({
+                    "enforce_admins": {"enabled": false},
+                    "required_pull_request_reviews": {"required_approving_review_count": 1,
+                        "require_last_push_approval": true}
+                }),
+            ),
+            ("GET", "/repos/o/r/rules/branches/main", 200, json!([])),
+        ]);
+        let (line, _) = requirement_of(answers).await;
+        assert_eq!(
+            line,
+            "lift protection on main: 1 approving review(s), last push approval"
+        );
+    }
+
+    #[test]
+    fn a_policy_read_that_fails_every_try_is_unreadable() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(failed_policy_reads());
+    }
+
+    async fn failed_policy_reads() {
+        let mut answers = approval_pull("main");
+        answers.extend([
+            no_keep("/repos/o/r/git/trees/main"),
+            ("GET", "/repos/o/r/rules/branches/main", 200, json!([])),
+        ]);
+        for _ in 0..approvals::TRIES {
+            answers.push((
+                "GET",
+                "/repos/o/r/branches/main/protection",
+                502,
+                json!({"message": "Bad Gateway"}),
+            ));
+        }
+        let (line, log) = requirement_of(answers).await;
+        assert_eq!(line, "kept unreadable: branch protection");
+        assert_eq!(
+            log.iter()
+                .filter(|line| line.starts_with("GET /repos/o/r/branches/main/protection "))
+                .count(),
+            5,
+            "tried 5 times"
+        );
+        // Without admin rights GitHub hides the protection: never `none`.
+        let mut answers = approval_pull("main");
+        answers.extend([
+            no_keep("/repos/o/r/git/trees/main"),
+            ("GET", "/repos/o/r/rules/branches/main", 200, json!([])),
+        ]);
+        for _ in 0..approvals::TRIES {
+            answers.push((
+                "GET",
+                "/repos/o/r/branches/main/protection",
+                403,
+                json!({"message": "Must have admin rights to Repository."}),
+            ));
+        }
+        let (line, _) = requirement_of(answers).await;
+        assert_eq!(line, "kept unreadable: branch protection");
+    }
+
+    #[test]
+    fn protection_and_ruleset_answers_map() {
+        let protection = classic_protection(
+            &json!({
+                "enforce_admins": {"enabled": true},
+                "required_pull_request_reviews": {
+                    "required_approving_review_count": 2,
+                    "require_code_owner_reviews": true,
+                    "bypass_pull_request_allowances": {"users": [{"login": "run-bot"}]}
+                },
+                "required_conversation_resolution": {"enabled": true},
+                "required_status_checks": {"contexts": ["ci"], "checks": [{"context": "ci"}, {"context": "lint"}]}
+            }),
+            "run-bot",
+        )
+        .expect("protection");
+        assert_eq!(
+            protection,
+            ClassicProtection {
+                reviews: 2,
+                last_push: false,
+                code_owners: true,
+                enforce_admins: true,
+                bypass: true,
+                conversations: true,
+                checks: vec!["ci".to_owned(), "lint".to_owned()],
+            }
+        );
+        assert_eq!(
+            classic_protection(&json!({}), "run-bot"),
+            None,
+            "admins enforced unread"
+        );
+        let details =
+            BTreeMap::from([(5, json!({"name": "r", "current_user_can_bypass": "never"}))]);
+        let rulesets = branch_rulesets(
+            &[
+                json!({"type": "pull_request", "ruleset_id": 5, "parameters": {
+                    "required_approving_review_count": 1, "require_code_owner_review": true,
+                    "required_review_thread_resolution": true}}),
+                json!({"type": "required_status_checks", "ruleset_id": 5, "parameters": {
+                    "required_status_checks": [{"context": "ci"}]}}),
+            ],
+            &details,
+        )
+        .expect("rulesets");
+        assert_eq!(rulesets.len(), 1, "one ruleset, its rules joined");
+        assert!(rulesets[0].pull_request && rulesets[0].code_owners && rulesets[0].conversations);
+        assert!(!rulesets[0].can_bypass);
+        assert_eq!(rulesets[0].checks, ["ci"]);
+        assert_eq!(
+            branch_rulesets(&[json!({"type": "deletion", "ruleset_id": 6})], &details),
+            None,
+            "a ruleset with no answer"
+        );
+        let open = review_state(&json!({"repository": {"pullRequest": {"reviewDecision": "APPROVED",
+            "reviewThreads": {"pageInfo": {"hasNextPage": true}, "nodes": [{"isResolved": true}]}}}}))
+        .expect("state");
+        assert_eq!(
+            open,
+            (Some("APPROVED".to_owned()), None),
+            "more threads than read"
+        );
+        assert!(review_state(&json!({"repository": {"pullRequest": null}})).is_err());
+    }
 }

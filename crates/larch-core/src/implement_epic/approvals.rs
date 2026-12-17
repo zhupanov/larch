@@ -22,6 +22,28 @@ use super::forge::{AccessTier, Kept, Owed, Requirement};
 /// How many times a binding tries a read before it counts as unreadable.
 pub const TRIES: u32 = 5;
 
+/// How long a binding waits between two tries of a read: the landing's
+/// settling poll.
+pub const POLL_SECONDS: u64 = 10;
+
+/// `read`, tried up to [`TRIES`] times with `pause` between two tries:
+/// `None` when no try read.
+pub async fn tried<T, E, R, P>(mut read: impl FnMut() -> R, mut pause: impl FnMut() -> P) -> Fact<T>
+where
+    R: Future<Output = Result<T, E>>,
+    P: Future<Output = ()>,
+{
+    for attempt in 0..TRIES {
+        if attempt > 0 {
+            pause().await;
+        }
+        if let Ok(value) = read().await {
+            return Some(value);
+        }
+    }
+    None
+}
+
 /// The keep file at the top of a base branch.
 pub const KEEP_FILE: &str = ".larch-keep-approvals";
 
@@ -502,7 +524,10 @@ fn github_gates(
 /// A required check's state at the head: `success`, `pending`, `failed`,
 /// or `missing`. Any failed run of the name fails it.
 fn required_state(checks: &[Check], name: &str) -> &'static str {
-    let mut runs = checks.iter().filter(|check| check.name == name).peekable();
+    let mut runs = checks
+        .iter()
+        .filter(|check| check.name == name || check.label() == name)
+        .peekable();
     if runs.peek().is_none() {
         return "missing";
     }

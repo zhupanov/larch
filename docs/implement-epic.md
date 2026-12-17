@@ -1080,7 +1080,7 @@ The forge's `approval_requirement` (#9197) reads what a PR at a head owes before
 larch implement-epic approvals read --run <dir> --pr <PR> --head <40-hex sha>
 ```
 
-It prints that one line and exits 0. It writes nothing. A malformed `--pr` or `--head` exits 1. Nothing here lifts anything: this is the reading every lift rests on. Until the forge bindings' reads land, the GitHub and GitLab bindings answer `kept unreadable: approval policy` for every PR. The fake forges already read and decide as the bindings will.
+It prints that one line and exits 0. It writes nothing. A malformed `--pr` or `--head` exits 1. Nothing here lifts anything: this is the reading every lift rests on. Until the GitLab binding's reads land, it answers `kept unreadable: approval policy` for every MR.
 
 - **Reads.** Each read is tried up to 5 times, a poll apart. A read that never answers keeps the PR as `kept unreadable: <which>`, never as satisfied, because a wrong guess merges unreviewed code. Whether an approval is still owed at all is `approval_owed`, the waiting list's read (GitHub's review decision, GitLab's `approvals_left`), read no other way. When it fails, the answer is `kept unreadable: approvals`.
 - **Order.** The keep file comes first. Then the PR's own state (open, marked ready, at the given head), the gates that belong to other people (a required merge queue or train, requested changes, unresolved threads, required CI), and conflict or a stale base. Then whether an approval is still owed: not owed is `none`. Last come the things a lift itself needs: the run's right, the cases where a lift would reach beyond this branch, and at least one item that owes the approval. An approval owed with no item found is `kept unreadable: what owes the approval`.

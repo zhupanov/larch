@@ -16,6 +16,7 @@ use larch_core::{
     epic_forge::EpicForge,
     forge::{EpicChildRef, LIST_PAGE_SIZES, smaller_page_size},
     implement_epic::{
+        approvals::{self, ClassicProtection, GitHubBranch, GitHubChange, PrState, Ruleset},
         ci::{
             ChangedFile, Check, CheckState, Conclusion, github_action_build, github_checkout_error,
             github_default_infra, github_infra, landed_change, wall_seconds,
@@ -23,15 +24,15 @@ use larch_core::{
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
             ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
-            ForgeKind, Gate, Issue, Kept, MergeResult, Mergeability, Pipeline, RebaseResult,
-            RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone,
-            SquashPolicy, StartResult, UpdateResult, cached_account,
+            ForgeKind, Gate, Issue, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait,
+            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
+            StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
         ops::ChildStatus,
         settings::MergeMethod,
-        table::reference_parts,
+        table::{project_of, reference_parts},
     },
     strip_lifecycle_prefix,
 };
@@ -40,6 +41,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     future::{Ready, ready},
     sync::OnceLock,
+    time::Duration,
 };
 
 /// Authors GitHub counts as having write access.
@@ -60,6 +62,8 @@ pub struct GitHubRunForge<'a> {
     cancellation: &'a dyn ProcessCancellation,
     /// The run's account, read once.
     account: OnceLock<Account>,
+    /// The wait between two tries of an approval read.
+    read_poll: Duration,
 }
 
 /// The operator invoked `/implement-epic`; being given the epic is approval
@@ -782,6 +786,133 @@ pub fn mark_required(checks: &mut [Check], required: &BTreeSet<String>) {
     }
 }
 
+/// Classic branch protection from a `branches/{branch}/protection` answer,
+/// with `login` the run's account; `None` when the answer says nothing of
+/// whether admins are enforced.
+#[must_use]
+pub fn classic_protection(value: &Value, login: &str) -> Option<ClassicProtection> {
+    let enforce_admins = value.pointer("/enforce_admins/enabled")?.as_bool()?;
+    let flag = |pointer: &str| value.pointer(pointer).and_then(Value::as_bool) == Some(true);
+    let reviews = value
+        .pointer("/required_pull_request_reviews/required_approving_review_count")
+        .and_then(Value::as_u64)
+        .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX));
+    let bypass = value
+        .pointer("/required_pull_request_reviews/bypass_pull_request_allowances/users")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|user| !login.is_empty() && text(user, "login") == login);
+    let mut checks: Vec<String> = value
+        .pointer("/required_status_checks/contexts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|context| context.as_str().map(str::to_owned))
+        .collect();
+    for check in value
+        .pointer("/required_status_checks/checks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let context = text(check, "context");
+        if !checks.contains(&context) {
+            checks.push(context);
+        }
+    }
+    Some(ClassicProtection {
+        reviews,
+        last_push: flag("/required_pull_request_reviews/require_last_push_approval"),
+        code_owners: flag("/required_pull_request_reviews/require_code_owner_reviews"),
+        enforce_admins,
+        bypass,
+        conversations: flag("/required_conversation_resolution/enabled"),
+        checks,
+    })
+}
+
+/// The rulesets of a `rules/branches/{branch}` answer, each once in the
+/// order its first rule comes, named and judged for bypass by `details`
+/// (each ruleset's own answer, by id). `None` when a rule names no ruleset
+/// or a ruleset has no answer.
+#[must_use]
+pub fn branch_rulesets(rules: &[Value], details: &BTreeMap<u64, Value>) -> Option<Vec<Ruleset>> {
+    let mut rulesets: Vec<(u64, Ruleset)> = Vec::new();
+    for rule in rules {
+        let id = rule.get("ruleset_id")?.as_u64()?;
+        let index = if let Some(index) = rulesets.iter().position(|(seen, _)| *seen == id) {
+            index
+        } else {
+            let detail = details.get(&id)?;
+            let can_bypass = matches!(
+                text(detail, "current_user_can_bypass").as_str(),
+                "always" | "pull_requests_only"
+            );
+            rulesets.push((
+                id,
+                Ruleset {
+                    name: text(detail, "name"),
+                    can_bypass,
+                    ..Ruleset::default()
+                },
+            ));
+            rulesets.len() - 1
+        };
+        let ruleset = &mut rulesets[index].1;
+        let flag = |name: &str| {
+            rule.pointer(&format!("/parameters/{name}"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        };
+        match text(rule, "type").as_str() {
+            "pull_request" => {
+                ruleset.pull_request = true;
+                ruleset.reviews = rule
+                    .pointer("/parameters/required_approving_review_count")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX));
+                ruleset.code_owners = flag("require_code_owner_review");
+                ruleset.conversations = flag("required_review_thread_resolution");
+            }
+            "merge_queue" => ruleset.merge_queue = true,
+            "required_status_checks" => ruleset.checks.extend(
+                rule.pointer("/parameters/required_status_checks")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|check| text(check, "context")),
+            ),
+            _ => {}
+        }
+    }
+    Some(rulesets.into_iter().map(|(_, ruleset)| ruleset).collect())
+}
+
+/// A PR's review decision and whether a review thread is open, from its
+/// GraphQL answer: `None` for the threads when none of the first 100 is open
+/// and more are listed.
+///
+/// # Errors
+/// An answer that names no PR.
+pub fn review_state(data: &Value) -> Result<(Option<String>, Option<bool>), Failure> {
+    let pull = data
+        .pointer("/repository/pullRequest")
+        .filter(|pull| pull.is_object())
+        .ok_or_else(|| failure(FailureKind::NotFound, "the answer names no PR"))?;
+    let decision = pull
+        .get("reviewDecision")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let more = pull.pointer("/reviewThreads/pageInfo/hasNextPage") != Some(&Value::Bool(false));
+    let open = if open_thread(data) {
+        Some(true)
+    } else {
+        (!more).then_some(false)
+    };
+    Ok((decision, open))
+}
+
 impl<'a> GitHubRunForge<'a> {
     #[must_use]
     pub const fn new(
@@ -792,6 +923,7 @@ impl<'a> GitHubRunForge<'a> {
             service,
             cancellation,
             account: OnceLock::new(),
+            read_poll: Duration::from_secs(approvals::POLL_SECONDS),
         }
     }
 
@@ -1470,6 +1602,172 @@ impl GitHubRunForge<'_> {
             tree = self.tree(project, &text(&found, "sha"), trees).await?;
         }
         Ok(None)
+    }
+}
+
+/// The reads of an approval requirement (#9197), each tried up to
+/// [`approvals::TRIES`] times.
+impl GitHubRunForge<'_> {
+    async fn pause(&self) {
+        if !self.read_poll.is_zero() {
+            tokio::time::sleep(self.read_poll).await;
+        }
+    }
+
+    async fn tried<T, R>(&self, read: impl FnMut() -> R) -> Option<T>
+    where
+        R: Future<Output = Result<T, Failure>>,
+    {
+        approvals::tried(read, || self.pause()).await
+    }
+
+    /// Classic protection of `branch`: `None` inside when GitHub says the
+    /// branch is not protected. Any other answer that is no protection, a
+    /// run without admin rights included, is a failure.
+    async fn protection_of(
+        &self,
+        repository: &GitHubRepositoryRef,
+        branch: &str,
+        login: &str,
+    ) -> Result<Option<ClassicProtection>, Failure> {
+        let route = route(repository, &format!("branches/{branch}/protection"));
+        let (status, value) = self.exchange(Method::Get, &route, None).await?;
+        if status == 404 && text(&value, "message") == "Branch not protected" {
+            return Ok(None);
+        }
+        let value = success(status, value, &route)?;
+        classic_protection(&value, login)
+            .map(Some)
+            .ok_or_else(|| failure(FailureKind::Other, format!("{route} named no protection")))
+    }
+
+    /// The rulesets whose rules apply to `branch`, each read for its name
+    /// and whether the current user may bypass it.
+    async fn rulesets_of(
+        &self,
+        repository: &GitHubRepositoryRef,
+        branch: &str,
+    ) -> Result<Vec<Ruleset>, Failure> {
+        let rules = self
+            .pages_complete(
+                &route(repository, &format!("rules/branches/{branch}")),
+                None,
+            )
+            .await?;
+        let mut details = BTreeMap::new();
+        for id in rules
+            .iter()
+            .filter_map(|rule| rule.get("ruleset_id").and_then(Value::as_u64))
+        {
+            if let std::collections::btree_map::Entry::Vacant(entry) = details.entry(id) {
+                let detail = self
+                    .get(&route(
+                        repository,
+                        &format!("rulesets/{id}?includes_parents=true"),
+                    ))
+                    .await?;
+                entry.insert(detail);
+            }
+        }
+        branch_rulesets(&rules, &details).ok_or_else(|| {
+            failure(
+                FailureKind::Other,
+                format!("the rulesets of {branch} are unnamed"),
+            )
+        })
+    }
+
+    /// What the base branch `branch` of `project` holds for a lift.
+    async fn approval_branch(&self, project: &str, branch: &str) -> Result<GitHubBranch, Failure> {
+        let repository = repository(project)?;
+        let keep = self
+            .tried(|| self.raw_file(project, approvals::KEEP_FILE, branch))
+            .await
+            .map(|file| file.map(|bytes| approvals::keep_reason(&bytes)));
+        let me = self.tried(|| self.current_user()).await;
+        let admin = match &me {
+            Some(me) => self
+                .tried(|| self.access_level(project, me))
+                .await
+                .map(|tier| tier == AccessTier::Admin),
+            None => None,
+        };
+        let login = me.map_or_else(String::new, |me| me.login);
+        let protection = self
+            .tried(|| self.protection_of(&repository, branch, &login))
+            .await;
+        let rulesets = self.tried(|| self.rulesets_of(&repository, branch)).await;
+        Ok(GitHubBranch {
+            branch: branch.to_owned(),
+            keep,
+            admin,
+            protection,
+            rulesets,
+        })
+    }
+
+    /// The review decision and open threads of the PR `change`.
+    async fn reviews_of(&self, change: &str) -> Result<(Option<String>, Option<bool>), Failure> {
+        let (repository, number) = parts(change)?;
+        let query = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewDecision reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}";
+        let variables = json!({"o": repository.owner(), "r": repository.name(), "n": number});
+        review_state(&self.graphql(query, variables).await?)
+    }
+
+    /// What the PR `change` at `head`, or a branch alone, owes before it
+    /// may merge, read from the PR's own base branch.
+    async fn requirement(&self, target: ApprovalTarget<'_>) -> Result<Requirement, Failure> {
+        let (change, head) = match target {
+            ApprovalTarget::Branch { project, branch } => {
+                let branch = self.approval_branch(project, branch).await?;
+                return Ok(approvals::github(&branch, None));
+            }
+            ApprovalTarget::Change { change, head } => (change, head),
+        };
+        let project = project_of(change)
+            .ok_or_else(|| failure(FailureKind::Rejected, format!("`{change}` is no PR")))?;
+        let (pull, _) = self
+            .tried(|| self.change(change))
+            .await
+            .ok_or_else(|| failure(FailureKind::Other, format!("{change} could not be read")))?;
+        let branch = self.approval_branch(project, &pull.base).await?;
+        let reviews = self.tried(|| self.reviews_of(change)).await;
+        let any_required = branch
+            .protection
+            .iter()
+            .flatten()
+            .flat_map(|protection| &protection.checks)
+            .chain(
+                branch
+                    .rulesets
+                    .iter()
+                    .flatten()
+                    .flat_map(|ruleset| &ruleset.checks),
+            )
+            .next()
+            .is_some();
+        let checks = if any_required {
+            self.tried(|| self.all_checks(project, head)).await
+        } else {
+            Some(Vec::new())
+        };
+        let hub = GitHubChange {
+            pr: PrState {
+                open: pull.state == ChangeState::Open,
+                draft: pull.draft,
+                head: pull.head.clone(),
+                conflict: pull.mergeable == Mergeability::Conflict,
+                behind: pull.mergeable == Mergeability::Behind && !pull.stale_base,
+            },
+            queue: pull.queue,
+            changes_requested: reviews
+                .as_ref()
+                .map(|(decision, _)| decision.as_deref() == Some("CHANGES_REQUESTED")),
+            open_threads: reviews.and_then(|(_, open)| open),
+            checks,
+            approval_owed: self.tried(|| self.approval_owed(change)).await,
+        };
+        Ok(approvals::github(&branch, Some((&hub, head))))
     }
 }
 
@@ -2159,16 +2457,15 @@ impl GitHubRunForge<'_> {
         ready(Ok(Approvals::default()))
     }
 
-    /// Kept unread until this binding's reads of the base branch land
-    /// (#9197): an unread policy is never taken as satisfied.
-    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
-    fn approval_requirement(
+    /// What `target` owes before it may merge (#9197): the keep file, the
+    /// run's account's role, classic branch protection and the rulesets of
+    /// the PR's own base branch, and for a PR its state, review decision,
+    /// threads, required checks at the head, and [`Self::approval_owed`].
+    async fn approval_requirement(
         &self,
-        _target: ApprovalTarget<'_>,
-    ) -> std::future::Ready<Result<Requirement, Failure>> {
-        std::future::ready(Ok(Requirement::Kept(Kept::Unreadable(
-            "approval policy".to_owned(),
-        ))))
+        target: ApprovalTarget<'_>,
+    ) -> Result<Requirement, Failure> {
+        self.requirement(target).await
     }
 
     /// Whether a review is still owed: the PR's review decision.
