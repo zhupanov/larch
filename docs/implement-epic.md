@@ -1735,7 +1735,7 @@ The driver runs it in the background; a landing owner runs it under its foregrou
    - **CI not finished**: wait for CI (§9.1), then try again.
    - **CI red after its retries, or stopped at a manual gate**: end `red` (status `manual` for the gate).
    - **The forge reports a conflict**: end `conflict`.
-   - **Behind the base, or a stale base**: the PR head doesn't contain the base tip (GitHub: `BEHIND`, or the compare shows the base ahead), so the merged result was never tested, whether or not the forge insists. Bring the base in, wait for CI on the new head, then try again.
+   - **Behind the base, or a stale base**: the PR head doesn't contain the base tip (GitHub: `BEHIND`, or the compare shows the base ahead), so the merged result was never tested, whether or not the forge insists. On GitHub, a compare that fails, or that gives no `behind_by`, fails the PR's read: a stale base is never taken as fresh. Bring the base in, wait for CI on the new head, then try again.
    - **Merge queue**: enqueue the PR at the agreed head and wait for the queue's merge, within the CI wait's limit. A PR the queue removes ends `red` (its checks failed) or `conflict`, as the queue reports. Stale base doesn't apply.
    - **Merge method**: the repo's allowed method, in the order the `MERGE_METHOD` setting gives (default squash, merge, rebase).
    - **No CI**: land at once if the repo allows merging without checks; otherwise `review-required`.

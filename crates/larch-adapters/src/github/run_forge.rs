@@ -1267,28 +1267,27 @@ impl<'a> GitHubRunForge<'a> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
+        // A failed compare fails the call, as does one that says nothing of
+        // how far behind the head is: a stale base is never guessed fresh.
         let compare = self
             .get(&route(&repository, &format!("compare/{base}...{head}")))
-            .await
-            .ok();
+            .await?;
+        let behind = compare
+            .get("behind_by")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| failure(FailureKind::Other, "the compare names no behind_by"))?
+            > 0;
         // The compare is of `head` itself, so its merge base is that head's.
-        let merge_base = compare.as_ref().and_then(|compare| {
-            compare
-                .pointer("/merge_base_commit/sha")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
+        let merge_base = compare
+            .pointer("/merge_base_commit/sha")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let merge_base_head = merge_base.as_ref().map(|_| head.clone());
         let mergeable = mergeability(
             &text(&value, "mergeable_state"),
             review,
             open_thread(&extra),
         );
-        let behind = compare
-            .as_ref()
-            .and_then(|compare| compare.get("behind_by"))
-            .and_then(Value::as_u64)
-            .is_some_and(|by| by > 0);
         let stale_base = behind && mergeable == Mergeability::Clean;
         Ok((
             ChangeRequest {

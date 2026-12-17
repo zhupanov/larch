@@ -527,6 +527,16 @@ mod github_run_forge_tests {
                     ("GET", "/repos/o/r/compare/main...abc1234") => (200, json!({
                         "behind_by": 2, "merge_base_commit": {"sha": "base123"}, "files": []
                     }).to_string()),
+                    ("GET", "/repos/o/r/pulls/9" | "/repos/o/r/pulls/10") => {
+                        let head = if path.ends_with("/9") { "nocompare" } else { "noby" };
+                        (200, json!({
+                            "state": "open", "merged": false, "head": {"sha": head, "ref": "b", "repo": null},
+                            "base": {"ref": "main"}, "draft": false, "html_url": "u", "mergeable_state": "clean"
+                        }).to_string())
+                    }
+                    ("GET", "/repos/o/r/compare/main...noby") => (200, json!({
+                        "merge_base_commit": {"sha": "base123"}, "files": []
+                    }).to_string()),
                     ("PUT", "/repos/o/r/pulls/7/merge") => (403, json!({"message": "Resource not accessible"}).to_string()),
                     _ => (404, "{}".to_owned()),
                 };
@@ -602,6 +612,11 @@ mod github_run_forge_tests {
         );
         let answered = routed(PR_STATE);
         let forge = GitHubRunForge::new(&answered, &cancellation);
+        // A compare that fails, or says nothing of `behind_by`, fails the
+        // read: a stale base is never guessed fresh.
+        for unread in ["o/r#9", "o/r#10"] {
+            assert!(forge.read_change(unread).await.is_err(), "{unread}");
+        }
         let change = forge.read_change("o/r#7").await.expect("change");
         assert_eq!(
             change.mergeable,
@@ -1193,6 +1208,18 @@ mod github_run_forge_tests {
                 "/repos/o/r/pulls/8",
                 200,
                 json!({"state": "open", "head": {"sha": "a", "ref": "b", "repo": null}, "base": {"ref": "main"}}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/compare/main...a",
+                200,
+                json!({"behind_by": 0}),
+            ),
+            (
+                "GET",
+                "/repos/o/r/compare/main...a",
+                200,
+                json!({"behind_by": 0}),
             ),
             (
                 "GET",
@@ -2144,14 +2171,24 @@ mod github_run_forge_tests {
 
     const APPROVAL_HEAD: &str = "1111111111111111111111111111111111111111";
 
+    /// The compare of `base` with [`APPROVAL_HEAD`].
+    fn approval_compare(base: &str) -> &'static str {
+        if base == "feat" {
+            "/repos/o/r/compare/feat...1111111111111111111111111111111111111111"
+        } else {
+            "/repos/o/r/compare/main...1111111111111111111111111111111111111111"
+        }
+    }
+
     /// The PR `o/r#7` at [`APPROVAL_HEAD`] on `base`, owing a review, with
-    /// no open thread and no merge queue: its REST and GraphQL answers.
+    /// no open thread and no merge queue: its REST and GraphQL answers, and
+    /// a compare not behind for each of up to 5 reads of the PR.
     fn approval_pull(base: &str) -> Vec<(&'static str, &'static str, u16, Value)> {
         let graphql = json!({"data": {"repository": {"mergeQueue": null, "pullRequest": {
             "reviewDecision": "REVIEW_REQUIRED", "isMergeQueueEnabled": false,
             "reviewThreads": {"pageInfo": {"hasNextPage": false}, "nodes": [{"isResolved": true}]}
         }}}});
-        vec![
+        let mut answers = vec![
             (
                 "GET",
                 "/repos/o/r/pulls/7",
@@ -2173,7 +2210,12 @@ mod github_run_forge_tests {
                 200,
                 json!({"permission": "admin", "role_name": "admin"}),
             ),
-        ]
+        ];
+        let compare = json!({"behind_by": 0, "merge_base_commit": {"sha": "m"}});
+        for _ in 0..approvals::TRIES {
+            answers.push(("GET", approval_compare(base), 200, compare.clone()));
+        }
+        answers
     }
 
     /// A tree with no keep file, at `tree`.
@@ -2551,15 +2593,24 @@ mod github_run_forge_tests {
             "required_status_checks": {"strict": true, "contexts": []}});
         let compare = (
             "GET",
-            "/repos/o/r/compare/main...1111111111111111111111111111111111111111",
+            approval_compare("main"),
             200,
             json!({"behind_by": 2, "merge_base_commit": {"sha": "m"}}),
         );
-        let mut answers = main_with(strict.clone(), json!([]));
-        answers.extend([compare.clone(), compare]);
+        let without_compare = |answers: Vec<(&'static str, &'static str, u16, Value)>| {
+            answers
+                .into_iter()
+                .filter(|answer| answer.1 != approval_compare("main"))
+                .collect::<Vec<_>>()
+        };
+        let mut answers = without_compare(main_with(strict.clone(), json!([])));
+        answers.extend([compare.clone(), compare.clone()]);
         let (line, _) = requirement_of(answers).await;
         assert_eq!(line, "kept behind its base");
-        let (line, _) = requirement_of(main_with(strict, json!([]))).await;
+        // The PR's own read takes the one compare; the strict read finds none.
+        let mut answers = without_compare(main_with(strict, json!([])));
+        answers.push(compare);
+        let (line, _) = requirement_of(answers).await;
         assert_eq!(line, "kept unreadable: compare", "a compare never read");
     }
 
