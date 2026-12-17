@@ -144,16 +144,17 @@ fn last_run(scratch: &Path, epic: &str) -> Result<PathBuf, NoRun> {
 /// names each `<epic slug>-<UTC start>`.
 fn epic_runs(root: &Path, epic: &str) -> Vec<PathBuf> {
     let slug = format!("{}-", epic.replace(['/', '#', '&', '!'], "-"));
-    let mut runs: Vec<PathBuf> = fs::read_dir(root)
-        .map(|entries| {
+    let mut runs: Vec<PathBuf> = fs::read_dir(root).map_or_else(
+        |_| Vec::new(),
+        |entries| {
             entries
                 .flatten()
                 .filter(|entry| entry.file_name().to_string_lossy().starts_with(&slug))
                 .map(|entry| entry.path())
                 .filter(|dir| read(&dir.join("epic")).trim() == epic)
                 .collect()
-        })
-        .unwrap_or_default();
+        },
+    );
     runs.sort();
     runs
 }
@@ -167,8 +168,7 @@ fn run_before(scratch: &Path, epic: &str, run: &Path) -> Option<PathBuf> {
     epic_runs(&scratch.join("implement-epic"), epic)
         .into_iter()
         .filter(|dir| dir.file_name().is_some_and(|other| other < name))
-        .filter(|dir| fs::symlink_metadata(dir).is_ok_and(|meta| !meta.file_type().is_symlink()))
-        .next_back()
+        .rfind(|dir| fs::symlink_metadata(dir).is_ok_and(|meta| !meta.file_type().is_symlink()))
 }
 
 /// The issues earlier migration runs filed for each step: `migration.md`'s
