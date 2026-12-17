@@ -517,7 +517,7 @@ fn start_line(step: &Step, round: u32, fix_round: Option<u32>, protocol: u8) -> 
         // Protocol 2's owner makes each round's fixes itself.
         if let Some(fix) = fix_round {
             return format!(
-                "Agreed at {head}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (merge the default branch in on a conflict)."
+                "Agreed at {head}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (on a conflict, merge-target merges the PR's target branch in)."
             );
         }
         if step.state == StepState::Agreed {
@@ -1047,10 +1047,9 @@ pub fn panel(args: &PanelArgs) -> Verb {
     let added = if args.add.is_empty() {
         Vec::new()
     } else {
-        let pins =
-            super::reviewers::read_pins(larch_core::implement_epic::settings::reviewers_setting(
-                |name| std::env::var(name).ok(),
-            ))?;
+        let pins = super::reviewers::read_pins(
+            larch_core::implement_epic::settings::reviewers_setting(super::bindings::env),
+        )?;
         risk::reviewers(&args.add, &pins)?
     };
     if !larch_core::implement_epic::is_token(&args.step) {
@@ -1252,8 +1251,9 @@ fn check_compiled(dir: &Path, round: u32, kind: &str) -> Verb {
     if run.protocol()? != 2 || kind != "compiled" {
         return Err(KINDS.to_owned());
     }
-    let compiled =
-        compiled::check(round, &settle_files(dir)?).map_err(|faults| faults.join("; "))?;
+    let migrated = super::checkpoint::migrated(&run, step);
+    let compiled = compiled::check(round, &settle_files(dir)?, migrated)
+        .map_err(|faults| faults.join("; "))?;
     for note in &compiled.notes {
         note_once(&run, step, note)?;
     }
@@ -1418,9 +1418,12 @@ pub(super) fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, Strin
 }
 
 /// `settle` (#9185): read the round's triage, findings and vote files in
-/// one scan of the step directory, then tally them.
+/// one scan of the step directory, then tally them. A step the run's
+/// migration line names counts its version-58 rounds toward its cap (#9141).
 pub fn settle(args: &SettleArgs) -> Verb {
-    tally::settle(args.round, &settle_files(&args.dir)?)
+    let migrated =
+        step_of(&args.dir).is_ok_and(|(run, step)| super::checkpoint::migrated(&run, &step));
+    tally::settle(args.round, &settle_files(&args.dir)?, migrated)
         .map(Outcome::ok)
         .map_err(|faults| faults.join("; "))
 }

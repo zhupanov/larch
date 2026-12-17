@@ -48,7 +48,7 @@ mod compiled_tests {
     }
 
     fn refused(files: &Files, want: &str) {
-        match check(1, files) {
+        match check(1, files, false) {
             Ok(compiled) => panic!("not refused: {compiled:?}"),
             Err(faults) => assert!(
                 faults.iter().any(|fault| fault.contains(want)),
@@ -65,7 +65,7 @@ mod compiled_tests {
 
     #[test]
     fn a_list_matching_the_tally_passes_with_its_counts_and_records() {
-        let compiled = check(1, &world(&list())).expect("passes");
+        let compiled = check(1, &world(&list()), false).expect("passes");
         assert_eq!((compiled.blocking, compiled.not_blocking), (1, 1));
         assert!(!compiled.panel);
         assert_eq!(
@@ -78,7 +78,7 @@ mod compiled_tests {
 
     #[test]
     fn a_dropped_item_is_recorded_and_refused_in_the_list() {
-        let compiled = check(1, &world(&list())).expect("passes");
+        let compiled = check(1, &world(&list()), false).expect("passes");
         assert!(compiled.notes[0].contains("; 2 codex drop - agreed-1;"));
         with(
             &format!(
@@ -187,7 +187,8 @@ mod compiled_tests {
         assert!(
             check(
                 1,
-                &world(&list().replace("Fix 1a: guard", "Fix 1a:   guard"))
+                &world(&list().replace("Fix 1a: guard", "Fix 1a:   guard")),
+                false
             )
             .is_ok()
         );
@@ -266,7 +267,7 @@ mod compiled_tests {
             "findings-4.md".to_owned(),
             "heads: abc\n## 1. not blocking: still slow\nFix 1a: cache it\nsettled: agreed in round 1\n## 3. blocking: new fault\nFix 3a: guard it\nsettled: agreed in round 1\n".to_owned(),
         );
-        let compiled = check(4, &files).expect("passes");
+        let compiled = check(4, &files, false).expect("passes");
         assert!(compiled.panel);
         assert_eq!(
             compiled.notes,
@@ -284,7 +285,7 @@ mod compiled_tests {
         files.insert("findings-1-codex.md".to_owned(), String::new());
         files.insert("findings-1-cursor.md".to_owned(), String::new());
         files.insert("findings-1.md".to_owned(), "heads: abc\n".to_owned());
-        let compiled = check(1, &files).expect("passes");
+        let compiled = check(1, &files, false).expect("passes");
         assert_eq!((compiled.blocking, compiled.not_blocking), (0, 0));
         assert_eq!(compiled.notes, ["findings 1: none codex,cursor"]);
     }

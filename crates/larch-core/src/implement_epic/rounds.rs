@@ -410,6 +410,25 @@ pub fn review_rounds(names: &[String], read: impl Fn(&str) -> Option<String>) ->
     ran.difference(&after).copied().collect()
 }
 
+/// The review rounds that count toward a step's cap of 3, in order.
+///
+/// They are those [`review_rounds`] finds and, for a step migrated from
+/// protocol 1 (#9141, rule 10), its version-58 rounds
+/// ([`super::migrate::version_58_rounds`]).
+#[must_use]
+pub fn cap_rounds(
+    names: &[String],
+    read: impl Fn(&str) -> Option<String>,
+    migrated: bool,
+) -> Vec<u32> {
+    let mut ran: std::collections::BTreeSet<u32> =
+        review_rounds(names, &read).into_iter().collect();
+    if migrated {
+        ran.extend(super::migrate::version_58_rounds(names, &read));
+    }
+    ran.into_iter().collect()
+}
+
 /// A vote file's first non-blank line after an optional `heads:` line, and
 /// whether any non-blank line follows it.
 #[must_use]

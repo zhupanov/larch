@@ -528,11 +528,13 @@ impl CommitRequest {
                 a.push("--file".into());
                 a.push(path.as_os_str().into());
             }
-            None if self.no_edit && self.amend => {}
+            // `--no-edit` amends with the old message, or concludes a merge
+            // with the message the merge prepared.
+            None if self.no_edit => {}
             None => {
                 return Err(err(
                     GitCliInputErrorKind::UnsupportedCombination,
-                    "commit requires a message unless amending with --no-edit",
+                    "commit requires a message unless --no-edit",
                 ));
             }
         }
@@ -725,10 +727,15 @@ git_op!(WorktreeRequest, Worktree);
 pub struct InitRequest {
     pub directory: Option<GitPath>,
     pub initial_branch: Option<GitRef>,
+    /// A repository with no working tree (`--bare`).
+    pub bare: bool,
 }
 impl InitRequest {
     fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
         let mut a = Vec::new();
+        if self.bare {
+            a.push("--bare".into());
+        }
         if let Some(branch) = &self.initial_branch {
             a.push("--initial-branch".into());
             a.push(branch.as_os_str().into());

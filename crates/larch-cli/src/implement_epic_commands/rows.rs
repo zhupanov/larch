@@ -213,7 +213,36 @@ fn write_and_stage(git: &Git, clone: &Path, name: &str, text: &[u8]) -> Result<(
 
 /// The `rows` verb.
 pub fn rows(args: &RowsArgs) -> Verb {
-    let clone = &args.clone;
+    let logged = match (&args.run, &args.step) {
+        (Some(dir), Some(step)) => {
+            let run = Run::open(dir)?;
+            run.table()?
+                .get(step)
+                .ok_or_else(|| format!("no step `{step}`"))?;
+            Some((run, step.clone()))
+        }
+        _ => None,
+    };
+    let (lines, code) = merge_rows(
+        &args.clone,
+        &args.paths,
+        logged.as_ref().map(|(run, step)| (run, step.as_str())),
+    )?;
+    Ok(Outcome::with_code(lines, code))
+}
+
+/// Merge the table rows of `paths` in `clone`, where a merge is under way:
+/// `rows`' lines and exit code (0 when nothing is left unmerged, else 3).
+/// With `logged`, the result is a `rows:` note in that step's log.
+/// `merge-target` and `checks same`'s replay (#9195) run it too.
+///
+/// # Errors
+/// Refuses a clone that is no work tree or has no merge under way.
+pub(super) fn merge_rows(
+    clone: &Path,
+    paths: &[String],
+    logged: Option<(&Run, &str)>,
+) -> Result<(Vec<String>, u8), String> {
     let repository = GixRepository::discover(clone)
         .map_err(|_| format!("{} is not a git work tree", clone.display()))?;
     if repository.location().work_dir.is_none() {
@@ -228,21 +257,11 @@ pub fn rows(args: &RowsArgs) -> Verb {
             clone.display()
         ));
     }
-    let logged = match (&args.run, &args.step) {
-        (Some(dir), Some(step)) => {
-            let run = Run::open(dir)?;
-            run.table()?
-                .get(step)
-                .ok_or_else(|| format!("no step `{step}`"))?;
-            Some((run, step.clone()))
-        }
-        _ => None,
-    };
     let entries = unmerged(clone)?;
     let git = Git::new()?;
     let mut lines = Vec::new();
     let mut merged = Vec::new();
-    for name in &args.paths {
+    for name in paths {
         let Some(entry) = entries
             .iter()
             .find(|entry| entry.path.as_bytes() == name.as_bytes())
@@ -263,10 +282,7 @@ pub fn rows(args: &RowsArgs) -> Verb {
             PathOutcome::Left(why) => lines.push(format!("left {name}: {why}")),
         }
     }
-    let left: Vec<String> = unmerged(clone)?
-        .iter()
-        .map(|entry| String::from_utf8_lossy(entry.path.as_bytes()).into_owned())
-        .collect();
+    let left = unmerged_paths(clone)?;
     let code = if left.is_empty() {
         lines.push("clean".to_owned());
         0
@@ -276,9 +292,29 @@ pub fn rows(args: &RowsArgs) -> Verb {
     };
     if let Some((run, step)) = logged {
         let line = waiting::log_line(&utc_now(), "note", &rows::note(&left, &merged));
-        if let Err(error) = run.log(&step, &line) {
+        if let Err(error) = run.log(step, &line) {
             eprintln!("rows: the step log was not written: {error}");
         }
     }
-    Ok(Outcome::with_code(lines, code))
+    Ok((lines, code))
+}
+
+/// The paths whose name ends in `.md`, the ones `rows` is tried on.
+pub(super) fn markdown(paths: &[String]) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|path| Path::new(path).extension().is_some_and(|ext| ext == "md"))
+        .cloned()
+        .collect()
+}
+
+/// The paths still unmerged in `clone`, in index order.
+///
+/// # Errors
+/// Says why the index could not be read.
+pub(super) fn unmerged_paths(clone: &Path) -> Result<Vec<String>, String> {
+    Ok(unmerged(clone)?
+        .iter()
+        .map(|entry| String::from_utf8_lossy(entry.path.as_bytes()).into_owned())
+        .collect())
 }

@@ -132,6 +132,9 @@ pub struct DurableState {
     pub no_skill_steps: bool,
     /// A limited run's limit and counted steps (protocol 2, #9161).
     pub limit: Option<StateLimit>,
+    /// The line naming the steps a migration from protocol 1 moved
+    /// (protocol 2, #9141): `Migrated from protocol 1 at <UTC>: <steps>`.
+    pub migrated: Option<String>,
 }
 
 fn fence_for(text: &str) -> String {
@@ -156,6 +159,10 @@ fn render_tables(state: &DurableState, protocol: u8) -> String {
     if let Some(kept) = state.limit.as_ref().filter(|_| protocol == 2) {
         text.push_str(&super::limit::render_state_lines(kept));
         text.push('\n');
+    }
+    if let Some(line) = state.migrated.as_ref().filter(|_| protocol == 2) {
+        text.push_str(line);
+        text.push_str("\n\n");
     }
     if state.no_skill_steps {
         text.push_str(NO_SKILL_STEPS_LINE);
@@ -204,6 +211,11 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
             .any(|line| line.trim() == NO_SKILL_STEPS_LINE),
         limit: if protocol == 2 {
             super::limit::read_state_line(content)
+        } else {
+            None
+        },
+        migrated: if protocol == 2 {
+            super::migrate::read_migrated_line(content)
         } else {
             None
         },

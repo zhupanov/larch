@@ -9,6 +9,7 @@ use super::locks::{
     EpicLocks, LoopStart, Processes, SystemProcesses, find_loop_process, lock_dir, release_loop,
     take_loop,
 };
+use super::migrating::{Request as MigrationRequest, needs_migration, run_migration};
 use super::{
     LoopAnswerArgs, LoopDirArgs, LoopStartArgs, Outcome, Verb,
     binding::{normalize_epic, with_forge},
@@ -175,7 +176,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
     let epic = normalize_epic(&args.epic)?;
     let root =
         env::var("CLAUDE_PLUGIN_ROOT").map_err(|_| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
-    let lookup = |name: &str| env::var(name).ok();
+    let lookup = |name: &str| super::bindings::env(name);
     // A current directory larch can't read is no larch checkout.
     let workdir = env::current_dir().unwrap_or_default();
     let lines = start_loop(
@@ -334,7 +335,7 @@ fn skill_line(site: &LoopPlace, dir: &Path, body: &str, first: bool) -> Result<S
 }
 
 /// The epic's locks, as the settings read through `lookup` place them.
-fn epic_locks(
+pub(super) fn epic_locks(
     epic: &str,
     owned: &Path,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -472,32 +473,55 @@ fn start_two(
         },
     )?;
     let result = (|| {
+        // The first start of a new loop moves protocol-1 records to
+        // protocol 2 (#9141) before its session's prompt is written.
+        let migrated = if two.new_loop && needs_migration(two.body)? {
+            let request = MigrationRequest {
+                epic: site.epic,
+                scratch: site.scratch,
+                loop_dir: two.dir,
+                dry_run: false,
+                answer: None,
+            };
+            Some(run_migration(pace, &locks, &request)?)
+        } else {
+            None
+        };
+        let body = migrated
+            .as_ref()
+            .map_or(two.body, |done| done.body.as_str());
         let comments = with_forge(site.epic, async |forge, _| {
             forge
                 .comments(site.epic)
                 .await
                 .map_err(|error| error.to_string())
         })?;
-        ledger::start_session(
+        let mut lines = ledger::start_session(
             &SessionStart {
                 dir: two.dir,
                 epic: site.epic,
                 key: two.key,
                 new_loop: two.new_loop,
                 scratch: site.scratch,
-                body: two.body,
+                body,
                 comments: &comments,
                 given,
                 transcript: &transcript,
                 template: &template,
                 panel,
-                skill: &|first| skill_line(site, two.dir, two.body, first),
+                skill: &|first| skill_line(site, two.dir, body, first),
                 stopped: &|| stops.stopped(),
                 limit: two.limit,
             },
             pace,
             &locks,
-        )
+        )?;
+        if let Some(done) = &migrated {
+            let mut printed = vec![done.summary()];
+            printed.extend(done.warnings());
+            lines.splice(1..1, printed);
+        }
+        Ok(lines)
     })();
     if result.is_err() {
         taken.put_back(pace)?;
@@ -690,7 +714,7 @@ pub fn conclude(dir: &Path) -> Result<Vec<String>, String> {
 }
 
 pub fn end(args: &LoopDirArgs) -> Verb {
-    let lookup = |name: &str| env::var(name).ok();
+    let lookup = |name: &str| super::bindings::env(name);
     Ok(Outcome::ok(end_loop(&args.dir, &lookup, &Pace::real())?))
 }
 

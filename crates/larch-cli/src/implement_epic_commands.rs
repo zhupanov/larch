@@ -26,6 +26,8 @@ mod ledger;
 mod locks;
 mod loop_driver;
 mod looping;
+mod merge_target;
+mod migrating;
 mod operator_answers;
 mod panel_briefs;
 mod record_session;
@@ -47,6 +49,7 @@ mod waitlist;
 mod watching;
 mod work;
 
+pub use merge_target::MergeTargetArgs;
 pub use rows::RowsArgs;
 
 #[cfg(test)]
@@ -298,9 +301,19 @@ pub enum ImplementEpicCommand {
     /// Record the operator's answer to one question (section 19).
     #[command(name = "loop-answer")]
     LoopAnswer(LoopAnswerArgs),
+    /// Move a protocol-1 epic to protocol 2, or answer one held head (#9141).
+    Migrate(MigrateArgs),
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
     Rows(RowsArgs),
+    /// Merge a PR's current target branch into its branch in the owner's
+    /// clone, for a conflict round after agreement (#9195): never a rebase.
+    ///
+    /// Prints `resolver <git|rows>` and `clean <new head>`, or
+    /// `conflicts <paths>` with the merge left in progress; writes the
+    /// round's `findings-<n>.md` and records a `conflict` note.
+    #[command(name = "merge-target")]
+    MergeTarget(MergeTargetArgs),
     /// Write an operator's rule into the epic's description, quoted, under
     /// `### The operator's rules` (#9160).
     ///
@@ -1249,6 +1262,23 @@ pub struct LoopStartArgs {
 }
 
 #[derive(Args)]
+pub struct MigrateArgs {
+    #[arg(long)]
+    scratch: PathBuf,
+    #[arg(long)]
+    epic: String,
+    /// Read and resolve, but write nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// The step a held head belongs to; with `--head`.
+    #[arg(long, requires = "head")]
+    step: Option<String>,
+    /// `<PR>=<full SHA>`: the answer to the step's held head.
+    #[arg(long, requires = "step")]
+    head: Option<String>,
+}
+
+#[derive(Args)]
 pub struct LoopDirArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
@@ -1372,7 +1402,9 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopStart(args) => looping::start(&args),
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
+        C::Migrate(args) => migrating::migrate(&args),
         C::Rows(args) => rows::rows(&args),
+        C::MergeTarget(args) => merge_target::merge_target_verb(&args),
         C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),

@@ -33,6 +33,8 @@ mod limited_run;
 mod loop_driver;
 mod loop_ledger;
 mod merge_in;
+mod merge_target;
+mod migration;
 mod operator_rules;
 mod overflow_parts;
 mod own_closes;

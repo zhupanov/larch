@@ -1831,6 +1831,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "loop-answer",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-merge-target",
+        "implement-epic",
+        "merge-target",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-migrate",
+        "implement-epic",
+        "migrate",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-rows",
         "implement-epic",
         "rows",

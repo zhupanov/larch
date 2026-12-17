@@ -474,6 +474,95 @@ mod landing_rules_tests {
                     "## 1. blocking: {pr} conflicts at landing\ndirty\nFix: merge the default branch in, never rewriting history.\n"
                 )
             );
+            let dir = world.run.step_dir("s1").expect("dir");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("fix-round")).expect("marker"),
+                "1\n"
+            );
+            assert!(!dir.join("round-1").exists(), "protocol 1 reserves nothing");
+        }
+    }
+
+    /// Protocol 2's land-record writes the round's record lines first
+    /// (#9195): a conflict's findings name the target and source branches and
+    /// forbid a rebase; a red has one item per failed job before the heads,
+    /// and counts once.
+    #[test]
+    fn a_protocol_two_round_after_agreement_writes_its_record() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = agreed(kind, "conflict2");
+            let mut table = world.run.table().expect("table");
+            table.protocol = 2;
+            world.run.save_table(&table).expect("table");
+            std::fs::write(world.run.dir.join("protocol"), "2\n").expect("protocol");
+            let line = format!("conflict {pr} dirty");
+            let recorded = block_on(record_landing(world.dyn_forge(), &world.run, "s1", &line))
+                .expect("record");
+            assert!(
+                recorded.contains(&"owner s1 why=conflict".to_owned()),
+                "{recorded:?}"
+            );
+            let dir = world.run.step_dir("s1").expect("dir");
+            let base = block_on(world.forge.read_change(&pr)).expect("change").base;
+            assert_eq!(
+                std::fs::read_to_string(dir.join("findings-1.md")).expect("findings"),
+                format!(
+                    "heads: abcdef1\n## 1. blocking: a conflict with {base}\ndirty\nFix: merge {base} into feature; never a rebase or a force-push.\n"
+                )
+            );
+            let red_after = |world: &World| {
+                world
+                    .run
+                    .table()
+                    .expect("table")
+                    .get("s1")
+                    .expect("s1")
+                    .red_after
+            };
+            assert_eq!(red_after(&world), 0, "a conflict adds nothing");
+
+            let (world, pr) = agreed(kind, "red2");
+            let mut table = world.run.table().expect("table");
+            table.protocol = 2;
+            world.run.save_table(&table).expect("table");
+            std::fs::write(world.run.dir.join("protocol"), "2\n").expect("protocol");
+            let output = format!(
+                "failed test-1 ci/test failure https://ci/1\nhead {pr} abcdef1 -\nred {pr} failed https://ci"
+            );
+            block_on(record_landing(world.dyn_forge(), &world.run, "s1", &output)).expect("record");
+            let dir = world.run.step_dir("s1").expect("dir");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("findings-1.md")).expect("findings"),
+                "heads: abcdef1\n## 1. blocking: the job ci/test failed\nfailed test-1 ci/test failure https://ci/1\n"
+            );
+            assert_eq!(red_after(&world), 1);
+
+            // The queue's red and the CI limit's timeout print no `failed`
+            // line: the one finding still takes the failed job's form, which
+            // `checks after` accepts.
+            let (world, pr) = agreed(kind, "red3");
+            let mut table = world.run.table().expect("table");
+            table.protocol = 2;
+            world.run.save_table(&table).expect("table");
+            std::fs::write(world.run.dir.join("protocol"), "2\n").expect("protocol");
+            let output = format!("head {pr} abcdef1 -\nred {pr} failed https://queue");
+            block_on(record_landing(world.dyn_forge(), &world.run, "s1", &output)).expect("record");
+            let dir = world.run.step_dir("s1").expect("dir");
+            let findings = std::fs::read_to_string(dir.join("findings-1.md")).expect("findings");
+            assert_eq!(
+                findings,
+                format!(
+                    "heads: abcdef1\n## 1. blocking: the job pipeline failed\nred {pr} failed https://queue\n"
+                )
+            );
+            let files = larch_core::implement_epic::checks::Files::from([(
+                "findings-1.md".to_owned(),
+                findings,
+            )]);
+            let after =
+                larch_core::implement_epic::checks::after(1, 2, &["codex".to_owned()], &files)
+                    .expect("checks after takes it");
+            assert_eq!(after.line, "codex 1");
         }
     }
 
