@@ -1768,15 +1768,22 @@ pub async fn landing_findings_v2(
             why,
         ));
     }
+    // A red with no `failed` line (the queue's red, the CI limit's timeout)
+    // is one finding in the failed job's form, so `checks after` takes it
+    // and the landing gate lets the owner dispute it.
     Ok(red_findings(heads, output).unwrap_or_else(|| {
+        let red = output
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("red "))
+            .unwrap_or_else(|| last_line(output));
         format!(
-            "{}## 1. blocking: CI failed after agreement\n{}\n",
+            "{}## 1. blocking: the job pipeline failed\n{red}\n",
             Record {
                 heads: heads.to_vec(),
                 ..Record::default()
             }
             .render(),
-            last_line(output)
         )
     }))
 }

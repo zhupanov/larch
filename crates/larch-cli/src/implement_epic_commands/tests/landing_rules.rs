@@ -536,6 +536,33 @@ mod landing_rules_tests {
                 "heads: abcdef1\n## 1. blocking: the job ci/test failed\nfailed test-1 ci/test failure https://ci/1\n"
             );
             assert_eq!(red_after(&world), 1);
+
+            // The queue's red and the CI limit's timeout print no `failed`
+            // line: the one finding still takes the failed job's form, which
+            // `checks after` accepts.
+            let (world, pr) = agreed(kind, "red3");
+            let mut table = world.run.table().expect("table");
+            table.protocol = 2;
+            world.run.save_table(&table).expect("table");
+            std::fs::write(world.run.dir.join("protocol"), "2\n").expect("protocol");
+            let output = format!("head {pr} abcdef1 -\nred {pr} failed https://queue");
+            block_on(record_landing(world.dyn_forge(), &world.run, "s1", &output)).expect("record");
+            let dir = world.run.step_dir("s1").expect("dir");
+            let findings = std::fs::read_to_string(dir.join("findings-1.md")).expect("findings");
+            assert_eq!(
+                findings,
+                format!(
+                    "heads: abcdef1\n## 1. blocking: the job pipeline failed\nred {pr} failed https://queue\n"
+                )
+            );
+            let files = larch_core::implement_epic::checks::Files::from([(
+                "findings-1.md".to_owned(),
+                findings,
+            )]);
+            let after =
+                larch_core::implement_epic::checks::after(1, 2, &["codex".to_owned()], &files)
+                    .expect("checks after takes it");
+            assert_eq!(after.line, "codex 1");
         }
     }
 
