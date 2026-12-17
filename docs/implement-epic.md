@@ -981,6 +981,7 @@ A step's `log.md` (and the run's own) is the only record of what happened inside
 | its own ticket gone | `landing: finds its ticket for the lock of <project> gone, and takes another` | `land` |
 | a conflict | `landing: ends conflict <PR>: <why>` | `land` |
 | a rows merge | `rows: clean; merged <paths or ->` or `rows: conflicts <paths>; merged <paths or ->` | `rows` |
+| a conflict round's merge | `conflict <n> <PR>: merged <target commit>, <clean\|conflicts> <paths or ->`, paths %-encoded and comma-separated, a comma as `%2C` | `merge-target` |
 | a review round's record | `findings <n>: <item> <reviewers> <fix\|drop> <severity> <how>[; …]`, or for a clean review `findings <n>: none <reviewers>` | `check-worker --kind compiled` |
 | a panel round's record | `panel <n>: <i> <fix\|drop> <severity> <how>[; …]` | `check-worker --kind compiled` |
 | a check round's record | `checked <m>: <k> <answer> <settled\|later\|open>; …; <k> new <reviewer> <severity>` | `checks merge`, through the writer `CheckedNote::of` |
