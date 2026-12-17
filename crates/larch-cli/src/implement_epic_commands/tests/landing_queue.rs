@@ -550,6 +550,9 @@ mod landing_queue_tests {
         for _ in 0..200 {
             fs::write(&path, &dead).expect("dead lock");
             let start = Arc::new(std::sync::Barrier::new(3));
+            // Every taker is started before any is joined, or the barrier
+            // never opens.
+            #[allow(clippy::needless_collect)]
             let takers: Vec<JoinHandle<(String, Taken)>> = (1..=3)
                 .map(|n| {
                     let (path, start) = (path.clone(), start.clone());
