@@ -478,6 +478,227 @@ mod tests {
         assert_eq!(merged_in(rows, 12, from, from + 30), vec![16]);
     }
 
+    const HEAD: &str = "3333333333333333333333333333333333333333";
+
+    /// GitLab as the lift's calls see it: project `g/p` (id 42) with rule
+    /// `r`, code owners on `main` and legacy approvals; MR `!12` with its
+    /// own rules `m` (owed) and `done` (satisfied); `!13` set to
+    /// auto-merge, `!14` not. A cancel of `!14` answers 403, of `!15` 406,
+    /// of `!16` 422.
+    fn lift_answer(request: &larch_test_support::StubRequest) -> larch_test_support::HttpResponse {
+        use super::super::tests::gitlab_run_forge_tests::json_answer as answer;
+        let (path, query) = request
+            .path
+            .split_once('?')
+            .unwrap_or((request.path.as_str(), ""));
+        let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
+        let mr = |iid: u64, set: bool| {
+            json!({"iid": iid, "state": "opened", "target_branch": "main", "sha": HEAD,
+                "title": format!("T{iid}"), "merge_when_pipeline_succeeds": set,
+                "merge_user": {"username": "bob"}, "squash": true,
+                "should_remove_source_branch": false, "force_remove_source_branch": false})
+        };
+        match (request.method.as_str(), rest) {
+            ("GET", "") => answer(200, &json!({"id": 42, "path_with_namespace": "g/p"})),
+            ("GET", "/approval_rules") => answer(
+                200,
+                &json!([{"id": 31, "name": "r", "rule_type": "regular",
+                    "approvals_required": 2, "approved": false,
+                    "protected_branches": [{"name": "main"}]}]),
+            ),
+            ("GET", "/protected_branches") => answer(
+                200,
+                &json!([{"name": "main", "code_owner_approval_required": true},
+                    {"name": "old"}]),
+            ),
+            ("GET", "/approvals") => answer(200, &json!({"approvals_before_merge": 1})),
+            ("GET", "/merge_requests/12/approval_state") => answer(
+                200,
+                &json!({"rules": [{"name": "m", "approved": false},
+                    {"name": "done", "approved": true}]}),
+            ),
+            ("GET", "/merge_requests/12/approval_rules") => answer(
+                200,
+                &json!([{"id": 41, "name": "m", "approvals_required": 1},
+                    {"id": 43, "name": "done", "approvals_required": 1}]),
+            ),
+            ("GET", "/merge_requests") if query.contains("state=opened") => {
+                answer(200, &json!([mr(12, true), mr(13, true), mr(14, false)]))
+            }
+            ("GET", "/merge_requests") if query.contains("state=merged") => answer(
+                200,
+                &json!([{"iid": 12, "merged_at": "2027-01-15T08:00:05Z"},
+                    {"iid": 17, "merged_at": "2027-01-15T08:00:10Z"},
+                    {"iid": 18, "merged_at": "2027-01-15T09:00:00Z"}]),
+            ),
+            ("GET", "/merge_requests/13") => answer(200, &mr(13, true)),
+            ("POST", "/merge_requests/14/cancel_merge_when_pipeline_succeeds") => {
+                answer(403, &json!({"message": "403 Forbidden"}))
+            }
+            ("POST", "/merge_requests/15/cancel_merge_when_pipeline_succeeds") => {
+                answer(406, &json!({"message": "406 Not Acceptable"}))
+            }
+            ("POST", "/merge_requests/16/cancel_merge_when_pipeline_succeeds") => {
+                answer(422, &json!({"message": "422 Unprocessable"}))
+            }
+            ("PUT" | "PATCH" | "POST", _) => answer(200, &json!({})),
+            _ => answer(404, &json!({"message": "404 Not found"})),
+        }
+    }
+
+    /// Run `calls` against a forge on the [`lift_answer`] stub: the requests
+    /// it received.
+    async fn on_lift_stub(
+        calls: impl AsyncFnOnce(&GitLabRunForge<'_>),
+    ) -> Vec<larch_test_support::IssueServiceRequest> {
+        use super::super::tests::gitlab_run_forge_tests::stub_client;
+        use larch_core::gitlab::GitLabLifecycleConfig;
+        let stub = larch_test_support::IssueServiceStub::start_with_handler(lift_answer)
+            .expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let cancellation = crate::runtime::Cancellation::new();
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        calls(&forge).await;
+        stub.finish().expect("stub")
+    }
+
+    /// Assert the writes the stub received, by method, path under project
+    /// `g/p`, and JSON body.
+    fn assert_writes(
+        requests: &[larch_test_support::IssueServiceRequest],
+        expected: Vec<(&str, &str, Value)>,
+    ) {
+        let got: Vec<(String, String, Value)> = requests
+            .iter()
+            .filter(|request| request.method != "GET")
+            .map(|request| {
+                let body = serde_json::from_slice(&request.body.bytes).unwrap_or(Value::Null);
+                (request.method.clone(), request.path.clone(), body)
+            })
+            .collect();
+        let expected: Vec<(String, String, Value)> = expected
+            .into_iter()
+            .map(|(method, path, body)| {
+                let path = format!("/api/v4/projects/g%2Fp{path}");
+                (method.to_owned(), path, body)
+            })
+            .collect();
+        assert_eq!(got, expected);
+    }
+
+    const CHANGE: &str = "g/p!12";
+
+    #[tokio::test]
+    async fn the_lift_reads_each_setting_whole_and_writes_its_one_field() {
+        let requests = on_lift_stub(async |forge| {
+            let (_, id) = forge.project_key(CHANGE).await.expect("key");
+            assert_eq!(id, 42);
+            let settings = forge.approval_settings(CHANGE).await.expect("settings");
+            let read: Vec<(&str, &str, &str, bool, bool)> = settings
+                .iter()
+                .map(|s| {
+                    let (name, value) = (s.name.as_str(), s.value.as_str());
+                    (name, value, s.lifted.as_str(), s.mr_rule, s.satisfied)
+                })
+                .collect();
+            assert_eq!(
+                read,
+                vec![
+                    ("rule r", "2", "0", false, false),
+                    ("code owners on main", "true", "false", false, false),
+                    ("approvals before merge", "1", "0", false, false),
+                    ("MR rule m", "1", "0", true, false),
+                    ("MR rule done", "1", "0", true, true),
+                ]
+            );
+            assert_eq!(settings[0].branches, vec!["main".to_owned()]);
+            assert!(!settings[0].rest.contains("approvals_required"));
+            for (name, value) in [
+                ("rule r", "0"),
+                ("MR rule m", "0"),
+                ("code owners on main", "false"),
+                ("approvals before merge", "0"),
+            ] {
+                forge.write_approval(CHANGE, name, value).await.expect(name);
+            }
+        })
+        .await;
+        assert_writes(
+            &requests,
+            vec![
+                (
+                    "PUT",
+                    "/approval_rules/31",
+                    json!({"approvals_required": 0}),
+                ),
+                (
+                    "PUT",
+                    "/merge_requests/12/approval_rules/41",
+                    json!({"approvals_required": 0}),
+                ),
+                (
+                    "PATCH",
+                    "/protected_branches/main",
+                    json!({"code_owner_approval_required": false}),
+                ),
+                ("POST", "/approvals", json!({"approvals_before_merge": 0})),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn the_lift_pauses_and_sets_auto_merge_and_maps_a_refusal_s_status() {
+        let cancel = "cancel_merge_when_pipeline_succeeds";
+        let requests = on_lift_stub(async |forge| {
+            let auto = forge.auto_merging(CHANGE).await.expect("auto-merging");
+            let iids: Vec<u64> = auto.iter().map(|mr| mr.iid).collect();
+            assert_eq!(iids, vec![13], "the MR itself and one not set are left out");
+            forge.cancel_auto_merge(CHANGE, 13).await.expect("cancel");
+            for (iid, kind) in [
+                (14, FailureKind::Denied),
+                (15, FailureKind::Rejected),
+                (16, FailureKind::Other),
+            ] {
+                let refused = forge.cancel_auto_merge(CHANGE, iid).await;
+                assert_eq!(refused.map_err(|failure| failure.kind), Err(kind));
+            }
+            forge.save_title(CHANGE, 13).await.expect("title");
+            let paused = forge.read_auto_merge(CHANGE, 13).await.expect("read");
+            assert_eq!((paused.head.as_str(), paused.squash), (HEAD, true));
+            forge.set_auto_merge(CHANGE, &paused).await.expect("set");
+            let from = 1_800_000_000;
+            let merged = forge.merged_between(CHANGE, from, from + 30).await;
+            assert_eq!(merged.expect("merged"), vec![17]);
+        })
+        .await;
+        let cancels: Vec<String> = (13..=16)
+            .map(|iid| format!("/merge_requests/{iid}/{cancel}"))
+            .collect();
+        let mut expected: Vec<(&str, &str, Value)> = cancels
+            .iter()
+            .map(|path| ("POST", path.as_str(), json!({})))
+            .collect();
+        expected.push(("PUT", "/merge_requests/13", json!({"title": "T13"})));
+        expected.push((
+            "PUT",
+            "/merge_requests/13/merge",
+            json!({"sha": HEAD, "merge_when_pipeline_succeeds": true, "squash": true,
+                "should_remove_source_branch": false}),
+        ));
+        assert_writes(&requests, expected);
+        let merged = requests
+            .iter()
+            .find(|request| request.path.contains("state=merged"))
+            .expect("merged read");
+        assert!(
+            merged
+                .path
+                .contains("updated_after=2027-01-15T08%3A00%3A00Z"),
+            "{}",
+            merged.path
+        );
+    }
+
     #[test]
     fn a_setting_s_rest_leaves_out_its_field_and_approvals() {
         let row = json!({"id": 1, "name": "r", "approvals_required": 2,

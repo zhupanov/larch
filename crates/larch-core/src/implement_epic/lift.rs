@@ -555,6 +555,7 @@ impl LiftState {
 
 pub mod binding;
 pub mod disk;
+pub mod live;
 
 #[cfg(test)]
 mod tests;

@@ -490,6 +490,9 @@ pub enum Kept {
     },
     /// A read that failed its tries, or answered nothing usable.
     Unreadable(String),
+    /// A GitLab approval lift's state file not marked restored that no live
+    /// lift holds (#9198): its path.
+    LeftLifted(String),
 }
 
 impl fmt::Display for Kept {
@@ -532,6 +535,7 @@ impl fmt::Display for Kept {
                 write!(formatter, "required check {name} {state}")
             }
             Self::Unreadable(which) => write!(formatter, "unreadable: {which}"),
+            Self::LeftLifted(file) => write!(formatter, "left lifted by an earlier run: {file}"),
         }
     }
 }
