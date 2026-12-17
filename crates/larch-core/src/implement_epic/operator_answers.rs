@@ -273,12 +273,15 @@ pub fn parse_bound(text: &str) -> Result<Vec<Bound>, String> {
         .collect()
 }
 
-/// The open binding of `reference` asked by `run`, if any.
+/// The open binding of the question `reference` asking `question`, whatever
+/// run asked it: a question a later session restores from the epic keeps
+/// the binding of the run that first asked it.
 #[must_use]
-pub fn binding_of<'a>(rows: &'a [Bound], run: &str, reference: &str) -> Option<&'a Bound> {
+pub fn binding_of<'a>(rows: &'a [Bound], reference: &str, question: &str) -> Option<&'a Bound> {
+    let question = cell_text(question);
     rows.iter()
-        .rev()
-        .find(|row| row.open() && row.run == run && row.reference == reference)
+        .rposition(|row| row.open() && row.reference == reference && row.why == question)
+        .map(|index| &rows[index])
 }
 
 /// Whether the operator's `answer` is exactly `lift`: any case, surrounding
@@ -303,6 +306,163 @@ pub fn grant_of(asked_lift: bool, answer: &str) -> &'static str {
     } else {
         "hold"
     }
+}
+
+/// The why suffix that binds a question to `pr` at `head` (#9202).
+#[must_use]
+pub fn lift_suffix(pr: &str, head: &str) -> String {
+    format!(" (lift {pr} at {head})")
+}
+
+/// The why suffix of a question asked again after a conflict round's carry
+/// record `carry` (in `file`) said `not carried`.
+#[must_use]
+pub fn not_carried_suffix(carry: &Carry, file: &str) -> String {
+    format!(
+        "; not carried from {}: {}; carry: {file}",
+        carry.from,
+        carry.not_carried.as_deref().unwrap_or("-")
+    )
+}
+
+/// A run's own bindings, `<run>/bound`: `<q>\t<PR>\t<head>` a line.
+pub const RUN_BOUND: &str = "bound";
+
+/// The `<run>/bound` line of `reference` bound to `pr` at `head`.
+#[must_use]
+pub fn run_bound_line(reference: &str, pr: &str, head: &str) -> String {
+    format!("{reference}\t{pr}\t{head}\n")
+}
+
+/// Whether `<run>/bound`'s `text` already binds `reference`.
+#[must_use]
+pub fn run_binds(text: &str, reference: &str) -> bool {
+    text.lines()
+        .any(|line| line.split('\t').next() == Some(reference))
+}
+
+/// A run's lifts, `<run>/lifts` (#9202): `<PR>\t<head>\t<q>` a line, one a
+/// PR. Only `waiting-settle --lift` writes it, and only this run reads it.
+pub const LIFTS: &str = "lifts";
+
+/// One `lifts` row: the operator's answer to `question` lifted `pr` at `head`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Lift {
+    pub pr: String,
+    pub head: String,
+    pub question: String,
+}
+
+/// Read a `lifts` file.
+///
+/// # Errors
+/// Refuses a line of another form.
+pub fn parse_lifts(text: &str) -> Result<Vec<Lift>, String> {
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| match line.split('\t').collect::<Vec<_>>()[..] {
+            [pr, head, question]
+                if !pr.is_empty()
+                    && super::timeline::is_full_sha(head)
+                    && super::waiting::question_number(question).is_some() =>
+            {
+                Ok(Lift {
+                    pr: pr.to_owned(),
+                    head: head.to_owned(),
+                    question: question.to_owned(),
+                })
+            }
+            _ => Err(format!("{LIFTS}: `{line}` is not `<PR>\t<head>\t<q>`")),
+        })
+        .collect()
+}
+
+/// Render a `lifts` file.
+#[must_use]
+pub fn render_lifts(rows: &[Lift]) -> String {
+    let mut text = String::new();
+    for row in rows {
+        let _ = writeln!(text, "{}\t{}\t{}", row.pr, row.head, row.question);
+    }
+    text
+}
+
+/// Put `lift` into `rows`, replacing an earlier row for its PR.
+pub fn put_lift(rows: &mut Vec<Lift>, lift: Lift) {
+    rows.retain(|row| row.pr != lift.pr);
+    rows.push(lift);
+}
+
+/// The first line of a carry record `carry-<i>.txt` (#9202):
+/// `carry <PR> <from> <to>: carried` or `...: not carried: <why>`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Carry {
+    pub pr: String,
+    pub from: String,
+    pub to: String,
+    /// Why the lift does not carry; `None` when it carried.
+    pub not_carried: Option<String>,
+}
+
+impl std::fmt::Display for Carry {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "carry {} {} {}: ", self.pr, self.from, self.to)?;
+        match &self.not_carried {
+            None => out.write_str("carried"),
+            Some(why) => write!(out, "not carried: {why}"),
+        }
+    }
+}
+
+impl Carry {
+    /// Read a carry record's first line; `None` for any other text.
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        let (head, verdict) = line.strip_prefix("carry ")?.split_once(": ")?;
+        let words: Vec<&str> = head.split(' ').collect();
+        let [pr, from, to] = words[..] else {
+            return None;
+        };
+        let full = super::timeline::is_full_sha;
+        if pr.is_empty() || !full(from) || !full(to) {
+            return None;
+        }
+        let not_carried = match verdict {
+            "carried" => None,
+            other => Some(other.strip_prefix("not carried: ")?.to_owned()),
+        };
+        Some(Self {
+            pr: pr.to_owned(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            not_carried,
+        })
+    }
+}
+
+/// Why a recorded answer can't lift `pr` for the question it answers,
+/// bound by `bound`; `None` when it lifts.
+#[must_use]
+pub fn lift_refusal(answer: &Answered, bound: &Bound, pr: &str) -> Option<String> {
+    if bound.pr != pr {
+        return Some(format!(
+            "{} is bound to {}, not {pr}",
+            bound.reference, bound.pr
+        ));
+    }
+    if answer.grant != "lift" {
+        return Some(format!(
+            "the answer recorded for {} is a hold, not a lift",
+            bound.reference
+        ));
+    }
+    if answer.pr != bound.pr || answer.head != bound.head {
+        return Some(format!(
+            "the answer recorded for {} lifts {} at {}, not the binding's {} at {}",
+            bound.reference, answer.pr, answer.head, bound.pr, bound.head
+        ));
+    }
+    None
 }
 
 fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> String {
@@ -366,6 +526,69 @@ mod tests {
     }
 
     #[test]
+    fn lifts_keep_one_row_a_pr() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let mut rows = parse_lifts(&format!("o/r#5\t{a}\tq1\n")).expect("lifts");
+        put_lift(
+            &mut rows,
+            Lift {
+                pr: "o/r#5".to_owned(),
+                head: b.clone(),
+                question: "q2".to_owned(),
+            },
+        );
+        assert_eq!(render_lifts(&rows), format!("o/r#5\t{b}\tq2\n"));
+        assert!(parse_lifts("o/r#5\tabc\tq1\n").is_err());
+        assert!(parse_lifts(&format!("o/r#5\t{a}\tx\n")).is_err());
+    }
+
+    #[test]
+    fn carry_lines_round_trip() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        for line in [
+            format!("carry g/p!5 {a} {b}: carried"),
+            format!("carry g/p!5 {a} {b}: not carried: a PR commit changed: 1:  abc ! 1:  def x"),
+        ] {
+            let carry = Carry::parse(&line).expect("carry");
+            assert_eq!(carry.to_string(), line);
+        }
+        assert!(Carry::parse(&format!("carry g/p!5 {a} {b}: maybe")).is_none());
+        assert!(Carry::parse(&format!("carry g/p!5 abc {b}: carried")).is_none());
+        let carry = Carry::parse(&format!("carry g/p!5 {a} {b}: not carried: why")).expect("c");
+        assert_eq!(
+            not_carried_suffix(&carry, "/r/carry-1.txt"),
+            format!("; not carried from {a}: why; carry: /r/carry-1.txt")
+        );
+    }
+
+    #[test]
+    fn only_a_lift_at_the_binding_lifts() {
+        let a = "a".repeat(40);
+        let bound = Bound {
+            run: "/r".to_owned(),
+            reference: "q1".to_owned(),
+            pr: "o/r#5".to_owned(),
+            head: a.clone(),
+            why: "Lift?".to_owned(),
+            used: "-".to_owned(),
+        };
+        let mut answer = Answered::new("/r", "q1", "lift", "Lift?");
+        answer.grant = "lift".to_owned();
+        answer.pr = "o/r#5".to_owned();
+        answer.head = a;
+        assert_eq!(lift_refusal(&answer, &bound, "o/r#5"), None);
+        assert!(lift_refusal(&answer, &bound, "o/r#6").is_some());
+        let mut held = answer.clone();
+        held.grant = "hold".to_owned();
+        assert!(lift_refusal(&held, &bound, "o/r#5").is_some());
+        let mut moved = answer;
+        moved.head = "b".repeat(40);
+        assert!(lift_refusal(&moved, &bound, "o/r#5").is_some());
+    }
+
+    #[test]
     fn bindings_round_trip_and_are_found_open() {
         let rows = vec![
             Bound {
@@ -388,8 +611,9 @@ mod tests {
         let text = render_bound(&rows);
         assert!(text.starts_with(&format!("{BOUND_HEADER}\n")), "{text}");
         assert_eq!(parse_bound(&text), Ok(rows.clone()));
-        assert_eq!(binding_of(&rows, "/r", "q1"), Some(&rows[1]));
-        assert_eq!(binding_of(&rows, "/other", "q1"), None);
+        assert_eq!(binding_of(&rows, "q1", "Lift?"), Some(&rows[1]));
+        assert_eq!(binding_of(&rows, "q1", "Other?"), None);
+        assert_eq!(binding_of(&rows, "q2", "Lift?"), None);
         assert!(parse_bound("run\tref\n").is_err());
         assert!(parse_bound(&format!("{BOUND_HEADER}\na\tb\n")).is_err());
     }

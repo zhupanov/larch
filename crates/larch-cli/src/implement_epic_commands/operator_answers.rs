@@ -161,7 +161,7 @@ pub fn record(
     let bindings = parse_bound(&read(dir, BOUND))?;
     let mut row = Answered::new(&found.run, reference, answer, &found.question);
     let mut lines = vec![format!("answered\t{reference}")];
-    match (binding_of(&bindings, &found.run, reference), grant) {
+    match (binding_of(&bindings, reference, &found.question), grant) {
         (Some(bound), Some(grant)) => {
             grant_of(grant == "lift", answer).clone_into(&mut row.grant);
             row.pr.clone_from(&bound.pr);

@@ -227,6 +227,7 @@ mod dry_run_tests {
             reference: "p1".to_owned(),
             holds: "-".to_owned(),
             why: "sign the release".to_owned(),
+            lift: None,
         }));
     }
 
@@ -581,6 +582,7 @@ mod dry_run_tests {
             reference: String::new(),
             holds: "s4".to_owned(),
             why: "Which API?".to_owned(),
+            lift: None,
         }));
         checkpoint_and_hand_back(fixture, "blocked", loop_dir, 2);
         let asked = conclude(loop_dir).expect("ask");

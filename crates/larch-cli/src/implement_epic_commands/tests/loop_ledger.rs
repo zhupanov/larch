@@ -1409,6 +1409,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             run: run.clone(),
             reference: "q1".to_owned(),
             answer: Some("go".to_owned()),
+            lift: None,
         }));
         assert_eq!(settled, ["settled q1"]);
         assert!(file(&run, "log.md").ends_with(" answer: q1: go\n"));

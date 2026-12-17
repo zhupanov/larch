@@ -23,6 +23,7 @@ mod gating;
 mod land_check;
 mod landing;
 mod ledger;
+mod lifting;
 mod locks;
 mod loop_driver;
 mod looping;
@@ -1228,6 +1229,10 @@ pub struct WaitingAddArgs {
     holds: String,
     #[arg(long)]
     why: String,
+    /// Protocol 2: bind the question to this PR of an agreed step it holds,
+    /// at the head the step is agreed at (#9202).
+    #[arg(long)]
+    lift: Option<String>,
 }
 
 #[derive(Args)]
@@ -1241,6 +1246,10 @@ pub struct WaitingSettleArgs {
     /// words recorded by `loop-answer`.
     #[arg(long)]
     answer: Option<String>,
+    /// Protocol 2: settle a question bound to this PR on the operator's
+    /// recorded `lift`, writing the run's lift of it (#9202).
+    #[arg(long)]
+    lift: Option<String>,
 }
 
 #[derive(Args)]
