@@ -612,11 +612,7 @@ mod github_run_forge_tests {
         );
         let answered = routed(PR_STATE);
         let forge = GitHubRunForge::new(&answered, &cancellation);
-        // A compare that fails, or says nothing of `behind_by`, fails the
-        // read: a stale base is never guessed fresh.
-        for unread in ["o/r#9", "o/r#10"] {
-            assert!(forge.read_change(unread).await.is_err(), "{unread}");
-        }
+        unread_compares(&forge).await;
         let change = forge.read_change("o/r#7").await.expect("change");
         assert_eq!(
             change.mergeable,
@@ -668,6 +664,14 @@ mod github_run_forge_tests {
                 .as_deref(),
             Some("eve")
         );
+    }
+
+    /// A compare that fails, or says nothing of `behind_by`, fails the read:
+    /// a stale base is never guessed fresh.
+    async fn unread_compares(forge: &GitHubRunForge<'_>) {
+        for unread in ["o/r#9", "o/r#10"] {
+            assert!(forge.read_change(unread).await.is_err(), "{unread}");
+        }
     }
 
     /// A flag the method contradicts is refused before any call; the other
@@ -2250,6 +2254,14 @@ mod github_run_forge_tests {
     async fn requirement_of(
         answers: Vec<(&'static str, &'static str, u16, Value)>,
     ) -> (String, Vec<String>) {
+        requirement_with(answers, &[MergeMethod::Squash]).await
+    }
+
+    /// The requirement of `o/r#7` with `methods` the landing's methods.
+    async fn requirement_with(
+        answers: Vec<(&'static str, &'static str, u16, Value)>,
+        methods: &[MergeMethod],
+    ) -> (String, Vec<String>) {
         let cancellation = crate::runtime::Cancellation::new();
         let (service, log) = scripted(answers);
         let mut forge = GitHubRunForge::new(&service, &cancellation);
@@ -2257,6 +2269,7 @@ mod github_run_forge_tests {
         let target = ApprovalTarget::Change {
             change: "o/r#7",
             head: APPROVAL_HEAD,
+            methods,
         };
         let requirement = forge.approval_requirement(target).await.expect("read");
         let log = log.lock().expect("log").clone();
@@ -2503,6 +2516,7 @@ mod github_run_forge_tests {
         let target = ApprovalTarget::Branch {
             project: "o/r",
             branch: "main",
+            methods: &[MergeMethod::Squash],
         };
         let line = forge
             .approval_requirement(target)
@@ -2569,22 +2583,41 @@ mod github_run_forge_tests {
         ))
         .await;
         assert_eq!(line, "kept protection on main: required_signatures");
-        // Linear history: a repository that allows no merge commit lifts.
+        // Linear history keeps the PR only where the landing would try a
+        // merge commit.
         let linear = json!({"enforce_admins": {"enabled": false},
             "required_pull_request_reviews": reviews, "required_linear_history": {"enabled": true}});
-        for (allowed, expected) in [
-            (false, "lift protection on main: 1 approving review(s)"),
-            (true, "kept protection on main: required_linear_history"),
+        for (methods, expected) in [
+            (
+                &[MergeMethod::Squash][..],
+                "lift protection on main: 1 approving review(s)",
+            ),
+            (
+                &[MergeMethod::Squash, MergeMethod::Merge][..],
+                "kept protection on main: required_linear_history",
+            ),
         ] {
-            let mut answers = main_with(linear.clone(), json!([]));
-            answers.push((
-                "GET",
-                "/repos/o/r",
-                200,
-                json!({"allow_merge_commit": allowed, "default_branch": "main"}),
-            ));
-            let (line, _) = requirement_of(answers).await;
-            assert_eq!(line, expected, "merge commits allowed: {allowed}");
+            let (line, _) = requirement_with(main_with(linear.clone(), json!([])), methods).await;
+            assert_eq!(line, expected, "methods {methods:?}");
+        }
+        // A ruleset allowing only squash on a repository that also allows
+        // merge commits keeps a PR the landing may merge with one.
+        let squash_only = json!([{"type": "pull_request", "ruleset_id": 5, "parameters": {
+            "required_approving_review_count": 1, "allowed_merge_methods": ["squash"]}}]);
+        let open = json!({"enforce_admins": {"enabled": false}});
+        for (methods, expected) in [
+            (
+                &[MergeMethod::Squash, MergeMethod::Merge][..],
+                "kept ruleset all: allowed_merge_methods",
+            ),
+            (
+                &[MergeMethod::Squash][..],
+                "lift ruleset all: 1 approving review(s)",
+            ),
+        ] {
+            let answers = main_with(open.clone(), squash_only.clone());
+            let (line, _) = requirement_with(answers, methods).await;
+            assert_eq!(line, expected, "methods {methods:?}");
         }
         // Strict checks: a PR behind its base is kept though GitHub says
         // `blocked`, the review it owes hiding `behind`.
@@ -2705,6 +2738,23 @@ mod github_run_forge_tests {
         )
         .expect("protection");
         assert!(classic.strict);
+        let limited = branch_rulesets(
+            &[
+                json!({"type": "pull_request", "ruleset_id": 5, "parameters": {
+                    "allowed_merge_methods": ["squash", "rebase", "a_method_not_yet_known"]}}),
+            ],
+            &details,
+        )
+        .expect("rulesets");
+        assert_eq!(
+            limited[0].merge_methods,
+            Some(vec![MergeMethod::Squash, MergeMethod::Rebase]),
+            "a method larch does not know counts as not allowed"
+        );
+        assert_eq!(
+            gated[0].merge_methods, None,
+            "no pull_request rule, no limit"
+        );
         assert_eq!(
             classic.gates,
             [

@@ -8,8 +8,9 @@ mod approvals_read_tests {
     use larch_core::implement_epic::{
         approvals::{
             ClassicProtection, GitHubBranch, GitLabBranch, KEEP_FILE, ProjectRule, RuleKind,
+            Ruleset,
         },
-        forge::{AccessTier, ApprovalTarget, ForgeKind, RunForge},
+        forge::{AccessTier, ApprovalTarget, ForgeKind, MergeMethod, RunForge},
     };
     use larch_test_support::{FakeApprovalBranch, run_account};
 
@@ -73,7 +74,7 @@ mod approvals_read_tests {
                 })),
                 rulesets: Some(Vec::new()),
                 queue: Some(false),
-                merge_commits: Some(false),
+                methods: Vec::new(),
             }),
         }
     }
@@ -202,6 +203,7 @@ mod approvals_read_tests {
             let target = ApprovalTarget::Branch {
                 project: lib,
                 branch: "main",
+                methods: &[],
             };
             let read = runtime
                 .block_on(world.forge.approval_requirement(target))
@@ -217,6 +219,43 @@ mod approvals_read_tests {
                 .expect("read");
             assert_eq!(read.to_string(), "kept .larch-keep-approvals: no");
         }
+    }
+
+    #[test]
+    fn a_github_read_is_given_the_landing_s_merge_methods() {
+        let kind = ForgeKind::GitHub;
+        let (world, pr) = owed_world(kind, AccessTier::Admin);
+        let lib = names(kind).lib;
+        let mut branch = owing(kind, "main", &[]);
+        if let FakeApprovalBranch::GitHub(branch) = &mut branch {
+            branch.rulesets = Some(vec![Ruleset {
+                name: "squash-only".to_owned(),
+                can_bypass: true,
+                merge_methods: Some(vec![MergeMethod::Squash]),
+                ..Ruleset::default()
+            }]);
+        }
+        world
+            .forge
+            .state()
+            .approval_branches
+            .insert(format!("{lib}:main"), branch);
+        // The repository allows every method and the run's order tries a
+        // merge commit, which the ruleset forbids.
+        assert_eq!(
+            read(&world, &pr),
+            ["kept ruleset squash-only: allowed_merge_methods"]
+        );
+        world
+            .forge
+            .state()
+            .settings
+            .get_mut(lib)
+            .expect("settings")
+            .methods = vec![MergeMethod::Squash];
+        assert_eq!(read(&world, &pr), [lifted(kind)], "squash alone is tried");
+        world.forge.state().settings.remove(lib);
+        assert_eq!(read(&world, &pr), ["kept unreadable: merge methods"]);
     }
 
     #[test]

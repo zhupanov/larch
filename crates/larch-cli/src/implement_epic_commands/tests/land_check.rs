@@ -101,7 +101,7 @@ mod land_check_tests {
                 })),
                 rulesets: Some(Vec::new()),
                 queue: Some(false),
-                merge_commits: Some(false),
+                methods: Vec::new(),
             }),
         };
         let mut state = world.forge.state();

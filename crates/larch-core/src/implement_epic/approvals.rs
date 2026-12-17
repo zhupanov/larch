@@ -18,7 +18,7 @@
 //! the approval.
 
 use super::ci::{Check, CheckState};
-use super::forge::{AccessTier, Kept, Owed, Requirement};
+use super::forge::{AccessTier, Kept, MergeMethod, Owed, Requirement};
 
 /// How many times a binding tries a read before it counts as unreadable.
 pub const TRIES: u32 = 5;
@@ -307,6 +307,9 @@ pub struct Ruleset {
     pub strict: bool,
     /// Its other rules that may gate a merge, each by its type.
     pub gates: Vec<String>,
+    /// Its `pull_request` rule's `allowed_merge_methods`: `None` when the
+    /// rule names none, so every method is allowed.
+    pub merge_methods: Option<Vec<MergeMethod>>,
 }
 
 /// What a GitHub binding read of a base branch.
@@ -321,9 +324,9 @@ pub struct GitHubBranch {
     pub rulesets: Fact<Vec<Ruleset>>,
     /// The branch has a merge queue, however it is required.
     pub queue: Fact<bool>,
-    /// The repository allows merge commits, so a landing may make one.
-    /// Read only where linear history is required.
-    pub merge_commits: Fact<bool>,
+    /// The merge methods the landing would try, in order, as the caller
+    /// gives them: not a read.
+    pub methods: Vec<MergeMethod>,
 }
 
 /// What a GitHub binding read of a PR.
@@ -564,9 +567,14 @@ fn github_decide(
 /// GitHub's linear history rule, by its name in protection and rulesets.
 pub const LINEAR_HISTORY: &str = "required_linear_history";
 
+/// A ruleset's limit on merge methods, by its parameter's name.
+pub const ALLOWED_MERGE_METHODS: &str = "allowed_merge_methods";
+
 /// The base branch's rules GitHub enforces at a merge that nothing else
 /// reads: a lift's admin merge would carry the PR past them. Linear history
-/// counts only where the landing may make a merge commit.
+/// counts only where a merge commit is among the methods the landing would
+/// try, and a ruleset's allowed merge methods only where the landing would
+/// try a method they leave out.
 fn github_rules(
     branch: &GitHubBranch,
     protection: Option<&ClassicProtection>,
@@ -591,9 +599,23 @@ fn github_rules(
         })
     });
     for (rule, kept) in protected.chain(ruled) {
-        if rule != LINEAR_HISTORY || *got(branch.merge_commits.as_ref(), "merge methods")? {
+        if rule != LINEAR_HISTORY || branch.methods.contains(&MergeMethod::Merge) {
             return Err(kept);
         }
+    }
+    let limited = rulesets.iter().find(|ruleset| {
+        ruleset.merge_methods.as_ref().is_some_and(|allowed| {
+            branch
+                .methods
+                .iter()
+                .any(|method| !allowed.contains(method))
+        })
+    });
+    if let Some(ruleset) = limited {
+        return Err(Kept::RulesetRule {
+            name: ruleset.name.clone(),
+            rule: ALLOWED_MERGE_METHODS.to_owned(),
+        });
     }
     Ok(())
 }

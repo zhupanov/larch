@@ -117,6 +117,24 @@ pub fn merge_methods(
     }
 }
 
+/// The merge methods a landing would try, in order, for a step that keeps
+/// its commits or not: none when no method fits, as the landing then
+/// blocks.
+#[must_use]
+pub fn landing_methods(
+    forge: ForgeKind,
+    order: &[MergeMethod],
+    allowed: &[MergeMethod],
+    keep_commits: bool,
+) -> Vec<MergeMethod> {
+    let methods = if keep_commits {
+        kept_commit_methods(forge, order, allowed)
+    } else {
+        merge_methods(order, allowed, false)
+    };
+    methods.unwrap_or_default()
+}
+
 /// The merge methods to try when a step keeps its commits.
 ///
 /// GitLab keeps the project's own method (merge commit, semi-linear, or fast-forward), since

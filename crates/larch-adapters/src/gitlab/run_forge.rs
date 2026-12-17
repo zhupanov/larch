@@ -1607,11 +1607,13 @@ impl GitLabRunForge<'_> {
     /// may merge, read from the MR's own target branch.
     async fn requirement(&self, target: ApprovalTarget<'_>) -> Result<Requirement, Failure> {
         let (change, head) = match target {
-            ApprovalTarget::Branch { project, branch } => {
+            ApprovalTarget::Branch {
+                project, branch, ..
+            } => {
                 let (branch, _) = self.approval_branch(project, branch).await?;
                 return Ok(approvals::gitlab(&branch, None));
             }
-            ApprovalTarget::Change { change, head } => (change, head),
+            ApprovalTarget::Change { change, head, .. } => (change, head),
         };
         let (path, iid) = issue_parts(change)?;
         let (request, mut merge, owed) = self.approval_mr(&path, iid, change).await?;

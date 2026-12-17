@@ -4,30 +4,74 @@
 use super::{ApprovalsReadArgs, Outcome, Run, Verb, binding::with_forge};
 use larch_core::implement_epic::{
     ci::full_sha,
-    forge::{ApprovalTarget, Kept, Requirement},
-    table::project_of,
+    forge::{ApprovalTarget, ForgeKind, Kept, MergeMethod, Requirement, RunForge},
+    landing::landing_methods,
+    table::{Step, project_of},
 };
 
 /// Print `none`, `lift <what>` or `kept <why>` for one PR at its head;
-/// writes nothing. A PR that can't be read at all is `kept unreadable: PR`.
+/// writes nothing. A PR that can't be read at all is `kept unreadable: PR`,
+/// and a project whose merge methods can't be read `kept unreadable: merge
+/// methods`.
 ///
 /// # Errors
 /// A malformed `--pr` or `--head`, or a run that can't be opened.
 pub fn approvals_read(args: &ApprovalsReadArgs) -> Verb {
     full_sha(&args.head)?;
-    if project_of(&args.pr).is_none() {
+    let Some(project) = project_of(&args.pr) else {
         return Err(format!("`{}` is no PR reference", args.pr));
-    }
+    };
     let run = Run::open(&args.run)?;
     with_forge(&run.epic(), async |forge, _pace| {
-        let target = ApprovalTarget::Change {
-            change: &args.pr,
-            head: &args.head,
+        let requirement = match landing_methods_of(forge, &run, project, &args.pr).await {
+            Some(methods) => {
+                let target = ApprovalTarget::Change {
+                    change: &args.pr,
+                    head: &args.head,
+                    methods: &methods,
+                };
+                forge
+                    .approval_requirement(target)
+                    .await
+                    .unwrap_or_else(|_| Requirement::Kept(Kept::Unreadable("PR".to_owned())))
+            }
+            None => Requirement::Kept(Kept::Unreadable("merge methods".to_owned())),
         };
-        let requirement = forge
-            .approval_requirement(target)
-            .await
-            .unwrap_or_else(|_| Requirement::Kept(Kept::Unreadable("PR".to_owned())));
         Ok(Outcome::ok(vec![requirement.to_string()]))
     })
+}
+
+/// The merge methods the landing would try for `pr`, from the run's order
+/// and the project's allowed methods. A PR of no step that keeps its
+/// commits or not is given both sets, so neither is missed. GitLab reads
+/// none of them.
+async fn landing_methods_of(
+    forge: &dyn RunForge,
+    run: &Run,
+    project: &str,
+    pr: &str,
+) -> Option<Vec<MergeMethod>> {
+    let kind = forge.kind();
+    if kind == ForgeKind::GitLab {
+        return Some(Vec::new());
+    }
+    let allowed = forge.settings(project).await.ok()?.methods;
+    let order = Run::settings().ok()?.merge_method;
+    let table = run.table().ok()?;
+    let keeps = table
+        .steps
+        .iter()
+        .find(|step| step.mr.iter().any(|mr| mr == pr))
+        .map(Step::keeps_commits);
+    let mut methods = Vec::new();
+    for keep_commits in [false, true] {
+        if keeps.is_none_or(|keeps| keeps == keep_commits) {
+            for method in landing_methods(kind, &order, &allowed, keep_commits) {
+                if !methods.contains(&method) {
+                    methods.push(method);
+                }
+            }
+        }
+    }
+    Some(methods)
 }

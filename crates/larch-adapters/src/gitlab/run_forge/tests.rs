@@ -1137,6 +1137,7 @@ mod gitlab_run_forge_tests {
         let target = ApprovalTarget::Change {
             change: "g/p!12",
             head: APPROVAL_HEAD,
+            methods: &[],
         };
         let line = forge
             .approval_requirement(target)

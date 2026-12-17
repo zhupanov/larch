@@ -537,12 +537,25 @@ impl fmt::Display for Kept {
 }
 
 /// What an approval requirement is read of (#9197).
+///
+/// `methods` are the merge methods the landing would try for it, in order
+/// ([`super::landing::landing_methods`]): on GitHub they decide whether
+/// linear history and a ruleset's allowed merge methods keep the PR, since
+/// a lift's admin merge passes both. GitLab does not read them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApprovalTarget<'a> {
     /// A PR, at the head it must have.
-    Change { change: &'a str, head: &'a str },
+    Change {
+        change: &'a str,
+        head: &'a str,
+        methods: &'a [MergeMethod],
+    },
     /// A project's branch with no PR yet: only the branch's reads are made.
-    Branch { project: &'a str, branch: &'a str },
+    Branch {
+        project: &'a str,
+        branch: &'a str,
+        methods: &'a [MergeMethod],
+    },
 }
 
 /// What a PR, or a branch with no PR yet, owes before it may merge (#9197):

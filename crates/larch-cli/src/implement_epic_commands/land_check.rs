@@ -22,7 +22,7 @@ use larch_core::implement_epic::{
     identity::{StackResult, StepPr, stack_change},
     landing::{
         KeptSquash, Settle, check_given, kept_commit_methods, kept_commit_project,
-        kept_commit_squash_step, merge_methods,
+        kept_commit_squash_step, landing_methods, merge_methods,
     },
     reviewed::Verdict,
     scheduler::unfreed_blockers,
@@ -221,10 +221,18 @@ impl Checker<'_> {
         change: &ChangeRequest,
     ) -> Result<String, String> {
         let url = &change.url;
-        let requirement = self
-            .forge
-            .approval_requirement(ApprovalTarget::Change { change: pr, head })
-            .await;
+        let methods = landing_methods(
+            self.forge.kind(),
+            &self.order,
+            &self.repo.methods,
+            self.step.keeps_commits(),
+        );
+        let target = ApprovalTarget::Change {
+            change: pr,
+            head,
+            methods: &methods,
+        };
+        let requirement = self.forge.approval_requirement(target).await;
         Ok(match requirement {
             Ok(Requirement::Lift(_)) if review.kind == ReviewKind::Approval => {
                 if let Some(line) = self.ci(pr, head, url).await? {

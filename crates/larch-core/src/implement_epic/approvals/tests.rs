@@ -1,7 +1,8 @@
 #[cfg(test)]
 mod approvals_tests {
     use super::super::*;
-    use crate::implement_epic::ci::Conclusion;
+    use crate::implement_epic::{ci::Conclusion, forge::ForgeKind, landing::landing_methods};
+    use MergeMethod::{Merge, Rebase, Squash};
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
 
@@ -97,7 +98,7 @@ mod approvals_tests {
             })),
             rulesets: Some(Vec::new()),
             queue: Some(false),
-            merge_commits: Some(false),
+            methods: vec![Squash],
         }
     }
 
@@ -567,24 +568,63 @@ mod approvals_tests {
             gh(&classic, &gh_change()),
             "kept protection on main: required_signatures"
         );
-        // Linear history keeps the PR only where a merge commit may be made.
+        // Linear history keeps the PR only where the landing would try a
+        // merge commit, not merely where the repository allows one.
         let mut linear = gh_branch();
         linear.protection = Some(Some(ClassicProtection {
             reviews: 1,
             gates: vec![LINEAR_HISTORY.to_owned()],
             ..ClassicProtection::default()
         }));
+        let every = [Squash, Merge, Rebase];
+        linear.methods = landing_methods(ForgeKind::GitHub, &[Squash], &every, false);
         assert_eq!(
             gh(&linear, &gh_change()),
-            "lift protection on main: 1 approving review(s)"
+            "lift protection on main: 1 approving review(s)",
+            "merge commits allowed, but the order squashes"
         );
-        linear.merge_commits = Some(true);
+        linear.methods = landing_methods(ForgeKind::GitHub, &every, &every, false);
         assert_eq!(
             gh(&linear, &gh_change()),
-            "kept protection on main: required_linear_history"
+            "kept protection on main: required_linear_history",
+            "a merge commit among the methods tried"
         );
-        linear.merge_commits = None;
-        assert_eq!(gh(&linear, &gh_change()), "kept unreadable: merge methods");
+        linear.methods = landing_methods(ForgeKind::GitHub, &[Squash], &every, true);
+        assert_eq!(
+            gh(&linear, &gh_change()),
+            "kept protection on main: required_linear_history",
+            "a step that keeps its commits merges with a merge commit"
+        );
+    }
+
+    #[test]
+    fn a_ruleset_s_allowed_merge_methods_keep_a_method_it_leaves_out() {
+        let mut limited = gh_branch();
+        let mut rules = ruleset("squash-only");
+        rules.merge_methods = Some(vec![Squash]);
+        limited.rulesets = Some(vec![rules]);
+        // The repository also allows merge commits and the order tries one.
+        limited.methods = landing_methods(
+            ForgeKind::GitHub,
+            &[Squash, Merge, Rebase],
+            &[Squash, Merge],
+            false,
+        );
+        assert_eq!(
+            gh(&limited, &gh_change()),
+            "kept ruleset squash-only: allowed_merge_methods"
+        );
+        assert_eq!(
+            github(&limited, None).to_string(),
+            "kept ruleset squash-only: allowed_merge_methods",
+            "a branch read alone"
+        );
+        limited.methods = landing_methods(ForgeKind::GitHub, &[Squash], &[Squash, Merge], false);
+        assert_eq!(
+            gh(&limited, &gh_change()),
+            "lift protection on main: 1 approving review(s); ruleset squash-only: 1 approving review(s)",
+            "every method tried is allowed"
+        );
     }
 
     #[test]

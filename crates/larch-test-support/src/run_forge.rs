@@ -469,11 +469,17 @@ impl FakeRunForge {
 
     /// The fake's approval requirement (#9197), decided as the bindings do.
     fn requirement(&self, target: ApprovalTarget<'_>) -> Result<Requirement, Failure> {
-        let (project, branch, change) = match target {
-            ApprovalTarget::Branch { project, branch } => {
-                (project.to_owned(), branch.to_owned(), None)
-            }
-            ApprovalTarget::Change { change, head } => {
+        let (project, branch, change, methods) = match target {
+            ApprovalTarget::Branch {
+                project,
+                branch,
+                methods,
+            } => (project.to_owned(), branch.to_owned(), None, methods),
+            ApprovalTarget::Change {
+                change,
+                head,
+                methods,
+            } => {
                 let state = self.state();
                 let item = state.changes.get(change).ok_or_else(|| not_found(change))?;
                 let pr = FakePr {
@@ -489,7 +495,7 @@ impl FakeRunForge {
                 };
                 let found = (item.project.clone(), item.base.clone());
                 drop(state);
-                (found.0, found.1, Some(pr))
+                (found.0, found.1, Some(pr), methods)
             }
         };
         let keep = self.tried("approval_keep").then(|| {
@@ -523,6 +529,7 @@ impl FakeRunForge {
             tier,
             policy,
             owed,
+            methods: methods.to_vec(),
         };
         Ok(if self.kind == ForgeKind::GitLab {
             self.gitlab_requirement(read, change)
@@ -587,10 +594,11 @@ impl FakeRunForge {
                 protection: Some(None),
                 rulesets: Some(Vec::new()),
                 queue: Some(false),
-                merge_commits: Some(false),
+                methods: Vec::new(),
             },
         };
         branch.keep = read.keep;
+        branch.methods = read.methods;
         branch.admin = Some(read.tier == AccessTier::Admin);
         if !read.policy {
             branch.protection = None;
@@ -1025,6 +1033,8 @@ struct FakeRead {
     tier: AccessTier,
     policy: bool,
     owed: Option<bool>,
+    /// The merge methods the landing would try, as the target gives them.
+    methods: Vec<MergeMethod>,
 }
 
 fn boxed<'a, T: Send + 'a>(result: Result<T, Failure>) -> RunFuture<'a, T> {

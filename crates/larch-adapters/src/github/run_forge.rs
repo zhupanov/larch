@@ -898,6 +898,16 @@ pub fn branch_rulesets(rules: &[Value], details: &BTreeMap<u64, Value>) -> Optio
                     .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX));
                 ruleset.code_owners = flag("require_code_owner_review");
                 ruleset.conversations = flag("required_review_thread_resolution");
+                // A method larch does not know counts as not allowed.
+                ruleset.merge_methods = rule
+                    .pointer(&format!("/parameters/{}", approvals::ALLOWED_MERGE_METHODS))
+                    .and_then(Value::as_array)
+                    .map(|methods| {
+                        methods
+                            .iter()
+                            .filter_map(|method| method.as_str().and_then(MergeMethod::parse))
+                            .collect()
+                    });
             }
             "merge_queue" => ruleset.merge_queue = true,
             "required_status_checks" => {
@@ -1781,8 +1791,14 @@ impl GitHubRunForge<'_> {
         branch_queue(&self.graphql(query, variables).await?)
     }
 
-    /// What the base branch `branch` of `project` holds for a lift.
-    async fn approval_branch(&self, project: &str, branch: &str) -> Result<GitHubBranch, Failure> {
+    /// What the base branch `branch` of `project` holds for a lift, with
+    /// `methods` the merge methods the landing would try.
+    async fn approval_branch(
+        &self,
+        project: &str,
+        branch: &str,
+        methods: &[MergeMethod],
+    ) -> Result<GitHubBranch, Failure> {
         let repository = repository(project)?;
         let keep = tried(self.read_poll, || {
             self.raw_file(project, approvals::KEEP_FILE, branch)
@@ -1803,20 +1819,6 @@ impl GitHubRunForge<'_> {
         .await;
         let rulesets = tried(self.read_poll, || self.rulesets_of(&repository, branch)).await;
         let queue = tried(self.read_poll, || self.queue_of(&repository, branch)).await;
-        let linear = protection
-            .iter()
-            .flatten()
-            .flat_map(|protection| &protection.gates)
-            .chain(rulesets.iter().flatten().flat_map(|ruleset| &ruleset.gates))
-            .any(|gate| gate == approvals::LINEAR_HISTORY);
-        let merge_commits = if linear {
-            // A merge commit may be made unless the repository says no.
-            tried(self.read_poll, || self.repo(project))
-                .await
-                .map(|(_, repo)| repo.get("allow_merge_commit") != Some(&Value::Bool(false)))
-        } else {
-            Some(false)
-        };
         Ok(GitHubBranch {
             branch: branch.to_owned(),
             keep,
@@ -1824,7 +1826,7 @@ impl GitHubRunForge<'_> {
             protection,
             rulesets,
             queue,
-            merge_commits,
+            methods: methods.to_vec(),
         })
     }
 
@@ -1852,12 +1854,20 @@ impl GitHubRunForge<'_> {
     /// What the PR `change` at `head`, or a branch alone, owes before it
     /// may merge, read from the PR's own base branch.
     async fn requirement(&self, target: ApprovalTarget<'_>) -> Result<Requirement, Failure> {
-        let (change, head) = match target {
-            ApprovalTarget::Branch { project, branch } => {
-                let branch = self.approval_branch(project, branch).await?;
+        let (change, head, methods) = match target {
+            ApprovalTarget::Branch {
+                project,
+                branch,
+                methods,
+            } => {
+                let branch = self.approval_branch(project, branch, methods).await?;
                 return Ok(approvals::github(&branch, None));
             }
-            ApprovalTarget::Change { change, head } => (change, head),
+            ApprovalTarget::Change {
+                change,
+                head,
+                methods,
+            } => (change, head, methods),
         };
         let project = project_of(change)
             .ok_or_else(|| failure(FailureKind::Rejected, format!("`{change}` is no PR")))?;
@@ -1868,7 +1878,7 @@ impl GitHubRunForge<'_> {
         )
         .await
         .ok_or_else(|| failure(FailureKind::Other, format!("{change} could not be read")))?;
-        let branch = self.approval_branch(project, &pull.base).await?;
+        let branch = self.approval_branch(project, &pull.base, methods).await?;
         let reviews = tried(self.read_poll, || self.reviews_of(change)).await;
         let any_required = branch
             .protection
