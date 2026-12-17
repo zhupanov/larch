@@ -137,8 +137,9 @@ const CALLS: [&str; 2] = ["call", "calls"];
 /// A Fix line ([`fix_line`]), and the lines after it up to a blank line or a
 /// heading, is where a review asks for changes, so fewer rebases count as
 /// named there. A paragraph, the lines up to a blank line or a heading, is
-/// judged as one text, so a sentence runs on across a line break (#9377). The
-/// start of a Fix line also starts a sentence (#9379).
+/// judged as one text, so a sentence runs on across a line break (#9377). A
+/// line that opens with the Fix phrase ([`fix_opens`]) also starts a sentence
+/// (#9379).
 ///
 /// # Errors
 /// Names the word found.
@@ -153,8 +154,8 @@ pub fn refuse_rewrite(text: &str) -> Result<(), String> {
             judged.extend(named_rebases(&paragraph));
             paragraph.clear();
         }
-        let starts = fix_line(line);
-        fix |= starts;
+        let starts = fix_opens(line);
+        fix |= fix_line(line);
         let kept = line
             .split_whitespace()
             .filter(|word| !is_path(word))
@@ -217,19 +218,22 @@ fn word_in(tokens: &[Token], at: Option<usize>, list: &[&str]) -> bool {
 }
 
 /// Whether `line` is a Fix line: it holds the word `Fix:` (also `**Fix:**`),
-/// or, after list marks and emphasis, starts with the word `Fix`, optionally
-/// followed by words, then a separator (#9377), as in `Fix it: ...` or
-/// `Fix -- ...`. A separator is `:` or an em dash right after `Fix`, also
+/// or it opens with the Fix phrase ([`fix_opens`]).
+fn fix_line(line: &str) -> bool {
+    line.split(|c: char| c.is_whitespace() || c == '`')
+        .any(|word| word.replace(['*', '_'], "").eq_ignore_ascii_case("fix:"))
+        || fix_opens(line)
+}
+
+/// Whether `line` opens with the Fix phrase: after list marks and emphasis,
+/// it starts with the word `Fix`, optionally followed by words, then a
+/// separator (#9377), as in `Fix: ...`, `Fix it: ...` or `Fix -- ...`. Only
+/// such a line starts a sentence, not one holding `Fix:` partway along
+/// (#9379). A separator is `:` or an em dash right after `Fix`, also
 /// glued to the next word (`Fix:the ...`), a word ending in `:` or an em
 /// dash, or a standalone `-`, `--` or em dash, so a colon or em dash inside a
 /// word, as in `brief.rs:12`, is none (#9379).
-fn fix_line(line: &str) -> bool {
-    if line
-        .split(|c: char| c.is_whitespace() || c == '`')
-        .any(|word| word.replace(['*', '_'], "").eq_ignore_ascii_case("fix:"))
-    {
-        return true;
-    }
+fn fix_opens(line: &str) -> bool {
     let line = line.replace(['*', '_', '`'], "");
     let line = line.trim_start_matches(|c: char| {
         c.is_whitespace() || c.is_ascii_digit() || matches!(c, '-' | '+' | '>' | '.' | ')')
@@ -249,7 +253,7 @@ fn fix_line(line: &str) -> bool {
 }
 
 /// The lines of a paragraph, each with whether it is on a Fix line and
-/// whether it starts one ([`fix_line`]), with every rebase that is only named
+/// whether it opens with the Fix phrase ([`fix_opens`]), with every rebase that is only named
 /// left out (#9370): the bare word `rebase` as `the <word> rebase`
 /// ([`named_noun`]) and a code span that only names it ([`named_span`]).
 /// Neither is left out when its sentence holds an asking word ([`asked`]). On
@@ -272,7 +276,8 @@ fn named_rebases(lines: &[(String, bool, bool)]) -> Vec<String> {
         }
     }
     // A token ends its sentence when it ends in `.`, `!` or `?`, or when the
-    // next token is on a later line and a Fix line starts after it (#9379).
+    // next token is on a later line and a line opening with the Fix phrase
+    // starts after it (#9379).
     let ends: Vec<bool> = tokens
         .iter()
         .enumerate()
@@ -1285,6 +1290,7 @@ mod tests {
             "Please run\nFix: the typed rebase.",
             "the typed rebase\nFix: do it.",
             "Please give the PR\nthe usual rebase.",
+            "Please run that\n`rebase <pr> <head>`. Fix: see 2.",
         ] {
             assert!(refuse_rewrite(text).is_err(), "{text}");
             let wrapped = format!("## 1. blocking: a\n{text}\n");
