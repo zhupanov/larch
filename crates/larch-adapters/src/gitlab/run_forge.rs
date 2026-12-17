@@ -1281,6 +1281,17 @@ fn required_of(row: &Value) -> Option<u32> {
     u32::try_from(row.get("approvals_required")?.as_u64()?).ok()
 }
 
+/// The names of an approval rule row's `protected_branches`.
+fn branch_names(row: &Value) -> Vec<String> {
+    row.get("protected_branches")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|branch| branch.get("name").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A project's approval rules from its `approval_rules` answer; `None` when
 /// a rule has no name or required count.
 #[must_use]
@@ -1292,14 +1303,7 @@ pub fn project_rules(rows: &[Value]) -> Option<Vec<ProjectRule>> {
                 name: row.get("name")?.as_str()?.to_owned(),
                 kind: RuleKind::parse(row.get("rule_type").and_then(Value::as_str).unwrap_or("")),
                 required: required_of(row)?,
-                branches: row
-                    .get("protected_branches")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|branch| branch.get("name").and_then(Value::as_str))
-                    .map(str::to_owned)
-                    .collect(),
+                branches: branch_names(row),
                 all_protected: flag(row, "applies_to_all_protected_branches"),
                 hidden_groups: flag(row, "contains_hidden_groups"),
             })

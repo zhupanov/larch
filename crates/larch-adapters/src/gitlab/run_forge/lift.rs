@@ -3,7 +3,7 @@
 //! save an MR's title. A refused write's status decides its kind: 401 and
 //! 403 are denied, 405 and 406 rejected, anything else unclear.
 
-use super::{GitLabRunForge, failure, issue_parts, other};
+use super::{GitLabRunForge, branch_names, failure, issue_parts, other};
 use larch_core::implement_epic::{
     forge::{
         ApprovalLift, ApprovalSetting, AutoMerge, ChangeState, Failure, FailureKind, RunFuture,
@@ -162,14 +162,7 @@ impl GitLabRunForge<'_> {
                 "0",
             );
             rule.rest = rest_of(&row, "approvals_required");
-            rule.branches = row
-                .get("protected_branches")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|branch| branch.get("name").and_then(Value::as_str))
-                .map(str::to_owned)
-                .collect();
+            rule.branches = branch_names(&row);
             settings.push(rule);
         }
         for row in self
