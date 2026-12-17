@@ -1033,7 +1033,7 @@ struct FakeRead {
     tier: AccessTier,
     policy: bool,
     owed: Option<bool>,
-    /// The merge methods the landing would try, as the target gives them.
+    /// The merge methods a lift's admin merge could use, as the target gives them.
     methods: Vec<MergeMethod>,
 }
 

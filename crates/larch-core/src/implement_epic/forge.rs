@@ -538,8 +538,8 @@ impl fmt::Display for Kept {
 
 /// What an approval requirement is read of (#9197).
 ///
-/// `methods` are the merge methods the landing would try for it, in order
-/// ([`super::landing::landing_methods`]): on GitHub they decide whether
+/// `methods` are the merge methods a lift's admin merge could use for it
+/// ([`super::landing::admin_merge_method`]): on GitHub they decide whether
 /// linear history and a ruleset's allowed merge methods keep the PR, since
 /// a lift's admin merge passes both. GitLab does not read them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

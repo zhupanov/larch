@@ -5,7 +5,7 @@ use super::{ApprovalsReadArgs, Outcome, Run, Verb, binding::with_forge};
 use larch_core::implement_epic::{
     ci::full_sha,
     forge::{ApprovalTarget, ForgeKind, Kept, MergeMethod, Requirement, RunForge},
-    landing::landing_methods,
+    landing::admin_merge_method,
     table::{Step, project_of},
 };
 
@@ -23,7 +23,7 @@ pub fn approvals_read(args: &ApprovalsReadArgs) -> Verb {
     };
     let run = Run::open(&args.run)?;
     with_forge(&run.epic(), async |forge, _pace| {
-        let requirement = match landing_methods_of(forge, &run, project, &args.pr).await {
+        let requirement = match admin_merge_methods(forge, &run, project, &args.pr).await {
             Some(methods) => {
                 let target = ApprovalTarget::Change {
                     change: &args.pr,
@@ -41,11 +41,11 @@ pub fn approvals_read(args: &ApprovalsReadArgs) -> Verb {
     })
 }
 
-/// The merge methods the landing would try for `pr`, from the run's order
-/// and the project's allowed methods. A PR of no step that keeps its
-/// commits or not is given both sets, so neither is missed. GitLab reads
-/// none of them.
-async fn landing_methods_of(
+/// The merge methods a lift's admin merge could use for `pr`, from the
+/// run's order and the project's allowed methods. A PR of no step is given
+/// the method for a step that keeps its commits and for one that does not,
+/// so neither is missed. GitLab reads none of them.
+async fn admin_merge_methods(
     forge: &dyn RunForge,
     run: &Run,
     project: &str,
@@ -65,12 +65,11 @@ async fn landing_methods_of(
         .map(Step::keeps_commits);
     let mut methods = Vec::new();
     for keep_commits in [false, true] {
-        if keeps.is_none_or(|keeps| keeps == keep_commits) {
-            for method in landing_methods(kind, &order, &allowed, keep_commits) {
-                if !methods.contains(&method) {
-                    methods.push(method);
-                }
-            }
+        if keeps.is_none_or(|keeps| keeps == keep_commits)
+            && let Some(method) = admin_merge_method(kind, &order, &allowed, keep_commits)
+            && !methods.contains(&method)
+        {
+            methods.push(method);
         }
     }
     Some(methods)

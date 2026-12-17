@@ -1829,7 +1829,7 @@ impl GitHubRunForge<'_> {
     }
 
     /// What the base branch `branch` of `project` holds for a lift, with
-    /// `methods` the merge methods the landing would try.
+    /// `methods` the merge methods a lift's admin merge could use.
     async fn approval_branch(
         &self,
         project: &str,

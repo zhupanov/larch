@@ -2626,7 +2626,7 @@ mod github_run_forge_tests {
             line, "kept unreadable: branch protection",
             "a protected branch whose rule GraphQL does not name"
         );
-        // Linear history keeps the PR only where the landing would try a
+        // Linear history keeps the PR only where the admin merge could use a
         // merge commit.
         let linear = json!({"enforce_admins": {"enabled": false},
             "required_pull_request_reviews": reviews, "required_linear_history": {"enabled": true}});
@@ -2644,7 +2644,7 @@ mod github_run_forge_tests {
             assert_eq!(line, expected, "methods {methods:?}");
         }
         // A ruleset allowing only squash on a repository that also allows
-        // merge commits keeps a PR the landing may merge with one.
+        // merge commits keeps a PR the admin merge could merge with one.
         let squash_only = json!([{"type": "pull_request", "ruleset_id": 5, "parameters": {
             "required_approving_review_count": 1, "allowed_merge_methods": ["squash"]}}]);
         let open = json!({"enforce_admins": {"enabled": false}});

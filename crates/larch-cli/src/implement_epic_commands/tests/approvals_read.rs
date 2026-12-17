@@ -240,8 +240,9 @@ mod approvals_read_tests {
             .state()
             .approval_branches
             .insert(format!("{lib}:main"), branch);
-        // The repository allows every method and the run's order tries a
-        // merge commit, which the ruleset forbids.
+        // The repository allows every method, and a PR of no step may keep
+        // its commits, so the admin merge could use a merge commit, which
+        // the ruleset forbids.
         assert_eq!(
             read(&world, &pr),
             ["kept ruleset squash-only: allowed_merge_methods"]

@@ -325,7 +325,7 @@ pub struct GitHubBranch {
     pub rulesets: Fact<Vec<Ruleset>>,
     /// The branch has a merge queue, however it is required.
     pub queue: Fact<bool>,
-    /// The merge methods the landing would try, in order, as the caller
+    /// The merge methods a lift's admin merge could use, as the caller
     /// gives them: not a read.
     pub methods: Vec<MergeMethod>,
 }
@@ -573,9 +573,9 @@ pub const ALLOWED_MERGE_METHODS: &str = "allowed_merge_methods";
 
 /// The base branch's rules GitHub enforces at a merge that nothing else
 /// reads: a lift's admin merge would carry the PR past them. Linear history
-/// counts only where a merge commit is among the methods the landing would
-/// try, and a ruleset's allowed merge methods only where the landing would
-/// try a method they leave out.
+/// counts only where the admin merge could use a merge commit, and a
+/// ruleset's allowed merge methods only where it could use a method they
+/// leave out.
 fn github_rules(
     branch: &GitHubBranch,
     protection: Option<&ClassicProtection>,

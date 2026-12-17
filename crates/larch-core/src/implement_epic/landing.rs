@@ -117,22 +117,25 @@ pub fn merge_methods(
     }
 }
 
-/// The merge methods a landing would try, in order, for a step that keeps
-/// its commits or not: none when no method fits, as the landing then
-/// blocks.
+/// The merge method a lift's admin merge would use, for a step that keeps
+/// its commits or not. `None` when no method fits, as the landing then blocks.
+///
+/// That is the first method the landing would try, since it tries a later
+/// one only after a "not allowed" answer, and linear history and a
+/// ruleset's allowed merge methods give an admin merge none.
 #[must_use]
-pub fn landing_methods(
+pub fn admin_merge_method(
     forge: ForgeKind,
     order: &[MergeMethod],
     allowed: &[MergeMethod],
     keep_commits: bool,
-) -> Vec<MergeMethod> {
+) -> Option<MergeMethod> {
     let methods = if keep_commits {
         kept_commit_methods(forge, order, allowed)
     } else {
         merge_methods(order, allowed, false)
     };
-    methods.unwrap_or_default()
+    methods.ok()?.first().copied()
 }
 
 /// The merge methods to try when a step keeps its commits.

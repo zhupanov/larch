@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod approvals_tests {
     use super::super::*;
-    use crate::implement_epic::{ci::Conclusion, forge::ForgeKind, landing::landing_methods};
+    use crate::implement_epic::{ci::Conclusion, forge::ForgeKind, landing::admin_merge_method};
     use MergeMethod::{Merge, Rebase, Squash};
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -568,7 +568,7 @@ mod approvals_tests {
             gh(&classic, &gh_change()),
             "kept protection on main: required_signatures"
         );
-        // Linear history keeps the PR only where the landing would try a
+        // Linear history keeps the PR only where the admin merge would use a
         // merge commit, not merely where the repository allows one.
         let mut linear = gh_branch();
         linear.protection = Some(Some(ClassicProtection {
@@ -577,19 +577,30 @@ mod approvals_tests {
             ..ClassicProtection::default()
         }));
         let every = [Squash, Merge, Rebase];
-        linear.methods = landing_methods(ForgeKind::GitHub, &[Squash], &every, false);
+        let admin = |order: &[MergeMethod], keep_commits| {
+            admin_merge_method(ForgeKind::GitHub, order, &every, keep_commits)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        linear.methods = admin(&[Squash], false);
         assert_eq!(
             gh(&linear, &gh_change()),
             "lift protection on main: 1 approving review(s)",
             "merge commits allowed, but the order squashes"
         );
-        linear.methods = landing_methods(ForgeKind::GitHub, &every, &every, false);
+        linear.methods = admin(&every, false);
+        assert_eq!(
+            gh(&linear, &gh_change()),
+            "lift protection on main: 1 approving review(s)",
+            "the default order squashes first, and a later method runs only after a not-allowed answer"
+        );
+        linear.methods = admin(&[Merge, Squash], false);
         assert_eq!(
             gh(&linear, &gh_change()),
             "kept protection on main: required_linear_history",
-            "a merge commit among the methods tried"
+            "an order whose first method is a merge commit"
         );
-        linear.methods = landing_methods(ForgeKind::GitHub, &[Squash], &every, true);
+        linear.methods = admin(&[Squash], true);
         assert_eq!(
             gh(&linear, &gh_change()),
             "kept protection on main: required_linear_history",
@@ -603,13 +614,14 @@ mod approvals_tests {
         let mut rules = ruleset("squash-only");
         rules.merge_methods = Some(vec![Squash]);
         limited.rulesets = Some(vec![rules]);
-        // The repository also allows merge commits and the order tries one.
-        limited.methods = landing_methods(
-            ForgeKind::GitHub,
-            &[Squash, Merge, Rebase],
-            &[Squash, Merge],
-            false,
-        );
+        // The repository also allows merge commits and the order tries one
+        // first.
+        let admin = |order: &[MergeMethod]| {
+            admin_merge_method(ForgeKind::GitHub, order, &[Squash, Merge], false)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        limited.methods = admin(&[Merge, Squash]);
         assert_eq!(
             gh(&limited, &gh_change()),
             "kept ruleset squash-only: allowed_merge_methods"
@@ -619,12 +631,14 @@ mod approvals_tests {
             "kept ruleset squash-only: allowed_merge_methods",
             "a branch read alone"
         );
-        limited.methods = landing_methods(ForgeKind::GitHub, &[Squash], &[Squash, Merge], false);
-        assert_eq!(
-            gh(&limited, &gh_change()),
-            "lift protection on main: 1 approving review(s); ruleset squash-only: 1 approving review(s)",
-            "every method tried is allowed"
-        );
+        for order in [&[Squash][..], &[Squash, Merge, Rebase][..]] {
+            limited.methods = admin(order);
+            assert_eq!(
+                gh(&limited, &gh_change()),
+                "lift protection on main: 1 approving review(s); ruleset squash-only: 1 approving review(s)",
+                "the admin merge squashes: {order:?}"
+            );
+        }
     }
 
     #[test]

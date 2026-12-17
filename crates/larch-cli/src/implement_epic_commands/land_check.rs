@@ -21,8 +21,8 @@ use larch_core::implement_epic::{
     },
     identity::{StackResult, StepPr, stack_change},
     landing::{
-        KeptSquash, Settle, check_given, kept_commit_methods, kept_commit_project,
-        kept_commit_squash_step, landing_methods, merge_methods,
+        KeptSquash, Settle, admin_merge_method, check_given, kept_commit_methods,
+        kept_commit_project, kept_commit_squash_step, merge_methods,
     },
     reviewed::Verdict,
     scheduler::unfreed_blockers,
@@ -221,12 +221,14 @@ impl Checker<'_> {
         change: &ChangeRequest,
     ) -> Result<String, String> {
         let url = &change.url;
-        let methods = landing_methods(
+        let methods: Vec<MergeMethod> = admin_merge_method(
             self.forge.kind(),
             &self.order,
             &self.repo.methods,
             self.step.keeps_commits(),
-        );
+        )
+        .into_iter()
+        .collect();
         let target = ApprovalTarget::Change {
             change: pr,
             head,
