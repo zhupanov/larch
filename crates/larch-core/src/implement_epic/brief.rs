@@ -219,9 +219,9 @@ fn word_in(tokens: &[Token], at: Option<usize>, list: &[&str]) -> bool {
 /// Whether `line` is a Fix line: it holds the word `Fix:` (also `**Fix:**`),
 /// or, after list marks and emphasis, starts with the word `Fix`, optionally
 /// followed by words, then a separator (#9377), as in `Fix it: ...` or
-/// `Fix -- ...`. A separator is a word ending in `:`, a word holding an em
-/// dash, or a standalone `-` or `--`, so a colon inside a word, as in
-/// `brief.rs:12`, is none (#9379).
+/// `Fix -- ...`. A separator is `:` or an em dash right after `Fix`, a word
+/// ending in `:` or an em dash, or a standalone `-`, `--` or em dash, so a
+/// colon or em dash inside a word, as in `brief.rs:12`, is none (#9379).
 fn fix_line(line: &str) -> bool {
     if line
         .split(|c: char| c.is_whitespace() || c == '`')
@@ -241,10 +241,10 @@ fn fix_line(line: &str) -> bool {
         return false;
     };
     !rest.starts_with(char::is_alphanumeric)
-        && (rest.starts_with(':')
-            || rest.split_whitespace().any(|word| {
-                word.ends_with(':') || word.contains('\u{2014}') || matches!(word, "-" | "--")
-            }))
+        && (rest.starts_with([':', '\u{2014}'])
+            || rest
+                .split_whitespace()
+                .any(|word| word.ends_with([':', '\u{2014}']) || matches!(word, "-" | "--")))
 }
 
 /// The lines of a paragraph, each with whether it is on a Fix line and
@@ -1265,6 +1265,7 @@ mod tests {
         for text in [
             "Fix the parse in brief.rs:12 so the typed rebase is skipped.",
             "Fix the parse in `brief.rs:12` so the typed rebase is skipped.",
+            "Fix the parse so the typed rebase is skipped (a\u{2014}b).",
             "The test does not run the merge-in\n\
              Fix: assert that `rebase <pr> <head>` appears in `calls()` before the merge-in.",
             "The test does not run the merge-in\n\
@@ -1278,6 +1279,8 @@ mod tests {
             "Fix:the usual rebase.",
             "Fix the order:\nthe usual rebase.",
             "Fix the parse in brief.rs:12 -- the usual rebase.",
+            "Fix the order\u{2014} the usual rebase.",
+            "Fix the order \u{2014} the usual rebase.",
             "Please run\nFix: the typed rebase.",
             "the typed rebase\nFix: do it.",
             "Please give the PR\nthe usual rebase.",
