@@ -257,17 +257,19 @@ pub struct FoundSources<'a> {
 /// Version 58's `start-run` seeds a run's found table from the epic, and
 /// its checkpoints write the run's rows back. The rows the run filed for
 /// the step from the hand-back's lines are its rows for the step that no
-/// person step owns, that are no bug row (`against` set, such as a
-/// post-merge red's `found --kind bug --bug-of <step>`), and that the
-/// found table it started with lacks: a run
+/// person step owns and that the found table it started with lacks: a run
 /// row the epic lacks is one, and a row the epic holds is one when the
-/// seed lacks it. Those and the issues an earlier migration run filed
-/// count against the lines in order; only the lines past them are filed.
+/// seed lacks it. A bug row against another step (`found --kind bug
+/// --bug-of <merged step>` for a found line) is one too. Those and the
+/// issues an earlier migration run filed count against the lines in
+/// order; only the lines past them are filed.
 ///
-/// A row the epic holds while the seed is unknown, or a filed row while
-/// the step had an earlier owner in the run, can't be tied to the lines:
-/// the lines not known to be filed are then named by [`FoundPlan::unsure`]
-/// instead, never filed or skipped. Run rows the epic lacks are carried.
+/// A row the epic holds while the seed is unknown, a filed row while the
+/// step had an earlier owner in the run, or a filed bug row against the
+/// step itself (a post-merge red's `--bug-of <step>`, or a found line's
+/// once the step merged) can't be tied to the lines: the lines not known
+/// to be filed are then named by [`FoundPlan::unsure`] instead, never
+/// filed or skipped. Run rows the epic lacks are carried.
 #[must_use]
 pub fn plan_found(sources: &FoundSources<'_>) -> FoundPlan {
     let step = sources.step;
@@ -282,17 +284,20 @@ pub fn plan_found(sources: &FoundSources<'_>) -> FoundPlan {
         .filter(|row| !has(sources.epic_found, &row.issue))
         .map(|row| (*row).clone())
         .collect();
-    let (mut filed, mut unknown) = (0, 0);
+    let (mut filed, mut unknown, mut own_bug) = (0, 0, 0);
     for row in run_rows.iter().filter(|row| {
-        row.against.is_none()
-            && !sources.person_issues.contains(&row.issue)
-            && !sources.filed_before.contains(&row.issue)
+        !sources.person_issues.contains(&row.issue) && !sources.filed_before.contains(&row.issue)
     }) {
-        match sources.seed {
-            _ if !has(sources.epic_found, &row.issue) => filed += 1,
-            Some(seed) if !has(seed, &row.issue) => filed += 1,
-            Some(_) => {}
-            None => unknown += 1,
+        let run_filed = match sources.seed {
+            _ if !has(sources.epic_found, &row.issue) => true,
+            Some(seed) if !has(seed, &row.issue) => true,
+            Some(_) => continue,
+            None => false,
+        };
+        match (run_filed, row.against.as_deref() == Some(step)) {
+            (true, true) => own_bug += 1,
+            (true, false) => filed += 1,
+            (false, _) => unknown += 1,
         }
     }
     let earlier = sources
@@ -302,7 +307,7 @@ pub fn plan_found(sources: &FoundSources<'_>) -> FoundPlan {
         .count();
     let past =
         |count: usize| -> Vec<String> { sources.lines.iter().skip(count).cloned().collect() };
-    let (rest, reason) = if filed + unknown == 0 {
+    let (rest, reason) = if filed + unknown + own_bug == 0 {
         (past(earlier), None)
     } else if sources.successor && filed > 0 {
         (
@@ -316,6 +321,13 @@ pub fn plan_found(sources: &FoundSources<'_>) -> FoundPlan {
             past(filed + earlier),
             Some(format!(
                 "the found table the last run started with is unknown, so found rows of {step} the epic holds may be its filings"
+            )),
+        )
+    } else if own_bug > 0 {
+        (
+            past(filed + earlier),
+            Some(format!(
+                "the last run filed bug rows of {step} against {step} itself, which may be a post-merge red's or filings of its lines"
             )),
         )
     } else {

@@ -422,15 +422,37 @@ mod migrate_tests {
         );
     }
 
-    /// Finding 27 of round 10: a bug row for the step (a post-merge red's
-    /// `found --kind bug --bug-of <step>`) came from no `found` line, so it
-    /// uses none up; it is still carried.
+    /// Finding 28 of round 13: a bug row against another (merged) step is
+    /// how version 58 files a found line as a bug, so it uses the line up.
     #[test]
-    fn a_bug_row_uses_up_no_found_line() {
+    fn a_bug_row_against_another_step_uses_up_a_found_line() {
+        let run = vec![FoundRow::new("a/app#120", "s2", Some("s1"))];
+        let lines = vec!["a bug of s1".to_owned()];
+        let plan = plan_found(&sources("s2", &lines, &run, Some(&[]), &[], &[]));
+        assert_eq!(plan.carried, run);
+        assert_eq!((plan.to_file, plan.unsure), (Vec::new(), None));
+    }
+
+    /// Findings 27 and 28: a bug row the run filed against the step itself
+    /// may be a post-merge red's (`found --kind bug --bug-of <step>`, no
+    /// found line) or a found line's once the step merged. The lines past
+    /// the rows known to be filings are held, neither filed nor skipped;
+    /// the row is still carried.
+    #[test]
+    fn a_bug_row_against_the_step_itself_holds_its_lines() {
         let run = vec![FoundRow::new("a/app#120", "s2", Some("s2"))];
         let lines = vec!["a new finding".to_owned()];
         let plan = plan_found(&sources("s2", &lines, &run, Some(&[]), &[], &[]));
         assert_eq!(plan.carried, run);
+        assert_eq!(plan.to_file, Vec::<String>::new());
+        assert_eq!(
+            plan.unsure.as_deref(),
+            Some(
+                "found lines of s2 not known to be filed (the last run filed bug rows of s2 against s2 itself, which may be a post-merge red's or filings of its lines): a new finding"
+            )
+        );
+        // Such a row the run started with is an earlier hand-back's.
+        let plan = plan_found(&sources("s2", &lines, &run, Some(&run), &[], &run));
         assert_eq!((plan.to_file, plan.unsure), (lines, None));
     }
 
