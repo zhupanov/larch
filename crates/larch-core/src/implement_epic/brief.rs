@@ -118,33 +118,45 @@ const EXEMPT: [&str; 3] = ["need_rebase", "rebase_merge", "rebase-merge"];
 /// Words that ask for a history rewrite.
 const FORBIDDEN: [&str; 5] = ["rebas", "force-push", "force push", "push -f", "--force"];
 
-/// Articles that make the bare word `rebase` a noun (#9370).
-const ARTICLES: [&str; 3] = ["a", "an", "the"];
 /// Words that, anywhere in the sentence of a named rebase, ask for one or
-/// name the branch it would rewrite (#9370).
-const ASKING: [&str; 18] = [
+/// name where it goes (#9370).
+const ASKING: [&str; 13] = [
     "do", "run", "perform", "need", "needs", "needed", "require", "requires", "required", "want",
-    "wants", "please", "onto", "main", "master", "branch", "branches", "pr",
+    "wants", "please", "onto",
 ];
-/// Plain words that may directly follow a one-word code span naming a rebase (#9370).
+/// Words that also ask on a `Fix:` line, where they name the branch a rebase
+/// would rewrite (#9370).
+const BRANCHES: [&str; 5] = ["main", "master", "branch", "branches", "pr"];
+/// Words that may directly follow a one-word code span naming a rebase (#9370).
 const CALLS: [&str; 2] = ["call", "calls"];
 
 /// Refuse text that asks for a rebase or a force-push, in any case. A word
 /// that names a file path (`is_path`) is not judged (#9302), nor is a rebase
 /// that is only named (`named_rebases`, #9370).
 ///
+/// A line holding the word `Fix:`, and the lines after it up to a blank line
+/// or a heading, is where a review asks for changes, so fewer rebases count
+/// as named there.
+///
 /// # Errors
 /// Names the word found.
 pub fn refuse_rewrite(text: &str) -> Result<(), String> {
+    let mut fix = false;
     let judged: Vec<String> = text
         .lines()
         .map(|line| {
+            if line.trim().is_empty() || line.trim_start().starts_with('#') {
+                fix = false;
+            }
+            fix |= line
+                .split(|c: char| c.is_whitespace() || c == '`')
+                .any(|word| word.replace(['*', '_'], "").eq_ignore_ascii_case("fix:"));
             let line = line
                 .split_whitespace()
                 .filter(|word| !is_path(word))
                 .collect::<Vec<_>>()
                 .join(" ");
-            named_rebases(&line)
+            named_rebases(&line, fix)
         })
         .collect();
     let mut lower = judged.join("\n").to_ascii_lowercase();
@@ -184,12 +196,24 @@ enum Token<'a> {
     Span(&'a str),
 }
 
+/// `word` without the quotes, brackets and punctuation around it.
+fn bare(word: &str) -> &str {
+    word.trim_start_matches(['(', '"', '\'', '*'])
+        .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'', '*'])
+}
+
+/// Whether `tokens[at]` is a word that, bare, is one of `list`.
+fn word_in(tokens: &[Token], at: Option<usize>, list: &[&str]) -> bool {
+    matches!(at.and_then(|at| tokens.get(at)), Some(Token::Word(word))
+        if list.iter().any(|item| bare(word).eq_ignore_ascii_case(item)))
+}
+
 /// `line` with every rebase that is only named left out (#9370): the bare
-/// word `rebase` after `a`, `an` or `the`, directly or with one plain word
-/// between (`the typed rebase`), and a code span that only names it
-/// ([`named_span`]). Neither is left out when its sentence holds an asking
-/// word ([`ASKING`]) or a branch under `origin/` ([`asked`]).
-fn named_rebases(line: &str) -> String {
+/// word `rebase` as `the <word> rebase` ([`named_noun`]) and a code span that
+/// only names it ([`named_span`]). Neither is left out when its sentence holds
+/// an asking word ([`asked`]). On a `Fix:` line (`fix`) only a span of
+/// `<placeholders>` after `that` is left out.
+fn named_rebases(line: &str, fix: bool) -> String {
     let parts: Vec<&str> = line.split('`').collect();
     let mut tokens = Vec::new();
     for (index, part) in parts.iter().enumerate() {
@@ -203,14 +227,11 @@ fn named_rebases(line: &str) -> String {
     for (index, token) in tokens.iter().enumerate() {
         let named = match *token {
             Token::Word(word) => {
-                let bare = word
-                    .trim_start_matches(['(', '"', '\'', '*'])
-                    .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'', '*']);
-                bare.eq_ignore_ascii_case("rebase") && noun_start(&tokens, index).is_some()
+                !fix && bare(word).eq_ignore_ascii_case("rebase") && named_noun(&tokens, index)
             }
-            Token::Span(span) => named_span(span, tokens.get(index + 1)),
+            Token::Span(span) => named_span(&tokens, index, span, fix),
         };
-        if named && !asked(&tokens, index) {
+        if named && !asked(&tokens, index, fix) {
             continue;
         }
         kept.push(match *token {
@@ -221,11 +242,12 @@ fn named_rebases(line: &str) -> String {
     kept.join(" ")
 }
 
-/// Whether the code span `span` only names a rebase: its first word is
-/// `rebase`, every other word is a `<placeholder>` (`` `rebase <pr> <head>` ``),
-/// and a span of one word is not directly followed by a plain word other than
-/// `call` or `calls`, so `` `rebase` the branch `` stays judged.
-fn named_span(span: &str, next: Option<&Token>) -> bool {
+/// Whether the code span `span` at `tokens[index]` only names a rebase: its
+/// first word is `rebase`, and either every other word is a `<placeholder>`
+/// and the span directly follows `that` (`` assert that `rebase <pr> <head>`
+/// appears ``), or, off a `Fix:` line, it is that one word directly followed
+/// by `call` or `calls` (`` a `rebase` call ``).
+fn named_span(tokens: &[Token], index: usize, span: &str, fix: bool) -> bool {
     let mut words = span.split_whitespace();
     if !words
         .next()
@@ -234,37 +256,27 @@ fn named_span(span: &str, next: Option<&Token>) -> bool {
         return false;
     }
     let rest: Vec<&str> = words.collect();
-    if !rest
-        .iter()
-        .all(|word| word.len() > 2 && word.starts_with('<') && word.ends_with('>'))
-    {
-        return false;
+    if rest.is_empty() {
+        return !fix && word_in(tokens, Some(index + 1), &CALLS);
     }
-    !rest.is_empty()
-        || !matches!(next, Some(Token::Word(word))
-            if word.chars().all(|c| c.is_ascii_alphabetic())
-                && !CALLS.iter().any(|call| word.eq_ignore_ascii_case(call)))
+    rest.iter()
+        .all(|word| word.len() > 2 && word.starts_with('<') && word.ends_with('>'))
+        && word_in(tokens, index.checked_sub(1), &["that"])
 }
 
-/// Where the noun phrase ending at `tokens[index]` starts: its article,
-/// directly before or with one plain word (letters and `-`) between.
-fn noun_start(tokens: &[Token], index: usize) -> Option<usize> {
-    let is_article = |at: usize| matches!(tokens.get(at), Some(Token::Word(word)) if ARTICLES.iter().any(|article| word.eq_ignore_ascii_case(article)));
-    let before = index.checked_sub(1)?;
-    if is_article(before) {
-        return Some(before);
-    }
-    let plain = matches!(tokens.get(before), Some(Token::Word(word))
+/// Whether the bare word at `tokens[index]` ends `the <word> rebase`, with one
+/// plain word (letters and `-`) between, as in `the typed rebase`.
+fn named_noun(tokens: &[Token], index: usize) -> bool {
+    let plain = matches!(index.checked_sub(1).and_then(|at| tokens.get(at)), Some(Token::Word(word))
         if !word.starts_with('-') && word.chars().all(|c| c.is_ascii_alphabetic() || c == '-'));
-    let article = before.checked_sub(1)?;
-    (plain && is_article(article)).then_some(article)
+    plain && word_in(tokens, index.checked_sub(2), &["the"])
 }
 
 /// Whether another token of the sentence holding `tokens[index]` holds an
-/// asking word ([`ASKING`], after trimming punctuation and a trailing `'s`)
-/// or a branch under `origin/`. A sentence ends at a word ending in `.`, `!`
-/// or `?`.
-fn asked(tokens: &[Token], index: usize) -> bool {
+/// asking word ([`ASKING`], and on a `Fix:` line [`BRANCHES`], after trimming
+/// punctuation and a trailing `'s`) or a branch under `origin/`. A sentence
+/// ends at a word ending in `.`, `!` or `?`.
+fn asked(tokens: &[Token], index: usize, fix: bool) -> bool {
     let ends = |token: &Token| {
         matches!(token, Token::Word(word)
             if word.trim_end_matches([')', '"', '\'', '*']).ends_with(['.', '!', '?']))
@@ -284,7 +296,9 @@ fn asked(tokens: &[Token], index: usize) -> bool {
                 .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/')
                 .to_ascii_lowercase();
             let word = word.strip_suffix("'s").unwrap_or(&word);
-            ASKING.contains(&word) || word.starts_with("origin/")
+            ASKING.contains(&word)
+                || (fix && BRANCHES.contains(&word))
+                || word.starts_with("origin/")
         })
     })
 }
@@ -1072,7 +1086,11 @@ mod tests {
             "on GitLab, `need_rebase` in a semi-linear project never gets the typed rebase",
             "never asserts that a `rebase` call came before the merge-in",
             "assert that `rebase <pr> <head>` appears in `calls()` before the merge-in",
-            "A rebase replays commits as new ones.",
+            "The PR's test never asserts that a `rebase` call came before the merge-in.",
+            "on main, the typed rebase is skipped",
+            "Fix: assert that `rebase <pr> <head>` appears in `calls()` before the merge-in.",
+            "**Fix:** check that `Rebase <pr> <head>` runs first.",
+            "Fix: a test.\n\non main, the typed rebase is skipped",
         ] {
             assert_eq!(refuse_rewrite(text), Ok(()), "{text}");
         }
@@ -1100,6 +1118,29 @@ mod tests {
             "Fix: give the branch a rebase before landing.",
             "the helper was `rebased`",
             "`rebasing` it first",
+            "Fix: `rebase` it.",
+            "Fix: `Rebase` it, then merge.",
+            "Fix: `rebase` first.",
+            "Fix: resolve the conflict with a rebase.",
+            "Fix: give it a rebase before landing.",
+            "Fix: `rebase`",
+            "Fix:`rebase` call",
+            "Fix: `rebase <pr> <head>`",
+            "Fix: call `rebase <pr> <head>` first.",
+            "Fix: make sure that `rebase <pr> <head>` runs on main.",
+            "Fix: a `rebase` call before the merge-in.",
+            "Fix: the typed rebase, then merge.",
+            "**Fix**: the typed rebase.",
+            "- fix: The typed rebase.",
+            "Fix: resolve the conflict\nwith the typed rebase.",
+            "`rebase` it.",
+            "`rebase`.",
+            "Resolve the conflict with a rebase.",
+            "Give it a rebase before landing.",
+            "A rebase replays commits as new ones.",
+            "the rebase call",
+            "Call `rebase <pr> <head>` first.",
+            "the typed rebase onto the target",
         ] {
             assert!(refuse_rewrite(text).is_err(), "{text}");
             let wrapped = format!("## 1. blocking: a\n{text}\n");
