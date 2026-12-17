@@ -2546,6 +2546,16 @@ mod github_run_forge_tests {
             report.lines,
             ["bypassed\tprotection on main: 1 approving review(s)\tu"]
         );
+        // The requirement's GraphQL calls are reads: none is a mutation.
+        let graphql: Vec<&String> = log
+            .iter()
+            .filter(|line| line.starts_with("POST /graphql "))
+            .collect();
+        assert!(!graphql.is_empty(), "{log:#?}");
+        assert!(
+            graphql.iter().all(|line| !line.contains("mutation")),
+            "{graphql:#?}"
+        );
         let writes: Vec<&String> = log
             .iter()
             .filter(|line| !line.starts_with("GET ") && !line.starts_with("POST /graphql "))
