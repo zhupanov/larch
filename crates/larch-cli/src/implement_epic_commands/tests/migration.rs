@@ -254,6 +254,9 @@ mod migration_tests {
             // An `already-done` hand-back: its note and status are writes too.
             old_loop(&looped, &[("b102", &already_done(kind))], &[]);
             let before = body(&looped);
+            let issue = format!("{}#102", names(kind).lib);
+            let comments = |looped: &Loop| looped.world.forge.state().issues[&issue].comments.len();
+            let commented = comments(&looped);
             let migrated = migrate(&looped, true, None).expect("dry run");
             assert!(
                 rendered(&migrated)
@@ -278,10 +281,13 @@ mod migration_tests {
                     .iter()
                     .all(|call| !call.contains("write")
                         && !call.contains("post")
-                        && !call.contains("create")),
+                        && !call.contains("create")
+                        && !call.starts_with("comment ")
+                        && !call.starts_with("status ")),
                 "{:?}",
                 looped.world.forge.state().calls
             );
+            assert_eq!(comments(&looped), commented, "no note on {issue}");
             set_test_histories(None);
         }
     }
