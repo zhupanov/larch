@@ -68,4 +68,48 @@ mod lift_tests {
         assert_eq!(filed_by("epic", "a b", "1"), None);
         assert_eq!(filed_by("epic", "r", ""), None);
     }
+
+    #[test]
+    fn an_addition_reads_each_output_and_ends_a_body_with_it() {
+        let none = Addition::parse("").expect("none");
+        assert_eq!(none.name(), "none");
+        assert_eq!(
+            none.apply("body\n", "issue", "run-1", "1"),
+            Ok("body\n".to_owned())
+        );
+
+        let kept_text = kept_note("PR");
+        let kept = Addition::parse(&kept_text).expect("kept");
+        assert_eq!(kept.name(), "kept");
+        assert_eq!(
+            kept.apply("body\n", "issue", "run-1", "1"),
+            Ok(format!("body\n\n{}", kept_text.trim_end()))
+        );
+
+        let section = text_for(ForgeKind::GitHub, "main", &Requirement::Lift(owed()));
+        let lift = Addition::parse(&section).expect("lift");
+        assert_eq!(lift.name(), "lift");
+        let body = lift.apply("body", "epic", "run-1", "2").expect("lifted");
+        assert_eq!(
+            body,
+            format!(
+                "body\n\n{}\n<!-- larch:filed-by epic run-1 2 -->",
+                section.trim_end()
+            )
+        );
+        assert_eq!(markers_missing("o/r#1", &body), None);
+        assert!(lift.apply("body", "epic", "a b", "2").is_err());
+    }
+
+    #[test]
+    fn text_that_is_no_lift_section_output_is_refused() {
+        for text in [
+            "hello",
+            "## Merging without an approval\n\nno marker",
+            "Its PR needs a person's approval to merge: larch keeps this project's requirement (a).\nmore",
+            &format!("{HEADING}\n{LIFT_MARKER}\n{LIFT_MARKER}\n"),
+        ] {
+            assert!(Addition::parse(text).is_err(), "{text}");
+        }
+    }
 }

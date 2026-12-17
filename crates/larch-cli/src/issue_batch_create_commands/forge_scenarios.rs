@@ -7,7 +7,7 @@
 //! an assignment the read-back does not show.
 
 #[cfg(test)]
-mod issue_forge_scenarios {
+pub mod issue_forge_scenarios {
     use super::super::{
         BatchGateway, BatchOptions, LiveBatchGateway, require_blocking_links, run_batch,
     };
@@ -30,22 +30,22 @@ mod issue_forge_scenarios {
     use std::{collections::BTreeMap, fmt::Write as _, process::ExitCode, sync::Arc};
 
     #[derive(Clone, Copy, Debug)]
-    enum Forge {
+    pub enum Forge {
         GitHub,
         GitLab,
     }
 
-    const FORGES: [Forge; 2] = [Forge::GitHub, Forge::GitLab];
+    pub const FORGES: [Forge; 2] = [Forge::GitHub, Forge::GitLab];
 
     impl Forge {
-        const fn repo(self) -> &'static str {
+        pub const fn repo(self) -> &'static str {
             match self {
                 Self::GitHub => "o/r",
                 Self::GitLab => "g/p",
             }
         }
 
-        fn serve(self, tracker: IssueTracker) -> ServedTracker {
+        pub fn serve(self, tracker: IssueTracker) -> ServedTracker {
             match self {
                 Self::GitHub => serve_github(tracker),
                 Self::GitLab => serve_gitlab(tracker),
@@ -54,7 +54,7 @@ mod issue_forge_scenarios {
         }
 
         /// Run `action` as if `origin` named the served tracker's forge.
-        fn run<T>(self, served: &ServedTracker, action: impl FnOnce() -> T) -> T {
+        pub fn run<T>(self, served: &ServedTracker, action: impl FnOnce() -> T) -> T {
             let base = served.stub.base_url().to_owned();
             match self {
                 Self::GitHub => with_test_github_service(

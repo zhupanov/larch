@@ -49,12 +49,14 @@ pub fn section(kind: ForgeKind, branch: &str, owed: &[Owed]) -> String {
     )
 }
 
+/// How the `kept` note opens, before its reason.
+const KEPT_OPENING: &str =
+    "Its PR needs a person's approval to merge: larch keeps this project's requirement (";
+
 /// The one-line note for a project whose requirement is `kept <why>`.
 #[must_use]
 pub fn kept_note(why: &str) -> String {
-    format!(
-        "Its PR needs a person's approval to merge: larch keeps this project's requirement ({why}).\n"
-    )
+    format!("{KEPT_OPENING}{why}).\n")
 }
 
 /// What `lift-section` prints for a requirement on `branch`: nothing for
@@ -76,6 +78,76 @@ pub fn filed_by(skill: &str, run: &str, key: &str) -> Option<String> {
     let token = |value: &str| !value.is_empty() && !value.chars().any(char::is_whitespace);
     (FILING_SKILLS.contains(&skill) && token(run) && token(key))
         .then(|| format!("<!-- larch:filed-by {skill} {run} {key} -->"))
+}
+
+/// What `/issue --approvals-lift` and `/epic --approvals-lift` add to each
+/// issue they file, read back from `lift-section`'s output: nothing for
+/// `none`, the one-line note for `kept`, the section for `lift`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Addition {
+    None,
+    Kept(String),
+    Lift(String),
+}
+
+impl Addition {
+    /// Read `lift-section`'s output.
+    ///
+    /// # Errors
+    /// Text that is none of the three outputs.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.trim().is_empty() {
+            return Ok(Self::None);
+        }
+        let text = text.trim_end_matches('\n');
+        if text.starts_with(HEADING)
+            && text.ends_with(LIFT_MARKER)
+            && text.matches(LIFT_MARKER).count() == 1
+        {
+            return Ok(Self::Lift(text.to_owned()));
+        }
+        if !text.contains('\n') && text.starts_with(KEPT_OPENING) && text.ends_with(").") {
+            return Ok(Self::Kept(text.to_owned()));
+        }
+        Err("the approvals-lift text is not `lift-section` output".to_owned())
+    }
+
+    /// The requirement it came from: `none`, `kept` or `lift`.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Kept(_) => "kept",
+            Self::Lift(_) => "lift",
+        }
+    }
+
+    /// What follows a body that `skill`'s filing `run` files as item `key`:
+    /// the note, or the section and its filing marker; `None` for `none`.
+    ///
+    /// # Errors
+    /// A `run` or `key` that is not a single token.
+    pub fn tail(&self, skill: &str, run: &str, key: &str) -> Result<Option<String>, String> {
+        match self {
+            Self::None => Ok(None),
+            Self::Kept(note) => Ok(Some(note.clone())),
+            Self::Lift(section) => filed_by(skill, run, key)
+                .map(|marker| Some(format!("{section}\n{marker}")))
+                .ok_or_else(|| format!("`{run}` or `{key}` is no single token")),
+        }
+    }
+
+    /// `body`, then a blank line and the [`Addition::tail`], with no trailing
+    /// newline; `body` unchanged for `none`.
+    ///
+    /// # Errors
+    /// As [`Addition::tail`].
+    pub fn apply(&self, body: &str, skill: &str, run: &str, key: &str) -> Result<String, String> {
+        Ok(self.tail(skill, run, key)?.map_or_else(
+            || body.to_owned(),
+            |tail| format!("{}\n\n{tail}", body.trim_end_matches('\n')),
+        ))
+    }
 }
 
 /// Whether `line` is a filing marker.
