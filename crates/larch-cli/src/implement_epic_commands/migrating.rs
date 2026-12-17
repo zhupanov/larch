@@ -23,7 +23,7 @@ use larch_adapters::{
     RemoteMutationRequest,
 };
 use larch_core::{
-    RepositoryRead as _, Revision,
+    ParseOptions, RepositoryRead as _, Revision,
     implement_epic::{
         blocks::{self, DurableState, parts},
         ci::full_sha,
@@ -36,6 +36,7 @@ use larch_core::{
         table::{Review, StateTable, Step, StepKind, StepState, WaitingKind},
         utc_now, waiting,
     },
+    parse_single_kv_row,
 };
 use std::{
     fs,
@@ -106,13 +107,12 @@ pub fn migrate(args: &MigrateArgs) -> Verb {
     let answer = match (&args.step, &args.head) {
         (None, None) => None,
         (Some(step), Some(head)) => {
-            let (pr, sha) = head
-                .split_once('=')
+            let row = parse_single_kv_row(head, ParseOptions::legacy())
                 .ok_or_else(|| format!("--head `{head}` is not <PR>=<full SHA>"))?;
             Some(Answer {
                 step: step.clone(),
-                pr: pr.to_owned(),
-                sha: sha.to_owned(),
+                pr: row.key().to_owned(),
+                sha: row.value().to_owned(),
             })
         }
         _ => return Err("--step and --head go together".to_owned()),
@@ -560,13 +560,20 @@ impl Work {
         Ok(dir)
     }
 
-    /// A protocol-2 run of `epic` holding `table`, for the `reviewed` gate.
-    fn run(&self, epic: &str, table: &StateTable) -> Result<Run, String> {
-        let dir = self.claim("run")?;
+    /// A new run directory `<name>-<n>` of `epic`, with its `steps`
+    /// directory and `epic` file.
+    pub(super) fn new_run(&self, name: &str, epic: &str) -> Result<Run, String> {
+        let dir = self.claim(name)?;
         fs::create_dir_all(dir.join("steps"))
             .map_err(|error| format!("{}: {error}", dir.display()))?;
         let run = Run { dir };
         run.write("epic", &format!("{epic}\n"))?;
+        Ok(run)
+    }
+
+    /// A protocol-2 run of `epic` holding `table`, for the `reviewed` gate.
+    fn run(&self, epic: &str, table: &StateTable) -> Result<Run, String> {
+        let run = self.new_run("run", epic)?;
         run.write("protocol", "2\n")?;
         run.write("state.tsv", &table.render_for(2))?;
         Ok(run)

@@ -108,8 +108,7 @@ enum Stop {
 /// Refuses a hand-back that fails its checks, and a move the state refuses.
 pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
     let _lock = RecordLock::take(dir.join(RECORD_LOCK), "record", step)?;
-    let file = dir.join("handback.md");
-    let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let (file, bytes) = read_handback(dir)?;
     let resolved =
         fs::canonicalize(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let digest = recording::digest(&bytes);
@@ -117,12 +116,7 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
     if let Some(last) = recording::last_record(&recorded)
         && last.replays(&digest, modified(&file)?)
     {
-        let mut lines = vec![format!(
-            "replay {step}: {} was recorded whole at {} (next {}) and not written since: nothing changed, no line for the session again",
-            resolved.display(),
-            recording::utc_nanos(last.when),
-            last.verdict
-        )];
+        let mut lines = vec![replay_line(step, &resolved, &last)];
         lines.extend(replay_remainder(run, step, dir, &bytes)?);
         return Ok(Outcome::ok(lines));
     }
@@ -243,6 +237,24 @@ fn replay_remainder(
         write_atomic(&path, &remainder::keep(&tsv, left, &[new]))?;
     }
     Ok(vec![line])
+}
+
+/// The `handback.md` in a step directory: its path and its bytes.
+pub(super) fn read_handback(dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
+    let file = dir.join("handback.md");
+    let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    Ok((file, bytes))
+}
+
+/// The line for a hand-back at `resolved` recorded whole as `last` and not
+/// written since.
+pub(super) fn replay_line(step: &str, resolved: &Path, last: &RecordLine) -> String {
+    format!(
+        "replay {step}: {} was recorded whole at {} (next {}) and not written since: nothing changed, no line for the session again",
+        resolved.display(),
+        recording::utc_nanos(last.when),
+        last.verdict
+    )
 }
 
 /// When a file was last written.

@@ -10,13 +10,14 @@ use crate::implement_epic_commands::{
     checkpoint::durable,
     ledger::v58_dir_running,
     looping::loop_dir,
+    recording::{read_handback, replay_line},
     steps::{self, add_question},
 };
 use larch_core::implement_epic::{
     blocks::{self, DurableState, parts},
     handback::{
         OwnerHandback, parse_owner,
-        recording::{RecordLine, digest, last_record, utc_nanos},
+        recording::{RecordLine, digest, last_record},
     },
     migrate::{Line, PersonStep, effects_present, found_title, person_step, plan_found},
     table::{
@@ -215,10 +216,7 @@ struct OldRun {
 
 /// A protocol-1 run of `epic` holding `state`, for version 58's commands.
 fn copy_run(work: &Work, epic: &str, state: &DurableState) -> Result<Run, String> {
-    let dir = work.claim("v58-run")?;
-    fs::create_dir_all(dir.join("steps")).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let run = Run { dir };
-    run.write("epic", &format!("{epic}\n"))?;
+    let run = work.new_run("v58-run", epic)?;
     run.write("session", "1 migration\n")?;
     run.save_table(&state.table)?;
     run.save_waiting(&state.waiting)?;
@@ -240,8 +238,7 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn one(&mut self, step: &str, dir: &Path) -> Result<(), String> {
-        let file = dir.join("handback.md");
-        let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let (file, bytes) = read_handback(dir)?;
         let resolved = fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
         let digest = digest(&bytes);
         let modified = fs::metadata(&file)
@@ -251,12 +248,9 @@ impl Walk<'_> {
         if let Some(last) = last_record(&read(&dir.join(super::RECORDED)))
             && modified.is_some_and(|time| last.replays(&digest, time))
         {
-            self.part.lines.push(Line::Note(format!(
-                "replay {step}: {} was recorded whole at {} (next {}) and not written since: nothing changed, no line for the session again",
-                resolved.display(),
-                utc_nanos(last.when),
-                last.verdict
-            )));
+            self.part
+                .lines
+                .push(Line::Note(replay_line(step, &resolved, &last)));
             return Ok(());
         }
         let refused = |why: &str| {
