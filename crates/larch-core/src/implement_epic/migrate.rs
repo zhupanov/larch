@@ -257,7 +257,9 @@ pub struct FoundSources<'a> {
 /// Version 58's `start-run` seeds a run's found table from the epic, and
 /// its checkpoints write the run's rows back. The rows the run filed for
 /// the step from the hand-back's lines are its rows for the step that no
-/// person step owns and that the found table it started with lacks: a run
+/// person step owns, that are no bug row (`against` set, such as a
+/// post-merge red's `found --kind bug --bug-of <step>`), and that the
+/// found table it started with lacks: a run
 /// row the epic lacks is one, and a row the epic holds is one when the
 /// seed lacks it. Those and the issues an earlier migration run filed
 /// count against the lines in order; only the lines past them are filed.
@@ -282,7 +284,9 @@ pub fn plan_found(sources: &FoundSources<'_>) -> FoundPlan {
         .collect();
     let (mut filed, mut unknown) = (0, 0);
     for row in run_rows.iter().filter(|row| {
-        !sources.person_issues.contains(&row.issue) && !sources.filed_before.contains(&row.issue)
+        row.against.is_none()
+            && !sources.person_issues.contains(&row.issue)
+            && !sources.filed_before.contains(&row.issue)
     }) {
         match sources.seed {
             _ if !has(sources.epic_found, &row.issue) => filed += 1,

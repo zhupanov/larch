@@ -422,6 +422,18 @@ mod migrate_tests {
         );
     }
 
+    /// Finding 27 of round 10: a bug row for the step (a post-merge red's
+    /// `found --kind bug --bug-of <step>`) came from no `found` line, so it
+    /// uses none up; it is still carried.
+    #[test]
+    fn a_bug_row_uses_up_no_found_line() {
+        let run = vec![FoundRow::new("a/app#120", "s2", Some("s2"))];
+        let lines = vec!["a new finding".to_owned()];
+        let plan = plan_found(&sources("s2", &lines, &run, Some(&[]), &[], &[]));
+        assert_eq!(plan.carried, run);
+        assert_eq!((plan.to_file, plan.unsure), (lines, None));
+    }
+
     #[test]
     fn exactly_one_person_step_results() {
         assert_eq!(person_step(true, true), PersonStep::InEpic);
