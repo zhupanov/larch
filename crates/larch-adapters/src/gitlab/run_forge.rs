@@ -27,6 +27,9 @@ use larch_core::{
         GitLabWorkItemUpdate, branch_pipeline, classify_failure_reason, default_branch_candidates,
     },
     implement_epic::{
+        approvals::{
+            self, GitLabBranch, GitLabChange, MrRule, PrState, ProjectRule, Protection, RuleKind,
+        },
         blocks::parts::comment_number,
         ci::{
             ChangedFile, Check, CheckState, Conclusion, HeadPipeline, gitlab_checkout_error,
@@ -36,9 +39,9 @@ use larch_core::{
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
             ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
-            ForgeKind, Gate, Issue, Kept, MergeResult, Mergeability, Pipeline, RebaseResult,
-            RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone,
-            SquashPolicy, StartResult, UpdateResult, cached_account,
+            ForgeKind, Gate, Issue, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait,
+            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
+            StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -66,6 +69,8 @@ pub struct GitLabRunForge<'a> {
     cancellation: &'a dyn ProcessCancellation,
     /// The run's account, read once.
     account: OnceLock<Account>,
+    /// The wait between two tries of an approval read.
+    read_poll: Duration,
 }
 
 fn failure(error: &GitLabError) -> Failure {
@@ -505,6 +510,7 @@ impl<'a> GitLabRunForge<'a> {
             lifecycle,
             cancellation,
             account: OnceLock::new(),
+            read_poll: Duration::from_secs(approvals::POLL_SECONDS),
         }
     }
 
@@ -1174,6 +1180,126 @@ impl<'a> GitLabRunForge<'a> {
     }
 }
 
+/// Whether a protected branch name, `*` matching any run of characters,
+/// covers `branch`.
+#[must_use]
+pub fn branch_matches(pattern: &str, branch: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = branch.strip_prefix(first) else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else {
+        return rest.is_empty();
+    };
+    for part in middle {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
+/// Whether `branch` is protected, and the protections of a
+/// `protected_branches` answer that cover it.
+#[must_use]
+pub fn branch_protections(rows: &[Value], branch: &str) -> (bool, Vec<Protection>) {
+    let flag = |row: &Value, key: &str| row.get(key).and_then(Value::as_bool) == Some(true);
+    let covering: Vec<Protection> = rows
+        .iter()
+        .filter_map(|row| {
+            let name = row.get("name")?.as_str()?;
+            branch_matches(name, branch).then(|| Protection {
+                name: name.to_owned(),
+                wildcard: name.contains('*'),
+                inherited: flag(row, "inherited"),
+                code_owners: flag(row, "code_owner_approval_required"),
+            })
+        })
+        .collect();
+    (!covering.is_empty(), covering)
+}
+
+fn required_of(row: &Value) -> Option<u32> {
+    u32::try_from(row.get("approvals_required")?.as_u64()?).ok()
+}
+
+/// A project's approval rules from its `approval_rules` answer; `None` when
+/// a rule has no name or required count.
+#[must_use]
+pub fn project_rules(rows: &[Value]) -> Option<Vec<ProjectRule>> {
+    let flag = |row: &Value, key: &str| row.get(key).and_then(Value::as_bool) == Some(true);
+    rows.iter()
+        .map(|row| {
+            Some(ProjectRule {
+                name: row.get("name")?.as_str()?.to_owned(),
+                kind: RuleKind::parse(row.get("rule_type").and_then(Value::as_str).unwrap_or("")),
+                required: required_of(row)?,
+                branches: row
+                    .get("protected_branches")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|branch| branch.get("name").and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .collect(),
+                all_protected: flag(row, "applies_to_all_protected_branches"),
+                hidden_groups: flag(row, "contains_hidden_groups"),
+            })
+        })
+        .collect()
+}
+
+/// The rules of an MR's `approval_state` answer; `None` with no rules
+/// array, or a rule with no Boolean `approved`. A security policy's rule
+/// (`report_approver`) carries its report type.
+#[must_use]
+pub fn approval_state_rules(state: &Value) -> Option<Vec<MrRule>> {
+    state
+        .get("rules")?
+        .as_array()?
+        .iter()
+        .map(|row| {
+            let kind = row.get("rule_type").and_then(Value::as_str).unwrap_or("");
+            Some(MrRule {
+                name: row.get("name")?.as_str()?.to_owned(),
+                kind: RuleKind::parse(kind),
+                required: required_of(row)?,
+                approved: row.get("approved")?.as_bool()?,
+                hidden_groups: row.get("contains_hidden_groups").and_then(Value::as_bool)
+                    == Some(true),
+                policy: (kind == "report_approver").then(|| {
+                    row.get("report_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or(kind)
+                        .to_owned()
+                }),
+            })
+        })
+        .collect()
+}
+
+/// The required pipeline's status at `head` when it has not succeeded:
+/// `None` when no pipeline is required or it succeeded; `missing` when the
+/// MR has none at `head`.
+#[must_use]
+pub fn required_pipeline(
+    required: bool,
+    request: &GitLabMergeRequest,
+    head: &str,
+) -> Option<String> {
+    if !required {
+        return None;
+    }
+    match &request.head_pipeline {
+        Some(pipeline) if pipeline.sha == head => (pipeline.status != GitLabCiStatus::Success)
+            .then(|| pipeline.status.as_wire().to_owned()),
+        _ => Some("missing".to_owned()),
+    }
+}
+
 /// Map a merge request to the run's view.
 #[must_use]
 pub fn change_view(reference: &str, request: &GitLabMergeRequest) -> ChangeRequest {
@@ -1306,6 +1432,216 @@ pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
 }
 
 /// The `RunForge` operations, boxed by `impl_run_forge!`.
+/// The reads of an approval requirement (#9197), each tried up to
+/// [`approvals::TRIES`] times.
+impl GitLabRunForge<'_> {
+    async fn pause(&self) {
+        if !self.read_poll.is_zero() {
+            tokio::time::sleep(self.read_poll).await;
+        }
+    }
+
+    async fn tried<T, R>(&self, read: impl FnMut() -> R) -> Option<T>
+    where
+        R: Future<Output = Result<T, Failure>>,
+    {
+        approvals::tried(read, || self.pause()).await
+    }
+
+    async fn value(&self, segments: &[&str]) -> Result<Value, Failure> {
+        self.client
+            .get_json(segments, &[], self.cancellation)
+            .await
+            .map_err(|error| failure(&error))
+    }
+
+    async fn rows(&self, segments: &[&str]) -> Result<Vec<Value>, Failure> {
+        self.client
+            .get_paged(segments, &[], self.cancellation)
+            .await
+            .map_err(|error| failure(&error))
+    }
+
+    /// The run's account's access level on `path`, inherited membership
+    /// counted; 0 for no member.
+    async fn access_number(&self, path: &GitLabProjectPath) -> Result<u32, Failure> {
+        let me = self.current_user().await?;
+        let user = me
+            .id
+            .parse::<u64>()
+            .map_err(|_| other(format!("`{}` is no GitLab user id", me.id)))?;
+        let member = self
+            .client
+            .member(path, user, self.cancellation)
+            .await
+            .map_err(|error| failure(&error))?;
+        Ok(member.map_or(0, |member| u32::from(member.access_level.0)))
+    }
+
+    /// Whether a `CODEOWNERS` file is at the top of `branch`, in `docs/`,
+    /// or in `.gitlab/`.
+    async fn codeowners(&self, path: &GitLabProjectPath, branch: &str) -> Result<bool, Failure> {
+        for file in ["CODEOWNERS", "docs/CODEOWNERS", ".gitlab/CODEOWNERS"] {
+            if self
+                .client
+                .repository_file_exists(path, file, branch, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// What the target branch `branch` of `project_path` holds for a lift,
+    /// and the project's answer (for its pipeline rule).
+    async fn approval_branch(
+        &self,
+        project_path: &str,
+        branch: &str,
+    ) -> Result<(GitLabBranch, Option<Value>), Failure> {
+        let path = project(project_path)?;
+        let keep = self
+            .tried(|| self.raw_file(project_path, approvals::KEEP_FILE, branch))
+            .await
+            .map(|file| file.map(|bytes| approvals::keep_reason(&bytes)));
+        let access = self.tried(|| self.access_number(&path)).await;
+        let settings_at = ["projects", path.as_str()];
+        let protections_at = ["projects", path.as_str(), "protected_branches"];
+        let rules_at = ["projects", path.as_str(), "approval_rules"];
+        let settings = self.tried(|| self.value(&settings_at)).await;
+        let protections = self
+            .tried(|| self.rows(&protections_at))
+            .await
+            .map(|rows| branch_protections(&rows, branch));
+        let rules = self
+            .tried(|| self.rows(&rules_at))
+            .await
+            .and_then(|rows| project_rules(&rows));
+        let owners = protections
+            .as_ref()
+            .is_some_and(|(_, covering)| covering.iter().any(|protection| protection.code_owners));
+        let codeowners = if owners {
+            self.tried(|| self.codeowners(&path, branch)).await
+        } else {
+            Some(false)
+        };
+        let setting = |key: &str| settings.as_ref().map(|settings| settings.get(key).cloned());
+        let gitlab = GitLabBranch {
+            branch: branch.to_owned(),
+            keep,
+            access,
+            protected: protections.as_ref().map(|(protected, _)| *protected),
+            rules,
+            protections: protections.map(|(_, covering)| covering),
+            codeowners,
+            approvals_before_merge: setting("approvals_before_merge").map(|value| {
+                value
+                    .and_then(|value| value.as_u64())
+                    .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX))
+            }),
+            merge_trains: setting("merge_trains_enabled")
+                .map(|value| value.and_then(|value| value.as_bool()) == Some(true)),
+        };
+        Ok((gitlab, settings))
+    }
+
+    /// The MR `iid` of `path` as read; on a stale `not_approved` with no
+    /// approval owed, rechecked once and read again.
+    async fn approval_mr(
+        &self,
+        path: &GitLabProjectPath,
+        iid: u64,
+        change: &str,
+    ) -> Result<(GitLabMergeRequest, Option<bool>), Failure> {
+        let read = || async {
+            self.client
+                .merge_request(path, iid, self.cancellation)
+                .await
+                .map_err(|error| failure(&error))
+        };
+        let mut request = self
+            .tried(read)
+            .await
+            .ok_or_else(|| other(format!("{change} could not be read")))?;
+        let owed = self.tried(|| self.approval_owed(change)).await;
+        if request.detailed_merge_status == GitLabDetailedMergeStatus::NotApproved
+            && owed == Some(false)
+        {
+            self.recheck_mergeability(change).await?;
+            request = self
+                .tried(read)
+                .await
+                .ok_or_else(|| other(format!("{change} could not be read")))?;
+        }
+        Ok((request, owed))
+    }
+
+    /// What the MR `change` at `head`, or a branch alone, owes before it
+    /// may merge, read from the MR's own target branch.
+    async fn requirement(&self, target: ApprovalTarget<'_>) -> Result<Requirement, Failure> {
+        let (change, head) = match target {
+            ApprovalTarget::Branch { project, branch } => {
+                let (branch, _) = self.approval_branch(project, branch).await?;
+                return Ok(approvals::gitlab(&branch, None));
+            }
+            ApprovalTarget::Change { change, head } => (change, head),
+        };
+        let (path, iid) = issue_parts(change)?;
+        let (request, owed) = self.approval_mr(&path, iid, change).await?;
+        let (branch, settings) = self
+            .approval_branch(path.as_str(), &request.target_branch)
+            .await?;
+        let iid_text = iid.to_string();
+        let mr = [
+            "projects",
+            path.as_str(),
+            "merge_requests",
+            iid_text.as_str(),
+        ];
+        let state_at = [&mr[..], &["approval_state"]].concat();
+        let reviewers_at = [&mr[..], &["reviewers"]].concat();
+        let state = self.tried(|| self.value(&state_at)).await;
+        let reviewers = self.tried(|| self.rows(&reviewers_at)).await;
+        let raw = self.tried(|| self.value(&mr)).await;
+        let status = &request.detailed_merge_status;
+        let lab = GitLabChange {
+            pr: PrState {
+                open: change_view(change, &request).state == ChangeState::Open,
+                draft: request.draft || *status == GitLabDetailedMergeStatus::DraftStatus,
+                head: request.sha.clone().unwrap_or_default(),
+                conflict: *status == GitLabDetailedMergeStatus::Conflict,
+                behind: *status == GitLabDetailedMergeStatus::NeedRebase,
+            },
+            overwritten: state
+                .as_ref()
+                .and_then(|state| state.get("approval_rules_overwritten"))
+                .and_then(Value::as_bool),
+            mr_rules: state.as_ref().and_then(approval_state_rules),
+            changes_requested: reviewers.map(|rows| {
+                rows.iter().any(|row| {
+                    row.get("state").and_then(Value::as_str) == Some("requested_changes")
+                })
+            }),
+            blocking_threads: raw
+                .as_ref()
+                .and_then(|raw| raw.get("blocking_discussions_resolved"))
+                .and_then(Value::as_bool)
+                .map(|resolved| !resolved),
+            pipeline: settings.map(|settings| {
+                let required = settings
+                    .get("only_allow_merge_if_pipeline_succeeds")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                required_pipeline(required, &request, head)
+            }),
+            approval_owed: owed,
+        };
+        Ok(approvals::gitlab(&branch, Some((&lab, head))))
+    }
+}
+
 impl GitLabRunForge<'_> {
     async fn read_epic(&self, epic: &str) -> Result<EpicView, Failure> {
         let (group, iid) = epic_parts(epic)?;
@@ -1933,22 +2269,22 @@ impl GitLabRunForge<'_> {
         }
     }
 
+    /// What `target` owes before it may merge (#9197): the keep file, the
+    /// run's account's access, the project's approval rules, protections,
+    /// `CODEOWNERS`, legacy approvals and merge trains on the MR's own target
+    /// branch, and for an MR its state, approval state, reviewers, threads,
+    /// required pipeline, and [`Self::approval_owed`].
+    async fn approval_requirement(
+        &self,
+        target: ApprovalTarget<'_>,
+    ) -> Result<Requirement, Failure> {
+        self.requirement(target).await
+    }
+
     /// Whether an approval is still owed: the merge request's
     /// `approvals_left` above 0. A missing approvals endpoint (a paid
     /// feature) owes nothing, as in [`Self::approvals_state`]; any other
     /// failed read is an error.
-    /// Kept unread until this binding's reads of the base branch land
-    /// (#9197): an unread policy is never taken as satisfied.
-    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
-    fn approval_requirement(
-        &self,
-        _target: ApprovalTarget<'_>,
-    ) -> std::future::Ready<Result<Requirement, Failure>> {
-        std::future::ready(Ok(Requirement::Kept(Kept::Unreadable(
-            "approval policy".to_owned(),
-        ))))
-    }
-
     async fn approval_owed(&self, change: &str) -> Result<bool, Failure> {
         Ok(self
             .approvals_state(change)
