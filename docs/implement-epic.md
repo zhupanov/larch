@@ -61,6 +61,8 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | `PROBE_SECONDS` | 30 | each reviewer probe command's limit, in seconds; a fraction such as `0.5` is allowed |
 | `CLI_SECONDS` | 900 | each reviewer call's limit, in seconds; a fraction such as `0.5` is allowed |
 | `GRACE_SECONDS` | 2 | seconds between a timed-out probe's or reviewer call's TERM and its KILL; a fraction is allowed |
+| `APPROVALS_STATE` | `${XDG_STATE_HOME:-$HOME/.local/state}/larch-implement-epic-approvals` | protocol 2: where lifts keep the approvals lock and each PR's lift count; an absolute path. It is outside every run directory and `TMPDIR`, so it outlives a run and a reboot |
+| `APPROVALS_LIFTS` | 3 | protocol 2: lifts allowed per PR, counted across runs; a whole number above 0 |
 
 Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local command timeout 170 s through the Bash `timeout` parameter; CI wait 30 s poll, 7200 s limit, 2 infrastructure retries per job, 60 s no-CI probe; a slow job is more than 2 times and 120 s over the base branch's same-named job; landing 5 tries, lock poll 10 s, lock note every 300 s; an epic's write lock (protocol 2) waited for at most 300 s at a 1 s poll, and a changed body read at most 5 times; post-merge wait 3600 s; under protocol 2, 3 review rounds a step and 2 check rounds a finding ([Caps and the end path](#caps-and-the-end-path)); continuation at most 60 lines; a comment continues past 65,000 characters.
 
@@ -1134,6 +1136,39 @@ Under protocol 2, `land --check` runs every check the landing makes on each PR a
 - Otherwise, the line the landing would act on: `review-required <why> <PR URL>` (a thread, a request for changes, or a `kept` requirement, with its `kept` reason as `<why>`), `blocked pipeline <status> <PR URL>`, `blocked stale_base <PR URL>`, or `blocked <merge status> <PR URL>`, such as `blocked draft` for a PR not yet marked ready, which it leaves as it is.
 
 On GitHub, a merge status still being worked out after green CI is read again within the landing's merge-status wait, as the landing does, and the check acts on what it settles to; only a status still unsettled at the end gives `review-required branch protection blocks the merge`. A `review-required` line is never liftable. A PR that keeps its commits is checked as the landing would merge it: a project or PR that would squash anyway is refused, as the landing refuses it. Under protocol 1, `--check` is refused with exit 1, and `land` takes and prints exactly what it did in version 58.
+
+## Lifting an approval on GitHub
+
+Under protocol 2 (#9199), larch can merge a GitHub PR that owes only an approval with one admin merge at the head the panel agreed. This is the GitHub binding of the forge's `merge_lifting_approval`. Under protocol 1 nothing lifts: `land` reports an owed approval as `review-required`, as in version 58. Which steps may lift, and what authorizes a lift, are the landing's to decide; the binding is called only after `land --check` printed `approval` for that PR at that head.
+
+```text
+merge_lifting_approval(pr, head, authorization, still_authorized, merge) -> LiftReport
+```
+
+`merge` is the landing's own merge choice: `MERGE_METHOD`'s order among the methods the repository allows, or a merge commit for a step that keeps its commits. The lift changes no repository setting, so there is nothing to restore, and no other PR's auto-merge is touched. GitHub itself records that the merge bypassed the branch's rules.
+
+- **The read again.** Before anything else, the PR is read again: open, marked ready, at `head`, and its requirement, read live as [What owes an approval](#what-owes-an-approval) says, `lift`. Read after the requirement, the PR must still have the same base branch and head. Anything else lifts nothing: `lifted none <why>`, `<why>` the `kept` reason, such as `merge queue required` or `no bypass right: admins enforced`. A forge read that fails, the repository's included, is no error: `lifted none a read failed: <error>`.
+- **The lock and the count.** Under the project's approvals lock, `<APPROVALS_STATE>/<host>_<project id>.lock`, the project id being the repository's numeric `id` so that a renamed repository keeps it. The lock holds `<pid> <detail>`, written to a file of its own and hard-linked into place. A lock whose process is gone is taken over under `<lock>.take`, held the same way, and a dead take-over's lock under `<lock>.take.take`; however many processes take one dead lock over at once, exactly one ends up holding it, and only its holder removes it. A lock a live process holds lifts nothing: `lifted none another lift holds <lock>`. Each PR's lifts are counted in `<APPROVALS_STATE>/<host>_<project id>_<PR number>.lifts`, one line a lift (`<UTC time>\t<head>\t<pid>`), across runs and reboots. With `APPROVALS_LIFTS` already used: `lifted none the lifts-per-PR cap (<n>) is used`. The count is the only state a GitHub lift writes. GitLab's lift takes the same lock and counts in the same files.
+- **The authorization, last.** Under the lock, after the count is read, the caller's `still_authorized` is asked once, immediately before the first note and the merge. A false answer (a hold, a revoked section, an ended grant) posts nothing and counts nothing: `lifted none no longer authorized: <why>`.
+- **The first note**, on the PR before the merge, starts with the two lines every lift's first note has, on both forges, then names the review rules the admin merge bypasses (the requirement's `lift` items):
+
+  ```text
+  <!-- larch:approval-lift <kind> <ref> <PR> <head> -->
+  larch merges this PR without its approval, at `<head>`, authorized by <text>.
+  ```
+
+  | `<kind>` | `<ref>` | `<text>` |
+  |---|---|---|
+  | `section` | the issue | `the approvals-lift section of <issue>` |
+  | `answer` | the question id, such as `q3` | `the operator's answer "lift" to <q>` |
+  | `grant` | the grant's id, such as `g1` | `the operator's standing grant <g>` |
+
+  `<head>` is the agreed head, 40 hex. A note never carries the operator's own words: a standing grant may name other, private repositories, and its text stays in the run's own records. A note GitHub refuses stops the lift before any lift is counted: `lifted none note refused: <why>`.
+- **The merge.** Each merge sent is counted just before it is sent, whatever GitHub answers, so a landing GitHub keeps refusing never keeps sending privileged calls. It is REST `PUT /repos/{owner}/{repo}/pulls/{n}/merge` with the agreed head as `sha`, so GitHub refuses it if the head has moved, and `merge_method` in the landing's order. GitHub's answer maps to the landing's lines: merged gives the merge commit for the PR's `head` line; a moved head goes to the landing's own head-moved handling; a review still required, meaning GitHub did not apply the bypass, ends the landing `review-required <PR> <message>` with `lifted none GitHub refused the bypass: <message>`; a method not allowed tries the next method; a conflict is `conflict`.
+- **The second note.** After the call, and after the lock is let go, a second note on the PR says whether it merged and as which commit, or why not.
+- **Report lines,** tab-separated: `bypassed <what> <PR URL>`, printed only when the PR merged, `<what>` the requirement's `lift` items; or `lifted none <why>`. `land` prints the first as `approvals`, a tab, and the report line. Recording a landing (`land-record`, or an owner's hand-back with its `approvals:` lines) appends `approvals bypassed <what>` to the step's note, with `|` in `<what>` written as `/`, after any note text and a semicolon, so the epic's table says the PR merged past its review rules. A note that already ends with that line is kept as it is. GitHub has no `paused`, `restored`, `left lifted` or `auto-merge unresolved` line.
+- **The right a token needs.** A run whose token lacks the bypass right never lifts: its PRs that owe an approval stay `review-required` and go on the waiting list. The token needs either repository admin with "Do not allow bypassing the above settings" (`enforce_admins`) off, or a place in the branch protection's bypass list; and each ruleset that applies to the base branch must list the run's account among its bypass actors, `always` or for pull requests only. A required merge queue is someone's deliberate gate, and an admin merge would jump it, so a queue lifts nothing.
+- **One machine.** The lock and the counts live on the machine that lifts. The rule is one writer machine per epic, as [One writer machine per epic](#one-writer-machine-per-epic) says.
 
 ## Decisions on the open questions
 

@@ -25,14 +25,16 @@ use larch_core::implement_epic::{
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
         ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
-        Gate, Issue, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
-        Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult,
-        UpdateResult,
+        Gate, Issue, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult,
+        RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone,
+        SquashPolicy, StartResult, UpdateResult,
     },
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
+    lift::{self, LiftPlace},
     ops::ChildStatus,
     settings::MergeMethod,
+    table::project_of,
 };
 use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -258,6 +260,9 @@ pub struct FakeState {
     pub child_limit: Option<usize>,
     /// Access tiers by project, then login; an account not listed is `None`.
     pub tiers: BTreeMap<String, BTreeMap<String, AccessTier>>,
+    /// Projects' numeric ids, which a lift's lock and counts are keyed by;
+    /// a project not listed has one made from its path.
+    pub project_ids: BTreeMap<String, u64>,
     /// Every mutation, in order.
     pub calls: Vec<String>,
     pub next_number: u64,
@@ -630,6 +635,20 @@ impl FakeRunForge {
 
     fn log(&self, call: String) {
         self.state().calls.push(call);
+    }
+
+    /// `project`'s numeric id: the one set in `project_ids`, else an FNV-1a
+    /// hash of its path.
+    fn project_id(&self, project: &str) -> u64 {
+        self.state()
+            .project_ids
+            .get(project)
+            .copied()
+            .unwrap_or_else(|| {
+                project.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                })
+            })
     }
 
     fn title_for(&self, title: &str, status: ChildStatus) -> String {
@@ -1771,6 +1790,27 @@ impl RunForge for FakeRunForge {
         target: ApprovalTarget<'a>,
     ) -> RunFuture<'a, Requirement> {
         boxed(self.requirement(target))
+    }
+
+    /// GitHub's admin merge as the binding makes it ([`lift::admin_merge`]),
+    /// on the host `forge.test`; GitLab's lift is not in this version, so it
+    /// lifts nothing. Every call is logged as `lift <change>`.
+    fn merge_lifting_approval<'a>(&'a self, request: LiftRequest<'a>) -> RunFuture<'a, LiftReport> {
+        self.log(format!("lift {}", request.change));
+        if self.kind == ForgeKind::GitLab {
+            return boxed(Ok(LiftReport::none(
+                "GitLab's approval lift is not in this larch version",
+            )));
+        }
+        Box::pin(async move {
+            self.check("merge_lifting_approval")?;
+            let project = project_of(request.change).unwrap_or(request.change);
+            let place = LiftPlace {
+                host: "forge.test".to_owned(),
+                project_id: self.project_id(project),
+            };
+            lift::admin_merge(self, &place, &request).await
+        })
     }
 
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone> {
