@@ -9,7 +9,8 @@
 //! are [`larch_core::implement_epic::reviewed`]'s.
 
 use super::{
-    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, file_names, round_files, steps,
+    Outcome, ReviewedArgs, Run, Verb, binding::with_forge, checkpoint, file_names, round_files,
+    steps,
 };
 use larch_core::implement_epic::{
     checks::Files,
@@ -73,7 +74,15 @@ pub(super) async fn gate(
     let (files, usage) = inputs(&dir);
     reviewed::judge(
         forge,
-        &judged(step, &files, usage.as_deref(), prs, heads, merged),
+        &judged(
+            step,
+            &files,
+            usage.as_deref(),
+            prs,
+            heads,
+            merged,
+            migrated(run, step),
+        ),
     )
     .await
     .map_err(|failure| failure.to_string())
@@ -100,6 +109,7 @@ pub(super) fn local(
         prs,
         heads,
         merged,
+        migrated(run, step),
     )))
 }
 
@@ -118,6 +128,7 @@ fn judged<'a>(
     prs: &'a [String],
     heads: &'a [String],
     merged: &'a [Option<String>],
+    migrated: bool,
 ) -> reviewed::Step<'a> {
     reviewed::Step {
         name: &step.name,
@@ -127,7 +138,13 @@ fn judged<'a>(
         prs,
         heads,
         merged,
+        migrated,
     }
+}
+
+/// Whether the run's migration line names the step (#9141).
+fn migrated(run: &Run, step: &Step) -> bool {
+    checkpoint::migrated(run, &step.name)
 }
 
 /// A hand-back's `merged` list, one entry per PR: `-` or absent is none.

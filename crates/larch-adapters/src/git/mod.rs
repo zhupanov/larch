@@ -663,8 +663,17 @@ mod tests {
             &InitRequest {
                 directory: None,
                 initial_branch: Some(GitRef::new("main").unwrap()),
+                bare: false,
             },
             &["init", "--initial-branch", "main"],
+        );
+        check(
+            &InitRequest {
+                directory: Some(GitPath::new("history").unwrap()),
+                initial_branch: None,
+                bare: true,
+            },
+            &["init", "--bare", "history"],
         );
         check(
             &CloneRequest {
@@ -1229,6 +1238,26 @@ mod tests {
         );
     }
 
+    /// `implement-epic merge-target` concludes a merge `rows` resolved with
+    /// `git commit --no-edit` (#9195).
+    #[test]
+    #[cfg(unix)]
+    fn commit_no_edit_concludes_a_merge() {
+        assert_argv(
+            &CommitRequest {
+                message: None,
+                amend: false,
+                no_edit: true,
+                allow_empty: false,
+                only: false,
+                pathspec_from_file: None,
+                pathspec_file_nul: false,
+                paths: Vec::new(),
+            },
+            &["commit", "--no-edit"],
+        );
+    }
+
     #[test]
     #[cfg(unix)]
     fn uncovered_commit_and_trailer_argv_branches() {
@@ -1361,6 +1390,7 @@ mod tests {
             &InitRequest {
                 directory: Some(GitPath::new("repo").unwrap()),
                 initial_branch: None,
+                bare: false,
             },
             &["init", "repo"],
         );

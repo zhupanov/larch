@@ -275,11 +275,13 @@ fn last_check(round: u32, files: &BTreeMap<String, String>) -> Option<BTreeMap<u
 
 /// Check the reviewers' findings files and that every finding is in exactly
 /// one item; in a panel round, the check's findings and the end path.
-/// Returns whether the round is a panel round.
+/// Returns whether the round is a panel round. `migrated`: the step was
+/// migrated from protocol 1, and its version-58 rounds count toward its cap.
 fn check_findings(
     round: u32,
     triage: &Triage,
     files: &BTreeMap<String, String>,
+    migrated: bool,
     faults: &mut Vec<String>,
 ) -> bool {
     let prefix = format!("findings-{round}-");
@@ -301,13 +303,13 @@ fn check_findings(
         for number in check.keys() {
             known.insert(format!("check-{number}"), false);
         }
-        end_path(round, triage, check, files, faults);
+        end_path(round, triage, check, files, migrated, faults);
         let raised: BTreeMap<u32, Vec<String>> = triage
             .items
             .iter()
             .map(|(m, item)| (*m, item.raised.clone().unwrap_or_default()))
             .collect();
-        faults.extend(caps::panel_faults(round, &raised, check, files));
+        faults.extend(caps::panel_faults(round, &raised, check, files, migrated));
     } else {
         for reviewer in &triage.reviewers {
             match present.get(reviewer.as_str()) {
@@ -373,9 +375,10 @@ fn end_path(
     triage: &Triage,
     check: &BTreeMap<u32, bool>,
     files: &BTreeMap<String, String>,
+    migrated: bool,
     faults: &mut Vec<String>,
 ) {
-    let ran = caps::review_rounds(files)
+    let ran = caps::cap_rounds(files, migrated)
         .into_iter()
         .filter(|ran| *ran < round)
         .count();
@@ -964,25 +967,35 @@ impl Round {
 /// On success, the lines to print: one `item` line per item in number
 /// order (tab-separated: number, `fix|drop|open`, the fix id or `-`, the
 /// severity or `-`, and how it settled), then the outage lines, the
-/// `settled` line, and what is due next.
+/// `settled` line, and what is due next. `migrated` says the step was
+/// migrated from protocol 1, so its version-58 rounds count toward its cap
+/// of review rounds (#9141).
 ///
 /// # Errors
 /// Every fault found, one per entry.
-pub fn settle(round: u32, files: &BTreeMap<String, String>) -> Result<Vec<String>, Vec<String>> {
-    tally(round, files).map(|tallied| tallied.lines)
+pub fn settle(
+    round: u32,
+    files: &BTreeMap<String, String>,
+    migrated: bool,
+) -> Result<Vec<String>, Vec<String>> {
+    tally(round, files, migrated).map(|tallied| tallied.lines)
 }
 
 /// [`settle`]'s tally, item by item, with the lines it prints.
 ///
 /// # Errors
 /// Every fault found, one per entry.
-pub fn tally(round: u32, files: &BTreeMap<String, String>) -> Result<Round, Vec<String>> {
+pub fn tally(
+    round: u32,
+    files: &BTreeMap<String, String>,
+    migrated: bool,
+) -> Result<Round, Vec<String>> {
     let Some(text) = files.get(&format!("triage-{round}.md")) else {
         return Err(vec![format!("no triage-{round}.md")]);
     };
     let mut faults = Vec::new();
     let triage = parse_triage(round, text, &mut faults);
-    let panel = check_findings(round, &triage, files, &mut faults);
+    let panel = check_findings(round, &triage, files, migrated, &mut faults);
     if !faults.is_empty() {
         return Err(faults);
     }

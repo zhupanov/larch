@@ -6831,6 +6831,24 @@ clean_install_test = "clean-install-implement-epic-loop-answer"
 
 [[commands]]
 domain = "implement-epic"
+verb = "merge-target"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9195
+migration_issue = 9195
+clean_install_test = "clean-install-implement-epic-merge-target"
+
+[[commands]]
+domain = "implement-epic"
+verb = "migrate"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9141
+migration_issue = 9141
+clean_install_test = "clean-install-implement-epic-migrate"
+
+[[commands]]
+domain = "implement-epic"
 verb = "rows"
 machine_stdout = false
 owner = "rust"

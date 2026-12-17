@@ -685,6 +685,18 @@ pub enum Red {
     Infra(String),
 }
 
+/// A CI wait's `failed <job> <name> <reason> <url>` line: the job's name
+/// (its `workflow/name`, not the forge's id) and its log URL (`-` when the
+/// line has none). `None` for a line of another form.
+#[must_use]
+pub fn failed_job(line: &str) -> Option<(&str, &str)> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.first() != Some(&"failed") || !(4..=5).contains(&words.len()) {
+        return None;
+    }
+    Some((words[2], words.get(4).copied().unwrap_or("-")))
+}
+
 /// `checks red`: a red pipeline's round of its CI wait's output.
 ///
 /// Each `failed <job> <name> <reason> <url>` line is a finding `## <i>.
@@ -709,15 +721,10 @@ pub fn red(ci: &str) -> Result<Red, String> {
     let mut text = String::new();
     let mut jobs = 0;
     for line in ci.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if words.first() != Some(&"failed") {
+        if line.split_whitespace().next() != Some("failed") {
             continue;
         }
-        let (Some(name), Some(url), true) = (
-            words.get(2),
-            words.get(4).or(Some(&"-")),
-            (4..=5).contains(&words.len()),
-        ) else {
+        let Some((name, url)) = failed_job(line) else {
             return Err(format!(
                 "`{line}` is no `failed <job> <name> <reason> <url>` line"
             ));

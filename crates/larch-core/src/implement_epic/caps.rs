@@ -22,6 +22,13 @@ pub(super) fn review_rounds(files: &Files) -> Vec<u32> {
     rounds::review_rounds(&names, |name| files.get(name).cloned())
 }
 
+/// The review rounds that count toward the step's [`REVIEW_CAP`], by
+/// [`rounds::cap_rounds`]'s rule: a migrated step's version-58 rounds too.
+pub(super) fn cap_rounds(files: &Files, migrated: bool) -> Vec<u32> {
+    let names: Vec<String> = files.keys().cloned().collect();
+    rounds::cap_rounds(&names, |name| files.get(name).cloned(), migrated)
+}
+
 /// Whether a findings file holds finding `number` under a heading.
 fn holds(text: &str, number: u32) -> bool {
     text.lines()
@@ -97,15 +104,17 @@ fn raises_alone(text: &str, number: u32, id: &str) -> bool {
 /// had its [`FINDING_CAP`] check rounds or is past the step's
 /// [`REVIEW_CAP`], and that went to no panel before: a non-blocking finding
 /// past a cap is a `found` line, never a panel item, and the panel's word
-/// is final.
+/// is final. `migrated` says the step was migrated from protocol 1, so its
+/// version-58 rounds count toward the cap (#9141).
 #[must_use]
 pub fn panel_faults(
     round: u32,
     raised: &BTreeMap<u32, Vec<String>>,
     check: &BTreeMap<u32, bool>,
     files: &Files,
+    migrated: bool,
 ) -> Vec<String> {
-    let capped = review_rounds(files)
+    let capped = cap_rounds(files, migrated)
         .into_iter()
         .filter(|ran| *ran < round)
         .count()

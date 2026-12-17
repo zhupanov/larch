@@ -156,6 +156,7 @@ impl World {
             prs: &self.prs,
             heads: &heads,
             merged: &merged,
+            migrated: false,
         };
         block_on(judge(&self.forge, &step))
     }

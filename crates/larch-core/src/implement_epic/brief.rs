@@ -305,7 +305,7 @@ fn asked(tokens: &[Token], index: usize, fix: bool) -> bool {
 
 /// [`refuse_rewrite`] for the value filled in as `key`.
 ///
-/// A findings file's `heads:` and `read:` lines before its first `## ` heading list the commits
+/// A findings file's `heads:` and `read:` lines before its first numbered heading list the commits
 /// and files a review read, not a request, so they are not judged (#9302).
 ///
 /// # Errors
@@ -315,7 +315,7 @@ pub fn refuse_rewrite_in(key: &str, text: &str) -> Result<(), String> {
         let mut preamble = true;
         text.lines()
             .filter(|line| {
-                preamble &= !line.starts_with("## ");
+                preamble &= super::answers::numbered(line).is_none();
                 !(preamble && (line.starts_with("heads:") || line.starts_with("read:")))
             })
             .collect::<Vec<_>>()
@@ -1043,6 +1043,15 @@ mod tests {
         // a bare file name is no path.
         assert!(refuse_rewrite_in("context", "read: REBASE.md").is_err());
         assert!(refuse_rewrite_in("findings", "## 1. blocking: a\nread: REBASE.md\n").is_err());
+        // #9363: a `## Summary` line is text, so the preamble runs to the
+        // first numbered heading.
+        assert_eq!(
+            refuse_rewrite_in(
+                "findings",
+                "## Summary\nheads: abcdef1\nread: REBASE.md\n## 1. blocking: a\n"
+            ),
+            Ok(())
+        );
         let error = refuse_rewrite_in(
             "findings",
             "heads: abcdef1\nread: a.rs\nPlease rebase it.\n",
