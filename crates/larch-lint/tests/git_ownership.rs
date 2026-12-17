@@ -46,8 +46,10 @@ const OPERATIONS: &str = r"pub enum GitCliOperation {
     LsRemote,
     Merge,
     MergeFile,
+    MergeTree,
     Pull,
     Push,
+    RangeDiff,
     Rebase,
     RemoteMutation,
     Reset,
@@ -80,8 +82,10 @@ impl GitOperation for InterpretTrailersRequest {
 git_op!(LsRemoteRequest, LsRemote);
 git_op!(MergeFileRequest, MergeFile);
 git_op!(MergeRequest, Merge);
+git_op!(MergeTreeRequest, MergeTree);
 git_op!(PullRequest, Pull);
 git_op!(PushRequest, Push);
+git_op!(RangeDiffRequest, RangeDiff);
 git_op!(RebaseRequest, Rebase);
 git_op!(RemoteMutationRequest, RemoteMutation);
 git_op!(ResetRequest, Reset);
@@ -139,6 +143,8 @@ impl GitCli {
         submodule(SubmoduleRequest),
         merge_file(MergeFileRequest),
         word_diff(WordDiffRequest),
+        range_diff(RangeDiffRequest),
+        merge_tree(MergeTreeRequest),
     );
 }
 ";

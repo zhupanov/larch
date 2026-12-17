@@ -58,14 +58,14 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 /// Larch's git runner, config-isolated, over the owner's clone.
-struct LocalGit {
+pub(super) struct LocalGit {
     clone: PathBuf,
     repository: GixRepository,
     git: Git,
 }
 
 impl LocalGit {
-    fn open(clone: &Path) -> Result<Self, String> {
+    pub(super) fn open(clone: &Path) -> Result<Self, String> {
         let clone =
             fs::canonicalize(clone).map_err(|error| format!("{}: {error}", clone.display()))?;
         Ok(Self {

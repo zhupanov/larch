@@ -1299,3 +1299,53 @@ impl WordDiffRequest {
     }
 }
 git_op!(WordDiffRequest, ExactDiff);
+
+/// `git range-diff` of a PR's own commits from two heads for `implement-epic
+/// lift-carry` (#9202): `<old base>..<old head>` against `<new base>..<new
+/// head>`, with color and notes off.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RangeDiffRequest {
+    pub old_base: GitRef,
+    pub old_head: GitRef,
+    pub new_base: GitRef,
+    pub new_head: GitRef,
+}
+impl RangeDiffRequest {
+    fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
+        let range = |base: &GitRef, head: &GitRef| {
+            let mut range = base.as_os_str().to_os_string();
+            range.push("..");
+            range.push(head.as_os_str());
+            range
+        };
+        Ok(vec![
+            "--no-color".into(),
+            "--no-notes".into(),
+            range(&self.old_base, &self.old_head),
+            range(&self.new_base, &self.new_head),
+        ])
+    }
+}
+git_op!(RangeDiffRequest, RangeDiff);
+
+/// `git merge-tree --write-tree` of two commits for `implement-epic
+/// lift-carry` (#9202): the merged tree, then the conflicted paths, each
+/// NUL-terminated, with no messages.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MergeTreeRequest {
+    pub first: GitRef,
+    pub second: GitRef,
+}
+impl MergeTreeRequest {
+    fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
+        Ok(vec![
+            "--write-tree".into(),
+            "--name-only".into(),
+            "--no-messages".into(),
+            "-z".into(),
+            self.first.as_os_str().into(),
+            self.second.as_os_str().into(),
+        ])
+    }
+}
+git_op!(MergeTreeRequest, MergeTree);

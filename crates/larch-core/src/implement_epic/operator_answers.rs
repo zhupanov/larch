@@ -387,6 +387,23 @@ pub fn render_lifts(rows: &[Lift]) -> String {
     text
 }
 
+/// The `lifts` row a landing honours for `pr` at `head`.
+///
+/// That is the PR's row at that head, or at a bound head that `same_change`
+/// says makes the change `head` makes (a forge rebase). A head from a new
+/// review lifts nothing.
+#[must_use]
+pub fn lift_for<'a>(
+    rows: &'a [Lift],
+    pr: &str,
+    head: &str,
+    same_change: impl Fn(&str) -> bool,
+) -> Option<&'a Lift> {
+    rows.iter()
+        .find(|row| row.pr == pr)
+        .filter(|row| row.head == head || same_change(&row.head))
+}
+
 /// Put `lift` into `rows`, replacing an earlier row for its PR.
 pub fn put_lift(rows: &mut Vec<Lift>, lift: Lift) {
     rows.retain(|row| row.pr != lift.pr);
@@ -541,6 +558,20 @@ mod tests {
         assert_eq!(render_lifts(&rows), format!("o/r#5\t{b}\tq2\n"));
         assert!(parse_lifts("o/r#5\tabc\tq1\n").is_err());
         assert!(parse_lifts(&format!("o/r#5\t{a}\tx\n")).is_err());
+    }
+
+    #[test]
+    fn a_lift_covers_its_head_and_the_same_change() {
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        let rows = parse_lifts(&format!("o/r#5\t{a}\tq1\n")).expect("lifts");
+        assert_eq!(lift_for(&rows, "o/r#5", &a, |_| false), Some(&rows[0]));
+        assert_eq!(
+            lift_for(&rows, "o/r#5", &b, |bound| bound == a),
+            Some(&rows[0])
+        );
+        assert_eq!(lift_for(&rows, "o/r#5", &b, |_| false), None);
+        assert_eq!(lift_for(&rows, "o/r#6", &a, |_| true), None);
     }
 
     #[test]

@@ -25,7 +25,7 @@ use larch_core::{
     Head, RepositoryRead as _, Revision, StatusOptions,
     implement_epic::{
         conflict_round::{ConflictNote, Record, Target, conflict_findings, path_list},
-        forge::ChangeRequest,
+        forge::{ChangeRequest, RunForge},
         table::project_of,
         timeline::{self, Form as _, LandingNote},
         utc_now,
@@ -295,6 +295,27 @@ fn checked_round(
     Ok((step.head.clone(), why))
 }
 
+/// A PR as the forge reads it, and its target project's clone URL.
+///
+/// # Errors
+/// Names what could not be read.
+pub(super) async fn change_and_url(
+    forge: &dyn RunForge,
+    pr: &str,
+    project: &str,
+) -> Result<(ChangeRequest, String), String> {
+    let change = forge
+        .read_change(pr)
+        .await
+        .map_err(|error| format!("cannot read {pr}: {error}"))?;
+    let url = forge
+        .settings(project)
+        .await
+        .map_err(|error| format!("cannot read {project}'s settings: {error}"))?
+        .clone_url;
+    Ok((change, url))
+}
+
 /// The `merge-target` verb: print `resolver <git|rows>` and
 /// `clean <new head>`, or `conflicts <paths>` with the merge left in
 /// progress; write the round's findings file and log a `conflict` note.
@@ -310,16 +331,7 @@ pub fn merge_target_verb(args: &MergeTargetArgs) -> Verb {
         .ok_or_else(|| format!("`{}` names no project", args.pr))?
         .to_owned();
     let (change, url) = with_forge(&run.epic(), async |forge, _| {
-        let change = forge
-            .read_change(&args.pr)
-            .await
-            .map_err(|error| format!("cannot read {}: {error}", args.pr))?;
-        let url = forge
-            .settings(&project)
-            .await
-            .map_err(|error| format!("cannot read {project}'s settings: {error}"))?
-            .clone_url;
-        Ok((change, url))
+        change_and_url(forge, &args.pr, &project).await
     })?;
     let clone = fs::canonicalize(&args.clone)
         .map_err(|error| format!("{}: {error}", args.clone.display()))?;

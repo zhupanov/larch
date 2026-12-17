@@ -11,7 +11,7 @@ use super::{
     ledger::{RUN_TSV, read_pairs},
     operator_answers::hold_ledger,
     steps::{dashed, keep_count, park, write_logs},
-    waitlist::add_row,
+    waitlist::{add_row, held_table},
     write_atomic,
 };
 use larch_core::implement_epic::{
@@ -111,10 +111,7 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
         return Err("waiting-add refused: --lift binds a question".to_owned());
     }
     let holds = list(&args.holds);
-    let table = run.table()?;
-    if let Some(step) = holds.iter().find(|step| table.get(step).is_none()) {
-        return Err(format!("waiting-add refused: no step {step}"));
-    }
+    let table = held_table(run, &holds)?;
     let (step, head) =
         agreed_head(&table, &holds, pr).map_err(|why| format!("waiting-add refused: {why}"))?;
     let dir = loop_dir(run).ok_or_else(|| {
