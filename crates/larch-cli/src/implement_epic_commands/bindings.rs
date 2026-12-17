@@ -10,6 +10,7 @@ use super::write_atomic;
 use larch_core::implement_epic::{
     bindings::{Binding, add_agents, binding_answers, parse_binding, render_binding},
     is_token,
+    settings::ENV_PREFIX,
 };
 use std::{
     collections::BTreeMap,
@@ -39,7 +40,9 @@ pub fn set_test_var(name: &str, value: &str) {
     });
 }
 
-/// An environment variable the transcript and binding rules read.
+/// An environment variable the transcript and binding rules read, and the
+/// lookup every `implement-epic` setting outside [`super::Run::settings`]
+/// goes through.
 #[must_use]
 pub fn env(name: &str) -> Option<String> {
     TEST_ENV
@@ -48,7 +51,7 @@ pub fn env(name: &str) -> Option<String> {
                 .as_ref()
                 .map(|values| values.get(name).cloned())
         })
-        .unwrap_or_else(|| std::env::var(name).ok())
+        .unwrap_or_else(|| from_process(name, || std::env::var(name).ok()))
 }
 
 /// [`env`] for a value that need not be UTF-8.
@@ -60,7 +63,18 @@ pub fn env_os(name: &str) -> Option<std::ffi::OsString> {
                 .as_ref()
                 .map(|values| values.get(name).map(std::ffi::OsString::from))
         })
-        .unwrap_or_else(|| std::env::var_os(name))
+        .unwrap_or_else(|| from_process(name, || std::env::var_os(name)))
+}
+
+/// `read`'s value of `name` from the process environment. Unit tests share
+/// one process with the operator's environment (#9374), so under test an
+/// `implement-epic` setting is never read from it: a test that needs one
+/// sets it with [`set_test_var`].
+pub(super) fn from_process<T>(name: &str, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    if cfg!(test) && name.starts_with(ENV_PREFIX) {
+        return None;
+    }
+    read()
 }
 
 /// larch's `implement-epic` state directory on this machine:

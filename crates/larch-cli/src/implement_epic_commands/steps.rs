@@ -1049,7 +1049,7 @@ pub fn panel(args: &PanelArgs) -> Verb {
     } else {
         let pins =
             super::reviewers::read_pins(larch_core::implement_epic::settings::reviewers_setting(
-                |name| std::env::var(name).ok(),
+                super::bindings::env,
             ))?;
         risk::reviewers(&args.add, &pins)?
     };
