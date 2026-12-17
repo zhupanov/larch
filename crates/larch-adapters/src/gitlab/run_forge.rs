@@ -13,7 +13,7 @@ use super::{
     GitLabIssueUpdate, GitLabMergeOptions, GitLabMergeRequestCreate, GitLabPipelineStart,
     GitLabPoll, GitLabRebaseOutcome,
 };
-use crate::github::LiveMutationRequest;
+use crate::github::{LiveMutationRequest, tried};
 use larch_core::{
     ProcessCancellation,
     epic_forge::EpicForge,
@@ -1431,23 +1431,8 @@ pub fn project_methods(method: &GitLabMergeMethod) -> Vec<MergeMethod> {
     }
 }
 
-/// The `RunForge` operations, boxed by `impl_run_forge!`.
-/// The reads of an approval requirement (#9197), each tried up to
-/// [`approvals::TRIES`] times.
+/// The reads of an approval requirement (#9197).
 impl GitLabRunForge<'_> {
-    async fn pause(&self) {
-        if !self.read_poll.is_zero() {
-            tokio::time::sleep(self.read_poll).await;
-        }
-    }
-
-    async fn tried<T, R>(&self, read: impl FnMut() -> R) -> Option<T>
-    where
-        R: Future<Output = Result<T, Failure>>,
-    {
-        approvals::tried(read, || self.pause()).await
-    }
-
     async fn value(&self, segments: &[&str]) -> Result<Value, Failure> {
         self.client
             .get_json(segments, &[], self.cancellation)
@@ -1502,28 +1487,27 @@ impl GitLabRunForge<'_> {
         branch: &str,
     ) -> Result<(GitLabBranch, Option<Value>), Failure> {
         let path = project(project_path)?;
-        let keep = self
-            .tried(|| self.raw_file(project_path, approvals::KEEP_FILE, branch))
-            .await
-            .map(|file| file.map(|bytes| approvals::keep_reason(&bytes)));
-        let access = self.tried(|| self.access_number(&path)).await;
+        let keep = tried(self.read_poll, || {
+            self.raw_file(project_path, approvals::KEEP_FILE, branch)
+        })
+        .await
+        .map(|file| file.map(|bytes| approvals::keep_reason(&bytes)));
+        let access = tried(self.read_poll, || self.access_number(&path)).await;
         let settings_at = ["projects", path.as_str()];
         let protections_at = ["projects", path.as_str(), "protected_branches"];
         let rules_at = ["projects", path.as_str(), "approval_rules"];
-        let settings = self.tried(|| self.value(&settings_at)).await;
-        let protections = self
-            .tried(|| self.rows(&protections_at))
+        let settings = tried(self.read_poll, || self.value(&settings_at)).await;
+        let protections = tried(self.read_poll, || self.rows(&protections_at))
             .await
             .map(|rows| branch_protections(&rows, branch));
-        let rules = self
-            .tried(|| self.rows(&rules_at))
+        let rules = tried(self.read_poll, || self.rows(&rules_at))
             .await
             .and_then(|rows| project_rules(&rows));
         let owners = protections
             .as_ref()
             .is_some_and(|(_, covering)| covering.iter().any(|protection| protection.code_owners));
         let codeowners = if owners {
-            self.tried(|| self.codeowners(&path, branch)).await
+            tried(self.read_poll, || self.codeowners(&path, branch)).await
         } else {
             Some(false)
         };
@@ -1561,17 +1545,15 @@ impl GitLabRunForge<'_> {
                 .await
                 .map_err(|error| failure(&error))
         };
-        let mut request = self
-            .tried(read)
+        let mut request = tried(self.read_poll, read)
             .await
             .ok_or_else(|| other(format!("{change} could not be read")))?;
-        let owed = self.tried(|| self.approval_owed(change)).await;
+        let owed = tried(self.read_poll, || self.approval_owed(change)).await;
         if request.detailed_merge_status == GitLabDetailedMergeStatus::NotApproved
             && owed == Some(false)
         {
             self.recheck_mergeability(change).await?;
-            request = self
-                .tried(read)
+            request = tried(self.read_poll, read)
                 .await
                 .ok_or_else(|| other(format!("{change} could not be read")))?;
         }
@@ -1602,9 +1584,9 @@ impl GitLabRunForge<'_> {
         ];
         let state_at = [&mr[..], &["approval_state"]].concat();
         let reviewers_at = [&mr[..], &["reviewers"]].concat();
-        let state = self.tried(|| self.value(&state_at)).await;
-        let reviewers = self.tried(|| self.rows(&reviewers_at)).await;
-        let raw = self.tried(|| self.value(&mr)).await;
+        let state = tried(self.read_poll, || self.value(&state_at)).await;
+        let reviewers = tried(self.read_poll, || self.rows(&reviewers_at)).await;
+        let raw = tried(self.read_poll, || self.value(&mr)).await;
         let status = &request.detailed_merge_status;
         let lab = GitLabChange {
             pr: PrState {
@@ -1642,6 +1624,7 @@ impl GitLabRunForge<'_> {
     }
 }
 
+/// The `RunForge` operations, boxed by `impl_run_forge!`.
 impl GitLabRunForge<'_> {
     async fn read_epic(&self, epic: &str) -> Result<EpicView, Failure> {
         let (group, iid) = epic_parts(epic)?;

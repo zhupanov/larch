@@ -1605,22 +1605,22 @@ impl GitHubRunForge<'_> {
     }
 }
 
-/// The reads of an approval requirement (#9197), each tried up to
-/// [`approvals::TRIES`] times.
-impl GitHubRunForge<'_> {
-    async fn pause(&self) {
-        if !self.read_poll.is_zero() {
-            tokio::time::sleep(self.read_poll).await;
+/// `read`, tried up to [`approvals::TRIES`] times with `poll` between two
+/// tries: the reads of an approval requirement (#9197) on either forge.
+pub async fn tried<T, R>(poll: Duration, read: impl FnMut() -> R) -> Option<T>
+where
+    R: Future<Output = Result<T, Failure>>,
+{
+    approvals::tried(read, || async move {
+        if !poll.is_zero() {
+            tokio::time::sleep(poll).await;
         }
-    }
+    })
+    .await
+}
 
-    async fn tried<T, R>(&self, read: impl FnMut() -> R) -> Option<T>
-    where
-        R: Future<Output = Result<T, Failure>>,
-    {
-        approvals::tried(read, || self.pause()).await
-    }
-
+/// The reads of an approval requirement (#9197).
+impl GitHubRunForge<'_> {
     /// Classic protection of `branch`: `None` inside when GitHub says the
     /// branch is not protected. Any other answer that is no protection, a
     /// run without admin rights included, is a failure.
@@ -1680,23 +1680,24 @@ impl GitHubRunForge<'_> {
     /// What the base branch `branch` of `project` holds for a lift.
     async fn approval_branch(&self, project: &str, branch: &str) -> Result<GitHubBranch, Failure> {
         let repository = repository(project)?;
-        let keep = self
-            .tried(|| self.raw_file(project, approvals::KEEP_FILE, branch))
-            .await
-            .map(|file| file.map(|bytes| approvals::keep_reason(&bytes)));
-        let me = self.tried(|| self.current_user()).await;
+        let keep = tried(self.read_poll, || {
+            self.raw_file(project, approvals::KEEP_FILE, branch)
+        })
+        .await
+        .map(|file| file.map(|bytes| approvals::keep_reason(&bytes)));
+        let me = tried(self.read_poll, || self.current_user()).await;
         let admin = match &me {
-            Some(me) => self
-                .tried(|| self.access_level(project, me))
+            Some(me) => tried(self.read_poll, || self.access_level(project, me))
                 .await
                 .map(|tier| tier == AccessTier::Admin),
             None => None,
         };
         let login = me.map_or_else(String::new, |me| me.login);
-        let protection = self
-            .tried(|| self.protection_of(&repository, branch, &login))
-            .await;
-        let rulesets = self.tried(|| self.rulesets_of(&repository, branch)).await;
+        let protection = tried(self.read_poll, || {
+            self.protection_of(&repository, branch, &login)
+        })
+        .await;
+        let rulesets = tried(self.read_poll, || self.rulesets_of(&repository, branch)).await;
         Ok(GitHubBranch {
             branch: branch.to_owned(),
             keep,
@@ -1726,12 +1727,11 @@ impl GitHubRunForge<'_> {
         };
         let project = project_of(change)
             .ok_or_else(|| failure(FailureKind::Rejected, format!("`{change}` is no PR")))?;
-        let (pull, _) = self
-            .tried(|| self.change(change))
+        let (pull, _) = tried(self.read_poll, || self.change(change))
             .await
             .ok_or_else(|| failure(FailureKind::Other, format!("{change} could not be read")))?;
         let branch = self.approval_branch(project, &pull.base).await?;
-        let reviews = self.tried(|| self.reviews_of(change)).await;
+        let reviews = tried(self.read_poll, || self.reviews_of(change)).await;
         let any_required = branch
             .protection
             .iter()
@@ -1747,7 +1747,7 @@ impl GitHubRunForge<'_> {
             .next()
             .is_some();
         let checks = if any_required {
-            self.tried(|| self.all_checks(project, head)).await
+            tried(self.read_poll, || self.all_checks(project, head)).await
         } else {
             Some(Vec::new())
         };
@@ -1765,7 +1765,7 @@ impl GitHubRunForge<'_> {
                 .map(|(decision, _)| decision.as_deref() == Some("CHANGES_REQUESTED")),
             open_threads: reviews.and_then(|(_, open)| open),
             checks,
-            approval_owed: self.tried(|| self.approval_owed(change)).await,
+            approval_owed: tried(self.read_poll, || self.approval_owed(change)).await,
         };
         Ok(approvals::github(&branch, Some((&hub, head))))
     }
