@@ -29,6 +29,7 @@ mod land_check;
 mod landing_queue;
 mod landing_rules;
 mod landing_v2;
+mod lift_honoured;
 mod limited_run;
 mod loop_driver;
 mod loop_ledger;
