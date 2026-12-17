@@ -1135,6 +1135,51 @@ Under protocol 2, `land --check` runs every check the landing makes on each PR a
 
 On GitHub, a merge status still being worked out after green CI is read again within the landing's merge-status wait, as the landing does, and the check acts on what it settles to; only a status still unsettled at the end gives `review-required branch protection blocks the merge`. A `review-required` line is never liftable. A PR that keeps its commits is checked as the landing would merge it: a project or PR that would squash anyway is refused, as the landing refuses it. Under protocol 1, `--check` is refused with exit 1, and `land` takes and prints exactly what it did in version 58.
 
+## Lifting an approval on GitLab
+
+GitLab has no way to merge one MR past its approval rules except an administrator's override. So under protocol 2, larch merges an MR that owes only an approval by lifting the project's approval settings for that one merge (#9198). It merges the MR at its agreed head within a short window, then restores every setting. The operation is `merge_lifting_approval(pr, head, authorization, still_authorized, merge)`. Its caller calls it only after `land --check` said `approval` for that MR at that head. Under protocol 1 nothing lifts, and an owed approval stays `review-required`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `APPROVALS_STATE` | `${XDG_STATE_HOME:-$HOME/.local/state}/larch-implement-epic-approvals` | where lift state and locks live |
+| `APPROVALS_LIFTS` | 3 | lifts allowed per MR |
+| `APPROVALS_LIFT_SECONDS` | 30 | the window's cap |
+
+Each is read from `LARCH_IMPLEMENT_EPIC_<NAME>`, and a malformed value is refused. The state directory is outside every run directory and outside `TMPDIR`, so a killed run's state outlives the run and a reboot. The state directory, the project lock and the per-MR lift count are shared with the GitHub binding. `APPROVALS_LIFT_SECONDS` is GitLab's alone.
+
+- **Checks first.** The MR must be open, ready, at the agreed head, and its live requirement must be `lift`. Otherwise nothing is lifted (`lifted none <why>`), and the landing's merge runs as it is.
+- **The lock and the state file.** The project's lock is `<state dir>/<host>_<project id>.lock`, keyed by GitLab's numeric project id. A dead holder's lock is taken over under `<lock>.take`, and a dead takeover's under `<lock>.take.take`. Under the lock, an earlier state file left unrestored lifts nothing. The state file `<host>_<project id>.<UTC time>.<pid>.json` is written before any change. Then `still_authorized` is asked, and a no lifts nothing.
+- **Pausing auto-merge.** Every other open MR set to auto-merge into a branch the lifted settings cover is paused, its options recorded first, and gets a note. A rule with no protected branches covers every branch. A cancel refused with 401 or 403 stops the pause, and that MR is never set again.
+- **The lift.** The settings are read again whole, the first note is posted, and one of the MR's lifts is taken. Each setting is lifted by its one field and read back whole. A refused write, or a read-back that differs, stops the lift and restores. The MR's own rules are lifted with the rest. A rule the MR already satisfied is never written.
+- **The window.** It opens at the first settings write, and every wait in it is cut to what is left of `APPROVALS_LIFT_SECONDS`. larch saves the MR's title unchanged so GitLab computes its cached merge status again, then waits for the MR to stop owing an approval. Just before the merge, it pauses any MR set to auto-merge meanwhile and checks the deadline again.
+- **Restore on every exit.** Success, failure, refusal, HUP, INT and TERM all restore. A setting that still has the lifted value is written back and read back whole. One a person changed meanwhile, or a rule deleted, is left (`changed, left`). The MR's own rules on a merged MR are left as lifted (`merged, left`). Once every setting reads back, each paused MR's title is saved and its auto-merge set again at its recorded head. Then the state file is marked restored, the lock released, and the second note posted.
+- **One machine.** The lock and the state live on the machine that lifts. Two machines lifting in one project are not serialized, so an epic has one writer machine.
+
+The report lines are tab-separated, each tab written `\t` here:
+
+```text
+paused\t!<iid>,...
+restored\t<what>\t<seconds lifted>
+lifted none\t<why>
+merged in the window\t!<iid>,...
+auto-merge not set again\t!<iid>: <why>
+changed, left\t<setting>
+merged, left\t<setting>
+differs\t<setting>
+left lifted\t<setting>\t<value>\t<call that restores it>
+auto-merge unresolved\t!<iid>: <why>
+```
+
+`left lifted` and `auto-merge unresolved` mean the restore did not finish: the state file and the lock are kept. `differs` means a setting was restored but its other fields changed meanwhile.
+
+Every note says only what the operator may show anyone who can read the project. The first note starts with `<!-- larch:approval-lift <kind> <ref> <PR> <head> -->` and ``larch merges this PR without its approval, at `<head>`, authorized by <text>.``, where `<kind>` is `section`, `answer` or `grant`. It then names each setting and the value it is lifted to, and never carries the operator's own words. The second note says how long the settings were lifted, what was left lifted on the merged MR, and which MRs were paused.
+
+```text
+larch implement-epic approvals restore [--state <file>]...
+```
+
+`approvals restore` puts back what a killed or failed lift left: the files given, or every state file in the state directory not marked restored. Run it from a clone on the lift's GitLab host. It prints one line a file, `<word> <state file> [<detail>]`, where `<word>` is `under way` (a live window, skipped), `restored`, `already restored`, `changed, left`, or `left`. Then it prints its `merged, left`, `auto-merge not set again` and `merged in the window` lines. It exits 3 when any file is `left`, otherwise 0.
+
 ## Decisions on the open questions
 
 - **Infrastructure failures on GitHub Actions** (question 3): a failed job is infrastructure only when its messages say the runner received a shutdown signal, lost communication with the server, hit a hosted-runner error, or was not acquired; or it failed in `Set up job`; or it failed in a checkout step before any other step of its own ran; or it failed in a `Build <owner>/<action>@<ref>` step, where GitHub builds a container action's image (as when Docker Hub refuses the image pull), before any step of its own ran (reason `action-image`). The same steps failing after a step of its own ran are real failures. A `timed_out` job is a real failure. A head with workflow files but no run is `none` under the same rule as any other: after 60 s with no check run and no status, when the base requires no status check.

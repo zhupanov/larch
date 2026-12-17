@@ -459,6 +459,21 @@ pub enum ApprovalsCommand {
     /// Prints one line and exits 0; writes nothing. Exits 1 on a malformed
     /// argument.
     Read(ApprovalsReadArgs),
+    /// Put back what a killed or failed GitLab approval lift left: the state
+    /// files given, or with none every leftover in the state directory.
+    ///
+    /// Prints one line a file, `<word> <state file> [<detail>]`, then its
+    /// `merged, left`, `auto-merge not set again` and `merged in the window`
+    /// lines. Exits 3 when any file is `left`, otherwise 0. Run it from a
+    /// clone on the lift's GitLab host.
+    Restore(ApprovalsRestoreArgs),
+}
+
+#[derive(Args)]
+pub struct ApprovalsRestoreArgs {
+    /// A state file to restore; repeatable.
+    #[arg(long)]
+    state: Vec<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1368,6 +1383,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Approvals(ApprovalsCommand::Read(args)) => approvals::approvals_read(&args),
+        C::Approvals(ApprovalsCommand::Restore(args)) => approvals::approvals_restore(&args),
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),
         C::Clean(args) => cleaning::clean(&args),

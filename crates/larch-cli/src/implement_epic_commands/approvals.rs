@@ -1,7 +1,18 @@
 //! `approvals read` (#9197): what one PR at a head owes before it may merge,
-//! as the run's forge reads it from the PR's own base branch.
+//! as the run's forge reads it from the PR's own base branch. `approvals
+//! restore` (#9198): put back what a killed or failed GitLab lift left.
 
-use super::{ApprovalsReadArgs, Outcome, Run, Verb, binding::with_forge};
+use super::{
+    ApprovalsReadArgs, ApprovalsRestoreArgs, Outcome, Run, Verb, binding::with_forge, locks,
+};
+use crate::gitlab_service::{current_gitlab_origin, with_gitlab_client};
+use larch_adapters::gitlab::GitLabRunForge;
+use larch_core::gitlab::GitLabLifecycleConfig;
+use larch_core::implement_epic::lift::{
+    ReportLine, RestoreWord,
+    binding::{LiftClock, LiftRun, Pause, restore_state},
+    disk, lift_settings, restore_exit,
+};
 use larch_core::implement_epic::{
     ci::full_sha,
     forge::{ApprovalTarget, ForgeKind, Kept, MergeMethod, Requirement, RunForge},
@@ -73,4 +84,113 @@ async fn admin_merge_methods(
         }
     }
     Some(methods)
+}
+
+/// The wall clock, for a restore.
+struct WallClock;
+
+impl LiftClock for WallClock {
+    fn now(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    }
+
+    fn pause(&self, seconds: u64) -> Pause<'_> {
+        Box::pin(tokio::time::sleep(std::time::Duration::from_secs(seconds)))
+    }
+}
+
+/// A restore line's detail: the settings left, or what was left lifted.
+fn restore_detail(word: RestoreWord, lines: &[ReportLine]) -> String {
+    let named: Vec<String> = lines
+        .iter()
+        .filter_map(|line| match (word, line) {
+            (RestoreWord::ChangedLeft, ReportLine::ChangedLeft(setting))
+            | (RestoreWord::Left, ReportLine::LeftLifted { setting, .. }) => Some(setting.clone()),
+            (RestoreWord::Left, ReportLine::AutoMergeUnresolved { iid, .. }) => {
+                Some(format!("!{iid}"))
+            }
+            _ => None,
+        })
+        .collect();
+    if named.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", named.join(", "))
+    }
+}
+
+/// Restore the state files given, or every leftover in the state directory.
+///
+/// # Errors
+/// A malformed setting, a GitLab origin that is missing or on another host,
+/// or a state file that can't be read.
+pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
+    let settings = lift_settings(|name| std::env::var(name).ok())?;
+    let files = if args.state.is_empty() {
+        disk::unrestored(&settings.state_dir, None)
+    } else {
+        args.state.clone()
+    };
+    if files.is_empty() {
+        return Ok(Outcome::ok(Vec::new()));
+    }
+    let origin =
+        current_gitlab_origin().ok_or_else(|| "a restore needs a GitLab origin".to_owned())?;
+    let config = GitLabLifecycleConfig::from_lookup(|name| std::env::var(name).ok())
+        .map_err(|error| error.to_string())?;
+    let host = origin.host.to_string();
+    with_gitlab_client(&origin, async |client, cancellation| {
+        let forge = GitLabRunForge::new(client, config, cancellation);
+        let signalled = || false;
+        let run = LiftRun {
+            forge: &forge,
+            lift: &forge,
+            settings: &settings,
+            pid: std::process::id(),
+            alive: &locks::alive,
+            clock: &WallClock,
+            signalled: &signalled,
+        };
+        let mut lines = Vec::new();
+        let mut after = Vec::new();
+        let mut words = Vec::new();
+        for file in &files {
+            let state = disk::read_state(file)?;
+            if state.host != host {
+                return Err(format!(
+                    "{} was lifted on {}, not on this clone's {host}",
+                    file.display(),
+                    state.host
+                ));
+            }
+            let restored = restore_state(&run, file).await?;
+            lines.push(format!(
+                "{} {}{}",
+                restored.word,
+                file.display(),
+                restore_detail(restored.word, &restored.lines)
+            ));
+            after.extend(
+                restored
+                    .lines
+                    .iter()
+                    .filter(|line| {
+                        matches!(
+                            line,
+                            ReportLine::MergedLeft(_)
+                                | ReportLine::AutoMergeNotSetAgain { .. }
+                                | ReportLine::MergedInWindow(_)
+                        )
+                    })
+                    .map(ToString::to_string),
+            );
+            words.push(restored.word);
+        }
+        lines.extend(after);
+        let code = u8::try_from(restore_exit(&words)).unwrap_or(1);
+        Ok(Outcome::with_code(lines, code))
+    })
+    .map_err(crate::github_service::ServiceFailure::into_detail)
 }
