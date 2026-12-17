@@ -999,10 +999,8 @@ pub trait RunForge: Send + Sync {
     /// [`super::approvals::TRIES`] times, a poll apart; one that never reads
     /// keeps the PR as `unreadable: <which>`. Whether an approval is still
     /// owed is [`RunForge::approval_owed`]'s answer, read no other way.
-    fn approval_requirement<'a>(
-        &'a self,
-        target: ApprovalTarget<'a>,
-    ) -> RunFuture<'a, Requirement>;
+    fn approval_requirement<'a>(&'a self, target: ApprovalTarget<'a>)
+    -> RunFuture<'a, Requirement>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
