@@ -402,6 +402,26 @@ mod migrate_tests {
         assert_eq!((plan.to_file, plan.unsure), (lines, None));
     }
 
+    /// Finding 26 of round 10: with the seed unknown and no row known to be
+    /// the run's, a successor's lines are held for the unknown seed, not
+    /// for an earlier owner's filings.
+    #[test]
+    fn a_successor_with_an_unknown_seed_gets_the_unknown_seed_reason() {
+        let rows = vec![FoundRow::new("a/lib#102", "s2", None)];
+        let lines = vec!["a new finding".to_owned()];
+        let plan = plan_found(&FoundSources {
+            successor: true,
+            ..sources("s2", &lines, &rows, None, &[], &rows)
+        });
+        assert_eq!(plan.to_file, Vec::<String>::new());
+        assert_eq!(
+            plan.unsure.as_deref(),
+            Some(
+                "found lines of s2 not known to be filed (the found table the last run started with is unknown, so found rows of s2 the epic holds may be its filings): a new finding"
+            )
+        );
+    }
+
     #[test]
     fn exactly_one_person_step_results() {
         assert_eq!(person_step(true, true), PersonStep::InEpic);

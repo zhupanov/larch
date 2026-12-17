@@ -300,7 +300,7 @@ pub fn plan_found(sources: &FoundSources<'_>) -> FoundPlan {
         |count: usize| -> Vec<String> { sources.lines.iter().skip(count).cloned().collect() };
     let (rest, reason) = if filed + unknown == 0 {
         (past(earlier), None)
-    } else if sources.successor {
+    } else if sources.successor && filed > 0 {
         (
             past(earlier),
             Some(format!(
