@@ -1283,6 +1283,8 @@ mod tests {
         }
         for text in [
             "Fix:the usual rebase.",
+            "Fix:now the usual rebase.",
+            "Fix\u{2014}now the usual rebase.",
             "Fix the order:\nthe usual rebase.",
             "Fix the parse in brief.rs:12 -- the usual rebase.",
             "Fix the order\u{2014} the usual rebase.",
