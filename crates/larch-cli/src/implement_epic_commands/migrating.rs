@@ -33,6 +33,8 @@ use larch_core::{
             is_short_head, migrated_line, migrated_steps, resolve_head, send_back_to_review,
             summary,
         },
+        ops::RunLists,
+        skill_step::{self, SkillHandback},
         table::{Review, StateTable, Step, StepKind, StepState, WaitingKind},
         utc_now, waiting,
     },
@@ -168,6 +170,8 @@ pub fn migrate_now(request: &Request<'_>) -> Result<Migrated, String> {
     let mut migrated = with_forge(request.epic, async |forge, _| {
         migrate_epic(forge, request, &work, &old).await
     })?;
+    // The epic is migrated once its body is written: a local record that
+    // can't be written after that is a warning line, not a refusal.
     let mut appended = old.appended.clone();
     let written: Vec<Line> = old
         .lines
@@ -181,18 +185,28 @@ pub fn migrate_now(request: &Request<'_>) -> Result<Migrated, String> {
         })
         .cloned()
         .collect();
+    let mut warnings = Vec::new();
     if !request.dry_run {
-        append_lines(&migrated.file, &written)?;
-        append_lines(&migrated.file, &migrated.lines)?;
-        for (dir, line) in &old.recorded {
-            let path = dir.join(RECORDED);
-            let mut text = fs::read_to_string(&path).unwrap_or_default();
-            text.push_str(&line.render());
-            super::write_atomic(&path, &text)?;
+        let local = || -> Result<(), String> {
+            append_lines(&migrated.file, &written)?;
+            append_lines(&migrated.file, &migrated.lines)?;
+            for (dir, line) in &old.recorded {
+                let path = dir.join(RECORDED);
+                let mut text = fs::read_to_string(&path).unwrap_or_default();
+                text.push_str(&line.render());
+                super::write_atomic(&path, &text)?;
+            }
+            Ok(())
+        };
+        if let Err(why) = local() {
+            warnings.push(Line::Note(format!(
+                "migration warning: the epic is migrated, but its local records were not all written: {why}"
+            )));
         }
     }
     let mut lines = old.lines;
     lines.append(&mut migrated.lines);
+    lines.append(&mut warnings);
     migrated.lines = lines;
     Ok(migrated)
 }
@@ -218,13 +232,26 @@ async fn migrate_epic(
         .await
         .map_err(|error| error.to_string())?;
     let before = view.body;
+    if old.body.as_ref().is_some_and(|seen| *seen != before) {
+        return Err(format!(
+            "{epic} changed while its hand-backs were recorded: start again"
+        ));
+    }
     let unfolded = parts::unfold(forge, epic, &before).await?;
-    let read = blocks::read_state(&unfolded, 2)?
-        .ok_or_else(|| format!("{epic} has no state block: there is nothing to migrate"))?;
+    let none = || format!("{epic} has no state block: there is nothing to migrate");
+    // Protocol-1 records are read and checked as protocol 1 reads them (a
+    // skill step's heads are commit SHAs there); the migrated block is
+    // checked as protocol 2's before it is written.
+    let records = blocks::read_block(&unfolded, "state")
+        .map(|content| blocks::state_protocol(&content))
+        .transpose()?
+        .ok_or_else(none)?;
+    let read = blocks::read_state(&unfolded, records)?.ok_or_else(none)?;
     let writer =
         blocks::read_block(&unfolded, "state").and_then(|content| blocks::read_writer(&content));
     let mut lines = Vec::new();
     let mut state = old.state.clone().unwrap_or(read.state);
+    state.table.protocol = 2;
     match &request.answer {
         None => {
             if read.protocol != 1 {
@@ -253,6 +280,8 @@ async fn migrate_epic(
         content = format!("{}\n{content}", blocks::writer_line(&key, &started));
     }
     let body = blocks::write_block(&unfolded, "state", Some(&content))?;
+    blocks::read_state(&body, 2)
+        .map_err(|why| format!("the migrated records are not protocol 2's: {why}"))?;
     if !request.dry_run {
         write_body(forge, epic, &before, &body).await?;
     }
@@ -323,11 +352,15 @@ async fn migrate_tables(
             }
         }
     }
-    let table = state.table.clone();
-    for step in &mut state.table.steps {
-        if !held.contains(&step.name) {
-            settle_agreed(forge, work, epic, &table, step, lines).await?;
-        }
+    let names: Vec<String> = state
+        .table
+        .steps
+        .iter()
+        .map(|step| step.name.clone())
+        .filter(|name| !held.contains(name))
+        .collect();
+    for name in &names {
+        settle_agreed(forge, work, epic, state, name, lines).await?;
     }
     Ok(())
 }
@@ -380,9 +413,7 @@ async fn apply_answer(
         .iter()
         .any(|row| holds_step(row) && row.why.starts_with("head "));
     if !still_held {
-        let table = state.table.clone();
-        let step = state.table.get_mut(&answer.step)?;
-        settle_agreed(forge, work, epic, &table, step, lines).await?;
+        settle_agreed(forge, work, epic, state, &answer.step, lines).await?;
     }
     let mut steps = migrated_steps(state.migrated.as_deref());
     if !steps.contains(&answer.step) {
@@ -398,19 +429,21 @@ async fn apply_answer(
     Ok(())
 }
 
-/// Rules 9 and 11 for one step: a disputed review is kept as it is; an
-/// agreed step not landed moves as its kind needs.
+/// Rules 9 and 11 for the step `name`: a disputed review is kept as it is;
+/// an agreed step not landed moves as its kind needs.
 async fn settle_agreed(
     forge: &dyn RunForge,
     work: &Work,
     epic: &str,
-    table: &StateTable,
-    step: &mut Step,
+    state: &mut DurableState,
+    name: &str,
     lines: &mut Vec<Line>,
 ) -> Result<(), String> {
+    let table = state.table.clone();
+    let step = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
     if step.review == Review::Disputed {
         lines.push(Line::Kept {
-            step: step.name.clone(),
+            step: name.to_owned(),
             why: "review disputed: its person step decides".to_owned(),
         });
         return Ok(());
@@ -419,16 +452,17 @@ async fn settle_agreed(
         return Ok(());
     }
     let evidence =
-        step.kind == StepKind::Issue && panel_evidence(forge, work, epic, table, step).await?;
+        step.kind == StepKind::Issue && panel_evidence(forge, work, epic, &table, step).await?;
     match agreed_move(step, evidence) {
         Some(AgreedMove::BackToReview) => {
-            send_back_to_review(step);
+            send_back_to_review(state.table.get_mut(name)?);
+            release_approvals(state, name);
             lines.push(Line::Review {
-                step: step.name.clone(),
+                step: name.to_owned(),
             });
         }
         Some(AgreedMove::Keep) => lines.push(Line::Kept {
-            step: step.name.clone(),
+            step: name.to_owned(),
             why: if step.kind == StepKind::Reformat {
                 "agreed: its formatter recheck is its gate"
             } else {
@@ -448,18 +482,87 @@ async fn settle_agreed(
                     Err(_) => "-",
                 });
             }
-            if !states.iter().any(|state| *state == "open" || *state == "-") {
-                step.state = StepState::Merged;
-            }
-            step.head = states.iter().map(|state| (*state).to_owned()).collect();
-            lines.push(Line::Kept {
-                step: step.name.clone(),
-                why: format!("skill: its PRs are {}", states.join(",")),
+            let states: Vec<String> = states.into_iter().map(str::to_owned).collect();
+            skill_states(state, name, &states)?;
+            lines.push(Line::Skill {
+                step: name.to_owned(),
+                states,
             });
         }
         Some(AgreedMove::Untouched) | None => {}
     }
     Ok(())
+}
+
+/// An agreed skill step's PRs at `states`, as `skill-record` records them
+/// (rule 11): `head` takes the states; while any PR is `open` or `-` the
+/// step is `doing` with an approval row for each such PR, holding it and
+/// the later steps in that PR's project; once every PR is merged or closed
+/// it is `merged`.
+///
+/// # Errors
+/// As `skill-record`'s own refusals.
+fn skill_states(state: &mut DurableState, name: &str, states: &[String]) -> Result<(), String> {
+    // `skill-record` checks the whole table as protocol 2's, where the
+    // heads of a skill step not moved yet are still commit SHAs: it reads
+    // a copy with those heads left out, and only this step's row and the
+    // rows it adds are taken back.
+    let mut copy = state.table.clone();
+    for other in &mut copy.steps {
+        if other.kind == StepKind::Skill && other.name != name {
+            other.head.clear();
+        }
+    }
+    let step = copy.get_mut(name)?;
+    step.state = StepState::Doing;
+    let handback = SkillHandback {
+        step: name.to_owned(),
+        finished: true,
+        merged: Vec::new(),
+        waiting: step.mr.clone(),
+        stopped: Vec::new(),
+        issues: Vec::new(),
+        waiting_for: None,
+        targets: None,
+        follow_ups: None,
+        given: Vec::new(),
+    };
+    skill_step::record_read(
+        &mut copy,
+        &mut RunLists::default(),
+        &mut state.waiting,
+        &state.moved,
+        &handback,
+        states,
+        &utc_now(),
+    )?;
+    let moved = copy
+        .get(name)
+        .cloned()
+        .ok_or_else(|| format!("no step `{name}`"))?;
+    *state.table.get_mut(name)? = moved;
+    Ok(())
+}
+
+/// An issue step sent back to `review` is held by no approval row: version
+/// 58's `review-required` row is released, since only an `agreed` step's
+/// row is ever settled by `waiting-check`, and the landing asks for the
+/// approval again when it is still owed.
+fn release_approvals(state: &mut DurableState, name: &str) {
+    let Some(step) = state.table.get(name) else {
+        return;
+    };
+    let prs = step.mr.clone();
+    state.waiting.retain_mut(|row| {
+        if row.kind != WaitingKind::Approval
+            || !prs.contains(&row.reference)
+            || !row.holds.iter().any(|held| held == name)
+        {
+            return true;
+        }
+        row.holds.retain(|held| held != name);
+        !row.holds.is_empty()
+    });
 }
 
 /// Whether the `reviewed` gate passes the agreed issue `step` at its heads,
@@ -572,9 +675,17 @@ impl Work {
     }
 
     /// A protocol-2 run of `epic` holding `table`, for the `reviewed` gate.
+    /// Skill steps' heads are left out: one not migrated yet still has
+    /// commit SHAs there, which no protocol-2 row holds.
     fn run(&self, epic: &str, table: &StateTable) -> Result<Run, String> {
         let run = self.new_run("run", epic)?;
         run.write("protocol", "2\n")?;
+        let mut table = table.clone();
+        for step in &mut table.steps {
+            if step.kind == StepKind::Skill {
+                step.head.clear();
+            }
+        }
         run.write("state.tsv", &table.render_for(2))?;
         Ok(run)
     }

@@ -16,8 +16,8 @@ mod migration_tests {
         migrating::{Answer, Migrated, Request, migrate_now, pr_history, set_test_histories},
     };
     use larch_core::implement_epic::{
-        blocks,
-        forge::ForgeKind,
+        blocks::{self, DurableState},
+        forge::{ChangeState, ForgeKind},
         migrate::{HeadResolution, resolve_head},
         table::{Review, StepState, WaitingKind},
     };
@@ -138,6 +138,22 @@ mod migration_tests {
                 ]
             );
             assert_eq!(s4.head, [full("d4d4d4d"), full("e5e5e5e")]);
+            // Only s4's open PR is staged for review: protocol 2's review
+            // brief gives the merged one as `-, merged`, the open one at its
+            // head on the forge.
+            let pr_lines = review_brief(&looped, &state, "s4");
+            for staged in [
+                format!(
+                    "- {}{}14: branch `s4-branch` into `main` at -, merged\n",
+                    n.app, n.change
+                ),
+                format!(
+                    "- {}{}15: branch `s4-branch` into `main` at e5e5e5e\n",
+                    n.lib, n.change
+                ),
+            ] {
+                assert!(pr_lines.contains(&staged), "{staged}\n{pr_lines}");
+            }
             assert_eq!(step("r1").state, StepState::Agreed);
             let written = fs::read_to_string(&file).expect("migration.md");
             for line in [
@@ -235,12 +251,21 @@ mod migration_tests {
     fn a_dry_run_writes_nothing() {
         for kind in KINDS {
             let looped = on_fixture(kind, "live");
+            // An `already-done` hand-back: its note and status are writes too.
+            old_loop(&looped, &[("b102", &already_done(kind))], &[]);
             let before = body(&looped);
             let migrated = migrate(&looped, true, None).expect("dry run");
             assert!(
                 rendered(&migrated)
                     .iter()
                     .any(|line| line.starts_with("review s3"))
+            );
+            assert!(
+                rendered(&migrated)
+                    .iter()
+                    .any(|line| line == "recorded b102 already-done"),
+                "{:?}",
+                rendered(&migrated)
             );
             assert_eq!(body(&looped), before);
             assert!(!looped.dir().join("migration.md").exists());
@@ -547,6 +572,14 @@ mod migration_tests {
                 .filter(|line| line.starts_with("filed b102 "))
                 .collect::<std::collections::BTreeSet<_>>();
             assert_eq!(work.len(), 2, "{written:?}");
+            // The rerun's tables are an uninterrupted migration's: the work
+            // issue the first start filed has its step again.
+            let whole = on_fixture(kind, "live");
+            old_loop(&whole, &[("b102", B102)], &[(&carried, "b102")]);
+            whole.start();
+            let uninterrupted = migrated_state(&whole);
+            assert_eq!(state.table, uninterrupted.table);
+            assert_eq!(state.found, uninterrupted.found);
             set_test_histories(None);
         }
     }
@@ -580,6 +613,432 @@ mod migration_tests {
                 state.waiting
             );
             assert_eq!(state.table.get("s1").expect("s1").head, ["a1a1a1a"]);
+            set_test_histories(None);
+        }
+    }
+
+    /// Protocol 2's review brief for `step` of the migrated `state`, filled
+    /// in the world's run.
+    fn review_brief(looped: &Loop, state: &DurableState, step: &str) -> String {
+        let run = &looped.world.run;
+        run.write("protocol", "2\n").expect("protocol");
+        run.save_table(&state.table).expect("table");
+        fs::write(run.step_dir(step).expect("step dir").join("round-1"), "").expect("round");
+        let outcome = crate::implement_epic_commands::steps::brief_at(
+            &crate::implement_epic_commands::BriefArgs {
+                run: run.dir.clone(),
+                step: step.to_owned(),
+                work: None,
+                role: "review".to_owned(),
+                template: Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../skills/implement-epic/references/v2/review.md"),
+                why: None,
+                number: Some(1),
+                context_file: None,
+                findings_file: None,
+                values: Vec::new(),
+                size: None,
+                reviewer: Some("codex".to_owned()),
+            },
+            Some("/plugins/larch/59.0.0"),
+        )
+        .expect("brief");
+        let printed = super::super::lines(Ok(outcome));
+        let path = printed[0].strip_prefix("brief ").expect("path");
+        fs::read_to_string(path).expect("brief")
+    }
+
+    fn migrated_state(looped: &Loop) -> DurableState {
+        blocks::read_state(&body(looped), 2)
+            .expect("read")
+            .expect("state")
+            .state
+    }
+
+    /// Rows added at the end of the fixture epic's `table` block.
+    fn add_rows(looped: &Loop, table: &str, rows: &[String]) {
+        let mut text = body(looped);
+        let start = text
+            .find(&format!("```{table}\n"))
+            .expect("the table's block");
+        let end = start + text[start..].find("\n```\n").expect("its fence");
+        let added = rows.iter().fold(String::new(), |mut added, row| {
+            let _ = write!(added, "\n{row}");
+            added
+        });
+        text.insert_str(end, &added);
+        set_body(looped, text);
+    }
+
+    fn set_body(looped: &Loop, text: String) {
+        looped
+            .world
+            .forge
+            .state()
+            .issues
+            .get_mut(looped.epic)
+            .expect("epic")
+            .body = text;
+    }
+
+    /// The fixture's PR `<project><sep><number>` on `kind`'s forge.
+    fn pr_of(kind: ForgeKind, project: &str, number: u32) -> String {
+        format!("{project}{}{number}", names(kind).change)
+    }
+
+    /// A PR added to the fake forge at a head of `digit`s, in `state`.
+    fn add_pr(looped: &Loop, pr: &str, digit: char, state: ChangeState) {
+        looped
+            .world
+            .forge
+            .add_change(pr, "rel", &digit.to_string().repeat(40));
+        looped
+            .world
+            .forge
+            .state()
+            .changes
+            .get_mut(pr)
+            .expect("pr")
+            .state = state;
+    }
+
+    /// `b102` was done already by the fixture's merged PR `<app>#14`.
+    fn already_done(kind: ForgeKind) -> String {
+        format!(
+            "step: b102\nverdict: already-done\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: {}\nred_after: 0\nrounds: 0\nblocking: -\nother: -\ncapped: 0\nescalate: none\nfound: none\n",
+            pr_of(kind, names(kind).app, 14)
+        )
+    }
+
+    /// Finding 1 of round 2: an `already-done` hand-back's note is posted
+    /// once, though the first start crashed after it was posted.
+    #[test]
+    fn an_already_done_note_is_posted_once() {
+        for kind in KINDS {
+            let n = names(kind);
+            let looped = on_fixture(kind, "live");
+            old_loop(&looped, &[("b102", &already_done(kind))], &[]);
+            looped
+                .world
+                .forge
+                .state()
+                .body_edits
+                .push_back(BodyEdit::Append("\n".to_owned()));
+            let crashed = looped.start_limited(&looped.scratch(), Some("2"), &[], None, None);
+            assert!(crashed.is_err(), "{crashed:?}");
+            let printed = looped.start();
+            assert!(printed[1].ends_with("\t1\t5\t0"), "{printed:?}");
+            let issue = format!("{}#102", n.lib);
+            let notes = looped.world.forge.state().issues[&issue]
+                .comments
+                .iter()
+                .filter(|comment| comment.body.starts_with("Done already by "))
+                .count();
+            assert_eq!(notes, 1);
+            let state = migrated_state(&looped);
+            assert_eq!(
+                state.table.get("b102").expect("b102").state,
+                StepState::Done
+            );
+            set_test_histories(None);
+        }
+    }
+
+    /// Findings 3 and 4 of round 2: agreed skill steps whose heads are
+    /// commit SHAs migrate, and take their PRs' states as `skill-record`
+    /// reads them: `doing` with an approval row while a PR is open or
+    /// unreadable, `merged` once every PR is merged or closed.
+    #[test]
+    fn agreed_skill_steps_take_their_prs_states() {
+        for kind in KINDS {
+            let n = names(kind);
+            let looped = on_fixture(kind, "live");
+            let (merged, open, again, closed, gone) = (
+                pr_of(kind, n.app, 21),
+                pr_of(kind, n.lib, 22),
+                pr_of(kind, n.app, 23),
+                pr_of(kind, n.lib, 24),
+                pr_of(kind, n.app, 25),
+            );
+            add_pr(&looped, &merged, 'a', ChangeState::Merged);
+            add_pr(&looped, &open, 'b', ChangeState::Open);
+            add_pr(&looped, &again, 'c', ChangeState::Merged);
+            add_pr(&looped, &closed, 'd', ChangeState::Closed);
+            let sha = |digit: char| digit.to_string().repeat(40);
+            let row = |name: &str, prs: &str, heads: &str| {
+                format!(
+                    "{name}\tskill\t-\t-\t-\tagreed\t{prs}\t{heads}\tagreed\t0\t0\t0\t0\t0\tskill: release"
+                )
+            };
+            add_rows(
+                &looped,
+                "state.tsv",
+                &[
+                    row(
+                        "k1",
+                        &format!("{merged},{open}"),
+                        &format!("{},{}", sha('a'), sha('b')),
+                    ),
+                    row(
+                        "k2",
+                        &format!("{again},{closed}"),
+                        &format!("{},{}", sha('c'), sha('d')),
+                    ),
+                    row("k3", &gone, &sha('e')),
+                ],
+            );
+            let printed = looped.start();
+            let file = looped.dir().join("migration.md");
+            assert_eq!(
+                printed[1],
+                format!("migration\t{}\t0\t8\t0", file.display()),
+                "{printed:?}"
+            );
+            let state = migrated_state(&looped);
+            let step = |name: &str| state.table.get(name).expect(name).clone();
+            let approval = |pr: &str, name: &str| {
+                state.waiting.iter().any(|row| {
+                    row.kind == WaitingKind::Approval
+                        && row.reference == pr
+                        && row.holds.iter().any(|held| held == name)
+                })
+            };
+            let k1 = step("k1");
+            assert_eq!(
+                (k1.state, k1.head),
+                (
+                    StepState::Doing,
+                    vec!["merged".to_owned(), "open".to_owned()]
+                )
+            );
+            assert!(approval(&open, "k1"), "{:?}", state.waiting);
+            assert!(!approval(&merged, "k1"));
+            let k2 = step("k2");
+            assert_eq!(
+                (k2.state, k2.head),
+                (
+                    StepState::Merged,
+                    vec!["merged".to_owned(), "closed".to_owned()]
+                )
+            );
+            assert!(
+                !state
+                    .waiting
+                    .iter()
+                    .any(|row| row.holds.iter().any(|held| held == "k2"))
+            );
+            let k3 = step("k3");
+            // One unreadable PR's `-` head is written `-`, which reads back
+            // as no head, as `skill-record`'s own row does.
+            assert_eq!(k3.state, StepState::Doing);
+            assert!(k3.head.is_empty() || k3.head == ["-"], "{:?}", k3.head);
+            assert!(approval(&gone, "k3"), "{:?}", state.waiting);
+            let written = file_lines(&file);
+            assert!(
+                written.contains(&"kept k1 skill: its PRs are merged,open".to_owned()),
+                "{written:?}"
+            );
+            set_test_histories(None);
+        }
+    }
+
+    /// Finding 2 of round 2: a skill step's `handback.md` is recorded by
+    /// `skill-record`'s rules, not refused as an owner's hand-back.
+    #[test]
+    fn a_skill_steps_handback_is_recorded_by_skill_record() {
+        for kind in KINDS {
+            let n = names(kind);
+            let looped = on_fixture(kind, "live");
+            add_rows(
+                &looped,
+                "state.tsv",
+                &["k5\tskill\t-\t-\t-\tdoing\t-\t-\t-\t0\t0\t0\t0\t0\tskill: release".to_owned()],
+            );
+            let merged = pr_of(kind, n.app, 27);
+            let text = format!(
+                "step: k5\nfinished: yes\nmerged: {merged}\nwaiting: none\nstopped: none\nissues: none\n"
+            );
+            old_loop(&looped, &[("k5", &text)], &[]);
+            let printed = looped.start();
+            assert!(printed[1].ends_with("\t1\t5\t0"), "{printed:?}");
+            let state = migrated_state(&looped);
+            let k5 = state.table.get("k5").expect("k5");
+            assert_eq!((k5.state, k5.mr.clone()), (StepState::Merged, vec![merged]));
+            assert!(
+                !state
+                    .waiting
+                    .iter()
+                    .any(|row| row.holds.iter().any(|held| held == "k5"))
+            );
+            let written = file_lines(&looped.dir().join("migration.md"));
+            assert!(
+                written.contains(&"recorded k5 close".to_owned()),
+                "{written:?}"
+            );
+            set_test_histories(None);
+        }
+    }
+
+    /// Finding 7 of round 2: a migration that records a hand-back keeps the
+    /// epic's `Skill steps: none` declaration.
+    #[test]
+    fn a_recorded_handback_keeps_skill_steps_none() {
+        for kind in KINDS {
+            let looped = on_fixture(kind, "live");
+            let mut text = body(&looped);
+            let at = text.find("```state.tsv\n").expect("state.tsv");
+            text.insert_str(at, &format!("{}\n\n", blocks::NO_SKILL_STEPS_LINE));
+            set_body(&looped, text);
+            old_loop(&looped, &[("b102", B102)], &[]);
+            let printed = looped.start();
+            assert!(printed[1].contains("\t1\t"), "{printed:?}");
+            assert!(migrated_state(&looped).no_skill_steps);
+            set_test_histories(None);
+        }
+    }
+
+    /// Finding 8 of round 2: an issue step that a `review-required`
+    /// hand-back left `agreed` and held by an approval row goes back to
+    /// `review` with that hold released, so `waiting-check` keeps nothing
+    /// for it and `next` reviews it.
+    #[test]
+    fn a_step_sent_back_to_review_is_not_held_by_its_approval() {
+        for kind in KINDS {
+            let n = names(kind);
+            let looped = on_fixture(kind, "live");
+            let pr = pr_of(kind, n.lib, 13);
+            add_rows(
+                &looped,
+                "waiting.tsv",
+                &[format!(
+                    "approval\t{pr}\ts3\t2026-12-14T20:16:24Z\treview required"
+                )],
+            );
+            looped.start();
+            let state = migrated_state(&looped);
+            assert_eq!(state.table.get("s3").expect("s3").state, StepState::Review);
+            assert!(
+                !state
+                    .waiting
+                    .iter()
+                    .any(|row| row.holds.iter().any(|held| held == "s3")),
+                "{:?}",
+                state.waiting
+            );
+            let run = &looped.world.run;
+            run.write("protocol", "2\n").expect("protocol");
+            run.save_table(&state.table).expect("table");
+            run.save_waiting(&state.waiting).expect("waiting");
+            let checked =
+                super::super::lines(crate::implement_epic_commands::checkpoint::waiting_check(
+                    &crate::implement_epic_commands::RunArgs {
+                        run: run.dir.clone(),
+                    },
+                ));
+            assert!(
+                !checked.iter().any(|line| line.contains("s3")),
+                "{checked:?}"
+            );
+            let next = super::super::lines(crate::implement_epic_commands::steps::next(run));
+            assert!(next.iter().any(|line| line == "review s3"), "{next:?}");
+            set_test_histories(None);
+        }
+    }
+
+    /// Finding 9 of round 2: `migrate` refuses an epic whose version-58
+    /// loop is still running.
+    #[test]
+    fn a_running_version_58_loop_is_not_migrated() {
+        for kind in KINDS {
+            let looped = on_fixture(kind, "live");
+            let old = loop_dir(&looped.scratch(), looped.epic);
+            fs::create_dir_all(&old).expect("old");
+            fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+            fs::write(old.join("sessions"), "1\n").expect("sessions");
+            let before = body(&looped);
+            let refused = migrate(&looped, false, None).err().expect("refused");
+            assert_eq!(
+                refused,
+                format!("the version-58 loop of {} is still running", looped.epic)
+            );
+            assert_eq!(body(&looped), before);
+            set_test_histories(None);
+        }
+    }
+
+    /// Findings 13, 15 and 17 of round 2: each escalation is acted on; a
+    /// hand-back finished only by its follow-ups gets its `recorded` and
+    /// `recorded.tsv` lines; one of more than 20 lines is held.
+    #[test]
+    fn escalations_follow_ups_and_the_line_limit() {
+        for kind in KINDS {
+            let n = names(kind);
+            let looped = on_fixture(kind, "live");
+            let questions = "step: b102\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 0\nblocking: 0\nother: 0\ncapped: 0\nescalate: question Which base?\nescalate: question Which flag?\nfound: none\n";
+            // s2's table already shows this hand-back; only its found line is owed.
+            let s2 = format!(
+                "step: s2\nverdict: escalate\nmr: {}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 2\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-3.md 2\nfound: Base leaks more\n",
+                pr_of(kind, n.app, 12)
+            );
+            let long = format!("{B102}{}", "found: more\n".repeat(6));
+            let run = old_loop(
+                &looped,
+                &[("b102", questions), ("s2", &s2), ("s1", &long)],
+                &[],
+            );
+            looped.start();
+            let state = migrated_state(&looped);
+            let decisions: Vec<&str> = state
+                .waiting
+                .iter()
+                .filter(|row| row.kind == WaitingKind::Decision && row.holds == ["b102"])
+                .map(|row| row.why.as_str())
+                .collect();
+            assert_eq!(
+                decisions,
+                ["question Which base?", "question Which flag?"],
+                "{:?}",
+                state.waiting
+            );
+            let written = file_lines(&looped.dir().join("migration.md"));
+            assert!(
+                written.contains(&"recorded s2 escalate".to_owned()),
+                "{written:?}"
+            );
+            assert!(
+                fs::read_to_string(run.join("steps/s2/recorded.tsv"))
+                    .is_ok_and(|text| !text.is_empty())
+            );
+            assert!(
+                state
+                    .waiting
+                    .iter()
+                    .any(|row| row.kind == WaitingKind::Question
+                        && row.holds == ["s1"]
+                        && row.why.ends_with("21 lines, more than 20")),
+                "{:?}",
+                state.waiting
+            );
+            set_test_histories(None);
+        }
+    }
+
+    /// Finding 14 of round 2: a run-directory table that does not parse is
+    /// an anomaly, and nothing is read from that run.
+    #[test]
+    fn a_run_table_that_does_not_parse_is_not_read() {
+        for kind in KINDS {
+            let looped = on_fixture(kind, "live");
+            let run = old_loop(&looped, &[("b102", B102)], &[]);
+            fs::write(run.join("found.tsv"), "bogus\n").expect("found");
+            let migrated = migrate(&looped, true, None).expect("dry run");
+            let lines = rendered(&migrated);
+            assert!(lines[0].starts_with("migration anomaly: "), "{lines:?}");
+            assert_eq!(
+                lines[1],
+                "migration hand-backs none: its last run directory is not read"
+            );
+            assert!(!lines.iter().any(|line| line.starts_with("filed ")));
             set_test_histories(None);
         }
     }

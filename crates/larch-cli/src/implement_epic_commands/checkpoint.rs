@@ -265,7 +265,7 @@ fn write_protocol(
     Ok(())
 }
 
-fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
+pub(super) fn save_state(run: &Run, state: &DurableState) -> Result<(), String> {
     run.save_table(&state.table)?;
     run.save_waiting(&state.waiting)?;
     run.save_found(&state.found)?;

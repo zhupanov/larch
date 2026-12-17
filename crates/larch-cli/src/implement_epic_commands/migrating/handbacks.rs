@@ -5,24 +5,28 @@
 
 use super::{Request, Work, append_lines};
 use crate::implement_epic_commands::{
-    FoundArgs, Run, StepOnlyArgs,
+    FoundArgs, Run,
     binding::with_forge,
-    checkpoint::durable,
+    checkpoint::{durable, save_state},
     ledger::v58_dir_running,
     looping::loop_dir,
     recording::{read_handback, replay_line},
-    steps::{self, add_question},
+    steps::{self, add_question, write_status},
 };
 use larch_core::implement_epic::{
     blocks::{self, DurableState, parts},
+    forge::ChangeState,
+    found::{FoundKind, found_step},
     handback::{
-        OwnerHandback, parse_owner,
+        OwnerHandback, Verdict, parse_owner, record_owner,
         recording::{RecordLine, digest, last_record},
     },
     migrate::{Line, PersonStep, effects_present, found_title, person_step, plan_found},
+    ops::{RunLists, add_step, shared_status},
+    skill_step,
     table::{
-        FoundRow, StateTable, WaitingKind, WaitingRow, parse_found_for, parse_waiting_for,
-        project_of,
+        FoundRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, one_line,
+        parse_found_for, parse_waiting_for, project_of,
     },
     utc_now, waiting,
 };
@@ -47,6 +51,9 @@ pub struct OldPart {
     /// Each hand-back recorded whole: its step directory and record line,
     /// written once the body write is done.
     pub recorded: Vec<(PathBuf, RecordLine)>,
+    /// The epic's description as part (a) read it, before unfolding: part
+    /// (b) refuses an epic changed since.
+    pub body: Option<String>,
 }
 
 impl OldPart {
@@ -58,20 +65,34 @@ impl OldPart {
     }
 }
 
+/// Version 58's limit on an owner's hand-back (rule 5): 20 lines.
+const HANDBACK_LINES: usize = 20;
+
 fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
-/// The old loop's last run directory (rule 3), or why there is none; an
-/// anomaly's why begins with `anomaly`.
-fn last_run(scratch: &Path, epic: &str) -> Result<PathBuf, String> {
+/// Why the old loop gives no run directory to read.
+enum NoRun {
+    /// None here: `migration hand-backs none: <why>`.
+    None(String),
+    /// One that is not read: an anomaly line, `anomaly: <why>`.
+    Anomaly(String),
+    /// The version-58 loop is still running: no migration.
+    Running,
+}
+
+/// The old loop's last run directory (rule 3), or why there is none.
+fn last_run(scratch: &Path, epic: &str) -> Result<PathBuf, NoRun> {
     let root = scratch.join("implement-epic");
     let old = loop_dir(scratch, epic);
     if !old.is_dir() || read(&old.join("epic")).trim() != epic {
-        return Err(format!("no version-58 loop directory of {epic} here"));
+        return Err(NoRun::None(format!(
+            "no version-58 loop directory of {epic} here"
+        )));
     }
     if v58_dir_running(&old) {
-        return Err("the version-58 loop has not ended".to_owned());
+        return Err(NoRun::Running);
     }
     let newest = read(&old.join("sessions"))
         .lines()
@@ -95,9 +116,13 @@ fn last_run(scratch: &Path, epic: &str) -> Result<PathBuf, String> {
         runs.sort();
         runs.pop()
     });
-    let run =
-        found.ok_or_else(|| format!("no run directory of {epic} under {}", root.display()))?;
-    let anomaly = |why: &str| format!("anomaly: {}: {why}", run.display());
+    let run = found.ok_or_else(|| {
+        NoRun::None(format!(
+            "no run directory of {epic} under {}",
+            root.display()
+        ))
+    })?;
+    let anomaly = |why: &str| NoRun::Anomaly(format!("anomaly: {}: {why}", run.display()));
     let linked = fs::symlink_metadata(&run).map_err(|error| anomaly(&error.to_string()))?;
     if linked.file_type().is_symlink() {
         return Err(anomaly("a symlink, not read"));
@@ -134,21 +159,41 @@ fn filed_before(file: &Path) -> BTreeMap<String, Vec<String>> {
     filed
 }
 
+/// Part (a) with nothing read from a run directory that is not read: its
+/// anomaly line, then why.
+fn anomaly(why: &str) -> OldPart {
+    let mut part = OldPart::none("its last run directory is not read");
+    part.lines.insert(0, Line::Note(format!("migration {why}")));
+    part
+}
+
+/// One table of the old run: a missing file is empty, one that exists and
+/// does not parse is refused.
+fn run_table<T: Default>(
+    path: &Path,
+    parse: impl Fn(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+        Ok(text) => parse(&text).map_err(|why| format!("{}: {why}", path.display())),
+    }
+}
+
 /// Record the old loop's unrecorded hand-backs (rules 3 to 6).
 ///
 /// # Errors
-/// A forge failure, a protocol-1 copy that can't be written, or a follow-up
-/// version 58's `found` refuses.
+/// A version-58 loop still running, a forge failure, a protocol-1 copy that
+/// can't be written, or a follow-up version 58's `found` refuses.
 pub fn record_old(request: &Request<'_>, work: &Work) -> Result<OldPart, String> {
     let epic = request.epic;
     let run_dir = match last_run(request.scratch, epic) {
         Ok(dir) => dir,
-        Err(why) if why.starts_with("anomaly") => {
-            let mut part = OldPart::none("its last run directory is not read");
-            part.lines.insert(0, Line::Note(format!("migration {why}")));
-            return Ok(part);
+        Err(NoRun::Anomaly(why)) => return Ok(anomaly(&why)),
+        Err(NoRun::None(why)) => return Ok(OldPart::none(&why)),
+        Err(NoRun::Running) => {
+            return Err(format!("the version-58 loop of {epic} is still running"));
         }
-        Err(why) => return Ok(OldPart::none(&why)),
     };
     let mut handbacks: Vec<(String, PathBuf)> = fs::read_dir(run_dir.join("steps")).map_or_else(
         |_| Vec::new(),
@@ -172,29 +217,43 @@ pub fn record_old(request: &Request<'_>, work: &Work) -> Result<OldPart, String>
             run_dir.display()
         )));
     }
-    let body = with_forge(epic, async |forge, _| {
+    let read_old = || -> Result<OldRun, String> {
+        Ok(OldRun {
+            found: run_table(&run_dir.join("found.tsv"), |text| parse_found_for(text, 1))?,
+            waiting: run_table(&run_dir.join("waiting.tsv"), |text| {
+                parse_waiting_for(text, 1)
+            })?,
+            table: run_table(&run_dir.join("state.tsv"), |text| {
+                StateTable::parse_for(text, 1)
+            })?,
+        })
+    };
+    let old = match read_old() {
+        Ok(old) => old,
+        Err(why) => return Ok(anomaly(&format!("anomaly: {why}"))),
+    };
+    let (raw, body) = with_forge(epic, async |forge, _| {
         let view = forge
             .read_epic(epic)
             .await
             .map_err(|error| error.to_string())?;
-        parts::unfold(forge, epic, &view.body).await
+        let body = parts::unfold(forge, epic, &view.body).await?;
+        Ok((view.body, body))
     })?;
     let Some(read_state) = blocks::read_state(&body, 1)? else {
         return Ok(OldPart::none("the epic has no state block"));
     };
     let copy = copy_run(work, epic, &read_state.state)?;
-    let old = OldRun {
-        found: parse_found_for(&read(&run_dir.join("found.tsv")), 1).unwrap_or_default(),
-        waiting: parse_waiting_for(&read(&run_dir.join("waiting.tsv")), 1).unwrap_or_default(),
-        table: StateTable::parse_for(&read(&run_dir.join("state.tsv")), 1).unwrap_or_default(),
-    };
     let mut walk = Walk {
         request,
         work,
         copy: &copy,
         old: &old,
         filed: filed_before(&request.loop_dir.join("migration.md")),
-        part: OldPart::default(),
+        part: OldPart {
+            body: Some(raw),
+            ..OldPart::default()
+        },
         changed: false,
     };
     for (step, dir) in &handbacks {
@@ -218,10 +277,8 @@ struct OldRun {
 fn copy_run(work: &Work, epic: &str, state: &DurableState) -> Result<Run, String> {
     let run = work.new_run("v58-run", epic)?;
     run.write("session", "1 migration\n")?;
-    run.save_table(&state.table)?;
-    run.save_waiting(&state.waiting)?;
-    run.save_found(&state.found)?;
-    run.save_moved(&state.moved)?;
+    // The epic's tables and its `Skill steps: none`, as a run keeps them.
+    save_state(&run, state)?;
     Ok(run)
 }
 
@@ -259,16 +316,38 @@ impl Walk<'_> {
                 resolved.display()
             )
         };
-        let handback = match parse_owner(&String::from_utf8_lossy(&bytes), step) {
-            Ok(handback) => handback,
-            Err(why) => return self.hold(step, &refused(&why)),
-        };
         let table = self.copy.table()?;
         let Some(row) = table.get(step).cloned() else {
             return self.hold(step, &refused(&format!("the epic has no step `{step}`")));
         };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let record = RecordLine {
+            digest,
+            path: resolved.display().to_string(),
+            verdict: String::new(),
+            when: jiff::Timestamp::now(),
+        };
+        // A skill step's `handback.md` is its finish agent's (rule 11's
+        // skill branch), recorded by version 58's `skill-record` rules.
+        if row.kind == StepKind::Skill {
+            return match skill_step::parse_for(&text, step, 1) {
+                Ok(handback) => self.skill(step, &row, &handback, dir, record),
+                Err(why) => self.hold(step, &refused(&why)),
+            };
+        }
+        let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+        if lines > HANDBACK_LINES {
+            return self.hold(
+                step,
+                &refused(&format!("{lines} lines, more than {HANDBACK_LINES}")),
+            );
+        }
+        let handback = match parse_owner(&text, step) {
+            Ok(handback) => handback,
+            Err(why) => return self.hold(step, &refused(&why)),
+        };
         let waiting = self.copy.waiting()?;
-        let owed = self.owed(step, &handback, &waiting)?;
+        let owed = self.owed(step, &row, &handback, &waiting)?;
         let table_done = effects_present(&row, &handback, &waiting);
         if table_done && owed.is_empty() {
             self.part.lines.push(Line::RecordedAlready {
@@ -277,65 +356,167 @@ impl Walk<'_> {
             return Ok(());
         }
         self.changed = true;
-        if !table_done {
-            let copied = self.copy.step_dir(step)?.join("handback.md");
-            fs::write(&copied, &bytes).map_err(|error| format!("{}: {error}", copied.display()))?;
-            if let Err(why) = steps::record(&StepOnlyArgs {
-                run: self.copy.dir.clone(),
-                step: step.to_owned(),
-            }) {
-                return self.hold(step, &refused(&why));
-            }
-            let verdict = handback.verdict.as_str().to_owned();
-            self.part.lines.push(Line::Recorded {
-                step: step.to_owned(),
-                verdict: verdict.clone(),
-            });
-            self.part.recorded.push((
-                dir.to_path_buf(),
-                RecordLine {
-                    digest,
-                    path: resolved.display().to_string(),
-                    verdict,
-                    when: jiff::Timestamp::now(),
-                },
-            ));
+        if !table_done && let Err(why) = self.record(&handback)? {
+            return self.hold(step, &refused(&why));
         }
+        self.recorded(step, dir, handback.verdict.as_str(), record);
         let project = row
             .issue
             .as_deref()
             .and_then(project_of)
             .map(str::to_owned)
             .ok_or_else(|| format!("step {step} has no issue, so no project to file in"))?;
-        self.follow_up(step, &project, owed)
+        self.follow_up(step, &project, &owed)
+    }
+
+    /// A `recorded <step> <verdict>` line, and the hand-back's record line
+    /// for its `recorded.tsv` (rule 4): each hand-back whose missing
+    /// effects the migration completes gets both.
+    fn recorded(&mut self, step: &str, dir: &Path, verdict: &str, mut record: RecordLine) {
+        verdict.clone_into(&mut record.verdict);
+        self.part.lines.push(Line::Recorded {
+            step: step.to_owned(),
+            verdict: verdict.to_owned(),
+        });
+        self.part.recorded.push((dir.to_path_buf(), record));
+    }
+
+    /// Record `handback` on the copy with version 58's moves (`record`'s,
+    /// without its forge writes, which are follow-ups): `Ok(Err(why))` is a
+    /// refusal that holds the step (rule 5), an `Err` a forge failure that
+    /// refuses the migration.
+    fn record(&self, handback: &OwnerHandback) -> Result<Result<(), String>, String> {
+        if let Some(pr) = &handback.done_by {
+            let change = with_forge(self.request.epic, async |forge, _| {
+                forge
+                    .read_change(pr)
+                    .await
+                    .map_err(|error| format!("cannot read {pr}: {error}"))
+            })?;
+            if change.state != ChangeState::Merged {
+                return Ok(Err(format!("{pr} is not merged")));
+            }
+        }
+        let mut table = self.copy.table()?;
+        let mut lists = self.copy.lists();
+        let mut rows = self.copy.waiting()?;
+        let recorded = match record_owner(&mut table, &mut lists, handback, &utc_now()) {
+            Ok(recorded) => recorded,
+            Err(why) => return Ok(Err(why)),
+        };
+        if let Some(row) = &recorded.approval
+            && let Err(why) = waiting::add(
+                &mut rows,
+                row.kind,
+                &row.reference,
+                &row.holds,
+                &row.why,
+                &row.since,
+                0,
+            )
+        {
+            return Ok(Err(why));
+        }
+        self.copy.save_table(&table)?;
+        self.copy.save_waiting(&rows)?;
+        Ok(Ok(()))
+    }
+
+    /// A skill step's hand-back, by version 58's `skill-record` rules (no
+    /// forge read under protocol 1). It is left when the epic shows its
+    /// moves: an unfinished hand-back moves nothing the epic keeps, and a
+    /// step already merged, done or dropped has moved.
+    fn skill(
+        &mut self,
+        step: &str,
+        row: &Step,
+        handback: &skill_step::SkillHandback,
+        dir: &Path,
+        record: RecordLine,
+    ) -> Result<(), String> {
+        let moved_on = matches!(
+            row.state,
+            StepState::Merged | StepState::Done | StepState::Dropped
+        );
+        let table = self.copy.table()?;
+        let mut rows = self.copy.waiting()?;
+        let mut after = table.clone();
+        let mut probe = rows.clone();
+        let next = if handback.finished && !moved_on {
+            match skill_step::record(
+                &mut after,
+                &mut RunLists::default(),
+                &mut probe,
+                &self.copy.moved()?,
+                handback,
+                &utc_now(),
+            ) {
+                Ok(next) => next,
+                Err(why) => {
+                    let why = format!(
+                        "a protocol-1 hand-back could not be recorded: {}: {why}",
+                        record.path
+                    );
+                    return self.hold(step, &why);
+                }
+            }
+        } else {
+            String::new()
+        };
+        let added: Vec<WaitingRow> = probe
+            .into_iter()
+            .filter(|new| !rows.iter().any(|known| same_row(known, new)))
+            .collect();
+        if after == table && added.is_empty() {
+            self.part.lines.push(Line::RecordedAlready {
+                step: step.to_owned(),
+            });
+            return Ok(());
+        }
+        rows.extend(added);
+        self.copy.save_table(&after)?;
+        self.copy.save_waiting(&rows)?;
+        self.changed = true;
+        let verdict = next.strip_prefix("next ").unwrap_or(&next).to_owned();
+        self.recorded(step, dir, &verdict, record);
+        Ok(())
     }
 
     /// What `step`'s hand-back still owes beyond its table moves (rule 6):
-    /// found rows to carry (the run directory's, and those an earlier
-    /// migration run filed), found lines to file, a person step, and a
-    /// `question` or `infra` escalation's row.
+    /// found rows to carry (the run directory's), issues an earlier
+    /// migration run filed that the copy lacks, found lines to file, a
+    /// person step, each `question` or `infra` escalation's row not made
+    /// yet, and an `already-done` note not posted yet.
     fn owed(
         &self,
         step: &str,
+        row: &Step,
         handback: &OwnerHandback,
         waiting: &[WaitingRow],
     ) -> Result<Owed, String> {
         let found = self.copy.found()?;
         let earlier = self.filed.get(step).cloned().unwrap_or_default();
         let plan = plan_found(step, &handback.found, &self.old.found, &earlier, &found);
-        let mut carried = plan.carried;
-        let lost: Vec<FoundRow> = earlier
+        let lost: Vec<String> = earlier
             .iter()
             .filter(|issue| !found.iter().any(|row| &row.issue == *issue))
-            .filter(|issue| !carried.iter().any(|row| &row.issue == *issue))
-            .map(|issue| FoundRow::new(issue, step, None))
+            .filter(|issue| !plan.carried.iter().any(|row| &row.issue == *issue))
+            .cloned()
             .collect();
-        carried.extend(lost);
         let holds = |rows: &[WaitingRow], kind: WaitingKind| {
             rows.iter()
                 .any(|row| row.kind == kind && row.holds.iter().any(|held| held == step))
         };
-        let disputed = escalation(handback, "disputed");
+        // An escalation is met by a row of its kind holding the step with
+        // its own words, not by any row of that kind.
+        let unmet = |kind: WaitingKind, line: &String| {
+            !waiting.iter().any(|row| {
+                row.kind == kind
+                    && row.holds.iter().any(|held| held == step)
+                    && row.why == one_line(line)
+            })
+        };
+        let disputed = escalations(handback, "disputed").into_iter().next();
         let person = disputed.as_ref().map(|_| {
             person_step(
                 holds(waiting, WaitingKind::Person),
@@ -343,19 +524,65 @@ impl Walk<'_> {
             )
         });
         Ok(Owed {
-            carried,
+            carried: plan.carried,
+            lost,
             to_file: plan.to_file,
             person: person.filter(|person| *person != PersonStep::InEpic),
             disputed: disputed.unwrap_or_default(),
-            question: escalation(handback, "question")
-                .filter(|_| !holds(waiting, WaitingKind::Decision)),
-            infra: escalation(handback, "infra").filter(|_| !holds(waiting, WaitingKind::Question)),
+            question: escalations(handback, "question")
+                .into_iter()
+                .filter(|line| unmet(WaitingKind::Decision, line))
+                .collect(),
+            infra: escalations(handback, "infra")
+                .into_iter()
+                .filter(|line| unmet(WaitingKind::Question, line))
+                .collect(),
+            note: self.note_owed(step, row, handback)?,
+        })
+    }
+
+    /// An `already-done` hand-back's note on the step's issue, as version
+    /// 58's `record` posts it, unless a comment with that body is there.
+    fn note_owed(
+        &self,
+        step: &str,
+        row: &Step,
+        handback: &OwnerHandback,
+    ) -> Result<Option<Note>, String> {
+        let (Verdict::AlreadyDone, Some(pr), Some(issue)) =
+            (handback.verdict, &handback.done_by, &row.issue)
+        else {
+            return Ok(None);
+        };
+        with_forge(self.request.epic, async |forge, _| {
+            let change = forge
+                .read_change(pr)
+                .await
+                .map_err(|error| format!("cannot read {pr}: {error}"))?;
+            if change.state != ChangeState::Merged {
+                return Ok(None);
+            }
+            let commit = change.merge_commit.unwrap_or_else(|| "-".to_owned());
+            let text = format!(
+                "Done already by {pr} (merge commit {commit}); step `{step}` of the epic records it."
+            );
+            let comments = forge
+                .comments(issue)
+                .await
+                .map_err(|error| format!("cannot read {issue}'s comments: {error}"))?;
+            Ok(
+                (!comments.iter().any(|comment| comment.body.trim() == text)).then(|| Note {
+                    issue: issue.clone(),
+                    text,
+                }),
+            )
         })
     }
 
     /// Do what `step`'s hand-back still owes, filing in `project`.
-    fn follow_up(&mut self, step: &str, project: &str, owed: Owed) -> Result<(), String> {
+    fn follow_up(&mut self, step: &str, project: &str, owed: &Owed) -> Result<(), String> {
         self.carry_found(step, &owed.carried)?;
+        self.rebuild(step, &owed.lost)?;
         for line in &owed.to_file {
             self.file(step, "work", project, line, None)?;
         }
@@ -367,13 +594,60 @@ impl Walk<'_> {
             Some(PersonStep::Carry) => self.carry_person(step)?,
             Some(PersonStep::InEpic) | None => {}
         }
-        if let Some(line) = owed.question {
-            self.decision(step, project, &line)?;
+        for line in &owed.question {
+            self.decision(step, project, line)?;
         }
-        if let Some(line) = owed.infra {
-            add_question(self.copy, &[step.to_owned()], &line)?;
+        for line in &owed.infra {
+            add_question(self.copy, &[step.to_owned()], line)?;
+        }
+        if let Some(note) = &owed.note {
+            self.post_note(note)?;
         }
         Ok(())
+    }
+
+    /// Post an `already-done` note and set the issue's status, as version
+    /// 58's `record` does after its moves. A dry run posts nothing; a forge
+    /// failure refuses the migration.
+    fn post_note(&self, note: &Note) -> Result<(), String> {
+        if self.request.dry_run {
+            return Ok(());
+        }
+        let status = shared_status(&self.copy.table()?, &note.issue);
+        with_forge(self.request.epic, async |forge, _| {
+            forge
+                .post_comment(&note.issue, &note.text)
+                .await
+                .map_err(|error| format!("cannot post on {}: {error}", note.issue))?;
+            write_status(forge, &note.issue, status).await;
+            Ok(())
+        })
+    }
+
+    /// Issues an earlier migration run filed for `step` that the copy lacks
+    /// (its body write never came): each found row and work step rebuilt as
+    /// version 58's `found` made them, with no forge call.
+    fn rebuild(&mut self, step: &str, issues: &[String]) -> Result<(), String> {
+        if issues.is_empty() {
+            return Ok(());
+        }
+        let mut table = self.copy.table()?;
+        let mut found = self.copy.found()?;
+        for issue in issues {
+            if !found.iter().any(|row| &row.issue == issue) {
+                found.push(FoundRow::new(issue, step, None));
+            }
+            if table.sharing(issue).is_empty() {
+                let work = found_step(FoundKind::Work, issue, &table)?;
+                add_step(&mut table, work, true)?;
+            }
+            self.part.lines.push(Line::Carried {
+                step: step.to_owned(),
+                issue: issue.clone(),
+            });
+        }
+        self.copy.save_table(&table)?;
+        self.copy.save_found(&found)
     }
 
     /// Hold `step` with a question row whose why is `why` (rule 5).
@@ -544,29 +818,50 @@ impl Walk<'_> {
 /// What a hand-back still owes beyond its table moves.
 struct Owed {
     carried: Vec<FoundRow>,
+    /// Issues an earlier migration run filed that the copy lacks.
+    lost: Vec<String>,
     to_file: Vec<String>,
     person: Option<PersonStep>,
     /// The `disputed` escalation, for a person step made.
     disputed: String,
-    question: Option<String>,
-    infra: Option<String>,
+    question: Vec<String>,
+    infra: Vec<String>,
+    note: Option<Note>,
 }
 
 impl Owed {
     const fn is_empty(&self) -> bool {
         self.carried.is_empty()
+            && self.lost.is_empty()
             && self.to_file.is_empty()
             && self.person.is_none()
-            && self.question.is_none()
-            && self.infra.is_none()
+            && self.question.is_empty()
+            && self.infra.is_empty()
+            && self.note.is_none()
     }
 }
 
-/// The hand-back's escalation of `kind`, as written.
-fn escalation(handback: &OwnerHandback, kind: &str) -> Option<String> {
+/// An `already-done` note owed on an issue.
+struct Note {
+    issue: String,
+    text: String,
+}
+
+/// The hand-back's escalations of `kind`, as written, in order.
+fn escalations(handback: &OwnerHandback, kind: &str) -> Vec<String> {
     handback
         .escalate
         .iter()
-        .find(|item| item.split_whitespace().next() == Some(kind))
+        .filter(|item| item.split_whitespace().next() == Some(kind))
         .cloned()
+        .collect()
+}
+
+/// Whether two waiting rows are one: a question by its holds and why (its
+/// number is given when it is added), any other row also by its ref.
+fn same_row(known: &WaitingRow, new: &WaitingRow) -> bool {
+    known.kind == new.kind
+        && known.holds == new.holds
+        && known.why == new.why
+        && (new.kind == WaitingKind::Question || known.reference == new.reference)
 }
