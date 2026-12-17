@@ -150,6 +150,11 @@ mod migrate_tests {
             ("findings-4.md", "heads: abc\n## 1. blocking: x\n"),
             ("findings-5.md", "settled: 1\nlater: none\n"),
             ("findings-6.md", "## 1. blocking: the job lint failed\n-\n"),
+            // A version-58 reviewer's finding that only begins like a red job's.
+            (
+                "findings-11.md",
+                "## 1. blocking: the job queue drops work\n",
+            ),
             ("triage-7.md", "reviewers: codex\n"),
             ("findings-7.md", "heads: abc\n## 1. blocking: kept\n"),
             ("after-8.md", "after: 6\n"),
@@ -167,14 +172,14 @@ mod migrate_tests {
                 .find(|(file, _)| *file == name)
                 .map(|(_, text)| (*text).to_owned())
         };
-        assert_eq!(version_58_rounds(&names, read), [1, 3]);
+        assert_eq!(version_58_rounds(&names, read), [1, 3, 11]);
         assert_eq!(
             crate::implement_epic::rounds::cap_rounds(&names, read, false),
             [4, 5]
         );
         assert_eq!(
             crate::implement_epic::rounds::cap_rounds(&names, read, true),
-            [1, 3, 4, 5]
+            [1, 3, 4, 5, 11]
         );
     }
 
@@ -230,6 +235,10 @@ mod migrate_tests {
                 step: "s5".into(),
                 why: "disputed review".into(),
             },
+            Line::Skill {
+                step: "k1".into(),
+                states: vec!["merged".into(), "open".into()],
+            },
         ];
         let rendered: Vec<String> = lines.iter().map(Line::render).collect();
         assert_eq!(
@@ -243,11 +252,12 @@ mod migrate_tests {
                 "held s4 q1 head abcdef0 of #6 resolves to none".to_owned(),
                 "review s3: agreed under protocol 1, no panel evidence".to_owned(),
                 "kept s5 disputed review".to_owned(),
+                "kept k1 skill: its PRs are merged,open".to_owned(),
             ]
         );
         assert_eq!(
             summary("/l/migration.md", &lines),
-            "migration\t/l/migration.md\t1\t1\t1"
+            "migration\t/l/migration.md\t1\t2\t1"
         );
     }
 
@@ -261,14 +271,31 @@ mod migrate_tests {
         let plan = plan_found("s1", &lines, &run, &[], &[]);
         assert_eq!(plan.carried, vec![FoundRow::new("o/r#8", "s1", None)]);
         assert_eq!(plan.to_file, vec!["second bug".to_owned()]);
-        // A second run after a crash: #8 already carried, #9 filed by the first run.
-        let epic = vec![
-            FoundRow::new("o/r#8", "s1", None),
-            FoundRow::new("o/r#9", "s1", None),
-        ];
-        let again = plan_found("s1", &lines, &run, &["o/r#9".to_owned()], &epic);
-        assert_eq!(again.carried, Vec::<FoundRow>::new());
+        // A second run after a crash: the epic is as it was (the crash came
+        // before the one body write), and the first run filed #9.
+        let again = plan_found("s1", &lines, &run, &["o/r#9".to_owned()], &[]);
+        assert_eq!(again.carried, vec![FoundRow::new("o/r#8", "s1", None)]);
         assert_eq!(again.to_file, Vec::<String>::new());
+    }
+
+    /// Rule 6 counts only the run rows the epic's found table lacks: rows it
+    /// already holds are earlier hand-backs' and use up no `found` line.
+    #[test]
+    fn run_rows_the_epic_holds_use_up_no_found_line() {
+        let epic = vec![
+            FoundRow::new("a/app#101", "s2", None),
+            FoundRow::new("a/lib#102", "s2", Some("s1")),
+        ];
+        let lines = vec!["a new finding".to_owned()];
+        let plan = plan_found("s2", &lines, &epic, &[], &epic);
+        assert_eq!(plan.carried, Vec::<FoundRow>::new());
+        assert_eq!(plan.to_file, lines);
+        let mut run = epic.clone();
+        run.push(FoundRow::new("a/lib#110", "s2", None));
+        let two = vec!["filed in the run".to_owned(), "a new finding".to_owned()];
+        let plan = plan_found("s2", &two, &run, &[], &epic);
+        assert_eq!(plan.carried, vec![FoundRow::new("a/lib#110", "s2", None)]);
+        assert_eq!(plan.to_file, vec!["a new finding".to_owned()]);
     }
 
     #[test]

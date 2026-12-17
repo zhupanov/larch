@@ -123,8 +123,9 @@ pub fn counts_review_round(findings: &str) -> bool {
 /// A round is protocol 2's when it has a reviewer's
 /// `findings-<n>-<reviewer>.md`, a `triage-<n>.md` or an `after-<n>.md`, or
 /// when its `findings-<n>.md` is a check's, is marked `after:`, or is a red
-/// pipeline's or a conflict's list: every finding `blocking: the job …` or
-/// `blocking: a conflict with …`.
+/// pipeline's or a conflict's list: every finding `blocking: the job <name>
+/// failed` or `blocking: a conflict with …` (protocol 2 checks a conflict's
+/// finding by that prefix alone).
 #[must_use]
 pub fn version_58_rounds(names: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<u32> {
     let has = |name: &str| names.iter().any(|other| other == name);
@@ -166,10 +167,19 @@ pub fn version_58_rounds(names: &[String], read: impl Fn(&str) -> Option<String>
 fn protocol_two_list(text: &str) -> bool {
     let titles: Vec<&str> = finding_titles(text).collect();
     !titles.is_empty()
-        && titles.iter().all(|title| {
-            title.starts_with("blocking: the job ")
-                || title.starts_with("blocking: a conflict with ")
-        })
+        && titles
+            .iter()
+            .all(|title| job_finding(title) || title.starts_with("blocking: a conflict with "))
+}
+
+/// A red pipeline's finding as protocol 2's `checks red` writes it, whole:
+/// `blocking: the job <name> failed`, `<name>` one word.
+fn job_finding(title: &str) -> bool {
+    title
+        .trim_end()
+        .strip_prefix("blocking: the job ")
+        .and_then(|rest| rest.strip_suffix(" failed"))
+        .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace))
 }
 
 /// The titles of a findings file's numbered headings, `## <i>. <title>`.
@@ -214,10 +224,12 @@ pub struct FoundPlan {
 
 /// Split `step`'s hand-back `found` lines (rule 6).
 ///
-/// Rows the run directory filed for the step (`run_found`) and issues an
-/// earlier migration run filed for it (`filed_before`, from `migration.md`'s `filed` lines) count against
-/// the lines in order; only the lines past them are filed. Run rows the
-/// epic's found table (`epic_found`) lacks are carried.
+/// Rows the run directory filed for the step (`run_found`) that the epic's
+/// found table (`epic_found`) lacks are carried. They and the issues an
+/// earlier migration run filed for it (`filed_before`, from `migration.md`'s
+/// `filed` lines) count against the lines in order; only the lines past them
+/// are filed. A run row the epic already holds is an earlier hand-back's and
+/// counts against none.
 #[must_use]
 pub fn plan_found(
     step: &str,
@@ -241,7 +253,7 @@ pub fn plan_found(
         .count();
     let to_file = lines
         .iter()
-        .skip(run_rows.len() + earlier)
+        .skip(carried.len() + earlier)
         .cloned()
         .collect();
     FoundPlan { carried, to_file }
@@ -397,6 +409,12 @@ pub enum Line {
         step: String,
         why: String,
     },
+    /// An agreed skill step given its PRs' states on the forge (rule 11):
+    /// written as a `kept` line, and counted as a changed step.
+    Skill {
+        step: String,
+        states: Vec<String>,
+    },
     /// A line kept as it is: a hand-back's `replay` line, an anomaly, or
     /// why no hand-back was read.
     Note(String),
@@ -426,6 +444,9 @@ impl Line {
                 format!("review {step}: agreed under protocol 1, no panel evidence")
             }
             Self::Kept { step, why } => format!("kept {step} {why}"),
+            Self::Skill { step, states } => {
+                format!("kept {step} skill: its PRs are {}", states.join(","))
+            }
             Self::Note(text) => text.clone(),
         }
     }
@@ -442,7 +463,9 @@ pub fn summary(file: &str, lines: &[Line]) -> String {
     let mut changed: Vec<&str> = lines
         .iter()
         .filter_map(|line| match line {
-            Line::Head { step, .. } | Line::Review { step } => Some(step.as_str()),
+            Line::Head { step, .. } | Line::Review { step } | Line::Skill { step, .. } => {
+                Some(step.as_str())
+            }
             _ => None,
         })
         .collect();
