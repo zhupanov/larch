@@ -196,6 +196,13 @@ mod context_slots_tests {
                 skills/implement/references/rebase-checkpoint-routing.md\n\n\
                 ## 1. blocking: a gap\ncrates/larch-cli/src/push_rebase.rs:12\n";
             assert!(brief(read).is_ok(), "{kind:?}");
+            // #9370: findings that name the forge's rebase reach the fixer.
+            let named = format!(
+                "{read}on GitLab, `need_rebase` in a semi-linear project never gets the typed rebase\n\
+                never asserts that a `rebase` call came before the merge-in\n\
+                assert that `rebase <pr> <head>` appears in `calls()` before the merge-in\n"
+            );
+            assert!(brief(&named).is_ok(), "{kind:?}");
             let asks = format!("{read}Please rebase the branch.\n");
             assert_eq!(
                 brief(&asks).map(|_| ()),
