@@ -544,5 +544,7 @@ impl LiftState {
     }
 }
 
+pub mod disk;
+
 #[cfg(test)]
 mod tests;
