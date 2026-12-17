@@ -1292,6 +1292,10 @@ pub struct LoopAnswerArgs {
     reference: String,
     #[arg(long)]
     answer: String,
+    /// `lift` or `hold`: required for a question bound to a PR's head
+    /// (protocol 2), refused for any other.
+    #[arg(long, value_parser = ["lift", "hold"])]
+    grant: Option<String>,
 }
 
 /// A verb's result: its output lines and exit code.

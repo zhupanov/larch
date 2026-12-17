@@ -756,16 +756,20 @@ pub fn end_loop(
 /// question it answers (see `operator_answers.rs`); else as version 58 did.
 ///
 /// # Errors
-/// Refuses a ref that was not asked.
+/// Refuses a ref that was not asked, and `grant` outside protocol 2.
 pub fn record_answer(
     dir: &Path,
     reference: &str,
     answer: &str,
+    grant: Option<&str>,
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
     let pinned = read(dir, "protocol");
     if pinned.strip_suffix('\n').unwrap_or(&pinned) == "2" && dir.join(ledger::LEDGER).exists() {
-        return super::operator_answers::record(dir, reference, answer, pace);
+        return super::operator_answers::record(dir, reference, answer, grant, pace);
+    }
+    if grant.is_some() {
+        return Err("--grant answers a lift question, which only protocol 2 asks".to_owned());
     }
     let asked = read(dir, "asked.tsv");
     if !asked
@@ -785,6 +789,7 @@ pub fn answer(args: &LoopAnswerArgs) -> Verb {
         &args.dir,
         &args.reference,
         &args.answer,
+        args.grant.as_deref(),
         &Pace::real(),
     )?))
 }

@@ -14,8 +14,8 @@ use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
     looping::recorded_entry,
     operator_answers::{
-        ANSWERED, ASKED, Answered, LEDGER_LOCK, answer_for, answered_already, in_answers_md,
-        parse_answered, parse_asked, render_answered,
+        ANSWERED, ASKED, Answered, BOUND, LEDGER_LOCK, answer_for, answered_already, binding_of,
+        grant_of, in_answers_md, parse_answered, parse_asked, parse_bound, render_answered,
     },
 };
 use std::{
@@ -129,13 +129,20 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
 /// Protocol 2's `loop-answer`: record `answer` verbatim, with the question
 /// it answers, in `answered.tsv`, and between sessions in `answers.md`.
 ///
+/// A question bound to a PR's agreed head in `bound.tsv` (#9202) needs
+/// `grant` (`lift` or `hold`); its row records `lift` only when `grant` is
+/// `lift` and the words say exactly `lift`, else `hold`, with the bound PR
+/// and head. Any other question refuses `grant`.
+///
 /// # Errors
-/// Refuses a blank answer, a ref not asked, a second open answer, and a
-/// ledger lock that can't be taken; each leaves both files unchanged.
+/// Refuses a blank answer, a ref not asked, a second open answer, a
+/// `grant` on an unbound question or none on a bound one, and a ledger
+/// lock that can't be taken; each leaves both files unchanged.
 pub fn record(
     dir: &Path,
     reference: &str,
     answer: &str,
+    grant: Option<&str>,
     pace: &Pace,
 ) -> Result<Vec<String>, String> {
     if answer.trim().is_empty() {
@@ -151,12 +158,30 @@ pub fn record(
     {
         return Err(format!("{reference} is answered already"));
     }
-    rows.push(Answered::new(
-        &found.run,
-        reference,
-        answer,
-        &found.question,
-    ));
+    let bindings = parse_bound(&read(dir, BOUND))?;
+    let mut row = Answered::new(&found.run, reference, answer, &found.question);
+    let mut lines = vec![format!("answered\t{reference}")];
+    match (binding_of(&bindings, &found.run, reference), grant) {
+        (Some(bound), Some(grant)) => {
+            grant_of(grant == "lift", answer).clone_into(&mut row.grant);
+            row.pr.clone_from(&bound.pr);
+            row.head.clone_from(&bound.head);
+            lines.push(format!("{}\t{}\t{}", row.grant, row.pr, row.head));
+        }
+        (Some(bound), None) => {
+            return Err(format!(
+                "{reference} is bound to {} at {}: answer it with --grant lift or --grant hold",
+                bound.pr, bound.head
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(format!(
+                "{reference} is bound to no PR: --grant answers only a lift question"
+            ));
+        }
+        (None, None) => {}
+    }
+    rows.push(row);
     write_atomic(&dir.join(ANSWERED), &render_answered(&rows))?;
     if !found.running {
         let entry = recorded_entry(reference, &found.question, answer);
@@ -165,7 +190,7 @@ pub fn record(
             return Err(why);
         }
     }
-    Ok(vec![format!("answered\t{reference}")])
+    Ok(lines)
 }
 
 /// Settle a question row of protocol 2 asking `question` as `<q>`: under

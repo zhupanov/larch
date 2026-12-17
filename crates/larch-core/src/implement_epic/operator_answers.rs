@@ -210,6 +210,101 @@ pub fn carried_entries(rows: &[Answered], kept: &[Asked], answers: &str) -> Stri
     carried
 }
 
+/// The loop's lift bindings (#9202), in the loop directory.
+pub const BOUND: &str = "bound.tsv";
+pub const BOUND_HEADER: &str = "run\tref\tpr\thead\twhy\tused";
+
+/// One row of `bound.tsv`: the question `reference`, asked by `run`, bound
+/// to the PR `pr` at its agreed head `head`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Bound {
+    pub run: String,
+    pub reference: String,
+    pub pr: String,
+    pub head: String,
+    pub why: String,
+    /// `-` while the binding is open; the settle's time once it is used.
+    pub used: String,
+}
+
+impl Bound {
+    #[must_use]
+    pub fn open(&self) -> bool {
+        self.used == "-"
+    }
+}
+
+/// Render `bound.tsv`.
+#[must_use]
+pub fn render_bound(rows: &[Bound]) -> String {
+    render(
+        BOUND_HEADER,
+        rows.iter().map(|row| {
+            vec![
+                &row.run,
+                &row.reference,
+                &row.pr,
+                &row.head,
+                &row.why,
+                &row.used,
+            ]
+        }),
+    )
+}
+
+/// Read `bound.tsv`; empty text holds no row.
+///
+/// # Errors
+/// Refuses another header or a row of another width.
+pub fn parse_bound(text: &str) -> Result<Vec<Bound>, String> {
+    cells(text, BOUND, BOUND_HEADER)?
+        .into_iter()
+        .map(|cells| match &cells[..] {
+            [run, reference, pr, head, why, used] => Ok(Bound {
+                run: run.clone(),
+                reference: reference.clone(),
+                pr: pr.clone(),
+                head: head.clone(),
+                why: why.clone(),
+                used: used.clone(),
+            }),
+            _ => Err(width(BOUND, 6, &cells)),
+        })
+        .collect()
+}
+
+/// The open binding of `reference` asked by `run`, if any.
+#[must_use]
+pub fn binding_of<'a>(rows: &'a [Bound], run: &str, reference: &str) -> Option<&'a Bound> {
+    rows.iter()
+        .rev()
+        .find(|row| row.open() && row.run == run && row.reference == reference)
+}
+
+/// Whether the operator's `answer` is exactly `lift`: any case, surrounding
+/// spaces trimmed, one closing `.` or `!` allowed. Anything else is a hold.
+#[must_use]
+pub fn says_lift(answer: &str) -> bool {
+    let trimmed = answer.trim();
+    let word = trimmed
+        .strip_suffix('.')
+        .or_else(|| trimmed.strip_suffix('!'))
+        .unwrap_or(trimmed);
+    word.eq_ignore_ascii_case("lift")
+}
+
+/// The grant a bound question's answer records: `lift` only when the
+/// driver asked for one with `--grant lift` and the words say exactly
+/// `lift`; `hold` otherwise.
+#[must_use]
+pub fn grant_of(asked_lift: bool, answer: &str) -> &'static str {
+    if asked_lift && says_lift(answer) {
+        "lift"
+    } else {
+        "hold"
+    }
+}
+
 fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> String {
     let mut text = format!("{header}\n");
     for row in rows {
@@ -248,6 +343,55 @@ mod tests {
             since: "t".to_owned(),
             why: why.to_owned(),
         }
+    }
+
+    /// Acceptance 2: only the word `lift`, asked for, lifts.
+    #[test]
+    fn only_lift_asked_for_lifts() {
+        for words in ["lift", "LIFT.", " Lift! ", "lift!"] {
+            assert_eq!(grant_of(true, words), "lift", "{words}");
+            assert_eq!(grant_of(false, words), "hold", "{words}");
+        }
+        for words in [
+            "Lift only after I confirm",
+            "lift it",
+            "Lift? No, hold.",
+            "lift..",
+            "lift.!",
+            "",
+            "hold",
+        ] {
+            assert_eq!(grant_of(true, words), "hold", "{words}");
+        }
+    }
+
+    #[test]
+    fn bindings_round_trip_and_are_found_open() {
+        let rows = vec![
+            Bound {
+                run: "/r".to_owned(),
+                reference: "q1".to_owned(),
+                pr: "o/r#5".to_owned(),
+                head: "a".repeat(40),
+                why: "Lift?".to_owned(),
+                used: "2026-01-01T00:00:00Z".to_owned(),
+            },
+            Bound {
+                run: "/r".to_owned(),
+                reference: "q1".to_owned(),
+                pr: "o/r#5".to_owned(),
+                head: "b".repeat(40),
+                why: "Lift?".to_owned(),
+                used: "-".to_owned(),
+            },
+        ];
+        let text = render_bound(&rows);
+        assert!(text.starts_with(&format!("{BOUND_HEADER}\n")), "{text}");
+        assert_eq!(parse_bound(&text), Ok(rows.clone()));
+        assert_eq!(binding_of(&rows, "/r", "q1"), Some(&rows[1]));
+        assert_eq!(binding_of(&rows, "/other", "q1"), None);
+        assert!(parse_bound("run\tref\n").is_err());
+        assert!(parse_bound(&format!("{BOUND_HEADER}\na\tb\n")).is_err());
     }
 
     #[test]
