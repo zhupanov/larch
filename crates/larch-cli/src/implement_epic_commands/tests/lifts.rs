@@ -21,6 +21,7 @@ mod lifts_tests {
         table::{StateTable, Step, StepKind, StepState},
     };
     use std::{
+        fmt::Write as _,
         fs,
         path::{Path, PathBuf},
     };
@@ -195,9 +196,11 @@ mod lifts_tests {
         if text.is_empty() {
             text = "kind\tref\tholds\tsince\twhy\n".to_owned();
         }
-        text.push_str(&format!(
-            "approval\t{five}\t{holds}\t2026-01-01T00:00:00Z\treview required\n"
-        ));
+        writeln!(
+            text,
+            "approval\t{five}\t{holds}\t2026-01-01T00:00:00Z\treview required"
+        )
+        .expect("approval line");
         fs::write(run.join("waiting.tsv"), text).expect("approval row");
     }
 

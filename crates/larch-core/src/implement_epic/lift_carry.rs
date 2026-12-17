@@ -234,7 +234,10 @@ mod tests {
                 "-:  ------- > 3:  eeeeeee three"
             ]
         );
-        assert!(unequal_pairs("1:  aaaaaaa = 1:  aaaaaaa one\n").is_empty());
+        assert_eq!(
+            unequal_pairs("1:  aaaaaaa = 1:  aaaaaaa one\n"),
+            Vec::<String>::new()
+        );
     }
 
     fn files(entries: &[(&str, &str)]) -> Files {

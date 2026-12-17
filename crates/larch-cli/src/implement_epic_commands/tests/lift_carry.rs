@@ -192,7 +192,10 @@ mod lift_carry_tests {
             let to = merge_main(&repos.work);
             let pr = serve(&world, kind, &repos, &to);
             let line = format!("carry {pr} {} {to}: carried", repos.from);
-            assert_eq!(carry(&world.run.dir, &pr, &repos.from, &to), [line.clone()]);
+            assert_eq!(
+                carry(&world.run.dir, &pr, &repos.from, &to),
+                std::slice::from_ref(&line)
+            );
             let written = record(&world.run.dir);
             assert!(written.starts_with(&format!("{line}\n")), "{written}");
             assert!(written.contains(" = "), "{written}");
