@@ -815,7 +815,8 @@ pub fn job_wait(args: &JobWaitArgs) -> Verb {
     .into_iter()
     .map(OsString::from)
     .collect();
-    let (output, code) = crate::bgjob_commands::wait_output(&arguments);
+    let registry = super::bindings::bgjob_registry_root();
+    let (output, code) = crate::bgjob_commands::wait_output_at(&arguments, Some(&registry));
     lines.extend(output.lines().map(str::to_owned));
     Ok(Outcome::with_code(lines, code))
 }

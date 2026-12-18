@@ -77,6 +77,13 @@ pub(super) fn from_process<T>(name: &str, read: impl FnOnce() -> Option<T>) -> O
     read()
 }
 
+/// The bgjob registry root, as bgjob finds it, from [`env_os`]: a test
+/// thread's `LARCH_BGJOB_REGISTRY_ROOT` or `HOME`, else the process's.
+#[must_use]
+pub fn bgjob_registry_root() -> PathBuf {
+    larch_core::registry_root_path(env_os(larch_core::ENV_BGJOB_REGISTRY_ROOT), env_os("HOME"))
+}
+
 /// larch's `implement-epic` state directory on this machine:
 /// `$XDG_STATE_HOME/larch/implement-epic` when `XDG_STATE_HOME` is set and
 /// absolute, else `$HOME/.local/state/larch/implement-epic`.
