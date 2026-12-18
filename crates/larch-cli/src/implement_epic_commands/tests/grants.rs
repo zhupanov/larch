@@ -281,6 +281,42 @@ mod grants_tests {
         }
     }
 
+    /// An unreadable or malformed `grants.tsv` or `granted.tsv` refuses the
+    /// settle, `loop-grant` and `loop-hold`, and each writes nothing.
+    #[test]
+    fn an_unreadable_grant_ledger_refuses_and_writes_nothing() {
+        const NOT_UTF8: &[u8] = b"\xff\xfe\n";
+        for kind in KINDS {
+            for (name, bytes) in [
+                ("granted.tsv", NOT_UTF8),
+                ("granted.tsv", b"junk\n".as_slice()),
+                (GRANTS, NOT_UTF8),
+            ] {
+                let (looped, run) = running(kind);
+                add(&run, kind).expect("bound");
+                grant(&looped, app(kind), "lift app").expect("granted");
+                let path = looped.dir().join(name);
+                fs::write(&path, bytes).expect("ledger");
+                let bound = fs::read(looped.dir().join("bound.tsv")).expect("bound.tsv");
+                assert_refused(&run, kind, name, name);
+                assert_eq!(fs::read(&path).expect("kept"), bytes, "{name}");
+                assert_eq!(
+                    fs::read(looped.dir().join("bound.tsv")).expect("bound.tsv"),
+                    bound,
+                    "{name}"
+                );
+            }
+            let (looped, _run) = running(kind);
+            let path = looped.dir().join(GRANTS);
+            fs::write(&path, NOT_UTF8).expect("ledger");
+            let error = grant(&looped, app(kind), "lift app").expect_err("loop-grant");
+            assert!(error.contains("nothing granted"), "{error}");
+            let error = end_all(&looped.dir(), "wait", &Pace::fake(0)).expect_err("loop-hold");
+            assert!(error.contains("nothing ended"), "{error}");
+            assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8);
+        }
+    }
+
     /// Acceptance 3: a binding that says not carried refuses the grant in a
     /// later session's run, where the carry record is not.
     #[test]

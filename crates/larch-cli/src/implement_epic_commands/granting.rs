@@ -33,6 +33,18 @@ fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
 }
 
+/// A grant ledger (`grants.tsv` or `granted.tsv`): empty when missing.
+///
+/// # Errors
+/// Names the file when it is there but can't be read.
+pub(super) fn read_ledger(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
 /// Whether the loop directory `dir` is protocol 2's, with its ledger.
 pub(super) fn protocol_two(dir: &Path) -> bool {
     let pinned = read(dir, "protocol");
@@ -102,7 +114,7 @@ pub fn give(dir: &Path, projects: &str, words: &str, pace: &Pace) -> Result<Vec<
     if let Some(why) = grant_refusal(projects, words, gitlab) {
         return Err(refused(why));
     }
-    let before = read(dir, GRANTS);
+    let before = read_ledger(&dir.join(GRANTS)).map_err(refused)?;
     let mut rows = parse_grants(&before).map_err(refused)?;
     let id = next_grant(&rows);
     let list = split_projects(projects).join(",");
@@ -139,7 +151,7 @@ pub fn end_all(dir: &Path, words: &str, pace: &Pace) -> Result<Vec<String>, Stri
     }
     let refused = |why: String| format!("loop-hold refused: {why}; nothing ended");
     let _lock = hold_ledger(pace, dir).map_err(refused)?;
-    let before = read(dir, GRANTS);
+    let before = read_ledger(&dir.join(GRANTS)).map_err(refused)?;
     let mut rows = parse_grants(&before).map_err(refused)?;
     let ended = end_grants(
         &mut rows,
@@ -170,7 +182,7 @@ pub(super) fn end_for_hold(
     words: &str,
     by: &str,
 ) -> Result<Vec<String>, String> {
-    let mut rows = parse_grants(&read(dir, GRANTS))?;
+    let mut rows = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
     let project = project_of(pr).unwrap_or(pr);
     let ended = end_grants(
         &mut rows,
@@ -198,7 +210,7 @@ pub(super) fn end_at_loop_end(dir: &Path, verdict: &str) -> Result<(), String> {
     if !dir.join(GRANTS).exists() {
         return Ok(());
     }
-    let mut rows = parse_grants(&read(dir, GRANTS))?;
+    let mut rows = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
     let ended = end_grants(
         &mut rows,
         |_| true,

@@ -9,6 +9,7 @@
 use super::{
     Outcome, Run, Verb, WaitingAddArgs,
     binding::Pace,
+    granting::read_ledger,
     ledger::{RUN_TSV, read_pairs},
     operator_answers::hold_ledger,
     steps::{dashed, keep_count, park, write_logs},
@@ -387,8 +388,8 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
     let no_answer = format!("no answer is recorded for {reference}");
     let mut lifts = parse_lifts(&run.read(LIFTS))?;
     let mut bound = parse_bound(&read(&dir.join(BOUND)))?;
-    let grants = parse_grants(&read(&dir.join(GRANTS)))?;
-    let mut granted = parse_granted(&read(&dir.join(GRANTED)))?;
+    let grants = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
+    let mut granted = parse_granted(&read_ledger(&dir.join(GRANTED))?)?;
     let earlier = lifts
         .iter()
         .find(|lift| lift.pr == pr && lift.head == head && lift.question == reference)
