@@ -1170,36 +1170,28 @@ fn clauses(text: &str) -> Vec<String> {
     out
 }
 
-/// A brief's phrases: its [`clauses`], each cut again after each `,` that
-/// a space follows, so the `no` of "if no hand-back arrives, stop it" or
-/// "do not poll, wait in the background" does not excuse the order after
-/// the comma (#9208). A phrase that starts with a modifier (`even`,
-/// `preferably`, `ideally`, `especially`) is joined back onto the one before
-/// it, so "never stop the owner, even with `TaskStop`" keeps its `never` and
-/// "wait for the owner, preferably in the background" stays one order.
-fn phrases(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for clause in clauses(text) {
-        let mut parts: Vec<String> = Vec::new();
-        for part in clause.split(", ") {
-            let first = part
-                .split(|c: char| !c.is_ascii_alphabetic())
-                .find(|word| !word.is_empty());
-            let modifier = matches!(
-                first,
-                Some("even" | "preferably" | "ideally" | "especially")
-            );
-            match parts.last_mut() {
-                Some(before) if modifier => {
-                    before.push_str(", ");
-                    before.push_str(part);
-                }
-                _ => parts.push(part.to_owned()),
-            }
-        }
-        out.extend(parts);
-    }
-    out
+/// The clauses about `TaskStop` or the background that the shipped session
+/// and owner briefs may say, lower case, as [`clauses`] cuts them (#9208).
+/// Every other clause that names `TaskStop`, or a wait or a run in the
+/// background, fails [`lint_v2`]: no `no` or `not` in it excuses it, so
+/// rewording one of these sentences means rewording it here too.
+const ALLOWED_CLAUSES: [&str; 5] = [
+    // session.md
+    "never stop an agent with taskstop",
+    "`--clone-path` keeps the job's registry row off the operator checkout, so the job does not deny `run_in_background` to the run's other agents",
+    "while agents work, wait only with `watch --run $run` in the foreground (bash `timeout` 170000), never in the background and never by ending your turn",
+    "then, once no background command runs, the end-of-session sweep",
+    // owner.md
+    "the harness refuses the session agent a taskstop of an owner, so you stop yourself",
+];
+
+/// Whether a clause is one of [`ALLOWED_CLAUSES`], a list item's `- ` and a
+/// paragraph's last `.` aside.
+fn allowed(clause: &str) -> bool {
+    let clause = clause.trim();
+    let clause = clause.strip_prefix("- ").unwrap_or(clause);
+    let clause = clause.strip_suffix('.').unwrap_or(clause);
+    ALLOWED_CLAUSES.contains(&clause)
 }
 
 /// Whether a clause says no: it holds `never`, `not`, `no` or `refuses`.
@@ -1225,8 +1217,8 @@ pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
         problems.push("missing the clone-call sentence".to_owned());
     }
     if matches!(role, Role::Session | Role::Owner) {
-        for clause in phrases(text) {
-            if clause.contains("taskstop") && !negated(&clause) {
+        for clause in clauses(text) {
+            if clause.contains("taskstop") && !allowed(&clause) {
                 problems.push(format!("tells its agent to stop by TaskStop: `{clause}`"));
             }
         }
@@ -1234,7 +1226,7 @@ pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
     // #9208: a subagent's background commands end with its turn, so the
     // session agent waits only in the foreground.
     if role == Role::Session {
-        for clause in phrases(&text.replace(NO_DECISION_SENTENCE, "")) {
+        for clause in clauses(&text.replace(NO_DECISION_SENTENCE, "")) {
             let words: Vec<&str> = clause.split(|c: char| !c.is_ascii_alphabetic()).collect();
             // Running a command in the background is waiting there too.
             let waits = words.iter().any(|word| {
@@ -1243,7 +1235,7 @@ pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
                     "wait" | "waits" | "waited" | "waiting" | "run" | "runs" | "running"
                 )
             });
-            if waits && words.contains(&"background") && !negated(&clause) {
+            if waits && words.contains(&"background") && !allowed(&clause) {
                 problems.push(format!(
                     "tells the session agent to wait in the background: `{clause}`"
                 ));
@@ -2194,9 +2186,8 @@ mod tests {
 
     /// #9208 acceptance 2 and rule 21: the session agent's lint fails a copy
     /// that stops an owner by `TaskStop`, or waits or runs a command in the
-    /// background, a `no` or `not` before a comma among them, and a
-    /// background wait after a modifier's comma; a `never` before a
-    /// modifier's comma still excuses the order after it.
+    /// background, whatever `no`, `not` or modifier it holds: only the
+    /// clauses the shipped briefs say ([`ALLOWED_CLAUSES`]) pass.
     #[test]
     fn the_session_lint_fails_a_taskstop_or_a_background_wait() {
         assert_eq!(lint_v2(Role::Session, SESSION), Vec::<String>::new());
@@ -2206,18 +2197,20 @@ mod tests {
             "Wait for the owners in the background.",
             "If no hand-back arrives, stop that owner with TaskStop.",
             "If no owner answers, wait in the background.",
+            "If no owner answers, preferably wait in the background.",
             "Run watch in the background.",
             "Wait for the owner, preferably in the background.",
             "Do not poll, wait in the background.",
+            // A negated sentence the briefs don't ship fails too.
+            "Wait in the foreground, never in the background.",
+            "Never stop the owner, even with TaskStop.",
         ] {
             let problems = lint_v2(Role::Session, &format!("{SESSION}\n{bad}\n"));
             assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
         }
-        for good in [
-            "Wait in the foreground, never in the background.",
-            "Never stop the owner, even with TaskStop.",
-        ] {
-            let text = format!("{SESSION}\n{good}\n");
+        // Each allowed clause passes as its own sentence or list item.
+        for good in ALLOWED_CLAUSES {
+            let text = format!("{SESSION}\n\n- {good}.\n");
             assert_eq!(
                 lint_v2(Role::Session, &text),
                 Vec::<String>::new(),
