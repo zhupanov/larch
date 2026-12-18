@@ -40,12 +40,16 @@ use larch_core::{
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
             ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
-            ForgeKind, Gate, Issue, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
-            RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
-            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
+            ForgeKind, Gate, Issue, Kept, LiftReport, LiftRequest, MergeResult, Mergeability,
+            Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review,
+            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
+        lift::{
+            binding::{self, LiftRun},
+            live::{self, LiftWatch, LiveLift},
+        },
         ops::ChildStatus,
         parse_utc,
         settings::MergeMethod,
@@ -72,6 +76,8 @@ pub struct GitLabRunForge<'a> {
     account: OnceLock<Account>,
     /// The wait between two tries of an approval read.
     read_poll: Duration,
+    /// Where an approval read looks for a live lift (#9198, rule 14).
+    lift_watch: Option<LiftWatch>,
 }
 
 fn failure(error: &GitLabError) -> Failure {
@@ -576,7 +582,16 @@ impl<'a> GitLabRunForge<'a> {
             cancellation,
             account: OnceLock::new(),
             read_poll: Duration::from_secs(approvals::POLL_SECONDS),
+            lift_watch: None,
         }
+    }
+
+    /// Make every approval read of a project take a live or left lift in
+    /// `watch`'s state directory into account (#9198, rule 14).
+    #[must_use]
+    pub fn with_lift_watch(mut self, watch: LiftWatch) -> Self {
+        self.lift_watch = Some(watch);
+        self
     }
 
     fn owner(&self) -> GitLabIssueMutationOwner<'a> {
@@ -1269,6 +1284,17 @@ fn required_of(row: &Value) -> Option<u32> {
     u32::try_from(row.get("approvals_required")?.as_u64()?).ok()
 }
 
+/// The names of an approval rule row's `protected_branches`.
+fn branch_names(row: &Value) -> Vec<String> {
+    row.get("protected_branches")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|branch| branch.get("name").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A project's approval rules from its `approval_rules` answer; `None` when
 /// a rule has no name or required count.
 #[must_use]
@@ -1280,14 +1306,7 @@ pub fn project_rules(rows: &[Value]) -> Option<Vec<ProjectRule>> {
                 name: row.get("name")?.as_str()?.to_owned(),
                 kind: RuleKind::parse(row.get("rule_type").and_then(Value::as_str).unwrap_or("")),
                 required: required_of(row)?,
-                branches: row
-                    .get("protected_branches")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|branch| branch.get("name").and_then(Value::as_str))
-                    .map(str::to_owned)
-                    .collect(),
+                branches: branch_names(row),
                 all_protected: flag(row, "applies_to_all_protected_branches"),
                 hidden_groups: flag(row, "contains_hidden_groups"),
             })
@@ -1522,13 +1541,22 @@ impl GitLabRunForge<'_> {
         Ok(false)
     }
 
+    /// What a live or left lift of the project whose answer is `settings`
+    /// means for an approval read (rule 14); `None` with no lift watch.
+    fn live_lift(&self, settings: Option<&Value>) -> Option<LiveLift> {
+        let watch = self.lift_watch.as_ref()?;
+        let id = settings?.get("id")?.as_u64()?;
+        watch.read(self.client.origin.host_str().unwrap_or_default(), id)
+    }
+
     /// What the target branch `branch` of `project_path` holds for a lift,
-    /// and the project's answer (for its pipeline rule).
+    /// with a live lift's recorded values put back in place of the lifted
+    /// ones (rule 14).
     async fn approval_branch(
         &self,
         project_path: &str,
         branch: &str,
-    ) -> Result<(GitLabBranch, Option<Value>), Failure> {
+    ) -> Result<BranchRead, Failure> {
         let path = project(project_path)?;
         let keep = tried(self.read_poll, || {
             self.raw_file(project_path, approvals::KEEP_FILE, branch)
@@ -1546,23 +1574,15 @@ impl GitLabRunForge<'_> {
         let rules = tried(self.read_poll, || self.rows(&rules_at))
             .await
             .and_then(|rows| project_rules(&rows));
-        let owners = protections
-            .as_ref()
-            .is_some_and(|(_, covering)| covering.iter().any(|protection| protection.code_owners));
-        let codeowners = if owners {
-            tried(self.read_poll, || self.codeowners(&path, branch)).await
-        } else {
-            Some(false)
-        };
         let setting = |key: &str| settings.as_ref().map(|settings| settings.get(key).cloned());
-        let gitlab = GitLabBranch {
+        let mut gitlab = GitLabBranch {
             branch: branch.to_owned(),
             keep,
             access,
             protected: protections.as_ref().map(|(protected, _)| *protected),
             rules,
             protections: protections.map(|(_, covering)| covering),
-            codeowners,
+            codeowners: Some(false),
             approvals_before_merge: setting("approvals_before_merge").map(|value| {
                 value
                     .and_then(|value| value.as_u64())
@@ -1571,7 +1591,25 @@ impl GitLabRunForge<'_> {
             merge_trains: setting("merge_trains_enabled")
                 .map(|value| value.and_then(|value| value.as_bool()) == Some(true)),
         };
-        Ok((gitlab, settings))
+        let live = self.live_lift(settings.as_ref());
+        let applies = match &live {
+            Some(LiveLift::Lifted(state)) => live::unlift_branch(&mut gitlab, state),
+            _ => false,
+        };
+        // Read after the put-back: a lifted code-owner setting reads off.
+        let owners = gitlab
+            .protections
+            .as_ref()
+            .is_some_and(|covering| covering.iter().any(|protection| protection.code_owners));
+        if owners {
+            gitlab.codeowners = tried(self.read_poll, || self.codeowners(&path, branch)).await;
+        }
+        Ok(BranchRead {
+            branch: gitlab,
+            settings,
+            live,
+            applies,
+        })
     }
 
     /// The MR `iid` of `path` as read, read again while its merge status
@@ -1614,8 +1652,11 @@ impl GitLabRunForge<'_> {
             ApprovalTarget::Branch {
                 project, branch, ..
             } => {
-                let (branch, _) = self.approval_branch(project, branch).await?;
-                return Ok(approvals::gitlab(&branch, None));
+                let read = self.approval_branch(project, branch).await?;
+                if let Some(LiveLift::Left(file)) = read.live {
+                    return Ok(left_lifted(&file));
+                }
+                return Ok(approvals::gitlab(&read.branch, None));
             }
             ApprovalTarget::Change { change, head, .. } => (change, head),
         };
@@ -1637,9 +1678,19 @@ impl GitLabRunForge<'_> {
             })
             .await;
         }
-        let (branch, settings) = self
+        let BranchRead {
+            branch,
+            settings,
+            live,
+            applies,
+        } = self
             .approval_branch(path.as_str(), &request.target_branch)
             .await?;
+        let live = match live {
+            Some(LiveLift::Left(file)) => return Ok(left_lifted(&file)),
+            Some(LiveLift::Lifted(state)) => Some(state),
+            None => None,
+        };
         let iid_text = iid.to_string();
         let mr = [
             "projects",
@@ -1653,7 +1704,7 @@ impl GitLabRunForge<'_> {
         let reviewers = tried(self.read_poll, || self.rows(&reviewers_at)).await;
         let raw = tried(self.read_poll, || self.value(&mr)).await;
         let status = &request.detailed_merge_status;
-        let lab = GitLabChange {
+        let mut lab = GitLabChange {
             pr: PrState {
                 open: change_view(change, &request).state == ChangeState::Open,
                 draft: request.draft || *status == GitLabDetailedMergeStatus::DraftStatus,
@@ -1684,8 +1735,26 @@ impl GitLabRunForge<'_> {
             }),
             approval_owed: owed,
         };
+        if let Some(state) = &live {
+            live::unlift_change(&mut lab, state, iid, applies);
+        }
         Ok(approvals::gitlab(&branch, Some((&lab, head))))
     }
+}
+
+/// What [`GitLabRunForge::approval_branch`] read: the branch, the project's
+/// answer (for its pipeline rule), the live or left lift, and whether a
+/// recorded value put back applies to the branch.
+struct BranchRead {
+    branch: GitLabBranch,
+    settings: Option<Value>,
+    live: Option<LiveLift>,
+    applies: bool,
+}
+
+/// The requirement while a lift's state file is left unrestored.
+fn left_lifted(file: &std::path::Path) -> Requirement {
+    Requirement::Kept(Kept::LeftLifted(file.display().to_string()))
 }
 
 /// The `RunForge` operations, boxed by `impl_run_forge!`.
@@ -2328,16 +2397,27 @@ impl GitLabRunForge<'_> {
         self.requirement(target).await
     }
 
-    /// GitLab's lift of its approval settings (#9198) is not in this
-    /// version: every lift lifts nothing, and the MR waits for a person.
-    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
-    fn merge_lifting_approval(
+    /// GitLab's lift of its approval settings (#9198): the binding
+    /// [`binding::merge_lifting_approval`] over this forge's lift primitives,
+    /// with the wall clock and HUP, INT and TERM caught for the lift.
+    async fn merge_lifting_approval(
         &self,
-        _request: LiftRequest<'_>,
-    ) -> std::future::Ready<Result<LiftReport, Failure>> {
-        std::future::ready(Ok(LiftReport::none(
-            "GitLab's approval lift is not in this larch version",
-        )))
+        request: LiftRequest<'_>,
+    ) -> Result<LiftReport, Failure> {
+        let Some(stops) = lift::Stops::catch() else {
+            return Ok(LiftReport::none("the stop signals can't be caught"));
+        };
+        let signalled = || stops.seen();
+        let run = LiftRun {
+            forge: self,
+            lift: self,
+            settings: request.settings,
+            pid: std::process::id(),
+            alive: &larch_core::implement_epic::lift::alive,
+            clock: &LiftWallClock,
+            signalled: &signalled,
+        };
+        binding::merge_lifting_approval(&run, &request).await
     }
 
     /// Whether an approval is still owed: the merge request's
@@ -2531,6 +2611,10 @@ impl GitLabRunForge<'_> {
 }
 
 larch_core::impl_run_forge!(GitLabRunForge<'_>, ForgeKind::GitLab);
+
+mod lift;
+
+pub use lift::LiftWallClock;
 
 #[cfg(test)]
 mod tests;

@@ -14,7 +14,10 @@ use larch_core::{
     STORAGE_CONFIG_RELPATH,
     forge::{EpicRef, Forge},
     gitlab::{GitLabHost, GitLabLifecycleConfig},
-    implement_epic::forge::RunForge,
+    implement_epic::{
+        forge::RunForge,
+        lift::{lift_settings, live::LiftWatch},
+    },
     read_epic_homes,
 };
 use std::{
@@ -130,8 +133,9 @@ pub fn with_forge<T>(
             .ok_or_else(|| "a GitLab epic needs a GitLab origin".to_owned())?;
         let config = GitLabLifecycleConfig::from_lookup(|name| env::var(name).ok())
             .map_err(|error| error.to_string())?;
+        let watch = lift_watch()?;
         with_gitlab_client(&origin, async |client, cancellation| {
-            let forge = GitLabRunForge::new(client, config, cancellation);
+            let forge = GitLabRunForge::new(client, config, cancellation).with_lift_watch(watch);
             operation(&forge, &Pace::real()).await
         })
         .map_err(crate::github_service::ServiceFailure::into_detail)
@@ -161,6 +165,18 @@ pub fn checkout_reference() -> String {
     } else {
         String::new()
     }
+}
+
+/// Where a GitLab approval read looks for a live or left lift (#9198,
+/// rule 14): the lift's state directory.
+///
+/// # Errors
+/// A malformed lift setting.
+pub(super) fn lift_watch() -> Result<LiftWatch, String> {
+    Ok(LiftWatch {
+        dir: lift_settings(|name| env::var(name).ok())?.state_dir,
+        alive: larch_core::implement_epic::lift::alive,
+    })
 }
 
 /// The issue number of a bare epic argument, `<n>` or `#<n>`, in the loose

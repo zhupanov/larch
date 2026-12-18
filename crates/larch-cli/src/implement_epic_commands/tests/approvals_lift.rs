@@ -83,6 +83,7 @@ mod approvals_lift_tests {
         LiftSettings {
             state_dir: world.scratch().join("approvals"),
             lifts: 3,
+            lift_seconds: 30,
         }
     }
 

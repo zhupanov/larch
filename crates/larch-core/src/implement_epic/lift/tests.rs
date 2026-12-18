@@ -20,6 +20,7 @@ mod lift_tests {
             LiftSettings {
                 state_dir: PathBuf::from("/home/u/.local/state/larch-implement-epic-approvals"),
                 lifts: 3,
+                lift_seconds: 30,
             }
         );
         let settings = lift_settings(lookup(&[
@@ -314,5 +315,279 @@ mod section_tests {
         ] {
             assert!(Addition::parse(text).is_err(), "{text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod implement_epic_lift_tests {
+    use super::super::*;
+    use crate::implement_epic::forge::LiftKind;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        }
+    }
+
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+
+    #[test]
+    fn the_window_cap_defaults_to_30_and_refuses_malformed_values() {
+        let s = lift_settings(env(&[("HOME", "/h")])).unwrap();
+        assert_eq!(s.lift_seconds, DEFAULT_LIFT_SECONDS);
+        let base = [("HOME", "/h")];
+        for (name, value) in [
+            ("LARCH_IMPLEMENT_EPIC_APPROVALS_LIFT_SECONDS", "0"),
+            ("LARCH_IMPLEMENT_EPIC_APPROVALS_LIFT_SECONDS", "-4"),
+            ("LARCH_IMPLEMENT_EPIC_APPROVALS_STATE", "relative/dir"),
+        ] {
+            let mut pairs = base.to_vec();
+            pairs.push((name, value));
+            assert!(lift_settings(env(&pairs)).is_err(), "{name}={value}");
+        }
+        assert!(lift_settings(env(&[])).is_err());
+        let s = lift_settings(env(&[
+            ("LARCH_IMPLEMENT_EPIC_APPROVALS_STATE", "/s"),
+            ("LARCH_IMPLEMENT_EPIC_APPROVALS_LIFTS", "5"),
+            ("LARCH_IMPLEMENT_EPIC_APPROVALS_LIFT_SECONDS", "12"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            s,
+            LiftSettings {
+                state_dir: "/s".into(),
+                lifts: 5,
+                lift_seconds: 12
+            }
+        );
+    }
+
+    #[test]
+    fn state_files_key_on_host_and_project_id() {
+        let dir = Path::new("/s");
+        let state = state_path(dir, "gitlab.com", 42, "20261217T120000Z", 77);
+        assert_eq!(
+            state,
+            PathBuf::from("/s/gitlab.com_42.20261217T120000Z.77.json")
+        );
+        assert!(is_project_state(
+            "gitlab.com_42.20261217T120000Z.77.json",
+            "gitlab.com",
+            42
+        ));
+        assert!(!is_project_state(
+            "gitlab.com_421.20261217T120000Z.77.json",
+            "gitlab.com",
+            42
+        ));
+        assert!(!is_project_state("gitlab.com_42.lock", "gitlab.com", 42));
+    }
+
+    #[test]
+    fn a_kept_lock_outlives_its_holder_until_a_dead_pid_s_lock_is_taken_over() {
+        let dir = tempfile::tempdir().expect("dir"); // lint-tempfile-dir: ok a disposable state directory per test
+        let path = dir.path().join("h_1.lock");
+        ApprovalsLock::take(&path, &lock_line(10, "a"), &|_| true)
+            .expect("take")
+            .expect("held")
+            .keep();
+        assert_eq!(
+            std::fs::read_to_string(&path).ok(),
+            Some(lock_line(10, "a"))
+        );
+        let taken = ApprovalsLock::take(&path, &lock_line(11, "b"), &|pid| pid == 11)
+            .expect("take")
+            .expect("taken over");
+        drop(taken);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_lock_line_names_its_pid_and_state_file() {
+        let state = "/s/gitlab.com_42.20261217T120000Z.77.json";
+        assert_eq!(lock_holder(&lock_line(77, state)), Some((77, state)));
+        assert_eq!(lock_holder("77\n"), None);
+        assert_eq!(lock_holder("x /s/a\n"), None);
+    }
+
+    #[test]
+    fn first_note_names_the_answer_and_settings() {
+        let auth = Authorization {
+            kind: LiftKind::Answer,
+            reference: "q3".into(),
+            words: String::new(),
+        };
+        let note = first_note(
+            &auth,
+            "!12",
+            HEAD,
+            &[("rule Default approvals_required".into(), "0".into())],
+        );
+        let mut lines = note.lines();
+        assert_eq!(
+            lines.next(),
+            Some(format!("<!-- larch:approval-lift answer q3 !12 {HEAD} -->").as_str())
+        );
+        assert_eq!(
+        lines.next(),
+        Some(format!("larch merges this PR without its approval, at `{HEAD}`, authorized by the operator's answer \"lift\" to q3.").as_str())
+    );
+        assert!(note.contains("`rule Default approvals_required` is lifted to `0`"));
+    }
+
+    #[test]
+    fn a_grants_words_never_appear() {
+        let auth = Authorization {
+            kind: LiftKind::Grant,
+            reference: "g1".into(),
+            words: "lift anything in secret/project".into(),
+        };
+        let note = first_note(&auth, "!12", HEAD, &[]);
+        assert!(note.starts_with(&format!("<!-- larch:approval-lift grant g1 !12 {HEAD} -->")));
+        assert!(note.contains("authorized by the operator's standing grant g1."));
+        assert!(!note.contains("secret"));
+    }
+
+    #[test]
+    fn report_lines_are_tab_separated() {
+        let lines = [
+            (ReportLine::Paused(vec![3, 4]), "paused\t!3,!4"),
+            (
+                ReportLine::Restored {
+                    what: "2 settings".into(),
+                    seconds: 7,
+                },
+                "restored\t2 settings\t7",
+            ),
+            (
+                ReportLine::LiftedNone("the lifts-per-PR cap (3) is used".into()),
+                "lifted none\tthe lifts-per-PR cap (3) is used",
+            ),
+            (
+                ReportLine::MergedInWindow(vec![5]),
+                "merged in the window\t!5",
+            ),
+            (
+                ReportLine::AutoMergeNotSetAgain {
+                    iid: 3,
+                    why: "head moved".into(),
+                },
+                "auto-merge not set again\t!3: head moved",
+            ),
+            (
+                ReportLine::ChangedLeft("rule A".into()),
+                "changed, left\trule A",
+            ),
+            (
+                ReportLine::MergedLeft("MR rule B".into()),
+                "merged, left\tMR rule B",
+            ),
+            (ReportLine::Differs("rule A".into()), "differs\trule A"),
+            (
+                ReportLine::LeftLifted {
+                    setting: "rule A".into(),
+                    value: "0".into(),
+                    call: "PUT x".into(),
+                },
+                "left lifted\trule A\t0\tPUT x",
+            ),
+            (
+                ReportLine::AutoMergeUnresolved {
+                    iid: 6,
+                    why: "unreadable".into(),
+                },
+                "auto-merge unresolved\t!6: unreadable",
+            ),
+        ];
+        for (line, text) in &lines {
+            assert_eq!(line.to_string(), *text);
+            assert_eq!(
+                line.is_left(),
+                text.starts_with("left lifted") || text.starts_with("auto-merge unresolved")
+            );
+        }
+    }
+
+    #[test]
+    fn restore_writes_back_only_the_lifted_value() {
+        assert_eq!(
+            restore_setting("0", Some("0"), false),
+            SettingRestore::WriteBack
+        );
+        assert_eq!(
+            restore_setting("0", Some("2"), false),
+            SettingRestore::ChangedLeft
+        );
+        assert_eq!(
+            restore_setting("0", None, false),
+            SettingRestore::ChangedLeft
+        );
+        assert_eq!(
+            restore_setting("0", Some("0"), true),
+            SettingRestore::MergedLeft
+        );
+    }
+
+    #[test]
+    fn window_and_exit() {
+        assert_eq!(window_left(30, 12), 18);
+        assert_eq!(window_left(30, 45), 0);
+        assert_eq!(
+            restore_exit(&[RestoreWord::Restored, RestoreWord::UnderWay]),
+            0
+        );
+        assert_eq!(restore_exit(&[RestoreWord::Restored, RestoreWord::Left]), 3);
+        assert_eq!(RestoreWord::AlreadyRestored.to_string(), "already restored");
+        assert_eq!(RestoreWord::ChangedLeft.to_string(), "changed, left");
+    }
+
+    #[test]
+    fn state_file_round_trips_and_tracks_what_is_outstanding() {
+        let mut state = LiftState::new("gitlab.com".into(), 42, 12, HEAD.into(), 77);
+        assert!(state.settings_settled());
+        state.settings.push(RecordedSetting {
+            name: "rule Default".into(),
+            original: "2".into(),
+            lifted: "0".into(),
+            rest: "branches=main".into(),
+            mr_rule: false,
+            outcome: None,
+        });
+        state.paused.push(PausedMr {
+            iid: 3,
+            head: HEAD.into(),
+            merge_user: "bot".into(),
+            strategy: "merge_when_pipeline_succeeds".into(),
+            squash: true,
+            should_remove_source_branch: false,
+            force_remove_source_branch: true,
+            outcome: None,
+        });
+        state.window_opened = Some(100);
+        let text = state.to_json().unwrap();
+        let mut read = LiftState::parse(&text).unwrap();
+        assert_eq!(read, state);
+        assert!(!read.settings_settled());
+        assert_eq!(read.outstanding_paused().count(), 1);
+        assert_eq!(read.seconds_lifted(), None);
+        read.settings[0].outcome = Some(Outcome::ChangedLeft);
+        read.window_closed = Some(107);
+        assert!(read.settings_settled());
+        assert_eq!(read.seconds_lifted(), Some(7));
+        assert!(
+            LiftState::parse(&read.to_json().unwrap())
+                .unwrap()
+                .to_json()
+                .unwrap()
+                .contains("\"changed-left\"")
+        );
+        assert!(LiftState::parse("{}").is_err());
     }
 }

@@ -154,6 +154,23 @@ pub fn settle_recorded(
     now: &str,
     has: &dyn Fn(&str) -> bool,
 ) -> Result<(WaitingRow, Vec<LogLine>), String> {
+    settle_lifting(rows, reference, answer, None, now, has)
+}
+
+/// [`settle_recorded`] for a question whose settle lifts `lifts` (a PR and
+/// its head, #9202): its line is `<q> holds <steps>; lifts <PR> at <head>`,
+/// then `: <answer>`.
+///
+/// # Errors
+/// As [`settle_recorded`].
+pub fn settle_lifting(
+    rows: &mut Vec<WaitingRow>,
+    reference: &str,
+    answer: Option<&str>,
+    lifts: Option<(String, String)>,
+    now: &str,
+    has: &dyn Fn(&str) -> bool,
+) -> Result<(WaitingRow, Vec<LogLine>), String> {
     let index = rows
         .iter()
         .position(|row| row.reference == reference)
@@ -170,7 +187,7 @@ pub fn settle_recorded(
         let text = Answer {
             question,
             holds: row.holds.clone(),
-            lifts: None,
+            lifts,
             answer: answer.map(str::to_owned),
         };
         vec![LogLine {

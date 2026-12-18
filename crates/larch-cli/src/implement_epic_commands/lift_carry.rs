@@ -1,0 +1,417 @@
+//! `lift-carry` (#9202): whether the operator's lift of a PR at `--from`
+//! carries to a conflict round's head `--to`.
+//!
+//! The rules live in [`larch_core::implement_epic::lift_carry`]. This verb
+//! reads the PR's target from the forge, makes a bare clone of the target
+//! project in a throwaway directory, fetches the PR's head ref (GitHub's
+//! `refs/pull/<n>/head`, GitLab's `refs/merge-requests/<n>/head`, so a fork
+//! PR is read from its target) and the target branch, and runs `git
+//! range-diff` and `git merge-tree` there with no system or user
+//! configuration. Whenever both heads can be read it writes
+//! `<run>/steps/<step>/carry-<i>.txt`: the verdict line, then the
+//! range-diff.
+
+use super::{
+    Outcome, Run, Verb, binding::with_forge, clone, locks, merge_target::change_and_url, rows,
+    same::LocalGit, steps::settle_files,
+};
+use clap::Args;
+use larch_adapters::{
+    FetchMode, FetchRequest, GitCliError, GitPath, GitRef, GitRefspec, GitRemote, GitUrl,
+    GixRepository, InitRequest, MergeTreeRequest, RangeDiffRequest, RemoteMutationRequest,
+};
+use larch_core::{
+    RepositoryRead as _, Revision,
+    implement_epic::{
+        forge::ForgeKind,
+        is_token,
+        lift_carry::{CarryGit, Decision, after_check, decide},
+        operator_answers::Carry,
+        same::{self, Verdict},
+        table::{project_of, reference_parts},
+        timeline::is_full_sha,
+    },
+};
+use std::path::{Path, PathBuf};
+
+/// `lift-carry`'s arguments.
+#[derive(Args)]
+pub struct LiftCarryArgs {
+    #[arg(long)]
+    run: PathBuf,
+    /// The step whose PR it is; its directory gets the carry record.
+    #[arg(long)]
+    step: String,
+    #[arg(long)]
+    pr: String,
+    /// The head the lift was given at.
+    #[arg(long)]
+    from: String,
+    /// The conflict round's head.
+    #[arg(long)]
+    to: String,
+}
+
+/// Most commits of one PR the own-commit walk reads.
+const OWN_LIMIT: usize = 10_000;
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// The PR's head ref on its target project.
+fn head_ref(kind: ForgeKind, pr: &str) -> Result<String, String> {
+    let separator = if kind == ForgeKind::GitLab { '!' } else { '#' };
+    let (_, number) =
+        reference_parts(pr, separator).ok_or_else(|| format!("`{pr}` is no PR of this forge"))?;
+    Ok(match kind {
+        ForgeKind::GitHub => format!("refs/pull/{number}/head"),
+        ForgeKind::GitLab => format!("refs/merge-requests/{number}/head"),
+    })
+}
+
+/// What the forge says of the PR: its target's clone URL and branch.
+struct Target {
+    url: String,
+    branch: String,
+    head_ref: String,
+}
+
+/// A bare clone of the target project, with the PR's head at
+/// `refs/larch/head` and the target branch at `refs/larch/target`.
+struct Bare {
+    _scratch: tempfile::TempDir,
+    dir: PathBuf,
+    git: rows::Git,
+}
+
+impl Bare {
+    fn fetch(target: &Target) -> Result<Self, String> {
+        let scratch = tempfile::Builder::new()
+            .prefix("implement-epic-carry-")
+            .tempdir()
+            .map_err(text)?;
+        let git = rows::Git::new()?;
+        let init = InitRequest {
+            directory: Some(GitPath::new("carry.git").map_err(text)?),
+            initial_branch: None,
+            bare: true,
+        };
+        git.runtime
+            .block_on(git.cli(scratch.path())?.init(init, &git.cancellation))
+            .map_err(|error| clone::failed("make a bare clone", &error))?;
+        let dir = scratch.path().join("carry.git");
+        // The fetch reads the forge as `clone` does, with the user's
+        // configuration, so its credentials reach a private project.
+        let remote = clone::Git::new(&dir);
+        let add = RemoteMutationRequest::Add {
+            name: GitRemote::new("origin").map_err(text)?,
+            url: GitUrl::new(target.url.as_str()).map_err(text)?,
+        };
+        git.runtime
+            .block_on(remote.cli()?.remote_mutation(add, &remote.cancellation))
+            .map_err(|error| clone::failed("add the target's remote", &error))?;
+        let bare = Self {
+            _scratch: scratch,
+            dir,
+            git,
+        };
+        bare.fetch_ref(&remote, &target.head_ref, "refs/larch/head")?;
+        bare.fetch_ref(
+            &remote,
+            &format!("refs/heads/{}", target.branch),
+            "refs/larch/target",
+        )?;
+        Ok(bare)
+    }
+
+    fn fetch_ref(&self, remote: &clone::Git, source: &str, into: &str) -> Result<(), String> {
+        let request = FetchRequest {
+            remote: GitRemote::new("origin").map_err(text)?,
+            refspec: Some(GitRefspec::new(format!("+{source}:{into}")).map_err(text)?),
+            quiet: true,
+            no_tags: true,
+            mode: FetchMode::Standard,
+        };
+        self.git
+            .runtime
+            .block_on(remote.cli()?.fetch(request, &remote.cancellation))
+            .map(drop)
+            .map_err(|error| clone::failed(&format!("fetch {source}"), &error))
+    }
+
+    fn repository(&self) -> Result<GixRepository, String> {
+        GixRepository::open(&self.dir).map_err(text)
+    }
+
+    /// A commit the clone holds, as a full id; else one more fetch of it
+    /// by its id, which a forge may serve for a head no ref names now.
+    fn read(&self, remote: &clone::Git, commit: &str) -> Option<String> {
+        let resolve = || {
+            self.repository()
+                .ok()?
+                .resolve_revision(&Revision::new(format!("{commit}^{{commit}}")))
+                .ok()
+                .map(|id| id.to_hex())
+        };
+        resolve().or_else(|| {
+            self.fetch_ref(remote, commit, &format!("refs/larch/{commit}"))
+                .ok()?;
+            resolve()
+        })
+    }
+}
+
+/// [`CarryGit`] over the bare clone.
+struct BareGit<'a> {
+    bare: &'a Bare,
+    repository: GixRepository,
+}
+
+impl BareGit<'_> {
+    fn id(&self, name: &str) -> Result<larch_core::ObjectId, String> {
+        self.repository
+            .resolve_revision(&Revision::new(name))
+            .map_err(|error| format!("cannot read {name}: {error}"))
+    }
+
+    fn commit(&self, name: &str) -> Result<larch_core::Commit, String> {
+        self.repository
+            .walk_commits(&self.id(name)?, 1)
+            .map_err(text)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("{name} is no commit"))
+    }
+
+    fn reference(name: &str) -> Result<GitRef, String> {
+        GitRef::new(name).map_err(text)
+    }
+
+    /// Exit code and stdout of a call whose nonzero exit can be an answer.
+    fn answer(
+        result: Result<larch_adapters::GitCliResult, GitCliError>,
+        what: &str,
+    ) -> Result<(i32, String), String> {
+        match result {
+            Ok(result) | Err(GitCliError::Failed(result)) => {
+                let output = result.output();
+                let code = output.status().code().unwrap_or(-1);
+                if code != 0 && code != 1 {
+                    return Err(format!(
+                        "{what} failed (exit {code}): {}",
+                        String::from_utf8_lossy(output.stderr()).trim()
+                    ));
+                }
+                Ok((code, String::from_utf8_lossy(output.stdout()).into_owned()))
+            }
+            Err(error) => Err(format!("{what} failed: {error}")),
+        }
+    }
+}
+
+impl CarryGit for BareGit<'_> {
+    fn merge_base(&self, left: &str, right: &str) -> Result<String, String> {
+        self.repository
+            .merge_base(&self.id(left)?, &self.id(right)?)
+            .map(|id| id.to_hex())
+            .map_err(|error| format!("no merge base of {left} and {right}: {error}"))
+    }
+
+    fn parents(&self, commit: &str) -> Result<Vec<String>, String> {
+        Ok(self
+            .commit(commit)?
+            .parents
+            .iter()
+            .map(larch_core::ObjectId::to_hex)
+            .collect())
+    }
+
+    fn tree(&self, commit: &str) -> Result<String, String> {
+        Ok(self.commit(commit)?.tree.to_hex())
+    }
+
+    fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, String> {
+        self.repository
+            .is_ancestor(&self.id(ancestor)?, &self.id(descendant)?)
+            .map_err(text)
+    }
+
+    fn own_commits(&self, base: &str, head: &str) -> Result<Vec<String>, String> {
+        let commits = self
+            .repository
+            .walk_commits_range(&self.id(base)?, &self.id(head)?, OWN_LIMIT)
+            .map_err(text)?;
+        if commits.len() >= OWN_LIMIT {
+            return Err(format!("{base}..{head} has {OWN_LIMIT} commits or more"));
+        }
+        Ok(commits
+            .iter()
+            .filter(|commit| commit.parents.len() < 2)
+            .map(|commit| commit.id.to_hex())
+            .collect())
+    }
+
+    fn range_diff(
+        &self,
+        old_base: &str,
+        old_head: &str,
+        new_base: &str,
+        new_head: &str,
+    ) -> Result<String, String> {
+        let request = RangeDiffRequest {
+            old_base: Self::reference(old_base)?,
+            old_head: Self::reference(old_head)?,
+            new_base: Self::reference(new_base)?,
+            new_head: Self::reference(new_head)?,
+        };
+        let git = &self.bare.git;
+        let result = git
+            .runtime
+            .block_on(
+                git.cli(&self.bare.dir)?
+                    .range_diff(request, &git.cancellation),
+            )
+            .map_err(|error| format!("git range-diff failed: {error}"))?;
+        Ok(String::from_utf8_lossy(result.output().stdout()).into_owned())
+    }
+
+    fn merge_tree(&self, first: &str, second: &str) -> Result<(String, Vec<String>), String> {
+        let request = MergeTreeRequest {
+            first: Self::reference(first)?,
+            second: Self::reference(second)?,
+        };
+        let git = &self.bare.git;
+        let (_, stdout) = Self::answer(
+            git.runtime.block_on(
+                git.cli(&self.bare.dir)?
+                    .merge_tree(request, &git.cancellation),
+            ),
+            "git merge-tree",
+        )?;
+        let mut parts = stdout.split('\0').filter(|part| !part.is_empty());
+        let tree = parts
+            .next()
+            .map(str::trim)
+            .filter(|tree| is_full_sha(tree))
+            .ok_or_else(|| "git merge-tree wrote no tree".to_owned())?
+            .to_owned();
+        Ok((tree, parts.map(str::to_owned).collect()))
+    }
+
+    fn changed_paths(&self, old_tree: &str, new_tree: &str) -> Result<Vec<String>, String> {
+        let changes = self
+            .repository
+            .tree_changes(&self.id(old_tree)?, &self.id(new_tree)?)
+            .map_err(text)?;
+        let mut paths = Vec::new();
+        for change in changes.entries() {
+            paths.push(String::from_utf8_lossy(change.path.as_bytes()).into_owned());
+            if let Some(source) = &change.source_path {
+                paths.push(String::from_utf8_lossy(source.as_bytes()).into_owned());
+            }
+        }
+        Ok(paths)
+    }
+}
+
+/// Rule 4: `checks same` gives `same` from `from` to `to`, else the one
+/// check after agreement completed at `to` with no blocking finding open.
+fn checked(bare: &Bare, step_dir: &Path, target: &str, from: &str, to: &str) -> Option<String> {
+    let judged = LocalGit::open(&bare.dir).and_then(|git| same::judge(&git, target, from, to));
+    if judged == Ok(Verdict::Same) {
+        return None;
+    }
+    let files = settle_files(step_dir).and_then(|mut files| {
+        // `settle` reads no `exhausted-<m>.md`; rule 4 must.
+        for name in super::file_names(step_dir) {
+            if name.starts_with("exhausted-")
+                && Path::new(&name).extension().is_some_and(|ext| ext == "md")
+            {
+                let text = super::read_file(&step_dir.join(&name))?;
+                files.insert(name, text);
+            }
+        }
+        Ok(files)
+    });
+    match files {
+        Ok(files) => after_check(&files, to),
+        Err(why) => Some(format!("the step's round files can't be read: {why}")),
+    }
+}
+
+/// Write the carry record into the first free `carry-<i>.txt` of
+/// `step_dir`, created exclusively.
+fn write_record(step_dir: &Path, text: &str) -> Result<PathBuf, String> {
+    for number in 1.. {
+        let path = step_dir.join(format!("carry-{number}.txt"));
+        if let Err(error) = locks::link_whole(&path, text)? {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(format!("{}: {error}", path.display()));
+        }
+        return Ok(path);
+    }
+    Err(format!("no free carry record in {}", step_dir.display()))
+}
+
+/// `lift-carry`: print the carry line, writing the record when both heads
+/// can be read.
+///
+/// # Errors
+/// Refuses a step name, PR or head of another form, and a forge or clone
+/// failure before either head could be read.
+pub fn lift_carry(args: &LiftCarryArgs) -> Verb {
+    let run = Run::open(&args.run)?;
+    if !is_token(&args.step) {
+        return Err(format!("`{}` is not a step name", args.step));
+    }
+    for (name, head) in [("--from", &args.from), ("--to", &args.to)] {
+        if !is_full_sha(head) {
+            return Err(format!("{name} `{head}` is no full commit id"));
+        }
+    }
+    let project = project_of(&args.pr)
+        .ok_or_else(|| format!("`{}` is no PR", args.pr))?
+        .to_owned();
+    let target = with_forge(&run.epic(), async |forge, _| {
+        let (change, url) = change_and_url(forge, &args.pr, &project).await?;
+        Ok(Target {
+            url,
+            branch: change.base,
+            head_ref: head_ref(forge.kind(), &args.pr)?,
+        })
+    })?;
+    let step_dir = run.step_dir(&args.step)?;
+    let bare = Bare::fetch(&target)?;
+    let remote = clone::Git::new(&bare.dir);
+    let mut line = Carry {
+        pr: args.pr.clone(),
+        from: args.from.clone(),
+        to: args.to.clone(),
+        not_carried: None,
+    };
+    let (Some(from), Some(to)) = (bare.read(&remote, &args.from), bare.read(&remote, &args.to))
+    else {
+        line.not_carried = Some("a head can't be read from the target project".to_owned());
+        return Ok(Outcome::ok(vec![line.to_string()]));
+    };
+    let repository = bare.repository()?;
+    let git = BareGit {
+        bare: &bare,
+        repository,
+    };
+    let target_commit = git.id("refs/larch/target")?.to_hex();
+    let decision = decide(&git, &target_commit, &from, &to, || {
+        checked(&bare, &step_dir, &target_commit, &from, &to)
+    })
+    .unwrap_or_else(|why| Decision {
+        range_diff: String::new(),
+        not_carried: Some(why),
+    });
+    line.not_carried = decision.not_carried;
+    let record = format!("{line}\n{}", decision.range_diff);
+    write_record(&step_dir, &record)?;
+    Ok(Outcome::ok(vec![line.to_string()]))
+}

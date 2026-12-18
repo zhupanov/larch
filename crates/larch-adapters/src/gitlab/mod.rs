@@ -28,7 +28,7 @@ pub use rest::{
     GitLabMergeOptions, GitLabMergeRequestCreate, GitLabMergeStatusWait, GitLabPipelineStart,
     GitLabPoll, GitLabRebaseOutcome,
 };
-pub use run_forge::GitLabRunForge;
+pub use run_forge::{GitLabRunForge, LiftWallClock};
 
 use larch_core::{
     ExternalProcessRunner, ProcessCancellation, RuntimeRedactor,

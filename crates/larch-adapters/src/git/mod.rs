@@ -33,10 +33,10 @@ pub use ops::{
     AddRequest, ApplyRequest, BranchMutationRequest, CheckoutRequest, CleanRequest, CloneRequest,
     CommitMessage, CommitRequest, ConfigMutationRequest, ExactDiffRequest, FetchMode, FetchRequest,
     ForceWithLease, GitLsRemoteTarget, GitPushTarget, InitRequest, InterpretTrailersRequest,
-    LsRemoteRequest, MergeFileRequest, MergeRequest, PullRequest, PushRequest, RebaseRequest,
-    RemoteMutationRequest, ResetMode, ResetRequest, RestoreRequest, RmRequest,
-    SparseCheckoutRequest, StashRequest, SubmoduleRequest, TagMutationRequest, VersionRequest,
-    WordDiffRequest, WorktreeRequest,
+    LsRemoteRequest, MergeFileRequest, MergeRequest, MergeTreeRequest, PullRequest, PushRequest,
+    RangeDiffRequest, RebaseRequest, RemoteMutationRequest, ResetMode, ResetRequest,
+    RestoreRequest, RmRequest, SparseCheckoutRequest, StashRequest, SubmoduleRequest,
+    TagMutationRequest, VersionRequest, WordDiffRequest, WorktreeRequest,
 };
 pub use repository::{GixRepository, SubmoduleCheckout, unified_blob_diff};
 pub use validate::{
@@ -319,6 +319,8 @@ where
         submodule(SubmoduleRequest),
         merge_file(MergeFileRequest),
         word_diff(WordDiffRequest),
+        range_diff(RangeDiffRequest),
+        merge_tree(MergeTreeRequest),
     );
 
     async fn run<O>(
@@ -1504,6 +1506,35 @@ mod tests {
                 prune: false,
             },
             &["push", "origin", ":refs/heads/topic"],
+        );
+    }
+
+    #[test]
+    fn lift_carry_range_diff_and_merge_tree_pin_their_argv() {
+        let r = |name: &str| GitRef::new(name).unwrap();
+        assert_argv(
+            &RangeDiffRequest {
+                old_base: r("a"),
+                old_head: r("b"),
+                new_base: r("c"),
+                new_head: r("d"),
+            },
+            &["range-diff", "--no-color", "--no-notes", "a..b", "c..d"],
+        );
+        assert_argv(
+            &MergeTreeRequest {
+                first: r("a"),
+                second: r("b"),
+            },
+            &[
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                "-z",
+                "a",
+                "b",
+            ],
         );
     }
 

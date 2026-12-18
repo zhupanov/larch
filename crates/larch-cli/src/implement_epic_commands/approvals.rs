@@ -1,7 +1,19 @@
 //! `approvals read` (#9197): what one PR at a head owes before it may merge,
-//! as the run's forge reads it from the PR's own base branch.
+//! as the run's forge reads it from the PR's own base branch. `approvals
+//! restore` (#9198): put back what a killed or failed GitLab lift left.
 
-use super::{ApprovalsReadArgs, LiftSectionArgs, Outcome, Run, Verb, binding::with_forge};
+use super::{
+    ApprovalsReadArgs, ApprovalsRestoreArgs, LiftSectionArgs, Outcome, Run, Verb,
+    binding::with_forge,
+};
+use crate::gitlab_service::{current_gitlab_origin, with_gitlab_client};
+use larch_adapters::gitlab::{GitLabRunForge, LiftWallClock};
+use larch_core::gitlab::GitLabLifecycleConfig;
+use larch_core::implement_epic::lift::{
+    ReportLine, RestoreWord, alive,
+    binding::{LiftRun, Restored, restore_state},
+    disk, lift_settings, restore_exit,
+};
 use larch_core::implement_epic::{
     ci::full_sha,
     forge::{ApprovalTarget, ForgeKind, Kept, MergeMethod, Requirement, RunForge},
@@ -9,6 +21,7 @@ use larch_core::implement_epic::{
     lift::text_for,
     table::{Step, project_of},
 };
+use std::path::Path;
 
 /// Print `none`, `lift <what>` or `kept <why>` for one PR at its head;
 /// writes nothing. A PR that can't be read at all is `kept unreadable: PR`,
@@ -132,4 +145,108 @@ pub async fn lift_text(forge: &dyn RunForge, project: &str) -> Result<String, St
         .await
         .map_err(|_| format!("can't read {project}'s approval requirement"))?;
     Ok(text_for(kind, &settings.default_branch, &requirement))
+}
+
+/// A restore line's detail: the settings left, or what was left lifted.
+fn restore_detail(word: RestoreWord, lines: &[ReportLine]) -> String {
+    let named: Vec<String> = lines
+        .iter()
+        .filter_map(|line| match (word, line) {
+            (RestoreWord::ChangedLeft, ReportLine::ChangedLeft(setting))
+            | (RestoreWord::Left, ReportLine::LeftLifted { setting, .. }) => Some(setting.clone()),
+            (RestoreWord::Left, ReportLine::AutoMergeUnresolved { iid, .. }) => {
+                Some(format!("!{iid}"))
+            }
+            (RestoreWord::Left, ReportLine::LiftedNone(why)) => Some(why.clone()),
+            _ => None,
+        })
+        .collect();
+    if named.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", named.join(", "))
+    }
+}
+
+/// Restore one state file lifted on `host`: a file that can't be read, was
+/// lifted on another host, or that the restore refuses is `left` with why.
+async fn restore_one(run: &LiftRun<'_>, host: &str, file: &Path) -> Restored {
+    let left = |why: String| Restored {
+        word: RestoreWord::Left,
+        lines: vec![ReportLine::LiftedNone(why)],
+    };
+    match disk::read_state(file) {
+        Err(why) => left(why),
+        Ok(state) if state.host != host => left(format!(
+            "lifted on {}, not on this clone's {host}",
+            state.host
+        )),
+        Ok(_) => restore_state(run, file).await.unwrap_or_else(left),
+    }
+}
+
+/// Restore the state files given, or every leftover in the state directory.
+///
+/// # Errors
+/// A malformed setting, or a GitLab origin that is missing.
+pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
+    let settings = lift_settings(|name| std::env::var(name).ok())?;
+    let files = if args.state.is_empty() {
+        disk::unrestored(&settings.state_dir, None)
+    } else {
+        args.state.clone()
+    };
+    if files.is_empty() {
+        return Ok(Outcome::ok(Vec::new()));
+    }
+    let origin =
+        current_gitlab_origin().ok_or_else(|| "a restore needs a GitLab origin".to_owned())?;
+    let config = GitLabLifecycleConfig::from_lookup(|name| std::env::var(name).ok())
+        .map_err(|error| error.to_string())?;
+    // The host as the lift records it (the origin URL's host): no port.
+    let host = origin.host.name().to_owned();
+    with_gitlab_client(&origin, async |client, cancellation| {
+        let forge = GitLabRunForge::new(client, config, cancellation);
+        let signalled = || false;
+        let run = LiftRun {
+            forge: &forge,
+            lift: &forge,
+            settings: &settings,
+            pid: std::process::id(),
+            alive: &alive,
+            clock: &LiftWallClock,
+            signalled: &signalled,
+        };
+        let mut lines = Vec::new();
+        let mut after = Vec::new();
+        let mut words = Vec::new();
+        for file in &files {
+            let restored = restore_one(&run, &host, file).await;
+            lines.push(format!(
+                "{} {}{}",
+                restored.word,
+                file.display(),
+                restore_detail(restored.word, &restored.lines)
+            ));
+            after.extend(
+                restored
+                    .lines
+                    .iter()
+                    .filter(|line| {
+                        matches!(
+                            line,
+                            ReportLine::MergedLeft(_)
+                                | ReportLine::AutoMergeNotSetAgain { .. }
+                                | ReportLine::MergedInWindow(_)
+                        )
+                    })
+                    .map(ToString::to_string),
+            );
+            words.push(restored.word);
+        }
+        lines.extend(after);
+        let code = u8::try_from(restore_exit(&words)).unwrap_or(1);
+        Ok(Outcome::with_code(lines, code))
+    })
+    .map_err(crate::github_service::ServiceFailure::into_detail)
 }

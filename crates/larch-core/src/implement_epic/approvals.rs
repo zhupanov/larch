@@ -173,7 +173,7 @@ impl ProjectRule {
     /// over all protected branches when `branch` is protected; else one
     /// naming no branch everywhere; else one naming a protected branch name
     /// that matches `branch`.
-    fn applies(&self, branch: &str, protected: bool) -> bool {
+    pub(crate) fn applies(&self, branch: &str, protected: bool) -> bool {
         let scoped = if self.all_protected {
             protected
         } else {

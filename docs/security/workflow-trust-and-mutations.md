@@ -1177,6 +1177,19 @@ authorization once more. It sends the agreed head as the merge's expected
 `sha` and changes no repository, protection, or ruleset setting. Its PR notes
 name only the authorization's kind and reference, never the operator's words.
 
+On GitLab, which has no per-MR bypass, the same protocol-2 lift (#9198)
+changes repository settings: it lifts the project's approval settings that the
+MR owes, and the MR's own rules, for one merge at the agreed head. It does so
+under the same lock and cap, within a window capped by
+`APPROVALS_LIFT_SECONDS` (30 by default). Before any write it records each
+setting's value, and each other MR whose auto-merge it pauses, in a state file
+outside every run directory. Every exit, including HUP, INT and TERM, writes
+back each setting that still holds the lifted value and sets the paused MRs
+again. A setting a person changed meanwhile is left as it is. A lift left
+unfinished keeps the lock, and every approval read of the project reports it
+until `approvals restore` puts it back. Its notes, like GitHub's, never carry
+the operator's words.
+
 The active Rust `ship pr` path reads repository state through `gix`,
 executes fetch, rebase, and push only through the closed Git CLI adapter, and
 pushes with an exact observed remote-tip lease. Its GitHub owner reconciles an
@@ -1357,6 +1370,10 @@ Protocol 2's landing (#9138) brings a stale PR up by merging its target branch i
 Protocol 2's CI wait (#9146) makes one more forge write, and it acts in the operator's name. On GitLab it sends `POST /projects/:id/merge_requests/:iid/pipelines` only under protocol 2 (`ci-wait --start` and every protocol-2 landing), only when the merge request has no gating pipeline at all (gate `Absent`), its head has a CI configuration, and 120 s of the wait have passed. Earlier in the same poll the wait reads the merge request, and the start is sent only when that read finds it open at the reviewed full SHA: an open merge request at another head stops the wait, and a merged one is never started, since its head may be a commit nobody reviewed. The start is sent once and never resent blindly. After a failed request, the next poll reads the merge request's pipelines and adopts one at the head SHA or on its merged-results ref that was created no earlier than 60 s before the first try. Only without one, and only while the merge request is still open at the reviewed head, is the request sent again, and 5 failed tries in a row fail the wait. A refusal carrying GitLab's own message fails the wait at once. GitHub has no such call, so nothing is sent there.
 
 The pipeline runs with the operator's identity: the account of larch's GitLab token triggers it, and its CI job token acts with that account's access to protected variables, runners, and other projects. For a fork merge request, GitLab may run the pipeline in the parent project, with the parent's CI/CD variables, against the fork's code at whatever the merge request's head is when GitLab gets the request. The head check narrows that window to one poll but cannot close it: a commit the fork's author pushes between the check and the request runs with the parent's variables. The gate reads a pipeline as the head's only at the reviewed SHA, so such a run never lets unreviewed code land, but its jobs have already run.
+
+## Implement-epic operator lift
+
+Under protocol 2 (#9202), the operator's lift of one PR's approval is recorded only in the run's own local files: the loop directory's `answered.tsv` and `bound.tsv`, written under its ledger lock, and the run's `lifts`. A lift is written only by `waiting-settle --lift`, and only from an answer `loop-answer --grant lift` recorded whose words are exactly `lift` (any other words record `hold`), for the PR and full head the question was bound to, while the step is still agreed at that head. The epic's description and comments, which anyone with access may edit, never hold a lift, and an approval row, a waiting row read back from the epic, a hand-written file, or an agent's word grants nothing. An answer and its binding are marked used when the settle takes them, so one answer grants once. A lift covers its head and a later head making the same change; after a conflict round, `lift-carry` carries it only when the PR's own commits are unchanged and the round only merged the target in, cleanly outside its conflicted paths, with a clean check. `lift-carry` fetches into a throwaway bare clone and runs `range-diff` and `merge-tree` with no system or user Git configuration. See [The operator's lift of one PR](../implement-epic.md#the-operators-lift-of-one-pr).
 
 ## Audit implement-epic
 

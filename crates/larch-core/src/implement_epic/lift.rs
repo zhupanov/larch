@@ -3,11 +3,13 @@
 //!
 //! Its settings, the project's approvals lock, the per-PR lift count, the
 //! first note's lines, the report lines and the step note they leave, and
-//! GitHub's admin merge at the agreed head.
+//! GitHub's admin merge at the agreed head; and GitLab's state file, report
+//! lines and restore decisions, whose binding is [`binding`].
 //!
 //! The state directory, the settings, the lock and the count are one
 //! definition for both bindings: GitLab's lift takes the same lock and counts
 //! in the same files. The lock and the count live on the machine that lifts.
+//! `APPROVALS_LIFT_SECONDS` is GitLab's alone.
 //!
 //! The marked section says the issue's PR may merge without the approval its
 //! project requires; the filing marker must follow it; and the predicate
@@ -24,8 +26,9 @@ use super::forge::{
 };
 use super::settings::ENV_PREFIX;
 use super::table::reference_parts;
+use serde::{Deserialize, Serialize};
 use std::{
-    fmt::Write as _,
+    fmt::{self, Write as _},
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -34,20 +37,26 @@ use std::{
 /// Lifts allowed per PR when `APPROVALS_LIFTS` is unset.
 pub const DEFAULT_LIFTS: u32 = 3;
 
+/// The window's cap in seconds when `APPROVALS_LIFT_SECONDS` is unset.
+pub const DEFAULT_LIFT_SECONDS: u64 = 30;
+
 /// The state directory's name under `$XDG_STATE_HOME` or `~/.local/state`.
 pub const STATE_DIR_NAME: &str = "larch-implement-epic-approvals";
 
 /// The most `.take` steps a lock is taken over through.
 const TAKE_DEPTH: usize = 8;
 
-/// Where lifts keep their lock and counts, and how many lifts a PR may have.
+/// Where lifts keep their lock and counts, how many lifts a PR may have, and
+/// how long a GitLab window may last.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiftSettings {
     pub state_dir: PathBuf,
     pub lifts: u32,
+    /// GitLab's window cap in seconds.
+    pub lift_seconds: u64,
 }
 
-/// Read `APPROVALS_STATE` and `APPROVALS_LIFTS`.
+/// Read `APPROVALS_STATE`, `APPROVALS_LIFTS` and `APPROVALS_LIFT_SECONDS`.
 ///
 /// `lookup` is given every variable's full name. The state directory
 /// defaults to
@@ -56,8 +65,9 @@ pub struct LiftSettings {
 /// reboot.
 ///
 /// # Errors
-/// Refuses a state directory that is not absolute, a lift count that is not
-/// a whole number above 0, and no `HOME` when the default is needed.
+/// Refuses a state directory that is not absolute, a lift count or a window
+/// cap that is not a whole number above 0, and no `HOME` when the default is
+/// needed.
 pub fn lift_settings(lookup: impl Fn(&str) -> Option<String>) -> Result<LiftSettings, String> {
     let value = |name: &str| {
         lookup(name)
@@ -71,6 +81,16 @@ pub fn lift_settings(lookup: impl Fn(&str) -> Option<String>) -> Result<LiftSett
             .ok()
             .filter(|lifts| *lifts > 0)
             .ok_or_else(|| format!("{ENV_PREFIX}APPROVALS_LIFTS must be a positive integer"))?,
+    };
+    let lift_seconds = match value(&format!("{ENV_PREFIX}APPROVALS_LIFT_SECONDS")) {
+        None => DEFAULT_LIFT_SECONDS,
+        Some(text) => text
+            .parse::<u64>()
+            .ok()
+            .filter(|seconds| *seconds > 0)
+            .ok_or_else(|| {
+                format!("{ENV_PREFIX}APPROVALS_LIFT_SECONDS must be a positive integer")
+            })?,
     };
     let state_dir = match value(&format!("{ENV_PREFIX}APPROVALS_STATE")) {
         Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
@@ -92,7 +112,11 @@ pub fn lift_settings(lookup: impl Fn(&str) -> Option<String>) -> Result<LiftSett
             base.join(STATE_DIR_NAME)
         }
     };
-    Ok(LiftSettings { state_dir, lifts })
+    Ok(LiftSettings {
+        state_dir,
+        lifts,
+        lift_seconds,
+    })
 }
 
 /// A project as lifts know it: the forge's host and the project's numeric
@@ -145,6 +169,14 @@ pub fn lock_line(pid: u32, detail: &str) -> String {
     format!("{pid} {detail}\n")
 }
 
+/// The pid and detail a lock's line names, as [`lock_line`] writes it; `None`
+/// when it is no such line.
+#[must_use]
+pub fn lock_holder(line: &str) -> Option<(u32, &str)> {
+    let (pid, detail) = line.strip_suffix('\n').unwrap_or(line).split_once(' ')?;
+    Some((pid.parse().ok()?, detail))
+}
+
 fn temporary(path: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut name = path.as_os_str().to_owned();
@@ -175,7 +207,7 @@ pub fn create(path: &Path, line: &str) -> Result<bool, String> {
 }
 
 /// Replace `path` with `line`, whole: written aside, then renamed over it.
-fn replace(path: &Path, line: &str) -> Result<(), String> {
+pub(crate) fn replace(path: &Path, line: &str) -> Result<(), String> {
     let aside = temporary(path);
     fs::write(&aside, line).map_err(|error| format!("{}: {error}", aside.display()))?;
     fs::rename(&aside, path).map_err(|error| {
@@ -227,6 +259,13 @@ impl ApprovalsLock {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Keep the lock held past this process: a GitLab restore that left
+    /// something lifted keeps it, so the project's lifts wait until a later
+    /// `approvals restore` takes it over from the dead pid.
+    pub const fn keep(self) {
+        std::mem::forget(self);
     }
 }
 
@@ -822,6 +861,352 @@ async fn check(forge: &dyn RunForge, issue: &str, pr_project: &str) -> Result<()
     }
     Ok(())
 }
+
+/// The state file: `<host>_<project id>.<UTC time>.<pid>.json`, the time as
+/// `YYYYMMDDTHHMMSSZ`.
+#[must_use]
+pub fn state_path(state_dir: &Path, host: &str, project_id: u64, utc: &str, pid: u32) -> PathBuf {
+    state_dir.join(format!("{host}_{project_id}.{utc}.{pid}.json"))
+}
+
+/// Whether `name` is a state file of the project `<host>_<project id>`.
+#[must_use]
+pub fn is_project_state(name: &str, host: &str, project_id: u64) -> bool {
+    let prefix = format!("{host}_{project_id}.");
+    name.strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix(".json"))
+        .is_some_and(|middle| {
+            middle
+                .split_once('.')
+                .is_some_and(|(utc, pid)| !utc.is_empty() && pid.parse::<u32>().is_ok())
+        })
+}
+
+/// The first note: its header, then each setting and the value it is lifted
+/// to. It never carries the operator's own words.
+#[must_use]
+pub fn first_note(
+    authorization: &Authorization,
+    pr: &str,
+    head: &str,
+    lifted: &[(String, String)],
+) -> String {
+    let mut note = note_head(authorization, pr, head);
+    note.push('\n');
+    for (setting, value) in lifted {
+        let _ = writeln!(note, "- `{setting}` is lifted to `{value}`");
+    }
+    note
+}
+
+/// One tab-separated report line of a lift or a restore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportLine {
+    Paused(Vec<u64>),
+    Restored {
+        what: String,
+        seconds: u64,
+    },
+    LiftedNone(String),
+    MergedInWindow(Vec<u64>),
+    AutoMergeNotSetAgain {
+        iid: u64,
+        why: String,
+    },
+    ChangedLeft(String),
+    MergedLeft(String),
+    Differs(String),
+    LeftLifted {
+        setting: String,
+        value: String,
+        call: String,
+    },
+    AutoMergeUnresolved {
+        iid: u64,
+        why: String,
+    },
+}
+
+fn iids(list: &[u64]) -> String {
+    list.iter()
+        .map(|iid| format!("!{iid}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+impl ReportLine {
+    /// Whether this line means the restore did not finish, so the state file
+    /// and the lock are kept.
+    #[must_use]
+    pub const fn is_left(&self) -> bool {
+        matches!(
+            self,
+            Self::LeftLifted { .. } | Self::AutoMergeUnresolved { .. }
+        )
+    }
+}
+
+impl fmt::Display for ReportLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Paused(list) => write!(f, "paused\t{}", iids(list)),
+            Self::Restored { what, seconds } => write!(f, "restored\t{what}\t{seconds}"),
+            Self::LiftedNone(why) => write!(f, "lifted none\t{why}"),
+            Self::MergedInWindow(list) => write!(f, "merged in the window\t{}", iids(list)),
+            Self::AutoMergeNotSetAgain { iid, why } => {
+                write!(f, "auto-merge not set again\t!{iid}: {why}")
+            }
+            Self::ChangedLeft(setting) => write!(f, "changed, left\t{setting}"),
+            Self::MergedLeft(setting) => write!(f, "merged, left\t{setting}"),
+            Self::Differs(setting) => write!(f, "differs\t{setting}"),
+            Self::LeftLifted {
+                setting,
+                value,
+                call,
+            } => write!(f, "left lifted\t{setting}\t{value}\t{call}"),
+            Self::AutoMergeUnresolved { iid, why } => {
+                write!(f, "auto-merge unresolved\t!{iid}: {why}")
+            }
+        }
+    }
+}
+
+/// What a restore does with one recorded setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingRestore {
+    /// It still has the lifted value: write the recorded value back.
+    WriteBack,
+    /// A person changed it, or it was deleted: leave it (`changed, left`).
+    ChangedLeft,
+    /// An MR rule on a merged MR, which GitLab refuses to change
+    /// (`merged, left`).
+    MergedLeft,
+}
+
+/// The restore's decision for one setting from what it reads now: `None`
+/// when the setting is gone.
+#[must_use]
+pub fn restore_setting(
+    lifted: &str,
+    current: Option<&str>,
+    merged_mr_rule: bool,
+) -> SettingRestore {
+    match current {
+        Some(value) if value == lifted => {
+            if merged_mr_rule {
+                SettingRestore::MergedLeft
+            } else {
+                SettingRestore::WriteBack
+            }
+        }
+        _ => SettingRestore::ChangedLeft,
+    }
+}
+
+/// The window's time left, in seconds, `elapsed` seconds after it opened;
+/// every wait inside it is cut to this.
+#[must_use]
+pub const fn window_left(cap: u64, elapsed: u64) -> u64 {
+    cap.saturating_sub(elapsed)
+}
+
+/// One `approvals restore` line's word for one state file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreWord {
+    UnderWay,
+    Restored,
+    AlreadyRestored,
+    ChangedLeft,
+    Left,
+}
+
+impl fmt::Display for RestoreWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnderWay => "under way",
+            Self::Restored => "restored",
+            Self::AlreadyRestored => "already restored",
+            Self::ChangedLeft => "changed, left",
+            Self::Left => "left",
+        })
+    }
+}
+
+/// `approvals restore`'s exit code: 3 when any file is `left`, otherwise 0.
+#[must_use]
+pub fn restore_exit(words: &[RestoreWord]) -> i32 {
+    if words.contains(&RestoreWord::Left) {
+        3
+    } else {
+        0
+    }
+}
+
+/// A recorded setting's or paused MR's outcome, marked once it is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outcome {
+    /// Written back, or set again.
+    Restored,
+    /// Restored, but its other fields changed meanwhile.
+    Differs,
+    /// Changed by a person, or deleted, and left.
+    ChangedLeft,
+    /// An MR rule on a merged MR, left as lifted.
+    MergedLeft,
+    /// A paused MR that was not set again; its note asks its author to.
+    NotSetAgain,
+    /// A paused MR that merged or closed, or a record dropped.
+    Dropped,
+}
+
+/// One approval setting the lift changed, with its value before and after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedSetting {
+    /// What it is, as the notes and report lines name it.
+    pub name: String,
+    /// The value before the lift, as the forge reads it whole.
+    pub original: String,
+    /// The value the lift set.
+    pub lifted: String,
+    /// Its other fields as read before the lift, so a restore can tell
+    /// whether they changed meanwhile (`differs`).
+    #[serde(default)]
+    pub rest: String,
+    /// Whether it is one of the lifted MR's own rules.
+    #[serde(default)]
+    pub mr_rule: bool,
+    /// Set once it is settled.
+    #[serde(default)]
+    pub outcome: Option<Outcome>,
+}
+
+/// One other MR whose auto-merge was paused, recorded before the cancel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PausedMr {
+    pub iid: u64,
+    pub head: String,
+    pub merge_user: String,
+    pub strategy: String,
+    pub squash: bool,
+    pub should_remove_source_branch: bool,
+    pub force_remove_source_branch: bool,
+    /// Set once it is settled.
+    #[serde(default)]
+    pub outcome: Option<Outcome>,
+}
+
+/// The lift's state file, written before any change and updated as the lift
+/// and its restore go on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiftState {
+    pub host: String,
+    pub project_id: u64,
+    pub pr: u64,
+    /// The lifted MR's reference, such as `g/p!12`, which a later restore
+    /// reads and writes through.
+    #[serde(default)]
+    pub change: String,
+    pub head: String,
+    pub pid: u32,
+    /// The settings recorded, in the order they were lifted.
+    #[serde(default)]
+    pub settings: Vec<RecordedSetting>,
+    /// The other MRs paused.
+    #[serde(default)]
+    pub paused: Vec<PausedMr>,
+    /// The other MRs whose auto-merge was cancelled and noted, as the
+    /// second note lists them.
+    #[serde(default)]
+    pub paused_iids: Vec<u64>,
+    /// Whether the first note was posted, so the second one is owed once the
+    /// restore finishes.
+    #[serde(default)]
+    pub noted: bool,
+    /// Unix seconds of the first settings write.
+    #[serde(default)]
+    pub window_opened: Option<u64>,
+    /// Unix seconds once every setting's outcome is marked.
+    #[serde(default)]
+    pub window_closed: Option<u64>,
+    /// Whether the restore finished.
+    #[serde(default)]
+    pub restored: bool,
+}
+
+impl LiftState {
+    /// A new state file's content, before any change.
+    #[must_use]
+    pub const fn new(host: String, project_id: u64, pr: u64, head: String, pid: u32) -> Self {
+        Self {
+            host,
+            project_id,
+            pr,
+            change: String::new(),
+            head,
+            pid,
+            settings: Vec::new(),
+            paused: Vec::new(),
+            paused_iids: Vec::new(),
+            noted: false,
+            window_opened: None,
+            window_closed: None,
+            restored: false,
+        }
+    }
+
+    /// The state as written to its file.
+    ///
+    /// # Errors
+    /// When it does not serialize.
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self)
+            .map(|mut text| {
+                text.push('\n');
+                text
+            })
+            .map_err(|error| format!("lift state: {error}"))
+    }
+
+    /// A state file's content.
+    ///
+    /// # Errors
+    /// When it is not a lift state.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map_err(|error| format!("lift state: {error}"))
+    }
+
+    /// The settings whose outcome is still outstanding: what a later restore
+    /// reads and writes.
+    pub fn outstanding_settings(&self) -> impl Iterator<Item = &RecordedSetting> {
+        self.settings
+            .iter()
+            .filter(|setting| setting.outcome.is_none())
+    }
+
+    /// The paused MRs still outstanding. They are set again only once every
+    /// setting is settled, so until then this is every unsettled one.
+    pub fn outstanding_paused(&self) -> impl Iterator<Item = &PausedMr> {
+        self.paused.iter().filter(|mr| mr.outcome.is_none())
+    }
+
+    /// Whether every recorded setting is settled, so paused MRs may be set
+    /// again.
+    #[must_use]
+    pub fn settings_settled(&self) -> bool {
+        self.outstanding_settings().next().is_none()
+    }
+
+    /// The seconds the settings were lifted, once the window is recorded.
+    #[must_use]
+    pub fn seconds_lifted(&self) -> Option<u64> {
+        Some(self.window_closed?.saturating_sub(self.window_opened?))
+    }
+}
+
+pub mod binding;
+pub mod disk;
+pub mod live;
 
 #[cfg(test)]
 mod tests;

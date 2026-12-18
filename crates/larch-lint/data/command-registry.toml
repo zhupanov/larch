@@ -6858,6 +6858,15 @@ clean_install_test = "clean-install-implement-epic-merge-target"
 
 [[commands]]
 domain = "implement-epic"
+verb = "lift-carry"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9202
+migration_issue = 9202
+clean_install_test = "clean-install-implement-epic-lift-carry"
+
+[[commands]]
+domain = "implement-epic"
 verb = "migrate"
 machine_stdout = false
 owner = "rust"

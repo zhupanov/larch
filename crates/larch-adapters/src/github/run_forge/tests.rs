@@ -2523,6 +2523,7 @@ mod github_run_forge_tests {
         let settings = LiftSettings {
             state_dir: state.to_owned(),
             lifts: 3,
+            lift_seconds: 30,
         };
         let authorization = Authorization {
             kind: LiftKind::Answer,

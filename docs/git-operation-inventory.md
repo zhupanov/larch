@@ -19,6 +19,13 @@ Issue #9194 adds two closed families for `implement-epic rows`:
 fixed `-U0` `git diff --no-index` of two token files). Both take only validated
 relative paths, and `rows` runs them with system and user configuration off.
 
+Issue #9202 adds two closed families for `implement-epic lift-carry`:
+`RangeDiffRequest` (`git range-diff --no-color --no-notes` of two
+`<base>..<head>` ranges of validated revisions) and `MergeTreeRequest` (`git
+merge-tree --write-tree --name-only --no-messages -z` of two validated
+revisions). `lift-carry` runs both in a bare clone it made, with system and
+user configuration off.
+
 Issue #9147 adds the `no_index` option to `ExactDiffRequest` for
 `/implement-epic`'s rebuild of a collapsed file's patch. It emits only the fixed
 `--no-index` rebuild arguments, runs under a policy with no user or system Git
@@ -60,6 +67,7 @@ crates/larch-cli/src/audit_epic_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_runs_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/epic_forge_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/clone.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/implement_epic_commands/lift_carry.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/merge_target.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/migrating.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/review_cli.rs	gix-read	#7671	typed-read
