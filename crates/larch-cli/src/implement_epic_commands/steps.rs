@@ -1732,14 +1732,17 @@ fn skill_brief_number(dir: &Path) -> u32 {
 }
 
 /// Whether the step's directory shows that a skill agent of the step was
-/// given its Agent call (#9208): a `handback.md` it wrote, recorded or not, a
-/// file the skill-step brief has it keep (`skill-run`, `targets`, `stopped`),
-/// a report gathered or relayed, or a finish agent's brief, which follows a
-/// first agent's `finished: no`. `brief --role skill` and `step start` write
-/// none of these, so a step briefed and started has none of them until its
-/// agent runs.
+/// given its Agent call (#9208): `called`, which the skill-step brief has
+/// every agent write first, before it runs or resumes its skill; a
+/// `handback.md` it wrote, recorded or not; a file the brief has it keep
+/// (`skill-run`, `targets`, `stopped`); a report gathered or relayed; or a
+/// finish agent's brief, which follows a first agent's `finished: no`.
+/// `brief --role skill` and `step start` write none of these, and an agent
+/// writes `called` before its skill starts, so a step with none of them
+/// never had its skill started and may go back to `todo`.
 fn skill_agent_called(dir: &Path) -> bool {
     [
+        "called",
         "handback.md",
         "skill-run",
         "targets",

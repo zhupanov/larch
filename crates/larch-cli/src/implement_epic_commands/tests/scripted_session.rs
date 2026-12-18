@@ -635,7 +635,7 @@ mod scripted_session_tests {
             "one whose reply out of form leaves it running (`successor <step> why=stale`)",
             "one a stop question holds",
             "`give-up` takes the step off the running list and changes nothing else: the step keeps its state, PR and round, an issue step `doing` with no PR recorded too, since its owner may have opened one, and a row that holds it still does",
-            "A skill step whose agent was never given its Agent call is the one exception: with no PR recorded and nothing in its step directory from an agent of it (no `handback.md`, no file its agent keeps, no finish agent's brief), `give-up` sends it back to `todo`, and the next session's `next` prints `start <step> skill` for it.",
+            "A skill step whose agent was never given its Agent call is the one exception: with no PR recorded and nothing in its step directory from an agent of it (no `called`, the file its agent writes before it runs its skill; no `handback.md`; no file its agent keeps; no finish agent's brief), its skill never started, so `give-up` sends it back to `todo`, and the next session's `next` prints `start <step> skill` for it.",
             "One whose agent ran stays `doing`, since its skill may still be running, and the next session's `close <step>` briefs a finish agent.",
             "Name each one's directory in the continuation",
             "`tripwire`, or `blocked`, the line in its why.",
@@ -885,30 +885,35 @@ mod scripted_session_tests {
     /// sent back to `todo` when it is given up. `k`'s first agent hands back
     /// `finished: no` and its finish agent is briefed, then the session ends
     /// early before the finish agent's Agent call; `m`'s agent ran but its
-    /// `handback.md` is out of form, so `skill-record` refuses it. Each is
-    /// given up and stays `doing` with no PR recorded, and the next
-    /// session's pass prints `close` for each, on which a finish agent is
-    /// briefed, not a new first agent, and nothing more is counted.
+    /// `handback.md` is out of form, so `skill-record` refuses it; `n`'s
+    /// agent wrote only `called`, its first act, and ended before any other
+    /// file, so `skill-record` finds no `handback.md`. Each is given up and
+    /// stays `doing` with no PR recorded, and the next session's pass prints
+    /// `close` for each, on which a finish agent is briefed, not a new first
+    /// agent, and nothing more is counted.
     fn skill_given_up_after_its_agent_ran(kind: ForgeKind) {
         let session = Session::new(kind, &[]);
         let mut first = Step::new("k", StepKind::Skill, None);
         first.note = "skill: release".to_owned();
         let mut second = Step::new("m", StepKind::Skill, None);
         second.note = "skill: publish".to_owned();
-        let mut table = StateTable::new(vec![first, second]);
+        let mut third = Step::new("n", StepKind::Skill, None);
+        third.note = "skill: deploy".to_owned();
+        let mut table = StateTable::new(vec![first, second, third]);
         table.protocol = 2;
         session.world.run.save_table(&table).expect("table");
         session
             .world
             .run
-            .write(LIMIT_FILE, "2/20260102T030405Z\n")
+            .write(LIMIT_FILE, "3/20260102T030405Z\n")
             .expect("limit");
         let next = session.next();
-        assert!(next.contains(&"start k skill".to_owned()), "{next:?}");
-        assert!(next.contains(&"start m skill".to_owned()), "{next:?}");
-        start_skill(&session, "k");
-        start_skill(&session, "m");
-        assert_eq!(session.world.run.counted(), ["k", "m"]);
+        for step in ["k", "m", "n"] {
+            let start = format!("start {step} skill");
+            assert!(next.contains(&start), "{next:?}");
+            start_skill(&session, step);
+        }
+        assert_eq!(session.world.run.counted(), ["k", "m", "n"]);
 
         // k's first agent ends before its skill does; its finish agent is
         // briefed. m's agent writes a hand-back out of form.
@@ -921,9 +926,22 @@ mod scripted_session_tests {
         session.hand_back("m", "step: m\nfinished: maybe\n");
         let why = refused(&["skill-record", "--run", &session.run, "--step", "m"]);
         assert!(why.contains("finished must be yes or no"), "{why}");
+        // n's agent writes `called` first, as its brief says, then ends.
+        let template = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../skills/implement-epic/references/v2/skill-step.md"),
+        )
+        .expect("template");
+        assert!(
+            template.contains("Your first act, before you run or resume the skill, is to write `{{step_dir}}/called`"),
+            "{template}"
+        );
+        fs::write(session.dir("n").join("called"), "n skill\n").expect("called");
+        let why = refused(&["skill-record", "--run", &session.run, "--step", "n"]);
+        assert!(why.contains("handback.md"), "{why}");
 
-        // The session ends early: both are given up and stay `doing`.
-        for step in ["k", "m"] {
+        // The session ends early: each is given up and stays `doing`.
+        for step in ["k", "m", "n"] {
             ok(&["step", "--run", &session.run, "give-up", step]);
             assert_eq!(state(&session, step), StepState::Doing, "{step}");
         }
@@ -934,16 +952,19 @@ mod scripted_session_tests {
         let next = session.next();
         assert!(next.contains(&"close k".to_owned()), "{next:?}");
         assert!(next.contains(&"close m".to_owned()), "{next:?}");
+        assert!(next.contains(&"close n".to_owned()), "{next:?}");
         assert!(
             !next.iter().any(|line| line.starts_with("start ")),
             "{next:?}"
         );
         assert_eq!(brief_finish(&session, "k", 3), "k skill 3");
         assert_eq!(brief_finish(&session, "m", 2), "m skill 2");
-        assert_eq!(session.world.run.lists().running, ["k", "m"]);
-        assert_eq!(state(&session, "k"), StepState::Doing);
-        assert_eq!(state(&session, "m"), StepState::Doing);
-        assert_eq!(session.world.run.counted(), ["k", "m"], "counted once");
+        assert_eq!(brief_finish(&session, "n", 2), "n skill 2");
+        assert_eq!(session.world.run.lists().running, ["k", "m", "n"]);
+        for step in ["k", "m", "n"] {
+            assert_eq!(state(&session, step), StepState::Doing, "{step}");
+        }
+        assert_eq!(session.world.run.counted(), ["k", "m", "n"], "counted once");
     }
 
     #[test]
