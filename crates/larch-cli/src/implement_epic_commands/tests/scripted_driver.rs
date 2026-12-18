@@ -373,7 +373,7 @@ mod scripted_driver_tests {
             step.head = vec![head('a')];
             table(&run, step);
             let added = lines(waiting_add(&WaitingAddArgs {
-                run: run.clone(),
+                run,
                 kind: "question".to_owned(),
                 reference: "-".to_owned(),
                 holds: "s1".to_owned(),
