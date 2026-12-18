@@ -776,8 +776,11 @@ fn texts(lines: &[ReportLine]) -> Vec<String> {
 /// change. The caller calls this only after `land --check` said `approval`
 /// for that MR at that head.
 ///
+/// A merge call that fails after the lift started is in the report's
+/// `merge_failure`, its restore lines kept.
+///
 /// # Errors
-/// A merge call that fails, after the restore.
+/// A merge call that fails when nothing was lifted (a rule-4 refusal).
 pub async fn merge_lifting_approval(
     run: &LiftRun<'_>,
     request: &LiftRequest<'_>,
@@ -790,6 +793,7 @@ pub async fn merge_lifting_approval(
                 result: merge(run.forge, request).await?,
                 lines: texts(&[ReportLine::LiftedNone(why)]),
                 left_lifted: false,
+                merge_failure: None,
             });
         }
     };
@@ -822,14 +826,27 @@ pub async fn merge_lifting_approval(
     });
     let left = lifting.restore().await;
     lines.append(&mut lifting.lines);
-    let result = match answer {
-        Ok(answer) => answer?,
-        Err(why) => MergeResult::ReviewRequired(Review::new(ReviewKind::Approval, why)),
+    // Once the lift has started, a merge call that fails still returns the
+    // report: its restore lines are what `end_left_lifted` reads.
+    let (result, merge_failure) = match answer {
+        Ok(Ok(answer)) => (answer, None),
+        Ok(Err(failure)) => (
+            MergeResult::ReviewRequired(Review::new(
+                ReviewKind::Approval,
+                format!("the merge call failed: {failure}"),
+            )),
+            Some(failure),
+        ),
+        Err(why) => (
+            MergeResult::ReviewRequired(Review::new(ReviewKind::Approval, why)),
+            None,
+        ),
     };
     Ok(LiftReport {
         result,
         lines: texts(&lines),
         left_lifted: left,
+        merge_failure,
     })
 }
 

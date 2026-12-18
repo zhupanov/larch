@@ -1641,6 +1641,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "approvals",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-lift-section",
+        "implement-epic",
+        "lift-section",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-land",
         "implement-epic",
         "land",

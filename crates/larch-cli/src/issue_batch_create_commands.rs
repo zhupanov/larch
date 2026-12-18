@@ -19,6 +19,7 @@ use std::{
 };
 
 use larch_adapters::{ConfinedPath, PathIntent, TemporaryRoot, read_utf8};
+use larch_core::implement_epic::lift::Addition;
 use larch_core::{
     BatchCreateItem, BatchCreatePlan, BatchIssueReference, BatchItemVerdict, CreatedIssue,
     GitHubTransportPolicy, emit_kv, wrap_oos_body,
@@ -40,7 +41,7 @@ use crate::{
     },
 };
 
-const USAGE: &str = "Usage: issue create-batch --parse-output PATH --edges-file PATH --repo OWNER/REPO [--title-prefix PREFIX] [--label LABEL]... [--operator-invoked | --context-file PATH --run-id ID --trusted-root PATH] [--dry-run]";
+const USAGE: &str = "Usage: issue create-batch --parse-output PATH --edges-file PATH --repo OWNER/REPO [--title-prefix PREFIX] [--label LABEL]... [--operator-invoked | --context-file PATH --run-id ID --trusted-root PATH] [--approvals-lift PATH --approvals-lift-run RUN] [--dry-run]";
 const ERROR_CHARS: usize = 500;
 
 /// Run one complete create pass and publish the established `/issue` grammar.
@@ -60,7 +61,7 @@ pub fn create_batch(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let (plan, bodies) = match load_batch(&options) {
+    let (plan, bodies, lift) = match load_batch(&options) {
         Ok(loaded) => loaded,
         Err(detail) => {
             eprintln!("ERROR: {}", flat_error(&detail, ERROR_CHARS));
@@ -81,10 +82,19 @@ pub fn create_batch(arguments: &[OsString]) -> ExitCode {
         eprintln!("ERROR: {}", flat_error(&detail, ERROR_CHARS));
         return ExitCode::from(1);
     }
+    if options.dry_run
+        && let Some(lift) = &lift
+        && let Ok(Some(tail)) = lift.tail("issue", &options.approvals_lift_run, "<i>")
+    {
+        eprintln!("... /issue --approvals-lift: each new issue <i> would end with:\n{tail}");
+    }
     let mut observer = |message: &str| eprintln!("{message}");
     let report = run_batch(&plan, &bodies, &gateway, &mut observer);
     for (key, value) in report.rows {
         emit_kv(&key, &value);
+    }
+    if let Some(lift) = &lift {
+        emit_kv("APPROVALS_LIFT", lift.name());
     }
     emit_kv("ISSUES_CREATED", &report.created.to_string());
     emit_kv("ISSUES_FAILED", &report.failed.to_string());
@@ -108,6 +118,8 @@ struct BatchOptions {
     trusted_root: String,
     operator_invoked: bool,
     dry_run: bool,
+    approvals_lift: String,
+    approvals_lift_run: String,
 }
 
 impl BatchOptions {
@@ -162,6 +174,8 @@ impl BatchOptions {
                 "--context-file" => value.clone_into(&mut options.context_file),
                 "--run-id" => value.clone_into(&mut options.run_id),
                 "--trusted-root" => value.clone_into(&mut options.trusted_root),
+                "--approvals-lift" => value.clone_into(&mut options.approvals_lift),
+                "--approvals-lift-run" => value.clone_into(&mut options.approvals_lift_run),
                 _ => return Err(format!("unknown option {token}")),
             }
             index += 2;
@@ -171,6 +185,11 @@ impl BatchOptions {
             || options.repo.is_empty()
         {
             return Err("--parse-output, --edges-file, and --repo are required".to_owned());
+        }
+        if options.approvals_lift.is_empty() != options.approvals_lift_run.is_empty() {
+            return Err(
+                "--approvals-lift and --approvals-lift-run must appear together".to_owned(),
+            );
         }
         if let Some(origin) = current_gitlab_origin() {
             require_origin_project(&origin, &options.repo)?;
@@ -269,14 +288,23 @@ impl BatchFiles {
     }
 }
 
-fn load_batch(
-    options: &BatchOptions,
-) -> Result<(BatchCreatePlan, BTreeMap<usize, String>), String> {
+/// The plan, each CREATE item's body, and the `--approvals-lift` addition
+/// already placed after those bodies.
+type LoadedBatch = (BatchCreatePlan, BTreeMap<usize, String>, Option<Addition>);
+
+fn load_batch(options: &BatchOptions) -> Result<LoadedBatch, String> {
     let files = BatchFiles::from_parse_output(&options.parse_output)?;
     let parse_output = files.read(&options.parse_output)?;
     let decisions = files.read(&options.edges_file)?;
     let plan = BatchCreatePlan::parse(&parse_output, &decisions)
         .map_err(|error| format!("invalid batch plan: {error}"))?;
+    // `/issue --approvals-lift` (#9201): the file holds `lift-section`'s
+    // output, and each item's ordinal is its one-based input index.
+    let lift = if options.approvals_lift.is_empty() {
+        None
+    } else {
+        Some(Addition::parse(&files.read(&options.approvals_lift)?)?)
+    };
     let mut bodies = BTreeMap::new();
     for item in plan.items() {
         if !matches!(item.verdict(), BatchItemVerdict::Create) {
@@ -288,9 +316,18 @@ fn load_batch(
         } else {
             raw
         };
+        let body = match &lift {
+            Some(lift) => lift.apply(
+                &body,
+                "issue",
+                &options.approvals_lift_run,
+                &item.index().to_string(),
+            )?,
+            None => body,
+        };
         let _ = bodies.insert(item.index(), body);
     }
-    Ok((plan, bodies))
+    Ok((plan, bodies, lift))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -855,6 +892,9 @@ fn reference_list(references: &[BatchIssueReference]) -> String {
 mod forge_scenarios;
 
 #[cfg(test)]
+mod lift_filing;
+
+#[cfg(test)]
 mod tests {
     use std::{cell::RefCell, collections::VecDeque, fs};
 
@@ -1130,7 +1170,7 @@ mod tests {
             ..BatchOptions::default()
         };
 
-        let (_, bodies) = load_batch(&options).expect("preloads create body");
+        let (_, bodies, _) = load_batch(&options).expect("preloads create body");
         assert_eq!(
             bodies,
             std::collections::BTreeMap::from([(1, "Create body.".to_owned())])

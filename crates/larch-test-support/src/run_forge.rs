@@ -25,9 +25,9 @@ use larch_core::implement_epic::{
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
         ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
-        Gate, Issue, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult,
-        RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone,
-        SquashPolicy, StartResult, UpdateResult,
+        Gate, Issue, Kept, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
+        RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture,
+        SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
@@ -35,6 +35,7 @@ use larch_core::implement_epic::{
     lift::{
         self, LiftPlace,
         binding::{self, LiftClock, LiftRun, Pause},
+        live::{LiftWatch, LiveLift},
     },
     ops::ChildStatus,
     settings::MergeMethod,
@@ -351,6 +352,10 @@ pub struct FakeState {
     pub lift_projects: BTreeMap<String, FakeLiftProject>,
     /// What the fake GitLab's lift runs with.
     pub lift_env: FakeLiftEnv,
+    /// Where the fake GitLab looks for a live or left lift on an approval
+    /// read, as its binding's lift watch does on the host `forge.test`;
+    /// `None` looks nowhere.
+    pub lift_watch: Option<LiftWatch>,
 }
 
 /// A hook [`FakeState::before`] runs once.
@@ -576,6 +581,16 @@ impl FakeRunForge {
                 (found.0, found.1, Some(pr), methods)
             }
         };
+        if self.kind == ForgeKind::GitLab {
+            let watch = self.state().lift_watch.clone();
+            if let Some(LiveLift::Left(file)) =
+                watch.and_then(|watch| watch.read("forge.test", self.project_id(&project)))
+            {
+                return Ok(Requirement::Kept(Kept::LeftLifted(
+                    file.display().to_string(),
+                )));
+            }
+        }
         let keep = self.tried("approval_keep").then(|| {
             self.state()
                 .contents

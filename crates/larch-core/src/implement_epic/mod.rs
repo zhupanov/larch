@@ -17,7 +17,8 @@
 //! * [`ci`]: CI on one commit (section 9.1).
 //! * [`landing`]: same-change, merge methods, locks, and landing lines (section 9).
 //! * [`lift`]: a lift of an owed approval: its settings, lock, count and
-//!   notes, and GitHub's admin merge (#9198, #9199).
+//!   notes, and GitHub's admin merge (#9198, #9199); an issue's
+//!   approvals-lift section and its honoured predicate (#9201).
 //! * [`identity`]: a change's identity and the stacked-head rule (#9147).
 //! * [`reformat`] and [`chore`]: script-only steps (sections 10 and 11).
 //! * [`clone`]: a fresh clone of a step per agent (#9169).

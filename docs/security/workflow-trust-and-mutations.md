@@ -1190,6 +1190,14 @@ unfinished keeps the lock, and every approval read of the project reports it
 until `approvals restore` puts it back. Its notes, like GitHub's, never carry
 the operator's words.
 
+Under protocol 2, every session's start and every checkpoint run that restore
+over every leftover state file on the machine (#9200). A restore that leaves
+anything lifted, or can't run, stops the run for the operator, and so does a
+landing whose lift was left behind. That landing also files an issue in the
+MR's project naming each setting still lifted and the call that restores it,
+so the project's maintainers learn of it even when the operator isn't
+watching. The issue names no operator words and no other project.
+
 The active Rust `ship pr` path reads repository state through `gix`,
 executes fetch, rebase, and push only through the closed Git CLI adapter, and
 pushes with an exact observed remote-tip lease. Its GitHub owner reconciles an
@@ -1356,6 +1364,10 @@ Deleting a comment is a new forge write. The checkpoint deletes only comments on
 ## Implement-epic round files
 
 Under protocol 2 (#9178), a step's review files on its PRs (findings, triage, discussions, votes, answers, decisions, marks, and reviewers' sessions) feed the gate before a landing and an approval lift. So only comments by the run's own account count: the login the forge's current-user call names for the run's token, read once per command. A marked comment by anyone else, write access or not, is skipped and named. When that call fails, the command fails and writes nothing. File names are checked against the safe round-file form before any file is written into the step directory, and fetched text is written only there, its fence dropped, never run. Of one name the first comment in its file's form counts, so a late twin cannot replace an answer a round already used. A vote of a counted round reads only comments posted before the round's first counting comment. Posted files are fenced in a backtick run longer than any inside them, so no line runs as a slash command or quick action. See [Round files on a PR](../implement-epic.md#round-files-on-a-pr).
+
+## Approvals-lift sections
+
+An issue's approvals-lift section (#9201) says its PR may merge without the approval its project requires. Anyone who can edit an issue can paste one, so neither the section's `<!-- larch:approvals-lift -->` marker nor the `<!-- larch:filed-by ... -->` marker after it grants anything by itself. `lift_section_honoured` reads the issue live and honours the section only when the issue's author and every account in the body's whole edit history are at `Maintain` or above in the PR's project: accounts that could change the approval rules anyway. Any failed read is `not honoured`. A section in a comment, a Waiting row, or a marker added by an account below `Maintain` grants nothing. larch writes a section only on the operator's consent: `/issue --approvals-lift` and `/epic --approvals-lift`, which a skill never sets on its own, and protocol 2's `found`, which copies it into a new issue only when a child of the epic in that project is already honoured there. A GitLab lift left unrestored fails `lift-section` instead of becoming a `kept` note, so the state file's local path, which can name the operator's home directory, is never written into an issue body. See [The approvals-lift section](../implement-epic.md#the-approvals-lift-section).
 
 ## Implement-epic merge-in
 

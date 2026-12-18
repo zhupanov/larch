@@ -44,6 +44,7 @@ use larch_adapters::{
     read_utf8,
     runtime::Cancellation,
 };
+use larch_core::implement_epic::lift::Addition;
 use larch_core::{
     ADOPTED_EPIC_SOURCE, ADOPTED_UMBRELLA_SOURCE, CandidateIssue, CompletionSentinel,
     DescriptionWriter, EpicSnapshot, GitHubIssueState, GitHubService, GitHubTransportPolicy,
@@ -54,9 +55,9 @@ use larch_core::{
     expected_completion_sentinel,
     gitlab::GitLabProjectPath,
     has_proposal_token, is_epic_title, is_managed_partition_title, is_positive_decimal,
-    mark_leaf_in_flight, parse_drafted_proposal, parse_gitlab_proposal, parse_proposal,
-    prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved, render_proposal,
-    render_snapshot, validate_final_epic, verify_graph_state,
+    lift_drafted_batch, mark_leaf_in_flight, parse_drafted_proposal, parse_gitlab_proposal,
+    parse_proposal, prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved,
+    render_proposal, render_snapshot, validate_final_epic, verify_graph_state,
 };
 use serde_json::Value;
 use std::{
@@ -76,7 +77,7 @@ pub const RECORD_MODE: u32 = 0o600;
 const OPEN_BLOCKERS: &str = "open-blockers";
 
 const PREPARE_USAGE: &str = "Usage: epic prepare --repo OWNER/REPO --issue N --output PATH [--managed-partition true|false]";
-const PERSIST_PROPOSAL_USAGE: &str = "Usage: epic persist-proposal (--proposal PATH --output PATH | --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH | --snapshot PATH --prepared-root PATH --prepared-input PATH --prepared-deps PATH --completion-sentinel PATH --output-root PATH --output PATH --issue-input-output PATH --deps-output PATH)\n--proposal must name a ProposalRecord JSON object with epic, repository, expected_updated_at, common_context, and non-empty leaves; see larch_core::issue::epic::ProposalRecord.";
+const PERSIST_PROPOSAL_USAGE: &str = "Usage: epic persist-proposal (--proposal PATH --output PATH | --snapshot PATH --batch-input PATH [--deps PATH] [--approvals-lift PATH --approvals-lift-run RUN] --output PATH --issue-input-output PATH --deps-output PATH | --snapshot PATH --prepared-root PATH --prepared-input PATH --prepared-deps PATH --completion-sentinel PATH --output-root PATH --output PATH --issue-input-output PATH --deps-output PATH)\n--proposal must name a ProposalRecord JSON object with epic, repository, expected_updated_at, common_context, and non-empty leaves; see larch_core::issue::epic::ProposalRecord.";
 const MARK_IN_FLIGHT_USAGE: &str =
     "Usage: epic mark-in-flight --proposal PATH (--identity SHA256 | --all-pending true)";
 const RECORD_RESOLVED_USAGE: &str = "Usage: epic record-resolved --proposal PATH --identity SHA256 --number N --url URL [--issue-id ID]";
@@ -466,6 +467,8 @@ pub fn persist_proposal(arguments: &[OsString]) -> ExitCode {
         "--output",
         "--issue-input-output",
         "--deps-output",
+        "--approvals-lift",
+        "--approvals-lift-run",
     ];
     let Some(values) = parse_values(arguments, &permitted) else {
         return refuse_with_usage("usage", PERSIST_PROPOSAL_USAGE);
@@ -486,9 +489,11 @@ pub fn persist_proposal(arguments: &[OsString]) -> ExitCode {
     }
     if values.contains_key("--batch-input") {
         if !has_required(&values, &standard_required)
-            || values
-                .keys()
-                .any(|flag| !standard_required.contains(&flag.as_str()) && flag != "--deps")
+            || values.keys().any(|flag| {
+                !standard_required.contains(&flag.as_str())
+                    && !["--deps", "--approvals-lift", "--approvals-lift-run"]
+                        .contains(&flag.as_str())
+            })
         {
             return refuse_with_usage("usage", PERSIST_PROPOSAL_USAGE);
         }
@@ -557,12 +562,16 @@ fn persist_standard_proposal(values: &BTreeMap<String, String>) -> Result<usize,
     let issue_input_path = root.confine(&values["--issue-input-output"], PathIntent::Write)?;
     let deps_output_path = root.confine(&values["--deps-output"], PathIntent::Write)?;
 
+    let lift = approvals_lift(&root, values)?;
     let mut occupied = BTreeSet::from([
         snapshot_path.path().to_path_buf(),
         batch_path.path().to_path_buf(),
     ]);
     if let Some(path) = &source_deps {
         let _ = occupied.insert(path.path().to_path_buf());
+    }
+    if let Some(path) = values.get("--approvals-lift") {
+        let _ = occupied.insert(root.confine(path, PathIntent::Read)?.path().to_path_buf());
     }
     for output in [&proposal_path, &issue_input_path, &deps_output_path] {
         if !occupied.insert(output.path().to_path_buf()) {
@@ -573,6 +582,7 @@ fn persist_standard_proposal(values: &BTreeMap<String, String>) -> Result<usize,
     let snapshot_text = read_utf8(&snapshot_path).map_err(|_| "invalid-snapshot")?;
     let snapshot = parse_snapshot(&snapshot_text, false)?;
     let input_text = read_utf8(&batch_path).map_err(|_| "invalid-prepared-partition")?;
+    let input_text = lift_batch(&input_text, lift.as_ref())?;
     let deps_text = source_deps.as_ref().map_or_else(
         || Ok(String::new()),
         |path| read_utf8(path).map_err(|_| "invalid-prepared-partition"),
@@ -590,6 +600,48 @@ fn persist_standard_proposal(values: &BTreeMap<String, String>) -> Result<usize,
         atomic_write_utf8(path, &text, RECORD_MODE).map_err(|_| "proposal-write-failed")?;
     }
     Ok(record.leaves.len())
+}
+
+/// The `--approvals-lift PATH --approvals-lift-run RUN` pair (#9201): the
+/// addition read from `PATH`, which holds `implement-epic lift-section`'s
+/// output, and `/epic`'s run id; `None` when neither is given.
+///
+/// # Errors
+/// `invalid-approvals-lift` for one flag without the other or text that is
+/// not `lift-section` output; a path refusal for a path outside the root.
+pub fn approvals_lift(
+    root: &StandardRoot,
+    values: &BTreeMap<String, String>,
+) -> Result<Option<(Addition, String)>, &'static str> {
+    match (
+        values.get("--approvals-lift"),
+        values.get("--approvals-lift-run"),
+    ) {
+        (None, None) => Ok(None),
+        (Some(path), Some(run)) => {
+            let text = read_utf8(&root.confine(path, PathIntent::Read)?)
+                .map_err(|_| "invalid-approvals-lift")?;
+            let addition = Addition::parse(&text).map_err(|_| "invalid-approvals-lift")?;
+            Ok(Some((addition, run.clone())))
+        }
+        _ => Err("invalid-approvals-lift"),
+    }
+}
+
+/// The drafted batch with the addition after each leaf body, or as given.
+///
+/// # Errors
+/// As [`lift_drafted_batch`].
+pub fn lift_batch(
+    input_text: &str,
+    lift: Option<&(Addition, String)>,
+) -> Result<String, &'static str> {
+    lift.map_or_else(
+        || Ok(input_text.to_owned()),
+        |(addition, run)| {
+            lift_drafted_batch(input_text, addition, run).map_err(larch_core::EpicRefusal::reason)
+        },
+    )
 }
 
 /// The two trusted roots one prepared-partition invocation declares.

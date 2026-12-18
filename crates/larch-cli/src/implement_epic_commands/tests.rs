@@ -5,6 +5,7 @@ mod add_guard;
 mod answers_check;
 mod approvals_lift;
 mod approvals_read;
+mod approvals_restore;
 mod caps;
 mod checks;
 mod checks_after;
@@ -32,6 +33,8 @@ mod landing_queue;
 mod landing_rules;
 mod landing_v2;
 mod lift_carry;
+mod lift_honoured;
+mod lift_section;
 mod lifts;
 mod limited_run;
 mod loop_driver;
@@ -178,6 +181,7 @@ impl World {
     pub fn new(kind: ForgeKind, epic: &str) -> Self {
         let forge = Arc::new(FakeRunForge::new(kind));
         set_test_forge(Some(forge.clone() as Arc<dyn RunForge>));
+        super::approvals::set_test_lift(Some((forge.clone(), "forge.test".to_owned())));
         let scratch = tempfile::tempdir().expect("scratch"); // lint-tempfile-dir: ok a disposable run directory per test
         let scratch_path = std::fs::canonicalize(scratch.path()).expect("scratch path");
         set_test_env(Some(
@@ -229,6 +233,7 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         set_test_forge(None);
+        super::approvals::set_test_lift(None);
         super::locks::set_test_locks(None);
         set_test_env(None);
     }

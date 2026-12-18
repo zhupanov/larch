@@ -67,7 +67,7 @@ use std::{env, ffi::OsString, future::Future, path::Path, process::ExitCode};
 const WIRE_USAGE: &str = "Usage: epic wire --proposal PATH";
 const PREPARE_USAGE: &str =
     "Usage: epic gitlab-prepare --issue IID --output PATH [--group GROUP_PATH]";
-const CREATE_USAGE: &str = "Usage: epic gitlab-create --snapshot PATH --batch-input PATH [--deps PATH] --output PATH --issue-input-output PATH --deps-output PATH";
+const CREATE_USAGE: &str = "Usage: epic gitlab-create --snapshot PATH --batch-input PATH [--deps PATH] [--approvals-lift PATH --approvals-lift-run RUN] --output PATH --issue-input-output PATH --deps-output PATH";
 const SYNC_USAGE: &str = "Usage: epic gitlab-sync --proposal PATH";
 const RESUME_USAGE: &str =
     "Usage: epic gitlab-resume --epic GROUP&IID --output PATH --issue-input-output PATH";
@@ -943,7 +943,7 @@ pub fn gitlab_create(arguments: &[OsString]) -> ExitCode {
         "--deps-output",
     ];
     let mut permitted = required.to_vec();
-    permitted.push("--deps");
+    permitted.extend(["--deps", "--approvals-lift", "--approvals-lift-run"]);
     let Some(values) = parse_values(arguments, &permitted) else {
         return refuse_with_usage("usage", CREATE_USAGE);
     };
@@ -984,8 +984,13 @@ fn create_with_paths(
         &format!("{}.creating", values["--output"]),
         PathIntent::Write,
     )?;
+    let lift_path = values
+        .get("--approvals-lift")
+        .map(|path| root.confine(path, PathIntent::Read))
+        .transpose()?;
     let mut paths: Vec<&Path> = vec![snapshot.path(), batch.path()];
     paths.extend(deps.iter().map(ConfinedPath::path));
+    paths.extend(lift_path.iter().map(ConfinedPath::path));
     for output in &outputs {
         if paths.contains(&output.path()) {
             return Err(Refusal::new("invalid-standard-path"));
@@ -1001,6 +1006,10 @@ fn create_with_paths(
     let source =
         GitLabSource::parse(&read_utf8(&snapshot).map_err(|_| Refusal::new("invalid-snapshot"))?)?;
     let batch_text = read_utf8(&batch).map_err(|_| Refusal::new("invalid-prepared-partition"))?;
+    // `/epic --approvals-lift` (#9201): each leaf body carries the addition
+    // before the leaves are composed.
+    let lift = crate::epic_commands::approvals_lift(&root, values)?;
+    let batch_text = crate::epic_commands::lift_batch(&batch_text, lift.as_ref())?;
     let deps_text = deps.as_ref().map_or_else(
         || Ok(String::new()),
         |path| read_utf8(path).map_err(|_| Refusal::new("invalid-prepared-partition")),
