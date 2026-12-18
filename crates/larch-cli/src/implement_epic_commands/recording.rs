@@ -515,6 +515,14 @@ impl Walk<'_> {
             .map_err(|error| format!("{}: {error}", path.display()))?;
         larch_adapters::remove_file_if_present(&self.dir.join(UNRECORDED))?;
         self.lines.extend(lines);
+        // The MRs that merged while a project's approval rules were down go
+        // into the session's report (#9200).
+        self.lines.extend(
+            self.handback
+                .approvals
+                .iter()
+                .filter_map(|line| larch_core::implement_epic::lift::left::window_line(line)),
+        );
         Ok(Outcome::ok(self.lines))
     }
 }

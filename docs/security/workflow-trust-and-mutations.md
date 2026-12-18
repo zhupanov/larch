@@ -1190,6 +1190,14 @@ unfinished keeps the lock, and every approval read of the project reports it
 until `approvals restore` puts it back. Its notes, like GitHub's, never carry
 the operator's words.
 
+Under protocol 2, every session's start and every checkpoint run that restore
+over every leftover state file on the machine (#9200). A restore that leaves
+anything lifted, or can't run, stops the run for the operator, and so does a
+landing whose lift was left behind. That landing also files an issue in the
+MR's project naming each setting still lifted and the call that restores it,
+so the project's maintainers learn of it even when the operator isn't
+watching. The issue names no operator words and no other project.
+
 The active Rust `ship pr` path reads repository state through `gix`,
 executes fetch, rebase, and push only through the closed Git CLI adapter, and
 pushes with an exact observed remote-tip lease. Its GitHub owner reconciles an

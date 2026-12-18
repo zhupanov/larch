@@ -764,6 +764,10 @@ pub struct LiftReport {
     pub lines: Vec<String>,
     /// Whether anything was left lifted (GitLab). GitHub changes no setting.
     pub left_lifted: bool,
+    /// The merge call's failure once a lift had started (GitLab): the report
+    /// still carries the restore's lines, and `result` is `ReviewRequired`
+    /// with that failure as its why.
+    pub merge_failure: Option<Failure>,
 }
 
 impl LiftReport {
@@ -775,6 +779,7 @@ impl LiftReport {
             lines: vec![format!("lifted none\t{why}")],
             result: MergeResult::ReviewRequired(Review::new(ReviewKind::Approval, why)),
             left_lifted: false,
+            merge_failure: None,
         }
     }
 }

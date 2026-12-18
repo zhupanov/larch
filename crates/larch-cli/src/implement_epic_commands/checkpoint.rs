@@ -57,6 +57,33 @@ fn compact(now: &str) -> String {
 pub fn start_run(args: &StartRunArgs) -> Verb {
     let epic = normalize_epic(&args.epic)?;
     let limit = run_limit(args)?;
+    // Protocol 2 (#9200): put back what a killed or failed lift left, before
+    // the session does anything.
+    let restored = if args.protocol == 2 {
+        super::approvals::restore_lines()
+    } else {
+        Vec::new()
+    };
+    with_restored(start_run_with(args, &epic, limit.as_ref()), restored)
+}
+
+/// A verb's outcome with the start's or checkpoint's restore lines after
+/// its own. The restore has already acted, so a verb that fails carries
+/// them in its error: a `restored` file is restored once, and its lines
+/// would be lost.
+fn with_restored(verb: Verb, restored: Vec<String>) -> Verb {
+    match verb {
+        Ok(mut outcome) => {
+            outcome.lines.extend(restored);
+            Ok(outcome)
+        }
+        Err(why) if restored.is_empty() => Err(why),
+        Err(why) => Err(format!("{why}\n{}", restored.join("\n"))),
+    }
+}
+
+fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> Verb {
+    let epic = epic.to_owned();
     with_forge(&epic, async |forge, _| {
         let view = forge
             .read_epic(&epic)
@@ -134,7 +161,7 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             }
             None => lines.push("state none".to_owned()),
         }
-        if let Some(limit) = &limit {
+        if let Some(limit) = limit {
             lines.push(keep_limit(&run, limit, kept)?);
         }
         if args.protocol == 2 {
@@ -152,7 +179,7 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
         }
         // Written whole and last: a directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {
-            write_run_tsv(&run, args, &epic, &key, loop_dir, limit.as_ref())?;
+            write_run_tsv(&run, args, &epic, &key, loop_dir, limit)?;
         }
         Ok(Outcome::ok(lines))
     })
@@ -1380,7 +1407,14 @@ async fn plan_note(
 
 pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    with_forge(&run.epic(), async |forge, pace| {
+    // Protocol 2 (#9200): every checkpoint puts back what a killed or failed
+    // lift left.
+    let restored = if run.protocol()? == 2 {
+        super::approvals::restore_lines()
+    } else {
+        Vec::new()
+    };
+    let outcome = with_forge(&run.epic(), async |forge, pace| {
         checkpoint_with(
             forge,
             pace,
@@ -1391,7 +1425,8 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
             args.note.as_deref(),
         )
         .await
-    })
+    });
+    with_restored(outcome, restored)
 }
 
 /// Sync the epic's child issues (section 18).

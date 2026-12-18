@@ -19,9 +19,11 @@ use larch_core::implement_epic::{
     forge::{ApprovalTarget, ForgeKind, Kept, MergeMethod, Requirement, RunForge},
     landing::admin_merge_method,
     lift::text_for,
-    table::{Step, project_of},
+    table::{Step, one_line, project_of},
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Arc;
 
 /// Print `none`, `lift <what>` or `kept <why>` for one PR at its head;
 /// writes nothing. A PR that can't be read at all is `kept unreadable: PR`,
@@ -194,19 +196,104 @@ async fn restore_one(run: &LiftRun<'_>, host: &str, file: &Path) -> Restored {
     }
 }
 
+/// The state files a restore with no `--state` reads: every one in the
+/// state directory not marked restored. A directory that is not there has
+/// none.
+///
+/// # Errors
+/// A state directory that is there but can't be read.
+fn leftovers(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    match std::fs::read_dir(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {error}", dir.display()))
+        }
+        _ => Ok(disk::unrestored(dir, None)),
+    }
+}
+
+/// Restore `files` lifted on `host`: one line a file, then the `merged,
+/// left`, `auto-merge not set again` and `merged in the window` lines; exit
+/// 3 when any file is `left`.
+async fn restore_files(run: &LiftRun<'_>, host: &str, files: &[PathBuf]) -> Outcome {
+    let mut lines = Vec::new();
+    let mut after = Vec::new();
+    let mut words = Vec::new();
+    for file in files {
+        let restored = restore_one(run, host, file).await;
+        lines.push(format!(
+            "{} {}{}",
+            restored.word,
+            file.display(),
+            restore_detail(restored.word, &restored.lines)
+        ));
+        after.extend(
+            restored
+                .lines
+                .iter()
+                .filter(|line| {
+                    matches!(
+                        line,
+                        ReportLine::MergedLeft(_)
+                            | ReportLine::AutoMergeNotSetAgain { .. }
+                            | ReportLine::MergedInWindow(_)
+                    )
+                })
+                .map(ToString::to_string),
+        );
+        words.push(restored.word);
+    }
+    lines.extend(after);
+    let code = u8::try_from(restore_exit(&words)).unwrap_or(1);
+    Outcome::with_code(lines, code)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LIFT: std::cell::RefCell<Option<(Arc<larch_test_support::FakeRunForge>, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Restore through `forge`, a fake GitLab, as a lift on `host`, with the
+/// fake's lift environment.
+#[cfg(test)]
+pub fn set_test_lift(forge: Option<(Arc<larch_test_support::FakeRunForge>, String)>) {
+    TEST_LIFT.with(|slot| *slot.borrow_mut() = forge);
+}
+
 /// Restore the state files given, or every leftover in the state directory.
 ///
 /// # Errors
-/// A malformed setting, or a GitLab origin that is missing.
+/// A malformed setting, a state directory that can't be read, or a GitLab
+/// origin that is missing.
 pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
-    let settings = lift_settings(|name| std::env::var(name).ok())?;
+    let settings = lift_settings(super::bindings::env)?;
     let files = if args.state.is_empty() {
-        disk::unrestored(&settings.state_dir, None)
+        leftovers(&settings.state_dir)?
     } else {
         args.state.clone()
     };
     if files.is_empty() {
         return Ok(Outcome::ok(Vec::new()));
+    }
+    #[cfg(test)]
+    if let Some((forge, host)) = TEST_LIFT.with(|slot| slot.borrow().clone()) {
+        use larch_test_support::FakeLiftClock;
+        use std::sync::atomic::Ordering;
+        let env = forge.state().lift_env.clone();
+        let clock = FakeLiftClock(Arc::clone(&env.clock));
+        let signalled = || env.signalled.load(Ordering::SeqCst);
+        let run = LiftRun {
+            forge: &*forge,
+            lift: &*forge,
+            settings: &settings,
+            pid: env.pid,
+            alive: &env.alive,
+            clock: &clock,
+            signalled: &signalled,
+        };
+        let runtime =
+            larch_adapters::runtime::LarchRuntime::new().map_err(|error| error.to_string())?;
+        return Ok(runtime.block_on(restore_files(&run, &host, &files)));
     }
     let origin =
         current_gitlab_origin().ok_or_else(|| "a restore needs a GitLab origin".to_owned())?;
@@ -226,36 +313,40 @@ pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
             clock: &LiftWallClock,
             signalled: &signalled,
         };
-        let mut lines = Vec::new();
-        let mut after = Vec::new();
-        let mut words = Vec::new();
-        for file in &files {
-            let restored = restore_one(&run, &host, file).await;
-            lines.push(format!(
-                "{} {}{}",
-                restored.word,
-                file.display(),
-                restore_detail(restored.word, &restored.lines)
-            ));
-            after.extend(
-                restored
-                    .lines
-                    .iter()
-                    .filter(|line| {
-                        matches!(
-                            line,
-                            ReportLine::MergedLeft(_)
-                                | ReportLine::AutoMergeNotSetAgain { .. }
-                                | ReportLine::MergedInWindow(_)
-                        )
-                    })
-                    .map(ToString::to_string),
-            );
-            words.push(restored.word);
-        }
-        lines.extend(after);
-        let code = u8::try_from(restore_exit(&words)).unwrap_or(1);
-        Ok(Outcome::with_code(lines, code))
+        Ok(restore_files(&run, &host, &files).await)
     })
     .map_err(crate::github_service::ServiceFailure::into_detail)
+}
+
+/// Protocol 2's restore at every session's start and checkpoint (#9200):
+/// `approvals restore` of every leftover state file, each of its lines as
+/// `approvals`, a tab, and the line. A restore that can't run at all, its
+/// directory unreadable or the command failing with an exit other than 0 or
+/// 3, is `approvals\tfailed <why>` with the last line of its error. No
+/// leftover prints nothing.
+#[must_use]
+pub fn restore_lines() -> Vec<String> {
+    let failed = |why: &str| {
+        let last = why
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("no reason given");
+        vec![format!("approvals\tfailed {}", one_line(last))]
+    };
+    match approvals_restore(&ApprovalsRestoreArgs { state: Vec::new() }) {
+        Ok(outcome) if matches!(outcome.code, 0 | 3) => outcome
+            .lines
+            .iter()
+            .map(|line| format!("approvals\t{line}"))
+            .collect(),
+        Ok(outcome) => failed(
+            &outcome
+                .lines
+                .last()
+                .cloned()
+                .unwrap_or_else(|| format!("exit {}", outcome.code)),
+        ),
+        Err(why) => failed(&why),
+    }
 }

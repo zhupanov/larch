@@ -150,12 +150,11 @@ pub fn make(
                 row.decided_alone = Some(handback.decided_alone);
             }
             // A lift that bypassed the review rules says so in the note
-            // (#9199).
-            for added in handback
-                .approvals
-                .iter()
-                .filter_map(|line| super::super::lift::bypassed_note(line))
-            {
+            // (#9199), and one that was restored too (#9200).
+            for added in handback.approvals.iter().filter_map(|line| {
+                super::super::lift::bypassed_note(line)
+                    .or_else(|| super::super::lift::left::restored_note(line))
+            }) {
                 row.note = super::super::lift::with_note(&row.note, &added);
             }
             copy.validate()?;

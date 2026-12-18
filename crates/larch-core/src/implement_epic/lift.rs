@@ -593,6 +593,7 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
                 lines: vec![format!("bypassed\t{what}\t{url}")],
                 result,
                 left_lifted: false,
+                merge_failure: None,
             };
         }
         MergeResult::ReviewRequired(review) => format!("GitHub refused the bypass: {}", review.why),
@@ -606,6 +607,7 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
         lines: vec![format!("lifted none\t{why}")],
         result,
         left_lifted: false,
+        merge_failure: None,
     }
 }
 
@@ -1206,6 +1208,7 @@ impl LiftState {
 
 pub mod binding;
 pub mod disk;
+pub mod left;
 pub mod live;
 
 #[cfg(test)]
