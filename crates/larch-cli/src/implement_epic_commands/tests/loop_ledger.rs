@@ -76,6 +76,11 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             }
         }
 
+        /// The loop's plugin root, which holds the session briefs.
+        pub(in crate::implement_epic_commands::tests) fn root(&self) -> &Path {
+            self.root.path()
+        }
+
         pub(in crate::implement_epic_commands::tests) fn scratch(&self) -> PathBuf {
             self.world.scratch().join("s")
         }

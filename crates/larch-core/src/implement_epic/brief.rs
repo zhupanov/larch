@@ -1201,6 +1201,18 @@ fn negated(clause: &str) -> bool {
         .any(|word| matches!(word, "never" | "not" | "no" | "refuses"))
 }
 
+/// The role a file under `references/v2/` is linted as, from its name's
+/// stem: a role's name, or `driver`, the loop driver's text (#9209), linted
+/// as a session's since it runs commands and starts agents too.
+#[must_use]
+pub fn v2_role(stem: &str) -> Option<Role> {
+    if stem == "driver" {
+        Some(Role::Session)
+    } else {
+        Role::parse(stem)
+    }
+}
+
 /// Lint a protocol-2 brief shipped under `references/v2/` as `role`.
 ///
 /// It is the section-21 lint ([`lint`]) and rule 23 of #9207. The owner's
@@ -1885,7 +1897,7 @@ mod tests {
     }
 
     /// The shipped skill and briefs, with the role each is linted as.
-    const SHIPPED: [(Role, &str, &str); 12] = [
+    const SHIPPED: [(Role, &str, &str); 13] = [
         (
             Role::Session,
             "SKILL.md",
@@ -1900,6 +1912,11 @@ mod tests {
             Role::Session,
             "v2/session.md",
             include_str!("../../../../skills/implement-epic/references/v2/session.md"),
+        ),
+        (
+            Role::Session,
+            "v2/driver.md",
+            include_str!("../../../../skills/implement-epic/references/v2/driver.md"),
         ),
         (
             Role::Owner,
@@ -2002,7 +2019,7 @@ mod tests {
             let Some(stem) = name.strip_suffix(".md") else {
                 continue;
             };
-            let role = Role::parse(stem).unwrap_or_else(|| panic!("v2/{name} names no role"));
+            let role = v2_role(stem).unwrap_or_else(|| panic!("v2/{name} names no role"));
             let text = std::fs::read_to_string(&path).expect("brief");
             if role.is_panel() {
                 // #9192: a reviewer CLI's brief, linted for its answer form.
@@ -2028,6 +2045,33 @@ mod tests {
     const SESSION: &str =
         include_str!("../../../../skills/implement-epic/references/v2/session.md");
     const FIXER: &str = include_str!("../../../../skills/implement-epic/references/v2/fix.md");
+    const DRIVER: &str = include_str!("../../../../skills/implement-epic/references/v2/driver.md");
+
+    /// #9209 acceptance 6: the loop driver's text passes the lint over
+    /// `references/v2/` as a session's, and a copy fails that stops a
+    /// session agent by `TaskStop`, or lacks the no-decision or the timeout
+    /// sentence.
+    #[test]
+    fn the_driver_text_passes_the_v2_lint_and_a_bad_copy_fails() {
+        assert_eq!(v2_role("driver"), Some(Role::Session));
+        assert_eq!(v2_role("owner"), Some(Role::Owner));
+        assert_eq!(v2_role("bogus"), None);
+        assert_eq!(lint_v2(Role::Session, DRIVER), Vec::<String>::new());
+        assert!(!DRIVER.to_ascii_lowercase().contains("taskstop"));
+        let stopping =
+            format!("{DRIVER}\nWhen a session runs long, stop its session agent with TaskStop.\n");
+        let problems = lint_v2(Role::Session, &stopping);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("TaskStop"), "{problems:?}");
+        assert_eq!(
+            lint_v2(Role::Session, &DRIVER.replace(NO_DECISION_SENTENCE, "")),
+            vec!["missing the no-decision-message sentence".to_owned()]
+        );
+        assert_eq!(
+            lint_v2(Role::Session, &DRIVER.replace(TIMEOUT_SENTENCE, "")),
+            vec!["missing the Bash timeout sentence".to_owned()]
+        );
+    }
 
     /// #9207 acceptance 3: the lint over `references/v2/` fails a `TaskStop`
     /// of an owner, a fixer's brief that starts an agent, a wait on the

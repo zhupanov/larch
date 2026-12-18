@@ -224,7 +224,7 @@ On a GitLab `origin`, `/epic` creates a new group epic with no title prefix, in 
 
 ### `/implement-epic`
 
-**Arguments**: `<owner/repo#N | N | group&IID | epic URL> [<continuation file>]`
+**Arguments**: `<owner/repo#N | N | group&IID | epic URL> [<continuation file>] [--limit <n>]`
 
 **Source**: [`skills/implement-epic/SKILL.md`](../skills/implement-epic/SKILL.md)
 
