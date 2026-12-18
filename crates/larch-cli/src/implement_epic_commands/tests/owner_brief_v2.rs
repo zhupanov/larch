@@ -211,4 +211,60 @@ mod owner_brief_v2_tests {
             );
         }
     }
+
+    /// Each verb's required flags, as `larch implement-epic <verb> --help`
+    /// marks them.
+    fn required_flags() -> Vec<(String, Vec<String>)> {
+        ImplementEpicCommand::augment_subcommands(clap::Command::new("implement-epic"))
+            .get_subcommands()
+            .map(|command| {
+                let flags = command
+                    .get_arguments()
+                    .filter(|arg| arg.is_required_set())
+                    .filter_map(|arg| arg.get_long().map(|long| format!("--{long}")))
+                    .collect();
+                (command.get_name().to_owned(), flags)
+            })
+            .collect()
+    }
+
+    // #9208, the step's rule-5 triage: the session agent's brief names every
+    // required flag of each verb it runs, and a copy that leaves one out
+    // fails, `land-record --step` and `post-merge --commit` among them.
+    #[test]
+    fn the_session_brief_names_each_verbs_required_flags() {
+        let required = required_flags();
+        let flags = |verb: &str| {
+            required
+                .iter()
+                .find(|(name, _)| name == verb)
+                .map_or_else(Vec::new, |(_, flags)| flags.clone())
+        };
+        assert_eq!(flags("land-record"), ["--run", "--step", "--file"]);
+        assert_eq!(flags("post-merge"), ["--run", "--project", "--commit"]);
+        let session = fs::read_to_string(references().join("v2/session.md")).expect("session");
+        assert_eq!(
+            brief::check_arguments(&session, &required),
+            Vec::<String>::new()
+        );
+        for (verb, flag) in [("land-record", "--step"), ("post-merge", "--commit")] {
+            let span = session
+                .split('`')
+                .find(|span| span.starts_with(&format!("{verb} --run")))
+                .unwrap_or_else(|| panic!("the brief runs {verb}"));
+            let at = span.find(flag).expect("flag");
+            let end = span[at + flag.len() + 1..]
+                .find(' ')
+                .map_or(span.len(), |end| at + flag.len() + 1 + end);
+            let short = format!("{}{}", &span[..at], span[end..].trim_start());
+            let copy = session.replacen(span, short.trim_end(), 1);
+            assert_eq!(
+                brief::check_arguments(&copy, &required),
+                vec![format!(
+                    "`{}` runs `{verb}` without its required `{flag}`",
+                    short.trim_end()
+                )],
+            );
+        }
+    }
 }
