@@ -182,7 +182,7 @@ mod owner_brief_v2_tests {
             let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
-            let role = Role::parse(stem).expect("a role");
+            let role = brief::v2_role(stem).expect("a role");
             let text = fs::read_to_string(&path).expect("brief");
             assert_eq!(
                 brief::check_verbs(role, &text, &known),
@@ -198,7 +198,7 @@ mod owner_brief_v2_tests {
             );
             briefs += 1;
         }
-        assert!(briefs >= 7, "{briefs}");
+        assert!(briefs >= 8, "{briefs}");
         let owner = fs::read_to_string(references().join("v2/owner.md")).expect("owner");
         assert!(brief::verbs_named(&owner).len() > 20);
         for verb in ["set", "step"] {
@@ -319,6 +319,17 @@ mod owner_brief_v2_tests {
         assert_eq!(
             brief::check_arguments(&session, parse),
             Vec::<String>::new()
+        );
+        // #9209: the loop driver's text runs each command as written too.
+        let driver = fs::read_to_string(references().join("v2/driver.md")).expect("driver");
+        assert_eq!(brief::check_arguments(&driver, parse), Vec::<String>::new());
+        let short = driver.replacen(" --projects \"$PROJECTS\"", "", 1);
+        assert_ne!(short, driver);
+        let problems = brief::check_arguments(&short, parse);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].ends_with("runs `loop-grant` without its required `--projects`"),
+            "{problems:?}"
         );
         for (verb, flag) in [("land-record", "--step"), ("post-merge", "--commit")] {
             let span = span_from(&session, &format!("{verb} --run"));
