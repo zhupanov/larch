@@ -6,6 +6,7 @@ use super::{
     body_cap::body_cap,
     children::children,
     harness::{Harness, plugin_root},
+    migrated::finished,
     plan_to_done::plan_to_done,
     review_calls::review_calls,
     scenario_a::scenario_a,
@@ -45,6 +46,7 @@ const SCENARIOS: &[Scenario] = &[
     ("h. work outside steps", scenario_h),
     ("child issues", children),
     ("6. the body cap's worst case", body_cap),
+    ("7. the finished v58 epic", finished),
 ];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a

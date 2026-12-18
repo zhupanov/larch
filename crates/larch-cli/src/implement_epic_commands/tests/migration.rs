@@ -4,7 +4,7 @@
 //! `migrate --step --head` answers it, `--dry-run` writes nothing, and a
 //! loop pinned to protocol 1 never migrates.
 #[cfg(test)]
-mod migration_tests {
+pub(in crate::implement_epic_commands::tests) mod migration_tests {
     use super::super::{
         World, block_on,
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -48,7 +48,9 @@ mod migration_tests {
     }
 
     /// Every PR's history: its head's full SHA, and a commit no head names.
-    fn histories(kind: ForgeKind) -> BTreeMap<String, Vec<String>> {
+    pub(in crate::implement_epic_commands::tests) fn histories(
+        kind: ForgeKind,
+    ) -> BTreeMap<String, Vec<String>> {
         prs(kind)
             .into_iter()
             .map(|(pr, short)| (pr, vec![full(short), "9".repeat(40)]))

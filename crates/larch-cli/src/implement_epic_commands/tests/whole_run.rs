@@ -15,6 +15,8 @@ mod coverage;
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod harness;
 #[cfg(test)]
+mod migrated;
+#[cfg(test)]
 mod panel;
 #[cfg(test)]
 mod plan_to_done;
