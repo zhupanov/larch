@@ -4,7 +4,7 @@
 //! `loop-end`'s reading of a hand-back. Protocol 1 keeps version 58's lines.
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
-    use super::super::{World, lines, names, panel};
+    use super::super::{World, lines, names, panel, v58_fixtures::v58_fixture_tests};
     use crate::implement_epic_commands::{
         Run, StartRunArgs, WaitingSettleArgs,
         binding::Pace,
@@ -505,6 +505,16 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let printed = looped.start();
         let brief = fs::read_to_string(looped.dir().join("session-1-brief.md")).expect("brief");
         assert!(!brief.contains("{{"), "{brief}");
+        // #9208: the session agent's own brief, its plugin root filled in.
+        assert!(!brief.contains("${CLAUDE_PLUGIN_ROOT}"), "{brief}");
+        assert!(
+            brief.starts_with("# /implement-epic session 1\n"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("described exactly `<step> own`, a successor `<step> own <k>`"),
+            "{brief}"
+        );
         assert!(
             brief.contains(&format!(
                 "--protocol 2 --session-id {} --loop {} --transcript {}",
@@ -514,6 +524,49 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             )),
             "{brief}"
         );
+    }
+
+    /// #9208 acceptance 1: under protocol 1, on the version-58 fixture,
+    /// `loop-start` fills the shipped `references/session.md` as its golden
+    /// file freezes it, never the protocol-2 brief beside it.
+    /// `LARCH_WRITE_V2_BRIEFS=1` writes the golden file again.
+    #[test]
+    fn protocol_one_fills_the_shipped_session_brief_on_the_v58_fixture() {
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let fixture = v58_fixture_tests::fixture_dir(kind, "live");
+            v58_fixture_tests::load_into(&looped.world, kind, &fixture);
+            let references = looped.root.path().join("skills/implement-epic/references");
+            fs::write(
+                references.join("session.md"),
+                include_str!("../../../../../skills/implement-epic/references/session.md"),
+            )
+            .expect("shipped brief");
+            fs::write(
+                references.join("v2/session.md"),
+                include_str!("../../../../../skills/implement-epic/references/v2/session.md"),
+            )
+            .expect("shipped v2 brief");
+            looped
+                .start_in(&looped.scratch(), None, &[], None)
+                .expect("start");
+            let brief = fs::read_to_string(looped.old_dir().join("session-1-brief.md"))
+                .expect("brief")
+                .replace(&looped.world.scratch().display().to_string(), "<scratch>");
+            assert!(!brief.contains("{{"), "{brief}");
+            let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/implement-epic/v2-briefs")
+                .join(match kind {
+                    ForgeKind::GitHub => "github",
+                    ForgeKind::GitLab => "gitlab",
+                })
+                .join("session-protocol-1.md");
+            if std::env::var_os("LARCH_WRITE_V2_BRIEFS").is_some() {
+                fs::write(&golden, &brief).expect("golden");
+            }
+            let want = fs::read_to_string(&golden).expect("golden file");
+            assert_eq!(brief, want, "{}", golden.display());
+        }
     }
 
     /// Acceptance 7: `start-run` writes `run.tsv` and `epic.md`; a second run

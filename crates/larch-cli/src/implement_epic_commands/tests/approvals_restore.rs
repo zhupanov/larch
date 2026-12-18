@@ -5,7 +5,7 @@
 //! `land-record` notes a restored lift and prints the MRs merged in the
 //! window.
 #[cfg(test)]
-mod approvals_restore_tests {
+pub(in crate::implement_epic_commands::tests) mod approvals_restore_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         CheckpointArgs, StartRunArgs, Verb,
@@ -72,7 +72,7 @@ mod approvals_restore_tests {
 
     /// A state file a lift killed in its window left: `rule Security`
     /// lifted from 2 to 0, no outcome yet, its process gone.
-    fn killed_lift(world: &World) -> PathBuf {
+    pub(in crate::implement_epic_commands::tests) fn killed_lift(world: &World) -> PathBuf {
         let dir = state_dir(world);
         std::fs::create_dir_all(&dir).expect("state dir");
         let mut state = LiftState::new("forge.test".to_owned(), 42, 12, head(), 999_999_999);

@@ -19,7 +19,7 @@ use larch_core::implement_epic::{
         compiled, parse_owner, record_owner,
     },
     limit,
-    ops::{ChildStatus, Effect, Op, add_step, apply, set_field, shared_status},
+    ops::{ChildStatus, Effect, Op, add_step, apply, give_up, set_field, shared_status},
     reports, risk, rounds, scheduler, settle as tally, skill_step,
     sync::NotChild,
     table::{
@@ -240,7 +240,12 @@ pub async fn step_op(forge: &dyn RunForge, run: &Run, name: &str, op: &Op) -> Ve
         && table.protocol == 2
         && table.get(name).is_some_and(limit::counts_at_start)
         && run.limit()?.is_some();
-    let effect = apply(&mut table, &mut lists, name, op)?;
+    let effect = if *op == Op::GiveUp {
+        let called = skill_agent_called(&run.dir.join("steps").join(name));
+        give_up(&mut table, &mut lists, name, called)?
+    } else {
+        apply(&mut table, &mut lists, name, op)?
+    };
     if *op == Op::Start {
         run.step_dir(name)?;
     }
@@ -1708,7 +1713,13 @@ async fn read_pr_states(forge: &dyn RunForge, prs: &[String]) -> (Vec<String>, V
 /// The description of the skill step's latest agent: `<step> skill`, or
 /// `<step> skill <n>` for the highest `brief-skill-<n>.md` in its directory.
 fn skill_agent(dir: &Path, step: &str) -> String {
-    let number = super::file_names(dir)
+    brief::description(step, brief::Role::Skill, skill_brief_number(dir))
+}
+
+/// The number of the skill step's latest agent's brief: `n` for the highest
+/// `brief-skill-<n>.md` in its directory, else 1 (`brief-skill.md`).
+fn skill_brief_number(dir: &Path) -> u32 {
+    super::file_names(dir)
         .iter()
         .filter_map(|name| {
             name.strip_prefix("brief-skill-")?
@@ -1717,8 +1728,32 @@ fn skill_agent(dir: &Path, step: &str) -> String {
                 .ok()
         })
         .max()
-        .unwrap_or(1);
-    brief::description(step, brief::Role::Skill, number)
+        .unwrap_or(1)
+}
+
+/// Whether the step's directory shows that a skill agent of the step was
+/// given its Agent call (#9208): `called`, which the skill-step brief has
+/// every agent write first, before it runs or resumes its skill; a
+/// `handback.md` it wrote, recorded or not; a file the brief has it keep
+/// (`skill-run`, `targets`, `stopped`); a report gathered or relayed; or a
+/// finish agent's brief, which follows a first agent's `finished: no`.
+/// `brief --role skill` and `step start` write none of these, and an agent
+/// writes `called` before its skill starts, so a step with none of them
+/// never had its skill started and may go back to `todo`.
+fn skill_agent_called(dir: &Path) -> bool {
+    [
+        "called",
+        "handback.md",
+        "skill-run",
+        "targets",
+        "stopped",
+        "reports",
+        "reports.md",
+        "relayed.md",
+    ]
+    .iter()
+    .any(|name| dir.join(name).exists())
+        || skill_brief_number(dir) > 1
 }
 
 pub fn found(args: &FoundArgs) -> Verb {
@@ -2241,7 +2276,12 @@ fn held_to_run(
     let mut faults = Vec::new();
     for step in larch_core::implement_epic::table::parse_list(&run.read("running")) {
         if under_way(&step) {
-            faults.push(format!("{step} is still running"));
+            // An early end gives up each step no owner will hand back for
+            // (`step give-up`, which keeps its PR): the one move for every
+            // step left on the running list, whatever left it there.
+            faults.push(format!(
+                "{step} is still running (once no owner will hand it back this session, `step give-up` takes it off the running list)"
+            ));
         }
     }
     for step in &table.steps {

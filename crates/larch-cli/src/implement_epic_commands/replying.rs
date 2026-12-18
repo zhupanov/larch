@@ -157,7 +157,19 @@ pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
     if run.protocol()? != 2 {
         return Err("stop-jobs is protocol 2's: under protocol 1 no job is stopped".to_owned());
     }
-    let names = args.step.as_ref().map_or_else(
+    Ok(Outcome::ok(stop_step_jobs(
+        &run,
+        &swept(&run, args.step.as_deref())?,
+    )?))
+}
+
+/// The step directories `stop-jobs` stops jobs under: `step`'s, or with no
+/// step every step directory of the run, by name.
+///
+/// # Errors
+/// Refuses an unsafe step name.
+pub(super) fn swept(run: &Run, step: Option<&str>) -> Result<Vec<(String, PathBuf)>, String> {
+    let names = step.map_or_else(
         || {
             let mut names: Vec<String> = file_names(&run.dir.join("steps"))
                 .into_iter()
@@ -166,14 +178,14 @@ pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
             names.sort();
             names
         },
-        |step| vec![step.clone()],
+        |step| vec![step.to_owned()],
     );
     let mut dirs = Vec::new();
     for name in names {
         let dir = run.step_dir(&name)?;
         dirs.push((name, dir));
     }
-    Ok(Outcome::ok(stop_step_jobs(&run, &dirs)?))
+    Ok(dirs)
 }
 
 /// Stop the jobs left running in each step directory, side by side: print
@@ -194,14 +206,28 @@ pub(super) fn stop_step_jobs(
     )
     .map_err(|error| error.to_string())?;
     let grace = Duration::from_secs_f64(grace);
+    stop_step_jobs_with(run, steps, |dir| {
+        stop_jobs_under(dir, grace, "implement-epic", STOP_REASON)
+    })
+}
+
+/// [`stop_step_jobs`] with `stop` stopping the jobs of one step directory,
+/// so a test can play a job that outlives its KILL.
+///
+/// # Errors
+/// Names a log that could not be written.
+pub(super) fn stop_step_jobs_with(
+    run: &Run,
+    steps: &[(String, PathBuf)],
+    stop: impl Fn(&Path) -> Vec<(String, JobStop)> + Sync,
+) -> Result<Vec<String>, String> {
+    let stop = &stop;
     // Every step's stop is started before any is waited on, so the whole
     // sweep waits one grace, however many steps it stops.
     let outcomes: Vec<Vec<(String, JobStop)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = steps
             .iter()
-            .map(|(_, dir)| {
-                scope.spawn(move || stop_jobs_under(dir, grace, "implement-epic", STOP_REASON))
-            })
+            .map(|(_, dir)| scope.spawn(move || stop(dir)))
             .collect();
         let mut outcomes = Vec::new();
         for handle in handles {

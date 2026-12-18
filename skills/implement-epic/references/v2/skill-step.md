@@ -18,6 +18,8 @@ The skill's own agents run one level below you and start none. You alone may end
 
 ## Files
 
+Your first act, before you run or resume the skill, is to write `{{step_dir}}/called` with a heredoc, holding `{{description}}`. Until it is there, an early end sends the step back to `todo` and a new first agent starts the skill.
+
 Keep these in {{step_dir}}:
 
 - `targets`: the number of targets, once the skill has its plan (the tripwire's denominator);
