@@ -717,9 +717,28 @@ mod lifts_landing_tests {
         }
     }
 
-    /// A skill step's PRs never land through `land` under protocol 2 (its
-    /// heads are PR states, and the skill it ran merges them), so `may_lift`'s
-    /// own test covers it; a chore and a person step never lift.
+    /// A skill step's PR, its head a PR state under protocol 2, is never
+    /// lifted, even with a section.
+    #[test]
+    fn a_skill_step_s_pr_never_lifts() {
+        for kind in KINDS {
+            let lifting = Lifting::new(kind, StepKind::Issue, By::Section);
+            let mut table = lifting.world.run.table().expect("table");
+            let step = table.get_mut("s1").expect("s1");
+            step.kind = StepKind::Skill;
+            step.head = vec!["open".to_owned()];
+            lifting.world.run.save_table(&table).expect("table");
+            let lines = lifting.land();
+            assert!(!lifting.lifted(), "{kind:?}: {lines:?}");
+            assert_ne!(last(&lines), "merged s1", "{kind:?}");
+            assert!(
+                !lifting.log().contains("lift none"),
+                "no lift is considered"
+            );
+        }
+    }
+
+    /// A chore and a person step never lift.
     #[test]
     fn chore_and_person_steps_never_lift_a_reformat_step_does() {
         for kind in KINDS {
