@@ -24,8 +24,9 @@ use larch_core::implement_epic::{
         AfterRebase, BringUp, Checked, KeptSquash, Outcome as Landing, SETTLE_POLL_SECONDS, Settle,
         Ticket, after_rebase, ahead, bring_up, check_given, kept_commit_merged,
         kept_commit_methods, kept_commit_project, kept_commit_squash, kept_commit_squash_step,
-        lift_log_note, lock_line, lock_name, lock_pid, may_lift, merge_methods, printed_lift_lines,
-        same_change, settle, ticket_holder, ticket_line, tickets_name, wants_approvals,
+        landing_project, lift_log_note, lock_line, lock_name, lock_pid, may_lift, merge_methods,
+        printed_lift_lines, same_change, settle, ticket_holder, ticket_line, tickets_name,
+        wants_approvals,
     },
     lift::{self, left, lift_settings},
     ops::{Op, write_heads},
@@ -1682,6 +1683,14 @@ pub async fn land_given(
             Landing::Blocked(format!("merge_after {}", unmet.join(","))).line(name),
         ]);
     }
+    // Protocol 2 locks the project of the PRs not yet merged (#9407): a step
+    // migrated from version 58 may hold PRs of two projects. Refused here,
+    // before anything is locked or logged.
+    let project = if table.protocol == 2 {
+        Some(open_project(forge, &step.mr).await?)
+    } else {
+        None
+    };
     let waiter = if given_any {
         Waiter::Owner
     } else if step.kind == StepKind::Reformat {
@@ -1716,10 +1725,32 @@ pub async fn land_given(
                 pre.insert(pr.clone(), (head.clone(), read));
             }
         }
-        land_locked(forge, pace, run, workspace, &row, step, &line, waiter, pre).await
+        let request = (line.as_str(), waiter, project);
+        land_locked(forge, pace, run, workspace, &row, step, request, pre).await
     };
     unlock(&step_lock, &line);
     result
+}
+
+/// The project whose lock a protocol-2 landing of `prs` takes:
+/// [`landing_project`]. The PRs' states are read only when they span more
+/// than one project.
+///
+/// # Errors
+/// A forge read that fails, or [`landing_project`]'s refusal.
+pub(super) async fn open_project(forge: &dyn RunForge, prs: &[String]) -> Result<String, String> {
+    if let Ok(project) = landing_project(prs, &vec![false; prs.len()]) {
+        return Ok(project);
+    }
+    let mut merged = Vec::with_capacity(prs.len());
+    for pr in prs {
+        let change = forge
+            .read_change(pr)
+            .await
+            .map_err(|error| error.to_string())?;
+        merged.push(change.state == ChangeState::Merged);
+    }
+    landing_project(prs, &merged)
 }
 
 /// The `reviewed` gate on the step's PRs and heads, with a fetch: `None`
@@ -1744,13 +1775,13 @@ async fn land_locked(
     workspace: &dyn Workspace,
     row: &Step,
     step: Step,
-    line: &str,
-    waiter: Waiter,
+    (line, waiter, project): (&str, Waiter, Option<String>),
     pre: BTreeMap<String, (String, Authorized)>,
 ) -> Result<Vec<String>, String> {
     let settings = Run::settings()?;
-    let first = step.mr.first().cloned().ok_or("the step has no PR")?;
-    let project = project_of(&first).unwrap_or_default().to_owned();
+    // Protocol 1 locks the first PR's project, as version 58 does.
+    let first = step.mr.first().ok_or("the step has no PR")?;
+    let project = project.unwrap_or_else(|| project_of(first).unwrap_or_default().to_owned());
     let repo = forge
         .settings(&project)
         .await

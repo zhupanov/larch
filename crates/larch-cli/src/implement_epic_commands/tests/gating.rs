@@ -876,9 +876,14 @@ mod gating_tests {
             );
             assert!(owner_lands(&world, &[&pr], &[]).is_err(), "no heads");
             assert!(owner_lands(&world, &[&pr], &["abc"]).is_err(), "short head");
+            let other = format!("{}{}4", names(kind).app, names(kind).change);
+            world.forge.add_project(names(kind).app);
+            world.forge.add_change(&other, "other", HEAD);
+            let refused = owner_lands(&world, &[&pr, &other], &[HEAD, HEAD])
+                .expect_err("two projects not yet merged");
             assert!(
-                owner_lands(&world, &[&pr, "other/repo#4"], &[HEAD, HEAD]).is_err(),
-                "two projects"
+                refused.ends_with("are not all PRs of one project"),
+                "{refused}"
             );
             let mut table = world.run.table().expect("table");
             let row = table.get_mut("s1").expect("s1");
@@ -898,6 +903,65 @@ mod gating_tests {
                     .join("landing.lock")
                     .exists(),
                 "nothing locked"
+            );
+        }
+    }
+
+    /// A step migrated from version 58 whose PRs are in two projects, the
+    /// first merged (#9407): its owner gives both, the landing locks the open
+    /// PR's project, skips the merged PR and merges the open one.
+    #[test]
+    fn a_migrated_step_lands_its_open_pr_of_two_projects() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let (world, pr) = owners(kind, StepState::Review, &[]);
+            let names = names(kind);
+            let merged = format!("{}{}6", names.app, names.change);
+            world.forge.add_project(names.app);
+            world.forge.add_change(&merged, "earlier", TIP);
+            {
+                let mut state = world.forge.state();
+                let change = state.changes.get_mut(&merged).expect("merged");
+                change.state = ChangeState::Merged;
+                change.merge_commit = Some(MERGE.to_owned());
+                drop(state);
+            }
+            let mut table = world.run.table().expect("table");
+            let row = table.get_mut("s1").expect("s1");
+            row.mr = vec![merged.clone(), pr.clone()];
+            row.head = vec![TIP.to_owned(), HEAD.to_owned()];
+            world.run.save_table(&table).expect("table");
+            super::super::reviewed_at(
+                &world.run.step_dir("s1").expect("dir"),
+                &format!("{TIP},{HEAD}"),
+            );
+            let lines = owner_lands(&world, &[&merged, &pr], &[TIP, HEAD]).expect("land");
+            assert_eq!(
+                lines.last().map(String::as_str),
+                Some("merged s1"),
+                "{kind:?} {lines:?}"
+            );
+            assert!(
+                lines.contains(&format!("head {merged} {TIP} {MERGE}")),
+                "{kind:?} {lines:?}"
+            );
+            let state = world.forge.state();
+            assert_eq!(state.changes[&pr].state, ChangeState::Merged, "{kind:?}");
+            assert!(
+                !state
+                    .calls
+                    .iter()
+                    .any(|call| call.starts_with("merge ") && call.contains(&merged)),
+                "{kind:?} {:?}",
+                state.calls
+            );
+            drop(state);
+            let log = std::fs::read_to_string(world.run.dir.join("steps/s1/log.md")).expect("log");
+            let lib = names.lib;
+            assert!(
+                log.contains(&format!(
+                    " note: landing: takes the lock of {lib} as owner, asked "
+                )),
+                "{kind:?}\n{log}"
             );
         }
     }

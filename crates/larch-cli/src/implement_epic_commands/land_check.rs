@@ -10,7 +10,7 @@
 use super::{
     Run,
     binding::Pace,
-    landing::{settle_change, settled_mergeability},
+    landing::{self, settle_change, settled_mergeability},
     reviewing,
 };
 use larch_core::implement_epic::{
@@ -125,8 +125,8 @@ impl<'a> Checker<'a> {
         } else {
             reviewed(forge, run, step).await
         };
-        let first = step.mr.first().ok_or("the step has no PR")?;
-        let project = project_of(first).unwrap_or_default().to_owned();
+        // The project the landing locks: its PRs not yet merged (#9407).
+        let project = landing::open_project(forge, &step.mr).await?;
         let repo = forge
             .settings(&project)
             .await
