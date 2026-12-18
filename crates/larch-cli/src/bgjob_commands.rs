@@ -27,13 +27,14 @@ use larch_core::{
     bgjob_dir, check_monitor_liveness, checked_dir, child_identity_policy, child_liveness,
     clear_completion_residue, collect_process_group_members_checked, confirm_process_group_absent,
     daemon_liveness, daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under,
-    epoch_now, finish_completion_transaction, iter_entries, log_paths, log_tail_bytes, merge_rows,
-    ordered_rows, orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
-    parse_single_kv_row, phase_barrier, prepare_completion_transaction, private_atomic_write,
-    read_confined_regular_tail, read_confined_result_env, read_entry, read_for,
-    read_merge_result_env, read_process_identity, refresh_wait_lease, registry_path, render_rows,
-    resolve_run_id, result_env_path, result_rows, startup_ack_timeout_s, startup_env_path,
-    startup_in_progress, startup_rows, terminate_validated_process_group_with_grace,
+    epoch_now, finish_completion_transaction, iter_entries, iter_entries_at, log_paths,
+    log_tail_bytes, merge_rows, ordered_rows, orphan_diagnostic, owner_grace_s,
+    owner_pid_candidate, parse_daemon_status, parse_single_kv_row, phase_barrier,
+    prepare_completion_transaction, private_atomic_write, read_confined_regular_tail,
+    read_confined_result_env, read_entry, read_for_at, read_merge_result_env,
+    read_process_identity, refresh_wait_lease, registry_path, render_rows, resolve_run_id,
+    result_env_path, result_rows, startup_ack_timeout_s, startup_env_path, startup_in_progress,
+    startup_rows, terminate_validated_process_group_with_grace,
     terminate_validated_process_group_with_policy, unlink_entry, validate_merge_result_env,
     validate_run_id, validate_slug, validate_terminal_stdout_key, validate_timing_overrides,
     wait_lease_is_fresh_at, worker_status_path, write_entry, write_entry_at,
@@ -208,6 +209,12 @@ pub fn wait(arguments: &[OsString]) -> ExitCode {
 
 /// One `bgjob wait` as it prints: its stdout and its exit code.
 pub fn wait_output(arguments: &[OsString]) -> (String, u8) {
+    wait_output_at(arguments, None)
+}
+
+/// [`wait_output`] reading the job's registry row under `registry_root`,
+/// or under the configured root when it is `None`.
+pub fn wait_output_at(arguments: &[OsString], registry_root: Option<&Path>) -> (String, u8) {
     let failed = |detail: &str| (format!("BGJOB_ERROR={detail}\n"), 2);
     let parsed = match parse_wait(arguments) {
         Ok(parsed) => parsed,
@@ -216,7 +223,7 @@ pub fn wait_output(arguments: &[OsString]) -> (String, u8) {
     if parsed.max_wait_s > BGJOB_WAIT_MAX_CHUNK_S {
         return failed(&format!("max-wait-too-large MAX={BGJOB_WAIT_MAX_CHUNK_S}"));
     }
-    match wait_once(&parsed) {
+    match wait_once(&parsed, registry_root) {
         Ok(output) => (output, 0),
         Err(message) => failed(&message),
     }
@@ -1728,7 +1735,7 @@ fn append_teardown_diagnostic(spec: &JobSpec, context: &str, reason: &str) {
 // Foreground wait
 // ---------------------------------------------------------------------------
 
-fn wait_once(parsed: &WaitArguments) -> Result<String, String> {
+fn wait_once(parsed: &WaitArguments, registry_root: Option<&Path>) -> Result<String, String> {
     let step = validate_slug(&parsed.step, "step").map_err(|error| one_line(&error))?;
     let run_id = match parsed.run_id.as_str() {
         "" => None,
@@ -1751,8 +1758,8 @@ fn wait_once(parsed: &WaitArguments) -> Result<String, String> {
         if let Some(rows) = read_completed_result(&tmpdir, &result_path, &step) {
             return Ok(done_rows(&rows));
         }
-        let (registry, entry) =
-            read_for(&tmpdir, &step, run_id.as_deref()).map_err(|error| one_line(&error))?;
+        let (registry, entry) = read_for_at(&tmpdir, &step, run_id.as_deref(), registry_root)
+            .map_err(|error| one_line(&error))?;
         let Some(entry) = entry else {
             // `None` means the daemon published its registry row while the
             // startup marker was being watched, so re-read it next iteration.
@@ -1980,7 +1987,8 @@ pub enum JobStop {
 
 /// Stop every registered job whose tmpdir is `tmpdir` and whose child still
 /// runs, by its registry entry alone, never by a name or a pattern: TERM to
-/// the job's process group, KILL to what is left of it `grace` later.
+/// the job's process group, KILL to what is left of it `grace` later. The
+/// entries are read under `registry_root`.
 ///
 /// The jobs are stopped side by side, so the whole stop waits at most
 /// `grace` plus the group-absence check, however many jobs there are. A
@@ -1989,13 +1997,14 @@ pub enum JobStop {
 #[must_use]
 pub fn stop_jobs_under(
     tmpdir: &Path,
+    registry_root: &Path,
     grace: Duration,
     caller: &str,
     reason: &str,
 ) -> Vec<(String, JobStop)> {
     let target = fs::canonicalize(tmpdir).unwrap_or_else(|_| tmpdir.to_path_buf());
     let host = SystemProcessIdentityHost::new();
-    let running: Vec<RegistryEntry> = iter_entries()
+    let running: Vec<RegistryEntry> = iter_entries_at(registry_root)
         .into_iter()
         .filter_map(|(_, entry)| entry)
         .filter(|entry| {

@@ -10,8 +10,8 @@
 //! their registry entries alone.
 
 use super::{
-    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, file_names, read_file, steps,
-    write_atomic,
+    Outcome, RecordArgs, Run, StepOnlyArgs, StopJobsArgs, Verb, bindings, file_names, read_file,
+    steps, write_atomic,
 };
 use crate::bgjob_commands::{JobStop, stop_jobs_under};
 use larch_core::implement_epic::{
@@ -199,15 +199,17 @@ pub(super) fn stop_step_jobs(
     run: &Run,
     steps: &[(String, PathBuf)],
 ) -> Result<Vec<String>, String> {
-    let grace = larch_core::timing_override_or_default(
+    let grace = larch_core::parse_timing_override(
+        &bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default(),
         ENV_TEST_STOP_GRACE_S,
         STOP_GRACE_S,
         "implement-epic stop grace",
     )
     .map_err(|error| error.to_string())?;
     let grace = Duration::from_secs_f64(grace);
+    let registry = bindings::bgjob_registry_root();
     stop_step_jobs_with(run, steps, |dir| {
-        stop_jobs_under(dir, grace, "implement-epic", STOP_REASON)
+        stop_jobs_under(dir, &registry, grace, "implement-epic", STOP_REASON)
     })
 }
 

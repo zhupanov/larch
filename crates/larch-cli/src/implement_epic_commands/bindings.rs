@@ -41,8 +41,8 @@ pub fn set_test_var(name: &str, value: &str) {
 }
 
 /// An environment variable the transcript and binding rules read, and the
-/// lookup every `implement-epic` setting outside [`super::Run::settings`]
-/// goes through.
+/// lookup every `implement-epic` setting goes through, those of
+/// [`super::Run::settings`] included.
 #[must_use]
 pub fn env(name: &str) -> Option<String> {
     TEST_ENV
@@ -75,6 +75,13 @@ pub(super) fn from_process<T>(name: &str, read: impl FnOnce() -> Option<T>) -> O
         return None;
     }
     read()
+}
+
+/// The bgjob registry root, as bgjob finds it, from [`env_os`]: a test
+/// thread's `LARCH_BGJOB_REGISTRY_ROOT` or `HOME`, else the process's.
+#[must_use]
+pub fn bgjob_registry_root() -> PathBuf {
+    larch_core::registry_root_path(env_os(larch_core::ENV_BGJOB_REGISTRY_ROOT), env_os("HOME"))
 }
 
 /// larch's `implement-epic` state directory on this machine:
