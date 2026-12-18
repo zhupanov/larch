@@ -98,7 +98,7 @@ pub(super) fn newest_carry(run: &Run, step: &str, pr: &str) -> Option<(Carry, Pa
 /// bound to `pr` at the head its held step is agreed at.
 ///
 /// The row's why gains ` (lift <PR> at <head>)`, and, after a carry record
-/// that says `not carried`, why the operator is asked again. Under the
+/// to `<head>` that says `not carried`, why the operator is asked again. Under the
 /// loop's ledger lock, taken before the ref is given, the row is written,
 /// then the binding in `<run>/bound` and the loop's `bound.tsv`; a retried
 /// add writes only what is missing.
@@ -120,6 +120,7 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
     let mut why = format!("{}{}", one_line(&args.why), lift_suffix(pr, &head));
     if let Some((carry, file)) = newest_carry(run, &step, pr)
         && carry.not_carried.is_some()
+        && carry.to == head
     {
         why.push_str(&not_carried_suffix(&carry, &file.display().to_string()));
     }

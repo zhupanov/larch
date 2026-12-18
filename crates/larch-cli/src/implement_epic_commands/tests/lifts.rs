@@ -175,6 +175,33 @@ mod lifts_tests {
         }
     }
 
+    /// A `not carried` record names why only a question at its own `to`:
+    /// one that ended at another head adds nothing to the why.
+    #[test]
+    fn a_carry_record_for_another_head_adds_no_reason() {
+        for kind in KINDS {
+            let (_looped, run) = running(kind);
+            let five = pr(kind, 5);
+            let dir = run.join("steps/s1");
+            fs::create_dir_all(&dir).expect("step");
+            fs::write(
+                dir.join("carry-1.txt"),
+                format!(
+                    "carry {five} {} {}: not carried: the PR's own commits changed\n",
+                    head('c'),
+                    head('b')
+                ),
+            )
+            .expect("record");
+            assert_eq!(
+                lines(add(&run, "-", "s1", "Lift it?", Some(&five))),
+                ["waiting q1 added"]
+            );
+            let why = bound_why(kind, &head('a'));
+            assert!(file(&run.join("waiting.tsv")).ends_with(&format!("\t{why}\n")));
+        }
+    }
+
     /// Acceptance 1: a run with no loop binds nothing.
     #[test]
     fn an_add_with_no_loop_binds_nothing() {
