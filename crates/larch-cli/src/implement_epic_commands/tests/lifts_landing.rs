@@ -5,7 +5,7 @@
 //! reformat step that does, moved heads, GitLab's cap, window and
 //! left-lifted end, GitHub's refusals, and protocol 1 lifting nothing.
 #[cfg(test)]
-mod lifts_landing_tests {
+pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
     use super::super::{World, block_on, check, names, reviewed_at};
     use crate::implement_epic_commands::{
         landing::{land, record_landing},
@@ -124,79 +124,8 @@ mod lifts_landing_tests {
         /// `main` owes one approval, all the PR still owes; on GitLab the
         /// project's rule `r` is the setting a lift lifts.
         fn owe(&self) {
-            let lib = self.lib();
-            let mut review = Review::new(ReviewKind::Approval, "notapproved");
-            let (tier, branch) = match self.kind {
-                ForgeKind::GitLab => {
-                    review.approvals_left = Some(1);
-                    (
-                        AccessTier::Maintain,
-                        FakeApprovalBranch::GitLab(GitLabBranch {
-                            branch: "main".to_owned(),
-                            keep: None,
-                            access: None,
-                            protected: Some(true),
-                            rules: Some(vec![ProjectRule {
-                                name: "r".to_owned(),
-                                kind: RuleKind::Regular,
-                                required: 1,
-                                branches: Vec::new(),
-                                all_protected: false,
-                                hidden_groups: false,
-                            }]),
-                            protections: Some(Vec::new()),
-                            codeowners: Some(false),
-                            approvals_before_merge: Some(0),
-                            merge_trains: Some(false),
-                        }),
-                    )
-                }
-                ForgeKind::GitHub => (
-                    AccessTier::Admin,
-                    FakeApprovalBranch::GitHub(GitHubBranch {
-                        branch: "main".to_owned(),
-                        keep: None,
-                        admin: None,
-                        protection: Some(Some(ClassicProtection {
-                            reviews: 1,
-                            ..ClassicProtection::default()
-                        })),
-                        rulesets: Some(Vec::new()),
-                        queue: Some(false),
-                        methods: Vec::new(),
-                    }),
-                ),
-            };
-            let mut state = self.world.forge.state();
-            state.owed.insert(self.pr.clone(), true);
-            state.changes.get_mut(&self.pr).expect("pr").mergeable =
-                Mergeability::ReviewRequired(review);
-            let tiers = state.tiers.entry(lib.to_owned()).or_default();
-            tiers.insert(run_account().login, tier);
-            tiers.insert("ann".to_owned(), AccessTier::Maintain);
-            tiers.insert("wes".to_owned(), AccessTier::Write);
-            state
-                .approval_branches
-                .insert(format!("{lib}:main"), branch);
-            if self.kind == ForgeKind::GitLab {
-                state.lift_projects.insert(
-                    lib.to_owned(),
-                    FakeLiftProject {
-                        host: "forge.test".to_owned(),
-                        id: 42,
-                        settings: vec![ApprovalSetting {
-                            name: "rule r".to_owned(),
-                            value: "1".to_owned(),
-                            lifted: "0".to_owned(),
-                            rest: "users=ann".to_owned(),
-                            branches: Vec::new(),
-                            mr_rule: false,
-                            satisfied: false,
-                        }],
-                        ..FakeLiftProject::default()
-                    },
-                );
-            }
+            owe_project(&self.world, self.kind, self.lib());
+            owe_pr(&self.world, &self.pr);
         }
 
         /// The issue's lift section, written by `ann` at `Maintain`.
@@ -449,6 +378,93 @@ mod lifts_landing_tests {
                 .expect("pr")
                 .url
         }
+    }
+
+    /// `project`'s `main` owes one approval: the run's account may lift it
+    /// (`Admin` on GitHub, `Maintain` on GitLab), `ann` is at `Maintain` and
+    /// `wes` at `Write`; on GitLab the project's rule `r` is the setting a
+    /// lift lifts.
+    pub(in crate::implement_epic_commands::tests) fn owe_project(
+        world: &World,
+        kind: ForgeKind,
+        project: &str,
+    ) {
+        let (tier, branch) = match kind {
+            ForgeKind::GitLab => (
+                AccessTier::Maintain,
+                FakeApprovalBranch::GitLab(GitLabBranch {
+                    branch: "main".to_owned(),
+                    keep: None,
+                    access: None,
+                    protected: Some(true),
+                    rules: Some(vec![ProjectRule {
+                        name: "r".to_owned(),
+                        kind: RuleKind::Regular,
+                        required: 1,
+                        branches: Vec::new(),
+                        all_protected: false,
+                        hidden_groups: false,
+                    }]),
+                    protections: Some(Vec::new()),
+                    codeowners: Some(false),
+                    approvals_before_merge: Some(0),
+                    merge_trains: Some(false),
+                }),
+            ),
+            ForgeKind::GitHub => (
+                AccessTier::Admin,
+                FakeApprovalBranch::GitHub(GitHubBranch {
+                    branch: "main".to_owned(),
+                    keep: None,
+                    admin: None,
+                    protection: Some(Some(ClassicProtection {
+                        reviews: 1,
+                        ..ClassicProtection::default()
+                    })),
+                    rulesets: Some(Vec::new()),
+                    queue: Some(false),
+                    methods: Vec::new(),
+                }),
+            ),
+        };
+        let mut state = world.forge.state();
+        let tiers = state.tiers.entry(project.to_owned()).or_default();
+        tiers.insert(run_account().login, tier);
+        tiers.insert("ann".to_owned(), AccessTier::Maintain);
+        tiers.insert("wes".to_owned(), AccessTier::Write);
+        state
+            .approval_branches
+            .insert(format!("{project}:main"), branch);
+        if kind == ForgeKind::GitLab {
+            state.lift_projects.insert(
+                project.to_owned(),
+                FakeLiftProject {
+                    host: "forge.test".to_owned(),
+                    id: 42,
+                    settings: vec![ApprovalSetting {
+                        name: "rule r".to_owned(),
+                        value: "1".to_owned(),
+                        lifted: "0".to_owned(),
+                        rest: "users=ann".to_owned(),
+                        branches: Vec::new(),
+                        mr_rule: false,
+                        satisfied: false,
+                    }],
+                    ..FakeLiftProject::default()
+                },
+            );
+        }
+    }
+
+    /// `pr` owes one approval, all it still owes.
+    pub(in crate::implement_epic_commands::tests) fn owe_pr(world: &World, pr: &str) {
+        let mut review = Review::new(ReviewKind::Approval, "notapproved");
+        if world.forge.kind() == ForgeKind::GitLab {
+            review.approvals_left = Some(1);
+        }
+        let mut state = world.forge.state();
+        state.owed.insert(pr.to_owned(), true);
+        state.changes.get_mut(pr).expect("pr").mergeable = Mergeability::ReviewRequired(review);
     }
 
     #[derive(Clone, Copy, Debug)]
