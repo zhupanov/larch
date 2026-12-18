@@ -8,6 +8,7 @@
 use super::{
     LoopGrantArgs, LoopHoldArgs, Outcome, Verb,
     binding::{Pace, is_gitlab},
+    checks::read_optional,
     ledger::{self, LEDGER},
     operator_answers::hold_ledger,
     write_atomic,
@@ -39,11 +40,7 @@ fn read(dir: &Path, name: &str) -> String {
 /// # Errors
 /// Names the file when it is there but can't be read.
 pub(super) fn read_ledger(path: &Path) -> Result<String, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
+    read_optional(path).map(Option::unwrap_or_default)
 }
 
 /// Whether the loop directory `dir` is protocol 2's, with its ledger.
