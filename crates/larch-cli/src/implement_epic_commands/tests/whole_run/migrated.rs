@@ -100,7 +100,7 @@ const OPEN: [(&str, u32, &str, &str, &str); 4] = [
 /// The live fixture loaded with its projects served: each open PR's branch
 /// a real commit, its short head in the epic's state that commit's, and
 /// every PR's history known.
-fn live_loaded(harness: &Harness, kind: ForgeKind) {
+pub fn live_loaded(harness: &Harness, kind: ForgeKind) {
     let n = super::super::names(kind);
     load_into(&harness.world, kind, &fixture_dir(kind, "live"));
     serve(harness, n.app);

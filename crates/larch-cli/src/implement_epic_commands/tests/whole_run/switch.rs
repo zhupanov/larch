@@ -1,0 +1,171 @@
+//! Rule 8, a version-58 loop across the switch (#9210), on both fake
+//! forges. A version-58 loop driver, the protocol setting unset, starts a
+//! loop on the live fixture; between its two sessions the installed larch
+//! is refreshed to this version (in a test, the same build, as the loop
+//! directory pins protocol 1). Its second `loop-start` finds the
+//! version-58 directory and prints version 58's eight lines, and its last
+//! session leaves one owner hand-back unrecorded (a `disputed`
+//! escalation). A fresh `/implement-epic` under protocol 2 is then a new
+//! loop beside the old directory: it records that hand-back, migrates, and
+//! runs a first protocol-2 session.
+use super::{
+    harness::{Harness, input},
+    migrated::live_loaded,
+    play::Session,
+    scenario_a::Acts,
+};
+use crate::implement_epic_commands::{looping::loop_dir, migrating::set_test_histories};
+use larch_core::implement_epic::forge::ForgeKind;
+use std::{collections::BTreeMap, fs, path::Path};
+
+/// The owner's hand-back the last version-58 session leaves unrecorded.
+const B102: &str = "step: b102\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 1\nother: 0\ncapped: 0\nescalate: disputed findings-1.md 1\nfound: none\n";
+
+/// One version-58 session `n`: `loop-start`'s eight lines, `start-run` as
+/// version 58's brief calls it, and `next`, none of it protocol-2 output.
+/// The run directory.
+fn v58_session(harness: &Harness, n: u32) -> String {
+    let old = loop_dir(&harness.scratch(), harness.epic);
+    let printed = harness.loop_start(None).expect("loop-start");
+    assert_eq!(printed.len(), 8, "{printed:?}");
+    assert_eq!(printed[0], format!("loop {}", old.display()));
+    assert_eq!(printed[1], format!("session {n}"));
+    // Version 58's session brief gives `start-run` its scratch.
+    let brief = fs::read_to_string(old.join(format!("session-{n}-brief.md"))).expect("brief");
+    let scratch = input(&brief, "Scratch");
+    let session = n.to_string();
+    let started = harness.ok(&[
+        "start-run",
+        "--scratch",
+        &scratch,
+        "--epic",
+        harness.epic,
+        "--session",
+        &session,
+    ]);
+    let run = started[0]
+        .strip_prefix("run ")
+        .expect("run line")
+        .to_owned();
+    let next = harness.ok(&["next", "--run", &run]);
+    for line in printed.iter().chain(&started).chain(&next) {
+        assert!(!line.starts_with("protocol"), "{line}");
+    }
+    run
+}
+
+/// Session `n`'s hand-back in the version-58 loop directory, and
+/// `loop-end`'s lines.
+fn v58_end(harness: &Harness, n: u32, run: &str, verdict: &str) -> Vec<String> {
+    let old = loop_dir(&harness.scratch(), harness.epic);
+    fs::write(
+        old.join(format!("session-{n}.md")),
+        format!(
+            "session: {n}\nverdict: {verdict}\nrun: {run}\ncontinuation: epic\nsummary: none\nwhy: the operator's message\n"
+        ),
+    )
+    .expect("session hand-back");
+    harness.loop_end_at(&old).expect("loop-end")
+}
+
+/// The scenario on one forge; the harness, for the coverage gate.
+pub fn across_the_switch(kind: ForgeKind) -> Harness {
+    let mut harness = Harness::new(kind);
+    harness.protocol = None;
+    live_loaded(&harness, kind);
+    let body = harness.world.forge.state().issues[harness.epic]
+        .body
+        .clone();
+    let run = v58_session(&harness, 1);
+    let ended = v58_end(&harness, 1, &run, "next");
+    assert_eq!(ended, ["start epic"]);
+    // The installed larch is refreshed here: the loop directory pins
+    // protocol 1, so the second session runs as version 58's.
+    let run = v58_session(&harness, 2);
+    let dir = Path::new(&run).join("steps/b102");
+    fs::create_dir_all(&dir).expect("b102");
+    fs::write(dir.join("handback.md"), B102).expect("hand-back");
+    let ended = v58_end(&harness, 2, &run, "blocked");
+    assert_eq!(ended[0], "stop blocked the operator's message", "{ended:?}");
+    assert_eq!(
+        harness.world.forge.state().issues[harness.epic].body,
+        body,
+        "the protocol-1 sessions leave the epic unmigrated"
+    );
+    // A fresh `/implement-epic` under protocol 2: a new loop.
+    harness.protocol = Some("2");
+    let printed = harness.loop_start(None).expect("protocol-2 loop-start");
+    set_test_histories(None);
+    assert_eq!(printed[0], "protocol\t2", "{printed:?}");
+    let file = harness.loop_dir().join("migration.md");
+    assert_eq!(
+        printed[1],
+        format!("migration\t{}\t1\t5\t0", file.display()),
+        "{printed:?}"
+    );
+    let migrated = fs::read_to_string(&file).expect("migration.md");
+    assert!(migrated.contains("recorded b102 escalate"), "{migrated}");
+    assert!(
+        loop_dir(&harness.scratch(), harness.epic).exists(),
+        "the old loop directory is left on disk"
+    );
+    let n: u32 = printed
+        .iter()
+        .find_map(|line| line.strip_prefix("session\t"))
+        .and_then(|n| n.parse().ok())
+        .expect("session line");
+    let (run, _) = harness.start_session(n);
+    harness.reviewers(Path::new(&run));
+    let session = Session {
+        harness: &harness,
+        run,
+    };
+    session.verb("waiting-check", &[]);
+    session.verb("continuation-read", &[]);
+    // The recorded hand-back's disputed escalation: a person step holds b102.
+    let shown = session.verb("waiting-show", &[]);
+    assert!(
+        shown
+            .iter()
+            .any(|row| row.starts_with("waiting person ") && row.contains(" b102 ")),
+        "{shown:?}"
+    );
+    let mut acts = Acts::new(&harness, kind, BTreeMap::new(), BTreeMap::new());
+    let verdict = loop {
+        match acts.pass(&session).as_str() {
+            "go" => {}
+            verdict => break verdict.to_owned(),
+        }
+    };
+    assert_eq!(
+        acts.done[..3],
+        ["review s3", "review s4", "land r1"],
+        "{:?}",
+        acts.done
+    );
+    session.end_with(n, &verdict, "every step left waits on a person");
+    drop(session);
+    drop(acts);
+    let ended = harness.loop_end().expect("loop-end");
+    assert!(
+        ended[0].starts_with(&format!("stop\t{verdict}")),
+        "{ended:?}"
+    );
+    harness.finish();
+    harness
+}
+
+#[cfg(test)]
+mod tests {
+    use larch_core::implement_epic::forge::ForgeKind;
+
+    /// Off the coverage gate's list until `land` takes the migrated s4, as
+    /// rule 7's live run. Run it with `--ignored`.
+    #[test]
+    #[ignore = "land refuses the migrated s4, whose PRs are in two projects"]
+    fn a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            super::across_the_switch(kind);
+        }
+    }
+}

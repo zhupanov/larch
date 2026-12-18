@@ -361,8 +361,13 @@ impl Harness {
 
     /// `loop-end`.
     pub fn loop_end(&self) -> Result<Vec<String>, String> {
+        self.loop_end_at(&self.loop_dir())
+    }
+
+    /// `loop-end` on the loop directory `dir` (a version-58 loop's).
+    pub fn loop_end_at(&self, dir: &Path) -> Result<Vec<String>, String> {
         self.record("loop-end");
-        end_loop(&self.loop_dir(), &|name| self.lookup(name), &Pace::fake(0))
+        end_loop(dir, &|name| self.lookup(name), &Pace::fake(0))
     }
 
     /// `reviewers --run <run>`, run as the verb runs with the fake panel's

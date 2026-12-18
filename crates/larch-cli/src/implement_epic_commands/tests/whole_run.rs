@@ -44,3 +44,5 @@ mod scenario_g;
 mod scenario_h;
 #[cfg(test)]
 mod served;
+#[cfg(test)]
+mod switch;
