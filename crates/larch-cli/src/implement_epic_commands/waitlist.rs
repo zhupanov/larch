@@ -105,6 +105,18 @@ pub fn add_row(
     Ok(added)
 }
 
+/// The run's table, once every step `holds` names is in it.
+///
+/// # Errors
+/// `waiting-add refused: no step <step>` for the first that is not.
+pub(super) fn held_table(run: &Run, holds: &[String]) -> Result<StateTable, String> {
+    let table = run.table()?;
+    if let Some(step) = holds.iter().find(|step| table.get(step).is_none()) {
+        return Err(format!("waiting-add refused: no step {step}"));
+    }
+    Ok(table)
+}
+
 /// `waiting-add` under protocol 2: an author's ref is its PR, every held
 /// step is in the table, and the line says what the add did.
 ///
@@ -115,10 +127,7 @@ pub fn waiting_add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs) -> Verb 
     if kind == WaitingKind::Author {
         super::steps::check_author(run, &args.reference, &holds)?;
     }
-    let table = run.table()?;
-    if let Some(step) = holds.iter().find(|step| table.get(step).is_none()) {
-        return Err(format!("waiting-add refused: no step {step}"));
-    }
+    held_table(run, &holds)?;
     let reference = if kind == WaitingKind::Question && args.reference == "-" {
         ""
     } else {

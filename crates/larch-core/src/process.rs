@@ -246,6 +246,10 @@ pub enum GitCliOperation {
     Version,
     /// `git merge-file` for `implement-epic rows` (#9194).
     MergeFile,
+    /// `git range-diff` for `implement-epic lift-carry` (#9202).
+    RangeDiff,
+    /// `git merge-tree --write-tree` for `implement-epic lift-carry` (#9202).
+    MergeTree,
 }
 
 impl GitCliOperation {
@@ -281,6 +285,8 @@ impl GitCliOperation {
             Self::SubmoduleUpdate => "submodule",
             Self::Version => "--version",
             Self::MergeFile => "merge-file",
+            Self::RangeDiff => "range-diff",
+            Self::MergeTree => "merge-tree",
         }
     }
 

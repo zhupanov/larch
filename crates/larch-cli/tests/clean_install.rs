@@ -1836,6 +1836,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "merge-target",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-lift-carry",
+        "implement-epic",
+        "lift-carry",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-migrate",
         "implement-epic",
         "migrate",

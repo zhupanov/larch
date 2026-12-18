@@ -84,6 +84,7 @@ pub mod identity;
 pub mod landing;
 pub mod ledger;
 pub mod lift;
+pub mod lift_carry;
 pub mod limit;
 pub mod looping;
 pub mod migrate;

@@ -227,6 +227,7 @@ mod dry_run_tests {
             reference: "p1".to_owned(),
             holds: "-".to_owned(),
             why: "sign the release".to_owned(),
+            lift: None,
         }));
     }
 
@@ -581,6 +582,7 @@ mod dry_run_tests {
             reference: String::new(),
             holds: "s4".to_owned(),
             why: "Which API?".to_owned(),
+            lift: None,
         }));
         checkpoint_and_hand_back(fixture, "blocked", loop_dir, 2);
         let asked = conclude(loop_dir).expect("ask");
@@ -593,10 +595,10 @@ mod dry_run_tests {
         );
         let reference = asked[1].split(' ').nth(1).expect("ref").to_owned();
         assert_eq!(
-            record_answer(loop_dir, &reference, "Use v2.", &Pace::fake(0)).expect("answer"),
+            record_answer(loop_dir, &reference, "Use v2.", None, &Pace::fake(0)).expect("answer"),
             [format!("answered {reference}")]
         );
-        assert!(record_answer(loop_dir, "q99", "x", &Pace::fake(0)).is_err());
+        assert!(record_answer(loop_dir, "q99", "x", None, &Pace::fake(0)).is_err());
         let third = prepare(
             loop_dir,
             n.epic,

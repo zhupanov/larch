@@ -82,6 +82,7 @@ mod tables_v2_tests {
             reference: reference.to_owned(),
             holds: holds.to_owned(),
             why: "its author merges".to_owned(),
+            lift: None,
         })
     }
 

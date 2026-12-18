@@ -1887,7 +1887,13 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
         .filter(|kind| protocol == 2 || *kind != WaitingKind::Author)
         .ok_or_else(|| format!("unknown kind `{}`", args.kind))?;
     if protocol == 2 {
+        if let Some(pr) = &args.lift {
+            return super::lifting::add(&run, kind, args, pr, &Pace::real());
+        }
         return super::waitlist::waiting_add(&run, kind, args);
+    }
+    if args.lift.is_some() {
+        return Err("--lift binds a question to a PR, which only protocol 2 does".to_owned());
     }
     let mut rows = run.waiting()?;
     let added = waiting::add(
@@ -1937,7 +1943,16 @@ pub(super) fn check_author(run: &Run, reference: &str, holds: &[String]) -> Resu
 pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     let run = Run::open(&args.run)?;
     if run.protocol()? == 2 {
+        if let Some(pr) = &args.lift {
+            if args.answer.is_some() {
+                return Err("--answer: a lift settles on the operator's recorded words".to_owned());
+            }
+            return super::lifting::settle(&run, &args.reference, pr, &Pace::real());
+        }
         return settle_two(&run, &args.reference, args.answer.as_deref(), &Pace::real());
+    }
+    if args.lift.is_some() {
+        return Err("--lift settles a lift question, which only protocol 2 asks".to_owned());
     }
     let mut rows = run.waiting()?;
     let answer = args.answer.as_deref().unwrap_or("-");
