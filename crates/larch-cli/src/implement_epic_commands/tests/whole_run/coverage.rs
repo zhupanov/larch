@@ -9,7 +9,12 @@ use super::{
     review_calls::review_calls,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
-use std::{collections::BTreeSet, fs};
+use std::{
+    collections::BTreeSet,
+    fs,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 /// A scenario: its name and its script on one forge.
 type Scenario = (&'static str, fn(ForgeKind) -> Harness);
@@ -75,13 +80,32 @@ fn named() -> BTreeSet<String> {
     verbs
 }
 
-/// The verbs `scenarios` call, each run on the fake GitHub forge.
-fn called(scenarios: &[Scenario]) -> BTreeSet<String> {
-    let mut verbs = BTreeSet::new();
-    for (_, scenario) in scenarios {
-        verbs.extend(scenario(ForgeKind::GitHub).verbs());
-    }
-    verbs
+/// The longest one run of every scenario on one forge may take. The suite
+/// runs each scenario three times (once per forge, once here), so even run
+/// one after another it stays under acceptance 5's five minutes.
+const ONE_RUN_BUDGET: Duration = Duration::from_secs(100);
+
+/// One run of `SCENARIOS` on the fake GitHub forge, shared by both gate
+/// tests, so a new scenario adds one run, not one per test or per removal:
+/// the verbs each scenario calls, in its order, and the run's wall time.
+fn one_run() -> &'static (Vec<BTreeSet<String>>, Duration) {
+    static RUN: OnceLock<(Vec<BTreeSet<String>>, Duration)> = OnceLock::new();
+    RUN.get_or_init(|| {
+        let started = Instant::now();
+        let per = SCENARIOS
+            .iter()
+            .map(|(_, scenario)| scenario(ForgeKind::GitHub).verbs().into_iter().collect())
+            .collect();
+        (per, started.elapsed())
+    })
+}
+
+/// The verbs the scenarios at `indices` call.
+fn called(indices: impl Iterator<Item = usize>) -> BTreeSet<String> {
+    let (per, _) = one_run();
+    indices
+        .flat_map(|index| per[index].iter().cloned())
+        .collect()
 }
 
 /// The gate: every named verb called, but for those still `pending`, and
@@ -115,21 +139,27 @@ fn gate(
 fn every_verb_a_v2_brief_names_is_called_by_a_scenario() {
     let named = named();
     assert!(named.len() > 50, "{named:?}");
-    assert_eq!(gate(&named, &called(SCENARIOS), NOT_YET_CALLED), Ok(()));
+    let (_, took) = one_run();
+    assert!(
+        *took < ONE_RUN_BUDGET,
+        "one run of every scenario took {took:?}, over {ONE_RUN_BUDGET:?}"
+    );
+    assert_eq!(
+        gate(&named, &called(0..SCENARIOS.len()), NOT_YET_CALLED),
+        Ok(())
+    );
 }
 
 #[test]
 fn the_gate_fails_when_a_scenario_is_removed() {
     let named = named();
     for (index, (name, _)) in SCENARIOS.iter().enumerate() {
-        let mut fewer = SCENARIOS.to_vec();
-        fewer.remove(index);
-        let without = called(&fewer);
-        let only_here: Vec<String> = called(&SCENARIOS[index..=index])
-            .into_iter()
+        let without = called((0..SCENARIOS.len()).filter(|other| *other != index));
+        let only_here: Vec<&String> = one_run().0[index]
+            .iter()
             .filter(|verb| {
-                named.contains(verb)
-                    && !without.contains(verb)
+                named.contains(*verb)
+                    && !without.contains(*verb)
                     && !NOT_YET_CALLED.contains(&verb.as_str())
             })
             .collect();
