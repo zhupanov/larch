@@ -568,7 +568,9 @@ pub struct Session {
     pub key: String,
     /// The session's number, from its agent rows.
     pub number: Option<u32>,
-    /// `None` when the block is missing or unreadable.
+    /// `None` when the block is unreadable, or missing with no readable
+    /// costs comment. A session whose costs read and that logged nothing
+    /// has an empty timeline.
     pub timeline: Option<Vec<Entry>>,
     pub anomalies: Vec<Anomaly>,
     pub costs: Option<Costs>,
