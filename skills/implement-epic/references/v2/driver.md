@@ -85,8 +85,8 @@ On a bound lift question alone, add `--grant lift` or `--grant hold`: `--grant l
 
 ## 4. Messages
 
-- **A worker's notice.** A notice from an agent below the session agent, such as an owner's fixer, reaches you, not the agent that started it: Claude Code routes it to the session the operator started. An owner waits for its fixer on the file `fixer-<n>.md` with `await-file`, never on the notice, so the notice carries nothing the owner needs. Drop it, with no tool call.
-- **A skill step's report.** A report from a skill step's sub-agent whose parent agent ended goes to the session agent under way, verbatim, by SendMessage (`session <n>`).
+- **A fixer's notice.** The notice of an owner's fixer, described `<step> fix` or `<step> fix <n>`, reaches you, not the owner that started it: Claude Code routes it to the session the operator started. An owner waits for its fixer on the file `fixer-<n>.md` with `await-file`, never on the notice, so the notice carries nothing the owner needs. Drop it, and any other notice that carries no report, with no tool call.
+- **Any other sub-agent's report.** A report from any other agent below the session agent, such as a skill step's sub-agent whose parent agent ended, goes to the session agent under way, verbatim, by SendMessage (`session <n>`).
 - **The operator's words while a session runs.** A rule, a step to add, or an answer goes to the session agent under way, verbatim, by SendMessage (`session <n>`). Record an answer first with `loop-answer`: a question of the running session's run is accepted mid-session. Act on none of it yourself; the session agent writes each into the epic. An answer between two sessions is recorded alone, and the next start names it.
 - **A limit for the tripwire** (`raise to $40`). While a session runs, it goes to the session agent under way, which sets it with `tripwire --run <run> --set <dollars>`. After a `tripwire` stop, run the `raise` line's command with those dollars in place of `<dollars>`. Either way the limit holds for every later session of the loop, until another limit or `done`.
 
