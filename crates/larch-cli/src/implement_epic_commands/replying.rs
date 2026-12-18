@@ -38,6 +38,9 @@ const SWEEP_STOP_REASON: &str = "left running when the session ended";
 /// Why `stop-jobs --step`, run when the session gives up on an owner, stops
 /// a job.
 const GIVE_UP_STOP_REASON: &str = "left running by an owner the session gave up on";
+/// Why `record --reply` stops a job when the owner's reply is out of form
+/// and no fixer may still run: no hand-back came.
+const NO_HANDBACK_STOP_REASON: &str = "left running by an owner that returned with no hand-back";
 
 /// `record`, with protocol 2's `--reply` and `--check`.
 ///
@@ -139,7 +142,7 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
     lines.extend(stop_step_jobs(
         run,
         &[(step.to_owned(), dir.to_path_buf())],
-        HANDBACK_STOP_REASON,
+        NO_HANDBACK_STOP_REASON,
     )?);
     let _ = fs::remove_file(dir.join("deadline"));
     steps::log_anomaly(
