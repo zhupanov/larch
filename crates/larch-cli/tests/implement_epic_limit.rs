@@ -1,15 +1,20 @@
-//! The stderr of `loop-start` and `start-run` when they refuse `--limit`
-//! (#9393): `emit` prints `refused` once, before the reason.
+//! The stderr of `loop-start` and `start-run` when they refuse `--limit`,
+//! and of `migrate` when it refuses (#9393): `emit` prints `refused` once,
+//! before the reason.
 
 use assert_cmd::Command as AssertCommand;
 use tempfile::TempDir;
 
 const EPIC: &str = "a/app#1";
 
-/// Run `larch implement-epic <args>` in a sandbox with no git checkout; the
-/// exit code, stdout and stderr.
+/// Run `larch implement-epic <args>` in a new sandbox with no git checkout;
+/// the exit code, stdout and stderr.
 fn run(args: &[&str]) -> (Option<i32>, String, String) {
-    let sandbox = TempDir::new().expect("sandbox");
+    run_in(&TempDir::new().expect("sandbox"), args)
+}
+
+/// Run `larch implement-epic <args>` in `sandbox`, its scratch directory.
+fn run_in(sandbox: &TempDir, args: &[&str]) -> (Option<i32>, String, String) {
     let root = sandbox.path().display().to_string();
     let output = AssertCommand::cargo_bin("larch")
         .expect("larch binary")
@@ -63,6 +68,24 @@ fn start_run_refuses_a_limit_of_another_form_once() {
             Some(1),
             String::new(),
             "refused --limit is 2: want <n>/<since>\n".to_owned()
+        )
+    );
+}
+
+#[test]
+fn migrate_refuses_a_running_version_58_loop_once() {
+    let sandbox = TempDir::new().expect("sandbox");
+    let old = sandbox.path().join("implement-epic").join("loop-a-app-1");
+    std::fs::create_dir_all(&old).expect("old loop");
+    std::fs::write(old.join("epic"), format!("{EPIC}\n")).expect("epic");
+    // A session started and not handed back: the loop still runs.
+    std::fs::write(old.join("sessions"), "1\n").expect("sessions");
+    assert_eq!(
+        run_in(&sandbox, &["migrate"]),
+        (
+            Some(1),
+            String::new(),
+            format!("refused migration: the version-58 loop of {EPIC} is still running\n")
         )
     );
 }

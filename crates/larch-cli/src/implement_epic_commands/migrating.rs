@@ -152,16 +152,16 @@ pub fn migrate(args: &MigrateArgs) -> Verb {
 /// `migrate`'s.
 ///
 /// # Errors
-/// `refused migration: <why>`: as [`migrate_now`], or a lock that can't be
-/// had.
+/// `migration: <why>`, which `emit` prints after `refused`: as
+/// [`migrate_now`], or a lock that can't be had.
 pub fn run_migration(
     pace: &Pace,
     locks: &EpicLocks,
     request: &Request<'_>,
 ) -> Result<Migrated, String> {
     let line = write_line("migrate", request.epic, "-");
-    hold_blocking(pace, &locks.write, &line).map_err(|why| format!("refused migration: {why}"))?;
-    let result = migrate_now(request).map_err(|why| format!("refused migration: {why}"));
+    hold_blocking(pace, &locks.write, &line).map_err(|why| format!("migration: {why}"))?;
+    let result = migrate_now(request).map_err(|why| format!("migration: {why}"));
     unlock(&locks.write, &line);
     result
 }
