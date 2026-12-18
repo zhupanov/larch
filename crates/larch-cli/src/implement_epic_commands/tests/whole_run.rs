@@ -9,8 +9,6 @@ mod admission;
 #[cfg(test)]
 mod coverage;
 #[cfg(test)]
-mod drained;
-#[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod harness;
 #[cfg(test)]
 mod panel;
@@ -20,5 +18,7 @@ mod plan_to_done;
 mod play;
 #[cfg(test)]
 mod review_calls;
+#[cfg(test)]
+mod scenario_a;
 #[cfg(test)]
 mod served;

@@ -38,8 +38,8 @@ impl Session<'_> {
     }
 
     /// `start <step> issue`: the owner's brief, `step start`, its deadline
-    /// and the pass's checkpoint, then the Agent call.
-    pub fn start_owner(&self, step: &str) {
+    /// and the pass's checkpoint, then the Agent call. The brief's text.
+    pub fn start_owner(&self, step: &str) -> String {
         let printed = self.verb(
             "brief",
             &[
@@ -58,6 +58,8 @@ impl Session<'_> {
         self.verb("deadline", &["--step", step, "--ci"]);
         self.checkpoint();
         self.harness.agent(description, "opus");
+        let path = printed[0].strip_prefix("brief ").expect("brief");
+        fs::read_to_string(path).expect("owner brief")
     }
 
     /// One step's hand-back, by `watch`: `record`, the checkpoint, `clean`
@@ -240,6 +242,16 @@ impl Owner<'_> {
         self.post("findings-1.md");
     }
 
+    /// Step 7 where the session agent lands: agreed at `head` after one
+    /// round, and the hand-back `agreed`.
+    pub fn agree(&self, head: &str) {
+        self.log(
+            "agreed",
+            &format!("{head} rounds 1 blocking 0 other 0 capped 0 decided_alone 0"),
+        );
+        self.hand_back("agreed", head, "-", "-");
+    }
+
     /// Step 7: agreed at `head` after one round, the landing, the clean,
     /// and the hand-back `merged`.
     pub fn land(&self, head: &str) {
@@ -255,9 +267,14 @@ impl Owner<'_> {
             .merge_commit
             .clone()
             .expect("merged");
+        self.hand_back("merged", head, &merged, &landing);
+    }
+
+    /// The hand-back of one round with no finding: `verdict` at `head`.
+    fn hand_back(&self, verdict: &str, head: &str, merged: &str, landing: &str) {
         let (step, pr) = (self.step, self.pr);
         let handback = format!(
-            "step: {step}\nverdict: merged\nmr: {pr}\nhead: {head}\nmerged: {merged}\nlanding: {landing}\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy one new file\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: accepted 0 agreed 0 majority 0 tie 0 dropped 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
+            "step: {step}\nverdict: {verdict}\nmr: {pr}\nhead: {head}\nmerged: {merged}\nlanding: {landing}\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy one new file\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: accepted 0 agreed 0 majority 0 tie 0 dropped 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
         );
         fs::write(self.session.step_dir(step).join("handback.md"), handback).expect("hand-back");
     }

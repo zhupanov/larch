@@ -172,6 +172,12 @@ impl Harness {
     /// the Agent call `session <n>`, then `start-run` with the brief's
     /// inputs. The run directory and the filled brief.
     pub fn start_session(&self, n: u32) -> (String, String) {
+        let (run, brief, _) = self.start_session_lines(n);
+        (run, brief)
+    }
+
+    /// [`Self::start_session`], and every line `start-run` printed.
+    pub fn start_session_lines(&self, n: u32) -> (String, String, Vec<String>) {
         self.agent(&format!("session {n}"), "opus");
         let brief = std::fs::read_to_string(self.loop_dir().join(format!("session-{n}-brief.md")))
             .expect("session brief");
@@ -208,7 +214,7 @@ impl Harness {
             .strip_prefix("run ")
             .expect("run line")
             .to_owned();
-        (run, brief)
+        (run, brief, started)
     }
 
     /// The loops' scratch directory.

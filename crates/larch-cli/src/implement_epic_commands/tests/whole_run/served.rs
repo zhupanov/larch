@@ -33,12 +33,18 @@ pub fn serve(harness: &Harness, project: &str) {
     let name = project.replace('/', "-");
     let root = harness.world.scratch().join("served");
     let work = root.join(format!("{name}-seed"));
-    let bare = root.join(format!("{name}.git"));
     fs::create_dir_all(&work).expect("seed");
     git(&work, &["init", "--quiet", "-b", "main"]);
     fs::write(work.join("README.md"), format!("# {project}\n")).expect("readme");
-    git(&work, &["add", "README.md"]);
+    // The reformat block's formatter: `make fmt` rewrites the README.
+    fs::write(
+        work.join("Makefile"),
+        "fmt:\n\tprintf 'Formatted.\\n' > README.md\n",
+    )
+    .expect("makefile");
+    git(&work, &["add", "README.md", "Makefile"]);
     git(&work, &["commit", "--quiet", "-m", "Start"]);
+    let bare = bare_of(harness, project);
     let (work_text, bare_text) = (work.display().to_string(), bare.display().to_string());
     git(
         &root,
@@ -53,6 +59,15 @@ pub fn serve(harness: &Harness, project: &str) {
         .get_mut(project)
         .expect("project")
         .clone_url = bare_text;
+}
+
+/// The bare repository `project` is served from.
+pub fn bare_of(harness: &Harness, project: &str) -> PathBuf {
+    harness
+        .world
+        .scratch()
+        .join("served")
+        .join(format!("{}.git", project.replace('/', "-")))
 }
 
 /// The project of a PR or issue reference.
@@ -107,11 +122,17 @@ pub fn commit(clone: &Path, file: &str, text: &str) {
 pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
     git(clone, &["push", "--quiet", "origin", "HEAD"]);
     let head = git(clone, &["rev-parse", "HEAD"]);
-    let project = project_of(pr);
-    let mut state = harness.world.forge.state();
-    if let Some(change) = state.changes.get_mut(pr) {
+    if let Some(change) = harness.world.forge.state().changes.get_mut(pr) {
         change.head.clone_from(&head);
     }
+    green(harness, pr, &head);
+    head
+}
+
+/// A green pipeline for `pr` at `head`, as the forge reports it.
+pub fn green(harness: &Harness, pr: &str, head: &str) {
+    let project = project_of(pr);
+    let mut state = harness.world.forge.state();
     state.contents.insert(
         format!("{project}:{head}:.gitlab-ci.yml"),
         b"test: {}".to_vec(),
@@ -119,23 +140,22 @@ pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
     drop(state);
     harness.world.forge.script_checks(
         project,
-        &head,
+        head,
         vec![vec![check("test", Conclusion::Success)]],
     );
     let iid = project_of(pr).len() + 1;
     harness.world.forge.set_head_pipeline(
         pr,
-        &head[..8],
+        head.get(..8).unwrap_or(head),
         FakePipeline {
             change: pr.to_owned(),
             project: project.to_owned(),
-            sha: Some(head.clone()),
+            sha: Some(head.to_owned()),
             git_ref: format!("refs/merge-requests/{}/head", &pr[iid..]),
             seconds: Some(60),
             ..FakePipeline::default()
         },
     );
-    head
 }
 
 /// The default branch's pipeline at `commit` of `project`, green, as

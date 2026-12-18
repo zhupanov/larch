@@ -3,10 +3,10 @@
 //! run takes.
 use super::{
     admission::admission,
-    drained::drained,
     harness::{Harness, plugin_root},
-    plan_to_done::{plan_to_done, two_repositories},
+    plan_to_done::plan_to_done,
     review_calls::review_calls,
+    scenario_a::scenario_a,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
 use std::{
@@ -24,8 +24,7 @@ const SCENARIOS: &[Scenario] = &[
     ("admission", admission),
     ("review calls", review_calls),
     ("plan to done", plan_to_done),
-    ("two repositories", two_repositories),
-    ("drained", drained),
+    ("a. plan to done", scenario_a),
 ];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a
@@ -35,28 +34,19 @@ const SCENARIOS: &[Scenario] = &[
 const NOT_YET_CALLED: &[&str] = &[
     "add",
     "await-file",
-    "chore",
     "decide",
-    "draft",
     "fixer-check",
     "found",
-    "land-record",
     "loop-answer",
     "loop-grant",
     "loop-hold",
     "merge-target",
     "move",
-    "reformat-check",
-    "reformat-do",
-    "reformat-record",
     "reopen",
-    "reports",
     "round",
     "round-fetch",
     "rule",
     "set",
-    "show",
-    "skill-record",
     "split",
     "split-start",
     "tripwire",
