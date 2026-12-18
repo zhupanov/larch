@@ -1192,6 +1192,9 @@ pub struct FixerCheckArgs {
     /// The round of `findings-<n>.md` the fixer answers.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     round: u32,
+    /// PRs of the step the state does not list yet, comma-separated.
+    #[arg(long, value_delimiter = ',')]
+    prs: Vec<String>,
 }
 
 #[derive(Args)]

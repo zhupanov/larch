@@ -1858,7 +1858,7 @@ mod tests {
         include_str!("../../../../skills/implement-epic/references/v2/session.md");
     const FIXER: &str = include_str!("../../../../skills/implement-epic/references/v2/fix.md");
 
-    /// #9207 acceptance 3: the lint over `references/v2/` fails a TaskStop
+    /// #9207 acceptance 3: the lint over `references/v2/` fails a `TaskStop`
     /// of an owner, a fixer's brief that starts an agent, a wait on the
     /// fixer's Agent call and a missing heredoc sentence, and passes the
     /// shipped briefs.

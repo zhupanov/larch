@@ -64,6 +64,7 @@ mod round_post;
 mod rows;
 mod same;
 mod scheduler_v2;
+mod scripted_owner;
 mod set_builtins;
 mod settle;
 mod show;
