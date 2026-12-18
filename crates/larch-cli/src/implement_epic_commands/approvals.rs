@@ -8,7 +8,7 @@ use larch_adapters::gitlab::{GitLabRunForge, LiftWallClock};
 use larch_core::gitlab::GitLabLifecycleConfig;
 use larch_core::implement_epic::lift::{
     ReportLine, RestoreWord, alive,
-    binding::{LiftRun, restore_state},
+    binding::{LiftRun, Restored, restore_state},
     disk, lift_settings, restore_exit,
 };
 use larch_core::implement_epic::{
@@ -17,6 +17,7 @@ use larch_core::implement_epic::{
     landing::admin_merge_method,
     table::{Step, project_of},
 };
+use std::path::Path;
 
 /// Print `none`, `lift <what>` or `kept <why>` for one PR at its head;
 /// writes nothing. A PR that can't be read at all is `kept unreadable: PR`,
@@ -94,6 +95,7 @@ fn restore_detail(word: RestoreWord, lines: &[ReportLine]) -> String {
             (RestoreWord::Left, ReportLine::AutoMergeUnresolved { iid, .. }) => {
                 Some(format!("!{iid}"))
             }
+            (RestoreWord::Left, ReportLine::LiftedNone(why)) => Some(why.clone()),
             _ => None,
         })
         .collect();
@@ -104,11 +106,27 @@ fn restore_detail(word: RestoreWord, lines: &[ReportLine]) -> String {
     }
 }
 
+/// Restore one state file lifted on `host`: a file that can't be read, was
+/// lifted on another host, or that the restore refuses is `left` with why.
+async fn restore_one(run: &LiftRun<'_>, host: &str, file: &Path) -> Restored {
+    let left = |why: String| Restored {
+        word: RestoreWord::Left,
+        lines: vec![ReportLine::LiftedNone(why)],
+    };
+    match disk::read_state(file) {
+        Err(why) => left(why),
+        Ok(state) if state.host != host => left(format!(
+            "lifted on {}, not on this clone's {host}",
+            state.host
+        )),
+        Ok(_) => restore_state(run, file).await.unwrap_or_else(left),
+    }
+}
+
 /// Restore the state files given, or every leftover in the state directory.
 ///
 /// # Errors
-/// A malformed setting, a GitLab origin that is missing or on another host,
-/// or a state file that can't be read.
+/// A malformed setting, or a GitLab origin that is missing.
 pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
     let settings = lift_settings(|name| std::env::var(name).ok())?;
     let files = if args.state.is_empty() {
@@ -123,7 +141,8 @@ pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
         current_gitlab_origin().ok_or_else(|| "a restore needs a GitLab origin".to_owned())?;
     let config = GitLabLifecycleConfig::from_lookup(|name| std::env::var(name).ok())
         .map_err(|error| error.to_string())?;
-    let host = origin.host.to_string();
+    // The host as the lift records it (the origin URL's host): no port.
+    let host = origin.host.name().to_owned();
     with_gitlab_client(&origin, async |client, cancellation| {
         let forge = GitLabRunForge::new(client, config, cancellation);
         let signalled = || false;
@@ -140,15 +159,7 @@ pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
         let mut after = Vec::new();
         let mut words = Vec::new();
         for file in &files {
-            let state = disk::read_state(file)?;
-            if state.host != host {
-                return Err(format!(
-                    "{} was lifted on {}, not on this clone's {host}",
-                    file.display(),
-                    state.host
-                ));
-            }
-            let restored = restore_state(&run, file).await?;
+            let restored = restore_one(&run, &host, file).await;
             lines.push(format!(
                 "{} {}{}",
                 restored.word,

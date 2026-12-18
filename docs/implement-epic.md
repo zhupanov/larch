@@ -1209,7 +1209,7 @@ Every note says only what the operator may show anyone who can read the project.
 larch implement-epic approvals restore [--state <file>]...
 ```
 
-`approvals restore` puts back what a killed or failed lift left: the files given, or every state file in the state directory not marked restored. It does what a lift's restore does, the second note included. Run it from a clone on the lift's GitLab host. It prints one line a file, `<word> <state file> [<detail>]`, where `<word>` is `under way` (a live window, skipped), `restored`, `already restored`, `changed, left`, or `left`. Then it prints its `merged, left`, `auto-merge not set again` and `merged in the window` lines. It exits 3 when any file is `left`, otherwise 0.
+`approvals restore` puts back what a killed or failed lift left: the files given, or every state file in the state directory not marked restored. It does what a lift's restore does, the second note included. Run it from a clone on the lift's GitLab host. It prints one line a file, `<word> <state file> [<detail>]`, where `<word>` is `under way` (a live window, skipped), `restored`, `already restored`, `changed, left`, or `left`. A file that can't be read, was lifted on another host, or that the restore refuses is `left` with why, and the next file is restored all the same. Then it prints its `merged, left`, `auto-merge not set again` and `merged in the window` lines. It exits 3 when any file is `left`, otherwise 0.
 
 ## Decisions on the open questions
 
