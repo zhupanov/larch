@@ -7341,7 +7341,7 @@ rust = ["bgjob start", "pr create"]
 [[callers]]
 path = "skills/implement-epic/references/v2/session.md"
 kind = "skill"
-rust = ["implement-epic land"]
+rust = ["bgjob start", "bgjob wait", "implement-epic land"]
 
 [[callers]]
 path = "skills/implement-epic/references/v2/skill-step.md"

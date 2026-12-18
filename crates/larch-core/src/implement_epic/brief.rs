@@ -1020,59 +1020,119 @@ pub fn check_verbs(role: Role, text: &str, known: &[&str]) -> Vec<String> {
     problems
 }
 
-/// The verb a code span runs and the words after it: the span's words
-/// after `implement-epic ` (not `/implement-epic`), else its own words,
-/// when the first is a verb and the second a `--` flag.
-fn span_run(span: &str) -> Option<(String, Vec<&str>)> {
-    let words: Vec<&str> = match span
-        .match_indices("implement-epic ")
-        .find(|(at, _)| !span[..*at].ends_with('/'))
+/// The flags the `bgjob` commands of a brief name (#9208). `bgjob` parses
+/// its own arguments, so no clap definition lists them; `--tmpdir` is here
+/// because it falls back to `IMPLEMENT_TMPDIR`, which no agent of a run has.
+const BGJOB_REQUIRED: [(&str, &[&str]); 2] = [
+    ("start", &["--step", "--tmpdir", "--budget-s"]),
+    ("wait", &["--step", "--tmpdir"]),
+];
+
+/// The command line larch's scripts are run by: no agent of a run has
+/// `larch.sh` on its `PATH`.
+const LARCH_SH: &str = "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh";
+
+/// A code span's words as a shell would pass them, near enough: a
+/// double-quoted string, and a placeholder `<...>` with its spaces, is one
+/// word, and the quotes are dropped.
+fn span_words(span: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut quoted, mut angled) = (false, false);
+    for c in span.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '<' if !quoted => {
+                angled = true;
+                word.push(c);
+            }
+            '>' if !quoted => {
+                angled = false;
+                word.push(c);
+            }
+            c if c.is_whitespace() && !quoted && !angled => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            c => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// What a code span runs: `implement-epic` or `bgjob`, the verb, and the
+/// arguments after it (a `bgjob` job's own command left out).
+///
+/// The verb is the word after `implement-epic` or `bgjob`, or else the
+/// span's first word when no other program's; the span runs it only when
+/// the next word is a `--` flag. A span that names a verb with no flag
+/// (`` `record` ``, a `next` line such as `` `land <step>` ``) runs nothing.
+fn span_command(span: &str) -> Option<(&'static str, String, Vec<String>)> {
+    let words = span_words(span);
+    let (program, at) = match words
+        .iter()
+        .position(|word| word == "implement-epic" || word == "bgjob")
     {
-        Some((at, _)) => span[at + "implement-epic ".len()..]
-            .split_whitespace()
-            .collect(),
-        None => span.split_whitespace().collect(),
+        Some(at) if words[at] == "bgjob" => ("bgjob", at + 1),
+        Some(at) => ("implement-epic", at + 1),
+        None => ("implement-epic", 0),
     };
-    let (first, rest) = words.split_first()?;
-    (verb_shaped(first)
-        && !PROGRAMS.contains(first)
-        && rest.first().is_some_and(|word| word.starts_with("--")))
-    .then(|| ((*first).to_owned(), rest.to_vec()))
+    let (verb, rest) = words.get(at..)?.split_first()?;
+    let runs = verb_shaped(verb)
+        && (at > 0 || !PROGRAMS.contains(&verb.as_str()))
+        && rest.first().is_some_and(|word| word.starts_with("--"));
+    let arguments = rest.iter().take_while(|word| *word != "--").cloned();
+    runs.then(|| (program, verb.clone(), arguments.collect()))
 }
 
 /// The argument check of a protocol-2 brief (#9208).
 ///
-/// Each code span that runs a verb names every flag `required` lists for
-/// that verb, so a brief never tells its agent to run a verb that refuses
-/// for want of one.
-///
-/// A span runs a verb when its first word (after `implement-epic `, when it
-/// holds that) is a verb and its second a `--` flag. A span that names a
-/// verb with no flag (`` `record` ``, a `next` line such as
-/// `` `land <step>` ``) runs nothing.
+/// Each code span that runs a command ([`span_command`]) runs one its
+/// agent can run as written. `larch.sh` is named by its whole path
+/// ([`LARCH_SH`]). A `bgjob` command names the flags [`BGJOB_REQUIRED`]
+/// lists for it. An `implement-epic` verb's arguments are given to `parse`
+/// (the verb and its words), which says why the verb refuses them, if it
+/// does.
 #[must_use]
-pub fn check_arguments(text: &str, required: &[(String, Vec<String>)]) -> Vec<String> {
+pub fn check_arguments(
+    text: &str,
+    parse: impl Fn(&str, &[String]) -> Result<(), String>,
+) -> Vec<String> {
     let mut problems = Vec::new();
     let parts: Vec<&str> = text.split('`').collect();
     for (index, span) in parts.iter().enumerate() {
         if index % 2 == 0 || index + 1 == parts.len() {
             continue;
         }
-        let Some((verb, words)) = span_run(span) else {
+        if span.contains("larch.sh") && !span.contains(LARCH_SH) {
+            problems.push(format!(
+                "`{span}` runs `larch.sh` by a name no agent's `PATH` holds: write `\"{LARCH_SH}\"`"
+            ));
+        }
+        let Some((program, verb, arguments)) = span_command(span) else {
             continue;
         };
-        let Some((_, flags)) = required.iter().find(|(name, _)| *name == verb) else {
-            continue;
-        };
-        for flag in flags {
-            let named = words
+        if program == "bgjob" {
+            let flags = BGJOB_REQUIRED
                 .iter()
-                .any(|word| word.split('=').next() == Some(flag.as_str()));
-            if !named {
-                problems.push(format!(
-                    "`{span}` runs `{verb}` without its required `{flag}`"
-                ));
+                .find(|(name, _)| *name == verb)
+                .map_or(&[][..], |(_, flags)| *flags);
+            for flag in flags {
+                let named = arguments
+                    .iter()
+                    .any(|word| word.split('=').next() == Some(*flag));
+                if !named {
+                    problems.push(format!(
+                        "`{span}` runs `bgjob {verb}` without its required `{flag}`"
+                    ));
+                }
             }
+        } else if let Err(why) = parse(&verb, &arguments) {
+            problems.push(format!("`{span}` runs `{verb}` {why}"));
         }
     }
     problems
@@ -1101,6 +1161,16 @@ fn clauses(text: &str) -> Vec<String> {
     out
 }
 
+/// A brief's phrases: its [`clauses`], each cut again after each `,` that
+/// a space follows, so the `no` of "if no hand-back arrives, stop it" does
+/// not excuse the order after the comma (#9208).
+fn phrases(text: &str) -> Vec<String> {
+    clauses(text)
+        .iter()
+        .flat_map(|clause| clause.split(", ").map(str::to_owned).collect::<Vec<_>>())
+        .collect()
+}
+
 /// Whether a clause says no: it holds `never`, `not`, `no` or `refuses`.
 fn negated(clause: &str) -> bool {
     clause
@@ -1124,7 +1194,7 @@ pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
         problems.push("missing the clone-call sentence".to_owned());
     }
     if matches!(role, Role::Session | Role::Owner) {
-        for clause in clauses(text) {
+        for clause in phrases(text) {
             if clause.contains("taskstop") && !negated(&clause) {
                 problems.push(format!("tells its agent to stop by TaskStop: `{clause}`"));
             }
@@ -1133,11 +1203,15 @@ pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
     // #9208: a subagent's background commands end with its turn, so the
     // session agent waits only in the foreground.
     if role == Role::Session {
-        for clause in clauses(&text.replace(NO_DECISION_SENTENCE, "")) {
+        for clause in phrases(&text.replace(NO_DECISION_SENTENCE, "")) {
             let words: Vec<&str> = clause.split(|c: char| !c.is_ascii_alphabetic()).collect();
-            let waits = words
-                .iter()
-                .any(|word| matches!(*word, "wait" | "waits" | "waited" | "waiting"));
+            // Running a command in the background is waiting there too.
+            let waits = words.iter().any(|word| {
+                matches!(
+                    *word,
+                    "wait" | "waits" | "waited" | "waiting" | "run" | "runs" | "running"
+                )
+            });
             if waits && words.contains(&"background") && !negated(&clause) {
                 problems.push(format!(
                     "tells the session agent to wait in the background: `{clause}`"
@@ -1996,59 +2070,95 @@ mod tests {
         }
     }
 
-    /// #9208: the argument check fails a span that runs a verb without a
-    /// flag it requires, in either form, and passes a `next` line or a bare
-    /// verb, which run nothing.
+    /// A stand-in for clap in [`check_arguments`]'s tests: each verb's
+    /// required flags, and `step`'s two positionals.
+    fn parse_like(verb: &str, words: &[String]) -> Result<(), String> {
+        let flags: &[&str] = match verb {
+            "land-record" => &["--run", "--step", "--file"],
+            "post-merge" => &["--run", "--project", "--commit"],
+            "land" | "step" => &["--run"],
+            _ => &[],
+        };
+        for flag in flags {
+            if !words
+                .iter()
+                .any(|word| word.split('=').next() == Some(*flag))
+            {
+                return Err(format!("without its required `{flag}`"));
+            }
+        }
+        let positionals = words
+            .iter()
+            .enumerate()
+            .filter(|(at, word)| {
+                !word.starts_with("--") && (*at == 0 || !words[at - 1].starts_with("--"))
+            })
+            .count();
+        if verb == "step" && positionals < 2 {
+            return Err("without its required `<STEP>`".to_owned());
+        }
+        Ok(())
+    }
+
+    /// #9208: the argument check fails a span that runs a verb its parser
+    /// refuses, in either form, a `bgjob` command without a flag it needs,
+    /// and `larch.sh` by its bare name; it passes a `next` line or a bare
+    /// verb, which run nothing, and keeps a placeholder or a quoted string
+    /// one word.
     #[test]
-    fn the_argument_check_names_a_missing_required_flag() {
-        let required = vec![
-            (
-                "land-record".to_owned(),
-                vec!["--run".to_owned(), "--step".to_owned(), "--file".to_owned()],
-            ),
-            (
-                "post-merge".to_owned(),
-                vec![
-                    "--run".to_owned(),
-                    "--project".to_owned(),
-                    "--commit".to_owned(),
-                ],
-            ),
-            (
-                "land".to_owned(),
-                vec!["--run".to_owned(), "--step".to_owned()],
-            ),
-        ];
-        let good = "Run `land-record --run $RUN --step <step> --file <f>`, then \
+    fn the_argument_check_names_a_missing_required_argument() {
+        let check = |text: &str| check_arguments(text, parse_like);
+        let good = "Run `land-record --run $RUN --step <step> --file <step dir>/out`, then \
             `post-merge --run=r --project <p> --commit <c>` for each `landed <p> <c>`; \
-            `land <step>` is a `next` line, `land-record` a verb named, and \
-            `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic land --run r --step s` a run.";
-        assert_eq!(check_arguments(good, &required), Vec::<String>::new());
+            `land <step>` is a `next` line, `land-record` a verb named, \
+            `step --run $RUN review \"<a step>\"` a move, and \
+            `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic land --run r --step s` a run, \
+            as are `LARCH_CLAUDE_PID=\"$PPID\" \"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" bgjob start \
+            --step <job> --tmpdir <step dir> --budget-s 7500 -- \"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" \
+            implement-epic land --run r` and `bgjob wait --step <job> --tmpdir=<step dir>`.";
+        assert_eq!(check(good), Vec::<String>::new());
         assert_eq!(
-            check_arguments("Then `land-record --run $RUN --file <f>`.", &required),
-            vec!["`land-record --run $RUN --file <f>` runs `land-record` without its required `--step`".to_owned()]
+            check("Then `land-record --run $RUN --file <f>`."),
+            vec![
+                "`land-record --run $RUN --file <f>` runs `land-record` without its required `--step`"
+                    .to_owned()
+            ]
         );
         assert_eq!(
-            check_arguments(
-                "`post-merge --run r` and `implement-epic land --step s`",
-                &required
-            ),
+            check("`post-merge --run r` and `implement-epic land --step s`"),
             vec![
                 "`post-merge --run r` runs `post-merge` without its required `--project`"
                     .to_owned(),
-                "`post-merge --run r` runs `post-merge` without its required `--commit`".to_owned(),
                 "`implement-epic land --step s` runs `land` without its required `--run`"
                     .to_owned(),
             ]
         );
         assert_eq!(
-            check_arguments("`bgjob wait --step j` and `git merge --abort`", &required),
-            Vec::<String>::new()
+            check("`step --run $RUN <step>`"),
+            vec!["`step --run $RUN <step>` runs `step` without its required `<STEP>`".to_owned()]
+        );
+        assert_eq!(
+            check("`larch.sh bgjob wait --max-wait-s 150` and `git merge --abort`"),
+            vec![
+                "`larch.sh bgjob wait --max-wait-s 150` runs `larch.sh` by a name no agent's `PATH` holds: write `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\"`".to_owned(),
+                "`larch.sh bgjob wait --max-wait-s 150` runs `bgjob wait` without its required `--step`"
+                    .to_owned(),
+                "`larch.sh bgjob wait --max-wait-s 150` runs `bgjob wait` without its required `--tmpdir`"
+                    .to_owned(),
+            ]
+        );
+        assert_eq!(
+            check("`bgjob start --step j --tmpdir d -- make --budget-s 1`"),
+            vec![
+                "`bgjob start --step j --tmpdir d -- make --budget-s 1` runs `bgjob start` without its required `--budget-s`"
+                    .to_owned()
+            ]
         );
     }
 
     /// #9208 acceptance 2 and rule 21: the session agent's lint fails a copy
-    /// that stops an owner by `TaskStop`, or waits in the background.
+    /// that stops an owner by `TaskStop`, or waits or runs a command in the
+    /// background, a condition with a `no` before a comma among them.
     #[test]
     fn the_session_lint_fails_a_taskstop_or_a_background_wait() {
         assert_eq!(lint_v2(Role::Session, SESSION), Vec::<String>::new());
@@ -2056,6 +2166,9 @@ mod tests {
             "When it is late, stop that owner with TaskStop.",
             "Run watch in the background and wait for its notice.",
             "Wait for the owners in the background.",
+            "If no hand-back arrives, stop that owner with TaskStop.",
+            "If no owner answers, wait in the background.",
+            "Run watch in the background.",
         ] {
             let problems = lint_v2(Role::Session, &format!("{SESSION}\n{bad}\n"));
             assert_eq!(problems.len(), 1, "{bad}: {problems:?}");

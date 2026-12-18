@@ -212,46 +212,116 @@ mod owner_brief_v2_tests {
         }
     }
 
-    /// Each verb's required flags, as `larch implement-epic <verb> --help`
-    /// marks them.
-    fn required_flags() -> Vec<(String, Vec<String>)> {
-        ImplementEpicCommand::augment_subcommands(clap::Command::new("implement-epic"))
-            .get_subcommands()
-            .map(|command| {
-                let flags = command
-                    .get_arguments()
-                    .filter(|arg| arg.is_required_set())
-                    .filter_map(|arg| arg.get_long().map(|long| format!("--{long}")))
-                    .collect();
-                (command.get_name().to_owned(), flags)
-            })
-            .collect()
+    /// `larch implement-epic <verb>` with each value taken as a string, so a
+    /// placeholder (`<step>`, `$RUN`) parses wherever a value does.
+    fn verb_command(verb: &str) -> Option<clap::Command> {
+        let root = ImplementEpicCommand::augment_subcommands(clap::Command::new("implement-epic"));
+        let command = root.find_subcommand(verb)?.clone();
+        Some(command.mut_args(|arg| {
+            if arg.get_action().takes_values() {
+                arg.value_parser(clap::builder::ValueParser::string())
+            } else {
+                arg
+            }
+        }))
     }
 
-    // #9208, the step's rule-5 triage: the session agent's brief names every
-    // required flag of each verb it runs, and a copy that leaves one out
-    // fails, `land-record --step` and `post-merge --commit` among them.
-    #[test]
-    fn the_session_brief_names_each_verbs_required_flags() {
-        let required = required_flags();
-        let flags = |verb: &str| {
-            required
-                .iter()
-                .find(|(name, _)| name == verb)
-                .map_or_else(Vec::new, |(_, flags)| flags.clone())
+    /// Parse a code span's words as `larch implement-epic <verb>` does; a
+    /// refusal for a required argument names it. A verb `--help` doesn't
+    /// list is [`brief::check_verbs`]'s to refuse.
+    fn parse(verb: &str, words: &[String]) -> Result<(), String> {
+        let Some(command) = verb_command(verb) else {
+            return Ok(());
         };
-        assert_eq!(flags("land-record"), ["--run", "--step", "--file"]);
-        assert_eq!(flags("post-merge"), ["--run", "--project", "--commit"]);
+        let parses = |extra: &[&str]| {
+            let argv = std::iter::once(verb)
+                .chain(words.iter().map(String::as_str))
+                .chain(extra.iter().copied());
+            command.clone().try_get_matches_from(argv)
+        };
+        let Err(error) = parses(&[]) else {
+            return Ok(());
+        };
+        if error.kind() != clap::error::ErrorKind::MissingRequiredArgument {
+            return Err(format!("with words it refuses: {}", error.kind()));
+        }
+        let named = |long: &str| {
+            words
+                .iter()
+                .any(|word| word.split('=').next() == Some(&format!("--{long}")))
+        };
+        let missing: Vec<String> = command
+            .get_arguments()
+            .filter(|arg| arg.is_required_set())
+            .filter_map(|arg| arg.get_long())
+            .filter(|long| !named(long))
+            .map(|long| format!("`--{long}`"))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("without its required {}", missing.join(", ")));
+        }
+        // A flag required unless another is there (`brief --step`), or a
+        // positional: the one whose addition makes the words parse.
+        for arg in command.get_arguments() {
+            if let Some(long) = arg.get_long().filter(|long| !named(long)) {
+                let flag = format!("--{long}");
+                let extra: &[&str] = if arg.get_action().takes_values() {
+                    &[&flag, "x"]
+                } else {
+                    &[&flag]
+                };
+                if parses(extra).is_ok() {
+                    return Err(format!("without its required `{flag}`"));
+                }
+            }
+        }
+        if parses(&["x"]).is_ok() {
+            let given = words
+                .iter()
+                .enumerate()
+                .filter(|(at, word)| {
+                    let after_value_flag = at.checked_sub(1).is_some_and(|before| {
+                        command.get_arguments().any(|arg| {
+                            arg.get_action().takes_values()
+                                && arg
+                                    .get_long()
+                                    .is_some_and(|long| words[before] == format!("--{long}"))
+                        })
+                    });
+                    !word.starts_with("--") && !after_value_flag
+                })
+                .count();
+            if let Some(arg) = command.get_positionals().nth(given) {
+                return Err(format!(
+                    "without its required `<{}>`",
+                    arg.get_id().as_str().to_uppercase()
+                ));
+            }
+        }
+        Err(format!("with words it refuses: {}", error.kind()))
+    }
+
+    /// The span of `text` that starts with `start`.
+    fn span_from<'a>(text: &'a str, start: &str) -> &'a str {
+        text.split('`')
+            .find(|span| span.starts_with(start))
+            .unwrap_or_else(|| panic!("the brief runs {start}"))
+    }
+
+    // #9208, the step's rule-5 triage: each command the session agent's
+    // brief runs names every argument it requires. A copy that leaves one
+    // out fails: `land-record --step`, `post-merge --commit`, `step`'s
+    // operation, `brief`'s `--step` (or `--work`), `bgjob wait --tmpdir`, and
+    // `larch.sh` by its bare name.
+    #[test]
+    fn the_session_brief_names_each_commands_required_arguments() {
         let session = fs::read_to_string(references().join("v2/session.md")).expect("session");
         assert_eq!(
-            brief::check_arguments(&session, &required),
+            brief::check_arguments(&session, parse),
             Vec::<String>::new()
         );
         for (verb, flag) in [("land-record", "--step"), ("post-merge", "--commit")] {
-            let span = session
-                .split('`')
-                .find(|span| span.starts_with(&format!("{verb} --run")))
-                .unwrap_or_else(|| panic!("the brief runs {verb}"));
+            let span = span_from(&session, &format!("{verb} --run"));
             let at = span.find(flag).expect("flag");
             let end = span[at + flag.len() + 1..]
                 .find(' ')
@@ -259,12 +329,51 @@ mod owner_brief_v2_tests {
             let short = format!("{}{}", &span[..at], span[end..].trim_start());
             let copy = session.replacen(span, short.trim_end(), 1);
             assert_eq!(
-                brief::check_arguments(&copy, &required),
+                brief::check_arguments(&copy, parse),
                 vec![format!(
                     "`{}` runs `{verb}` without its required `{flag}`",
                     short.trim_end()
                 )],
             );
         }
+        let cases = [
+            (
+                span_from(&session, "step --run $RUN start <step>"),
+                "step --run $RUN <step>",
+                "`step --run $RUN <step>` runs `step` without its required `<STEP>`",
+            ),
+            (
+                span_from(&session, "brief --run $RUN --step <step> --role skill"),
+                "brief --run $RUN --role owner --template f",
+                "`brief --run $RUN --role owner --template f` runs `brief` without its required `--step`",
+            ),
+        ];
+        for (span, short, problem) in cases {
+            let copy = session.replacen(span, short, 1);
+            assert_eq!(
+                brief::check_arguments(&copy, parse),
+                vec![problem.to_owned()]
+            );
+        }
+        let wait = span_from(
+            &session,
+            "\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" bgjob wait",
+        );
+        let short = wait.replacen(" --tmpdir <step dir>", "", 1);
+        let copy = session.replacen(wait, &short, 1);
+        assert_eq!(
+            brief::check_arguments(&copy, parse),
+            vec![format!(
+                "`{short}` runs `bgjob wait` without its required `--tmpdir`"
+            )]
+        );
+        let bare = wait.replacen("\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\"", "larch.sh", 1);
+        let copy = session.replacen(wait, &bare, 1);
+        assert_eq!(
+            brief::check_arguments(&copy, parse),
+            vec![format!(
+                "`{bare}` runs `larch.sh` by a name no agent's `PATH` holds: write `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\"`"
+            )]
+        );
     }
 }
