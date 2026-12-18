@@ -1169,7 +1169,7 @@ pub(super) mod gitlab_run_forge_tests {
     #[tokio::test]
     async fn a_read_during_a_live_lift_puts_back_the_recorded_settings() {
         use larch_core::implement_epic::lift::{
-            LiftState, RecordedSetting, disk, lock_content, lock_path, state_path,
+            LiftPlace, LiftState, RecordedSetting, disk, lock_line, state_path,
         };
         use serde_json::json;
         // GitLab answers rule r lifted to 0, and no approval left.
@@ -1192,8 +1192,12 @@ pub(super) mod gitlab_run_forge_tests {
             outcome: None,
         });
         disk::write_state(&path, &state).expect("state");
-        let lock = lock_path(dir.path(), "127.0.0.1", 42);
-        std::fs::write(&lock, lock_content(pid, &path)).expect("lock");
+        let lock = LiftPlace {
+            host: "127.0.0.1".to_owned(),
+            project_id: 42,
+        }
+        .lock(dir.path());
+        std::fs::write(&lock, lock_line(pid, &path.display().to_string())).expect("lock");
         let watch = |alive: fn(u32) -> bool| LiftWatch {
             dir: dir.path().to_path_buf(),
             alive,

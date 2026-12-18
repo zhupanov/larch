@@ -40,13 +40,16 @@ use larch_core::{
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
             ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
-            ForgeKind, Gate, Issue, Kept, MergeResult, Mergeability, Pipeline, RebaseResult,
-            RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone,
-            SquashPolicy, StartResult, UpdateResult, cached_account,
+            ForgeKind, Gate, Issue, Kept, LiftReport, LiftRequest, MergeResult, Mergeability,
+            Pipeline, RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review,
+            ReviewKind, SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
-        lift::live::{self, LiftWatch, LiveLift},
+        lift::{
+            binding::{self, LiftRun},
+            live::{self, LiftWatch, LiveLift},
+        },
         ops::ChildStatus,
         parse_utc,
         settings::MergeMethod,
@@ -2394,6 +2397,29 @@ impl GitLabRunForge<'_> {
         self.requirement(target).await
     }
 
+    /// GitLab's lift of its approval settings (#9198): the binding
+    /// [`binding::merge_lifting_approval`] over this forge's lift primitives,
+    /// with the wall clock and HUP, INT and TERM caught for the lift.
+    async fn merge_lifting_approval(
+        &self,
+        request: LiftRequest<'_>,
+    ) -> Result<LiftReport, Failure> {
+        let Some(stops) = lift::Stops::catch() else {
+            return Ok(LiftReport::none("the stop signals can't be caught"));
+        };
+        let signalled = || stops.seen();
+        let run = LiftRun {
+            forge: self,
+            lift: self,
+            settings: request.settings,
+            pid: std::process::id(),
+            alive: &larch_core::implement_epic::lift::alive,
+            clock: &LiftWallClock,
+            signalled: &signalled,
+        };
+        binding::merge_lifting_approval(&run, &request).await
+    }
+
     /// Whether an approval is still owed: the merge request's
     /// `approvals_left` above 0. A missing approvals endpoint (a paid
     /// feature) owes nothing, as in [`Self::approvals_state`]; any other
@@ -2587,6 +2613,8 @@ impl GitLabRunForge<'_> {
 larch_core::impl_run_forge!(GitLabRunForge<'_>, ForgeKind::GitLab);
 
 mod lift;
+
+pub use lift::LiftWallClock;
 
 #[cfg(test)]
 mod tests;

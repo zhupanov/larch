@@ -1,19 +1,28 @@
-//! The approval lift's pure parts (#9198).
+//! A lift of an owed approval (#9198, #9199).
 //!
-//! Its settings, the names of its lock, state and count files, the per-PR
-//! lift count, the first note's header, the report lines, and the restore's
-//! decision for one setting, and the state file's format.
+//! Its settings, the project's approvals lock, the per-PR lift count, the
+//! first note's lines, the report lines and the step note they leave, and
+//! GitHub's admin merge at the agreed head; and GitLab's state file, report
+//! lines and restore decisions, whose binding is [`binding`].
 //!
-//! The state directory, `APPROVALS_STATE`, `APPROVALS_LIFTS`, the project
-//! lock and the per-PR count are shared with the GitHub binding.
+//! The state directory, the settings, the lock and the count are one
+//! definition for both bindings: GitLab's lift takes the same lock and counts
+//! in the same files. The lock and the count live on the machine that lifts.
 //! `APPROVALS_LIFT_SECONDS` is GitLab's alone.
 
-use std::fmt::{self, Write as _};
-use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
-
+use super::forge::{
+    ApprovalTarget, Authorization, ChangeRequest, ChangeState, Failure, Kept, LiftReport,
+    LiftRequest, MergeResult, Owed, Requirement, RunForge,
+};
 use super::settings::ENV_PREFIX;
+use super::table::reference_parts;
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt::{self, Write as _},
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 /// Lifts allowed per PR when `APPROVALS_LIFTS` is unset.
 pub const DEFAULT_LIFTS: u32 = 3;
@@ -21,65 +30,78 @@ pub const DEFAULT_LIFTS: u32 = 3;
 /// The window's cap in seconds when `APPROVALS_LIFT_SECONDS` is unset.
 pub const DEFAULT_LIFT_SECONDS: u64 = 30;
 
-/// The lift's settings, each read from `LARCH_IMPLEMENT_EPIC_<NAME>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The state directory's name under `$XDG_STATE_HOME` or `~/.local/state`.
+pub const STATE_DIR_NAME: &str = "larch-implement-epic-approvals";
+
+/// The most `.take` steps a lock is taken over through.
+const TAKE_DEPTH: usize = 8;
+
+/// Where lifts keep their lock and counts, how many lifts a PR may have, and
+/// how long a GitLab window may last.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiftSettings {
-    /// Where lift state, counts and locks live.
     pub state_dir: PathBuf,
-    /// Lifts allowed per PR.
     pub lifts: u32,
-    /// The window's cap in seconds.
+    /// GitLab's window cap in seconds.
     pub lift_seconds: u64,
 }
 
-fn setting(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
-    lookup(&format!("{ENV_PREFIX}{name}"))
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty())
-}
-
-/// The lift's settings. `APPROVALS_STATE` defaults to
+/// Read `APPROVALS_STATE`, `APPROVALS_LIFTS` and `APPROVALS_LIFT_SECONDS`.
+///
+/// `lookup` is given every variable's full name. The state directory
+/// defaults to
 /// `${XDG_STATE_HOME:-$HOME/.local/state}/larch-implement-epic-approvals`,
-/// read through the same `lookup`.
+/// outside every run directory and `TMPDIR`, so it outlives a run and a
+/// reboot.
 ///
 /// # Errors
-/// Refuses a malformed value, and a state directory that is not absolute or
-/// has no home to default under.
+/// Refuses a state directory that is not absolute, a lift count or a window
+/// cap that is not a whole number above 0, and no `HOME` when the default is
+/// needed.
 pub fn lift_settings(lookup: impl Fn(&str) -> Option<String>) -> Result<LiftSettings, String> {
-    let state_dir = if let Some(dir) = setting(&lookup, "APPROVALS_STATE") {
-        PathBuf::from(dir)
-    } else {
-        let base = lookup("XDG_STATE_HOME")
-            .filter(|dir| !dir.trim().is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                lookup("HOME")
-                    .filter(|home| !home.trim().is_empty())
-                    .map(|home| Path::new(&home).join(".local/state"))
-            })
-            .ok_or_else(|| {
-                format!("{ENV_PREFIX}APPROVALS_STATE is unset and neither XDG_STATE_HOME nor HOME is set")
-            })?;
-        base.join("larch-implement-epic-approvals")
+    let value = |name: &str| {
+        lookup(name)
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
     };
-    if !state_dir.is_absolute() {
-        return Err(format!(
-            "{ENV_PREFIX}APPROVALS_STATE must be an absolute path"
-        ));
-    }
-    let lifts = setting(&lookup, "APPROVALS_LIFTS").map_or(Ok(DEFAULT_LIFTS), |text| {
-        text.parse::<u32>()
-            .map_err(|_| format!("{ENV_PREFIX}APPROVALS_LIFTS must be a whole number, 0 or more"))
-    })?;
-    let lift_seconds = setting(&lookup, "APPROVALS_LIFT_SECONDS")
-        .map_or(Ok(DEFAULT_LIFT_SECONDS), |text| {
-            text.parse::<u64>()
-                .ok()
-                .filter(|seconds| *seconds > 0)
-                .ok_or_else(|| {
-                    format!("{ENV_PREFIX}APPROVALS_LIFT_SECONDS must be a whole number of seconds, 1 or more")
-                })
-        })?;
+    let lifts = match value(&format!("{ENV_PREFIX}APPROVALS_LIFTS")) {
+        None => DEFAULT_LIFTS,
+        Some(text) => text
+            .parse::<u32>()
+            .ok()
+            .filter(|lifts| *lifts > 0)
+            .ok_or_else(|| format!("{ENV_PREFIX}APPROVALS_LIFTS must be a positive integer"))?,
+    };
+    let lift_seconds = match value(&format!("{ENV_PREFIX}APPROVALS_LIFT_SECONDS")) {
+        None => DEFAULT_LIFT_SECONDS,
+        Some(text) => text
+            .parse::<u64>()
+            .ok()
+            .filter(|seconds| *seconds > 0)
+            .ok_or_else(|| {
+                format!("{ENV_PREFIX}APPROVALS_LIFT_SECONDS must be a positive integer")
+            })?,
+    };
+    let state_dir = match value(&format!("{ENV_PREFIX}APPROVALS_STATE")) {
+        Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
+        Some(_) => {
+            return Err(format!(
+                "{ENV_PREFIX}APPROVALS_STATE must be an absolute path"
+            ));
+        }
+        None => {
+            let base = if let Some(dir) =
+                value("XDG_STATE_HOME").filter(|dir| Path::new(dir).is_absolute())
+            {
+                PathBuf::from(dir)
+            } else {
+                let home = value("HOME")
+                    .ok_or_else(|| format!("HOME is unset: set {ENV_PREFIX}APPROVALS_STATE"))?;
+                PathBuf::from(home).join(".local").join("state")
+            };
+            base.join(STATE_DIR_NAME)
+        }
+    };
     Ok(LiftSettings {
         state_dir,
         lifts,
@@ -87,69 +109,520 @@ pub fn lift_settings(lookup: impl Fn(&str) -> Option<String>) -> Result<LiftSett
     })
 }
 
-/// A host as it appears in a file name: anything but `[A-Za-z0-9.-]` becomes
-/// `_`, so a host with a port stays one path component.
-fn host_part(host: &str) -> String {
-    host.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+/// A project as lifts know it: the forge's host and the project's numeric
+/// id, so a renamed project keeps its lock and its counts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiftPlace {
+    pub host: String,
+    pub project_id: u64,
 }
 
-/// The project's lock: `<state dir>/<host>_<project id>.lock`, keyed by the
-/// forge's numeric project id so a renamed project keeps its lock.
-#[must_use]
-pub fn lock_path(state_dir: &Path, host: &str, project_id: u64) -> PathBuf {
-    state_dir.join(format!("{}_{project_id}.lock", host_part(host)))
+impl LiftPlace {
+    /// The project's approvals lock: `<dir>/<host>_<project id>.lock`.
+    #[must_use]
+    pub fn lock(&self, dir: &Path) -> PathBuf {
+        dir.join(format!("{}_{}.lock", self.host, self.project_id))
+    }
+
+    /// PR `number`'s lift count: `<dir>/<host>_<project id>_<number>.lifts`,
+    /// one line a lift.
+    #[must_use]
+    pub fn count(&self, dir: &Path, number: u64) -> PathBuf {
+        dir.join(format!("{}_{}_{number}.lifts", self.host, self.project_id))
+    }
 }
 
-/// The lock a dead lock is taken over under: `<lock>.take`.
+/// Whether process `pid` is alive. A process of another user is alive.
 #[must_use]
-pub fn takeover_path(lock: &Path) -> PathBuf {
-    let mut name = lock.as_os_str().to_owned();
-    name.push(".take");
+pub fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = i32::try_from(pid) else {
+            return false;
+        };
+        !matches!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
+            Err(nix::errno::Errno::ESRCH)
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// A lock's line: `<pid> <detail>`, the detail naming what holds it (the
+/// state file's path on GitLab, the PR on GitHub).
+#[must_use]
+pub fn lock_line(pid: u32, detail: &str) -> String {
+    format!("{pid} {detail}\n")
+}
+
+/// The pid and detail a lock's line names, as [`lock_line`] writes it; `None`
+/// when it is no such line.
+#[must_use]
+pub fn lock_holder(line: &str) -> Option<(u32, &str)> {
+    let (pid, detail) = line.strip_suffix('\n').unwrap_or(line).split_once(' ')?;
+    Some((pid.parse().ok()?, detail))
+}
+
+fn temporary(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(
+        ".new-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     PathBuf::from(name)
 }
 
-/// A lock file's content: the pid and the state file's path, one a line.
-#[must_use]
-pub fn lock_content(pid: u32, state_file: &Path) -> String {
-    format!("{pid}\n{}\n", state_file.display())
+/// Create `path` holding `line`, whole: written to a file of its own, then
+/// hard-linked into place, so it is never seen half-written. Returns whether
+/// it was made; `false` when it is there already.
+///
+/// # Errors
+/// Names a file that can't be written or linked.
+pub fn create(path: &Path, line: &str) -> Result<bool, String> {
+    let aside = temporary(path);
+    fs::write(&aside, line).map_err(|error| format!("{}: {error}", aside.display()))?;
+    let linked = fs::hard_link(&aside, path);
+    let _ = fs::remove_file(&aside);
+    match linked {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
 }
 
-/// The pid and state file a lock's content names, or `None` when malformed.
-#[must_use]
-pub fn parse_lock(content: &str) -> Option<(u32, PathBuf)> {
-    let mut lines = content.lines();
-    let pid = lines
-        .next()?
-        .trim()
-        .parse::<u32>()
-        .ok()
-        .filter(|pid| *pid > 0)?;
-    let state = lines
+/// Replace `path` with `line`, whole: written aside, then renamed over it.
+pub(crate) fn replace(path: &Path, line: &str) -> Result<(), String> {
+    let aside = temporary(path);
+    fs::write(&aside, line).map_err(|error| format!("{}: {error}", aside.display()))?;
+    fs::rename(&aside, path).map_err(|error| {
+        let _ = fs::remove_file(&aside);
+        format!("{}: {error}", path.display())
+    })
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Remove `path` only while it holds `line`: only its holder removes a lock.
+fn release(path: &Path, line: &str) {
+    if fs::read_to_string(path).is_ok_and(|now| now == line) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// A project's approvals lock, held until dropped.
+#[derive(Debug)]
+pub struct ApprovalsLock {
+    path: PathBuf,
+    line: String,
+}
+
+impl ApprovalsLock {
+    /// Try once to take the lock at `path` with `line`. A lock whose process
+    /// is gone (`alive` false) is taken over under `<lock>.take`, held the
+    /// same way; a dead take-over's lock is taken over under
+    /// `<lock>.take.take`. However many take one dead lock over at once,
+    /// exactly one ends up holding it. `None` when a live process holds it.
+    ///
+    /// # Errors
+    /// Names a lock file that can't be written or read.
+    pub fn take(
+        path: &Path,
+        line: &str,
+        alive: &dyn Fn(u32) -> bool,
+    ) -> Result<Option<Self>, String> {
+        Ok(take_at(path, line, alive, 0)?.then(|| Self {
+            path: path.to_owned(),
+            line: line.to_owned(),
+        }))
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Keep the lock held past this process: a GitLab restore that left
+    /// something lifted keeps it, so the project's lifts wait until a later
+    /// `approvals restore` takes it over from the dead pid.
+    pub const fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for ApprovalsLock {
+    fn drop(&mut self) {
+        release(&self.path, &self.line);
+    }
+}
+
+fn take_at(
+    path: &Path,
+    line: &str,
+    alive: &dyn Fn(u32) -> bool,
+    depth: usize,
+) -> Result<bool, String> {
+    if depth > TAKE_DEPTH {
+        return Ok(false);
+    }
+    if create(path, line)? {
+        return Ok(true);
+    }
+    let holder = match fs::read_to_string(path) {
+        Ok(holder) => holder,
+        // Released since: one more try, as a newcomer.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return create(path, line),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let pid = holder
+        .split_whitespace()
         .next()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())?;
-    lines.next().is_none().then(|| (pid, PathBuf::from(state)))
+        .and_then(|pid| pid.parse::<u32>().ok());
+    if pid.is_some_and(alive) {
+        return Ok(false);
+    }
+    let take = with_suffix(path, ".take");
+    if !take_at(&take, line, alive, depth + 1)? {
+        return Ok(false);
+    }
+    // Holding the take-over lock, the lock is replaced only while it still
+    // holds the dead line read above.
+    let taken = match fs::read_to_string(path) {
+        Ok(now) if now == holder => replace(path, line).map(|()| true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => create(path, line),
+        Ok(_) => Ok(false),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    };
+    release(&take, line);
+    taken
+}
+
+/// The lifts a count file records: one line each; none when it is missing.
+///
+/// # Errors
+/// Names a count file that can't be read.
+pub fn lifts_used(path: &Path) -> Result<u32, String> {
+    let text = super::read_optional_file(path)?;
+    Ok(
+        u32::try_from(text.lines().filter(|line| !line.trim().is_empty()).count())
+            .unwrap_or(u32::MAX),
+    )
+}
+
+/// Count one lift: append `<UTC time>\t<head>\t<pid>` to the count file,
+/// whole. Called under the project's approvals lock alone.
+///
+/// # Errors
+/// Names a count file that can't be read or written.
+pub fn count_lift(path: &Path, head: &str) -> Result<(), String> {
+    let mut text = super::read_optional_file(path)?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let _ = writeln!(text, "{}\t{head}\t{}", super::utc_now(), std::process::id());
+    replace(path, &text)
+}
+
+/// What owes the approval, as a `lift` line lists it: the items joined by
+/// `; `.
+#[must_use]
+pub fn owed_text(owed: &[Owed]) -> String {
+    owed.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The first two lines of every lift's first note, on both forges.
+#[must_use]
+pub fn note_head(authorization: &Authorization, pr: &str, head: &str) -> String {
+    format!(
+        "<!-- larch:approval-lift {} {} {pr} {head} -->\nlarch merges this PR without its approval, at `{head}`, authorized by {}.\n",
+        authorization.kind.as_str(),
+        authorization.reference,
+        authorization.text()
+    )
+}
+
+/// Whether a reference may stand in a note's marker: a nonempty word with
+/// no `<`, `>`, or `--`.
+fn markable(reference: &str) -> bool {
+    !reference.is_empty()
+        && !reference.contains("--")
+        && !reference
+            .chars()
+            .any(|character| character.is_whitespace() || matches!(character, '<' | '>'))
+}
+
+/// The step note a lift's `bypassed` line leaves.
+///
+/// That is `approvals bypassed <what>`, `|` in `<what>` written as `/`. It
+/// reads `land`'s line
+/// (`approvals`, `bypassed`, `<what>`, `<PR URL>`, tab-separated) or a
+/// hand-back's `approvals:` line, its tabs written as `|`.
+#[must_use]
+pub fn bypassed_note(line: &str) -> Option<String> {
+    let line = line.trim().replace('\t', "|");
+    let rest = line.strip_prefix("approvals|bypassed|")?;
+    let (what, _url) = rest.rsplit_once('|')?;
+    let what = what.trim();
+    (!what.is_empty()).then(|| format!("approvals bypassed {}", what.replace('|', "/")))
+}
+
+/// `note` with `added` after it and a `; `.
+///
+/// A note of `-` or none becomes `added` alone. A note that already ends
+/// with `added` is kept, so a record made again adds nothing.
+#[must_use]
+pub fn with_note(note: &str, added: &str) -> String {
+    let note = note.trim();
+    if note.is_empty() || note == "-" {
+        return added.to_owned();
+    }
+    if note == added || note.ends_with(&format!("; {added}")) {
+        return note.to_owned();
+    }
+    format!("{note}; {added}")
+}
+
+/// GitHub's lift (#9199): one admin merge at the agreed head.
+///
+/// GitHub records the merge as a bypass of the base branch's review rules.
+/// The lift changes no repository setting; the lift count is the only state
+/// it writes. In order: the PR read again ([`reread`]), the project's
+/// approvals lock, the count against the cap, the caller's
+/// `still_authorized`, the first note, the merges ([`send_merges`]), the lock
+/// released, and the second note.
+///
+/// A forge read that fails before anything is sent is `lifted none`.
+///
+/// # Errors
+/// A merge call that fails (after its second note).
+pub async fn admin_merge(
+    forge: &dyn RunForge,
+    place: &LiftPlace,
+    request: &LiftRequest<'_>,
+) -> Result<LiftReport, Failure> {
+    let pr = request.change;
+    let head = request.head;
+    let (change, owed) = match reread(forge, request).await {
+        Ok(Ok(read)) => read,
+        Ok(Err(report)) => return Ok(report),
+        Err(failure) => return Ok(LiftReport::none(format!("a read failed: {failure}"))),
+    };
+    let Some((_, number)) = reference_parts(pr, '#') else {
+        return Ok(LiftReport::none(format!("{pr} is no PR reference")));
+    };
+    let settings = request.settings;
+    if let Err(error) = fs::create_dir_all(&settings.state_dir) {
+        return Ok(LiftReport::none(format!(
+            "{}: {error}",
+            settings.state_dir.display()
+        )));
+    }
+    let lock_path = place.lock(&settings.state_dir);
+    let line = lock_line(std::process::id(), pr);
+    let lock = match ApprovalsLock::take(&lock_path, &line, &alive) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            return Ok(LiftReport::none(format!(
+                "another lift holds {}",
+                lock_path.display()
+            )));
+        }
+        Err(why) => return Ok(LiftReport::none(why)),
+    };
+    let count = place.count(&settings.state_dir, number);
+    match lifts_used(&count) {
+        Ok(used) if used >= settings.lifts => return Ok(LiftReport::none(cap(settings))),
+        Ok(_) => {}
+        Err(why) => return Ok(LiftReport::none(why)),
+    }
+    if let Err(why) = (request.still_authorized)().await {
+        return Ok(LiftReport::none(format!("no longer authorized: {why}")));
+    }
+    let what = owed_text(&owed);
+    let note = format!(
+        "{}\nThe merge is an admin merge, which bypasses these review rules of `{}`: {what}.\n",
+        note_head(request.authorization, pr, head),
+        change.base
+    );
+    if let Err(failure) = forge.post_comment(pr, &note).await {
+        return Ok(LiftReport::none(format!("note refused: {failure}")));
+    }
+    let (stop, answer) = send_merges(forge, request, &count).await;
+    drop(lock);
+    let report = match (stop, answer) {
+        (Some(why), _) => LiftReport::none(why),
+        (None, Err(failure)) => {
+            let _ = forge
+                .post_comment(pr, &second_note(head, Err(&failure.to_string())))
+                .await;
+            return Err(failure);
+        }
+        (None, Ok(result)) => lift_outcome(result, &what, &change.url),
+    };
+    let outcome = match &report.result {
+        MergeResult::Merged { commit, .. } => Ok(commit.as_str()),
+        _ => Err(report
+            .lines
+            .first()
+            .and_then(|line| line.strip_prefix("lifted none\t"))
+            .unwrap_or("not merged")),
+    };
+    // The merge happened or not whatever this note's answer.
+    let _ = forge.post_comment(pr, &second_note(head, outcome)).await;
+    Ok(report)
+}
+
+/// `lifted none` for a PR whose lifts are all used.
+fn cap(settings: &LiftSettings) -> String {
+    format!("the lifts-per-PR cap ({}) is used", settings.lifts)
+}
+
+/// The PR read again before a lift: open, marked ready, at `head`, its
+/// requirement `lift`, and, read after the requirement, the same base branch
+/// and head. The PR as read first and what owes its approval, or the
+/// `lifted none` report.
+async fn reread(
+    forge: &dyn RunForge,
+    request: &LiftRequest<'_>,
+) -> Result<Result<(ChangeRequest, Vec<Owed>), LiftReport>, Failure> {
+    let (pr, head) = (request.change, request.head);
+    let change = forge.read_change(pr).await?;
+    let kept = if change.state != ChangeState::Open {
+        Some(Kept::NotOpen)
+    } else if change.draft {
+        Some(Kept::Draft)
+    } else if change.head != head {
+        Some(Kept::HeadMoved(change.head.clone()))
+    } else {
+        None
+    };
+    if let Some(kept) = kept {
+        return Ok(Err(LiftReport::none(kept.to_string())));
+    }
+    let Some(first) = request.merge.methods.first().copied() else {
+        return Ok(Err(LiftReport::none("no merge method")));
+    };
+    let target = ApprovalTarget::Change {
+        change: pr,
+        head,
+        methods: &[first],
+    };
+    let owed = match forge.approval_requirement(target).await? {
+        Requirement::Lift(owed) => owed,
+        Requirement::Kept(kept) => return Ok(Err(LiftReport::none(kept.to_string()))),
+        Requirement::None => return Ok(Err(LiftReport::none("no approval is owed"))),
+    };
+    let again = forge.read_change(pr).await?;
+    if again.base != change.base {
+        return Ok(Err(LiftReport::none(format!(
+            "the base branch changed from {} to {}",
+            change.base, again.base
+        ))));
+    }
+    if again.head != head {
+        return Ok(Err(LiftReport::none(
+            Kept::HeadMoved(again.head).to_string(),
+        )));
+    }
+    if !markable(&request.authorization.reference) {
+        return Ok(Err(LiftReport::none(
+            "the authorization's reference is not one word",
+        )));
+    }
+    Ok(Ok((change, owed)))
+}
+
+/// Send the admin merge in the landing's method order, the next method only
+/// after a "not allowed" answer, each merge counted just before it is sent
+/// and only while the cap allows. Why it stopped before a merge, if it did,
+/// and the last answer.
+async fn send_merges(
+    forge: &dyn RunForge,
+    request: &LiftRequest<'_>,
+    count: &Path,
+) -> (Option<String>, Result<MergeResult, Failure>) {
+    let mut answer = Ok(MergeResult::MethodNotAllowed);
+    for method in &request.merge.methods {
+        match lifts_used(count) {
+            Ok(used) if used >= request.settings.lifts => {
+                return (Some(cap(request.settings)), answer);
+            }
+            Ok(_) => {}
+            Err(why) => return (Some(why), answer),
+        }
+        if let Err(why) = count_lift(count, request.head) {
+            return (Some(why), answer);
+        }
+        answer = forge
+            .merge(request.change, request.head, *method, request.merge.squash)
+            .await;
+        if !matches!(answer, Ok(MergeResult::MethodNotAllowed)) {
+            break;
+        }
+    }
+    (None, answer)
+}
+
+/// The report of an admin merge's answer.
+fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
+    let why = match &result {
+        MergeResult::Merged { .. } => {
+            return LiftReport {
+                lines: vec![format!("bypassed\t{what}\t{url}")],
+                result,
+                left_lifted: false,
+            };
+        }
+        MergeResult::ReviewRequired(review) => format!("GitHub refused the bypass: {}", review.why),
+        MergeResult::HeadMoved => "the head moved before the merge".to_owned(),
+        MergeResult::Conflict(message) => format!("conflict: {message}"),
+        MergeResult::MethodNotAllowed => "no merge method is allowed".to_owned(),
+        MergeResult::Queued => "GitHub queued the PR".to_owned(),
+        MergeResult::QueueRed(why) => format!("the queue removed the PR: {why}"),
+    };
+    LiftReport {
+        lines: vec![format!("lifted none\t{why}")],
+        result,
+        left_lifted: false,
+    }
+}
+
+/// The second note: whether the admin merge merged, at which commit, or why
+/// not.
+fn second_note(head: &str, outcome: Result<&str, &str>) -> String {
+    match outcome {
+        Ok(commit) => {
+            format!("larch's admin merge of this PR at `{head}` merged it as `{commit}`.\n")
+        }
+        Err(why) => {
+            format!("larch's admin merge of this PR at `{head}` did not merge it: {why}.\n")
+        }
+    }
 }
 
 /// The state file: `<host>_<project id>.<UTC time>.<pid>.json`, the time as
 /// `YYYYMMDDTHHMMSSZ`.
 #[must_use]
 pub fn state_path(state_dir: &Path, host: &str, project_id: u64, utc: &str, pid: u32) -> PathBuf {
-    state_dir.join(format!("{}_{project_id}.{utc}.{pid}.json", host_part(host)))
+    state_dir.join(format!("{host}_{project_id}.{utc}.{pid}.json"))
 }
 
 /// Whether `name` is a state file of the project `<host>_<project id>`.
 #[must_use]
 pub fn is_project_state(name: &str, host: &str, project_id: u64) -> bool {
-    let prefix = format!("{}_{project_id}.", host_part(host));
+    let prefix = format!("{host}_{project_id}.");
     name.strip_prefix(&prefix)
         .and_then(|rest| rest.strip_suffix(".json"))
         .is_some_and(|middle| {
@@ -157,88 +630,6 @@ pub fn is_project_state(name: &str, host: &str, project_id: u64) -> bool {
                 .split_once('.')
                 .is_some_and(|(utc, pid)| !utc.is_empty() && pid.parse::<u32>().is_ok())
         })
-}
-
-/// The per-PR lift count's file: `<host>_<project id>_<PR>.lifts`, holding
-/// the number of lifts taken as one decimal line.
-#[must_use]
-pub fn count_path(state_dir: &Path, host: &str, project_id: u64, pr: u64) -> PathBuf {
-    state_dir.join(format!("{}_{project_id}_{pr}.lifts", host_part(host)))
-}
-
-/// The lifts taken so far from a count file's content: an absent file is 0.
-///
-/// # Errors
-/// Refuses content that is not one whole number, so a damaged count lifts
-/// nothing rather than resetting.
-pub fn parse_count(content: Option<&str>) -> Result<u32, String> {
-    content.map_or(Ok(0), |text| {
-        text.trim()
-            .parse::<u32>()
-            .map_err(|_| format!("the lift count file holds {text:?}, not a number"))
-    })
-}
-
-/// Take one lift: the new count, or the `lifted none` reason when the cap is
-/// used.
-///
-/// # Errors
-/// `the lifts-per-PR cap (<n>) is used` when `taken` has reached `cap`.
-pub fn take_lift(taken: u32, cap: u32) -> Result<u32, String> {
-    if taken >= cap {
-        Err(format!("the lifts-per-PR cap ({cap}) is used"))
-    } else {
-        Ok(taken + 1)
-    }
-}
-
-/// What authorizes a lift, as it is published.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Authorization {
-    /// The approvals-lift section of an issue, such as `#12`.
-    Section { issue: String },
-    /// The operator's answer `lift` to a question, such as `q3`.
-    Answer { question: String },
-    /// The operator's standing grant, such as `g1`. `words` stay in the run's
-    /// own records and are never published.
-    Grant { grant: String, words: String },
-}
-
-impl Authorization {
-    const fn kind(&self) -> &'static str {
-        match self {
-            Self::Section { .. } => "section",
-            Self::Answer { .. } => "answer",
-            Self::Grant { .. } => "grant",
-        }
-    }
-
-    fn reference(&self) -> &str {
-        match self {
-            Self::Section { issue } => issue,
-            Self::Answer { question } => question,
-            Self::Grant { grant, .. } => grant,
-        }
-    }
-
-    fn text(&self) -> String {
-        match self {
-            Self::Section { issue } => format!("the approvals-lift section of {issue}"),
-            Self::Answer { question } => format!("the operator's answer \"lift\" to {question}"),
-            Self::Grant { grant, .. } => format!("the operator's standing grant {grant}"),
-        }
-    }
-}
-
-/// The first note's opening two lines, the same on both forges.
-#[must_use]
-pub fn first_note_header(authorization: &Authorization, pr: &str, head: &str) -> String {
-    format!(
-        "<!-- larch:approval-lift {} {} {pr} {head} -->\nlarch merges this PR without its approval, at `{head}`, authorized by {}.\n",
-        authorization.kind(),
-        authorization.reference(),
-        authorization.text()
-    )
 }
 
 /// The first note: its header, then each setting and the value it is lifted
@@ -250,7 +641,7 @@ pub fn first_note(
     head: &str,
     lifted: &[(String, String)],
 ) -> String {
-    let mut note = first_note_header(authorization, pr, head);
+    let mut note = note_head(authorization, pr, head);
     note.push('\n');
     for (setting, value) in lifted {
         let _ = writeln!(note, "- `{setting}` is lifted to `{value}`");

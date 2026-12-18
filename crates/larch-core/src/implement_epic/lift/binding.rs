@@ -1,6 +1,8 @@
-//! The approval lift's GitLab binding (#9198): [`merge_lifting_approval`]
-//! over the GitLab-only primitives of [`ApprovalLift`], and
-//! [`restore_state`], what `approvals restore` does for one state file.
+//! The approval lift's GitLab binding (#9198).
+//!
+//! [`merge_lifting_approval`] runs over the GitLab-only primitives of
+//! [`ApprovalLift`]; GitLab's `RunForge::merge_lifting_approval` calls it.
+//! [`restore_state`] is what `approvals restore` does for one state file.
 //!
 //! Every exit restores: success, failure, refusal, and a signal the caller
 //! reports through [`LiftRun::signalled`].
@@ -12,14 +14,14 @@ use std::pin::Pin;
 
 use super::disk;
 use super::{
-    Authorization, LiftSettings, LiftState, Outcome, PausedMr, RecordedSetting, ReportLine,
-    RestoreWord, SettingRestore, count_path, first_note, lock_content, lock_path, restore_setting,
-    state_path, take_lift, window_left,
+    ApprovalsLock, LiftPlace, LiftSettings, LiftState, Outcome, PausedMr, RecordedSetting,
+    ReportLine, RestoreWord, SettingRestore, cap, count_lift, first_note, lifts_used, lock_line,
+    restore_setting, state_path, window_left,
 };
 use crate::implement_epic::approvals::branch_matches;
 use crate::implement_epic::forge::{
-    ApprovalLift, ApprovalSetting, ApprovalTarget, AutoMerge, ChangeState, FailureKind, Owed,
-    Requirement, RunForge,
+    ApprovalLift, ApprovalSetting, ApprovalTarget, AutoMerge, ChangeState, Failure, FailureKind,
+    LiftReport, LiftRequest, MergeResult, Owed, Requirement, Review, ReviewKind, RunForge,
 };
 
 /// A pause the clock makes.
@@ -37,7 +39,8 @@ pub trait LiftClock: Send + Sync {
 /// still owed, cut to what is left of the window.
 const POLL_SECONDS: u64 = 2;
 
-/// What a lift runs with.
+/// What a lift runs with: GitLab's forge, the lift settings, this process,
+/// and its clock and signals.
 pub struct LiftRun<'a> {
     pub forge: &'a dyn RunForge,
     pub lift: &'a dyn ApprovalLift,
@@ -48,17 +51,6 @@ pub struct LiftRun<'a> {
     pub clock: &'a dyn LiftClock,
     /// Whether HUP, INT or TERM arrived: the binding stops and restores.
     pub signalled: &'a (dyn Fn() -> bool + Sync),
-}
-
-/// What [`merge_lifting_approval`] did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LiftReport {
-    /// The merge's own landing line; `None` when the merge did not run, which
-    /// the landing reports as `review-required`.
-    pub landing: Option<String>,
-    pub lines: Vec<ReportLine>,
-    /// Whether anything was left lifted: the state file and lock are kept.
-    pub left: bool,
 }
 
 fn split_change(change: &str) -> Option<(&str, u64)> {
@@ -160,8 +152,9 @@ struct Lifting<'r, 'a> {
     iid: u64,
     state: LiftState,
     path: PathBuf,
-    lock: PathBuf,
-    content: String,
+    /// The project's approvals lock, kept past this process when the restore
+    /// leaves something lifted.
+    lock: Option<ApprovalsLock>,
     lines: Vec<ReportLine>,
     /// The first note was posted, so the second one is owed.
     noted: bool,
@@ -174,6 +167,15 @@ struct Lifting<'r, 'a> {
 impl Lifting<'_, '_> {
     fn save(&self) -> Result<(), String> {
         disk::write_state(&self.path, &self.state)
+    }
+
+    /// This MR's lift count file.
+    fn count(&self) -> PathBuf {
+        LiftPlace {
+            host: self.state.host.clone(),
+            project_id: self.state.project_id,
+        }
+        .count(&self.run.settings.state_dir, self.state.pr)
     }
 
     fn reference(&self, iid: u64) -> String {
@@ -459,10 +461,14 @@ impl Lifting<'_, '_> {
         let left = self.lines.iter().any(ReportLine::is_left)
             || !self.state.settings_settled()
             || self.state.outstanding_paused().next().is_some();
-        if !left {
+        if left {
+            if let Some(lock) = self.lock.take() {
+                lock.keep();
+            }
+        } else {
             self.state.restored = true;
             let _ = self.save();
-            disk::release_lock(&self.lock, &self.content);
+            self.lock = None;
         }
         if !self.state.settings.is_empty() && !left {
             let what = self
@@ -523,20 +529,15 @@ impl Lifting<'_, '_> {
     }
 
     /// Rule 7 to 9: read the settings again, record, note, count, lift,
-    /// wait, and merge. `Ok(true)` when the merge ran.
-    async fn lift_and_merge<M, F>(
+    /// wait, and merge. The merge's answer once it was sent, else why not.
+    async fn lift_and_merge(
         &mut self,
-        authorization: &Authorization,
-        head: &str,
+        request: &LiftRequest<'_>,
         base: &str,
         first: &[ApprovalSetting],
-        merge: M,
-    ) -> Result<String, String>
-    where
-        M: FnOnce() -> F,
-        F: Future<Output = String>,
-    {
+    ) -> Result<Result<MergeResult, Failure>, String> {
         let run = self.run;
+        let head = request.head;
         let names: Vec<String> = first.iter().map(|setting| setting.name.clone()).collect();
         let again = run
             .lift
@@ -575,22 +576,23 @@ impl Lifting<'_, '_> {
             .iter()
             .map(|setting| (setting.name.clone(), setting.lifted.clone()))
             .collect();
-        let note = first_note(authorization, &format!("!{}", self.iid), head, &lifted);
+        let note = first_note(
+            request.authorization,
+            &format!("!{}", self.iid),
+            head,
+            &lifted,
+        );
         run.forge
             .post_comment(&self.change, &note)
             .await
             .map_err(|failure| format!("the first note was refused: {failure}"))?;
         self.noted = true;
-        let count = count_path(
-            &run.settings.state_dir,
-            &self.state.host,
-            self.state.project_id,
-            self.state.pr,
-        );
-        let taken = take_lift(disk::read_count(&count)?, run.settings.lifts)?;
+        if lifts_used(&self.count())? >= run.settings.lifts {
+            return Err(cap(run.settings));
+        }
         self.state.window_opened = Some(run.clock.now());
         self.save()?;
-        disk::write_count(&count, taken, run.pid)?;
+        count_lift(&self.count(), head)?;
         for setting in &chosen {
             if (run.signalled)() {
                 return Err("interrupted by a signal".to_owned());
@@ -627,7 +629,7 @@ impl Lifting<'_, '_> {
         if now.head != head || now.base != base || now.state != ChangeState::Open {
             return Err("the MR changed in the window".to_owned());
         }
-        Ok(merge().await)
+        Ok(merge(run.forge, request).await)
     }
 
     /// Save the MR's title so GitLab computes its status again, then wait,
@@ -691,58 +693,58 @@ async fn check(run: &LiftRun<'_>, pr: &str, head: &str) -> Result<(String, Vec<S
     }
 }
 
-fn none(why: String) -> LiftReport {
-    LiftReport {
-        landing: None,
-        lines: vec![ReportLine::LiftedNone(why)],
-        left: false,
+/// The landing's own merge of the MR at its agreed head: its methods in
+/// order, the next only after a "not allowed" answer, and its squash flag.
+async fn merge(forge: &dyn RunForge, request: &LiftRequest<'_>) -> Result<MergeResult, Failure> {
+    let mut answer = Ok(MergeResult::MethodNotAllowed);
+    for method in &request.merge.methods {
+        answer = forge
+            .merge(request.change, request.head, *method, request.merge.squash)
+            .await;
+        if !matches!(answer, Ok(MergeResult::MethodNotAllowed)) {
+            break;
+        }
     }
+    answer
 }
 
 /// Rule 5: take the project's lock, check for an earlier run's leftover,
-/// and write the state file before any change.
+/// and write the state file before any change. Why not, with nothing written and the lock let go.
 async fn start<'r, 'a>(
     run: &'r LiftRun<'a>,
     pr: &str,
     head: &str,
-) -> Result<Lifting<'r, 'a>, LiftReport> {
+) -> Result<Lifting<'r, 'a>, String> {
     let Some((project, iid)) = split_change(pr) else {
-        return Err(none(format!("{pr} is no GitLab MR")));
+        return Err(format!("{pr} is no GitLab MR"));
     };
-    let (host, project_id) = match run.lift.project_key(pr).await {
-        Ok(key) => key,
-        Err(failure) => return Err(none(format!("the project can't be read: {failure}"))),
-    };
+    let (host, project_id) = run
+        .lift
+        .project_key(pr)
+        .await
+        .map_err(|failure| format!("the project can't be read: {failure}"))?;
     if (run.signalled)() {
-        return Err(none("interrupted by a signal".to_owned()));
+        return Err("interrupted by a signal".to_owned());
     }
     let dir = &run.settings.state_dir;
-    if let Err(error) = std::fs::create_dir_all(dir) {
-        return Err(none(format!("{}: {error}", dir.display())));
-    }
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let path = state_path(dir, &host, project_id, &utc(run.clock.now()), run.pid);
-    let lock = lock_path(dir, &host, project_id);
-    let content = lock_content(run.pid, &path);
-    match disk::take_lock(&lock, &content, run.pid, run.alive) {
-        Ok(true) => {}
-        Ok(false) => return Err(none("another lift holds the project's lock".to_owned())),
-        Err(error) => return Err(none(error)),
-    }
-    let release = |why: String| {
-        disk::release_lock(&lock, &content);
-        none(why)
+    let place = LiftPlace { host, project_id };
+    let line = lock_line(run.pid, &path.display().to_string());
+    let Some(lock) = ApprovalsLock::take(&place.lock(dir), &line, run.alive)? else {
+        return Err("another lift holds the project's lock".to_owned());
     };
-    if let Some(earlier) = disk::unrestored(dir, Some((&host, project_id))).first() {
-        return Err(release(format!(
+    if let Some(earlier) = disk::unrestored(dir, Some((&place.host, project_id))).first() {
+        return Err(format!(
             "left lifted by an earlier run: {}",
             earlier.display()
-        )));
+        ));
     }
-    let mut state = LiftState::new(host, project_id, iid, head.to_owned(), run.pid);
+    let mut state = LiftState::new(place.host, project_id, iid, head.to_owned(), run.pid);
     pr.clone_into(&mut state.change);
     if let Err(error) = disk::write_state(&path, &state) {
         let _ = std::fs::remove_file(&path);
-        return Err(release(format!("the state file can't be written: {error}")));
+        return Err(format!("the state file can't be written: {error}"));
     }
     Ok(Lifting {
         run,
@@ -751,8 +753,7 @@ async fn start<'r, 'a>(
         iid,
         state,
         path,
-        lock,
-        content,
+        lock: Some(lock),
         lines: Vec::new(),
         noted: false,
         paused_list: Vec::new(),
@@ -760,44 +761,45 @@ async fn start<'r, 'a>(
     })
 }
 
+/// The report lines as text.
+fn texts(lines: &[ReportLine]) -> Vec<String> {
+    lines.iter().map(ToString::to_string).collect()
+}
+
 /// Merge one MR that owes only an approval by lifting the project's
 /// approval settings for that one merge, then restore every setting.
 ///
-/// `merge` is the landing's own merge of that MR at `head`;
-/// `still_authorized` is called immediately before the first write. The
-/// caller calls this only after `land --check` said `approval` for that MR
-/// at that head.
-pub async fn merge_lifting_approval<M, F>(
+/// The merge is the landing's own (`request.merge`), at `request.head`. A
+/// rule-4 refusal sends that merge as it is and returns its answer;
+/// anything else that stops the lift before the merge is `lifted none`.
+/// `still_authorized` is asked under the lock, before any change. The caller calls this only after `land --check` said `approval`
+/// for that MR at that head.
+///
+/// # Errors
+/// A merge call that fails, after the restore.
+pub async fn merge_lifting_approval(
     run: &LiftRun<'_>,
-    pr: &str,
-    head: &str,
-    authorization: &Authorization,
-    still_authorized: impl FnOnce() -> Result<(), String>,
-    merge: M,
-) -> LiftReport
-where
-    M: FnOnce() -> F,
-    F: Future<Output = String>,
-{
+    request: &LiftRequest<'_>,
+) -> Result<LiftReport, Failure> {
+    let (pr, head) = (request.change, request.head);
     let (base, names) = match check(run, pr, head).await {
         Ok(found) => found,
         Err(why) => {
-            return LiftReport {
-                landing: Some(merge().await),
-                lines: vec![ReportLine::LiftedNone(why)],
-                left: false,
-            };
+            return Ok(LiftReport {
+                result: merge(run.forge, request).await?,
+                lines: texts(&[ReportLine::LiftedNone(why)]),
+                left_lifted: false,
+            });
         }
     };
     let mut lifting = match start(run, pr, head).await {
         Ok(lifting) => lifting,
-        Err(report) => return report,
+        Err(why) => return Ok(LiftReport::none(why)),
     };
-    if let Err(why) = still_authorized() {
+    if let Err(why) = (request.still_authorized)().await {
         lifting.state.restored = true;
         let _ = lifting.save();
-        disk::release_lock(&lifting.lock, &lifting.content);
-        return none(format!("no longer authorized: {why}"));
+        return Ok(LiftReport::none(format!("no longer authorized: {why}")));
     }
     let first = match run.lift.approval_settings(pr).await {
         Ok(read) => chosen(&read, &names),
@@ -807,31 +809,27 @@ where
         Err(why) => Err(why),
         Ok(first) => match lifting.pause_covered(&first).await {
             Err(why) => Err(why),
-            Ok(()) => {
-                lifting
-                    .lift_and_merge(authorization, head, &base, &first, merge)
-                    .await
-            }
+            Ok(()) => lifting.lift_and_merge(request, &base, &first).await,
         },
     };
     let mut lines = Vec::new();
     if !lifting.paused_list.is_empty() {
         lines.push(ReportLine::Paused(lifting.paused_list.clone()));
     }
-    let landing = match outcome {
-        Ok(landing) => Some(landing),
-        Err(why) => {
-            lines.push(ReportLine::LiftedNone(why));
-            None
-        }
-    };
+    let answer = outcome.inspect_err(|why| {
+        lines.push(ReportLine::LiftedNone(why.clone()));
+    });
     let left = lifting.restore().await;
     lines.append(&mut lifting.lines);
-    LiftReport {
-        landing,
-        lines,
-        left,
-    }
+    let result = match answer {
+        Ok(answer) => answer?,
+        Err(why) => MergeResult::ReviewRequired(Review::new(ReviewKind::Approval, why)),
+    };
+    Ok(LiftReport {
+        result,
+        lines: texts(&lines),
+        left_lifted: left,
+    })
 }
 
 /// What `approvals restore` did for one state file: its word and its lines.
@@ -841,11 +839,10 @@ pub struct Restored {
     pub lines: Vec<ReportLine>,
 }
 
-/// Restore one state file, as rule 10 does: skipped as `under way` while a
-/// live process holds its project's lock for it.
+/// Restore one state file, as rule 10 does: skipped as `under way` while a live process holds its project's lock.
 ///
 /// # Errors
-/// When the state file can't be read.
+/// When the state file can't be read or records no MR.
 pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, String> {
     let state = disk::read_state(path)?;
     if state.restored {
@@ -854,23 +851,24 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
             lines: Vec::new(),
         });
     }
-    let lock = lock_path(&run.settings.state_dir, &state.host, state.project_id);
-    if disk::live_holder(&lock, run.alive).is_some() {
-        return Ok(Restored {
-            word: RestoreWord::UnderWay,
-            lines: Vec::new(),
-        });
-    }
-    let content = lock_content(run.pid, path);
-    if !disk::take_lock(&lock, &content, run.pid, run.alive)? {
-        return Ok(Restored {
-            word: RestoreWord::UnderWay,
-            lines: Vec::new(),
-        });
+    let under_way = Restored {
+        word: RestoreWord::UnderWay,
+        lines: Vec::new(),
+    };
+    let place = LiftPlace {
+        host: state.host.clone(),
+        project_id: state.project_id,
+    };
+    let lock_path = place.lock(&run.settings.state_dir);
+    if disk::live_holder(&lock_path, run.alive).is_some() {
+        return Ok(under_way);
     }
     let Some((project, iid)) = split_change(&state.change) else {
-        disk::release_lock(&lock, &content);
         return Err(format!("{}: no MR is recorded", path.display()));
+    };
+    let line = lock_line(run.pid, &path.display().to_string());
+    let Some(lock) = ApprovalsLock::take(&lock_path, &line, run.alive)? else {
+        return Ok(under_way);
     };
     let mut lifting = Lifting {
         run,
@@ -879,8 +877,7 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         iid,
         state,
         path: path.to_path_buf(),
-        lock,
-        content,
+        lock: Some(lock),
         lines: Vec::new(),
         noted: false,
         paused_list: Vec::new(),

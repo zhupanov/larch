@@ -25,19 +25,27 @@ use larch_core::implement_epic::{
     forge::{
         AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
         ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind, ForgeKind,
-        Gate, Issue, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait, RepoSettings,
-        Requirement, Resolution, RunForge, RunFuture, SourceClone, SquashPolicy, StartResult,
-        UpdateResult,
+        Gate, Issue, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline, RebaseResult,
+        RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone,
+        SquashPolicy, StartResult, UpdateResult,
     },
     forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
+    lift::{
+        self, LiftPlace,
+        binding::{self, LiftClock, LiftRun, Pause},
+    },
     ops::ChildStatus,
     settings::MergeMethod,
+    table::project_of,
 };
 use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 /// One fake issue or epic.
 #[derive(Clone, Debug, Default)]
@@ -185,6 +193,44 @@ pub struct FakeLiftProject {
     pub merged_at: BTreeMap<u64, u64>,
 }
 
+/// What the fake GitLab's lift runs with (#9198): its pid, which pids
+/// live, its clock, and whether HUP, INT or TERM arrived.
+#[derive(Clone, Debug)]
+pub struct FakeLiftEnv {
+    pub pid: u32,
+    pub alive: fn(u32) -> bool,
+    /// Unix seconds now; a pause adds to it.
+    pub clock: Arc<AtomicU64>,
+    /// Set to stand for a stop signal.
+    pub signalled: Arc<AtomicBool>,
+}
+
+impl Default for FakeLiftEnv {
+    fn default() -> Self {
+        Self {
+            pid: std::process::id(),
+            alive: lift::alive,
+            clock: Arc::new(AtomicU64::new(1_800_000_000)),
+            signalled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+/// A clock that moves only when it pauses, for a lift.
+#[derive(Clone, Debug)]
+pub struct FakeLiftClock(pub Arc<AtomicU64>);
+
+impl LiftClock for FakeLiftClock {
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn pause(&self, seconds: u64) -> Pause<'_> {
+        self.0.fetch_add(seconds, Ordering::SeqCst);
+        Box::pin(std::future::ready(()))
+    }
+}
+
 /// A change's own approval facts (#9197). Its state, head, merge status
 /// and queue come from the change, the owed approval from
 /// `owed`, and GitHub's checks from `checks`, whatever is set here.
@@ -283,6 +329,9 @@ pub struct FakeState {
     pub child_limit: Option<usize>,
     /// Access tiers by project, then login; an account not listed is `None`.
     pub tiers: BTreeMap<String, BTreeMap<String, AccessTier>>,
+    /// Projects' numeric ids, which a lift's lock and counts are keyed by;
+    /// a project not listed has one made from its path.
+    pub project_ids: BTreeMap<String, u64>,
     /// Every mutation, in order.
     pub calls: Vec<String>,
     pub next_number: u64,
@@ -300,6 +349,8 @@ pub struct FakeState {
     pub before: BTreeMap<String, CallHook>,
     /// GitLab projects' approval lift facts, by project (#9198).
     pub lift_projects: BTreeMap<String, FakeLiftProject>,
+    /// What the fake GitLab's lift runs with.
+    pub lift_env: FakeLiftEnv,
 }
 
 /// A hook [`FakeState::before`] runs once.
@@ -657,6 +708,20 @@ impl FakeRunForge {
 
     fn log(&self, call: String) {
         self.state().calls.push(call);
+    }
+
+    /// `project`'s numeric id: the one set in `project_ids`, else an FNV-1a
+    /// hash of its path.
+    fn project_id(&self, project: &str) -> u64 {
+        self.state()
+            .project_ids
+            .get(project)
+            .copied()
+            .unwrap_or_else(|| {
+                project.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                })
+            })
     }
 
     fn title_for(&self, title: &str, status: ChildStatus) -> String {
@@ -1868,6 +1933,41 @@ impl RunForge for FakeRunForge {
         target: ApprovalTarget<'a>,
     ) -> RunFuture<'a, Requirement> {
         boxed(self.requirement(target))
+    }
+
+    /// GitHub's admin merge as the binding makes it ([`lift::admin_merge`]),
+    /// on the host `forge.test`; GitLab's lift as its binding makes it
+    /// ([`binding::merge_lifting_approval`]), with
+    /// [`FakeState::lift_env`]. Every call is logged as `lift <change>`.
+    fn merge_lifting_approval<'a>(&'a self, request: LiftRequest<'a>) -> RunFuture<'a, LiftReport> {
+        self.log(format!("lift {}", request.change));
+        if self.kind == ForgeKind::GitLab {
+            return Box::pin(async move {
+                self.check("merge_lifting_approval")?;
+                let env = self.state().lift_env.clone();
+                let clock = FakeLiftClock(Arc::clone(&env.clock));
+                let signalled = || env.signalled.load(Ordering::SeqCst);
+                let run = LiftRun {
+                    forge: self,
+                    lift: self,
+                    settings: request.settings,
+                    pid: env.pid,
+                    alive: &env.alive,
+                    clock: &clock,
+                    signalled: &signalled,
+                };
+                binding::merge_lifting_approval(&run, &request).await
+            });
+        }
+        Box::pin(async move {
+            self.check("merge_lifting_approval")?;
+            let project = project_of(request.change).unwrap_or(request.change);
+            let place = LiftPlace {
+                host: "forge.test".to_owned(),
+                project_id: self.project_id(project),
+            };
+            lift::admin_merge(self, &place, &request).await
+        })
     }
 
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone> {

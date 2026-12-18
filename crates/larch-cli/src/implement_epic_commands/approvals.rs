@@ -2,15 +2,13 @@
 //! as the run's forge reads it from the PR's own base branch. `approvals
 //! restore` (#9198): put back what a killed or failed GitLab lift left.
 
-use super::{
-    ApprovalsReadArgs, ApprovalsRestoreArgs, Outcome, Run, Verb, binding::with_forge, locks,
-};
+use super::{ApprovalsReadArgs, ApprovalsRestoreArgs, Outcome, Run, Verb, binding::with_forge};
 use crate::gitlab_service::{current_gitlab_origin, with_gitlab_client};
-use larch_adapters::gitlab::GitLabRunForge;
+use larch_adapters::gitlab::{GitLabRunForge, LiftWallClock};
 use larch_core::gitlab::GitLabLifecycleConfig;
 use larch_core::implement_epic::lift::{
-    ReportLine, RestoreWord,
-    binding::{LiftClock, LiftRun, Pause, restore_state},
+    ReportLine, RestoreWord, alive,
+    binding::{LiftRun, restore_state},
     disk, lift_settings, restore_exit,
 };
 use larch_core::implement_epic::{
@@ -86,21 +84,6 @@ async fn admin_merge_methods(
     Some(methods)
 }
 
-/// The wall clock, for a restore.
-struct WallClock;
-
-impl LiftClock for WallClock {
-    fn now(&self) -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs())
-    }
-
-    fn pause(&self, seconds: u64) -> Pause<'_> {
-        Box::pin(tokio::time::sleep(std::time::Duration::from_secs(seconds)))
-    }
-}
-
 /// A restore line's detail: the settings left, or what was left lifted.
 fn restore_detail(word: RestoreWord, lines: &[ReportLine]) -> String {
     let named: Vec<String> = lines
@@ -149,8 +132,8 @@ pub fn approvals_restore(args: &ApprovalsRestoreArgs) -> Verb {
             lift: &forge,
             settings: &settings,
             pid: std::process::id(),
-            alive: &locks::alive,
-            clock: &WallClock,
+            alive: &alive,
+            clock: &LiftWallClock,
             signalled: &signalled,
         };
         let mut lines = Vec::new();

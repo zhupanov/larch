@@ -159,7 +159,7 @@ pub fn with_forge<T>(
 pub(super) fn lift_watch() -> Result<LiftWatch, String> {
     Ok(LiftWatch {
         dir: lift_settings(|name| env::var(name).ok())?.state_dir,
-        alive: super::locks::alive,
+        alive: larch_core::implement_epic::lift::alive,
     })
 }
 

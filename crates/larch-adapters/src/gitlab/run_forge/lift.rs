@@ -1,17 +1,92 @@
 //! The GitLab-only primitives of the approval lift (#9198): read and write
 //! one approval field, list auto-merging MRs, cancel and set auto-merge, and
 //! save an MR's title. A refused write's status decides its kind: 401 and
-//! 403 are denied, 405 and 406 rejected, anything else unclear.
+//! 403 are denied, 405 and 406 rejected, anything else unclear. Also the
+//! lift's wall clock and the signals it watches.
 
 use super::{GitLabRunForge, branch_names, failure, issue_parts, other};
 use larch_core::implement_epic::{
     forge::{
         ApprovalLift, ApprovalSetting, AutoMerge, ChangeState, Failure, FailureKind, RunFuture,
     },
+    lift::binding::{LiftClock, Pause},
     parse_utc,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The wall clock, for a lift and a restore.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LiftWallClock;
+
+impl LiftClock for LiftWallClock {
+    fn now(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    }
+
+    fn pause(&self, seconds: u64) -> Pause<'_> {
+        Box::pin(tokio::time::sleep(std::time::Duration::from_secs(seconds)))
+    }
+}
+
+/// HUP, INT and TERM, caught from a lift's start, so the lift stops and
+/// restores when one arrives. Tokio keeps a handler for the rest of the
+/// process once one is installed, as `loop-start`'s does.
+pub(super) struct Stops {
+    #[cfg(unix)]
+    signals: std::sync::Mutex<Vec<tokio::signal::unix::Signal>>,
+    seen: AtomicBool,
+}
+
+impl Stops {
+    /// Catch the three signals, inside the runtime; `None` when one can't be
+    /// caught.
+    pub(super) fn catch() -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let signals = [
+                SignalKind::hangup(),
+                SignalKind::interrupt(),
+                SignalKind::terminate(),
+            ]
+            .into_iter()
+            .map(signal)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+            Some(Self {
+                signals: std::sync::Mutex::new(signals),
+                seen: AtomicBool::new(false),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                seen: AtomicBool::new(false),
+            })
+        }
+    }
+
+    /// Whether one of them has arrived since the lift started.
+    pub(super) fn seen(&self) -> bool {
+        #[cfg(unix)]
+        if !self.seen.load(Ordering::SeqCst) {
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let arrived = self.signals.lock().is_ok_and(|mut signals| {
+                signals
+                    .iter_mut()
+                    .any(|signal| signal.poll_recv(&mut context).is_ready())
+            });
+            if arrived {
+                self.seen.store(true, Ordering::SeqCst);
+            }
+        }
+        self.seen.load(Ordering::SeqCst)
+    }
+}
 
 /// The auto-merge strategy recorded when GitLab names none.
 const STRATEGY: &str = "merge_when_pipeline_succeeds";

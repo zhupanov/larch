@@ -1,6 +1,6 @@
 #[cfg(test)]
 pub(super) mod implement_epic_lift_live_tests {
-    use super::super::super::{Outcome, RecordedSetting, lock_content, state_path};
+    use super::super::super::{LiftPlace, Outcome, RecordedSetting, lock_line, state_path};
     use super::super::*;
     use crate::implement_epic::approvals::{
         self, MergeStatus, MrRule, PrState, ProjectRule, Protection, RuleKind,
@@ -83,9 +83,14 @@ pub(super) mod implement_epic_lift_live_tests {
         let alive = |pid: u32| pid == 7 || pid == 9;
         assert_eq!(live_lift(dir.path(), "h", 4, &alive), None);
         let path = state_path(dir.path(), "h", 4, "20261217T000000Z", 7);
-        let lock = lock_path(dir.path(), "h", 4);
+        let lock = LiftPlace {
+            host: "h".to_owned(),
+            project_id: 4,
+        }
+        .lock(dir.path());
+        let held_by = |pid| lock_line(pid, &path.display().to_string());
         // The lock is taken before the state file is written: nothing is lifted.
-        fs::write(&lock, lock_content(7, &path)).expect("lock");
+        fs::write(&lock, held_by(7)).expect("lock");
         assert_eq!(live_lift(dir.path(), "h", 4, &alive), None);
         let live = state(7, vec![recorded("rule r", "2", "0")]);
         disk::write_state(&path, &live).expect("state");
@@ -101,7 +106,7 @@ pub(super) mod implement_epic_lift_live_tests {
             Some(LiveLift::Left(path.clone()))
         );
         // A restore of it holds the lock now: still left until it succeeds.
-        fs::write(&lock, lock_content(9, &path)).expect("restore lock");
+        fs::write(&lock, held_by(9)).expect("restore lock");
         assert_eq!(
             live_lift(dir.path(), "h", 4, &alive),
             Some(LiveLift::Left(path.clone()))

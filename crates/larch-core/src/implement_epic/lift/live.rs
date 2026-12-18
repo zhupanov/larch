@@ -15,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{LiftState, disk, lock_path};
+use super::{LiftPlace, LiftState, disk};
 use crate::implement_epic::approvals::{GitLabBranch, GitLabChange};
 
 /// Where a forge binding looks for a live lift: the lift's state directory,
@@ -58,7 +58,11 @@ pub fn live_lift(
     project_id: u64,
     alive: &dyn Fn(u32) -> bool,
 ) -> Option<LiveLift> {
-    let holder = disk::live_holder(&lock_path(dir, host, project_id), alive);
+    let place = LiftPlace {
+        host: host.to_owned(),
+        project_id,
+    };
+    let holder = disk::live_holder(&place.lock(dir), alive);
     let mut lifted = None;
     for path in disk::unrestored(dir, Some((host, project_id))) {
         let state = disk::read_state(&path).ok();
