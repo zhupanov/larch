@@ -436,6 +436,75 @@ mod grants_tests {
         }
     }
 
+    const NOT_UTF8: &[u8] = b"\xff\xfe\n";
+
+    /// Each of `paths`' bytes, `None` for a file that is not there.
+    fn bytes(paths: &[PathBuf]) -> Vec<Option<Vec<u8>>> {
+        paths.iter().map(|path| fs::read(path).ok()).collect()
+    }
+
+    /// A `parked` or `questions` that can't be read refuses the settle, on
+    /// a grant and on a recorded lift, with nothing settled: it keeps its
+    /// bytes, and `lifts`, `waiting.tsv`, `answered.tsv` and `bound.tsv`
+    /// are left as they were, with no `granted.tsv`.
+    #[test]
+    fn an_unreadable_parked_refuses_the_settle_and_is_kept() {
+        for kind in KINDS {
+            for name in ["parked", "questions"] {
+                for answered in [false, true] {
+                    let (looped, run) = running(kind);
+                    add(&run, kind).expect("bound");
+                    if answered {
+                        record_answer(&looped.dir(), "q1", "lift", Some("lift"), &Pace::fake(0))
+                            .expect("answer");
+                    } else {
+                        grant(&looped, app(kind), "lift app").expect("granted");
+                    }
+                    let path = run.join(name);
+                    fs::write(&path, NOT_UTF8).expect(name);
+                    let kept = [
+                        run.join("lifts"),
+                        run.join("waiting.tsv"),
+                        looped.dir().join("answered.tsv"),
+                        looped.dir().join("bound.tsv"),
+                    ];
+                    let before = bytes(&kept);
+                    let error = settle(&run, kind).expect_err(name);
+                    assert!(error.contains("nothing settled"), "{error}");
+                    assert!(error.contains(&format!("/{name}: ")), "{error}");
+                    assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8, "{name}");
+                    assert_eq!(bytes(&kept), before, "{name}");
+                    assert!(!looped.dir().join("granted.tsv").exists());
+                }
+            }
+        }
+    }
+
+    /// A run file `waiting-add --lift` rewrites (`waiting.tsv`, `adds`,
+    /// `questions`, `parked`) that can't be read refuses the add, naming
+    /// it, and every file is left as it was, with no binding written.
+    #[test]
+    fn an_unreadable_run_file_refuses_the_lift_add() {
+        for kind in KINDS {
+            for name in ["waiting.tsv", "adds", "questions", "parked"] {
+                let (looped, run) = running(kind);
+                fs::write(run.join(name), NOT_UTF8).expect(name);
+                let kept = [
+                    run.join("waiting.tsv"),
+                    run.join("adds"),
+                    run.join("questions"),
+                    run.join("parked"),
+                    run.join("bound"),
+                    looped.dir().join("bound.tsv"),
+                ];
+                let before = bytes(&kept);
+                let error = add(&run, kind).expect_err(name);
+                assert!(error.contains(&format!("/{name}: ")), "{error}");
+                assert_eq!(bytes(&kept), before, "{name}");
+            }
+        }
+    }
+
     /// Acceptance 3: a binding that says not carried refuses the grant in a
     /// later session's run, where the carry record is not.
     #[test]

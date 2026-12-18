@@ -12,7 +12,7 @@ use super::{
     granting::read_ledger,
     ledger::{RUN_TSV, read_pairs},
     operator_answers::hold_ledger,
-    steps::{dashed, keep_count, park, write_logs},
+    steps::{dashed, keep_count, park, settle_reads, write_logs},
     waitlist::{add_row, held_table},
     write_atomic,
 };
@@ -27,9 +27,7 @@ use larch_core::implement_epic::{
         put_lift, render_answered, render_bound, render_lifts, run_binds, run_bound_line,
         says_not_carried,
     },
-    table::{
-        StateTable, StepState, WaitingKind, WaitingRow, list, one_line, parse_list, project_of,
-    },
+    table::{StateTable, StepState, WaitingKind, WaitingRow, list, one_line, project_of},
     timeline::is_full_sha,
     utc_now,
     waiting::{self, Change},
@@ -137,8 +135,9 @@ pub(super) fn newest_carry(
 ///
 /// # Errors
 /// Refuses another kind, a PR of no agreed step, a run with no loop, a
-/// `<run>/bound` or `bound.tsv` that is there but can't be read, or a lock
-/// that can't be taken, writing nothing.
+/// `<run>/bound`, `bound.tsv` or run file the add rewrites (`waiting.tsv`,
+/// `adds`, `questions`, `parked`) that is there but can't be read, or a
+/// lock that can't be taken, writing nothing.
 pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: &Pace) -> Verb {
     if kind != WaitingKind::Question {
         return Err("waiting-add refused: --lift binds a question".to_owned());
@@ -265,6 +264,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     let mut lifts = read_ledger(&run.path(LIFTS))
         .and_then(|text| parse_lifts(&text))
         .map_err(refused)?;
+    settle_reads(run).map_err(refused)?;
     put_lift(
         &mut lifts,
         Lift {
@@ -415,6 +415,7 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
     let mut bound = parse_bound(&read_ledger(&dir.join(BOUND))?)?;
     let grants = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
     let mut granted = parse_granted(&read_ledger(&dir.join(GRANTED))?)?;
+    let already = settle_reads(run)?;
     let earlier = lifts
         .iter()
         .find(|lift| lift.pr == pr && lift.head == head && lift.question == reference)
@@ -492,7 +493,6 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
         .collect();
     write_logs(run, &fresh)?;
     keep_count(run, reference)?;
-    let already = parse_list(&run.read("parked"));
     parked.retain(|step| !already.contains(step));
     park(run, &parked)?;
     run.save_waiting(&rows)?;

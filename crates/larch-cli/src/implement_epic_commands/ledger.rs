@@ -828,8 +828,8 @@ fn keep_questions(
     let asked = questions(run.as_deref());
     if let (Some(run), false) = (&run, asked.is_empty()) {
         let kept = asked_rows(&asked, &run.display().to_string());
+        let answers = super::granting::read_ledger(&dir.join("answers.md"))?;
         write_atomic(&dir.join(ASKED), &render_asked(&kept))?;
-        let answers = read(dir, "answers.md");
         let answered = parse_answered(&read(dir, ANSWERED))?;
         let carried = carried_entries(&answered, &kept, &answers);
         if !carried.is_empty() {

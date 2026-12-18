@@ -358,7 +358,7 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
         holds,
         why,
         &utc_now(),
-        questions_given(run),
+        questions_given(run)?,
     )?;
     run.save_waiting(&rows)?;
     note_question(run, &added)?;
@@ -1778,8 +1778,12 @@ async fn file_found(
     Ok(Outcome::ok(lines))
 }
 
-pub(super) fn questions_given(run: &Run) -> u32 {
-    run.read("questions").trim().parse().unwrap_or(0)
+/// The run's question counter, 0 when there is none.
+///
+/// # Errors
+/// Names `questions` when it is there but can't be read.
+pub(super) fn questions_given(run: &Run) -> Result<u32, String> {
+    Ok(run.read_kept("questions")?.trim().parse().unwrap_or(0))
 }
 
 /// Raise the run's question counter to a question ref's number.
@@ -1787,7 +1791,7 @@ pub(super) fn keep_count(run: &Run, reference: &str) -> Result<(), String> {
     if let Some(number) = waiting::question_number(reference) {
         run.write(
             "questions",
-            &format!("{}\n", number.max(questions_given(run))),
+            &format!("{}\n", number.max(questions_given(run)?)),
         )?;
     }
     Ok(())
@@ -1903,7 +1907,7 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
         &list(&args.holds),
         &args.why,
         &utc_now(),
-        questions_given(&run),
+        questions_given(&run)?,
     )?;
     run.save_waiting(&rows)?;
     note_question(&run, &added)?;
@@ -1979,6 +1983,7 @@ pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) 
         .find(|row| row.reference == reference)
         .cloned()
         .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
+    settle_reads(run)?;
     let now = utc_now();
     let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
         let has = |step: &str| table.get(step).is_some();
@@ -2004,12 +2009,34 @@ pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) 
     Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
 
+/// The steps parked so far.
+///
+/// # Errors
+/// Names `parked` when it is there but can't be read.
+pub(super) fn parked(run: &Run) -> Result<Vec<String>, String> {
+    Ok(larch_core::implement_epic::table::parse_list(
+        &run.read_kept("parked")?,
+    ))
+}
+
+/// Read the run files a settle rewrites after its first write, `questions`
+/// and `parked`, so one that can't be read refuses the settle with nothing
+/// written. The steps parked so far.
+///
+/// # Errors
+/// Names the file that can't be read.
+pub(super) fn settle_reads(run: &Run) -> Result<Vec<String>, String> {
+    questions_given(run)?;
+    parked(run)
+}
+
 /// Record steps released from the waiting list that need a fresh agent.
 ///
 /// # Errors
-/// Names the file that could not be written.
+/// Names `parked` when it can't be read, or the file that could not be
+/// written.
 pub fn park(run: &Run, steps: &[String]) -> Result<(), String> {
-    let mut parked = larch_core::implement_epic::table::parse_list(&run.read("parked"));
+    let mut parked = parked(run)?;
     parked.extend(steps.iter().cloned());
     run.write(
         "parked",

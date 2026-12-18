@@ -1140,6 +1140,59 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
     }
 
+    /// A loop end that keeps questions refuses an `answers.md` that is there
+    /// but can't be read, naming it, before it writes `asked.tsv`: the file
+    /// keeps its bytes and the session's ledger line its verdict `-`.
+    #[test]
+    fn the_end_refuses_an_unreadable_answers_md() {
+        const NOT_UTF8: &[u8] = b"\xff\xfe\n";
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            session_with(&looped, 1, "next", &[("question", "q1", "Which way?")]);
+            let path = looped.dir().join("answers.md");
+            fs::write(&path, NOT_UTF8).expect("unreadable");
+            let pid = std::process::id().to_string();
+            let error = end_loop(
+                &looped.dir(),
+                &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
+                &Pace::fake(0),
+            )
+            .expect_err("unreadable answers.md");
+            assert!(error.contains("answers.md"), "{error}");
+            assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8);
+            assert!(!looped.dir().join("asked.tsv").exists());
+            assert_eq!(looped.ledger()[0].1, "-");
+        }
+    }
+
+    /// A `parked` or `questions` that can't be read refuses protocol 2's
+    /// settle, naming it, before any write: the row stays waiting, the
+    /// answer unused, and the file keeps its bytes.
+    #[test]
+    fn an_unreadable_run_file_refuses_the_settle() {
+        const NOT_UTF8: &[u8] = b"\xff\xfe\n";
+        for kind in KINDS {
+            for name in ["parked", "questions"] {
+                let looped = Loop::new(kind);
+                let id = value(&looped.start(), "id").to_owned();
+                let run = looped.run(1, &id);
+                waiting(&run, &[("question", "q3", MERGE)]);
+                answer(&looped, "q3", "Go ahead.").expect("q3");
+                let path = run.join(name);
+                fs::write(&path, NOT_UTF8).expect(name);
+                let before = (file(&run, "waiting.tsv"), file(&looped.dir(), ANSWERED));
+                let error = settle(&run, "q3", None).expect_err(name);
+                assert!(error.contains(&format!("/{name}: ")), "{error}");
+                assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8, "{name}");
+                assert_eq!(
+                    (file(&run, "waiting.tsv"), file(&looped.dir(), ANSWERED)),
+                    before,
+                    "{name}"
+                );
+            }
+        }
+    }
+
     /// Acceptance 1 and 7: a `next` end keeps its questions unprinted; an
     /// answer before the next start is recorded with its run and question,
     /// and that start names it beside the `next`'s continuation.

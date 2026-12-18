@@ -4,7 +4,7 @@
 
 use super::{
     Outcome, Run, RunArgs, Verb, WaitingAddArgs,
-    steps::{dashed, keep_count, park, questions_given, step_op},
+    steps::{dashed, keep_count, park, parked, questions_given, step_op},
 };
 use larch_core::implement_epic::{
     forge::{ChangeState, Mergeability, RunForge},
@@ -22,7 +22,7 @@ const ADDS: &str = "adds";
 
 /// Record a new question's ref in `adds` and the run's question counter.
 fn record_add(run: &Run, reference: &str) -> Result<(), String> {
-    let mut recorded = parse_list(&run.read(ADDS));
+    let mut recorded = parse_list(&run.read_kept(ADDS)?);
     if !recorded.iter().any(|item| item == reference) {
         recorded.push(reference.to_owned());
         run.write(ADDS, &render_list(&recorded))?;
@@ -40,12 +40,11 @@ fn log_text(run: &Run, step: &str) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
-/// Park each step not parked yet.
-fn park_new(run: &Run, steps: &[String]) -> Result<(), String> {
-    let parked = parse_list(&run.read("parked"));
+/// Park each step not in `already`, the steps parked before the add.
+fn park_new(run: &Run, already: &[String], steps: &[String]) -> Result<(), String> {
     let new: Vec<String> = steps
         .iter()
-        .filter(|step| !parked.contains(step))
+        .filter(|step| !already.contains(step))
         .cloned()
         .collect();
     if new.is_empty() {
@@ -60,8 +59,8 @@ fn park_new(run: &Run, steps: &[String]) -> Result<(), String> {
 /// lacks it). A kept row writes nothing.
 ///
 /// # Errors
-/// Refuses an empty ref for a non-question, or names a file that could not
-/// be written.
+/// Refuses an empty ref for a non-question, or names a file it rewrites
+/// that can't be read, before any write, or one that could not be written.
 pub fn add_row(
     run: &Run,
     kind: WaitingKind,
@@ -71,7 +70,8 @@ pub fn add_row(
 ) -> Result<AddedTwo, String> {
     let table = run.table()?;
     let mut rows = run.waiting()?;
-    let recorded = parse_list(&run.read(ADDS));
+    let recorded = parse_list(&run.read_kept(ADDS)?);
+    let already = parked(run)?;
     let now = utc_now();
     let request = Request {
         kind,
@@ -79,7 +79,7 @@ pub fn add_row(
         holds,
         why,
         now: &now,
-        given: questions_given(run),
+        given: questions_given(run)?,
         recorded: &recorded,
     };
     let added = waiting::add_two(&mut rows, &request, &|step| table.get(step).is_some())?;
@@ -93,7 +93,7 @@ pub fn add_row(
             run.save_waiting(&rows)?;
         }
     }
-    park_new(run, &added.row.holds)?;
+    park_new(run, &already, &added.row.holds)?;
     for log in &added.logs {
         if added.change == Change::Retried
             && waiting::logged_since_answer(&log_text(run, &log.step), &added.reference, &log.line)
@@ -266,7 +266,7 @@ async fn check_row(
 fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<(), String> {
     let row = rows.remove(index);
     let table = run.table()?;
-    let recorded = parse_list(&run.read(ADDS));
+    let recorded = parse_list(&run.read_kept(ADDS)?);
     let now = utc_now();
     let why = format!(
         "{} was closed unmerged by its author: drop {}, or what?",
@@ -279,7 +279,7 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
         holds: &row.holds,
         why: &why,
         now: &now,
-        given: questions_given(run),
+        given: questions_given(run)?,
         recorded: &recorded,
     };
     let added = waiting::add_two(rows, &request, &|step| table.get(step).is_some())?;

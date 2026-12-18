@@ -1519,6 +1519,14 @@ impl Run {
         fs::read_to_string(self.path(name)).unwrap_or_default()
     }
 
+    /// A file that writes build on: its text, empty when it is missing.
+    ///
+    /// # Errors
+    /// Names the file when it is there but can't be read.
+    pub fn read_kept(&self, name: &str) -> Result<String, String> {
+        granting::read_ledger(&self.path(name))
+    }
+
     /// Write a file atomically.
     ///
     /// # Errors
@@ -1561,9 +1569,9 @@ impl Run {
     }
 
     /// # Errors
-    /// Refuses a malformed list.
+    /// Refuses a malformed list, or one that is there but can't be read.
     pub fn waiting(&self) -> Result<Vec<WaitingRow>, String> {
-        parse_waiting_for(&self.read("waiting.tsv"), self.protocol()?)
+        parse_waiting_for(&self.read_kept("waiting.tsv")?, self.protocol()?)
     }
 
     /// # Errors
