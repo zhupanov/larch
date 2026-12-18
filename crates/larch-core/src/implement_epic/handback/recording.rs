@@ -220,8 +220,10 @@ pub fn approval(handback: &OwnerHandbackV2, since: &str) -> WaitingRow {
 /// Once every move is made: `red_after` added, and the session's lines.
 ///
 /// The step goes off the running list. The lines: `landed` per PR for `merged`,
-/// `landing <line>` for an `agreed` that ended blocked, `escalate` and
-/// `found` per line, then `next <verdict>`.
+/// `landing <line>` for an `agreed` that ended blocked, `approval <PR>` for a
+/// `review-required` (as `land-record` prints it, so the session asks the
+/// PR's lift question) unless its why is `lift withdrawn: <why>`, `escalate`
+/// and `found` per line, then `next <verdict>`.
 ///
 /// # Errors
 /// Names a step the table does not hold.
@@ -239,6 +241,13 @@ pub fn finish(
         && landing.starts_with("blocked")
     {
         lines.insert(0, format!("landing {landing}"));
+    }
+    if owner.verdict == Verdict::ReviewRequired {
+        let row = approval_row(owner, "");
+        // A withdrawn lift keeps its approval row and asks no lift question.
+        if !row.why.starts_with("lift withdrawn:") {
+            lines.insert(0, format!("approval {}", row.reference));
+        }
     }
     Ok(lines)
 }
