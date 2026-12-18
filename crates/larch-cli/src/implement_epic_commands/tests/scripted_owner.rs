@@ -780,6 +780,17 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             ["freed", "s1"],
             "{cleaned:?}"
         );
+        assert!(
+            fs::read_dir(&clones).expect("clones").next().is_none(),
+            "{cleaned:?}"
+        );
+        assert!(
+            cleaned.iter().any(|line| line.starts_with("removed "))
+                && !cleaned
+                    .iter()
+                    .any(|line| line.starts_with("busy ") || line.starts_with("kept ")),
+            "{cleaned:?}"
+        );
         let approvals: Vec<String> = landed
             .iter()
             .filter(|line| line.starts_with("approvals"))
