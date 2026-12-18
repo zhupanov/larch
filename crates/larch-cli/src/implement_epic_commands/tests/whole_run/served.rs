@@ -3,7 +3,11 @@
 //! fixtures in its own clone, pushed, opened as a PR and given a green
 //! pipeline (#9210 rule 2: git in local clones only, never by judgment).
 use super::{super::check, harness::Harness};
-use larch_core::implement_epic::{ci::Conclusion, forge::DefaultCi};
+use larch_core::implement_epic::{
+    ci::Conclusion,
+    forge::{DefaultCi, Mergeability},
+    identity::{CompareFile, Comparison, Patch},
+};
 use larch_test_support::FakePipeline;
 use std::{
     fs,
@@ -59,6 +63,28 @@ pub fn serve(harness: &Harness, project: &str) {
         .get_mut(project)
         .expect("project")
         .clone_url = bare_text;
+}
+
+/// Another change on `project`'s default branch: `file` holding `text`,
+/// committed in a clone of its own and pushed to `main`.
+pub fn advance(harness: &Harness, project: &str, file: &str, text: &str) {
+    let bare = bare_of(harness, project);
+    let root = harness.world.scratch().join("served");
+    let mut k = 1;
+    while root
+        .join(format!("{}-main-{k}", project.replace('/', "-")))
+        .exists()
+    {
+        k += 1;
+    }
+    let work = root.join(format!("{}-main-{k}", project.replace('/', "-")));
+    let (bare_text, work_text) = (bare.display().to_string(), work.display().to_string());
+    git(&root, &["clone", "--quiet", &bare_text, &work_text]);
+    if let Some(dir) = Path::new(file).parent() {
+        fs::create_dir_all(work.join(dir)).expect("directory");
+    }
+    commit(&work, file, text);
+    git(&work, &["push", "--quiet", "origin", "HEAD:main"]);
 }
 
 /// The bare repository `project` is served from.
@@ -117,23 +143,106 @@ pub fn commit(clone: &Path, file: &str, text: &str) {
     );
 }
 
-/// Push `clone`'s branch, give `pr` its new head, the forge the commit
-/// and its parents, and make the pipeline there green. The head.
+/// Push `clone`'s branch, give `pr` its new head, the forge the commits
+/// pushed (`register`), and make the pipeline there green. The head.
 pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
     git(clone, &["push", "--quiet", "origin", "HEAD"]);
     let head = git(clone, &["rev-parse", "HEAD"]);
-    let parents = git(clone, &["rev-parse", "HEAD^@"]);
+    register(harness, clone, project_of(pr), &head);
     let mut state = harness.world.forge.state();
-    state.parents.insert(
-        format!("{}@{head}", project_of(pr)),
-        parents.lines().map(str::to_owned).collect(),
-    );
+    // The forge reads a pushed head as mergeable: a conflict's merge
+    // commit holds the target.
     if let Some(change) = state.changes.get_mut(pr) {
         change.head.clone_from(&head);
+        change.mergeable = Mergeability::Clean;
     }
     drop(state);
     green(harness, pr, &head);
     head
+}
+
+/// What the forge answers about the commits `head` adds to `project`'s
+/// default branch, read from `clone` with git: each one's parents, its
+/// comparison against `main` and against its first parent, and the
+/// history `main...head`.
+fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
+    git(clone, &["fetch", "--quiet", "origin", "main"]);
+    let main = git(clone, &["rev-parse", "origin/main"]);
+    let listed = git(
+        clone,
+        &["rev-list", "--reverse", &format!("{main}..{head}")],
+    );
+    let commits: Vec<String> = listed.lines().map(str::to_owned).collect();
+    let mut known = Vec::new();
+    for commit in &commits {
+        let parents = git(clone, &["rev-parse", &format!("{commit}^@")]);
+        let parents: Vec<String> = parents.lines().map(str::to_owned).collect();
+        let mut compared = vec![(
+            format!("{project}:main...{commit}"),
+            compare(clone, &main, commit),
+        )];
+        if let Some(parent) = parents.first() {
+            compared.push((
+                format!("{project}:{parent}...{commit}"),
+                compare(clone, parent, commit),
+            ));
+        }
+        known.push((format!("{project}@{commit}"), parents, compared));
+    }
+    let mut state = harness.world.forge.state();
+    for (key, parents, compared) in known {
+        state.parents.insert(key, parents);
+        state.comparisons.extend(compared);
+    }
+    state
+        .histories
+        .insert(format!("{project}:main...{head}"), commits);
+    drop(state);
+}
+
+/// `head` against its merge base with `from`, as a forge's comparison
+/// gives it: each file's paths, modes, kind and patch from its first hunk.
+fn compare(clone: &Path, from: &str, head: &str) -> Comparison {
+    let base = git(clone, &["merge-base", from, head]);
+    let raw = git(
+        clone,
+        &["diff", "--raw", "--no-renames", "--no-abbrev", &base, head],
+    );
+    let files = raw
+        .lines()
+        .map(|line| {
+            let (meta, path) = line.split_once('\t').expect("raw line");
+            let fields: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+            let diff = git(
+                clone,
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-renames",
+                    &base,
+                    head,
+                    "--",
+                    path,
+                ],
+            );
+            let hunks = diff.find("@@").map_or("", |start| &diff[start..]);
+            CompareFile {
+                old_path: path.to_owned(),
+                new_path: path.to_owned(),
+                old_mode: fields[0].to_owned(),
+                new_mode: fields[1].to_owned(),
+                new: fields[4] == "A",
+                deleted: fields[4] == "D",
+                renamed: false,
+                patch: Patch::Text(format!("{hunks}\n").into_bytes()),
+                blob: None,
+            }
+        })
+        .collect();
+    Comparison {
+        merge_base: Some(base),
+        files,
+    }
 }
 
 /// A green pipeline for `pr` at `head`, as the forge reports it.

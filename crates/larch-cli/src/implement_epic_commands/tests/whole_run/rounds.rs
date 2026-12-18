@@ -155,23 +155,13 @@ fn answer(owner: &Owner, round: &str, numbers: &[u32], head: &str) {
     owner.post(&name);
 }
 
-/// The pipeline at `head`, green.
-fn green(owner: &Owner, head: &str) {
-    owner.log("wait", &format!("{} {head}", owner.pr));
-    let waited = owner
-        .session
-        .verb("ci-wait", &["--pr", owner.pr, "--head", head]);
-    assert!(waited[0].starts_with("green "), "{waited:?}");
-    owner.log("pipeline", &format!("{} {head}", waited[0]));
-}
-
 /// A fix of round `round` in `clone`, pushed, answered and green: its head.
 fn fix(owner: &Owner, clone: &Path, round: &str, numbers: &[u32], text: &str) -> String {
     commit(clone, &format!("{}.txt", owner.step), text);
     let head = push(owner.session.harness, clone, owner.pr);
     owner.log("note", &format!("pushed {head}: round {round}'s fixes"));
     answer(owner, round, numbers, &head);
-    green(owner, &head);
+    owner.green(&head);
     head
 }
 
@@ -322,7 +312,7 @@ fn fixer(owner: &Owner, round: &str, branch: &str) -> String {
     let checked = owner.verb("fixer-check", &["--round", round, "--prs", owner.pr]);
     assert_eq!(checked[1], format!("heads {head}"), "{checked:?}");
     owner.post(&format!("answers-{round}.md"));
-    green(owner, &head);
+    owner.green(&head);
     head
 }
 
@@ -340,7 +330,7 @@ pub fn every_round(owner: &Owner, issue: &str) -> (String, Counts) {
         &format!("Closes #{number}.\n\n## What is left\n\nnone\n"),
     );
     let branch = git(&clone, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    green(owner, &first);
+    owner.green(&first);
     owner.log("risk", "hard the parser's count");
     assert_eq!(owner.verb("panel", &[]), ["panel codex cursor opus"]);
     first_round(owner, &first);

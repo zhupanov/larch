@@ -128,6 +128,7 @@ impl Acts<'_> {
     /// landing it unless its brief's land line leaves that to the session.
     fn own(&self, session: &Session, step: &str) {
         let brief = session.start_owner(step);
+
         let issue = &self.issues[step];
         let (project, number) = issue.rsplit_once(['#', '!']).expect("issue");
         let number: u32 = number.parse().expect("number");
@@ -167,11 +168,24 @@ impl Acts<'_> {
     /// output, `post-merge` for each landing and `clean`.
     fn land(&mut self, session: &Session, step: &str, prs: &str, heads: &str) {
         let printed = session.verb("land", &["--step", step, "--prs", prs, "--heads", heads]);
-        let output = session.step_dir(step).join("land-1.out");
+        let dir = session.step_dir(step);
+        let k = (1..100)
+            .find(|k| !dir.join(format!("land-{k}.out")).exists())
+            .expect("a free name");
+        let output = dir.join(format!("land-{k}.out"));
         fs::write(&output, printed.join("\n") + "\n").expect("land output");
         let file = output.display().to_string();
         let recorded = session.verb("land-record", &["--step", step, "--file", &file]);
         session.checkpoint();
+        if recorded.contains(&format!("owner {step} why=conflict")) {
+            let round = recorded
+                .iter()
+                .find_map(|line| line.strip_prefix(&format!("findings {step} findings-")))
+                .and_then(|name| name.strip_suffix(".md"))
+                .expect("the conflict round");
+            self.conflict_owner(session, step, prs, (round, heads));
+            return;
+        }
         let mut landed = false;
         for line in &recorded {
             if let Some(landing) = line.strip_prefix("landed ") {
@@ -186,6 +200,35 @@ impl Acts<'_> {
         session.verb("clean", &["--step", step]);
         session.checkpoint();
         self.done.push(format!("landed {step}"));
+    }
+
+    /// A review owner `--why conflict` for conflict round `round` after
+    /// agreement at `agreed`: the round resolved and checked, and the
+    /// hand-back `agreed` at the new head, for the session agent to land.
+    fn conflict_owner(
+        &mut self,
+        session: &Session,
+        step: &str,
+        pr: &str,
+        (round, agreed): (&str, &str),
+    ) {
+        session.start_review_owner(step, "conflict");
+        let owner = Owner { session, step, pr };
+        let head = owner.conflict_round(round, agreed);
+        let mut reviewers = "review 1 codex cursor".to_owned();
+        if session
+            .step_dir(step)
+            .join(format!(
+                "after-{}.md",
+                round.parse::<u32>().expect("round") + 1
+            ))
+            .exists()
+        {
+            reviewers.push_str("; after codex");
+        }
+        owner.agree(&head, &Counts::clean(reviewers));
+        session.record_handback(step);
+        self.done.push(format!("conflict {step}"));
     }
 
     /// `reformat <step>`: `reformat-do` and its record, `reformat-check`

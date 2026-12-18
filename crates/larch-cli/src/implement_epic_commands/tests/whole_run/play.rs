@@ -4,7 +4,7 @@
 //! `implement-epic` verbs by their command lines.
 use super::{
     harness::{Harness, reference},
-    served::{default_green, open_pr},
+    served::{default_green, git, open_pr, push},
 };
 use std::{
     fs,
@@ -55,6 +55,35 @@ impl Session<'_> {
             .strip_prefix("description ")
             .expect("description");
         self.verb("step", &["start", step]);
+        self.verb("deadline", &["--step", step, "--ci"]);
+        self.checkpoint();
+        self.harness.agent(description, "opus");
+        let path = printed[0].strip_prefix("brief ").expect("brief");
+        fs::read_to_string(path).expect("owner brief")
+    }
+
+    /// A review owner of `step` in `review` or `agreed`, started `--why
+    /// why`: `step review`, `round-fetch`, its brief, its deadline, the
+    /// pass's checkpoint, then the Agent call. The brief's text.
+    pub fn start_review_owner(&self, step: &str, why: &str) -> String {
+        self.verb("step", &["review", step]);
+        self.verb("round-fetch", &["--step", step]);
+        let printed = self.verb(
+            "brief",
+            &[
+                "--step",
+                step,
+                "--role",
+                "owner",
+                "--template",
+                &reference("owner.md"),
+                "--why",
+                why,
+            ],
+        );
+        let description = printed[1]
+            .strip_prefix("description ")
+            .expect("description");
         self.verb("deadline", &["--step", step, "--ci"]);
         self.checkpoint();
         self.harness.agent(description, "opus");
@@ -141,12 +170,7 @@ impl Owner<'_> {
             &format!("{}\n", self.step),
             &format!("Closes #{number}.\n\n## What is left\n\nnone\n"),
         );
-        self.log("wait", &format!("{} {head}", self.pr));
-        let waited = self
-            .session
-            .verb("ci-wait", &["--pr", self.pr, "--head", &head]);
-        assert!(waited[0].starts_with("green "), "{waited:?}");
-        self.log("pipeline", &format!("{} {head}", waited[0]));
+        self.green(&head);
         head
     }
 
@@ -336,6 +360,8 @@ impl Owner<'_> {
 
     /// Step 7: agreed at `head`, the landing, the clean, and the hand-back
     /// `merged`.
+    /// Step 7: agreed at `head`, the landing, the clean, and the hand-back
+    /// `merged`.
     pub fn land(&self, head: &str, counts: &Counts) {
         self.log_agreed(head, counts);
         let landed = self.verb("land", &["--prs", self.pr, "--heads", head]);
@@ -347,6 +373,151 @@ impl Owner<'_> {
             .clone()
             .expect("merged");
         self.hand_back("merged", head, &merged, &landing, counts);
+    }
+
+    /// `round`: the round reserved.
+    pub fn reserve(&self) -> String {
+        let reserved = self.verb("round", &["--prs", self.pr]);
+        reserved
+            .last()
+            .and_then(|line| line.strip_prefix("round "))
+            .unwrap_or_else(|| panic!("{reserved:?}"))
+            .to_owned()
+    }
+
+    /// Conflict round `round` after agreement at `agreed`: a clone at the
+    /// PR's branch, `merge-target`, and what it leaves resolved by the
+    /// owner's fixed rule (its side's lines, then the target's it lacks).
+    /// The merge pushed and answered; `checks same`, and when the resolution
+    /// changed the agreed change, the one check after agreement by Codex;
+    /// the pipeline green. The new head.
+    pub fn conflict_round(&self, round: &str, agreed: &str) -> String {
+        let harness = self.session.harness;
+        let branch = harness.world.forge.state().changes[self.pr].branch.clone();
+        let cloned = self.verb("clone", &["--prs", self.pr]);
+        let clone = PathBuf::from(cloned[0].split('\t').nth(1).expect("clone"));
+        git(&clone, &["checkout", "--quiet", &branch]);
+        let clone_text = clone.display().to_string();
+        let merged = self.verb(
+            "merge-target",
+            &["--round", round, "--pr", self.pr, "--clone", &clone_text],
+        );
+        let last = merged.last().expect("merge-target");
+        let resolver = last.strip_prefix("conflicts ").map_or_else(
+            || {
+                assert!(last.starts_with("clean "), "{merged:?}");
+                merged[0].strip_prefix("resolver ").expect("resolver")
+            },
+            |paths| {
+                resolve(&clone, paths);
+                "owner"
+            },
+        );
+        let head = push(harness, &clone, self.pr);
+        self.log("note", &format!("pushed {head}: round {round}'s merge"));
+        let dir = self.session.step_dir(self.step);
+        let answers = dir.join(format!("answers-{round}.md"));
+        fs::write(
+            &answers,
+            format!("## 1. fixed in {head}: resolved by {resolver}; both sides kept\n"),
+        )
+        .expect("answers");
+        let findings = dir.join(format!("findings-{round}.md"));
+        self.verb(
+            "check-worker",
+            &[
+                "--kind",
+                "answers",
+                "--file",
+                &answers.display().to_string(),
+                "--fixed",
+                "1",
+                "--disputed",
+                "0",
+                "--later",
+                "0",
+                "--findings",
+                &findings.display().to_string(),
+            ],
+        );
+        self.post(&format!("findings-{round}.md"));
+        self.post(&format!("answers-{round}.md"));
+        let text = fs::read_to_string(&findings).expect("findings");
+        let target = text
+            .lines()
+            .find_map(|line| line.strip_prefix("target: "))
+            .and_then(|line| line.rsplit(' ').next())
+            .expect("target");
+        let same = harness.ok(&[
+            "checks",
+            "same",
+            "--clone",
+            &clone_text,
+            "--target",
+            target,
+            "--before",
+            agreed,
+            "--head",
+            &head,
+        ]);
+        if same[0].starts_with("changed ") {
+            self.check_after(round, agreed);
+        }
+        self.green(&head);
+        head
+    }
+
+    /// The one check after agreement of round `round`'s answers, by Codex.
+    fn check_after(&self, round: &str, agreed: &str) {
+        let harness = self.session.harness;
+        let next = self.reserve();
+        let dir = self.session.step_dir(self.step);
+        let dir_text = dir.display().to_string();
+        let planned = harness.ok(&[
+            "checks", "after", "--dir", &dir_text, "--round", round, "--into", &next, "codex",
+        ]);
+        assert_eq!(planned, ["codex 1"]);
+        self.post(&format!("after-{next}.md"));
+        let (findings, answers) = (
+            dir.join(format!("findings-{round}.md"))
+                .display()
+                .to_string(),
+            dir.join(format!("answers-{round}.md"))
+                .display()
+                .to_string(),
+        );
+        let wrote = self.call_as(
+            "codex",
+            "check",
+            (round, &next),
+            &[
+                "--findings",
+                &findings,
+                "--answers",
+                &answers,
+                "--before",
+                agreed,
+                "--only",
+                "1",
+            ],
+        );
+        assert_eq!(wrote, Some(format!("findings-{next}-codex.md")));
+        let merged = harness.ok(&[
+            "checks", "merge", "--dir", &dir_text, "--round", round, "--into", &next, "codex",
+        ]);
+        assert_eq!(merged[0], format!("wrote findings-{next}.md"), "{merged:?}");
+        self.post(&format!("findings-{next}.md"));
+        self.log("review", &format!("{next} ran codex failed -"));
+    }
+
+    /// The pipeline at `head`, green.
+    pub fn green(&self, head: &str) {
+        self.log("wait", &format!("{} {head}", self.pr));
+        let waited = self
+            .session
+            .verb("ci-wait", &["--pr", self.pr, "--head", head]);
+        assert!(waited[0].starts_with("green "), "{waited:?}");
+        self.log("pipeline", &format!("{} {head}", waited[0]));
     }
 
     /// The hand-back `verdict` at `head`, with the review's counts.
@@ -368,6 +539,25 @@ impl Owner<'_> {
         );
         fs::write(self.session.step_dir(step).join("handback.md"), handback).expect("hand-back");
     }
+}
+
+/// The owner's fixed rule for a merge's conflicts left at `paths`: each
+/// file its side's lines, then the target's lines it lacks; then the merge
+/// committed.
+fn resolve(clone: &Path, paths: &str) {
+    for path in paths.split(',') {
+        let ours = git(clone, &["show", &format!(":2:{path}")]);
+        let theirs = git(clone, &["show", &format!(":3:{path}")]);
+        let mut lines: Vec<&str> = ours.lines().collect();
+        for line in theirs.lines() {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        fs::write(clone.join(path), lines.join("\n") + "\n").expect("resolved");
+        git(clone, &["add", "--", path]);
+    }
+    git(clone, &["commit", "--quiet", "--no-edit"]);
 }
 
 /// What an owner's review came to, for its `agreed` line and hand-back.
