@@ -19,6 +19,7 @@ pub enum Op {
     AlreadyDone(String),
     /// Protocol 2: done with no PR, for the one-line why its Done-when holds.
     Done(String),
+    /// Take a step off the running list, keeping its PR (#9208).
     GiveUp,
     Drop,
 }
@@ -202,9 +203,7 @@ pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
     );
     let to = match (op, from) {
         (Op::Start, Todo | Doing) => Doing,
-        // A step in review given up keeps its PR and round: it only leaves
-        // the running list, so its next owner is a review owner.
-        (Op::Review, Doing | InReview | Agreed) | (Op::GiveUp, InReview) => InReview,
+        (Op::Review, Doing | InReview | Agreed) => InReview,
         (Op::Agreed, InReview) if !step.mr.is_empty() && !step.head.is_empty() => Agreed,
         (Op::Agreed, InReview) => return Err(format!("`{}` has no PR or head", step.name)),
         (Op::Merged, Agreed) => Merged,
@@ -227,7 +226,12 @@ pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
         (Op::AlreadyDone(_), Todo | Doing) => {
             return Err(format!("`{}` has a PR of its own", step.name));
         }
-        (Op::GiveUp, Doing) => Todo,
+        // An early end gives up every step left on the running list (#9208):
+        // a step with a PR keeps its state, branch and round and only leaves
+        // the running list, so its next owner goes on from there; one with
+        // no PR goes back to `todo`.
+        (Op::GiveUp, Doing) if step.mr.is_empty() => Todo,
+        (Op::GiveUp, Doing | InReview | Agreed) => from,
         (Op::Drop, state) if state != Done => Dropped,
         _ => return Err(format!("`{}` cannot {} from {from}", step.name, op.name())),
     };
@@ -535,6 +539,26 @@ mod tests {
             effect.child,
             Some(("o/r#5".to_owned(), ChildStatus::InProgress))
         );
+        // A step `doing` with a PR given up stays `doing` at its branch, off
+        // the running list; an agreed one stays agreed.
+        let mut pr = StateTable::new(vec![Step::new("p", StepKind::Issue, Some("o/r#6"))]);
+        apply(&mut pr, &mut lists, "p", &Op::Start).expect("start");
+        pr.get_mut("p").expect("p").mr = vec!["o/r#7".to_owned()];
+        lists.running = vec!["p".to_owned()];
+        let effect = apply(&mut pr, &mut lists, "p", &Op::GiveUp).expect("give up");
+        assert_eq!(pr.get("p").expect("p").state, StepState::Doing);
+        assert_eq!(pr.get("p").expect("p").mr, ["o/r#7"]);
+        assert_eq!(lists.running.len(), 0);
+        assert_eq!(
+            effect.child,
+            Some(("o/r#6".to_owned(), ChildStatus::InProgress))
+        );
+        pr.get_mut("p").expect("p").head =
+            vec!["0123456789abcdef0123456789abcdef01234567".to_owned()];
+        apply(&mut pr, &mut lists, "p", &Op::Review).expect("review");
+        apply(&mut pr, &mut lists, "p", &Op::Agreed).expect("agreed");
+        apply(&mut pr, &mut lists, "p", &Op::GiveUp).expect("give up");
+        assert_eq!(pr.get("p").expect("p").state, StepState::Agreed);
         let effect = apply(&mut table, &mut lists, "b", &Op::Drop).expect("drop");
         assert_eq!(effect.kept.as_deref(), Some("kept o/r#1 a"));
         assert_eq!(ChildStatus::NotPlanned.as_str(), "not-planned");

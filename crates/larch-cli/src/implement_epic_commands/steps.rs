@@ -2241,7 +2241,12 @@ fn held_to_run(
     let mut faults = Vec::new();
     for step in larch_core::implement_epic::table::parse_list(&run.read("running")) {
         if under_way(&step) {
-            faults.push(format!("{step} is still running"));
+            // An early end gives up each step no owner will hand back for
+            // (`step give-up`, which keeps its PR): the one move for every
+            // step left on the running list, whatever left it there.
+            faults.push(format!(
+                "{step} is still running (once no owner will hand it back this session, `step give-up` takes it off the running list)"
+            ));
         }
     }
     for step in &table.steps {
