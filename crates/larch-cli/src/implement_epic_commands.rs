@@ -8,6 +8,7 @@
 //! grammars. Only the session agent writes the state tables.
 
 mod approvals;
+mod authorizing;
 pub mod binding;
 mod bindings;
 mod carrying;

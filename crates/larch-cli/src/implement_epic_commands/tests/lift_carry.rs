@@ -1,7 +1,7 @@
 //! `lift-carry` (#9202) in scratch repositories with real `git`, on both
 //! fake forges, each PR a fork PR read through its target's head ref.
 #[cfg(test)]
-mod lift_carry_tests {
+pub(super) mod lift_carry_tests {
     use super::super::{
         World, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -31,7 +31,7 @@ mod lift_carry_tests {
         args: LiftCarryArgs,
     }
 
-    fn git(dir: &Path, args: &[&str]) -> String {
+    pub(in super::super) fn git(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
             .args(args)
             .current_dir(dir)
@@ -57,19 +57,19 @@ mod lift_carry_tests {
 
     /// A work repository and the target project's bare repository the
     /// forge serves.
-    struct Repos {
+    pub(in super::super) struct Repos {
         _dir: tempfile::TempDir,
-        work: PathBuf,
-        served: PathBuf,
+        pub(in super::super) work: PathBuf,
+        pub(in super::super) served: PathBuf,
         /// The PR's commit, the head the lift was given at.
-        from: String,
+        pub(in super::super) from: String,
     }
 
     const LINES: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
 
     /// `main` with `f` and `g`; the PR branch `topic` edits `f`'s first line;
     /// `main` then edits `g`.
-    fn repos() -> Repos {
+    pub(in super::super) fn repos() -> Repos {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = dir.path().join("work");
         let served = dir.path().join("served.git");
@@ -163,7 +163,7 @@ mod lift_carry_tests {
     }
 
     /// Merge `main` into `topic` and give the merge.
-    fn merge_main(work: &Path) -> String {
+    pub(in super::super) fn merge_main(work: &Path) -> String {
         git(work, &["merge", "-q", "--no-edit", "main"]);
         git(work, &["rev-parse", "HEAD"])
     }

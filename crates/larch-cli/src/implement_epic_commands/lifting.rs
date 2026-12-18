@@ -45,7 +45,7 @@ fn read(path: &Path) -> String {
 }
 
 /// The run's loop directory, from its `run.tsv`, when it exists.
-fn loop_dir(run: &Run) -> Option<PathBuf> {
+pub(super) fn loop_dir(run: &Run) -> Option<PathBuf> {
     read_pairs(&run.dir.join(RUN_TSV))
         .get("loop")
         .map(PathBuf::from)

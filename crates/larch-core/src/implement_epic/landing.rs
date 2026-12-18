@@ -6,8 +6,10 @@ use super::forge::{
     Approvals, ChangeRequest, ForgeKind, Mergeability, RebaseResult, Review, ReviewKind,
     SquashPolicy,
 };
+use super::grants::{Grant, Granted};
+use super::operator_answers::{Answered, Lift};
 use super::settings::MergeMethod;
-use super::table::{StepState, project_of};
+use super::table::{StepKind, StepState, project_of};
 use std::collections::BTreeMap;
 
 /// One file of a diff against the target: its added and removed lines.
@@ -558,6 +560,170 @@ pub fn ahead(tickets: &[Ticket], own: Ticket) -> Vec<Ticket> {
     before
 }
 
+// ---- Lifts in a landing (#9204) --------------------------------------------
+
+/// Whether a landing of a step of `kind` may lift an approval its PR owes
+/// (#9204).
+///
+/// An `issue` step was reviewed by the panel, and a `reformat` step's PR is a
+/// formatter's output checked by its recheck. A `skill` step's PRs belong to
+/// the skill it ran, a `chore` merges nothing, and a `person` step belongs
+/// to a person: their owed approvals stay `review-required`.
+#[must_use]
+pub const fn may_lift(kind: StepKind) -> bool {
+    matches!(kind, StepKind::Issue | StepKind::Reformat)
+}
+
+/// What `land --check` said of one PR, as the landing acts on it before a
+/// lift (#9204).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Checked {
+    /// `approval <why> <URL>`: an approval that may be lifted is all that is
+    /// owed.
+    Approval,
+    /// `mergeable`, `merged`, or `blocked draft|head-moved|closed`: the
+    /// landing's next pass merges the PR, takes it as merged, or acts on it
+    /// as it does on any PR.
+    Again,
+    /// `review-required <why> <URL>`: a review of the PR's own, which never
+    /// leads to a lift.
+    ReviewRequired(String),
+    /// `blocked stale_base|behind <URL>`: the target is brought in.
+    BringUp,
+    /// `blocked pipeline <status> <URL>`: the landing waits for CI.
+    Pipeline,
+    /// `blocked conflict <URL>`.
+    Conflict,
+    /// Any other `blocked <why> <URL>`, `<why>` kept.
+    Blocked(String),
+}
+
+impl Checked {
+    /// Read one `land --check` line. Its last word is the PR's URL.
+    #[must_use]
+    pub fn parse(line: &str) -> Self {
+        let line = line.trim();
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let why = rest.rsplit_once(' ').map_or("", |(why, _url)| why);
+        match word {
+            "approval" => Self::Approval,
+            "mergeable" | "merged" => Self::Again,
+            "review-required" => Self::ReviewRequired(why.to_owned()),
+            "blocked" => match why {
+                "stale_base" | "behind" => Self::BringUp,
+                "conflict" => Self::Conflict,
+                "draft" | "head-moved" | "closed" => Self::Again,
+                _ if why.starts_with("pipeline ") => Self::Pipeline,
+                _ => Self::Blocked(why.to_owned()),
+            },
+            _ => Self::Blocked(line.to_owned()),
+        }
+    }
+}
+
+/// Whether the operator's recorded answer behind `lift` still holds (#9204).
+///
+/// That is an answer `lift` to the row's question, at the row's PR and head,
+/// that a settle used, with no `hold` recorded for that PR after it.
+///
+/// # Errors
+/// Why the answer no longer authorizes the lift.
+pub fn answer_holds(answered: &[Answered], lift: &Lift) -> Result<(), String> {
+    let at = answered
+        .iter()
+        .rposition(|row| {
+            row.reference == lift.question
+                && row.grant == "lift"
+                && row.pr == lift.pr
+                && row.head == lift.head
+                && !row.open()
+        })
+        .ok_or_else(|| {
+            format!(
+                "no used answer \"lift\" to {} for {} at {} is recorded",
+                lift.question, lift.pr, lift.head
+            )
+        })?;
+    if let Some(hold) = answered[at + 1..]
+        .iter()
+        .find(|row| row.pr == lift.pr && row.grant == "hold")
+    {
+        return Err(format!(
+            "the operator's hold on {} was recorded after the lift ({})",
+            lift.pr, hold.reference
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the operator's standing grant behind `lift` still holds (#9204).
+///
+/// The grant is open, of the loop `loop_id`, lists the PR's project, and its
+/// `granted.tsv` entry for the run `run`, the row's question, PR and head is
+/// there. Why not never quotes the grant's words or how it ended.
+///
+/// # Errors
+/// Why the grant no longer authorizes the lift.
+pub fn grant_holds(
+    grants: &[Grant],
+    granted: &[Granted],
+    lift: &Lift,
+    loop_id: &str,
+    run: &str,
+) -> Result<(), String> {
+    let id = lift.grant.as_deref().unwrap_or("-");
+    let grant = grants
+        .iter()
+        .find(|grant| grant.grant == id)
+        .ok_or_else(|| format!("the standing grant {id} is not recorded"))?;
+    if !grant.open() {
+        return Err(format!("the standing grant {id} ended"));
+    }
+    let project = project_of(&lift.pr).unwrap_or_default();
+    if !grant.covers(loop_id, project) {
+        return Err(format!(
+            "the standing grant {id} does not cover {project} in this loop"
+        ));
+    }
+    let entry = Granted {
+        grant: id.to_owned(),
+        run: run.to_owned(),
+        reference: lift.question.clone(),
+        pr: lift.pr.clone(),
+        head: lift.head.clone(),
+    };
+    if !granted.contains(&entry) {
+        return Err(format!(
+            "the standing grant {id} has no granted.tsv entry for {} at {}",
+            lift.pr, lift.head
+        ));
+    }
+    Ok(())
+}
+
+/// The lines `land` prints for a lift's report lines (#9204): each
+/// `restored`, `merged in the window` and `bypassed` line as `approvals`, a
+/// tab, and the line.
+#[must_use]
+pub fn printed_lift_lines(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|line| {
+            ["restored\t", "merged in the window\t", "bypassed\t"]
+                .iter()
+                .any(|kind| line.starts_with(kind))
+        })
+        .map(|line| format!("approvals\t{line}"))
+        .collect()
+}
+
+/// A lift's report line as the step's log notes it: `approvals: <line>`,
+/// its tabs written as `|`, as a hand-back's `approvals:` line is.
+#[must_use]
+pub fn lift_log_note(line: &str) -> String {
+    format!("approvals: {}", line.trim().replace('\t', "|"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -936,5 +1102,144 @@ mod tests {
         assert_eq!(lock_name("github.com", "o/r"), "github.com_o_r.lock");
         assert_eq!(lock_pid(&lock_line(42, "7b", "o/r#1")), Some(42));
         assert_eq!(lock_pid("x"), None);
+    }
+
+    #[test]
+    fn only_issue_and_reformat_steps_lift() {
+        assert!(may_lift(StepKind::Issue));
+        assert!(may_lift(StepKind::Reformat));
+        for kind in [StepKind::Skill, StepKind::Chore, StepKind::Person] {
+            assert!(!may_lift(kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn check_lines_read_as_the_landing_acts_on_them() {
+        let url = "https://forge.test/o/r/pull/7";
+        for (line, checked) in [
+            (format!("approval review required {url}"), Checked::Approval),
+            (
+                format!("approval 1 approval(s) left {url}"),
+                Checked::Approval,
+            ),
+            (format!("mergeable - {url}"), Checked::Again),
+            (format!("merged - {url}"), Checked::Again),
+            (format!("blocked draft {url}"), Checked::Again),
+            (format!("blocked head-moved {url}"), Checked::Again),
+            (
+                format!("review-required unresolved threads {url}"),
+                Checked::ReviewRequired("unresolved threads".to_owned()),
+            ),
+            (format!("blocked stale_base {url}"), Checked::BringUp),
+            (format!("blocked behind {url}"), Checked::BringUp),
+            (format!("blocked pipeline running {url}"), Checked::Pipeline),
+            (format!("blocked conflict {url}"), Checked::Conflict),
+            (
+                format!("blocked merge_after s2 {url}"),
+                Checked::Blocked("merge_after s2".to_owned()),
+            ),
+        ] {
+            assert_eq!(Checked::parse(&line), checked, "{line}");
+        }
+    }
+
+    fn lift(grant: Option<&str>) -> Lift {
+        Lift {
+            pr: "o/r#7".to_owned(),
+            head: "a".repeat(40),
+            question: "q3".to_owned(),
+            grant: grant.map(str::to_owned),
+        }
+    }
+
+    fn answer(reference: &str, grant: &str, used: &str) -> Answered {
+        let mut row = Answered::new("/run", reference, "lift", "Lift it?");
+        grant.clone_into(&mut row.grant);
+        "o/r#7".clone_into(&mut row.pr);
+        row.head = "a".repeat(40);
+        used.clone_into(&mut row.used);
+        row
+    }
+
+    #[test]
+    fn an_answer_holds_until_a_hold_for_its_pr_is_recorded() {
+        let lift = lift(None);
+        let used = answer("q3", "lift", "20261217T000000Z");
+        assert_eq!(answer_holds(std::slice::from_ref(&used), &lift), Ok(()));
+        // An answer no settle used, or one for another head, lifts nothing.
+        assert!(answer_holds(&[answer("q3", "lift", "-")], &lift).is_err());
+        let mut moved = used.clone();
+        moved.head = "b".repeat(40);
+        assert!(answer_holds(&[moved], &lift).is_err());
+        let held = answer_holds(&[used.clone(), answer("q4", "hold", "-")], &lift);
+        assert!(held.is_err_and(|why| why.contains("hold") && why.contains("q4")));
+        // A hold before the lift was answered again by it.
+        assert_eq!(
+            answer_holds(&[answer("q2", "hold", "-"), used], &lift),
+            Ok(())
+        );
+    }
+
+    fn grant(ended: &str) -> Grant {
+        Grant {
+            grant: "g1".to_owned(),
+            loop_id: "L1".to_owned(),
+            projects: "o/r".to_owned(),
+            given: "20261217T000000Z".to_owned(),
+            ended: ended.to_owned(),
+            words: "lift anything in o/r".to_owned(),
+            by: "-".to_owned(),
+        }
+    }
+
+    fn granted() -> Granted {
+        Granted {
+            grant: "g1".to_owned(),
+            run: "/run".to_owned(),
+            reference: "q3".to_owned(),
+            pr: "o/r#7".to_owned(),
+            head: "a".repeat(40),
+        }
+    }
+
+    #[test]
+    fn a_grant_holds_while_open_of_its_loop_and_granted() {
+        let lift = lift(Some("g1"));
+        assert_eq!(
+            grant_holds(&[grant("-")], &[granted()], &lift, "L1", "/run"),
+            Ok(())
+        );
+        let ended = grant_holds(
+            &[grant("20261217T010000Z hold: stop it all")],
+            &[granted()],
+            &lift,
+            "L1",
+            "/run",
+        );
+        // The grant's end is named, never its words or the hold's.
+        assert_eq!(ended, Err("the standing grant g1 ended".to_owned()));
+        assert!(grant_holds(&[grant("-")], &[granted()], &lift, "L2", "/run").is_err());
+        assert!(grant_holds(&[grant("-")], &[], &lift, "L1", "/run").is_err());
+        assert!(grant_holds(&[], &[granted()], &lift, "L1", "/run").is_err());
+    }
+
+    #[test]
+    fn a_lift_s_report_prints_three_kinds_and_notes_every_line() {
+        let lines = [
+            "paused\t!13".to_owned(),
+            "restored\trule Security\t4".to_owned(),
+            "merged in the window\t!16".to_owned(),
+            "bypassed\tprotection on main: 1 approving review(s)\thttps://x/7".to_owned(),
+            "lifted none\twhy".to_owned(),
+        ];
+        assert_eq!(
+            printed_lift_lines(&lines),
+            [
+                "approvals\trestored\trule Security\t4",
+                "approvals\tmerged in the window\t!16",
+                "approvals\tbypassed\tprotection on main: 1 approving review(s)\thttps://x/7",
+            ]
+        );
+        assert_eq!(lift_log_note(&lines[0]), "approvals: paused|!13");
     }
 }
