@@ -1836,6 +1836,16 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "loop-answer",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-loop-grant",
+        "implement-epic",
+        "loop-grant",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-loop-hold",
+        "implement-epic",
+        "loop-hold",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-merge-target",
         "implement-epic",
         "merge-target",

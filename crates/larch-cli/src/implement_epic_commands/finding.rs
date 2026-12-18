@@ -2,7 +2,9 @@
 //! step or `none`, with labels, blockers, a merge order and a step name; its
 //! found row records the date, and a child-limit refusal is marked once.
 
-use super::{FoundArgs, Outcome, Run, Verb, approvals::lift_text, checkpoint::unadopt};
+use super::{
+    FoundArgs, Outcome, Run, Verb, approvals::lift_text, checkpoint::unadopt, steps::question_reads,
+};
 use larch_core::implement_epic::{
     forge::{FailureKind, ForgeKind, RunForge},
     found::{
@@ -39,6 +41,10 @@ pub async fn file_found(
 ) -> Verb {
     let mut table = run.table()?;
     let checked = check(forge, &table, args, kind).await?;
+    // A person step's row is written after the issue and the step.
+    if kind == FoundKind::Person {
+        question_reads(run)?;
+    }
     let (line, issue) = file(forge, run, args, kind, body, checked.target.as_deref()).await?;
     let mut lines = vec![line];
     if let Some(step) = table.sharing(&issue).first() {

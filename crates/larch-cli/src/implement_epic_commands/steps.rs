@@ -358,7 +358,7 @@ pub fn add_question(run: &Run, holds: &[String], why: &str) -> Result<String, St
         holds,
         why,
         &utc_now(),
-        questions_given(run),
+        questions_given(run)?,
     )?;
     run.save_waiting(&rows)?;
     note_question(run, &added)?;
@@ -1719,6 +1719,8 @@ async fn file_found(
 ) -> Verb {
     let epic = run.epic();
     let mut table = run.table()?;
+    // A person row or a refused add's question is written after the issue.
+    question_reads(run)?;
     let mut lines = Vec::new();
     let existing = forge
         .find_open_issue(&args.project, &args.title)
@@ -1778,8 +1780,12 @@ async fn file_found(
     Ok(Outcome::ok(lines))
 }
 
-pub(super) fn questions_given(run: &Run) -> u32 {
-    run.read("questions").trim().parse().unwrap_or(0)
+/// The run's question counter, 0 when there is none.
+///
+/// # Errors
+/// Names `questions` when it is there but can't be read.
+pub(super) fn questions_given(run: &Run) -> Result<u32, String> {
+    Ok(run.read_kept("questions")?.trim().parse().unwrap_or(0))
 }
 
 /// Raise the run's question counter to a question ref's number.
@@ -1787,7 +1793,7 @@ pub(super) fn keep_count(run: &Run, reference: &str) -> Result<(), String> {
     if let Some(number) = waiting::question_number(reference) {
         run.write(
             "questions",
-            &format!("{}\n", number.max(questions_given(run))),
+            &format!("{}\n", number.max(questions_given(run)?)),
         )?;
     }
     Ok(())
@@ -1903,7 +1909,7 @@ pub fn waiting_add(args: &WaitingAddArgs) -> Verb {
         &list(&args.holds),
         &args.why,
         &utc_now(),
-        questions_given(&run),
+        questions_given(&run)?,
     )?;
     run.save_waiting(&rows)?;
     note_question(&run, &added)?;
@@ -1955,11 +1961,12 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
         return Err("--lift settles a lift question, which only protocol 2 asks".to_owned());
     }
     let mut rows = run.waiting()?;
+    let mut parked = parked(&run)?;
     let answer = args.answer.as_deref().unwrap_or("-");
     let (row, logs) = waiting::settle(&mut rows, &args.reference, answer, &utc_now())?;
     run.save_waiting(&rows)?;
     write_logs(&run, &logs)?;
-    park(&run, &row.holds)?;
+    park(&run, &mut parked, &row.holds)?;
     Ok(Outcome::ok(vec![format!("settled {}", row.reference)]))
 }
 
@@ -1979,6 +1986,7 @@ pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) 
         .find(|row| row.reference == reference)
         .cloned()
         .ok_or_else(|| format!("`{reference}` is not on the waiting list"))?;
+    let mut parked = settle_reads(run)?;
     let now = utc_now();
     let mut settle = |answer: Option<&str>| -> Result<WaitingRow, String> {
         let has = |step: &str| table.get(step).is_some();
@@ -2000,20 +2008,57 @@ pub fn settle_two(run: &Run, reference: &str, given: Option<&str>, pace: &Pace) 
     } else {
         settle(None)?
     };
-    park(run, &settled.holds)?;
+    park(run, &mut parked, &settled.holds)?;
     Ok(Outcome::ok(vec![format!("settled\t{}", settled.reference)]))
 }
 
-/// Record steps released from the waiting list that need a fresh agent.
+/// The steps parked so far.
+///
+/// # Errors
+/// Names `parked` when it is there but can't be read.
+pub(super) fn parked(run: &Run) -> Result<Vec<String>, String> {
+    Ok(larch_core::implement_epic::table::parse_list(
+        &run.read_kept("parked")?,
+    ))
+}
+
+/// Read the run files a settle rewrites after its first write, `questions`
+/// and `parked`, so one that can't be read refuses the settle with nothing
+/// written. The steps parked so far.
+///
+/// # Errors
+/// Names the file that can't be read.
+pub(super) fn settle_reads(run: &Run) -> Result<Vec<String>, String> {
+    questions_given(run)?;
+    parked(run)
+}
+
+/// Read every run file a question add rewrites, so one that can't be read
+/// refuses a command that may ask before its first write: the waiting list
+/// and `questions`, and under protocol 2 `adds` and `parked` too.
+///
+/// # Errors
+/// Names the file that can't be read.
+pub(super) fn question_reads(run: &Run) -> Result<(), String> {
+    run.waiting()?;
+    if run.protocol()? == 2 {
+        super::waitlist::add_reads(run).map(drop)
+    } else {
+        questions_given(run).map(drop)
+    }
+}
+
+/// Record steps released from the waiting list that need a fresh agent:
+/// add them to `parked`, the steps parked so far, which the caller read
+/// before its first write, and write the list.
 ///
 /// # Errors
 /// Names the file that could not be written.
-pub fn park(run: &Run, steps: &[String]) -> Result<(), String> {
-    let mut parked = larch_core::implement_epic::table::parse_list(&run.read("parked"));
+pub fn park(run: &Run, parked: &mut Vec<String>, steps: &[String]) -> Result<(), String> {
     parked.extend(steps.iter().cloned());
     run.write(
         "parked",
-        &larch_core::implement_epic::table::render_list(&parked),
+        &larch_core::implement_epic::table::render_list(parked),
     )
 }
 

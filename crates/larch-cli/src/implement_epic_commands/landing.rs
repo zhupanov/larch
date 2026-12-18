@@ -8,7 +8,7 @@ use super::{
     locks::{Taken, alive, lock_dir, take, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, MergeInFailure, Workspace, merge_target_in},
-    steps::step_op,
+    steps::{question_reads, step_op},
 };
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
@@ -1659,24 +1659,14 @@ fn hold_for_approval(run: &Run, name: &str, pr: &str, why: &str) -> Result<(), S
     run.save_waiting(&rows)
 }
 
-/// Record a landing's output (section 9.3): write each PR's last head when it
-/// makes the same change, then act on the last line.
-///
-/// # Errors
-/// Refuses a landing output without a last line.
-pub async fn record_landing(
+/// The `head` lines of a landing's output whose head differs from the
+/// step's agreed head for that PR but makes the same change: each as
+/// `(pr, head)`.
+async fn same_change_heads(
     forge: &dyn RunForge,
-    run: &Run,
-    name: &str,
+    step: &Step,
     output: &str,
-) -> Result<Vec<String>, String> {
-    let last = last_line(output);
-    let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
-    let mut table = run.table()?;
-    let step = table
-        .get(name)
-        .ok_or_else(|| format!("no step `{name}`"))?
-        .clone();
+) -> Result<Vec<(String, String)>, String> {
     let mut heads = Vec::new();
     for line in output.lines().filter_map(|line| line.strip_prefix("head ")) {
         let words: Vec<&str> = line.split(' ').collect();
@@ -1704,6 +1694,32 @@ pub async fn record_landing(
             }
         }
     }
+    Ok(heads)
+}
+
+/// Record a landing's output (section 9.3): write each PR's last head when it
+/// makes the same change, then act on the last line.
+///
+/// # Errors
+/// Refuses a landing output without a last line.
+pub async fn record_landing(
+    forge: &dyn RunForge,
+    run: &Run,
+    name: &str,
+    output: &str,
+) -> Result<Vec<String>, String> {
+    let last = last_line(output);
+    let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
+    // The approval row is written after the heads.
+    if matches!(landing, Landing::ReviewRequired { .. }) {
+        question_reads(run)?;
+    }
+    let mut table = run.table()?;
+    let step = table
+        .get(name)
+        .ok_or_else(|| format!("no step `{name}`"))?
+        .clone();
+    let heads = same_change_heads(forge, &step, output).await?;
     if let Ok(step) = table.get_mut(name) {
         write_heads(step, &heads)?;
         // A lift that bypassed the review rules says so in the note (#9199),

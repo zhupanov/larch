@@ -255,7 +255,7 @@ fn red(args: &RedArgs) -> Verb {
 }
 
 /// A file's text, `None` when there is none.
-fn read_optional(path: &Path) -> Result<Option<String>, String> {
+pub(super) fn read_optional(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

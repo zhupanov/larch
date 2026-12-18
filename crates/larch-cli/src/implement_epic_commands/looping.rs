@@ -756,7 +756,8 @@ pub fn end_loop(
 /// question it answers (see `operator_answers.rs`); else as version 58 did.
 ///
 /// # Errors
-/// Refuses a ref that was not asked, and `grant` outside protocol 2.
+/// Refuses a ref that was not asked, `grant` outside protocol 2, and an
+/// `answers.md` that is there but can't be read.
 pub fn record_answer(
     dir: &Path,
     reference: &str,
@@ -778,9 +779,10 @@ pub fn record_answer(
     {
         return Err(format!("`{reference}` was not asked"));
     }
-    let mut answers = read(dir, "answers.md");
+    let path = dir.join("answers.md");
+    let mut answers = super::granting::read_ledger(&path)?;
     answers.push_str(&answer_entry(reference, answer));
-    write_atomic(&dir.join("answers.md"), &answers)?;
+    write_atomic(&path, &answers)?;
     Ok(vec![format!("answered {reference}")])
 }
 

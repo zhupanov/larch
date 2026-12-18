@@ -6,12 +6,14 @@
 
 use super::{
     binding::Pace,
+    granting::read_ledger,
     ledger::{self, questions, session_run},
     locks::{try_lock, unlock},
     write_atomic,
 };
 use larch_adapters::runtime::LarchRuntime;
 use larch_core::implement_epic::{
+    grants::answer_by,
     looping::recorded_entry,
     operator_answers::{
         ANSWERED, ASKED, Answered, BOUND, LEDGER_LOCK, answer_for, answered_already, binding_of,
@@ -132,12 +134,16 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
 /// A question bound to a PR's agreed head in `bound.tsv` (#9202) needs
 /// `grant` (`lift` or `hold`); its row records `lift` only when `grant` is
 /// `lift` and the words say exactly `lift`, else `hold`, with the bound PR
-/// and head. Any other question refuses `grant`.
+/// and head. Any other question refuses `grant`. A `hold` first ends each
+/// open standing grant naming the PR's project (#9203), printing `ended
+/// <g>` for each after the other lines.
 ///
 /// # Errors
 /// Refuses a blank answer, a ref not asked, a second open answer, a
-/// `grant` on an unbound question or none on a bound one, and a ledger
-/// lock that can't be taken; each leaves both files unchanged.
+/// `grant` on an unbound question or none on a bound one, an
+/// `answered.tsv`, `answers.md` or `bound.tsv` that is there but can't be
+/// read, and a ledger lock that can't be taken; each leaves both files
+/// unchanged.
 pub fn record(
     dir: &Path,
     reference: &str,
@@ -150,23 +156,38 @@ pub fn record(
     }
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing recorded"))?;
     let found = find_question(dir, reference)?;
-    let before = read(dir, ANSWERED);
+    let before = read_ledger(&dir.join(ANSWERED))?;
     let mut rows = parse_answered(&before)?;
-    let answers = read(dir, "answers.md");
+    let answers = read_ledger(&dir.join("answers.md"))?;
     if answered_already(&rows, &found.run, reference)
         || (!found.running && in_answers_md(&answers, reference))
     {
         return Err(format!("{reference} is answered already"));
     }
-    let bindings = parse_bound(&read(dir, BOUND))?;
+    let bindings = parse_bound(&read_ledger(&dir.join(BOUND))?)?;
     let mut row = Answered::new(&found.run, reference, answer, &found.question);
     let mut lines = vec![format!("answered\t{reference}")];
+    let mut ended = Vec::new();
     match (binding_of(&bindings, reference, &found.question), grant) {
         (Some(bound), Some(grant)) => {
             grant_of(grant == "lift", answer).clone_into(&mut row.grant);
             row.pr.clone_from(&bound.pr);
             row.head.clone_from(&bound.head);
             lines.push(format!("{}\t{}\t{}", row.grant, row.pr, row.head));
+            if row.grant == "hold" {
+                // A hold first ends the standing grants naming the PR's
+                // project (#9203); `n` makes a retry find the same ones.
+                let asked = bindings
+                    .iter()
+                    .filter(|it| it.run == found.run && it.reference == reference)
+                    .count();
+                let given = rows
+                    .iter()
+                    .filter(|it| it.run == found.run && it.reference == reference)
+                    .count();
+                let by = answer_by(reference, &found.run, &bound.pr, asked + given);
+                ended = super::granting::end_for_hold(dir, &bound.pr, answer, &by)?;
+            }
         }
         (Some(bound), None) => {
             return Err(format!(
@@ -190,6 +211,7 @@ pub fn record(
             return Err(why);
         }
     }
+    lines.extend(ended.iter().map(|grant| format!("ended {grant}")));
     Ok(lines)
 }
 
@@ -200,7 +222,8 @@ pub fn record(
 /// `now`. With no loop directory there is no recorded answer.
 ///
 /// # Errors
-/// A ledger lock that can't be taken, a malformed `answered.tsv`, or
+/// A ledger lock that can't be taken, an unreadable or malformed
+/// `answered.tsv`, or
 /// `settle`'s error; nothing is marked used on an error.
 pub fn settle_question<T>(
     pace: &Pace,
@@ -214,7 +237,7 @@ pub fn settle_question<T>(
         return settle(None);
     };
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing settled"))?;
-    let mut rows = parse_answered(&read(dir, ANSWERED))?;
+    let mut rows = parse_answered(&read_ledger(&dir.join(ANSWERED))?)?;
     let Some(index) = answer_for(&rows, reference, question) else {
         return settle(None);
     };

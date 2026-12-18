@@ -11,7 +11,9 @@ use super::{
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     read_file,
-    steps::{add_question, epic_and_children, park, post_comment_once, step_op},
+    steps::{
+        add_question, epic_and_children, park, parked, post_comment_once, question_reads, step_op,
+    },
     version::Identity,
     watching::{
         EXIT_TRIPWIRE, EXIT_UNPRICED, SessionCosts, driver_transcript, pricing, run_transcript,
@@ -1265,6 +1267,8 @@ pub async fn checkpoint_with(
                 .to_owned(),
         );
     }
+    // The sync asks its questions after the body and the comments are written.
+    question_reads(run)?;
     let settings = Run::settings()?;
     let epic = run.epic();
     let (_, key) = run.session();
@@ -1436,6 +1440,8 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
 pub async fn sync_children(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, String> {
     let epic = run.epic();
     let table = run.table()?;
+    // A question is asked after the forge writes repairs.
+    question_reads(run)?;
     let children: Vec<Child> = forge
         .epic_children(&epic)
         .await
@@ -1730,13 +1736,15 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         "Reopened on the operator's word: step {step} of the epic is {}; it was closed by {login}.",
         row.state
     );
+    // Read before the comment, so a list that can't be read writes nothing.
+    let mut rows = run.waiting()?;
+    let mut parked = parked(run)?;
     post_comment_once(forge, &issue, &text).await?;
     let wanted = shared_status(&table, &issue);
     forge
         .set_status(&issue, wanted)
         .await
         .map_err(|error| error.to_string())?;
-    let mut rows = run.waiting()?;
     let asked = rows
         .iter()
         .find(|row| {
@@ -1755,7 +1763,7 @@ pub async fn reopen_issue(forge: &dyn RunForge, run: &Run, step: &str) -> Verb {
         for log in &logs {
             run.log(&log.step, &log.line)?;
         }
-        park(run, &row.holds)?;
+        park(run, &mut parked, &row.holds)?;
     }
     Ok(Outcome::ok(vec![
         format!("reopened {issue} {login}"),
@@ -1801,6 +1809,7 @@ pub async fn check_waiting(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
         return super::waitlist::check(forge, run).await;
     }
     let mut rows = run.waiting()?;
+    let mut parked = parked(run)?;
     let table = run.table()?;
     let mut lines = Vec::new();
     let mut index = 0;
@@ -1858,7 +1867,7 @@ pub async fn check_waiting(forge: &dyn RunForge, run: &Run) -> Result<Vec<String
                 run.log(&log.step, &log.line)?;
             }
             lines.push(format!("settled {} {why}", row.reference));
-            park(run, &row.holds)?;
+            park(run, &mut parked, &row.holds)?;
             if why == "approved" {
                 lines.extend(row.holds.iter().map(|step| format!("land {step}")));
             }

@@ -10,7 +10,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         binding::Pace,
         bindings::bindings_dir,
         checkpoint::start_run,
-        ledger::{RUN_TSV, read_pairs, v2_loop_dir},
+        ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
         looping::{LoopPlace, Stops, end_loop, loop_dir, record_answer, start_loop},
         steps::{settle_two, waiting_settle},
     };
@@ -20,7 +20,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         cost::{AGENTS_HEADER, SESSION_HEADER},
         forge::{Comment, ForgeKind},
         ledger::{LEDGER_HEADER, parse_ledger},
-        operator_answers::{ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
+        operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
     };
     use std::{
         fmt::Write as _,
@@ -1098,6 +1098,126 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         fs::write(dir.path().join("asked.tsv"), "q1\tWhich?\n").expect("asked");
         assert!(record_answer(dir.path(), "q1", "lift", Some("lift"), &Pace::fake(0)).is_err());
         assert!(!dir.path().join("answers.md").exists());
+    }
+
+    /// Under protocol 1 an `answers.md` that is there but can't be read
+    /// refuses the answer, naming it, and is left as it was.
+    #[test]
+    fn protocol_one_refuses_an_unreadable_answers_md() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("asked.tsv"), "q1\tWhich?\n").expect("asked");
+        let answers = dir.path().join("answers.md");
+        fs::write(&answers, b"\xff\xfe\n").expect("answers");
+        let error = record_answer(dir.path(), "q1", "Use v2.", None, &Pace::fake(0))
+            .expect_err("unreadable");
+        assert!(error.contains("answers.md"), "{error}");
+        assert_eq!(fs::read(&answers).expect("kept"), b"\xff\xfe\n");
+    }
+
+    /// Under protocol 2 an `answered.tsv`, `answers.md` or `bound.tsv` that
+    /// is there but can't be read refuses the answer, naming it, and every
+    /// file is left as it was.
+    #[test]
+    fn protocol_two_refuses_an_unreadable_answer_file() {
+        const NOT_UTF8: &[u8] = b"\xff\xfe\n";
+        for kind in KINDS {
+            for name in [ANSWERED, "answers.md", BOUND] {
+                let looped = Loop::new(kind);
+                let rows = [("question", "q1", "Which way?")];
+                session_with(&looped, 1, "next", &rows);
+                looped.end();
+                let path = looped.dir().join(name);
+                fs::write(&path, NOT_UTF8).expect("unreadable");
+                let error = answer(&looped, "q1", "Go.").expect_err(name);
+                assert!(error.contains(name), "{name}: {error}");
+                assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8, "{name}");
+                for other in [ANSWERED, "answers.md", BOUND] {
+                    if other != name {
+                        assert!(!looped.dir().join(other).exists(), "{name}: {other}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A loop end that keeps questions refuses an `answers.md` that is there
+    /// but can't be read, or a malformed `answered.tsv`, naming it, before
+    /// it writes `asked.tsv`: the file keeps its bytes and the session's
+    /// ledger line its verdict `-`.
+    #[test]
+    fn the_end_refuses_an_unreadable_answers_md() {
+        const NOT_UTF8: &[u8] = b"\xff\xfe\n";
+        for kind in KINDS {
+            for (name, text) in [("answers.md", NOT_UTF8), (ANSWERED, b"junk\n".as_slice())] {
+                let looped = Loop::new(kind);
+                session_with(&looped, 1, "next", &[("question", "q1", "Which way?")]);
+                let path = looped.dir().join(name);
+                fs::write(&path, text).expect("unreadable");
+                let pid = std::process::id().to_string();
+                let error = end_loop(
+                    &looped.dir(),
+                    &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
+                    &Pace::fake(0),
+                )
+                .expect_err(name);
+                assert!(error.contains(name), "{error}");
+                assert_eq!(fs::read(&path).expect("kept"), text, "{name}");
+                assert!(!looped.dir().join("asked.tsv").exists(), "{name}");
+                assert_eq!(looped.ledger()[0].1, "-", "{name}");
+            }
+        }
+    }
+
+    /// A stop whose resume line needs the epic's description refuses the
+    /// end when it can't be read, before `asked.tsv` or `answers.md` is
+    /// written: the session's ledger line keeps its verdict `-`.
+    #[test]
+    fn the_end_refuses_an_unreadable_epic_before_any_write() {
+        for kind in KINDS {
+            for verdict in ["blocked", "tripwire"] {
+                let looped = Loop::new(kind);
+                session_with(&looped, 1, verdict, &[("question", "q1", "Which way?")]);
+                let error = ledger::conclude(
+                    &looped.dir(),
+                    &|_| Err("the forge is down".to_owned()),
+                    &Pace::fake(0),
+                    None,
+                )
+                .expect_err(verdict);
+                assert!(error.contains("the forge is down"), "{verdict}: {error}");
+                assert!(!looped.dir().join("asked.tsv").exists(), "{verdict}");
+                assert!(!looped.dir().join("answers.md").exists(), "{verdict}");
+                assert_eq!(looped.ledger()[0].1, "-", "{verdict}");
+            }
+        }
+    }
+
+    /// A `parked` or `questions` that can't be read refuses protocol 2's
+    /// settle, naming it, before any write: the row stays waiting, the
+    /// answer unused, and the file keeps its bytes.
+    #[test]
+    fn an_unreadable_run_file_refuses_the_settle() {
+        const NOT_UTF8: &[u8] = b"\xff\xfe\n";
+        for kind in KINDS {
+            for name in ["parked", "questions"] {
+                let looped = Loop::new(kind);
+                let id = value(&looped.start(), "id").to_owned();
+                let run = looped.run(1, &id);
+                waiting(&run, &[("question", "q3", MERGE)]);
+                answer(&looped, "q3", "Go ahead.").expect("q3");
+                let path = run.join(name);
+                fs::write(&path, NOT_UTF8).expect(name);
+                let before = (file(&run, "waiting.tsv"), file(&looped.dir(), ANSWERED));
+                let error = settle(&run, "q3", None).expect_err(name);
+                assert!(error.contains(&format!("/{name}: ")), "{error}");
+                assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8, "{name}");
+                assert_eq!(
+                    (file(&run, "waiting.tsv"), file(&looped.dir(), ANSWERED)),
+                    before,
+                    "{name}"
+                );
+            }
+        }
     }
 
     /// Acceptance 1 and 7: a `next` end keeps its questions unprinted; an

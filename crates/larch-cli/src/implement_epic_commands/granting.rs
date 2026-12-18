@@ -1,0 +1,239 @@
+//! The operator's standing grant (#9203), under protocol 2: `loop-grant`
+//! records it, `loop-hold` ends every open one, a `hold` answer to a lift
+//! question ends those naming its PR's project, and the loop's end ends the
+//! rest. Every write here is under the loop's ledger lock.
+//!
+//! `waiting-settle --lift` takes a grant (see `lifting.rs`).
+
+use super::{
+    LoopGrantArgs, LoopHoldArgs, Outcome, Verb,
+    binding::{Pace, is_gitlab},
+    checks::read_optional,
+    ledger::{self, LEDGER},
+    operator_answers::hold_ledger,
+    write_atomic,
+};
+use larch_core::implement_epic::{
+    grants::{
+        GRANTS, Grant, end_grants, grant_entry, grant_refusal, hold_ended, hold_entry, loop_ended,
+        loop_ended_cell, next_grant, parse_grants, render_grants, split_projects,
+    },
+    ledger::cell_text,
+    operator_answers::{ASKED, parse_asked},
+    table::project_of,
+    utc_now,
+};
+use std::{fs, path::Path};
+
+/// Protocol 1's refusal of `verb`.
+fn protocol_one(verb: &str) -> String {
+    format!("{verb} refused: protocol 1 has no standing grant")
+}
+
+fn read(dir: &Path, name: &str) -> String {
+    fs::read_to_string(dir.join(name)).unwrap_or_default()
+}
+
+/// A loop file that writes build on (`grants.tsv`, `granted.tsv`,
+/// `answers.md`): empty when missing.
+///
+/// # Errors
+/// Names the file when it is there but can't be read.
+pub(super) fn read_ledger(path: &Path) -> Result<String, String> {
+    read_optional(path).map(Option::unwrap_or_default)
+}
+
+/// Whether the loop directory `dir` is protocol 2's, with its ledger.
+pub(super) fn protocol_two(dir: &Path) -> bool {
+    let pinned = read(dir, "protocol");
+    pinned.strip_suffix('\n').unwrap_or(&pinned) == "2" && dir.join(LEDGER).exists()
+}
+
+/// Whether a session of the loop in `dir` runs now: the ledger's last line
+/// has verdict `-` and there is no `asked.tsv`.
+fn mid_session(dir: &Path) -> Result<bool, String> {
+    let rows = ledger::ledger(dir)?;
+    Ok(rows.last().is_some_and(|last| last.verdict == "-") && !dir.join(ASKED).exists())
+}
+
+/// The id of the loop under way in `dir`.
+///
+/// # Errors
+/// Says there is none: no loop id, or the ledger records the loop's end.
+fn under_way(dir: &Path) -> Result<String, String> {
+    let id = read(dir, "loop").trim().to_owned();
+    if id.is_empty() {
+        return Err(format!(
+            "no loop is under way: {} has no loop id",
+            dir.display()
+        ));
+    }
+    let rows = ledger::ledger(dir)?;
+    let asked = !parse_asked(&read(dir, ASKED))?.is_empty();
+    if loop_ended(&rows, asked) {
+        return Err("no loop is under way: the loop's ledger records its end".to_owned());
+    }
+    Ok(id)
+}
+
+/// Append `entry` to the loop's `answers.md`; when it can't be read or
+/// written, put `grants.tsv` back to `before`.
+fn add_answer(dir: &Path, entry: &str, before: &str) -> Result<(), String> {
+    let path = dir.join("answers.md");
+    read_ledger(&path)
+        .and_then(|answers| write_atomic(&path, &format!("{answers}{entry}")))
+        .inspect_err(|_| {
+            let _ = write_atomic(&dir.join(GRANTS), before);
+        })
+}
+
+pub fn grant(args: &LoopGrantArgs) -> Verb {
+    Ok(Outcome::ok(give(
+        &args.dir,
+        &args.projects,
+        &args.words,
+        &Pace::real(),
+    )?))
+}
+
+/// `loop-grant`: record the operator's standing grant for `projects` in
+/// `words`, and between sessions add it to `answers.md`.
+///
+/// # Errors
+/// Refuses protocol 1, no loop under way, a malformed or unnamed project,
+/// empty words, an unreadable `grants.tsv`, or a lock that can't be taken;
+/// each writes nothing.
+pub fn give(dir: &Path, projects: &str, words: &str, pace: &Pace) -> Result<Vec<String>, String> {
+    if !protocol_two(dir) {
+        return Err(protocol_one("loop-grant"));
+    }
+    let refused = |why: String| format!("loop-grant refused: {why}; nothing granted");
+    let _lock = hold_ledger(pace, dir).map_err(refused)?;
+    let loop_id = under_way(dir).map_err(refused)?;
+    let gitlab = is_gitlab(read(dir, "epic").trim());
+    if let Some(why) = grant_refusal(projects, words, gitlab) {
+        return Err(refused(why));
+    }
+    let before = read_ledger(&dir.join(GRANTS)).map_err(refused)?;
+    let mut rows = parse_grants(&before).map_err(refused)?;
+    let id = next_grant(&rows);
+    let list = split_projects(projects).join(",");
+    rows.push(Grant {
+        grant: id.clone(),
+        loop_id,
+        projects: list.clone(),
+        given: utc_now(),
+        ended: "-".to_owned(),
+        words: cell_text(words),
+        by: "-".to_owned(),
+    });
+    write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
+    if !mid_session(dir)? {
+        add_answer(dir, &grant_entry(&id, &list, words), &before)?;
+    }
+    Ok(vec![format!("granted {id} {list}")])
+}
+
+pub fn hold(args: &LoopHoldArgs) -> Verb {
+    Ok(Outcome::ok(end_all(&args.dir, &args.words, &Pace::real())?))
+}
+
+/// `loop-hold`: end every open grant of the loop with `<time> hold:
+/// <words>`, and between sessions, when it ended one, add the hold to
+/// `answers.md`.
+///
+/// # Errors
+/// Refuses protocol 1, an unreadable `grants.tsv`, or a lock that can't be
+/// taken; each writes nothing.
+pub fn end_all(dir: &Path, words: &str, pace: &Pace) -> Result<Vec<String>, String> {
+    if !protocol_two(dir) {
+        return Err(protocol_one("loop-hold"));
+    }
+    let refused = |why: String| format!("loop-hold refused: {why}; nothing ended");
+    let _lock = hold_ledger(pace, dir).map_err(refused)?;
+    let before = read_ledger(&dir.join(GRANTS)).map_err(refused)?;
+    let mut rows = parse_grants(&before).map_err(refused)?;
+    let ended = end_grants(
+        &mut rows,
+        |_| true,
+        &hold_ended(&utc_now(), words),
+        "loop-hold",
+    );
+    if ended.is_empty() {
+        return Ok(vec!["ended none".to_owned()]);
+    }
+    write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
+    if !mid_session(dir)? {
+        add_answer(dir, &hold_entry(words), &before)?;
+    }
+    Ok(ended.iter().map(|grant| format!("ended {grant}")).collect())
+}
+
+/// A `hold` answer to a question bound to `pr` (#9203): under the ledger
+/// lock the caller holds, end each open grant naming `pr`'s project with
+/// `<time> hold: <words>` and `by`. Returns every grant whose `by` is
+/// `by`, so a retry after a failed write reports the same grants.
+///
+/// # Errors
+/// Refuses an unreadable `grants.tsv`, or a write that fails.
+pub(super) fn end_for_hold(
+    dir: &Path,
+    pr: &str,
+    words: &str,
+    by: &str,
+) -> Result<Vec<String>, String> {
+    let mut rows = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
+    let project = project_of(pr).unwrap_or(pr);
+    let ended = end_grants(
+        &mut rows,
+        |grant| grant.lists(project),
+        &hold_ended(&utc_now(), words),
+        by,
+    );
+    if !ended.is_empty() {
+        write_atomic(&dir.join(GRANTS), &render_grants(&rows))?;
+    }
+    let by = cell_text(by);
+    Ok(rows
+        .into_iter()
+        .filter(|grant| grant.by == by)
+        .map(|grant| grant.grant)
+        .collect())
+}
+
+/// The loop's grants, read before `loop-end` writes anything (#9203):
+/// `None` when `grants.tsv` is not there.
+///
+/// # Errors
+/// Names `grants.tsv` when it is there but can't be read, or is malformed.
+pub(super) fn read_grants(dir: &Path) -> Result<Option<Vec<Grant>>, String> {
+    read_optional(&dir.join(GRANTS))?
+        .map(|text| parse_grants(&text))
+        .transpose()
+}
+
+/// The loop's end with no next session (#9203): under the ledger lock the
+/// caller holds, end every open grant of `grants`, the rows `read_grants`
+/// gave, with `<time> loop ended: <verdict>`. It reads nothing.
+///
+/// # Errors
+/// Fails on a write that fails.
+pub(super) fn end_at_loop_end(
+    dir: &Path,
+    grants: Option<Vec<Grant>>,
+    verdict: &str,
+) -> Result<(), String> {
+    let Some(mut rows) = grants else {
+        return Ok(());
+    };
+    let ended = end_grants(
+        &mut rows,
+        |_| true,
+        &loop_ended_cell(&utc_now(), verdict),
+        "loop-end",
+    );
+    if ended.is_empty() {
+        return Ok(());
+    }
+    write_atomic(&dir.join(GRANTS), &render_grants(&rows))
+}

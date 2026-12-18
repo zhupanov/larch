@@ -302,6 +302,47 @@ mod waitlist_v2_tests {
     }
 
     #[test]
+    fn an_unreadable_parked_refuses_the_check_with_nothing_written() {
+        const NOT_UTF8: &[u8] = b"\xff\xfe\n";
+        for kind in KINDS {
+            for protocol in [1, 2] {
+                // A merged PR settles its row; under protocol 2 a behind one
+                // releases its agreed step.
+                let mut states = vec![(ChangeState::Merged, Mergeability::Clean)];
+                if protocol == 2 {
+                    states.push((ChangeState::Open, Mergeability::Behind));
+                }
+                for (state, mergeable) in states {
+                    let world = world(kind, protocol);
+                    let pr = pr(kind, 12);
+                    world.forge.add_change(&pr, "b", "abcdef1");
+                    add(&world, "approval", &pr, "s3", "review");
+                    if protocol == 2 {
+                        add(&world, "approval", &pr, "s4", "behind");
+                    }
+                    agree(&world, "s3", &pr);
+                    set_change(&world, &pr, state, mergeable);
+                    let parked = world.run.dir.join("parked");
+                    fs::write(&parked, NOT_UTF8).expect("parked");
+                    let waiting = world.run.read("waiting.tsv");
+                    let table = world.run.read("state.tsv");
+                    let logs = (log(&world, "s3"), log(&world, "s4"));
+                    let refused = block_on(check_waiting(world.dyn_forge(), &world.run))
+                        .expect_err("an unreadable parked refuses");
+                    assert!(
+                        refused.starts_with(&format!("{}: ", parked.display())),
+                        "{refused}"
+                    );
+                    assert_eq!(fs::read(&parked).expect("parked"), NOT_UTF8);
+                    assert_eq!(world.run.read("waiting.tsv"), waiting);
+                    assert_eq!(world.run.read("state.tsv"), table);
+                    assert_eq!((log(&world, "s3"), log(&world, "s4")), logs);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_merged_approval_marks_skill_steps_heads() {
         for kind in KINDS {
             let world = world(kind, 2);
