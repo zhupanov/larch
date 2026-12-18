@@ -41,8 +41,8 @@ pub fn set_test_var(name: &str, value: &str) {
 }
 
 /// An environment variable the transcript and binding rules read, and the
-/// lookup every `implement-epic` setting outside [`super::Run::settings`]
-/// goes through.
+/// lookup every `implement-epic` setting goes through, those of
+/// [`super::Run::settings`] included.
 #[must_use]
 pub fn env(name: &str) -> Option<String> {
     TEST_ENV

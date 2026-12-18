@@ -142,6 +142,34 @@ mod left_jobs_tests {
         );
     }
 
+    /// `wait` on a job still running waits the chunk the test thread sets,
+    /// not the 150 seconds a real run waits, and says to wait again.
+    #[test]
+    fn wait_on_a_live_job_waits_the_chunk_the_test_sets() {
+        let (world, registry) = world();
+        set_test_var("LARCH_IMPLEMENT_EPIC_AWAIT_SECONDS", "1");
+        let dir = world.run.step_dir("s4").expect("dir");
+        let _left = leave(&dir, &registry, "ci");
+        let started = Instant::now();
+        let lines = job_wait(&JobWaitArgs {
+            run: world.run.dir.clone(),
+            step: "s4".to_owned(),
+            job: "ci".to_owned(),
+            transcripts: Some(world.scratch().join("no-transcripts")),
+        })
+        .expect("wait")
+        .lines;
+        assert!(
+            lines.iter().any(|line| line == "BGJOB_STATUS=WAIT"),
+            "{lines:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
     /// `stop-jobs` finds the job left in the thread's registry and stops it
     /// with the thread's grace, not the minute a real run waits.
     #[test]
