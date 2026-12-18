@@ -237,23 +237,24 @@ mod lift_carry_tests {
     /// unconflicted does not carry.
     #[test]
     fn an_edit_outside_the_conflicted_paths_does_not_carry() {
-        let kind = ForgeKind::GitHub;
-        let world = World::new(kind, names(kind).epic);
-        let repos = repos();
-        git(&repos.work, &["merge", "-q", "--no-commit", "main"]);
-        fs::write(repos.work.join("g"), "slipped in\n").expect("edit");
-        git(&repos.work, &["add", "-A"]);
-        git(&repos.work, &["commit", "-q", "--no-edit"]);
-        let to = git(&repos.work, &["rev-parse", "HEAD"]);
-        let pr = serve(&world, kind, &repos, &to);
-        let printed = carry(&world.run.dir, &pr, &repos.from, &to);
-        assert!(
-            printed[0].ends_with(&format!(
-                ": not carried: the merge {to} changes g, which its merge left unconflicted"
-            )),
-            "{printed:?}"
-        );
-        assert!(record(&world.run.dir).starts_with(&printed[0]));
+        for kind in KINDS {
+            let world = World::new(kind, names(kind).epic);
+            let repos = repos();
+            git(&repos.work, &["merge", "-q", "--no-commit", "main"]);
+            fs::write(repos.work.join("g"), "slipped in\n").expect("edit");
+            git(&repos.work, &["add", "-A"]);
+            git(&repos.work, &["commit", "-q", "--no-edit"]);
+            let to = git(&repos.work, &["rev-parse", "HEAD"]);
+            let pr = serve(&world, kind, &repos, &to);
+            let printed = carry(&world.run.dir, &pr, &repos.from, &to);
+            assert!(
+                printed[0].ends_with(&format!(
+                    ": not carried: the merge {to} changes g, which its merge left unconflicted"
+                )),
+                "{printed:?}"
+            );
+            assert!(record(&world.run.dir).starts_with(&printed[0]));
+        }
     }
 
     /// Rule 1 with 9 or more PR commits, where `git range-diff` pads every
@@ -313,19 +314,21 @@ mod lift_carry_tests {
             (Some(false), true, "the check after agreement was not made"),
             (Some(false), false, ""),
         ] {
-            let (world, repos, to, pr) = conflicted(ForgeKind::GitLab);
-            if let Some(blocking) = blocking {
-                after_check(&world.run.dir, &to, blocking, exhausted);
-            }
-            let printed = carry(&world.run.dir, &pr, &repos.from, &to);
-            if written.is_empty() {
-                assert!(printed[0].ends_with(": carried"), "{printed:?}");
-            } else {
-                assert!(
-                    printed[0].contains(": not carried: "),
-                    "{written}: {printed:?}"
-                );
-                assert!(printed[0].contains(written), "{written}: {printed:?}");
+            for kind in KINDS {
+                let (world, repos, to, pr) = conflicted(kind);
+                if let Some(blocking) = blocking {
+                    after_check(&world.run.dir, &to, blocking, exhausted);
+                }
+                let printed = carry(&world.run.dir, &pr, &repos.from, &to);
+                if written.is_empty() {
+                    assert!(printed[0].ends_with(": carried"), "{printed:?}");
+                } else {
+                    assert!(
+                        printed[0].contains(": not carried: "),
+                        "{written}: {printed:?}"
+                    );
+                    assert!(printed[0].contains(written), "{written}: {printed:?}");
+                }
             }
         }
     }
