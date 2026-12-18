@@ -1,0 +1,473 @@
+//! The whole-run harness (#9210 rules 1, 2 and 4): a test-only driver that
+//! plays the loop driver, the session agent and each owner as a fixed
+//! script. It calls `implement-epic` verbs by their command lines and reads
+//! only what they print and the files the briefs allow. `loop-start`,
+//! `loop-end` and `reviewers` run their verbs' own code with the fake
+//! panel's probe and the harness's settings in place of the process's.
+//! Each Agent call it plays is recorded with its description and model.
+use super::{
+    super::{World, names},
+    panel::FakePanel,
+};
+use crate::implement_epic_commands::{
+    ImplementEpicCommand, Outcome,
+    binding::Pace,
+    bindings::{self, set_test_var},
+    dispatch,
+    ledger::v2_loop_dir,
+    looping::{LoopPlace, Stops, end_loop, start_loop},
+    reviewers::{LOG, append_log},
+    steps,
+};
+use clap::Parser;
+use larch_core::implement_epic::{
+    blocks::{self, DurableState},
+    forge::ForgeKind,
+    panel_pins::report_lines,
+    table::{StateTable, Step},
+    utc_now,
+};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+};
+
+/// The forge host the fake forges' loops are keyed by.
+const HOST: &str = "forge.test";
+/// The loop driver's Claude Code session.
+const DRIVER_SESSION: &str = "0b6fd1c2-aaaa";
+
+/// Rule 4: every wait, poll and watchdog shortened, so a whole run takes
+/// seconds and nothing sleeps on wall time beyond these.
+pub const SHORT_SETTINGS: [(&str, &str); 9] = [
+    ("AWAIT_SECONDS", "2"),
+    ("AWAIT_POLL", "1"),
+    ("WATCH_SECONDS", "1"),
+    ("WAKE_SECONDS", "1"),
+    ("ROUND_LOCK_SECONDS", "1"),
+    ("PROBE_SECONDS", "5"),
+    ("CLI_SECONDS", "5"),
+    ("GRACE_SECONDS", "0.2"),
+    ("APPROVALS_LIFT_SECONDS", "1"),
+];
+
+/// One Agent call the harness played.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentCall {
+    /// A new agent's id; an Agent call is never a resume.
+    pub id: usize,
+    pub description: String,
+    pub model: String,
+}
+
+/// One command line of `implement-epic`.
+#[derive(Parser)]
+struct Line {
+    #[command(subcommand)]
+    verb: ImplementEpicCommand,
+}
+
+struct NoStops;
+
+impl Stops for NoStops {
+    fn watch(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn stopped(&self) -> bool {
+        false
+    }
+}
+
+/// The plugin root the run's briefs are read from: this checkout.
+pub fn plugin_root() -> PathBuf {
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("plugin root")
+}
+
+/// A whole run on one fake forge: its world, its panel, and what it called.
+pub struct Harness {
+    pub world: World,
+    pub epic: &'static str,
+    pub panel: FakePanel,
+    /// `LARCH_IMPLEMENT_EPIC_PROTOCOL` for new loops; `None` is unset.
+    pub protocol: Option<&'static str>,
+    transcript: PathBuf,
+    verbs: RefCell<Vec<String>>,
+    agents: RefCell<Vec<AgentCall>>,
+}
+
+impl Harness {
+    /// A protocol-2 run of an open epic with no description yet, the fake
+    /// panel logged in, and every setting of rule 4 shortened.
+    pub fn new(kind: ForgeKind) -> Self {
+        let epic = names(kind).epic;
+        let world = World::new(kind, epic);
+        world.forge.add_issue(epic, "[EPIC] Ship it", "Plan.\n");
+        let panel = FakePanel::new(&world.scratch().join("panel"));
+        set_test_var("PATH", &panel.path());
+        for (name, value) in SHORT_SETTINGS {
+            set_test_var(&format!("LARCH_IMPLEMENT_EPIC_{name}"), value);
+        }
+        let transcript = world.claude_session(DRIVER_SESSION);
+        Self {
+            world,
+            epic,
+            panel,
+            protocol: Some("2"),
+            transcript,
+            verbs: RefCell::new(Vec::new()),
+            agents: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Put a protocol-2 state block of `steps` into the epic's description.
+    pub fn plan(&self, steps: Vec<Step>) {
+        let mut table = StateTable::new(steps);
+        table.protocol = 2;
+        let state = DurableState {
+            table,
+            ..DurableState::default()
+        };
+        let body = blocks::write_block(
+            "Plan.\n",
+            "state",
+            Some(&blocks::render_state_for(&state, 2)),
+        )
+        .expect("state block");
+        self.world
+            .forge
+            .state()
+            .issues
+            .get_mut(self.epic)
+            .expect("epic")
+            .body = body;
+    }
+
+    /// A child issue `<project>#<number>` of the epic.
+    pub fn child(&self, project: &str, number: u32) -> String {
+        let issue = format!("{project}#{number}");
+        self.world
+            .forge
+            .add_issue(&issue, &format!("Leaf {number}"), "A leaf.\n");
+        self.world
+            .forge
+            .state()
+            .issues
+            .get_mut(&issue)
+            .expect("child")
+            .parent = Some(self.epic.to_owned());
+        issue
+    }
+
+    /// Session `n` as the loop driver starts it and its brief begins it:
+    /// the Agent call `session <n>`, then `start-run` with the brief's
+    /// inputs. The run directory and the filled brief.
+    pub fn start_session(&self, n: u32) -> (String, String) {
+        self.agent(&format!("session {n}"), "opus");
+        let brief = std::fs::read_to_string(self.loop_dir().join(format!("session-{n}-brief.md")))
+            .expect("session brief");
+        let (scratch, id) = (input(&brief, "Scratch"), input(&brief, "Session id"));
+        let (dir, transcript) = (
+            input(&brief, "Loop directory"),
+            input(&brief, "Loop driver's transcript"),
+        );
+        let session = n.to_string();
+        let mut argv = vec![
+            "start-run",
+            "--scratch",
+            &scratch,
+            "--epic",
+            self.epic,
+            "--session",
+            &session,
+            "--protocol",
+            "2",
+            "--session-id",
+            &id,
+            "--loop",
+            &dir,
+        ];
+        if transcript != "-" {
+            argv.extend(["--transcript", &transcript]);
+        }
+        let limit = input(&brief, "Limit");
+        if limit != "none" {
+            argv.extend(["--limit", &limit]);
+        }
+        let started = self.ok(&argv);
+        let run = started[0]
+            .strip_prefix("run ")
+            .expect("run line")
+            .to_owned();
+        (run, brief)
+    }
+
+    /// The loops' scratch directory.
+    pub fn scratch(&self) -> PathBuf {
+        self.world.scratch().join("s")
+    }
+
+    /// The protocol-2 loop directory of the epic.
+    pub fn loop_dir(&self) -> PathBuf {
+        v2_loop_dir(&self.scratch(), HOST, self.epic)
+    }
+
+    fn record(&self, verb: &str) {
+        self.verbs.borrow_mut().push(verb.to_owned());
+    }
+
+    /// Every verb called, in order.
+    pub fn verbs(&self) -> Vec<String> {
+        self.verbs.borrow().clone()
+    }
+
+    /// One verb as its command line, refused or not.
+    pub fn run(&self, argv: &[&str]) -> Result<Outcome, String> {
+        assert!(
+            !matches!(
+                argv.first(),
+                Some(&("loop-start" | "loop-end" | "reviewers"))
+            ),
+            "{argv:?} runs through its own method"
+        );
+        let line =
+            Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
+                .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+        self.record(argv[0]);
+        match line.verb {
+            ImplementEpicCommand::Brief(brief) => {
+                steps::brief_at(&brief, Some(&plugin_root().display().to_string()))
+            }
+            verb => dispatch(verb),
+        }
+    }
+
+    /// [`Self::run`], which must exit 0: its lines.
+    pub fn ok(&self, argv: &[&str]) -> Vec<String> {
+        let outcome = self
+            .run(argv)
+            .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+        assert_eq!(outcome.code, 0, "{argv:?}: {:?}", outcome.lines);
+        outcome.lines
+    }
+
+    /// The loop's settings: the protocol of rule 1, this process as the
+    /// loop's, and every other setting from the run's test environment.
+    fn lookup(&self, name: &str) -> Option<String> {
+        match name {
+            "LARCH_IMPLEMENT_EPIC_PROTOCOL" => self.protocol.map(str::to_owned),
+            "LARCH_IMPLEMENT_EPIC_LOOP_PID" => Some(std::process::id().to_string()),
+            _ => bindings::env(name),
+        }
+    }
+
+    /// `loop-start`, with `--limit` when `limit` is given, run as the verb
+    /// runs with the fake panel's probe.
+    pub fn loop_start(&self, limit: Option<&str>) -> Result<Vec<String>, String> {
+        self.record("loop-start");
+        let scratch = self.scratch();
+        let root = plugin_root();
+        start_loop(
+            &LoopPlace {
+                scratch: &scratch,
+                epic: self.epic,
+                root: &root,
+                workdir: &scratch,
+                limit,
+            },
+            None,
+            &|| Ok(self.transcript.clone()),
+            &|name| self.lookup(name),
+            &Pace::fake(0),
+            &NoStops,
+            &|| self.panel.probe(),
+        )
+    }
+
+    /// `loop-end`.
+    pub fn loop_end(&self) -> Result<Vec<String>, String> {
+        self.record("loop-end");
+        end_loop(&self.loop_dir(), &|name| self.lookup(name), &Pace::fake(0))
+    }
+
+    /// `reviewers --run <run>`, run as the verb runs with the fake panel's
+    /// probe: its lines, logged in the run's reviewer log.
+    pub fn reviewers(&self, run: &Path) -> Vec<String> {
+        self.record("reviewers");
+        let lines = report_lines(&self.panel.probe().expect("probe"));
+        append_log(&run.join(LOG), &utc_now(), &lines).expect("reviewer log");
+        lines
+    }
+
+    /// One Agent call: a new agent, its description and model recorded.
+    pub fn agent(&self, description: &str, model: &str) -> usize {
+        let mut agents = self.agents.borrow_mut();
+        let id = agents.len() + 1;
+        agents.push(AgentCall {
+            id,
+            description: description.to_owned(),
+            model: model.to_owned(),
+        });
+        id
+    }
+
+    /// Every Agent call played, in order.
+    pub fn agents(&self) -> Vec<AgentCall> {
+        self.agents.borrow().clone()
+    }
+
+    /// The checks every scenario ends with (rule 2 and #9329 acceptance 3):
+    /// each Agent call's description in the grammar, each a new agent (the
+    /// harness has no `TaskStop` to play), and no build output outside the
+    /// step clones.
+    pub fn finish(&self) {
+        let agents = self.agents();
+        for (index, call) in agents.iter().enumerate() {
+            assert!(
+                description_ok(&call.description),
+                "Agent description `{}` is outside the grammar",
+                call.description
+            );
+            assert_eq!(
+                call.id,
+                index + 1,
+                "an Agent call resumed agent {}",
+                call.id
+            );
+        }
+        let outside = builds_outside_clones(self.world.scratch());
+        assert!(
+            outside.is_empty(),
+            "build output outside the step clones: {outside:?}"
+        );
+    }
+}
+
+/// The value after `<label>: ` on a filled session brief's input lines, up
+/// to the next `. ` or the line's end.
+pub fn input(brief: &str, label: &str) -> String {
+    let start = brief
+        .find(&format!("{label}: "))
+        .unwrap_or_else(|| panic!("the brief has no `{label}` input"))
+        + label.len()
+        + 2;
+    let line = brief[start..].lines().next().unwrap_or_default();
+    line.find(". ")
+        .map_or_else(
+            || line.strip_suffix('.').unwrap_or(line),
+            |end| &line[..end],
+        )
+        .to_owned()
+}
+
+/// Whether `text` is a step's name or a question's ref: lower-case letters
+/// and digits, starting with a letter or digit.
+fn word(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+fn number(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()) && !text.starts_with('0')
+}
+
+/// Rule 2's grammar of an Agent call's description: `session <n>`,
+/// `<step> own[ <k>]`, `<step> fix <n>`, `<step> skill[ 2]`, or
+/// `<qref> <role>[ <k>]`.
+pub fn description_ok(description: &str) -> bool {
+    let words: Vec<&str> = description.split(' ').collect();
+    let qref = |text: &str| text.strip_prefix('q').is_some_and(number);
+    match words.as_slice() {
+        ["session", n] => number(n),
+        [step, "own" | "skill"] | [step, "skill", "2"] => word(step),
+        [step, "own" | "fix", k] => word(step) && number(k),
+        [reference, role] => qref(reference) && word(role),
+        [reference, role, k] => qref(reference) && word(role) && number(k),
+        _ => false,
+    }
+}
+
+/// Rust build output (a `target` directory or an `.rlib`) anywhere under `root` but inside a step's clone
+/// (`<run>/steps/<step>/clone-*`): what #9329 acceptance 3 forbids.
+pub fn builds_outside_clones(root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let in_clone = dir.parent().and_then(Path::file_name)
+                == Some(std::ffi::OsStr::new("steps"))
+                && name.starts_with("clone-");
+            if in_clone {
+                continue;
+            }
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let rlib = Path::new(&name)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("rlib"));
+            if is_dir && name == "target" || !is_dir && rlib {
+                found.push(path);
+            } else if is_dir {
+                pending.push(path);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_description_grammar_takes_each_form_and_nothing_else() {
+    for good in [
+        "session 1",
+        "9210 own",
+        "9210 own 2",
+        "b9329 fix 1",
+        "s1 skill",
+        "s1 skill 2",
+        "q6 review",
+        "q6 review 2",
+    ] {
+        assert!(description_ok(good), "{good}");
+    }
+    for bad in [
+        "session",
+        "session 0",
+        "S1 own",
+        "s1 own 0",
+        "s1 fix",
+        "s1 skill 3",
+        "s1 review",
+        "q6",
+        "s1  own",
+        "s1 own 2 more",
+    ] {
+        assert!(!description_ok(bad), "{bad}");
+    }
+}
+
+#[test]
+fn a_build_outside_a_step_clone_is_found() {
+    let temp = tempfile::tempdir().expect("tmp"); // lint-tempfile-dir: ok a disposable tree per test
+    let root = temp.path();
+    let clone = root.join("run/steps/s1/clone-s1-implement-1");
+    std::fs::create_dir_all(clone.join("target/debug")).expect("clone build");
+    std::fs::create_dir_all(root.join("run/steps/s1/notes")).expect("step dir");
+    assert_eq!(builds_outside_clones(root), Vec::<PathBuf>::new());
+    std::fs::create_dir_all(root.join("run/target/debug")).expect("outside");
+    std::fs::write(root.join("run/steps/s1/notes/libx.rlib"), "").expect("rlib");
+    let mut found = builds_outside_clones(root);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            root.join("run/steps/s1/notes/libx.rlib"),
+            root.join("run/target")
+        ]
+    );
+}

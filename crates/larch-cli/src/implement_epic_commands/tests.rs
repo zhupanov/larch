@@ -79,6 +79,7 @@ mod transcripts;
 mod tripwire_v2;
 mod v58_fixtures;
 mod waitlist_v2;
+mod whole_run;
 mod work_outside;
 
 use super::{

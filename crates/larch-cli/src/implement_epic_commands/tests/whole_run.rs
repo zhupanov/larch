@@ -1,0 +1,14 @@
+//! Whole runs under protocol 2 (#9210) on both fake forges: a scripted
+//! harness plays the loop driver, the session agent and each owner by the
+//! v2 briefs' rules, through `implement-epic` verbs alone, with fake
+//! `codex`, `cursor` and `claude` programs first on the run's `PATH`. Each
+//! scenario is a fixed script; the coverage gate checks that every verb the
+//! v2 briefs name is called by some scenario.
+#[cfg(test)]
+mod admission;
+#[cfg(test)]
+mod coverage;
+#[cfg(test)]
+pub(in crate::implement_epic_commands::tests) mod harness;
+#[cfg(test)]
+mod panel;
