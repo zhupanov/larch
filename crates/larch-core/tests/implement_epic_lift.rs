@@ -15,6 +15,7 @@ use larch_core::implement_epic::{
         LiftPlace, LiftSettings, ReportLine, RestoreWord,
         binding::{LiftRun, restore_state},
         disk,
+        left::{AUTO_MERGE_TITLE, SETTING_TITLE, end_left_lifted},
     },
 };
 use larch_test_support::{
@@ -778,4 +779,128 @@ fn other_mrs_merged_while_lifted_are_listed() {
     assert!(merged(&report), "{report:?}");
     assert!(lines(&report).contains(&"merged in the window\t!16".to_owned()), "{report:?}");
     assert!(world.notes(PR)[1].contains("Merged while the settings were lifted: !16."));
+}
+
+// ---- A landing whose lift was left behind (#9200) -------------------------
+
+/// The open issues of `g/p` with `title`, and their bodies and comments.
+fn filed(world: &World, title: &str) -> Vec<(String, String, Vec<String>)> {
+    world
+        .forge
+        .state()
+        .issues
+        .iter()
+        .filter(|(reference, issue)| {
+            reference.starts_with("g/p#") && issue.open && issue.title == title
+        })
+        .map(|(reference, issue)| {
+            (
+                reference.clone(),
+                issue.body.clone(),
+                issue
+                    .comments
+                    .iter()
+                    .map(|comment| comment.body.clone())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn left_report(lines: &[&str]) -> LiftReport {
+    LiftReport {
+        result: MergeResult::Merged {
+            commit: "c".repeat(40),
+            squash_commit: None,
+        },
+        lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+        left_lifted: true,
+    }
+}
+
+#[test]
+fn a_setting_left_lifted_files_an_issue_and_a_second_comments_on_it() {
+    let world = world();
+    world.add_other(14, "main");
+    // The lift's write passes; the restore's write is refused.
+    world.forge.state().pass_first.insert("write_approval".to_owned(), 1);
+    world.forge.state().fail_times.insert("write_approval".to_owned(), 1);
+    let report = world.lift();
+    assert!(report.left_lifted, "{report:?}");
+    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    let issues = filed(&world, SETTING_TITLE);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    let (issue, body, _) = &issues[0];
+    assert_eq!(
+        line,
+        format!(
+            "blocked left-lifted {PR}: rule Security 0 set `rule Security` back to 2; paused !14; issue https://forge.test/{issue}"
+        )
+    );
+    assert!(body.contains("- `rule Security` is `0`. Restore it: set `rule Security` back to 2"), "{body}");
+    assert!(body.contains("The lift paused the auto-merge of these MRs: !14."), "{body}");
+    assert!(body.contains("on the machine that ran the landing"), "{body}");
+    // A second left-lifted landing in the project while the issue is open.
+    let again = block_on(end_left_lifted(&*world.forge, "s2", PR, &report)).expect("left");
+    assert!(again.ends_with(&format!("issue https://forge.test/{issue}")), "{again}");
+    let issues = filed(&world, SETTING_TITLE);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].2.len(), 1, "one comment: {issues:?}");
+    assert!(issues[0].2[0].contains("(step `s2`)"));
+}
+
+#[test]
+fn a_finished_restore_ends_no_landing_blocked() {
+    let world = world();
+    let report = world.lift();
+    assert!(!report.left_lifted);
+    assert_eq!(block_on(end_left_lifted(&*world.forge, "s1", PR, &report)), None);
+    assert!(!world.calls().iter().any(|call| call.starts_with("create-issue")));
+}
+
+#[test]
+fn unresolved_auto_merge_alone_files_the_auto_merge_issue() {
+    let world = world();
+    let report = left_report(&[
+        "paused\t!14,!15",
+        "restored\trule Security\t3",
+        "auto-merge unresolved\t!15: a read timed out",
+    ]);
+    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    let issues = filed(&world, AUTO_MERGE_TITLE);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(line.starts_with(&format!("blocked left-lifted {PR}: !15: a read timed out; issue ")));
+    let body = &issues[0].1;
+    assert!(body.contains("Check each one's auto-merge"), "{body}");
+    assert!(body.contains("- !15: a read timed out"), "{body}");
+    assert!(!body.contains("!14"), "{body}");
+}
+
+#[test]
+fn an_unfinished_end_naming_neither_asks_only_for_the_restore() {
+    let world = world();
+    let report = left_report(&["paused\t!14"]);
+    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    assert!(line.starts_with(&format!("blocked left-lifted {PR}: paused !14; issue https://")), "{line}");
+    let issues = filed(&world, AUTO_MERGE_TITLE);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    let body = &issues[0].1;
+    assert!(body.contains("Run `larch implement-epic approvals restore` on the machine that ran the landing."), "{body}");
+    assert!(!body.contains("Check each"), "{body}");
+}
+
+#[test]
+fn a_refused_filing_is_not_filed_and_still_blocks() {
+    let world = world();
+    world.forge.state().failing.insert("create_issue".to_owned());
+    let report = left_report(&[
+        "paused\t!14",
+        "left lifted\trule Security\t0\tset `rule Security` back to 2",
+    ]);
+    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    assert_eq!(
+        line,
+        format!("blocked left-lifted {PR}: rule Security 0 set `rule Security` back to 2; paused !14; issue not filed")
+    );
+    assert_eq!(filed(&world, SETTING_TITLE), Vec::new());
 }
