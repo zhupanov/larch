@@ -1170,26 +1170,34 @@ fn clauses(text: &str) -> Vec<String> {
     out
 }
 
-/// A brief's phrases: its [`clauses`], a clause that starts with a
-/// condition (`if`, `when`, `unless`, `once`) cut again after its first `,`
-/// that a space follows, so the `no` of "if no hand-back arrives, stop it"
-/// does not excuse the order after the comma (#9208). Any other comma keeps
-/// its clause whole, so "never stop the owner, even with `TaskStop`" stays
-/// one phrase with its `never`.
+/// A brief's phrases: its [`clauses`], each cut again after each `,` that
+/// a space follows, so the `no` of "if no hand-back arrives, stop it" or
+/// "do not poll, wait in the background" does not excuse the order after
+/// the comma (#9208). A phrase that starts with a modifier (`even`,
+/// `preferably`, `ideally`, `especially`) is joined back onto the one before
+/// it, so "never stop the owner, even with `TaskStop`" keeps its `never` and
+/// "wait for the owner, preferably in the background" stays one order.
 fn phrases(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for clause in clauses(text) {
-        let first = clause
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .find(|word| !word.is_empty());
-        let conditional = matches!(first, Some("if" | "when" | "unless" | "once"));
-        match clause.split_once(", ") {
-            Some((condition, order)) if conditional => {
-                out.push(condition.to_owned());
-                out.push(order.to_owned());
+        let mut parts: Vec<String> = Vec::new();
+        for part in clause.split(", ") {
+            let first = part
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .find(|word| !word.is_empty());
+            let modifier = matches!(
+                first,
+                Some("even" | "preferably" | "ideally" | "especially")
+            );
+            match parts.last_mut() {
+                Some(before) if modifier => {
+                    before.push_str(", ");
+                    before.push_str(part);
+                }
+                _ => parts.push(part.to_owned()),
             }
-            _ => out.push(clause),
         }
+        out.extend(parts);
     }
     out
 }
@@ -2186,9 +2194,9 @@ mod tests {
 
     /// #9208 acceptance 2 and rule 21: the session agent's lint fails a copy
     /// that stops an owner by `TaskStop`, or waits or runs a command in the
-    /// background, a condition with a `no` before a comma among them, and
-    /// a background wait after a plain comma; a `never` before a plain comma
-    /// still excuses the order after it.
+    /// background, a `no` or `not` before a comma among them, and a
+    /// background wait after a modifier's comma; a `never` before a
+    /// modifier's comma still excuses the order after it.
     #[test]
     fn the_session_lint_fails_a_taskstop_or_a_background_wait() {
         assert_eq!(lint_v2(Role::Session, SESSION), Vec::<String>::new());
@@ -2200,6 +2208,7 @@ mod tests {
             "If no owner answers, wait in the background.",
             "Run watch in the background.",
             "Wait for the owner, preferably in the background.",
+            "Do not poll, wait in the background.",
         ] {
             let problems = lint_v2(Role::Session, &format!("{SESSION}\n{bad}\n"));
             assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
