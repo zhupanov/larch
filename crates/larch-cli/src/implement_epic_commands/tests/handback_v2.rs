@@ -385,6 +385,26 @@ mod handback_v2_tests {
         assert_eq!(row(&world, "s4").note, format!("carried from s3; {added}"));
     }
 
+    /// #9200: a hand-back's `approvals restored` line joins the step's note,
+    /// and its `merged in the window` line is printed for the session's
+    /// report.
+    #[test]
+    fn a_restored_approvals_line_joins_the_note_and_the_window_is_printed() {
+        let kind = ForgeKind::GitLab;
+        let world = world(kind);
+        let lines_given =
+            "approvals|restored|rule r (1)|12\napprovals: approvals|merged in the window|!15";
+        let text = form(kind, "s4", "agreed", &[("approvals", lines_given)]);
+        assert_eq!(
+            lines(record(&world, "s4", &text)),
+            ["next agreed", "approvals\tmerged in the window\t!15"]
+        );
+        assert_eq!(
+            row(&world, "s4").note,
+            "approvals restored rule r (1), lifted 12s"
+        );
+    }
+
     /// #9195 acceptance 7: every red after agreement is counted once. The
     /// owner's own landing writes no table, so its red is the hand-back's
     /// `red_after` 1; a red the session agent's landing found is
