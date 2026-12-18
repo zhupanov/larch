@@ -91,3 +91,20 @@ fn a_dirty_worktree_says_it_has_uncommitted_changes() {
          then run pr create again\n"
     );
 }
+
+#[test]
+fn a_detached_head_shows_as_no_branch() {
+    let temp = TempDir::new().expect("tempdir");
+    let (repo, body) = clone_and_body(temp.path());
+    git(&repo, &["checkout", "-q", "--detach"]);
+    let output = pr_create(&repo, &body, &["--branch", "feature/elsewhere"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stdout}{stderr}");
+    assert!(stdout.contains("PR_STATUS=push_failed\n"), "{stdout}");
+    assert_eq!(
+        stderr,
+        "create-pr.sh: --branch feature/elsewhere is not the current directory's branch \
+         (no branch); run pr create inside the clone that has feature/elsewhere checked out\n"
+    );
+}
