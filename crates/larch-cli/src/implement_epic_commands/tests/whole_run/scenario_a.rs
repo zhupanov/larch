@@ -58,18 +58,31 @@ fn at_context(harness: &Harness, n: u32, tokens: u64) {
     .expect("meta");
 }
 
+/// An owner's work from its PR to its agreement: the agreed head and the
+/// hand-back's `reviewers:` value.
+pub type Review = fn(&Owner, &str) -> (String, String);
+
+/// The owner's PR from a fixture and one clean review.
+pub fn clean(owner: &Owner, issue: &str) -> (String, String) {
+    let head = owner.implement(issue);
+    let reviewers = owner.first_review_clean(&head);
+    (head, reviewers)
+}
+
 /// The session agent's acts on `next` lines, and every line it acted on.
-struct Acts<'a> {
-    harness: &'a Harness,
-    kind: ForgeKind,
+pub struct Acts<'a> {
+    pub harness: &'a Harness,
+    pub kind: ForgeKind,
     /// Each step's issue.
-    issues: BTreeMap<&'static str, String>,
-    done: Vec<String>,
+    pub issues: BTreeMap<&'static str, String>,
+    pub done: Vec<String>,
+    /// Each step's owner's review, [`clean`] for a step not named.
+    pub reviews: BTreeMap<&'static str, Review>,
 }
 
 impl Acts<'_> {
     /// One scheduler pass: every line acted on in order. Its verdict.
-    fn pass(&mut self, session: &Session) -> String {
+    pub fn pass(&mut self, session: &Session) -> String {
         let mut lines = session.next();
         let verdict = lines.pop().expect("a verdict");
         for line in lines {
@@ -124,14 +137,30 @@ impl Acts<'_> {
             step,
             pr: &pr,
         };
-        let head = owner.implement(issue);
-        owner.first_review_clean(&head);
+        let review = self.reviews.get(step).copied().unwrap_or(clean);
+        let (head, reviewers) = review(&owner, issue);
         if brief.contains("The session agent lands this step") {
-            owner.agree(&head);
+            owner.agree(&head, &reviewers);
         } else {
-            owner.land(&head);
+            owner.land(&head, &reviewers);
         }
         session.record_handback(step);
+        // The outage rule: a panel CLI that failed is an anomaly, and the
+        // reviewers are probed again before the next start.
+        if reviewers.contains(" failed") {
+            session.verb(
+                "anomaly",
+                &[
+                    "--what",
+                    &format!("{step}: {reviewers}"),
+                    "--where",
+                    "review-cli",
+                    "--instead",
+                    "the step went on with the reviewers that ran",
+                ],
+            );
+            self.harness.reviewers(Path::new(&session.run));
+        }
     }
 
     /// Landing what no owner landed: `land` once, `land-record` on its
@@ -460,6 +489,7 @@ pub fn scenario_a(kind: ForgeKind) -> Harness {
         kind,
         issues: children(&harness, kind),
         done: Vec::new(),
+        reviews: BTreeMap::new(),
     };
     let continuation = session_one(&mut acts);
     let first = acts.done.len();

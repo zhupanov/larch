@@ -21,4 +21,6 @@ mod review_calls;
 #[cfg(test)]
 mod scenario_a;
 #[cfg(test)]
+mod scenario_b;
+#[cfg(test)]
 mod served;

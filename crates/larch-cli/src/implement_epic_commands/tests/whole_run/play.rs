@@ -114,17 +114,17 @@ pub struct Owner<'a> {
 }
 
 impl Owner<'_> {
-    fn verb(&self, verb: &str, rest: &[&str]) -> Vec<String> {
+    pub fn verb(&self, verb: &str, rest: &[&str]) -> Vec<String> {
         let mut argv = vec!["--step", self.step];
         argv.extend_from_slice(rest);
         self.session.verb(verb, &argv)
     }
 
-    fn log(&self, phase: &str, text: &str) {
+    pub fn log(&self, phase: &str, text: &str) {
         self.verb("log", &["--phase", phase, "--text", text]);
     }
 
-    fn post(&self, file: &str) {
+    pub fn post(&self, file: &str) {
         self.verb("round-post", &["--file", file, "--pr", self.pr]);
     }
 
@@ -150,85 +150,135 @@ impl Owner<'_> {
         head
     }
 
-    /// Step 3: the panel's first review at `head`, each reviewer's brief,
-    /// clone and call, then a triage and compiled list with no finding.
-    pub fn first_review_clean(&self, head: &str) {
+    /// Step 3: the risk and the panel, then the first review at `head`
+    /// with no finding. The hand-back's `reviewers:` value.
+    pub fn first_review_clean(&self, head: &str) -> String {
         self.log("risk", "easy one new file");
         assert_eq!(self.verb("panel", &[]), ["panel codex cursor"]);
-        let reserved = self.verb("round-review", &["--prs", self.pr]);
-        assert_eq!(
-            reserved.last().map(String::as_str),
-            Some("round 1"),
-            "{reserved:?}"
-        );
-        let template = reference("v2/review.md");
+        self.review_clean(head)
+    }
+
+    /// One reviewer's call at `round`: its brief, then a clone and
+    /// `review-cli` per attempt, a failed call retried once. Whether it
+    /// wrote its findings.
+    fn call(&self, cli: &str, round: &str) -> bool {
         let prs = format!("prs={}", self.pr);
-        for cli in ["codex", "cursor"] {
-            let printed = self.verb(
-                "brief",
-                &[
-                    "--role",
-                    "review",
-                    "--reviewer",
-                    cli,
-                    "--number",
-                    "1",
-                    "--template",
-                    &template,
-                    "--set",
-                    &prs,
-                ],
-            );
-            let brief = printed[0].strip_prefix("brief ").expect("brief").to_owned();
+        let printed = self.verb(
+            "brief",
+            &[
+                "--role",
+                "review",
+                "--reviewer",
+                cli,
+                "--number",
+                round,
+                "--template",
+                &reference("v2/review.md"),
+                "--set",
+                &prs,
+            ],
+        );
+        let brief = printed[0].strip_prefix("brief ").expect("brief").to_owned();
+        for attempt in ["1", "2"] {
             let cloned = self.verb("clone", &["--prs", self.pr]);
             let clone = cloned[0].split('\t').nth(1).expect("clone").to_owned();
-            let wrote = self.verb(
+            let argv = [
                 "review-cli",
-                &[
-                    "--cli",
-                    cli,
-                    "--role",
-                    "review",
-                    "--round",
-                    "1",
-                    "--attempt",
-                    "1",
-                    "--brief",
-                    &brief,
-                    "--clone",
-                    &clone,
-                    "--prs",
-                    self.pr,
-                    "--post",
-                    self.pr,
-                ],
-            );
-            assert_eq!(
-                wrote.last(),
-                Some(&format!("wrote findings-1-{cli}.md")),
-                "{wrote:?}"
-            );
+                "--run",
+                &self.session.run,
+                "--step",
+                self.step,
+                "--cli",
+                cli,
+                "--role",
+                "review",
+                "--round",
+                round,
+                "--attempt",
+                attempt,
+                "--brief",
+                &brief,
+                "--clone",
+                &clone,
+                "--prs",
+                self.pr,
+                "--post",
+                self.pr,
+            ];
+            let outcome = self
+                .session
+                .harness
+                .run(&argv)
+                .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+            if outcome.code == 0 {
+                assert_eq!(
+                    outcome.lines.last(),
+                    Some(&format!("wrote findings-{round}-{cli}.md")),
+                    "{:?}",
+                    outcome.lines
+                );
+                return true;
+            }
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
         }
-        self.log("review", "1 ran codex,cursor failed -");
+        false
+    }
+
+    /// A review round at `head` with no finding: the round reserved, each
+    /// reviewer called, Opus standing in when neither Codex nor Cursor is
+    /// left, then a triage and compiled list with no finding. The
+    /// hand-back's `reviewers:` value.
+    pub fn review_clean(&self, head: &str) -> String {
+        let reserved = self.verb("round-review", &["--prs", self.pr]);
+        let round = reserved
+            .last()
+            .and_then(|line| line.strip_prefix("round "))
+            .unwrap_or_else(|| panic!("{reserved:?}"))
+            .to_owned();
+        let (mut ran, mut failed) = (Vec::new(), Vec::new());
+        for cli in ["codex", "cursor"] {
+            if self.call(cli, &round) {
+                ran.push(cli);
+            } else {
+                failed.push(cli);
+            }
+        }
+        if ran.is_empty() {
+            assert!(self.call("opus", &round), "Opus stands in");
+            ran.push("opus");
+        }
+        let failed_text = if failed.is_empty() {
+            "-".to_owned()
+        } else {
+            failed.join(",")
+        };
+        self.log(
+            "review",
+            &format!("{round} ran {} failed {failed_text}", ran.join(",")),
+        );
         let dir = self.session.step_dir(self.step);
         let dir_text = dir.display().to_string();
         fs::write(
-            dir.join("triage-1.md"),
-            format!("heads: {head}\nreviewers: codex cursor\n"),
+            dir.join(format!("triage-{round}.md")),
+            format!("heads: {head}\nreviewers: {}\n", ran.join(" ")),
         )
         .expect("triage");
-        self.post("triage-1.md");
-        self.log("triage", "1 accepted 0 contested 0");
+        self.post(&format!("triage-{round}.md"));
+        self.log("triage", &format!("{round} accepted 0 contested 0"));
         let settled = self
             .session
             .harness
-            .ok(&["settle", "--dir", &dir_text, "--round", "1"]);
+            .ok(&["settle", "--dir", &dir_text, "--round", &round]);
         assert_eq!(
             settled.last().map(String::as_str),
             Some("due compile"),
             "{settled:?}"
         );
-        fs::write(dir.join("findings-1.md"), format!("heads: {head}\n")).expect("compiled");
+        fs::write(
+            dir.join(format!("findings-{round}.md")),
+            format!("heads: {head}\n"),
+        )
+        .expect("compiled");
         let checked = self.session.harness.ok(&[
             "check-worker",
             "--kind",
@@ -236,28 +286,43 @@ impl Owner<'_> {
             "--dir",
             &dir_text,
             "--round",
-            "1",
+            &round,
         ]);
-        assert_eq!(checked, ["findings-1.md: 0 blocking, 0 not blocking"]);
-        self.post("findings-1.md");
+        assert_eq!(
+            checked,
+            [format!("findings-{round}.md: 0 blocking, 0 not blocking")]
+        );
+        self.post(&format!("findings-{round}.md"));
+        let reviewers = format!("review {round} {}", ran.join(" "));
+        if failed.is_empty() {
+            reviewers
+        } else {
+            format!("{reviewers}, {} failed", failed.join(" "))
+        }
     }
 
     /// Step 7 where the session agent lands: agreed at `head` after one
     /// round, and the hand-back `agreed`.
-    pub fn agree(&self, head: &str) {
+    pub fn agree(&self, head: &str, reviewers: &str) {
         self.log(
             "agreed",
-            &format!("{head} rounds 1 blocking 0 other 0 capped 0 decided_alone 0"),
+            &format!(
+                "{head} rounds {} blocking 0 other 0 capped 0 decided_alone 0",
+                rounds(reviewers)
+            ),
         );
-        self.hand_back("agreed", head, "-", "-");
+        self.hand_back("agreed", head, "-", "-", reviewers);
     }
 
     /// Step 7: agreed at `head` after one round, the landing, the clean,
     /// and the hand-back `merged`.
-    pub fn land(&self, head: &str) {
+    pub fn land(&self, head: &str, reviewers: &str) {
         self.log(
             "agreed",
-            &format!("{head} rounds 1 blocking 0 other 0 capped 0 decided_alone 0"),
+            &format!(
+                "{head} rounds {} blocking 0 other 0 capped 0 decided_alone 0",
+                rounds(reviewers)
+            ),
         );
         let landed = self.verb("land", &["--prs", self.pr, "--heads", head]);
         let landing = landed.last().expect("landing").clone();
@@ -267,15 +332,21 @@ impl Owner<'_> {
             .merge_commit
             .clone()
             .expect("merged");
-        self.hand_back("merged", head, &merged, &landing);
+        self.hand_back("merged", head, &merged, &landing, reviewers);
     }
 
     /// The hand-back of one round with no finding: `verdict` at `head`.
-    fn hand_back(&self, verdict: &str, head: &str, merged: &str, landing: &str) {
-        let (step, pr) = (self.step, self.pr);
+    fn hand_back(&self, verdict: &str, head: &str, merged: &str, landing: &str, reviewers: &str) {
+        let (step, pr, rounds) = (self.step, self.pr, rounds(reviewers));
         let handback = format!(
-            "step: {step}\nverdict: {verdict}\nmr: {pr}\nhead: {head}\nmerged: {merged}\nlanding: {landing}\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy one new file\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: accepted 0 agreed 0 majority 0 tie 0 dropped 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
+            "step: {step}\nverdict: {verdict}\nmr: {pr}\nhead: {head}\nmerged: {merged}\nlanding: {landing}\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy one new file\nreviewers: {reviewers}\ncontested: 0\nsettled: accepted 0 agreed 0 majority 0 tie 0 dropped 0\nrounds: {rounds}\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
         );
         fs::write(self.session.step_dir(step).join("handback.md"), handback).expect("hand-back");
     }
+}
+
+/// The rounds a step took: the round of its last review, from the
+/// hand-back's `reviewers:` value `review <n> ...`.
+fn rounds(reviewers: &str) -> &str {
+    reviewers.split(' ').nth(1).unwrap_or("1")
 }

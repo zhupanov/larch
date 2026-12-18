@@ -49,8 +49,8 @@ pub fn plan_to_done(kind: ForgeKind) -> Harness {
         pr: &pr,
     };
     let head = owner.implement(&issue);
-    owner.first_review_clean(&head);
-    owner.land(&head);
+    let reviewers = owner.first_review_clean(&head);
+    owner.land(&head, &reviewers);
 
     // The hand-back recorded; `close s1` once its PR merged; `done`.
     let recorded = session.record_handback("s1");
