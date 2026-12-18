@@ -14,7 +14,7 @@ mod scripted_session_tests {
     use super::super::approvals_restore::approvals_restore_tests::killed_lift;
     use super::super::{World, block_on, names, reviewed_for};
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome,
+        ImplementEpicCommand, LIMIT_FILE, Outcome,
         binding::Pace,
         dispatch, steps,
         watching::{EXIT_LATE, watch_once},
@@ -634,7 +634,8 @@ mod scripted_session_tests {
             "one whose `record` was refused (`blocked no review of <head>`)",
             "one whose reply out of form leaves it running (`successor <step> why=stale`)",
             "one a stop question holds",
-            "`give-up` takes the step off the running list and changes nothing else: the step keeps its state, PR and round, a `doing` step with no PR recorded too, since its owner may have opened one, and a row that holds it still does",
+            "`give-up` takes the step off the running list and changes nothing else: the step keeps its state, PR and round, an issue step `doing` with no PR recorded too, since its owner may have opened one, and a row that holds it still does",
+            "A skill step `doing` with no PR recorded is the one exception: its agent was never given its call, so `give-up` sends it back to `todo`, and the next session's `next` prints `start <step> skill` for it.",
             "Name each one's directory in the continuation",
             "`tripwire`, or `blocked`, the line in its why.",
         ] {
@@ -750,6 +751,96 @@ mod scripted_session_tests {
     fn approvals_left_at_a_pass_checkpoint_give_its_steps_up_on_both_forges() {
         for kind in KINDS {
             left_at_launch(kind);
+        }
+    }
+
+    /// `start <step> skill` as the brief's *A skill step* says, up to the
+    /// Agent call: `brief --role skill`, then `step start`.
+    fn start_skill(session: &Session, step: &str) {
+        let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references/v2/skill-step.md")
+            .display()
+            .to_string();
+        let printed = ok(&[
+            "brief",
+            "--run",
+            &session.run,
+            "--step",
+            step,
+            "--role",
+            "skill",
+            "--template",
+            &template,
+        ]);
+        assert_eq!(
+            printed[1],
+            format!("description {step} skill"),
+            "{printed:?}"
+        );
+        ok(&["step", "--run", &session.run, "start", step]);
+    }
+
+    /// Finding 29 of #9391's review: a limited run's checkpoint before its
+    /// Agent calls prints `approvals left …`, and the skill step it briefed
+    /// and started is given up with no Agent call. With no PR recorded it
+    /// goes back to `todo`, its count kept, and the next session's pass
+    /// prints `start k skill` for it; its `step start` counts it no more.
+    fn skill_given_up_at_launch(kind: ForgeKind) {
+        let session = Session::new(kind, &[]);
+        let mut skill = Step::new("k", StepKind::Skill, None);
+        skill.note = "skill: release".to_owned();
+        let mut table = StateTable::new(vec![skill]);
+        table.protocol = 2;
+        session.world.run.save_table(&table).expect("table");
+        session
+            .world
+            .run
+            .write(LIMIT_FILE, "2/20260102T030405Z\n")
+            .expect("limit");
+        assert_eq!(session.next(), ["start k skill", "go"]);
+        start_skill(&session, "k");
+        assert_eq!(session.world.run.counted(), ["k"]);
+
+        // The launch checkpoint winds the session down `blocked`.
+        killed_lift(&session.world);
+        session
+            .world
+            .forge
+            .state()
+            .failing
+            .insert("write_approval".to_owned());
+        let checkpoint = verb(&["checkpoint", "--run", &session.run]);
+        assert!(
+            checkpoint
+                .lines
+                .iter()
+                .any(|line| line.starts_with("approvals\tleft ")),
+            "{:?}",
+            checkpoint.lines
+        );
+        let keep = continuation_naming(&session, &["k"]);
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        let why = refused(&keep);
+        assert!(why.contains("k is still running"), "{why}");
+        ok(&["step", "--run", &session.run, "give-up", "k"]);
+        assert_eq!(ok(&keep), ["continuation ok"]);
+        assert_eq!(state(&session, "k"), StepState::Todo);
+        assert_eq!(session.world.run.counted(), ["k"], "the count stays");
+
+        // The next session's pass starts the skill agent again, at no
+        // further cost.
+        session.world.forge.state().failing.clear();
+        let next = session.next();
+        assert!(next.contains(&"start k skill".to_owned()), "{next:?}");
+        start_skill(&session, "k");
+        assert_eq!(state(&session, "k"), StepState::Doing);
+        assert_eq!(session.world.run.counted(), ["k"], "counted once");
+    }
+
+    #[test]
+    fn a_skill_step_given_up_at_a_limited_runs_launch_is_started_again_on_both_forges() {
+        for kind in KINDS {
+            skill_given_up_at_launch(kind);
         }
     }
 

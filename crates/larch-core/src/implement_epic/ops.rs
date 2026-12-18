@@ -268,9 +268,9 @@ pub fn apply(
     if protocol == 2 && *op == Op::GiveUp {
         // An early end gives up every step left on the running list (#9208).
         // The step keeps its state, PR, branch and round and only leaves the
-        // running list, a `doing` step with no PR recorded too: its owner may
-        // have opened one, so its next owner looks for it, and a late owner's
-        // hand-back still records.
+        // running list, an issue step `doing` with no PR recorded too: its
+        // owner may have opened one, so its next owner looks for it, and a
+        // late owner's hand-back still records.
         if !matches!(
             step.state,
             StepState::Doing | StepState::Review | StepState::Agreed
@@ -279,6 +279,12 @@ pub fn apply(
                 "`{}` cannot give-up from {}",
                 step.name, step.state
             ));
+        }
+        // A skill step with no PR recorded was given up before its Agent
+        // call, and no late-owner path covers a skill agent: it goes back to
+        // `todo`, so the next session's `next` starts it again.
+        if step.kind == StepKind::Skill && step.state == StepState::Doing && step.mr.is_empty() {
+            step.state = StepState::Todo;
         }
     } else {
         transition(step, op)?;
@@ -639,6 +645,31 @@ mod tests {
         apply(&mut v2, &mut lists, "p", &Op::Agreed).expect("agreed");
         apply(&mut v2, &mut lists, "p", &Op::GiveUp).expect("give up");
         assert_eq!(v2.get("p").expect("p").state, StepState::Agreed);
+    }
+
+    #[test]
+    fn give_up_sends_a_skill_step_with_no_pr_back_to_todo_under_protocol_2() {
+        let mut lists = RunLists::default();
+        // Finding 29 of #9391's review: a skill step given up before its
+        // Agent call has no PR recorded and goes back to `todo`; one with a
+        // PR recorded keeps `doing`.
+        let mut v2 = StateTable::new(vec![
+            Step::new("k", StepKind::Skill, Some("o/r#3")),
+            Step::new("m", StepKind::Skill, Some("o/r#4")),
+        ]);
+        v2.protocol = 2;
+        apply(&mut v2, &mut lists, "k", &Op::Start).expect("start");
+        lists.running = vec!["k".to_owned()];
+        let effect = apply(&mut v2, &mut lists, "k", &Op::GiveUp).expect("give up");
+        assert_eq!(v2.get("k").expect("k").state, StepState::Todo);
+        assert_eq!(lists.running.len(), 0);
+        assert_eq!(effect.child, Some(("o/r#3".to_owned(), ChildStatus::ToDo)));
+        apply(&mut v2, &mut lists, "m", &Op::Start).expect("start");
+        v2.get_mut("m").expect("m").mr = vec!["o/r#40".to_owned()];
+        lists.running = vec!["m".to_owned()];
+        apply(&mut v2, &mut lists, "m", &Op::GiveUp).expect("give up");
+        assert_eq!(v2.get("m").expect("m").state, StepState::Doing);
+        assert_eq!(v2.get("m").expect("m").mr, ["o/r#40"]);
     }
 
     #[test]
