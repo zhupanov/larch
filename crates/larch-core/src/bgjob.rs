@@ -5,7 +5,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fmt,
+    env,
+    ffi::OsString,
+    fmt,
     fs::{self, OpenOptions},
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Component, Path, PathBuf},
@@ -1366,16 +1368,23 @@ pub fn log_paths(
 ///
 /// Returns an error when the configured registry root cannot be created safely.
 pub fn registry_root() -> Result<PathBuf, BgjobError> {
-    let root = env::var_os(ENV_BGJOB_REGISTRY_ROOT).map_or_else(
+    let root = registry_root_path(env::var_os(ENV_BGJOB_REGISTRY_ROOT), env::var_os("HOME"));
+    ensure_directory(&root, "registry root")
+}
+
+/// The registry root `configured` names (the value of
+/// `LARCH_BGJOB_REGISTRY_ROOT`), else `.cache/larch/daemons` under
+/// `home` (or `/tmp` with no home), without creating it.
+#[must_use]
+pub fn registry_root_path(configured: Option<OsString>, home: Option<OsString>) -> PathBuf {
+    configured.map_or_else(
         || {
-            env::var_os("HOME")
-                .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+            home.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
                 .join(".cache/larch")
                 .join(BGJOB_REGISTRY_DIRNAME)
         },
         PathBuf::from,
-    );
-    ensure_directory(&root, "registry root")
+    )
 }
 
 /// Derive the durable registry filename for one run and step.
@@ -1594,10 +1603,25 @@ pub fn read_for(
     step: &str,
     run_id: Option<&str>,
 ) -> Result<(PathBuf, Option<RegistryEntry>), BgjobError> {
+    read_for_at(tmpdir, step, run_id, None)
+}
+
+/// [`read_for`] under an explicit registry root, or the configured one
+/// when `root` is `None`.
+///
+/// # Errors
+///
+/// Returns an error when the requested tmpdir, run id, or registry root is unsafe.
+pub fn read_for_at(
+    tmpdir: &Path,
+    step: &str,
+    run_id: Option<&str>,
+    root: Option<&Path>,
+) -> Result<(PathBuf, Option<RegistryEntry>), BgjobError> {
     let tmpdir = checked_dir(tmpdir, "tmpdir", true)?;
     let clone_path = env::current_dir().map_err(|error| BgjobError::Io(error.to_string()))?;
     let run_id = resolve_run_id(run_id.unwrap_or_default(), &tmpdir, &clone_path);
-    let path = registry_path(&run_id, step, None)?;
+    let path = registry_path(&run_id, step, root)?;
     Ok((path.clone(), read_entry(&path)))
 }
 
@@ -1610,7 +1634,9 @@ pub fn iter_entries() -> Vec<(PathBuf, Option<RegistryEntry>)> {
     iter_entries_at(&root)
 }
 
-fn iter_entries_at(root: &Path) -> Vec<(PathBuf, Option<RegistryEntry>)> {
+/// [`iter_entries`] under an explicit registry root.
+#[must_use]
+pub fn iter_entries_at(root: &Path) -> Vec<(PathBuf, Option<RegistryEntry>)> {
     let Ok(read_dir) = fs::read_dir(root) else {
         return Vec::new();
     };

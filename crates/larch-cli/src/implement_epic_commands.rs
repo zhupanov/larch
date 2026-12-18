@@ -70,7 +70,7 @@ use larch_core::implement_epic::{
     },
 };
 use std::{
-    env, fs,
+    fs,
     io::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -1765,17 +1765,15 @@ impl Run {
         })
     }
 
-    /// The run's settings. Unit tests share one process with the operator's
-    /// environment and run in parallel, so under test every setting keeps
-    /// its default: a test that needs another passes its own `Settings`.
+    /// The run's settings, read through [`bindings::env`]. Unit tests share
+    /// one process with the operator's environment and run in parallel, so
+    /// under test a setting keeps its default unless the test thread sets it
+    /// with `set_test_var`.
     ///
     /// # Errors
     /// Names a malformed setting.
     pub fn settings() -> Result<Settings, String> {
-        if cfg!(test) {
-            return Settings::from_lookup(|_| None);
-        }
-        Settings::from_lookup(|name| env::var(name).ok())
+        Settings::from_lookup(bindings::env)
     }
 }
 
