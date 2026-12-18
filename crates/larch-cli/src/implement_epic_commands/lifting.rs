@@ -116,8 +116,9 @@ pub(super) fn newest_carry(run: &Run, step: &str, pr: &str) -> Option<(Carry, Pa
 /// add writes only what is missing.
 ///
 /// # Errors
-/// Refuses another kind, a PR of no agreed step, a run with no loop, or a
-/// lock that can't be taken, writing nothing.
+/// Refuses another kind, a PR of no agreed step, a run with no loop, a
+/// `<run>/bound` or `bound.tsv` that is there but can't be read, or a lock
+/// that can't be taken, writing nothing.
 pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: &Pace) -> Verb {
     if kind != WaitingKind::Question {
         return Err("waiting-add refused: --lift binds a question".to_owned());
@@ -142,6 +143,8 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
     } else {
         args.reference.as_str()
     };
+    let own = read_ledger(&run.dir.join(RUN_BOUND))?;
+    let mut bound = parse_bound(&read_ledger(&dir.join(BOUND))?)?;
     let added = add_row(run, kind, reference, &holds, &why)?;
     if added.change == Change::Kept {
         return Ok(Outcome::ok(vec![format!(
@@ -149,13 +152,11 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
             added.reference
         )]));
     }
-    let own = read(&run.dir.join(RUN_BOUND));
     if !run_binds(&own, &added.reference) {
         let line = run_bound_line(&added.reference, pr, &head);
         run.write(RUN_BOUND, &format!("{own}{line}"))?;
     }
     let shown = run.dir.display().to_string();
-    let mut bound = parse_bound(&read(&dir.join(BOUND)))?;
     let row = Bound {
         run: shown,
         reference: added.reference.clone(),
@@ -212,7 +213,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     let table = run.table()?;
     let (step, head) = agreed_head(&table, &row.holds, pr).map_err(refused)?;
     let _lock = hold_ledger(pace, &dir).map_err(refused)?;
-    let mut answered = parse_answered(&read(&dir.join(ANSWERED)))?;
+    let mut answered = parse_answered(&read_ledger(&dir.join(ANSWERED))?)?;
     let Some(index) = answer_for(&answered, reference, &row.why) else {
         let settling = Settling {
             run,
@@ -225,7 +226,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
         };
         return settle_on_grant(&settling, rows, &row).map_err(refused);
     };
-    let mut bound = parse_bound(&read(&dir.join(BOUND)))?;
+    let mut bound = parse_bound(&read_ledger(&dir.join(BOUND))?)?;
     let binding = binding_of(&bound, reference, &row.why)
         .cloned()
         .ok_or_else(|| refused(format!("{reference} is bound to no PR")))?;
@@ -387,7 +388,7 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
     } = *place;
     let no_answer = format!("no answer is recorded for {reference}");
     let mut lifts = parse_lifts(&run.read(LIFTS))?;
-    let mut bound = parse_bound(&read(&dir.join(BOUND)))?;
+    let mut bound = parse_bound(&read_ledger(&dir.join(BOUND))?)?;
     let grants = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
     let mut granted = parse_granted(&read_ledger(&dir.join(GRANTED))?)?;
     let earlier = lifts

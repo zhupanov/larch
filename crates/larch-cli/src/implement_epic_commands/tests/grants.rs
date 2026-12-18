@@ -291,6 +291,7 @@ mod grants_tests {
                 ("granted.tsv", NOT_UTF8),
                 ("granted.tsv", b"junk\n".as_slice()),
                 (GRANTS, NOT_UTF8),
+                ("bound.tsv", NOT_UTF8),
             ] {
                 let (looped, run) = running(kind);
                 add(&run, kind).expect("bound");
@@ -322,6 +323,36 @@ mod grants_tests {
             assert!(grant(&looped, app(kind), "lift app").is_err());
             assert_eq!(fs::read(&answers).expect("kept"), NOT_UTF8);
             assert_eq!(grants(&looped).len(), 0);
+        }
+    }
+
+    /// A `bound.tsv` or a run's `bound` that is there but can't be read
+    /// refuses `waiting-add --lift`, naming it, and nothing is written.
+    #[test]
+    fn an_unreadable_binding_file_refuses_the_add_and_writes_nothing() {
+        const NOT_UTF8: &[u8] = b"\xff\xfe\n";
+        for kind in KINDS {
+            for in_run in [false, true] {
+                let (looped, run) = running(kind);
+                let path = if in_run {
+                    run.join("bound")
+                } else {
+                    looped.dir().join("bound.tsv")
+                };
+                fs::write(&path, NOT_UTF8).expect("unreadable");
+                let waiting = file(&run.join("waiting.tsv"));
+                let error = add(&run, kind).expect_err("unreadable");
+                let name = path.file_name().expect("name").to_string_lossy();
+                assert!(error.contains(&format!("/{name}: ")), "{error}");
+                assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8);
+                assert_eq!(file(&run.join("waiting.tsv")), waiting);
+                let other = if in_run {
+                    looped.dir().join("bound.tsv")
+                } else {
+                    run.join("bound")
+                };
+                assert!(!other.exists(), "{}", other.display());
+            }
         }
     }
 
