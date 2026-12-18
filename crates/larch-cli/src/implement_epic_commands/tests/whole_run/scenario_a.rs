@@ -78,9 +78,27 @@ pub struct Acts<'a> {
     pub done: Vec<String>,
     /// Each step's owner's review, [`clean`] for a step not named.
     pub reviews: BTreeMap<&'static str, Review>,
+    /// Each bound lift question asked: its step, ref and PR.
+    pub questions: Vec<(String, String, String)>,
 }
 
-impl Acts<'_> {
+impl<'a> Acts<'a> {
+    pub fn new(
+        harness: &'a Harness,
+        kind: ForgeKind,
+        issues: BTreeMap<&'static str, String>,
+        reviews: BTreeMap<&'static str, Review>,
+    ) -> Self {
+        Self {
+            harness,
+            kind,
+            issues,
+            done: Vec::new(),
+            reviews,
+            questions: Vec::new(),
+        }
+    }
+
     /// One scheduler pass: every line acted on in order. Its verdict.
     pub fn pass(&mut self, session: &Session) -> String {
         let mut lines = session.next();
@@ -91,7 +109,7 @@ impl Acts<'_> {
         verdict
     }
 
-    fn act(&mut self, session: &Session, line: &str) {
+    pub fn act(&mut self, session: &Session, line: &str) {
         self.done.push(line.to_owned());
         match line.split(' ').collect::<Vec<_>>().as_slice() {
             ["start", step, "issue"] => self.own(session, step),
@@ -120,6 +138,8 @@ impl Acts<'_> {
                 session.verb("step", &["close", step]);
                 session.checkpoint();
             }
+            // A row of the waiting list, printed in full: nothing to do.
+            ["waiting", ..] => {}
             _ => panic!("no act for `{line}`"),
         }
     }
@@ -186,6 +206,20 @@ impl Acts<'_> {
             self.conflict_owner(session, step, prs, (round, heads));
             return;
         }
+        if recorded
+            .iter()
+            .any(|line| line.starts_with("approval ") || line.starts_with("review-required"))
+        {
+            // A withdrawn lift leaves the approval row and asks no question.
+            if !printed
+                .last()
+                .is_some_and(|line| line.contains(" lift withdrawn: "))
+            {
+                self.ask_lifts(session, step, (prs, heads), &recorded);
+            }
+            self.done.push(format!("waits {step}"));
+            return;
+        }
         let mut landed = false;
         for line in &recorded {
             if let Some(landing) = line.strip_prefix("landed ") {
@@ -200,6 +234,72 @@ impl Acts<'_> {
         session.verb("clean", &["--step", step]);
         session.checkpoint();
         self.done.push(format!("landed {step}"));
+    }
+
+    /// *Lifts*: for each `approval <PR>` line `land-record` printed, `land --check`; on its `approval <why> <URL>` line for that
+    /// PR, a bound question, settled at once when a grant covers it.
+    fn ask_lifts(
+        &mut self,
+        session: &Session,
+        step: &str,
+        (prs, heads): (&str, &str),
+        recorded: &[String],
+    ) {
+        for pr in recorded
+            .iter()
+            .filter_map(|line| line.strip_prefix("approval "))
+        {
+            let checked = session.verb(
+                "land",
+                &["--step", step, "--prs", prs, "--heads", heads, "--check"],
+            );
+            let Some(why) = checked.iter().find_map(|line| {
+                let rest = line.strip_prefix("approval ")?;
+                let (why, url) = rest.rsplit_once(' ')?;
+                url.ends_with(pr.rsplit(['#', '!', '/']).next()?)
+                    .then(|| why.to_owned())
+            }) else {
+                continue;
+            };
+            let added = session.verb(
+                "waiting-add",
+                &[
+                    "--kind",
+                    "question",
+                    "--holds",
+                    step,
+                    "--why",
+                    &format!("{pr} owes only an approval ({why}). Lift it?"),
+                    "--lift",
+                    pr,
+                ],
+            );
+            let reference = added[0]
+                .strip_prefix("waiting ")
+                .and_then(|rest| rest.strip_suffix(" added"))
+                .unwrap_or_else(|| panic!("{added:?}"))
+                .to_owned();
+            self.settle_lift(session, &reference, pr);
+            self.questions
+                .push((step.to_owned(), reference, pr.to_owned()));
+        }
+    }
+
+    /// `waiting-settle --lift`: whether it settled; a refusal leaves the
+    /// question for the operator.
+    pub fn settle_lift(&self, session: &Session, reference: &str, pr: &str) -> bool {
+        let run = session.run.clone();
+        self.harness
+            .run(&[
+                "waiting-settle",
+                "--run",
+                &run,
+                "--reference",
+                reference,
+                "--lift",
+                pr,
+            ])
+            .is_ok_and(|outcome| outcome.code == 0)
     }
 
     /// A review owner `--why conflict` for conflict round `round` after
@@ -527,13 +627,7 @@ fn session_two(acts: &mut Acts, continuation: &str) -> Vec<String> {
 /// The scenario on one forge; the harness, for the coverage gate.
 pub fn scenario_a(kind: ForgeKind) -> Harness {
     let harness = Harness::new(kind);
-    let mut acts = Acts {
-        harness: &harness,
-        kind,
-        issues: children(&harness, kind),
-        done: Vec::new(),
-        reviews: BTreeMap::new(),
-    };
+    let mut acts = Acts::new(&harness, kind, children(&harness, kind), BTreeMap::new());
     let continuation = session_one(&mut acts);
     let first = acts.done.len();
     let ended = session_two(&mut acts, &continuation);

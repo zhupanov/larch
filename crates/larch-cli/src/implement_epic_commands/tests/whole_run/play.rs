@@ -358,14 +358,17 @@ impl Owner<'_> {
         self.hand_back("agreed", head, "-", "-", counts);
     }
 
-    /// Step 7: agreed at `head`, the landing, the clean, and the hand-back
-    /// `merged`.
-    /// Step 7: agreed at `head`, the landing, the clean, and the hand-back
-    /// `merged`.
+    /// Step 7: agreed at `head`, the landing, and the hand-back: `merged`
+    /// after the clean, or `review-required` when the PR still owes an
+    /// approval nothing lifted.
     pub fn land(&self, head: &str, counts: &Counts) {
         self.log_agreed(head, counts);
         let landed = self.verb("land", &["--prs", self.pr, "--heads", head]);
         let landing = landed.last().expect("landing").clone();
+        if landing.starts_with("review-required ") {
+            self.hand_back("review-required", head, "-", &landing, counts);
+            return;
+        }
         assert!(landing.starts_with("merged"), "{landed:?}");
         self.verb("clean", &["--prs", self.pr]);
         let merged = self.session.harness.world.forge.state().changes[self.pr]

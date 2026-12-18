@@ -159,13 +159,7 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
         ("b3", red_first),
         ("b4", every_round),
     ];
-    let mut acts = Acts {
-        harness: &harness,
-        kind,
-        issues,
-        done: Vec::new(),
-        reviews: reviews.into_iter().collect(),
-    };
+    let mut acts = Acts::new(&harness, kind, issues, reviews.into_iter().collect());
     loop {
         match acts.pass(&session).as_str() {
             "go" => {}

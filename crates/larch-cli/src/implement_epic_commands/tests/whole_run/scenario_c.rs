@@ -101,13 +101,7 @@ pub fn scenario_c(kind: ForgeKind) -> Harness {
     session.verb("waiting-check", &[]);
     session.verb("continuation-read", &[]);
     let reviews: [(&str, Review); 2] = [("c1", table_row), ("c2", source_line)];
-    let mut acts = Acts {
-        harness: &harness,
-        kind,
-        issues,
-        done: Vec::new(),
-        reviews: reviews.into_iter().collect(),
-    };
+    let mut acts = Acts::new(&harness, kind, issues, reviews.into_iter().collect());
     loop {
         match acts.pass(&session).as_str() {
             "go" => {}
