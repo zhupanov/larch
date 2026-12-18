@@ -53,7 +53,7 @@ const SCENARIOS: &[Scenario] = &[
 /// scenario still to be written (#9210). The gate fails when a verb outside
 /// this list goes uncalled and when a verb in it is called, so the list only
 /// shrinks; the gate is whole once it is empty.
-const NOT_YET_CALLED: &[&str] = &["wait"];
+const NOT_YET_CALLED: &[&str] = &[];
 
 /// The verbs the shipped v2 briefs name.
 fn named() -> BTreeSet<String> {

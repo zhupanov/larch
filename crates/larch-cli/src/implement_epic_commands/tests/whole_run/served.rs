@@ -287,8 +287,14 @@ pub fn green(harness: &Harness, pr: &str, head: &str) {
 }
 
 /// The default branch's pipeline at `commit` of `project`, green, as
-/// `post-merge` reads it.
+/// `post-merge` reads it: protocol 2 reads the default branch's pipeline,
+/// protocol 1 (version 58) the commit's checks.
 pub fn default_green(harness: &Harness, project: &str, commit: &str) {
+    harness.world.forge.script_checks(
+        project,
+        commit,
+        vec![vec![check("test", Conclusion::Success)]],
+    );
     let read = DefaultCi {
         pipeline: "1".to_owned(),
         status: "success".to_owned(),

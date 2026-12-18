@@ -4,7 +4,7 @@
 //! reads that registry, and `stop-jobs` stops a job it holds that ignores
 //! TERM, after that grace.
 #[cfg(test)]
-mod left_jobs_tests {
+pub(super) mod left_jobs_tests {
     use super::super::{World, names};
     use crate::implement_epic_commands::{
         JobWaitArgs, StopJobsArgs, bindings::set_test_var, replying::stop_jobs, watching::job_wait,
@@ -32,7 +32,7 @@ mod left_jobs_tests {
     };
 
     /// A job's process group, killed when the test ends however it ends.
-    struct Left(i32);
+    pub struct Left(i32);
 
     impl Drop for Left {
         fn drop(&mut self) {
@@ -66,7 +66,7 @@ mod left_jobs_tests {
     /// Leave `job` running under the step directory `dir`, registered in
     /// `registry` as `bgjob start` registers it: a shell in its own process
     /// group that ignores TERM, so only the KILL after the grace ends it.
-    fn leave(dir: &Path, registry: &Path, job: &str) -> Left {
+    pub fn leave(dir: &Path, registry: &Path, job: &str) -> Left {
         let tmpdir = checked_dir(dir, "tmpdir", true).expect("tmpdir");
         let (log_dir, stdout_log, stderr_log) = log_paths(&tmpdir, None, job).expect("log dir");
         let ready = log_dir.join(format!("{job}.ready"));

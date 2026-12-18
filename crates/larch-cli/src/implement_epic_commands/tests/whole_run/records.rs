@@ -10,6 +10,7 @@ use crate::implement_epic_commands::binding::with_forge;
 use larch_core::implement_epic::{
     audit::{Session, gather, parse_sessions},
     blocks::{self, parts},
+    brief::OWNER_REASONS,
     cost::{
         cli::{parse_usage, price_usage},
         dollars4,
@@ -70,13 +71,13 @@ pub fn read_back(harness: &Harness) {
     round_files(harness, &body);
 }
 
-/// The state, waiting and found tables, read under protocol 2's rules, are
-/// those the last checkpoint or sync wrote.
+/// The state, waiting and found tables, read under the run's protocol's
+/// rules, are those the last checkpoint or sync wrote.
 fn tables(harness: &Harness, body: &str) {
-    let read = blocks::read_state(body, 2)
+    let protocol = if harness.protocol == Some("2") { 2 } else { 1 };
+    let read = blocks::read_state(body, protocol)
         .expect("the state block reads")
         .expect("the epic has a state block");
-    let protocol = if harness.protocol == Some("2") { 2 } else { 1 };
     assert_eq!(read.protocol, protocol, "the epic's records' protocol");
     let Some((table, waiting, found)) = harness.synced() else {
         return;
@@ -95,10 +96,22 @@ fn protocol_2(session: &Session) -> bool {
         .is_some_and(|costs| !costs.session.is_empty())
 }
 
+/// Version 58's `own <n>: <reason>` line, which `brief` writes for a new
+/// owner (`log` takes no such phase).
+fn own_v58(phase: &str, text: &str) -> bool {
+    phase
+        .strip_prefix("own ")
+        .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
+        && (text == "new" || OWNER_REASONS.contains(&text))
+}
+
 /// Each timeline line in the grammar of its phase, and of its note's form.
 fn timeline_lines(session: &Session) {
     let protocol = if protocol_2(session) { 2 } else { 1 };
     for entry in session.timeline.iter().flatten() {
+        if protocol == 1 && own_v58(&entry.phase, &entry.text) {
+            continue;
+        }
         if let Err(why) = timeline::check(protocol, &entry.phase, &entry.text) {
             panic!(
                 "session {} timeline `{}: {}`: {why}",

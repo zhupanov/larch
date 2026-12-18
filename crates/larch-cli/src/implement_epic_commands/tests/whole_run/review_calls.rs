@@ -187,12 +187,13 @@ fn rounds_one_and_two(reviewers: &Reviewers<'_>, head: &str) {
 /// resumes its new session; Opus stands in, in a session of its own.
 fn round_three(reviewers: &Reviewers<'_>) {
     reviewers.harness.panel.script("cursor", &[Call::TimeOut]);
-    set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "1");
+    // Long enough for the fake to log its read on a loaded machine.
+    set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "3");
     let timed = reviewers.call("cursor", "3", "1");
-    set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "5");
+    set_test_var("LARCH_IMPLEMENT_EPIC_CLI_SECONDS", "30");
     failed(
         &timed,
-        "failed timed out after 1s (LARCH_IMPLEMENT_EPIC_CLI_SECONDS)",
+        "failed timed out after 3s (LARCH_IMPLEMENT_EPIC_CLI_SECONDS)",
     );
     let resumed = reviewers.call("codex", "3", "1");
     wrote(&resumed, &codex(2), "findings-3-codex.md");

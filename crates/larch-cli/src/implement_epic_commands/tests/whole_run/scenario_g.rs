@@ -4,11 +4,16 @@
 //! and it hands back `more` with `next: first review`; a successor started
 //! `--why stale` goes on from that phase and lands the step. g2's owner's
 //! Agent call returns with no hand-back file but a reply in the hand-back's
-//! form, which `record --reply` records. The end-of-session sweep runs last.
+//! form, which `record --reply` records. The end-of-session sweep runs last
+//! and finds nothing left.
 //! The loop starts on the epic's bare number, resolved through the
 //! checkout's `[larch-epics]` table (rule 9).
 use super::{
-    super::{super::watching::EXIT_LATE, names},
+    super::{
+        super::{bindings::bgjob_registry_root, watching::EXIT_LATE},
+        left_jobs::left_jobs_tests::leave,
+        names,
+    },
     harness::Harness,
     play::{Counts, Owner, Session},
     served::serve,
@@ -37,8 +42,9 @@ fn late(session: &Session) -> (String, String) {
     panic!("no owner was late");
 }
 
-/// g1: its owner opens its PR and goes quiet; asked to stop, it hands back
-/// `more` for the first review, and a successor lands it.
+/// g1: its owner opens its PR, waits on its pipeline as the job `green-1`
+/// and goes quiet; asked to stop, it hands back `more` for the first
+/// review, and `record` stops the job it left. A successor lands the step.
 fn late_owner(session: &Session, issue: &str, pr: &str) {
     session.start_owner("g1");
     let owner = Owner {
@@ -47,6 +53,15 @@ fn late_owner(session: &Session, issue: &str, pr: &str) {
         pr,
     };
     let head = owner.implement(issue);
+    // `bgjob start --step green-1 --tmpdir <step dir>`, then `wait`: the
+    // owner's context line at the job's first wait, and the job runs on.
+    let _left = leave(&session.step_dir("g1"), &bgjob_registry_root(), "green-1");
+    let waited = owner.verb("wait", &["--job", "green-1"]);
+    assert!(waited[0].starts_with("context "), "{waited:?}");
+    assert!(
+        waited.iter().any(|line| line == "BGJOB_STATUS=WAIT"),
+        "{waited:?}"
+    );
     let (step, log) = late(session);
     assert_eq!(step, "g1");
     assert!(log.contains(" pipeline: green "), "{log}");
@@ -61,7 +76,17 @@ fn late_owner(session: &Session, issue: &str, pr: &str) {
     )
     .expect("hand-back");
     let recorded = session.record_handback("g1");
-    assert_eq!(recorded.last().map(String::as_str), Some("next more"));
+    assert!(recorded.contains(&"next more".to_owned()), "{recorded:?}");
+    assert_eq!(
+        recorded.last().map(String::as_str),
+        Some("stopped g1 green-1"),
+        "the job left running is stopped at the hand-back"
+    );
+    let log = fs::read_to_string(session.step_dir("g1").join("log.md")).expect("log");
+    assert!(
+        log.contains(" note: stopped green-1: left running at the hand-back"),
+        "{log}"
+    );
     assert_eq!(session.start_successor("g1", "stale"), "g1 own 2");
     let brief = fs::read_to_string(session.step_dir("g1").join("brief-own-2.md")).expect("brief");
     assert!(

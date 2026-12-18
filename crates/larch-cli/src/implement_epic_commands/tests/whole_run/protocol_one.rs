@@ -5,8 +5,11 @@
 //! plays version 58's `references/session.md` and each owner its
 //! `references/owner.md`, with reviewer agents and no panel. Version 58 has
 //! no `<step>:agreed` blocker, so the session's draft of the plan is refused
-//! until s4 waits on s3's merge. The run ends `done` with the epic's records
-//! still protocol 1 and no protocol-2 line printed anywhere.
+//! until s4 waits on s3's merge. Version 58 counts no `close` line as an
+//! act, so the pass that closes s4, the last step, says `blocked` and
+//! session 1 ends there; the operator's next `/implement-epic` runs session
+//! 2, which finds every step done. The run ends `done` with the epic's
+//! records still protocol 1 and no protocol-2 line printed anywhere.
 use super::{
     harness::{Harness, input, reference},
     play::{Owner, Session},
@@ -20,10 +23,10 @@ use larch_core::implement_epic::{
 use serde_json::json;
 use std::{collections::BTreeMap, fs, path::Path};
 
-/// Session 1's transcript where version 58 finds it: the newest session
+/// Session `n`'s transcript where version 58 finds it: the newest session
 /// directory of the working directory's project, with the session agent
-/// described `session 1`.
-fn v58_transcript(harness: &Harness) {
+/// described `session <n>`.
+fn v58_transcript(harness: &Harness, n: u32) {
     let cwd = std::env::current_dir().expect("cwd");
     let dir = harness
         .world
@@ -42,10 +45,10 @@ fn v58_transcript(harness: &Harness) {
             "usage": {"input_tokens": 1000, "output_tokens": 1},
         },
     });
-    fs::write(dir.join("s1.jsonl"), format!("{request}\n")).expect("jsonl");
+    fs::write(dir.join(format!("s{n}.jsonl")), format!("{request}\n")).expect("jsonl");
     fs::write(
-        dir.join("s1.meta.json"),
-        json!({"description": "session 1"}).to_string(),
+        dir.join(format!("s{n}.meta.json")),
+        json!({"description": format!("session {n}")}).to_string(),
     )
     .expect("meta");
 }
@@ -143,16 +146,19 @@ fn worker(owner: &Owner, role: &str, sets: &[String]) {
     owner.session.harness.agent(description, "opus");
 }
 
-/// Version 58's loop driver and session start: `loop-start`'s eight
+/// Version 58's loop driver and session `n`'s start: `loop-start`'s eight
 /// lines from the version-58 loop directory `old`, the Agent call and
 /// `start-run` as version 58's brief calls it. What both printed.
-fn start_v58(harness: &Harness, old: &Path) -> (Vec<String>, Vec<String>) {
+fn start_v58(harness: &Harness, old: &Path, n: u32) -> (Vec<String>, Vec<String>) {
     let printed = harness.loop_start(None).expect("loop-start");
     assert_eq!(printed.len(), 8, "{printed:?}");
     assert_eq!(printed[0], format!("loop {}", old.display()));
-    harness.agent("session 1", "opus");
-    let brief = fs::read_to_string(old.join("session-1-brief.md")).expect("brief");
+    assert_eq!(printed[1], format!("session {n}"));
+    harness.agent(&format!("session {n}"), "opus");
+    v58_transcript(harness, n);
+    let brief = fs::read_to_string(old.join(format!("session-{n}-brief.md"))).expect("brief");
     let scratch = input(&brief, "Scratch");
+    let session = n.to_string();
     let started = harness.ok(&[
         "start-run",
         "--scratch",
@@ -160,10 +166,108 @@ fn start_v58(harness: &Harness, old: &Path) -> (Vec<String>, Vec<String>) {
         "--epic",
         harness.epic,
         "--session",
-        "1",
+        &session,
     ]);
-    assert!(started.contains(&"state none".to_owned()), "{started:?}");
     (printed, started)
+}
+
+/// Version 58's section 3: act on every `next` line in order, pass after
+/// pass, until a verdict other than `go`. That verdict.
+fn passes(acts: &mut Acts, session: &Session, seen: &mut Vec<String>) -> String {
+    loop {
+        let mut lines = session.next();
+        seen.extend(lines.clone());
+        let verdict = lines.pop().expect("a verdict");
+        for line in lines {
+            acts.act(session, &line);
+        }
+        if verdict != "go" {
+            return verdict;
+        }
+    }
+}
+
+/// Session `n`'s hand-back in the version-58 loop directory, then
+/// `loop-end`'s lines.
+fn end_v58(harness: &Harness, old: &Path, n: u32, fields: &str) -> Vec<String> {
+    fs::write(
+        old.join(format!("session-{n}.md")),
+        format!("session: {n}\n{fields}"),
+    )
+    .expect("session hand-back");
+    harness.loop_end_at(old).expect("loop-end")
+}
+
+/// Session 1's end at `blocked`: its continuation, the last checkpoint,
+/// its hand-back, and `loop-end`'s `stop blocked`. What it all printed.
+fn end_blocked(harness: &Harness, session: &Session, old: &Path) -> Vec<String> {
+    let mut seen = Vec::new();
+    let continuation = Path::new(&session.run).join("continue.md");
+    fs::write(
+        &continuation,
+        "#### Where the run stands\n\nEvery step is closed; `next` said blocked.\n\n#### First\n\nRun `next`.\n\n#### Instructions\n\nnone.\n",
+    )
+    .expect("continuation");
+    let kept = continuation.display().to_string();
+    seen.extend(session.verb("continuation", &["--file", &kept]));
+    session.checkpoint();
+    let ended = end_v58(
+        harness,
+        old,
+        1,
+        &format!(
+            "verdict: blocked\nrun: {}\ncontinuation: {kept}\nsummary: none\nwhy: next said blocked with nothing under way\n",
+            session.run
+        ),
+    );
+    assert_eq!(
+        ended[0], "stop blocked next said blocked with nothing under way",
+        "{ended:?}"
+    );
+    seen.extend(ended);
+    seen
+}
+
+/// The operator's next `/implement-epic`: session 2 finds every step done
+/// and finishes. `loop-end`'s lines.
+fn last_session(
+    harness: &Harness,
+    acts: &mut Acts,
+    old: &Path,
+    (printed, seen): (&mut Vec<String>, &mut Vec<String>),
+) -> Vec<String> {
+    let (again, started) = start_v58(harness, old, 2);
+    printed.extend(again);
+    assert!(started.contains(&"state loaded".to_owned()), "{started:?}");
+    let run = started[0]
+        .strip_prefix("run ")
+        .expect("run line")
+        .to_owned();
+    seen.extend(started);
+    let session = Session { harness, run };
+    seen.extend(session.verb("waiting-check", &[]));
+    assert_eq!(passes(acts, &session, seen), "done");
+    let path = Path::new(&session.run).join("summary.md");
+    fs::write(
+        &path,
+        "Six issue steps, a reformat, a chore and a release landed.\n",
+    )
+    .expect("summary");
+    seen.extend(session.verb("finish", &["--file", &path.display().to_string()]));
+    session.verb("checkpoint", &["--epic-closed"]);
+    let ended = end_v58(
+        harness,
+        old,
+        2,
+        &format!(
+            "verdict: done\nrun: {}\ncontinuation: none\nsummary: {}\nwhy: every step is done\n",
+            session.run,
+            path.display()
+        ),
+    );
+    drop(session);
+    assert_eq!(ended[0], "done", "{ended:?}");
+    ended
 }
 
 /// The scenario on one forge; the harness, for the coverage gate.
@@ -172,13 +276,11 @@ pub fn protocol_one(kind: ForgeKind) -> Harness {
     harness.protocol = None;
     let mut acts = Acts::new(&harness, kind, children(&harness, kind), BTreeMap::new());
     acts.v58 = true;
-    v58_transcript(&harness);
     let old = loop_dir(&harness.scratch(), harness.epic);
-    let (printed, started) = start_v58(&harness, &old);
-    let run = started[0]
-        .strip_prefix("run ")
-        .expect("run line")
-        .to_owned();
+    let (mut printed, started) = start_v58(&harness, &old, 1);
+    assert!(started.contains(&"state none".to_owned()), "{started:?}");
+    let mut seen = started;
+    let run = seen[0].strip_prefix("run ").expect("run line").to_owned();
     let session = Session {
         harness: &harness,
         run,
@@ -200,47 +302,16 @@ pub fn protocol_one(kind: ForgeKind) -> Harness {
     );
     fs::write(&file, planned.replace("s3:agreed", "s3")).expect("draft");
     session.verb("draft", &["--file", &file.display().to_string()]);
-    let mut seen = Vec::new();
-    loop {
-        let mut lines = session.next();
-        seen.extend(lines.clone());
-        let verdict = lines.pop().expect("a verdict");
-        for line in lines {
-            acts.act(&session, &line);
-        }
-        match verdict.as_str() {
-            "go" => {}
-            "done" => break,
-            verdict => panic!("ended `{verdict}`: {:?}", acts.done),
-        }
-    }
-    let path = Path::new(&session.run).join("summary.md");
-    fs::write(
-        &path,
-        "Six issue steps, a reformat, a chore and a release landed.\n",
-    )
-    .expect("summary");
-    let finished = session.verb("finish", &["--file", &path.display().to_string()]);
-    session.verb("checkpoint", &["--epic-closed"]);
-    fs::write(
-        old.join("session-1.md"),
-        format!(
-            "session: 1\nverdict: done\nrun: {}\ncontinuation: none\nsummary: {}\nwhy: every step is done\n",
-            session.run,
-            path.display()
-        ),
-    )
-    .expect("session hand-back");
+    // Version 58 counts no `close` line as an act: the pass that closes s4,
+    // the last step, says `blocked` with nothing under way, and version
+    // 58's session ends there.
+    let verdict = passes(&mut acts, &session, &mut seen);
+    assert_eq!(verdict, "blocked", "{:?}", acts.done);
+    assert_eq!(seen[seen.len() - 2..], ["close s4", "blocked"], "{seen:?}");
+    seen.extend(end_blocked(&harness, &session, &old));
     drop(session);
-    let ended = harness.loop_end_at(&old).expect("loop-end");
-    assert_eq!(ended[0], "done", "{ended:?}");
-    for line in printed
-        .iter()
-        .chain(&started)
-        .chain(&seen)
-        .chain(&finished)
-        .chain(&ended)
-    {
+    let ended = last_session(&harness, &mut acts, &old, (&mut printed, &mut seen));
+    for line in printed.iter().chain(&seen).chain(&ended) {
         assert!(!line.starts_with("protocol"), "{line}");
     }
     let state = harness.world.forge.state();
@@ -271,12 +342,12 @@ pub fn protocol_one(kind: ForgeKind) -> Harness {
 mod tests {
     use larch_core::implement_epic::forge::ForgeKind;
 
-    /// Off the coverage gate's list until it passes. It runs through the
-    /// owners, the reformat and its landing on both forges; the session's
-    /// `post-merge` of r1's landing then reads `pipeline timeout`. Run it
-    /// with `--ignored`.
+    /// Off the coverage gate's list until it passes. It runs to `done` on
+    /// both forges, but the audit's `collect` finds a fault in session 2,
+    /// which only finishes and so posts no timeline comment. Run it with
+    /// `--ignored`.
     #[test]
-    #[ignore = "in progress: post-merge of r1's landing times out under protocol 1"]
+    #[ignore = "the audit faults version 58's session 2, which logs nothing"]
     fn scenario_a_runs_under_protocol_1_as_version_58_runs_it() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             super::protocol_one(kind);

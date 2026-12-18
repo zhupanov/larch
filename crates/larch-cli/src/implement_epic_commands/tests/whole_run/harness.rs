@@ -49,15 +49,17 @@ const HOST: &str = "forge.test";
 const DRIVER_SESSION: &str = "0b6fd1c2-aaaa";
 
 /// Rule 4: every wait, poll and watchdog shortened, so a whole run takes
-/// seconds and nothing sleeps on wall time beyond these.
+/// seconds and nothing sleeps on wall time beyond these. The probe's and a
+/// CLI call's watchdogs are ceilings the fake panel answers well within,
+/// with room for a loaded machine; no call that answers waits them out.
 pub const SHORT_SETTINGS: [(&str, &str); 9] = [
     ("AWAIT_SECONDS", "2"),
     ("AWAIT_POLL", "1"),
     ("WATCH_SECONDS", "1"),
     ("WAKE_SECONDS", "1"),
     ("ROUND_LOCK_SECONDS", "1"),
-    ("PROBE_SECONDS", "5"),
-    ("CLI_SECONDS", "5"),
+    ("PROBE_SECONDS", "30"),
+    ("CLI_SECONDS", "30"),
     ("GRACE_SECONDS", "0.2"),
     ("APPROVALS_LIFT_SECONDS", "1"),
 ];
@@ -135,6 +137,8 @@ impl Harness {
         for (name, value) in SHORT_SETTINGS {
             set_test_var(&format!("LARCH_IMPLEMENT_EPIC_{name}"), value);
         }
+        // A job left running that ignores TERM is killed after this grace.
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
         let transcript = world.claude_session(DRIVER_SESSION);
         Self {
             world,
@@ -461,15 +465,21 @@ impl Harness {
     }
 
     /// The checks every scenario ends with (rules 2 and 12, and #9329
-    /// acceptance 3): each Agent call's description in the grammar, each a
+    /// acceptance 3): each Agent call's description in the grammar (version
+    /// 58's when the loop runs protocol 1), each a
     /// new agent (the harness has no `TaskStop` to play), the epic read by
     /// `audit-implement-epic collect` with no fault and read back as a fresh
     /// session reads it, and no build output outside the step clones.
     pub fn finish(&self) {
         let agents = self.agents();
+        let grammar = if self.protocol.is_some() {
+            description_ok
+        } else {
+            description_ok_v58
+        };
         for (index, call) in agents.iter().enumerate() {
             assert!(
-                description_ok(&call.description),
+                grammar(&call.description),
                 "Agent description `{}` is outside the grammar",
                 call.description
             );
@@ -549,6 +559,17 @@ pub fn description_ok(description: &str) -> bool {
     }
 }
 
+/// Version 58's grammar of an Agent call's description: `session <n>` or
+/// `<step> <role>[ <k>]`.
+pub fn description_ok_v58(description: &str) -> bool {
+    match description.split(' ').collect::<Vec<_>>().as_slice() {
+        ["session", n] => number(n),
+        [step, role] => is_token(step) && word(role),
+        [step, role, k] => is_token(step) && word(role) && number(k),
+        _ => false,
+    }
+}
+
 /// Rust build output (a `target` directory or an `.rlib`) anywhere under `root` but inside a step's clone
 /// (`<run>/steps/<step>/clone-*`): what #9329 acceptance 3 forbids.
 pub fn builds_outside_clones(root: &Path) -> Vec<PathBuf> {
@@ -583,7 +604,7 @@ pub fn builds_outside_clones(root: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{builds_outside_clones, description_ok};
+    use super::{builds_outside_clones, description_ok, description_ok_v58};
     use std::path::PathBuf;
 
     #[test]
@@ -614,6 +635,16 @@ mod tests {
             "s1 own 2 more",
         ] {
             assert!(!description_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn version_58s_grammar_takes_a_role_word_and_nothing_else() {
+        for good in ["session 2", "s1 implement", "s1 review", "s1 own 2"] {
+            assert!(description_ok_v58(good), "{good}");
+        }
+        for bad in ["session 0", "s1", "s1 Review", "s1 review 0", "-s1 own"] {
+            assert!(!description_ok_v58(bad), "{bad}");
         }
     }
 
