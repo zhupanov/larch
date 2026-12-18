@@ -350,10 +350,11 @@ pub use issue::{
     epic_leaf_opening_text, expected_completion_sentinel, first_line_opens_leaf,
     first_line_opens_new_leaf, has_proposal_token, is_canonical_gitlab_epic_ref,
     is_controlling_epic_title, is_epic_leaf_title, is_epic_title, is_managed_partition_title,
-    leaf_identity, leaf_opening_texts, mark_leaf_in_flight, parse_drafted_proposal,
-    parse_gitlab_proposal, parse_proposal, prepare_gitlab_proposal, prepare_proposal_from_batch,
-    reconcile_in_flight, record_leaf_resolved, render_proposal, render_snapshot,
-    strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_epic, verify_graph_state,
+    leaf_identity, leaf_opening_texts, lift_drafted_batch, mark_leaf_in_flight,
+    parse_drafted_proposal, parse_gitlab_proposal, parse_proposal, prepare_gitlab_proposal,
+    prepare_proposal_from_batch, reconcile_in_flight, record_leaf_resolved, render_proposal,
+    render_snapshot, strip_epic_title_prefix, umbrella_leaf_opening_text, validate_final_epic,
+    verify_graph_state,
 };
 pub use issue::{
     ALLOWED_NAMED_BLOCK_MARKERS, ARCHIVAL_JQ_FILTER, BUG_PREFIX, BUG_TITLE_LIFECYCLE_PREFIXES,

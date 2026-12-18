@@ -129,6 +129,9 @@ pub const PREPARED_PARTITION_TOO_LARGE: EpicRefusal = EpicRefusal("prepared-part
 pub const INVALID_PREPARED_DEPENDENCIES: EpicRefusal = EpicRefusal("invalid-prepared-dependencies");
 /// The prepared edges describe a cycle.
 pub const PREPARED_DEPENDENCY_CYCLE: EpicRefusal = EpicRefusal("prepared-dependency-cycle");
+/// `--approvals-lift` text that is not `lift-section` output, or a run id
+/// that is not a single token.
+pub const INVALID_APPROVALS_LIFT: EpicRefusal = EpicRefusal("invalid-approvals-lift");
 /// The source issue is closed.
 pub const CLOSED_INPUT: EpicRefusal = EpicRefusal("closed-input");
 /// The source issue is a pull request or already carries a plan block.
@@ -1129,6 +1132,47 @@ pub fn prepare_gitlab_proposal(
     )
 }
 
+/// A drafted leaf batch with `/epic --approvals-lift`'s addition after each
+/// leaf body (#9201).
+///
+/// The addition is the note for `kept`, or the section and
+/// `<!-- larch:filed-by epic <run> <ordinal> -->` for `lift`, the ordinal
+/// counting leaves from 1. The batch is unchanged for `none`. It runs before
+/// the leaves are composed, so the recorded bodies and identities, and so
+/// in-flight recovery, already carry the addition.
+///
+/// # Errors
+/// Returns [`INVALID_PREPARED_PARTITION`] for a batch that is not a generic
+/// batch of well-formed items, and [`INVALID_APPROVALS_LIFT`] for a `run` that
+/// is not a single token.
+pub fn lift_drafted_batch(
+    input_text: &str,
+    addition: &crate::implement_epic::lift::Addition,
+    run: &str,
+) -> Result<String, EpicRefusal> {
+    if *addition == crate::implement_epic::lift::Addition::None {
+        return Ok(input_text.to_owned());
+    }
+    let parsed = parse_issue_input(input_text);
+    if parsed.mode != InputMode::Generic || parsed.items.iter().any(|item| item.malformed) {
+        return Err(INVALID_PREPARED_PARTITION);
+    }
+    let mut parts = Vec::with_capacity(parsed.items.len());
+    for (position, item) in parsed.items.iter().enumerate() {
+        let title = item.title.trim_matches(is_python_whitespace);
+        let body = addition
+            .apply(
+                item.body.trim_matches(is_python_whitespace),
+                "epic",
+                run,
+                &(position + 1).to_string(),
+            )
+            .map_err(|_| INVALID_APPROVALS_LIFT)?;
+        parts.push(format!("### {title}\n\n{body}"));
+    }
+    Ok(format!("{}\n", parts.join("\n")))
+}
+
 /// Convert one partition into leaf records that open with `opening`.
 ///
 /// `escape_quick_actions` applies GitLab's quick-action escape to each leaf body.
@@ -1852,6 +1896,61 @@ mod tests {
         )
         .expect("prepares an adopted epic");
         assert_eq!(record.common_context, "External context.");
+    }
+
+    #[test]
+    fn an_approvals_lift_batch_ends_each_leaf_with_its_addition_and_ordinal() {
+        use crate::implement_epic::{
+            forge::{ForgeKind, Owed, Requirement},
+            lift::{Addition, kept_note, markers_missing, text_for},
+        };
+        let batch = "### First\n\nFirst body.\n\n### Second\n\nSecond body.\n";
+        assert_eq!(
+            super::lift_drafted_batch(batch, &Addition::None, "run-1").as_deref(),
+            Ok(batch)
+        );
+        let owed = vec![Owed::RulesetReviews {
+            name: "main".to_owned(),
+            reviews: 1,
+        }];
+        let section = text_for(ForgeKind::GitHub, "main", &Requirement::Lift(owed));
+        let lift = Addition::parse(&section).expect("lift");
+        let lifted = super::lift_drafted_batch(batch, &lift, "run-1").expect("lifted");
+        let (record, issue_input) =
+            prepare_proposal_from_batch(&snapshot(), &lifted, "").expect("composes");
+        for (ordinal, leaf) in record.leaves.iter().enumerate() {
+            let marker = format!("<!-- larch:filed-by epic run-1 {} -->", ordinal + 1);
+            assert!(
+                leaf.body
+                    .ends_with(&format!("{}\n{marker}", section.trim_end()))
+            );
+            assert_eq!(markers_missing("o/r#1", &leaf.body), None);
+            assert!(issue_input.contains(&leaf.body));
+        }
+        let gitlab = EpicSnapshot {
+            number: "group/sub&5".to_owned(),
+            ..snapshot()
+        };
+        let (record, _) = prepare_gitlab_proposal(&gitlab, &lifted, "").expect("GitLab composes");
+        assert_eq!(markers_missing("g/p#1", &record.leaves[1].body), None);
+        assert!(
+            record.leaves[1]
+                .body
+                .ends_with("<!-- larch:filed-by epic run-1 2 -->")
+        );
+        let kept = Addition::parse(&kept_note("PR")).expect("kept");
+        let noted = super::lift_drafted_batch(batch, &kept, "run-1").expect("noted");
+        let (record, _) = prepare_proposal_from_batch(&snapshot(), &noted, "").expect("composes");
+        assert!(
+            record
+                .leaves
+                .iter()
+                .all(|leaf| leaf.body.ends_with(kept_note("PR").trim_end()))
+        );
+        assert_eq!(
+            super::lift_drafted_batch(batch, &lift, "a b"),
+            Err(super::INVALID_APPROVALS_LIFT)
+        );
     }
 
     #[test]

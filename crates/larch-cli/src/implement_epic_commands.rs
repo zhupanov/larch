@@ -197,6 +197,13 @@ pub enum ImplementEpicCommand {
     /// Read what a PR owes before it may merge (#9197).
     #[command(subcommand)]
     Approvals(ApprovalsCommand),
+    /// Print what an issue filed in a project carries about its approval
+    /// requirement on the default branch (#9201): nothing for `none`, a
+    /// one-line note for `kept`, the approvals-lift section for `lift`.
+    ///
+    /// Exits 1 with the reason on stderr when a read fails.
+    #[command(name = "lift-section")]
+    LiftSection(LiftSectionArgs),
     /// Land a step's PRs at their agreed heads (section 9.3).
     Land(LandArgs),
     /// Record a landing's outcome (section 9.3).
@@ -493,6 +500,13 @@ pub struct ApprovalsReadArgs {
     /// The head the PR must have, 40 hex.
     #[arg(long)]
     head: String,
+}
+
+#[derive(Args)]
+pub struct LiftSectionArgs {
+    /// The project the issue is filed in.
+    #[arg(long)]
+    project: String,
 }
 
 #[derive(Args)]
@@ -1403,6 +1417,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::ReviewCli(args) => review_cli::review_cli_verb(&args),
         C::CiWait(args) => landing::ci_wait_verb(&args),
         C::Approvals(ApprovalsCommand::Read(args)) => approvals::approvals_read(&args),
+        C::LiftSection(args) => approvals::lift_section(&args),
         C::Approvals(ApprovalsCommand::Restore(args)) => approvals::approvals_restore(&args),
         C::Land(args) => landing::land_verb(&args),
         C::LandRecord(args) => landing::land_record(&args),

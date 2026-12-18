@@ -4,18 +4,22 @@
 #[cfg(test)]
 mod epic_forge_command_tests {
     use super::super::{
-        GitLabEpicHost, GitLabSource, gitlab_create, gitlab_finish, gitlab_prepare, gitlab_resume,
-        gitlab_sync, on_gitlab, proposal::ProposalHost, wire,
+        GitLabEpicHost, GitLabSource, Refusal, create_with_paths, gitlab_create, gitlab_finish,
+        gitlab_prepare, gitlab_resume, gitlab_sync, on_gitlab, proposal::ProposalHost, wire,
     };
     use crate::gitlab_service::with_test_gitlab;
     use larch_adapters::forge::GitLabOrigin;
     use larch_core::{
         EpicSnapshot,
         gitlab::{GitLabHost, GitLabProjectPath},
-        prepare_gitlab_proposal, render_proposal,
+        implement_epic::{
+            forge::{ForgeKind, Owed, Requirement},
+            lift::text_for,
+        },
+        parse_issue_input, prepare_gitlab_proposal, render_proposal,
     };
     use larch_test_support::{IssueTracker, TrackedIssue, serve_gitlab};
-    use std::{ffi::OsString, fs, process::ExitCode};
+    use std::{collections::BTreeMap, ffi::OsString, fs, process::ExitCode};
 
     fn arguments(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -124,6 +128,96 @@ mod epic_forge_command_tests {
         );
         assert!(!directory.path().join("new.json").exists());
         assert!(!directory.path().join("resumed.json").exists());
+    }
+
+    /// `/epic --approvals-lift` (#9201) on GitLab: `gitlab-create` ends each
+    /// leaf body in the record and in the `/issue` input with the section and
+    /// its marker, refuses a lone flag, and refuses an output that names the
+    /// lift file.
+    #[test]
+    fn gitlab_create_ends_each_leaf_with_the_lift_section_and_refuses_a_bad_lift() {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path().canonicalize().expect("root");
+        let path = |name: &str| root.join(name).display().to_string();
+        let source = GitLabSource {
+            project: GitLabProjectPath::parse("g/p").expect("project"),
+            group: None,
+            issue: 1,
+            title: String::from("Split"),
+            body: String::from("Context."),
+            blocking_links: true,
+        };
+        fs::write(path("snapshot.json"), source.render()).expect("snapshot");
+        fs::write(path("batch.md"), "### A\n\nA.\n\n### B\n\nB.\n").expect("batch");
+        let owed = vec![Owed::Rule {
+            name: String::from("Maintainers"),
+            required: 1,
+        }];
+        let section = text_for(ForgeKind::GitLab, "main", &Requirement::Lift(owed));
+        fs::write(path("lift.txt"), &section).expect("lift file");
+        let mut values = BTreeMap::new();
+        for (flag, name) in [
+            ("--snapshot", "snapshot.json"),
+            ("--batch-input", "batch.md"),
+            ("--output", "new.json"),
+            ("--issue-input-output", "input.txt"),
+            ("--deps-output", "deps.tsv"),
+            ("--approvals-lift", "lift.txt"),
+        ] {
+            let _ = values.insert(flag.to_owned(), path(name));
+        }
+        let _ = values.insert("--approvals-lift-run".to_owned(), "epic-run-3".to_owned());
+        let line = |values: &BTreeMap<String, String>| -> Vec<OsString> {
+            values
+                .iter()
+                .flat_map(|(flag, value)| [OsString::from(flag), OsString::from(value)])
+                .collect()
+        };
+        let mut tracker = IssueTracker::with_open_issues(0);
+        tracker.issues.insert(
+            1,
+            TrackedIssue {
+                body: String::from("Context."),
+                ..TrackedIssue::open("Split")
+            },
+        );
+        let served = serve_gitlab(tracker).expect("tracker");
+        let attempt = root.join("new.json.creating");
+        with_test_gitlab(origin(), served.stub.base_url(), || {
+            // Both refusals come before any request or the attempt mark.
+            let mut one_flag = values.clone();
+            let _ = one_flag.remove("--approvals-lift-run");
+            assert_eq!(gitlab_create(&line(&one_flag)), ExitCode::from(2));
+            let mut named = values.clone();
+            let _ = named.insert("--deps-output".to_owned(), path("lift.txt"));
+            assert_eq!(
+                create_with_paths(&named),
+                Err(Refusal::new("invalid-standard-path"))
+            );
+            assert!(!attempt.exists());
+            assert_eq!(fs::read_to_string(path("lift.txt")).expect("lift"), section);
+            // The loopback serves no epic editor read, so the record sync
+            // after the epic is created is refused; the record and the
+            // `/issue` input are written first as the resume point.
+            assert_eq!(gitlab_create(&line(&values)), ExitCode::from(2));
+        });
+        assert!(attempt.exists());
+        assert!(served.snapshot().issues[&2].epic);
+        let record = crate::epic_commands::load_record(&path("new.json")).expect("record");
+        let input = fs::read_to_string(path("input.txt")).expect("issue input");
+        let items = parse_issue_input(&input).items;
+        assert_eq!(record.leaves.len(), 2);
+        assert_eq!(items.len(), 2);
+        for (position, (leaf, item)) in record.leaves.iter().zip(&items).enumerate() {
+            let tail = format!(
+                "\n\n{}\n<!-- larch:filed-by epic epic-run-3 {} -->",
+                section.trim_end(),
+                position + 1
+            );
+            assert!(leaf.body.ends_with(&tail), "{}", leaf.body);
+            assert_eq!(item.body, leaf.body);
+        }
+        assert!(root.join("deps.tsv").exists());
     }
 
     #[test]

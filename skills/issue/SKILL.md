@@ -3,7 +3,7 @@
 # larch-run-lifecycle: shared-v1 skill=issue
 name: issue
 description: "Use when creating GitHub or GitLab issues with semantic dedup and blocker-dependency analysis. Supports single or batch mode plus dry-run and dependency flags."
-argument-hint: "[--input-file FILE] [--intra-batch-deps-file FILE] [--blocked-by-issue N] [--title-prefix PREFIX] [--label LABEL]... [--body-file FILE] [--dry-run] [--no-dedup|--dependency-only] [--exclude-issue N] [--no-dep-llm] [--sentinel-file PATH] [<issue description or title>]"
+argument-hint: "[--input-file FILE] [--intra-batch-deps-file FILE] [--blocked-by-issue N] [--title-prefix PREFIX] [--label LABEL]... [--body-file FILE] [--dry-run] [--approvals-lift] [--no-dedup|--dependency-only] [--exclude-issue N] [--no-dep-llm] [--sentinel-file PATH] [<issue description or title>]"
 allowed-tools: Bash, Read, Write
 ---
 
@@ -51,6 +51,7 @@ Supported flags (all optional):
 - `--label LABEL` — repeatable. Each label is probed against the target repo; missing labels are silently dropped with a stderr warning.
 - `--body-file FILE` — single-mode body source. When combined with a trailing positional argument, the trailing arg is the explicit title and the file content is the body. When used alone, the file is both body and title source (title derived from first non-empty line).
 - `--dry-run` — run Phase 1+2 dedup normally (unless `--no-dedup` is also set, in which case Steps 4–5 are skipped and dep-edge preview lines are omitted); **do not** call `gh issue create`. Emit structured output tagged `DRY_RUN=true`. **Preview-parse use case**: when authoring batch-mode input files by hand, run with `--dry-run` first to inspect `ITEMS_TOTAL` and per-item titles on stdout (`ITEM_<i>_TITLE=…` lines) and the parse count on stderr (via the `▶ parse-input: …` breadcrumb) before committing to the create pass.
+- `--approvals-lift` — the operator's consent that each new issue's PR may merge without the approval its project requires. Pass it on only when the operator's own arguments carry it. Each issue filed in a project whose requirement reads `lift` ends with the approvals-lift section and `<!-- larch:filed-by issue <RUN_ID> <i> -->`, where `<i>` is the item's ordinal, starting at 1. Where it reads `kept`, the one-line note goes there instead. Where it reads `none`, nothing is added. A dry run shows what it would add. See `## Approvals lift`.
 - `--repo OWNER/REPO` — explicit repo (otherwise inferred from the current working directory by `issue resolve-repo`). On GitLab it must name the `origin` project.
 - `--closed-window-days N` — override the closed-issue dedup window (default 90; set 0 to skip closed-issue dedup).
 - `--dependency-only` — internal batch-only epic mode. Suppress all duplicate candidates and duplicate verdicts. Require a CREATE verdict and complete dependency analysis for every valid item, including all 100 items of a full epic batch. A shortlist limits external issues only. Stop before creation and sentinel publication if any analysis is unavailable, malformed, or incomplete.
@@ -358,11 +359,21 @@ On every batch path, including a direct jump that skipped Step 5, first material
   --operator-invoked
 ```
 
-Append the parsed `--title-prefix`, every `--label`, and `--dry-run` option when present. A session-backed `/design` or `/implement` caller replaces `--operator-invoked` with the complete `--context-file PATH --run-id ID --trusted-root PATH` authorization group. Capture stdout, preserve the helper's exit status, print stdout once, and parse the final `ISSUES_CREATED`, `ISSUES_FAILED`, and `ISSUES_DEDUPLICATED` rows for Step 7. An input or authorization refusal aborts before mutation, and so does `ERROR: blocking-links-unavailable: ...` or `ERROR: blocking-links-probe-failed: ...` on a GitLab project (see `## GitLab`); report that line and stop. A non-zero result with aggregate rows is a completed partial batch and continues to Step 7.
+Append the parsed `--title-prefix`, every `--label`, `--dry-run`, and the `## Approvals lift` pair when present. A session-backed `/design` or `/implement` caller replaces `--operator-invoked` with the complete `--context-file PATH --run-id ID --trusted-root PATH` authorization group. Capture stdout, preserve the helper's exit status, print stdout once, and parse the final `ISSUES_CREATED`, `ISSUES_FAILED`, and `ISSUES_DEDUPLICATED` rows for Step 7. An input or authorization refusal aborts before mutation, and so does `ERROR: blocking-links-unavailable: ...` or `ERROR: blocking-links-probe-failed: ...` on a GitLab project (see `## GitLab`); report that line and stop. A non-zero result with aggregate rows is a completed partial batch and continues to Step 7.
 
 The Rust owner preloads every CREATE body before the first mutation, wraps OOS metadata with the canonical template, applies title and label normalization through `create-one`'s planner, and assigns the authenticated user. It owns deterministic topological order, cached sibling and policy node ids, duplicate chains, create and edge retries, per-item orphan cleanup, transitive descendant skips, and the established `ISSUE_<i>_*` and aggregate stdout grammar. It emits ASCII `...` breadcrumbs on stderr. Independent siblings continue after a failure. A rolled-back create still counts in `ISSUES_CREATED`; the source and skipped descendants count in `ISSUES_FAILED`. Dry-run emits dependency previews but no issue ids and performs no create, edge, or cleanup mutation.
 
-In single mode, keep the direct `issue create-one` path. Emit the existing duplicate result without a create when Step 5 selected an external duplicate. Otherwise call `create-one` with item 1's title and body file, parsed title prefix and labels, repository, `--assign-authenticated-user`, the applicable authorization form, and `--dry-run` when requested. Translate its result into the established `ISSUE_1_*` rows and counters. Single mode has no cross-item scheduler or sibling state.
+In single mode, keep the direct `issue create-one` path. Emit the existing duplicate result without a create when Step 5 selected an external duplicate. Otherwise call `create-one` with item 1's title and body file, parsed title prefix and labels, repository, `--assign-authenticated-user`, the applicable authorization form, `--dry-run` when requested, and the `## Approvals lift` pair when present. Translate its result into the established `ISSUE_1_*` rows and counters. Single mode has no cross-item scheduler or sibling state.
+
+## Approvals lift
+
+With `--approvals-lift`, before the first create of Step 6 (dry run included), read the project's requirement on its default branch:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic lift-section --project "$REPO" > "$ISSUE_TMPDIR/approvals-lift.txt"
+```
+
+On a non-zero exit, report its stderr line and stop before filing anything. Otherwise pass `--approvals-lift "$ISSUE_TMPDIR/approvals-lift.txt" --approvals-lift-run "$RUN_ID"` to `issue create-batch` or `issue create-one`. The helper adds the file's text after each new body, with the filing marker after a section, and prints `APPROVALS_LIFT=lift|kept|none` (`DRY_RUN_APPROVALS_LIFT=` from a single dry run). A dry run prints the text it would add on stderr. A duplicate gets nothing. Without the flag, bodies are filed unchanged. The marker grants nothing by itself; `docs/implement-epic.md` says who a section trusts.
 
 ## Dependency Analysis (issue #546)
 

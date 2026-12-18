@@ -8,7 +8,8 @@
 //! API documentation gives. GitHub also answers native sub-issue, repository,
 //! and issue-search reads; its search returns every issue, a valid recall
 //! superset the caller must filter. GitHub serves repository `o/r`; GitLab serves
-//! project `g/p` on `gitlab.example.com`, in group `g`.
+//! project `g/p` on `gitlab.example.com`, in group `g`, and also creates a
+//! group epic there, numbered with the issues.
 
 use crate::{HttpResponse, HttpResponseBuilder, IssueServiceStub, StubRequest};
 use serde_json::{Value, json};
@@ -481,10 +482,10 @@ fn gitlab_handle(tracker: &mut IssueTracker, request: &StubRequest) -> HttpRespo
                 &json!({ "errors": [{ "message": "Field 'availableFeatures' doesn't exist on type 'Namespace'" }] }),
             );
         }
-        return response(
-            200,
-            &json!({ "data": gitlab_graphql(tracker, query, &body["variables"]) }),
-        );
+        let variables = &body["variables"];
+        let data = gitlab_epic_graphql(tracker, query, &variables["input"])
+            .unwrap_or_else(|| gitlab_graphql(tracker, query, variables));
+        return response(200, &json!({ "data": data }));
     }
     let path = request.path.split('?').next().unwrap_or_default();
     if path == GITLAB_USER {
@@ -628,6 +629,33 @@ fn gitlab_issue_work_item(tracker: &IssueTracker, iid: u64) -> Value {
 
 fn gitlab_connection(nodes: &[Value]) -> Value {
     json!({ "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": nodes })
+}
+
+/// The group's work item types, and a group epic created from the same
+/// numbering as the issues; `None` for any other query.
+fn gitlab_epic_graphql(tracker: &mut IssueTracker, query: &str, input: &Value) -> Option<Value> {
+    if query.contains("workItemTypes(") {
+        let nodes = [
+            json!({ "id": "gid://gitlab/WorkItems::Type/1", "name": "Issue" }),
+            json!({ "id": "gid://gitlab/WorkItems::Type/8", "name": "Epic" }),
+        ];
+        return Some(json!({ "namespace": { "workItemTypes": gitlab_connection(&nodes) } }));
+    }
+    if !query.contains("workItemCreate(") {
+        return None;
+    }
+    let iid = tracker.create(
+        input["title"].as_str().unwrap_or_default(),
+        input["descriptionWidget"]["description"]
+            .as_str()
+            .unwrap_or_default(),
+        Vec::new(),
+        false,
+    );
+    tracker.issues.get_mut(&iid).expect("epic").epic = true;
+    Some(json!({ "workItemCreate": {
+        "workItem": gitlab_issue_work_item(tracker, iid), "errors": [],
+    } }))
 }
 
 fn gitlab_graphql(tracker: &mut IssueTracker, query: &str, variables: &Value) -> Value {

@@ -2,7 +2,10 @@
 //! as the run's forge reads it from the PR's own base branch. `approvals
 //! restore` (#9198): put back what a killed or failed GitLab lift left.
 
-use super::{ApprovalsReadArgs, ApprovalsRestoreArgs, Outcome, Run, Verb, binding::with_forge};
+use super::{
+    ApprovalsReadArgs, ApprovalsRestoreArgs, LiftSectionArgs, Outcome, Run, Verb,
+    binding::with_forge,
+};
 use crate::gitlab_service::{current_gitlab_origin, with_gitlab_client};
 use larch_adapters::gitlab::{GitLabRunForge, LiftWallClock};
 use larch_core::gitlab::GitLabLifecycleConfig;
@@ -15,6 +18,7 @@ use larch_core::implement_epic::{
     ci::full_sha,
     forge::{ApprovalTarget, ForgeKind, Kept, MergeMethod, Requirement, RunForge},
     landing::admin_merge_method,
+    lift::text_for,
     table::{Step, one_line, project_of},
 };
 use std::path::{Path, PathBuf};
@@ -75,16 +79,83 @@ async fn admin_merge_methods(
         .iter()
         .find(|step| step.mr.iter().any(|mr| mr == pr))
         .map(Step::keeps_commits);
+    Some(methods_for(kind, &order, &allowed, keeps))
+}
+
+/// The admin merge methods for a step that keeps its commits (`keeps`), or
+/// for both kinds of step when `keeps` is `None`.
+fn methods_for(
+    kind: ForgeKind,
+    order: &[MergeMethod],
+    allowed: &[MergeMethod],
+    keeps: Option<bool>,
+) -> Vec<MergeMethod> {
     let mut methods = Vec::new();
     for keep_commits in [false, true] {
         if keeps.is_none_or(|keeps| keeps == keep_commits)
-            && let Some(method) = admin_merge_method(kind, &order, &allowed, keep_commits)
+            && let Some(method) = admin_merge_method(kind, order, allowed, keep_commits)
             && !methods.contains(&method)
         {
             methods.push(method);
         }
     }
-    Some(methods)
+    methods
+}
+
+/// `lift-section` (#9201): what an issue filed in `project` carries about
+/// its project's approval requirement on the default branch, with no PR:
+/// nothing for `none`, the one-line note for `kept`, the section for `lift`.
+///
+/// # Errors
+/// A read that fails, with the reason; nothing is printed.
+pub fn lift_section(args: &LiftSectionArgs) -> Verb {
+    with_forge(
+        &super::binding::checkout_reference(),
+        async |forge, _pace| {
+            let text = lift_text(forge, &args.project).await?;
+            Ok(Outcome::ok(text.lines().map(str::to_owned).collect()))
+        },
+    )
+}
+
+/// The text `lift-section` prints for `project`, one string ending in a
+/// newline, or empty for `none`.
+///
+/// # Errors
+/// Names the read that failed, or a GitLab lift of `project` left
+/// unrestored.
+pub async fn lift_text(forge: &dyn RunForge, project: &str) -> Result<String, String> {
+    let kind = forge.kind();
+    let settings = forge
+        .settings(project)
+        .await
+        .map_err(|_| format!("can't read {project}'s settings"))?;
+    let methods = if kind == ForgeKind::GitLab {
+        Vec::new()
+    } else {
+        let order = Run::settings()
+            .map_err(|why| format!("can't read the run's settings: {why}"))?
+            .merge_method;
+        methods_for(kind, &order, &settings.methods, None)
+    };
+    let target = ApprovalTarget::Branch {
+        project,
+        branch: &settings.default_branch,
+        methods: &methods,
+    };
+    let requirement = forge
+        .approval_requirement(target)
+        .await
+        .map_err(|_| format!("can't read {project}'s approval requirement"))?;
+    // A GitLab lift left unrestored is a passing machine state, not the
+    // project's policy, and its state file is a local path: it fails the
+    // read rather than becoming a `kept` note in an issue body.
+    if matches!(requirement, Requirement::Kept(Kept::LeftLifted(_))) {
+        return Err(format!(
+            "a GitLab approval lift of {project} was left unrestored: run `larch implement-epic approvals restore` first"
+        ));
+    }
+    Ok(text_for(kind, &settings.default_branch, &requirement))
 }
 
 /// A restore line's detail: the settings left, or what was left lifted.
