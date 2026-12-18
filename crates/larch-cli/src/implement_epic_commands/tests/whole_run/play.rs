@@ -123,11 +123,33 @@ impl Session<'_> {
         let watched = self.verb("watch", &[]);
         assert_eq!(watched, [format!("handback {step}")]);
         let recorded = self.verb("record", &["--step", step]);
+        self.after_record(step, &recorded);
+        recorded
+    }
+
+    /// An owner's Agent call that returned with no hand-back file: its
+    /// `reply` kept unchanged as `<run>/reply-<step>.md` and recorded with
+    /// `record --reply`, then acted on as any hand-back. What `record`
+    /// printed.
+    pub fn record_reply(&self, step: &str, reply: &str) -> Vec<String> {
+        let path = Path::new(&self.run).join(format!("reply-{step}.md"));
+        fs::write(&path, reply).expect("reply");
+        let recorded = self.verb(
+            "record",
+            &["--step", step, "--reply", &path.display().to_string()],
+        );
+        self.after_record(step, &recorded);
+        recorded
+    }
+
+    /// The checkpoint after a `record`, `clean` after a merge, and
+    /// `post-merge` for each landing, the default branch's pipeline green.
+    fn after_record(&self, step: &str, recorded: &[String]) {
         self.checkpoint();
         if recorded.last().map(String::as_str) == Some("next merged") {
             self.verb("clean", &["--step", step]);
         }
-        for line in &recorded {
+        for line in recorded {
             if let Some(landed) = line.strip_prefix("landed ") {
                 let (project, commit) = landed.split_once(' ').expect("landed");
                 default_green(self.harness, project, commit);
@@ -135,7 +157,6 @@ impl Session<'_> {
                 assert!(post[0].starts_with("pipeline green success "), "{post:?}");
             }
         }
-        recorded
     }
 
     /// `done`: the summary, `finish`, the end-of-session sweep, the last

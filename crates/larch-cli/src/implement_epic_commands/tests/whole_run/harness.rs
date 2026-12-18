@@ -10,7 +10,7 @@ use super::{
     panel::FakePanel,
 };
 use crate::implement_epic_commands::{
-    ImplementEpicCommand, Outcome,
+    ImplementEpicCommand, Outcome, Run,
     binding::Pace,
     bindings::{self, set_test_var},
     dispatch,
@@ -19,6 +19,7 @@ use crate::implement_epic_commands::{
     looping::{LoopPlace, Stops, end_loop, start_loop},
     reviewers::{LOG, append_log},
     steps,
+    watching::watch_once,
 };
 use clap::Parser;
 use larch_core::implement_epic::{
@@ -322,6 +323,16 @@ impl Harness {
         let lines = report_lines(&self.panel.probe().expect("probe"));
         append_log(&run.join(LOG), &utc_now(), &lines).expect("reviewer log");
         lines
+    }
+
+    /// `watch --run <run>` on a clock `ahead` seconds past now, so an
+    /// owner's deadline passes with no sleep: what it printed, and its exit.
+    pub fn watch_ahead(&self, run: &Path, ahead: i64) -> Outcome {
+        self.record("watch");
+        let run = Run::open(run).expect("run");
+        let settings = Settings::from_lookup(bindings::env).expect("settings");
+        let clock = Pace::fake(Pace::real().now() + ahead);
+        block_on(watch_once(&run, &clock, &settings, None, false)).expect("watch")
     }
 
     /// One Agent call: a new agent, its description and model recorded.
