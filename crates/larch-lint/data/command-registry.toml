@@ -6840,6 +6840,24 @@ clean_install_test = "clean-install-implement-epic-loop-answer"
 
 [[commands]]
 domain = "implement-epic"
+verb = "loop-grant"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9203
+migration_issue = 9203
+clean_install_test = "clean-install-implement-epic-loop-grant"
+
+[[commands]]
+domain = "implement-epic"
+verb = "loop-hold"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9203
+migration_issue = 9203
+clean_install_test = "clean-install-implement-epic-loop-hold"
+
+[[commands]]
+domain = "implement-epic"
 verb = "merge-target"
 machine_stdout = false
 owner = "rust"

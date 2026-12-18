@@ -988,6 +988,14 @@ pub fn conclude(
             (lines, handback.verdict.as_str().to_owned(), why, file)
         }
     };
+    // The loop's end with no next session ends its standing grants (#9203).
+    let goes_on = lines
+        .first()
+        .and_then(|line| line.split(['\t', ' ']).next())
+        .is_some_and(|word| word == "start" || word == "ask");
+    if !goes_on {
+        super::granting::end_at_loop_end(dir, &verdict)?;
+    }
     let row = &mut rows[at];
     row.verdict = verdict;
     row.why = why;

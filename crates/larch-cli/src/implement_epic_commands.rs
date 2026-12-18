@@ -20,6 +20,7 @@ mod deciding;
 mod finding;
 mod fixing;
 mod gating;
+mod granting;
 mod land_check;
 mod landing;
 mod ledger;
@@ -303,6 +304,16 @@ pub enum ImplementEpicCommand {
     /// Record the operator's answer to one question (section 19).
     #[command(name = "loop-answer")]
     LoopAnswer(LoopAnswerArgs),
+    /// Protocol 2: record the operator's standing grant (#9203): every lift
+    /// question about an agreed step's PR in the projects their words name
+    /// settles as a lift, for the loop under way. Prints `granted <g>
+    /// <projects>`.
+    #[command(name = "loop-grant")]
+    LoopGrant(LoopGrantArgs),
+    /// Protocol 2: end every open standing grant of the loop (#9203).
+    /// Prints `ended <g>` for each, or `ended none`.
+    #[command(name = "loop-hold")]
+    LoopHold(LoopHoldArgs),
     /// Move a protocol-1 epic to protocol 2, or answer one held head (#9141).
     Migrate(MigrateArgs),
     /// Merge conflicts that are only Markdown table rows, in a clone where a
@@ -1329,6 +1340,27 @@ pub struct LoopAnswerArgs {
     grant: Option<String>,
 }
 
+#[derive(Args)]
+pub struct LoopGrantArgs {
+    #[arg(long = "loop")]
+    dir: PathBuf,
+    /// The projects, comma-separated, each in its forge's path form.
+    #[arg(long)]
+    projects: String,
+    /// The operator's words, verbatim; they must name every project.
+    #[arg(long)]
+    words: String,
+}
+
+#[derive(Args)]
+pub struct LoopHoldArgs {
+    #[arg(long = "loop")]
+    dir: PathBuf,
+    /// The operator's words, verbatim.
+    #[arg(long)]
+    words: String,
+}
+
 /// A verb's result: its output lines and exit code.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct Outcome {
@@ -1438,6 +1470,8 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::LoopStart(args) => looping::start(&args),
         C::LoopEnd(args) => looping::end(&args),
         C::LoopAnswer(args) => looping::answer(&args),
+        C::LoopGrant(args) => granting::grant(&args),
+        C::LoopHold(args) => granting::hold(&args),
         C::Migrate(args) => migrating::migrate(&args),
         C::Rows(args) => rows::rows(&args),
         C::MergeTarget(args) => merge_target::merge_target_verb(&args),

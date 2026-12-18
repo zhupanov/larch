@@ -325,6 +325,14 @@ pub fn not_carried_suffix(carry: &Carry, file: &str) -> String {
     )
 }
 
+/// Whether a binding's `why` carries [`not_carried_suffix`]: the operator
+/// was asked again because a lift did not carry, so only their answer
+/// settles it (#9203).
+#[must_use]
+pub fn says_not_carried(why: &str) -> bool {
+    why.contains("; not carried from ")
+}
+
 /// A run's own bindings, `<run>/bound`: `<q>\t<PR>\t<head>` a line.
 pub const RUN_BOUND: &str = "bound";
 
@@ -341,16 +349,21 @@ pub fn run_binds(text: &str, reference: &str) -> bool {
         .any(|line| line.split('\t').next() == Some(reference))
 }
 
-/// A run's lifts, `<run>/lifts` (#9202): `<PR>\t<head>\t<q>` a line, one a
-/// PR. Only `waiting-settle --lift` writes it, and only this run reads it.
+/// A run's lifts, `<run>/lifts` (#9202): `<PR>\t<head>\t<q>` a line, one a PR.
+///
+/// A lift taken on the operator's standing grant adds `\t<g>` (#9203). Only
+/// `waiting-settle --lift` writes it, and only this run reads it.
 pub const LIFTS: &str = "lifts";
 
-/// One `lifts` row: the operator's answer to `question` lifted `pr` at `head`.
+/// One `lifts` row: the operator's answer to `question`, or their standing
+/// grant `grant`, lifted `pr` at `head`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Lift {
     pub pr: String,
     pub head: String,
     pub question: String,
+    /// The standing grant `g<k>` the lift was taken on; `None` for an answer.
+    pub grant: Option<String>,
 }
 
 /// Read a `lifts` file.
@@ -360,19 +373,34 @@ pub struct Lift {
 pub fn parse_lifts(text: &str) -> Result<Vec<Lift>, String> {
     text.lines()
         .filter(|line| !line.is_empty())
-        .map(|line| match line.split('\t').collect::<Vec<_>>()[..] {
-            [pr, head, question]
-                if !pr.is_empty()
-                    && super::timeline::is_full_sha(head)
-                    && super::waiting::question_number(question).is_some() =>
+        .map(|line| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            let (row, grant) = match cells[..] {
+                [pr, head, question] => ([pr, head, question], None),
+                [pr, head, question, grant] if super::grants::grant_number(grant).is_some() => {
+                    ([pr, head, question], Some(grant.to_owned()))
+                }
+                _ => {
+                    return Err(format!(
+                        "{LIFTS}: `{line}` is not `<PR>\t<head>\t<q>[\t<g>]`"
+                    ));
+                }
+            };
+            let [pr, head, question] = row;
+            if pr.is_empty()
+                || !super::timeline::is_full_sha(head)
+                || super::waiting::question_number(question).is_none()
             {
-                Ok(Lift {
-                    pr: pr.to_owned(),
-                    head: head.to_owned(),
-                    question: question.to_owned(),
-                })
+                return Err(format!(
+                    "{LIFTS}: `{line}` is not `<PR>\t<head>\t<q>[\t<g>]`"
+                ));
             }
-            _ => Err(format!("{LIFTS}: `{line}` is not `<PR>\t<head>\t<q>`")),
+            Ok(Lift {
+                pr: pr.to_owned(),
+                head: head.to_owned(),
+                question: question.to_owned(),
+                grant,
+            })
         })
         .collect()
 }
@@ -382,7 +410,11 @@ pub fn parse_lifts(text: &str) -> Result<Vec<Lift>, String> {
 pub fn render_lifts(rows: &[Lift]) -> String {
     let mut text = String::new();
     for row in rows {
-        let _ = writeln!(text, "{}\t{}\t{}", row.pr, row.head, row.question);
+        let _ = write!(text, "{}\t{}\t{}", row.pr, row.head, row.question);
+        if let Some(grant) = &row.grant {
+            let _ = write!(text, "\t{grant}");
+        }
+        text.push('\n');
     }
     text
 }
@@ -553,11 +585,17 @@ mod tests {
                 pr: "o/r#5".to_owned(),
                 head: b.clone(),
                 question: "q2".to_owned(),
+                grant: None,
             },
         );
         assert_eq!(render_lifts(&rows), format!("o/r#5\t{b}\tq2\n"));
         assert!(parse_lifts("o/r#5\tabc\tq1\n").is_err());
         assert!(parse_lifts(&format!("o/r#5\t{a}\tx\n")).is_err());
+        let granted = format!("o/r#5\t{a}\tq1\tg2\n");
+        let rows = parse_lifts(&granted).expect("granted lift");
+        assert_eq!(rows[0].grant.as_deref(), Some("g2"));
+        assert_eq!(render_lifts(&rows), granted);
+        assert!(parse_lifts(&format!("o/r#5\t{a}\tq1\tx\n")).is_err());
     }
 
     #[test]
