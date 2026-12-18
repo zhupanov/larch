@@ -1177,6 +1177,19 @@ authorization once more. It sends the agreed head as the merge's expected
 `sha` and changes no repository, protection, or ruleset setting. Its PR notes
 name only the authorization's kind and reference, never the operator's words.
 
+On GitLab, which has no per-MR bypass, the same protocol-2 lift (#9198)
+changes repository settings: it lifts the project's approval settings that the
+MR owes, and the MR's own rules, for one merge at the agreed head. It does so
+under the same lock and cap, within a window capped by
+`APPROVALS_LIFT_SECONDS` (30 by default). Before any write it records each
+setting's value, and each other MR whose auto-merge it pauses, in a state file
+outside every run directory. Every exit, including HUP, INT and TERM, writes
+back each setting that still holds the lifted value and sets the paused MRs
+again. A setting a person changed meanwhile is left as it is. A lift left
+unfinished keeps the lock, and every approval read of the project reports it
+until `approvals restore` puts it back. Its notes, like GitHub's, never carry
+the operator's words.
+
 The active Rust `ship pr` path reads repository state through `gix`,
 executes fetch, rebase, and push only through the closed Git CLI adapter, and
 pushes with an exact observed remote-tip lease. Its GitHub owner reconciles an

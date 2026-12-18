@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod gitlab_run_forge_tests {
+pub(super) mod gitlab_run_forge_tests {
     use super::super::*;
     use larch_core::gitlab::GitLabErrorKind;
 
@@ -724,7 +724,10 @@ mod gitlab_run_forge_tests {
 
     const SHA: &str = "feedfacefeedfacefeedfacefeedfacefeedface";
 
-    fn json_answer(status: u16, body: &Value) -> larch_test_support::HttpResponse {
+    pub(in super::super) fn json_answer(
+        status: u16,
+        body: &Value,
+    ) -> larch_test_support::HttpResponse {
         larch_test_support::HttpResponseBuilder::new(status)
             .header("content-type", "application/json")
             .expect("content type")
@@ -794,7 +797,7 @@ mod gitlab_run_forge_tests {
     }
 
     /// A client of the GitLab stub at `base`.
-    async fn stub_client(base: &str) -> GitLabClient {
+    pub(in super::super) async fn stub_client(base: &str) -> GitLabClient {
         use crate::gitlab::GlabCredentialSource;
         use larch_core::{
             ExternalProcessRunner,
@@ -1125,6 +1128,15 @@ mod gitlab_run_forge_tests {
     }
 
     async fn gitlab_requirement(case: ApprovalCase) -> (String, Vec<String>) {
+        watched_requirement(case, None).await
+    }
+
+    /// [`gitlab_requirement`], with a lift watch over `watch`'s state
+    /// directory.
+    async fn watched_requirement(
+        case: ApprovalCase,
+        watch: Option<LiftWatch>,
+    ) -> (String, Vec<String>) {
         let stub = larch_test_support::IssueServiceStub::start_with_handler(move |request| {
             approval_answer(&case, request)
         })
@@ -1133,6 +1145,9 @@ mod gitlab_run_forge_tests {
         let cancellation = crate::runtime::Cancellation::new();
         let mut forge =
             GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+        if let Some(watch) = watch {
+            forge = forge.with_lift_watch(watch);
+        }
         forge.read_poll = Duration::ZERO;
         let target = ApprovalTarget::Change {
             change: "g/p!12",
@@ -1149,6 +1164,52 @@ mod gitlab_run_forge_tests {
             line,
             requests.into_iter().map(|request| request.path).collect(),
         )
+    }
+
+    #[tokio::test]
+    async fn a_read_during_a_live_lift_puts_back_the_recorded_settings() {
+        use larch_core::implement_epic::lift::{
+            LiftPlace, LiftState, RecordedSetting, disk, lock_line, state_path,
+        };
+        use serde_json::json;
+        // GitLab answers rule r lifted to 0, and no approval left.
+        let lifted = json!([{"name": "r", "rule_type": "regular", "approvals_required": 0}]);
+        let mut case = approval_case("main", lifted);
+        case.approvals_left = 0;
+        case.status = ("mergeable", "mergeable");
+        let (line, _) = gitlab_requirement(case.clone()).await;
+        assert_eq!(line, "none", "the live, lifted values owe nothing");
+        let dir = tempfile::tempdir().expect("dir");
+        let pid = std::process::id();
+        let path = state_path(dir.path(), "127.0.0.1", 42, "20270115T080000Z", pid);
+        let mut state = LiftState::new("127.0.0.1".into(), 42, 9, APPROVAL_HEAD.into(), pid);
+        state.settings.push(RecordedSetting {
+            name: "rule r".into(),
+            original: "2".into(),
+            lifted: "0".into(),
+            rest: String::new(),
+            mr_rule: false,
+            outcome: None,
+        });
+        disk::write_state(&path, &state).expect("state");
+        let lock = LiftPlace {
+            host: "127.0.0.1".to_owned(),
+            project_id: 42,
+        }
+        .lock(dir.path());
+        std::fs::write(&lock, lock_line(pid, &path.display().to_string())).expect("lock");
+        let watch = |alive: fn(u32) -> bool| LiftWatch {
+            dir: dir.path().to_path_buf(),
+            alive,
+        };
+        let (line, _) =
+            watched_requirement(case.clone(), Some(watch(|pid| pid == std::process::id()))).await;
+        assert_eq!(line, "lift rule r (2)");
+        let (line, _) = watched_requirement(case, Some(watch(|_| false))).await;
+        assert_eq!(
+            line,
+            format!("kept left lifted by an earlier run: {}", path.display())
+        );
     }
 
     #[tokio::test]

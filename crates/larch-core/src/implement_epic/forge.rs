@@ -490,6 +490,9 @@ pub enum Kept {
     },
     /// A read that failed its tries, or answered nothing usable.
     Unreadable(String),
+    /// A GitLab approval lift's state file not marked restored that no live
+    /// lift holds (#9198): its path.
+    LeftLifted(String),
 }
 
 impl fmt::Display for Kept {
@@ -532,6 +535,7 @@ impl fmt::Display for Kept {
                 write!(formatter, "required check {name} {state}")
             }
             Self::Unreadable(which) => write!(formatter, "unreadable: {which}"),
+            Self::LeftLifted(file) => write!(formatter, "left lifted by an earlier run: {file}"),
         }
     }
 }
@@ -585,6 +589,87 @@ impl fmt::Display for Requirement {
             Self::Kept(why) => write!(formatter, "kept {why}"),
         }
     }
+}
+
+/// One GitLab approval setting a lift may change (#9198), read whole.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovalSetting {
+    /// As the notes and report lines name it, and as a `lift` item names
+    /// it: `rule <name>`, `code owners on <branch>`, `approvals before
+    /// merge`, `MR rule <name>`.
+    pub name: String,
+    /// The one field a lift writes: approvals required, or whether code
+    /// owners must approve (`true`, `false`).
+    pub value: String,
+    /// The value that lifts it: `0` or `false`.
+    pub lifted: String,
+    /// The setting's other fields, read whole, so a restore sees what a
+    /// person changed meanwhile (`differs`).
+    pub rest: String,
+    /// The protected branches it covers; empty covers every branch.
+    pub branches: Vec<String>,
+    /// One of the MR's own rules, read only with the MR.
+    pub mr_rule: bool,
+    /// An MR rule the MR has already satisfied: never written.
+    pub satisfied: bool,
+}
+
+/// One GitLab MR of a project, with its auto-merge (#9198).
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors GitLab's merge request flags"
+)]
+pub struct AutoMerge {
+    pub iid: u64,
+    pub state: ChangeState,
+    /// Its target branch.
+    pub target: String,
+    pub head: String,
+    /// Whether auto-merge is set (`merge_when_pipeline_succeeds`).
+    pub set: bool,
+    /// Who set it.
+    pub merge_user: String,
+    /// GitLab's `merge_after` strategy, as GitLab spells it.
+    pub strategy: String,
+    pub squash: bool,
+    pub should_remove_source_branch: bool,
+    pub force_remove_source_branch: bool,
+}
+
+/// The GitLab-only primitives behind an approval lift (#9198).
+///
+/// A refused call's [`FailureKind`] is [`FailureKind::Denied`] for a 401 or 403 and
+/// [`FailureKind::Rejected`] for a 405 or 406; any other kind is an unclear
+/// answer.
+pub trait ApprovalLift: Send + Sync {
+    /// The host and GitLab's numeric id of the change's project.
+    fn project_key<'a>(&'a self, change: &'a str) -> RunFuture<'a, (String, u64)>;
+    /// Every approval setting of the change's project, and the change's own
+    /// rules, each read whole.
+    fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>>;
+    /// Write one setting's field, sending that one field.
+    fn write_approval<'a>(
+        &'a self,
+        change: &'a str,
+        name: &'a str,
+        value: &'a str,
+    ) -> RunFuture<'a, ()>;
+    /// The project's open MRs set to auto-merge, the change itself left out.
+    fn auto_merging<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<AutoMerge>>;
+    /// One MR of the change's project, by iid.
+    fn read_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, AutoMerge>;
+    fn cancel_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()>;
+    /// Set auto-merge again as the run's account, at the recorded head with
+    /// the recorded options; GitLab merges an MR that is already due.
+    fn set_auto_merge<'a>(&'a self, change: &'a str, paused: &'a AutoMerge) -> RunFuture<'a, ()>;
+    /// Save an MR's own title unchanged, which posts no note, so GitLab
+    /// computes its merge status again.
+    fn save_title<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()>;
+    /// The iids of the project's MRs merged from `from` to `to`, Unix
+    /// seconds, the change itself left out.
+    fn merged_between<'a>(&'a self, change: &'a str, from: u64, to: u64)
+    -> RunFuture<'a, Vec<u64>>;
 }
 
 /// What authorizes a lift (#9198, #9199), as its first note names it.

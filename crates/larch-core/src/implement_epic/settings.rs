@@ -3,7 +3,7 @@
 //! the default, and a malformed value is refused rather than guessed.
 
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
-pub const SETTINGS: [(&str, &str); 24] = [
+pub const SETTINGS: [(&str, &str); 25] = [
     ("AGENTS", "12"),
     ("TRIPWIRE", "20"),
     ("TRIPWIRE_STEPS", "3"),
@@ -31,6 +31,7 @@ pub const SETTINGS: [(&str, &str); 24] = [
         "${XDG_STATE_HOME:-$HOME/.local/state}/larch-implement-epic-approvals",
     ),
     ("APPROVALS_LIFTS", "3"),
+    ("APPROVALS_LIFT_SECONDS", "30"),
 ];
 
 /// The environment prefix of every setting.
@@ -463,7 +464,7 @@ mod tests {
     #[test]
     fn defaults_hold_without_settings() {
         assert_eq!(Settings::from_lookup(lookup(&[])), Ok(Settings::default()));
-        assert_eq!(SETTINGS.len(), 24);
+        assert_eq!(SETTINGS.len(), 25);
     }
 
     #[test]

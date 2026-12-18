@@ -63,6 +63,7 @@ Each setting is read from `LARCH_IMPLEMENT_EPIC_<NAME>`; unset keeps the default
 | `GRACE_SECONDS` | 2 | seconds between a timed-out probe's or reviewer call's TERM and its KILL; a fraction is allowed |
 | `APPROVALS_STATE` | `${XDG_STATE_HOME:-$HOME/.local/state}/larch-implement-epic-approvals` | protocol 2: where lifts keep the approvals lock and each PR's lift count; an absolute path. It is outside every run directory and `TMPDIR`, so it outlives a run and a reboot |
 | `APPROVALS_LIFTS` | 3 | protocol 2: lifts allowed per PR, counted across runs; a whole number above 0 |
+| `APPROVALS_LIFT_SECONDS` | 30 | protocol 2, GitLab: the lift window's cap, in seconds; every wait in the window is cut to what is left of it; a whole number above 0 |
 
 Fixed limits: owner deadline at least 10 minutes, 30 with a CI wait; local command timeout 170 s through the Bash `timeout` parameter; CI wait 30 s poll, 7200 s limit, 2 infrastructure retries per job, 60 s no-CI probe; a slow job is more than 2 times and 120 s over the base branch's same-named job; landing 5 tries, lock poll 10 s, lock note every 300 s; an epic's write lock (protocol 2) waited for at most 300 s at a 1 s poll, and a changed body read at most 5 times; post-merge wait 3600 s; under protocol 2, 3 review rounds a step and 2 check rounds a finding ([Caps and the end path](#caps-and-the-end-path)); continuation at most 60 lines; a comment continues past 65,000 characters.
 
@@ -1195,6 +1196,46 @@ merge_lifting_approval(pr, head, authorization, still_authorized, merge) -> Lift
 - **Report lines,** tab-separated: `bypassed <what> <PR URL>`, printed only when the PR merged, `<what>` the requirement's `lift` items; or `lifted none <why>`. `land` prints the first as `approvals`, a tab, and the report line. Recording a landing (`land-record`, or an owner's hand-back with its `approvals:` lines) appends `approvals bypassed <what>` to the step's note, with `|` in `<what>` written as `/`, after any note text and a semicolon, so the epic's table says the PR merged past its review rules. A note that already ends with that line is kept as it is. GitHub has no `paused`, `restored`, `left lifted` or `auto-merge unresolved` line.
 - **The right a token needs.** A run whose token lacks the bypass right never lifts: its PRs that owe an approval stay `review-required` and go on the waiting list. The token needs either repository admin with "Do not allow bypassing the above settings" (`enforce_admins`) off, or a place in the branch protection's bypass list; and each ruleset that applies to the base branch must list the run's account among its bypass actors, `always` or for pull requests only. A required merge queue is someone's deliberate gate, and an admin merge would jump it, so a queue lifts nothing.
 - **One machine.** The lock and the counts live on the machine that lifts. The rule is one writer machine per epic, as [One writer machine per epic](#one-writer-machine-per-epic) says.
+
+## Lifting an approval on GitLab
+
+GitLab has no way to merge one MR past its approval rules except an administrator's override. So under protocol 2, larch merges an MR that owes only an approval by lifting the project's approval settings for that one merge (#9198). It merges the MR at its agreed head within a short window, then restores every setting. This is the GitLab binding of the forge's `merge_lifting_approval`, the same call as on GitHub, with the same `merge`: the landing's own merge choice. Its caller calls it only after `land --check` said `approval` for that MR at that head. Under protocol 1 nothing lifts, and an owed approval stays `review-required`.
+
+The lift uses `APPROVALS_STATE` and `APPROVALS_LIFTS` as GitHub's does, and `APPROVALS_LIFT_SECONDS`, GitLab's alone, caps its window ([Configuration](#configuration)). The state directory is outside every run directory and outside `TMPDIR`, so a killed run's state outlives the run and a reboot.
+
+- **Checks first.** The MR must be open, ready, at the agreed head, and its live requirement must be `lift`. Otherwise nothing is lifted (`lifted none <why>`), and the landing's merge is sent as it is; its answer is the lift's.
+- **The lock, the count and the state file.** The lift takes the project's approvals lock and counts in the per-MR count file that GitHub's lift uses ([Lifting an approval on GitHub](#lifting-an-approval-on-github)), the host being the origin's host with no port. The lock's line is `<pid> <state file>`. Right after the lock is taken, before anything is written, paused or noted, the MR's lifts are read: with `APPROVALS_LIFTS` already used it lifts nothing (`lifted none the lifts-per-PR cap (<n>) is used`), with no note and no `restored` line. Under the lock, an earlier state file left unrestored lifts nothing. The state file `<host>_<project id>.<UTC time>.<pid>.json` is written before any change. Then `still_authorized` is asked, and a no lifts nothing.
+- **Pausing auto-merge.** Every other open MR set to auto-merge into a branch the lifted settings cover is paused, its options recorded first, and gets a note. A rule with no protected branches covers every branch. A cancel refused with 401 or 403 stops the pause, and that MR is never set again. An MR GitLab reads as `locked`, a merge under way, shows no state: its record is kept, and a restore reports it `auto-merge unresolved`.
+- **The lift.** The settings are read again whole, and the first note is posted. One of the MR's lifts is counted, a line appended to its count file, just before the first settings write. Each setting is lifted by its one field and read back whole. A refused write, or a read-back that differs, stops the lift and restores. The MR's own rules are lifted with the rest. A rule the MR already satisfied is never written.
+- **The window.** It opens at the first settings write, and every wait in it is cut to what is left of `APPROVALS_LIFT_SECONDS`. larch saves the MR's title unchanged so GitLab computes its cached merge status again, then waits for the MR to stop owing an approval. Before the merge, it pauses any MR set to auto-merge meanwhile and reads the MR again; then, just before the merge call, it checks the deadline and the signals again.
+- **Restore on every exit.** Success, failure, refusal, HUP, INT and TERM all restore. A setting that still has the lifted value is written back and read back whole. One a person changed meanwhile, or a rule deleted, is left (`changed, left`). The MR's own rules on a merged MR are left as lifted (`merged, left`). Once every setting reads back, each paused MR's title is saved and its auto-merge set again at its recorded head. Then the state file is marked restored, the lock released, and the second note posted. A restore that leaves anything lifted keeps the lock and posts no second note; the `approvals restore` that finishes it posts that note, naming the MRs paused.
+- **A read during a live lift.** While a live process holds a project's lock, `approvals read` and `land --check` for that project put back the values its state file recorded in place of the live, lifted ones. An MR rule recorded there counts only in a read of the lock holder's MR. GitLab's `approvals_left` reads 0 while the settings are lifted, so a read that a put-back value applies to counts the approval as owed: it answers `lift <items>`, as for an unapproved MR, never `none`. That holds only while the window lasts. A state file left unrestored makes every read of the project `kept left lifted by an earlier run: <state file>` until a restore succeeds.
+- **One machine.** The lock and the state live on the machine that lifts. Two machines lifting in one project are not serialized, so an epic has one writer machine.
+
+The report lines are tab-separated, each tab written `\t` here:
+
+```text
+paused\t!<iid>,...
+restored\t<what>\t<seconds lifted>
+lifted none\t<why>
+merged in the window\t!<iid>,...
+auto-merge not set again\t!<iid>: <why>
+changed, left\t<setting>
+merged, left\t<setting>
+differs\t<setting>
+left lifted\t<setting>\t<value>\t<call that restores it>
+auto-merge unresolved\t!<iid>: <why>
+```
+
+`left lifted` and `auto-merge unresolved` mean the restore did not finish: the state file and the lock are kept. `differs` means a setting was restored but its other fields changed meanwhile.
+
+Every note says only what the operator may show anyone who can read the project. The first note starts with `<!-- larch:approval-lift <kind> <ref> <PR> <head> -->` and ``larch merges this PR without its approval, at `<head>`, authorized by <text>.``, where `<kind>` is `section`, `answer` or `grant`. It then names each setting and the value it is lifted to, and never carries the operator's own words. The second note says how long the settings were lifted, what was left lifted on the merged MR, which MRs were paused, and which merged in the window.
+
+```text
+larch implement-epic approvals restore [--state <file>]...
+```
+
+`approvals restore` puts back what a killed or failed lift left: the files given, or every state file in the state directory not marked restored. It does what a lift's restore does, the second note included. Run it from a clone on the lift's GitLab host. It prints one line a file, `<word> <state file> [<detail>]`, where `<word>` is `under way` (a live window, skipped), `restored`, `already restored`, `changed, left`, or `left`. A file that can't be read, was lifted on another host, or that the restore refuses is `left` with why, and the next file is restored all the same. Then it prints its `merged, left`, `auto-merge not set again` and `merged in the window` lines. It exits 3 when any file is `left`, otherwise 0.
 
 ## Decisions on the open questions
 

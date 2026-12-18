@@ -29,16 +29,23 @@ use larch_core::implement_epic::{
         RebaseWait, RepoSettings, Requirement, Resolution, RunForge, RunFuture, SourceClone,
         SquashPolicy, StartResult, UpdateResult,
     },
+    forge::{ApprovalLift, ApprovalSetting, AutoMerge, Review, ReviewKind},
     identity::{Comparison, REBUILD_ARGUMENTS, REBUILD_ENVIRONMENT, rebuilt_patch},
     landing::Change,
-    lift::{self, LiftPlace},
+    lift::{
+        self, LiftPlace,
+        binding::{self, LiftClock, LiftRun, Pause},
+    },
     ops::ChildStatus,
     settings::MergeMethod,
     table::project_of,
 };
 use larch_core::{DONE_PREFIX, IMPLEMENTING_PREFIX};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 /// One fake issue or epic.
 #[derive(Clone, Debug, Default)]
@@ -162,6 +169,68 @@ pub enum FakeApprovalBranch {
     GitHub(GitHubBranch),
 }
 
+/// A GitLab project's approval settings and auto-merging MRs, for the
+/// approval lift (#9198).
+///
+/// With one set for its project, a change's merge
+/// honours its cached `owed` status, which only a title save computes
+/// again.
+#[derive(Clone, Debug, Default)]
+pub struct FakeLiftProject {
+    pub host: String,
+    pub id: u64,
+    /// The project's settings; an MR's own rules are in `mr_rules`.
+    pub settings: Vec<ApprovalSetting>,
+    /// Each MR's own rules, by change.
+    pub mr_rules: BTreeMap<String, Vec<ApprovalSetting>>,
+    /// Each other MR's auto-merge, by iid; its state is the change's when
+    /// the change is listed.
+    pub auto_merge: BTreeMap<u64, AutoMerge>,
+    /// A cancel's scripted answer by iid: whether GitLab applied it, and the
+    /// failure it answered.
+    pub cancel_answers: BTreeMap<u64, (bool, Failure)>,
+    /// When other MRs merged, Unix seconds, by iid.
+    pub merged_at: BTreeMap<u64, u64>,
+}
+
+/// What the fake GitLab's lift runs with (#9198): its pid, which pids
+/// live, its clock, and whether HUP, INT or TERM arrived.
+#[derive(Clone, Debug)]
+pub struct FakeLiftEnv {
+    pub pid: u32,
+    pub alive: fn(u32) -> bool,
+    /// Unix seconds now; a pause adds to it.
+    pub clock: Arc<AtomicU64>,
+    /// Set to stand for a stop signal.
+    pub signalled: Arc<AtomicBool>,
+}
+
+impl Default for FakeLiftEnv {
+    fn default() -> Self {
+        Self {
+            pid: std::process::id(),
+            alive: lift::alive,
+            clock: Arc::new(AtomicU64::new(1_800_000_000)),
+            signalled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+/// A clock that moves only when it pauses, for a lift.
+#[derive(Clone, Debug)]
+pub struct FakeLiftClock(pub Arc<AtomicU64>);
+
+impl LiftClock for FakeLiftClock {
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn pause(&self, seconds: u64) -> Pause<'_> {
+        self.0.fetch_add(seconds, Ordering::SeqCst);
+        Box::pin(std::future::ready(()))
+    }
+}
+
 /// A change's own approval facts (#9197). Its state, head, merge status
 /// and queue come from the change, the owed approval from
 /// `owed`, and GitHub's checks from `checks`, whatever is set here.
@@ -278,6 +347,10 @@ pub struct FakeState {
     /// before its checks and with the state unlocked: another process acting
     /// while the call is under way.
     pub before: BTreeMap<String, CallHook>,
+    /// GitLab projects' approval lift facts, by project (#9198).
+    pub lift_projects: BTreeMap<String, FakeLiftProject>,
+    /// What the fake GitLab's lift runs with.
+    pub lift_env: FakeLiftEnv,
 }
 
 /// A hook [`FakeState::before`] runs once.
@@ -799,6 +872,12 @@ impl FakeRunForge {
             ));
         }
         let mut state = self.state();
+        if Self::cached_owed(&state, change) {
+            return Ok(MergeResult::ReviewRequired(Review::new(
+                ReviewKind::Approval,
+                "not_approved",
+            )));
+        }
         let policy = Self::policy(&state, change);
         let scripted = state.merges.get_mut(change).and_then(VecDeque::pop_front);
         let allowed = state
@@ -845,6 +924,70 @@ impl FakeRunForge {
             squash_commit: squashed.then(|| commit.clone()),
             commit,
         })
+    }
+
+    /// Whether a change in a lift project owes an approval by its cached
+    /// status.
+    fn cached_owed(state: &FakeState, change: &str) -> bool {
+        state
+            .changes
+            .get(change)
+            .is_some_and(|item| state.lift_projects.contains_key(&item.project))
+            && state.owed.get(change).copied().unwrap_or(false)
+    }
+
+    fn lift_project<'s>(
+        state: &'s mut FakeState,
+        change: &str,
+    ) -> Result<&'s mut FakeLiftProject, Failure> {
+        let project = change
+            .rsplit_once('!')
+            .map_or(change, |(project, _)| project)
+            .to_owned();
+        state
+            .lift_projects
+            .get_mut(&project)
+            .ok_or_else(|| not_found(&project))
+    }
+
+    /// An MR of a lift project, its state read from the change when listed.
+    fn auto_merge_view(state: &FakeState, change: &str, iid: u64) -> Option<AutoMerge> {
+        let project = change
+            .rsplit_once('!')
+            .map_or(change, |(project, _)| project);
+        let mut view = state
+            .lift_projects
+            .get(project)?
+            .auto_merge
+            .get(&iid)?
+            .clone();
+        if let Some(item) = state.changes.get(&format!("{project}!{iid}")) {
+            view.state = item.state;
+            view.head.clone_from(&item.head);
+        }
+        Some(view)
+    }
+
+    /// Whether a change still owes an approval by the live settings: what
+    /// a title save makes GitLab compute again.
+    fn live_owed(state: &FakeState, change: &str) -> bool {
+        let Some(item) = state.changes.get(change) else {
+            return false;
+        };
+        let Some(project) = state.lift_projects.get(&item.project) else {
+            return false;
+        };
+        let covering = project.settings.iter().filter(|setting| {
+            setting.branches.is_empty()
+                || setting
+                    .branches
+                    .iter()
+                    .any(|pattern| approvals::branch_matches(pattern, &item.base))
+        });
+        let own = project.mr_rules.get(change).into_iter().flatten();
+        covering
+            .chain(own.filter(|setting| !setting.satisfied))
+            .any(|setting| setting.value != setting.lifted)
     }
 
     /// Make pipeline `id` the merge request's head pipeline.
@@ -1793,14 +1936,28 @@ impl RunForge for FakeRunForge {
     }
 
     /// GitHub's admin merge as the binding makes it ([`lift::admin_merge`]),
-    /// on the host `forge.test`; GitLab's lift is not in this version, so it
-    /// lifts nothing. Every call is logged as `lift <change>`.
+    /// on the host `forge.test`; GitLab's lift as its binding makes it
+    /// ([`binding::merge_lifting_approval`]), with
+    /// [`FakeState::lift_env`]. Every call is logged as `lift <change>`.
     fn merge_lifting_approval<'a>(&'a self, request: LiftRequest<'a>) -> RunFuture<'a, LiftReport> {
         self.log(format!("lift {}", request.change));
         if self.kind == ForgeKind::GitLab {
-            return boxed(Ok(LiftReport::none(
-                "GitLab's approval lift is not in this larch version",
-            )));
+            return Box::pin(async move {
+                self.check("merge_lifting_approval")?;
+                let env = self.state().lift_env.clone();
+                let clock = FakeLiftClock(Arc::clone(&env.clock));
+                let signalled = || env.signalled.load(Ordering::SeqCst);
+                let run = LiftRun {
+                    forge: self,
+                    lift: self,
+                    settings: request.settings,
+                    pid: env.pid,
+                    alive: &env.alive,
+                    clock: &clock,
+                    signalled: &signalled,
+                };
+                binding::merge_lifting_approval(&run, &request).await
+            });
         }
         Box::pin(async move {
             self.check("merge_lifting_approval")?;
@@ -1965,6 +2122,166 @@ impl RunForge for FakeRunForge {
     fn change_size<'a>(&'a self, change: &'a str) -> RunFuture<'a, Option<ChangeSize>> {
         let state = self.state();
         boxed(Ok(state.changes.get(change).and_then(|item| item.size)))
+    }
+}
+
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "each call holds the state for its whole read or write"
+)]
+impl ApprovalLift for FakeRunForge {
+    fn project_key<'a>(&'a self, change: &'a str) -> RunFuture<'a, (String, u64)> {
+        boxed(self.check("project_key").and_then(|()| {
+            let mut state = self.state();
+            let project = Self::lift_project(&mut state, change)?;
+            Ok((project.host.clone(), project.id))
+        }))
+    }
+
+    fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>> {
+        boxed(self.check("approval_settings").and_then(|()| {
+            let mut state = self.state();
+            let project = Self::lift_project(&mut state, change)?;
+            let mut settings = project.settings.clone();
+            settings.extend(project.mr_rules.get(change).cloned().unwrap_or_default());
+            Ok(settings)
+        }))
+    }
+
+    fn write_approval<'a>(
+        &'a self,
+        change: &'a str,
+        name: &'a str,
+        value: &'a str,
+    ) -> RunFuture<'a, ()> {
+        boxed(self.check("write_approval").and_then(|()| {
+            let mut state = self.state();
+            let merged = state
+                .changes
+                .get(change)
+                .is_some_and(|item| item.state == ChangeState::Merged);
+            let project = Self::lift_project(&mut state, change)?;
+            let own = project.mr_rules.entry(change.to_owned()).or_default();
+            let setting = project
+                .settings
+                .iter_mut()
+                .chain(own.iter_mut())
+                .find(|setting| setting.name == name)
+                .ok_or_else(|| not_found(name))?;
+            if setting.mr_rule && merged {
+                return Err(Failure::new(
+                    FailureKind::Rejected,
+                    "a merged MR's rules can't be changed",
+                ));
+            }
+            value.clone_into(&mut setting.value);
+            state.calls.push(format!("write approval {name} {value}"));
+            Ok(())
+        }))
+    }
+
+    fn auto_merging<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<AutoMerge>> {
+        boxed(self.check("auto_merging").and_then(|()| {
+            let mut state = self.state();
+            #[expect(
+                clippy::needless_collect,
+                reason = "the ids are taken before the state is read again"
+            )]
+            let iids: Vec<u64> = Self::lift_project(&mut state, change)?
+                .auto_merge
+                .keys()
+                .copied()
+                .collect();
+            Ok(iids
+                .into_iter()
+                .filter_map(|iid| Self::auto_merge_view(&state, change, iid))
+                .filter(|mr| {
+                    mr.set
+                        && mr.state == ChangeState::Open
+                        && !change.ends_with(&format!("!{}", mr.iid))
+                })
+                .collect())
+        }))
+    }
+
+    fn read_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, AutoMerge> {
+        boxed(self.check("read_auto_merge").and_then(|()| {
+            Self::auto_merge_view(&self.state(), change, iid)
+                .ok_or_else(|| not_found(&format!("!{iid}")))
+        }))
+    }
+
+    fn cancel_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()> {
+        boxed(self.check("cancel_auto_merge").and_then(|()| {
+            let mut state = self.state();
+            let project = Self::lift_project(&mut state, change)?;
+            let answer = project.cancel_answers.remove(&iid);
+            let applied = answer.as_ref().is_none_or(|(applied, _)| *applied);
+            if applied && let Some(mr) = project.auto_merge.get_mut(&iid) {
+                mr.set = false;
+            }
+            if applied {
+                state.calls.push(format!("cancel auto-merge !{iid}"));
+            }
+            answer.map_or(Ok(()), |(_, failure)| Err(failure))
+        }))
+    }
+
+    fn set_auto_merge<'a>(&'a self, change: &'a str, paused: &'a AutoMerge) -> RunFuture<'a, ()> {
+        boxed(self.check("set_auto_merge").and_then(|()| {
+            let mut state = self.state();
+            let project = Self::lift_project(&mut state, change)?;
+            let mr = project
+                .auto_merge
+                .get_mut(&paused.iid)
+                .ok_or_else(|| not_found(&format!("!{}", paused.iid)))?;
+            mr.set = true;
+            mr.strategy.clone_from(&paused.strategy);
+            mr.squash = paused.squash;
+            mr.should_remove_source_branch = paused.should_remove_source_branch;
+            mr.force_remove_source_branch = paused.force_remove_source_branch;
+            "run-bot".clone_into(&mut mr.merge_user);
+            state.calls.push(format!(
+                "set auto-merge !{} {} {} squash={} remove={} force={}",
+                paused.iid,
+                paused.head,
+                paused.strategy,
+                paused.squash,
+                paused.should_remove_source_branch,
+                paused.force_remove_source_branch
+            ));
+            Ok(())
+        }))
+    }
+
+    fn save_title<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()> {
+        boxed(self.check("save_title").map(|()| {
+            let mut state = self.state();
+            let project = change
+                .rsplit_once('!')
+                .map_or(change, |(project, _)| project);
+            let target = format!("{project}!{iid}");
+            let owed = Self::live_owed(&state, &target);
+            state.owed.insert(target, owed);
+            state.calls.push(format!("save title !{iid}"));
+        }))
+    }
+
+    fn merged_between<'a>(
+        &'a self,
+        change: &'a str,
+        from: u64,
+        to: u64,
+    ) -> RunFuture<'a, Vec<u64>> {
+        boxed(self.check("merged_between").and_then(|()| {
+            let mut state = self.state();
+            Ok(Self::lift_project(&mut state, change)?
+                .merged_at
+                .iter()
+                .filter(|(_, at)| (from..=to).contains(*at))
+                .map(|(iid, _)| *iid)
+                .collect())
+        }))
     }
 }
 
