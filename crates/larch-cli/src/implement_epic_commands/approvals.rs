@@ -120,7 +120,8 @@ pub fn lift_section(args: &LiftSectionArgs) -> Verb {
 /// newline, or empty for `none`.
 ///
 /// # Errors
-/// Names the read that failed.
+/// Names the read that failed, or a GitLab lift of `project` left
+/// unrestored.
 pub async fn lift_text(forge: &dyn RunForge, project: &str) -> Result<String, String> {
     let kind = forge.kind();
     let settings = forge
@@ -144,6 +145,14 @@ pub async fn lift_text(forge: &dyn RunForge, project: &str) -> Result<String, St
         .approval_requirement(target)
         .await
         .map_err(|_| format!("can't read {project}'s approval requirement"))?;
+    // A GitLab lift left unrestored is a passing machine state, not the
+    // project's policy, and its state file is a local path: it fails the
+    // read rather than becoming a `kept` note in an issue body.
+    if matches!(requirement, Requirement::Kept(Kept::LeftLifted(_))) {
+        return Err(format!(
+            "a GitLab approval lift of {project} was left unrestored: run `larch implement-epic approvals restore` first"
+        ));
+    }
     Ok(text_for(kind, &settings.default_branch, &requirement))
 }
 

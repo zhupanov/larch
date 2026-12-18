@@ -1,6 +1,7 @@
 //! `lift-section` (#9201) on both fake forges: nothing for `none`, the
 //! one-line note for `kept`, the section with each forge's sentence for
-//! `lift`, and exit 1 with nothing printed when a read fails. Also
+//! `lift`, and exit 1 with nothing printed when a read fails or a GitLab
+//! lift was left unrestored. Also
 //! `found`'s copy of the section under protocol 2, and none under protocol 1
 //! or on a comment.
 #[cfg(test)]
@@ -145,6 +146,34 @@ mod lift_section_tests {
             let refused = read("nobody/missing").expect_err("refused");
             assert!(refused.contains("can't read nobody/missing"), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_gitlab_lift_left_unrestored_exits_one_and_names_no_path() {
+        use larch_core::implement_epic::lift::{LiftState, disk, live::LiftWatch, state_path};
+        let (world, lib) = world(ForgeKind::GitLab, 1);
+        let dir = world.scratch().join("lift-state");
+        std::fs::create_dir_all(&dir).expect("state dir");
+        world.forge.state().project_ids.insert(lib.to_owned(), 42);
+        let path = state_path(&dir, "forge.test", 42, "20270115T080000Z", 7);
+        let state = LiftState::new("forge.test".into(), 42, 9, "a".repeat(40), 7);
+        disk::write_state(&path, &state).expect("state");
+        world.forge.state().lift_watch = Some(LiftWatch {
+            dir,
+            alive: |_| false,
+        });
+        let refused = read(lib).expect_err("refused");
+        assert!(refused.contains("left unrestored"), "{refused}");
+        assert!(refused.contains("approvals restore"), "{refused}");
+        let path = path.display().to_string();
+        assert!(!refused.contains(&path), "{refused}");
+        let n = names(ForgeKind::GitLab);
+        let (body, note) = block_on(lift_body(&*world.forge, n.epic, "s1", lib, "Found.\n"));
+        assert_eq!(body, "Found.\n");
+        assert!(
+            note.is_some_and(|line| line.contains("left unrestored") && !line.contains(&path)),
+            "found files as given"
+        );
     }
 
     /// The world of `world(kind, required)` run under `protocol`, with a
