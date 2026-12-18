@@ -284,7 +284,7 @@ mod scripted_driver_tests {
                 "loop-start",
                 looped.start_limited(&looped.scratch(), None, &[], None, Some("3")),
             ) {
-                Act::Stop(why) => assert_eq!(why, "refused --limit needs protocol 2"),
+                Act::Stop(why) => assert_eq!(why, "--limit needs protocol 2"),
                 Act::Go(printed) => panic!("loop-start ran: {printed:?}"),
                 Act::Relay(why) => panic!("a refused loop-start went on: {why}"),
             }
