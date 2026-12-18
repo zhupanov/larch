@@ -7,7 +7,7 @@
 use super::{
     super::names,
     harness::{Harness, input},
-    play::{Owner, Session},
+    play::{Counts, Owner, Session},
     served::serve,
 };
 use larch_core::implement_epic::{
@@ -50,7 +50,7 @@ pub fn plan_to_done(kind: ForgeKind) -> Harness {
     };
     let head = owner.implement(&issue);
     let reviewers = owner.first_review_clean(&head);
-    owner.land(&head, &reviewers);
+    owner.land(&head, &Counts::clean(reviewers));
 
     // The hand-back recorded; `close s1` once its PR merged; `done`.
     let recorded = session.record_handback("s1");

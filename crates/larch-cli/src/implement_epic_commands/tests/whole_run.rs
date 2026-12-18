@@ -19,6 +19,8 @@ mod play;
 #[cfg(test)]
 mod review_calls;
 #[cfg(test)]
+mod rounds;
+#[cfg(test)]
 mod scenario_a;
 #[cfg(test)]
 mod scenario_b;

@@ -1,13 +1,15 @@
 //! Scenario b, review paths (#9210 rule 5b), on both fake forges: one step
 //! whose Cursor fails both attempts, so Codex reviews alone; one whose Codex
-//! and Cursor both fail, so Opus stands in; and one whose pipeline is red
-//! before its review, a round of its own. Each failed CLI is an anomaly by
-//! the outage rule, and the run goes on to `done`.
+//! and Cursor both fail, so Opus stands in; one whose pipeline is red before
+//! its review, a round of its own; and one through every review round
+//! (`rounds.rs`). Each failed CLI is an anomaly by the outage rule, and the
+//! run goes on to `done`.
 use super::{
     super::{check, names},
     harness::Harness,
     panel::Call,
-    play::{Owner, Session},
+    play::{Counts, Owner, Session},
+    rounds::every_round,
     scenario_a::{Acts, Review, clean},
     served::{commit, open_pr, project_of, push, serve},
 };
@@ -19,14 +21,14 @@ use larch_core::implement_epic::{
 use std::{collections::BTreeMap, fs, path::Path};
 
 /// Cursor fails both attempts: Codex reviews alone.
-fn cursor_out(owner: &Owner, issue: &str) -> (String, String) {
+fn cursor_out(owner: &Owner, issue: &str) -> (String, Counts) {
     let panel = &owner.session.harness.panel;
     panel.script("cursor", &[Call::Fail, Call::Fail]);
     clean(owner, issue)
 }
 
 /// Codex and Cursor both fail both attempts: Opus stands in.
-fn both_out(owner: &Owner, issue: &str) -> (String, String) {
+fn both_out(owner: &Owner, issue: &str) -> (String, Counts) {
     let panel = &owner.session.harness.panel;
     panel.script("codex", &[Call::Fail, Call::Fail]);
     panel.script("cursor", &[Call::Fail, Call::Fail]);
@@ -62,7 +64,7 @@ fn ci_wait(owner: &Owner, head: &str, k: u32) -> (Vec<String>, String) {
 /// A red pipeline before the review: a round of its own, its findings by
 /// `checks red`, the fix pushed and answered, the pipeline green, then the
 /// review.
-fn red_first(owner: &Owner, issue: &str) -> (String, String) {
+fn red_first(owner: &Owner, issue: &str) -> (String, Counts) {
     let (harness, step, pr) = (owner.session.harness, owner.step, owner.pr);
     let number = issue.rsplit_once(['#', '!']).expect("issue").1;
     let (clone, head) = open_pr(
@@ -126,7 +128,7 @@ fn red_first(owner: &Owner, issue: &str) -> (String, String) {
     assert!(waited[0].starts_with("green "), "{waited:?}");
     owner.log("pipeline", &format!("{} {head}", waited[0]));
     let reviewers = owner.first_review_clean(&head);
-    (head, reviewers)
+    (head, Counts::clean(reviewers))
 }
 
 /// The scenario on one forge; the harness, for the coverage gate.
@@ -136,7 +138,7 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     serve(&harness, n.app);
     let mut issues = BTreeMap::new();
     let mut steps = Vec::new();
-    for (step, number) in [("b1", 5), ("b2", 6), ("b3", 7)] {
+    for (step, number) in [("b1", 5), ("b2", 6), ("b3", 7), ("b4", 8)] {
         let issue = harness.child(n.app, number);
         steps.push(Step::new(step, StepKind::Issue, Some(&issue)));
         issues.insert(step, issue);
@@ -151,7 +153,12 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     };
     session.verb("waiting-check", &[]);
     session.verb("continuation-read", &[]);
-    let reviews: [(&str, Review); 3] = [("b1", cursor_out), ("b2", both_out), ("b3", red_first)];
+    let reviews: [(&str, Review); 4] = [
+        ("b1", cursor_out),
+        ("b2", both_out),
+        ("b3", red_first),
+        ("b4", every_round),
+    ];
     let mut acts = Acts {
         harness: &harness,
         kind,
@@ -168,7 +175,7 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     }
     session.end_done(
         1,
-        "Three steps landed through the panel's outages and a red.\n",
+        "Four steps landed through the panel's outages, a red, and every review round.\n",
     );
 
     // Each outage was logged as an anomaly, and each step's log says who

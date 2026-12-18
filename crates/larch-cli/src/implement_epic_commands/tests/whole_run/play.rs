@@ -158,22 +158,29 @@ impl Owner<'_> {
         self.review_clean(head)
     }
 
-    /// One reviewer's call at `round`: its brief, then a clone and
-    /// `review-cli` per attempt, a failed call retried once. Whether it
-    /// wrote its findings.
-    fn call(&self, cli: &str, round: &str) -> bool {
+    /// One reviewer's call as `role` in `round`, its brief filled for
+    /// round `number`, with `extra` arguments: a clone and `review-cli` per
+    /// attempt, a failed call retried once. The file it wrote, if any.
+    pub fn call_as(
+        &self,
+        cli: &str,
+        role: &str,
+        (number, round): (&str, &str),
+        extra: &[&str],
+    ) -> Option<String> {
         let prs = format!("prs={}", self.pr);
+        let template = reference(&format!("v2/{role}.md"));
         let printed = self.verb(
             "brief",
             &[
                 "--role",
-                "review",
+                role,
                 "--reviewer",
                 cli,
                 "--number",
-                round,
+                number,
                 "--template",
-                &reference("v2/review.md"),
+                &template,
                 "--set",
                 &prs,
             ],
@@ -182,7 +189,7 @@ impl Owner<'_> {
         for attempt in ["1", "2"] {
             let cloned = self.verb("clone", &["--prs", self.pr]);
             let clone = cloned[0].split('\t').nth(1).expect("clone").to_owned();
-            let argv = [
+            let mut argv = vec![
                 "review-cli",
                 "--run",
                 &self.session.run,
@@ -191,7 +198,7 @@ impl Owner<'_> {
                 "--cli",
                 cli,
                 "--role",
-                "review",
+                role,
                 "--round",
                 round,
                 "--attempt",
@@ -205,23 +212,31 @@ impl Owner<'_> {
                 "--post",
                 self.pr,
             ];
+            argv.extend_from_slice(extra);
             let outcome = self
                 .session
                 .harness
                 .run(&argv)
                 .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
             if outcome.code == 0 {
-                assert_eq!(
-                    outcome.lines.last(),
-                    Some(&format!("wrote findings-{round}-{cli}.md")),
-                    "{:?}",
-                    outcome.lines
-                );
-                return true;
+                let wrote = outcome
+                    .lines
+                    .last()
+                    .and_then(|line| line.strip_prefix("wrote "))
+                    .unwrap_or_else(|| panic!("{:?}", outcome.lines));
+                return Some(wrote.to_owned());
             }
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
         }
-        false
+        None
+    }
+
+    /// One reviewer's review call in `round`: whether it wrote its
+    /// findings.
+    fn call(&self, cli: &str, round: &str) -> bool {
+        self.call_as(cli, "review", (round, round), &[])
+            .inspect(|wrote| assert_eq!(*wrote, format!("findings-{round}-{cli}.md")))
+            .is_some()
     }
 
     /// A review round at `head` with no finding: the round reserved, each
@@ -301,29 +316,28 @@ impl Owner<'_> {
         }
     }
 
-    /// Step 7 where the session agent lands: agreed at `head` after one
-    /// round, and the hand-back `agreed`.
-    pub fn agree(&self, head: &str, reviewers: &str) {
+    /// The `agreed` log line at `head`.
+    fn log_agreed(&self, head: &str, counts: &Counts) {
         self.log(
             "agreed",
             &format!(
-                "{head} rounds {} blocking 0 other 0 capped 0 decided_alone 0",
-                rounds(reviewers)
+                "{head} rounds {} blocking {} other {} capped {} decided_alone {}",
+                counts.rounds, counts.blocking, counts.other, counts.capped, counts.decided_alone
             ),
         );
-        self.hand_back("agreed", head, "-", "-", reviewers);
     }
 
-    /// Step 7: agreed at `head` after one round, the landing, the clean,
-    /// and the hand-back `merged`.
-    pub fn land(&self, head: &str, reviewers: &str) {
-        self.log(
-            "agreed",
-            &format!(
-                "{head} rounds {} blocking 0 other 0 capped 0 decided_alone 0",
-                rounds(reviewers)
-            ),
-        );
+    /// Step 7 where the session agent lands: agreed at `head`, and the
+    /// hand-back `agreed`.
+    pub fn agree(&self, head: &str, counts: &Counts) {
+        self.log_agreed(head, counts);
+        self.hand_back("agreed", head, "-", "-", counts);
+    }
+
+    /// Step 7: agreed at `head`, the landing, the clean, and the hand-back
+    /// `merged`.
+    pub fn land(&self, head: &str, counts: &Counts) {
+        self.log_agreed(head, counts);
         let landed = self.verb("land", &["--prs", self.pr, "--heads", head]);
         let landing = landed.last().expect("landing").clone();
         assert!(landing.starts_with("merged"), "{landed:?}");
@@ -332,21 +346,62 @@ impl Owner<'_> {
             .merge_commit
             .clone()
             .expect("merged");
-        self.hand_back("merged", head, &merged, &landing, reviewers);
+        self.hand_back("merged", head, &merged, &landing, counts);
     }
 
-    /// The hand-back of one round with no finding: `verdict` at `head`.
-    fn hand_back(&self, verdict: &str, head: &str, merged: &str, landing: &str, reviewers: &str) {
-        let (step, pr, rounds) = (self.step, self.pr, rounds(reviewers));
+    /// The hand-back `verdict` at `head`, with the review's counts.
+    fn hand_back(&self, verdict: &str, head: &str, merged: &str, landing: &str, counts: &Counts) {
+        let (step, pr) = (self.step, self.pr);
+        let Counts {
+            risk,
+            reviewers,
+            contested,
+            settled,
+            rounds,
+            blocking,
+            other,
+            capped,
+            decided_alone,
+        } = counts;
         let handback = format!(
-            "step: {step}\nverdict: {verdict}\nmr: {pr}\nhead: {head}\nmerged: {merged}\nlanding: {landing}\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy one new file\nreviewers: {reviewers}\ncontested: 0\nsettled: accepted 0 agreed 0 majority 0 tie 0 dropped 0\nrounds: {rounds}\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
+            "step: {step}\nverdict: {verdict}\nmr: {pr}\nhead: {head}\nmerged: {merged}\nlanding: {landing}\napprovals: none\ndone_by: -\nred_after: 0\nrisk: {risk}\nreviewers: {reviewers}\ncontested: {contested}\nsettled: {settled}\nrounds: {rounds}\nblocking: {blocking}\nother: {other}\ncapped: {capped}\ndecided_alone: {decided_alone}\nescalate: none\nfound: none\nnext: -\nleft: none\n"
         );
         fs::write(self.session.step_dir(step).join("handback.md"), handback).expect("hand-back");
     }
 }
 
-/// The rounds a step took: the round of its last review, from the
-/// hand-back's `reviewers:` value `review <n> ...`.
-fn rounds(reviewers: &str) -> &str {
-    reviewers.split(' ').nth(1).unwrap_or("1")
+/// What an owner's review came to, for its `agreed` line and hand-back.
+pub struct Counts {
+    pub risk: String,
+    /// The hand-back's `reviewers:` value.
+    pub reviewers: String,
+    pub contested: u32,
+    pub settled: String,
+    pub rounds: u32,
+    pub blocking: u32,
+    pub other: u32,
+    pub capped: u32,
+    pub decided_alone: u32,
+}
+
+impl Counts {
+    /// One clean review of an easy step by `reviewers` (`review <n> ...`).
+    pub fn clean(reviewers: String) -> Self {
+        let rounds = reviewers
+            .split(' ')
+            .nth(1)
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1);
+        Self {
+            risk: "easy one new file".to_owned(),
+            reviewers,
+            contested: 0,
+            settled: "accepted 0 agreed 0 majority 0 tie 0 dropped 0".to_owned(),
+            rounds,
+            blocking: 0,
+            other: 0,
+            capped: 0,
+            decided_alone: 0,
+        }
+    }
 }

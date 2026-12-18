@@ -8,7 +8,7 @@
 use super::{
     super::names,
     harness::{Harness, input, reference},
-    play::{Owner, Session},
+    play::{Counts, Owner, Session},
     served::{bare_of, default_green, git, green, serve},
 };
 use larch_core::implement_epic::{
@@ -58,15 +58,15 @@ fn at_context(harness: &Harness, n: u32, tokens: u64) {
     .expect("meta");
 }
 
-/// An owner's work from its PR to its agreement: the agreed head and the
-/// hand-back's `reviewers:` value.
-pub type Review = fn(&Owner, &str) -> (String, String);
+/// An owner's work from its PR to its agreement: the agreed head and what
+/// the review came to.
+pub type Review = fn(&Owner, &str) -> (String, Counts);
 
 /// The owner's PR from a fixture and one clean review.
-pub fn clean(owner: &Owner, issue: &str) -> (String, String) {
+pub fn clean(owner: &Owner, issue: &str) -> (String, Counts) {
     let head = owner.implement(issue);
     let reviewers = owner.first_review_clean(&head);
-    (head, reviewers)
+    (head, Counts::clean(reviewers))
 }
 
 /// The session agent's acts on `next` lines, and every line it acted on.
@@ -138,21 +138,21 @@ impl Acts<'_> {
             pr: &pr,
         };
         let review = self.reviews.get(step).copied().unwrap_or(clean);
-        let (head, reviewers) = review(&owner, issue);
+        let (head, counts) = review(&owner, issue);
         if brief.contains("The session agent lands this step") {
-            owner.agree(&head, &reviewers);
+            owner.agree(&head, &counts);
         } else {
-            owner.land(&head, &reviewers);
+            owner.land(&head, &counts);
         }
         session.record_handback(step);
         // The outage rule: a panel CLI that failed is an anomaly, and the
         // reviewers are probed again before the next start.
-        if reviewers.contains(" failed") {
+        if counts.reviewers.contains(" failed") {
             session.verb(
                 "anomaly",
                 &[
                     "--what",
-                    &format!("{step}: {reviewers}"),
+                    &format!("{step}: {}", counts.reviewers),
                     "--where",
                     "review-cli",
                     "--instead",

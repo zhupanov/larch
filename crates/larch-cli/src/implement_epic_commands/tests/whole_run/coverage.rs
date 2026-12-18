@@ -35,9 +35,6 @@ const SCENARIOS: &[Scenario] = &[
 /// shrinks; the gate is whole once it is empty.
 const NOT_YET_CALLED: &[&str] = &[
     "add",
-    "await-file",
-    "decide",
-    "fixer-check",
     "found",
     "loop-answer",
     "loop-grant",

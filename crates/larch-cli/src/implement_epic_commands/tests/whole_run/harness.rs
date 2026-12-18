@@ -6,7 +6,7 @@
 //! panel's probe and the harness's settings in place of the process's.
 //! Each Agent call it plays is recorded with its description and model.
 use super::{
-    super::{World, names},
+    super::{World, block_on, names},
     panel::FakePanel,
 };
 use crate::implement_epic_commands::{
@@ -14,6 +14,7 @@ use crate::implement_epic_commands::{
     binding::Pace,
     bindings::{self, set_test_var},
     dispatch,
+    fixing::await_file_paced,
     ledger::v2_loop_dir,
     looping::{LoopPlace, Stops, end_loop, start_loop},
     reviewers::{LOG, append_log},
@@ -24,6 +25,7 @@ use larch_core::implement_epic::{
     blocks::{self, DurableState},
     forge::ForgeKind,
     panel_pins::report_lines,
+    settings::Settings,
     table::{StateTable, Step},
     utc_now,
 };
@@ -252,6 +254,13 @@ impl Harness {
         match line.verb {
             ImplementEpicCommand::Brief(brief) => {
                 steps::brief_at(&brief, Some(&plugin_root().display().to_string()))
+            }
+            // The verb reads no environment under test: rule 4's settings,
+            // on a clock that never sleeps.
+            ImplementEpicCommand::AwaitFile(wait) => {
+                Settings::from_lookup(bindings::env).and_then(|settings| {
+                    block_on(await_file_paced(&wait, &Pace::fake(0), &settings, || {}))
+                })
             }
             verb => dispatch(verb),
         }

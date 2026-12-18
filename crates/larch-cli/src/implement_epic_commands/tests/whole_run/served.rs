@@ -117,14 +117,21 @@ pub fn commit(clone: &Path, file: &str, text: &str) {
     );
 }
 
-/// Push `clone`'s branch, give `pr` its new head, and make the pipeline
-/// there green. The head.
+/// Push `clone`'s branch, give `pr` its new head, the forge the commit
+/// and its parents, and make the pipeline there green. The head.
 pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
     git(clone, &["push", "--quiet", "origin", "HEAD"]);
     let head = git(clone, &["rev-parse", "HEAD"]);
-    if let Some(change) = harness.world.forge.state().changes.get_mut(pr) {
+    let parents = git(clone, &["rev-parse", "HEAD^@"]);
+    let mut state = harness.world.forge.state();
+    state.parents.insert(
+        format!("{}@{head}", project_of(pr)),
+        parents.lines().map(str::to_owned).collect(),
+    );
+    if let Some(change) = state.changes.get_mut(pr) {
         change.head.clone_from(&head);
     }
+    drop(state);
     green(harness, pr, &head);
     head
 }
