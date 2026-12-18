@@ -163,7 +163,8 @@ pub async fn run_panel_call<R: ExternalProcessRunner>(
         status: ran.status,
         timed_out: ran.timed_out,
         seconds: &call.limits.probe.text,
-        resumed: session.is_some() && (call.cli == Cli::Cursor || call.session.is_some()),
+        // Cursor's first call asks in the chat it just made: no session to lose.
+        resumed: call.session.is_some(),
         error_result,
         answer: &answer,
         usage,
