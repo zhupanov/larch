@@ -4,7 +4,7 @@
 use super::{
     admission::admission,
     harness::{Harness, plugin_root},
-    plan_to_done::plan_to_done,
+    plan_to_done::{plan_to_done, two_repositories},
     review_calls::review_calls,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
@@ -18,6 +18,7 @@ const SCENARIOS: &[Scenario] = &[
     ("admission", admission),
     ("review calls", review_calls),
     ("plan to done", plan_to_done),
+    ("two repositories", two_repositories),
 ];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a
