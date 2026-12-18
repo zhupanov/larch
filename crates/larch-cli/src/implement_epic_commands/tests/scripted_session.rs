@@ -5,10 +5,13 @@
 //! its `more` recorded, with no second owner while its call runs; a reply
 //! with no file is recorded in form, or gets a successor `--why stale` once
 //! its fixer's file is there; and a `stuck split` hand-back ends with the
-//! parts filed once each and a successor on part 1.
+//! parts filed once each and a successor on part 1, its note kept whole so
+//! `close` still waits for part 2. A step in review gets an owner at its
+//! round with no `step start`, and an owner's landing that left an approval
+//! lifted ends the session `blocked`.
 #[cfg(test)]
 mod scripted_session_tests {
-    use super::super::{World, block_on, names};
+    use super::super::{World, block_on, names, reviewed_for};
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome,
         binding::Pace,
@@ -19,13 +22,32 @@ mod scripted_session_tests {
     use larch_core::implement_epic::{
         forge::ForgeKind,
         settings::Settings,
-        table::{StateTable, Step, StepKind},
+        table::{StateTable, Step, StepKind, StepState},
     };
     use std::{fmt::Write as _, fs, path::Path};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const ROOT: &str = "/plugins/larch/59.0.0";
     const SENTENCE: &str = "I ran out of room before writing the hand-back.";
+    const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// The shipped session agent's brief, the one this script follows.
+    fn session_brief() -> String {
+        fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../skills/implement-epic/references/v2/session.md"),
+        )
+        .expect("session brief")
+    }
+
+    /// The brief's bullet that starts with `start`, one line.
+    fn bullet(start: &str) -> String {
+        session_brief()
+            .lines()
+            .find(|line| line.starts_with(start))
+            .unwrap_or_else(|| panic!("the brief has no bullet `{start}`"))
+            .to_owned()
+    }
 
     /// One command line of `implement-epic`.
     #[derive(Parser)]
@@ -41,16 +63,28 @@ mod scripted_session_tests {
             .to_string()
     }
 
-    /// One verb as its command line.
-    fn verb(argv: &[&str]) -> Outcome {
+    /// One verb as its command line, refused or not.
+    fn run(argv: &[&str]) -> Result<Outcome, String> {
         let line =
             Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
                 .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
-        let result = match line.verb {
+        match line.verb {
             ImplementEpicCommand::Brief(brief) => steps::brief_at(&brief, Some(ROOT)),
             verb => dispatch(verb),
-        };
-        result.unwrap_or_else(|error| panic!("{argv:?}: {error}"))
+        }
+    }
+
+    /// One verb as its command line.
+    fn verb(argv: &[&str]) -> Outcome {
+        run(argv).unwrap_or_else(|error| panic!("{argv:?}: {error}"))
+    }
+
+    /// [`run`], which must refuse: its why.
+    fn refused(argv: &[&str]) -> String {
+        match run(argv) {
+            Err(why) => why,
+            Ok(outcome) => panic!("{argv:?} ran: {:?}", outcome.lines),
+        }
     }
 
     /// [`verb`], which must exit 0.
@@ -65,6 +99,7 @@ mod scripted_session_tests {
     struct Session {
         world: World,
         run: String,
+        kind: ForgeKind,
     }
 
     impl Session {
@@ -93,7 +128,49 @@ mod scripted_session_tests {
             table.protocol = 2;
             world.run.save_table(&table).expect("table");
             let run = world.run.dir.display().to_string();
-            Self { world, run }
+            Self { world, run, kind }
+        }
+
+        /// The step in `review` at PR `<app>#<number>`, its head [`HEAD`],
+        /// as an earlier session left it; returns the PR.
+        fn in_review(&self, step: &str, number: u32) -> String {
+            let n = names(self.kind);
+            let pr = format!("{}{}{number}", n.app, n.change);
+            self.world.forge.add_change(&pr, "leaf", HEAD);
+            let mut table = self.world.run.table().expect("table");
+            let row = table.get_mut(step).expect("step");
+            row.state = StepState::Review;
+            row.mr = vec![pr.clone()];
+            row.head = vec![HEAD.to_owned()];
+            self.world.run.save_table(&table).expect("table");
+            pr
+        }
+
+        /// `review <step>`, a review owner as the brief says: `step review`,
+        /// `round-fetch`, `brief --why`, `deadline`, and the Agent call's
+        /// description, which this returns. No `step start`.
+        fn review_owner(&self, step: &str, why: &str) -> String {
+            ok(&["step", "--run", &self.run, "review", step]);
+            ok(&["round-fetch", "--run", &self.run, "--step", step]);
+            let template = owner_template();
+            let printed = ok(&[
+                "brief",
+                "--run",
+                &self.run,
+                "--step",
+                step,
+                "--role",
+                "owner",
+                "--template",
+                &template,
+                "--why",
+                why,
+            ]);
+            ok(&["deadline", "--run", &self.run, "--step", step, "--ci"]);
+            printed[1]
+                .strip_prefix("description ")
+                .expect("description")
+                .to_owned()
         }
 
         fn next(&self) -> Vec<String> {
@@ -225,7 +302,20 @@ mod scripted_session_tests {
         assert_eq!(late.code, EXIT_LATE, "{:?}", late.lines);
         assert!(late.lines[0].starts_with("late s4 "), "{:?}", late.lines);
         // The brief's stop: a `stop:` message to `s4 own` (the harness's
-        // SendMessage, outside this test) and 10 more minutes.
+        // SendMessage, outside this test) and 10 more minutes, and no
+        // successor before its hand-back. The brief must say so.
+        let stop = session_brief()
+            .lines()
+            .find(|line| line.starts_with("- Else send the owner"))
+            .expect("the late-owner stop")
+            .to_owned();
+        for said in [
+            "`SendMessage` to `<step> own`",
+            "`stop: past your deadline, your log's last line <line>: hand back more now`",
+            "Start no successor before it",
+        ] {
+            assert!(stop.contains(said), "{said}: {stop}");
+        }
         assert!(!session.dir("s4").join("handback.md").exists());
         ok(&[
             "deadline",
@@ -390,12 +480,112 @@ mod scripted_session_tests {
             .note
             .clone();
         assert!(note.contains("left: parts s4-p2"), "{note}");
+
+        // Part 1 merges with its Done-when unmet: the brief appends what is
+        // left to the note, which keeps the split, so `close` still waits
+        // for part 2.
+        assert!(
+            bullet("- `close <step>`").contains("\"note=<its note>; left: <what>\""),
+            "the close line appends"
+        );
+        let mut table = session.world.run.table().expect("table");
+        table.get_mut("s4").expect("s4").state = StepState::Merged;
+        session.world.run.save_table(&table).expect("table");
+        let appended = format!("note={note}; left: the docs");
+        ok(&["set", "--run", &session.run, "s4", &appended]);
+        let kept = session.world.run.table().expect("table");
+        let kept = &kept.get("s4").expect("s4").note;
+        assert!(
+            kept.starts_with(&note) && kept.ends_with("; left: the docs"),
+            "{kept}"
+        );
+        let why = refused(&["step", "--run", &session.run, "close", "s4"]);
+        assert!(why.contains("parts s4-p2 not merged"), "{why}");
     }
 
     #[test]
     fn a_stuck_split_files_its_parts_once_and_a_successor_works_part_one_on_both_forges() {
         for kind in KINDS {
             split(kind);
+        }
+    }
+
+    /// Finding 1 of #9391's review: `review <step>` gets an owner at its
+    /// round with no `step start`, which refuses a step in review.
+    fn review_round(kind: ForgeKind) {
+        let review = bullet("- `review <step>`");
+        assert!(review.contains("Run no `step start`"), "{review}");
+        let session = Session::new(kind, &[("s4", 4)]);
+        session.in_review("s4", 51);
+        assert_eq!(session.next(), ["review s4", "go"]);
+        let why = refused(&["step", "--run", &session.run, "start", "s4"]);
+        assert!(why.contains("cannot start from review"), "{why}");
+        assert_eq!(session.review_owner("s4", "other"), "s4 own");
+        assert_eq!(session.next(), ["wait"]);
+        assert_eq!(
+            session
+                .world
+                .run
+                .table()
+                .expect("table")
+                .get("s4")
+                .expect("s4")
+                .state,
+            StepState::Review
+        );
+    }
+
+    #[test]
+    fn a_step_in_review_gets_an_owner_with_no_step_start_on_both_forges() {
+        for kind in KINDS {
+            review_round(kind);
+        }
+    }
+
+    /// Finding 3 of #9391's review: an owner's landing that left an
+    /// approval lifted records as `landing blocked left-lifted ...` before
+    /// `next agreed`, and the brief ends the session `blocked` on that line
+    /// rather than landing again.
+    fn left_lifted(kind: ForgeKind) {
+        let rule = bullet("- `landing blocked left-lifted …`");
+        assert!(
+            rule.contains("End the session `blocked`") && rule.contains("land nothing more"),
+            "{rule}"
+        );
+        let session = Session::new(kind, &[("s4", 4)]);
+        let pr = session.in_review("s4", 51);
+        session.review_owner("s4", "other");
+        let landing = format!(
+            "blocked left-lifted {pr}: rule Security 0 set `rule Security` back to 2; issue not filed"
+        );
+        let text = Session::handback(
+            "s4",
+            "agreed",
+            &[
+                ("mr", &pr),
+                ("head", HEAD),
+                ("landing", &landing),
+                ("risk", "moderate the parser"),
+                ("reviewers", "review 1 codex cursor"),
+                ("rounds", "2"),
+                ("blocking", "1"),
+                ("other", "0"),
+            ],
+        );
+        reviewed_for(&session.dir("s4"), &text);
+        session.hand_back("s4", &text);
+        assert_eq!(session.watch(0).lines, ["handback s4"]);
+        let recorded = ok(&["record", "--run", &session.run, "--step", "s4"]);
+        assert_eq!(
+            recorded,
+            [format!("landing {landing}"), "next agreed".to_owned()]
+        );
+    }
+
+    #[test]
+    fn an_owners_left_lifted_landing_ends_the_session_blocked_on_both_forges() {
+        for kind in KINDS {
+            left_lifted(kind);
         }
     }
 }
