@@ -881,10 +881,11 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 
 /// `loop-end` under protocol 2: read the last session's hand-back, record
 /// its verdict in the ledger, and print the loop's next move. It first
-/// reads the loop's `grants.tsv` (#9203) and, for an end that names a
-/// continuation, the epic's description, before any write; then it
-/// removes the last end's `asked.tsv`; at every end but `done` it keeps the
-/// session's question rows there for the operator's answers (#9159), and
+/// reads the loop's `grants.tsv` (#9203), then removes the last end's
+/// `asked.tsv`. Before it writes `asked.tsv` or `answers.md` it reads
+/// `answers.md`, `answered.tsv` and, for a stop that names a continuation,
+/// the epic's description. At every end but `done` it keeps the session's
+/// question rows in `asked.tsv` for the operator's answers (#9159), and
 /// only `ask` prints them. It adds to `answers.md` each open answer
 /// recorded mid-session to a question it keeps, all under the loop's
 /// ledger lock.
@@ -897,8 +898,11 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 /// # Errors
 /// Fails on a ledger lock that can't be taken, a malformed or empty
 /// ledger, a `grants.tsv` that is there but can't be read or is malformed,
-/// a malformed `answered.tsv`, an epic description that can't be read, or
-/// a file error. Each but a failed write refuses before any write.
+/// an `answers.md` that can't be read, a malformed `answered.tsv`, an epic
+/// description that can't be read, or a file error. The lock, ledger and
+/// `grants.tsv` refusals come before any write; the other read refusals
+/// come after the last end's `asked.tsv` is removed and before any other
+/// write.
 pub fn conclude(
     dir: &Path,
     body_now: &dyn Fn(&str) -> Result<String, String>,
