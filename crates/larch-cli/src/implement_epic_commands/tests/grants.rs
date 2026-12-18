@@ -403,6 +403,39 @@ mod grants_tests {
         }
     }
 
+    /// A `lifts` that can't be read or parsed refuses the settle, on a
+    /// grant and on a recorded lift, naming it, and is left as it was.
+    #[test]
+    fn an_unreadable_lifts_refuses_the_settle_and_is_kept() {
+        for kind in KINDS {
+            for bytes in [b"\xff\xfe\n".as_slice(), b"junk\n".as_slice()] {
+                for answered in [false, true] {
+                    let (looped, run) = running(kind);
+                    add(&run, kind).expect("bound");
+                    if answered {
+                        record_answer(&looped.dir(), "q1", "lift", Some("lift"), &Pace::fake(0))
+                            .expect("answer");
+                    } else {
+                        grant(&looped, app(kind), "lift app").expect("granted");
+                    }
+                    let lifts = run.join("lifts");
+                    fs::write(&lifts, bytes).expect("lifts");
+                    let waiting = file(&run.join("waiting.tsv"));
+                    let answers = file(&looped.dir().join("answered.tsv"));
+                    let bound = file(&looped.dir().join("bound.tsv"));
+                    let error = settle(&run, kind).expect_err("unreadable lifts");
+                    assert!(error.contains("nothing settled"), "{error}");
+                    assert!(error.contains("lifts"), "{error}");
+                    assert_eq!(fs::read(&lifts).expect("kept"), bytes);
+                    assert_eq!(file(&run.join("waiting.tsv")), waiting);
+                    assert_eq!(file(&looped.dir().join("answered.tsv")), answers);
+                    assert_eq!(file(&looped.dir().join("bound.tsv")), bound);
+                    assert!(!looped.dir().join("granted.tsv").exists());
+                }
+            }
+        }
+    }
+
     /// Acceptance 3: a binding that says not carried refuses the grant in a
     /// later session's run, where the carry record is not.
     #[test]

@@ -262,7 +262,9 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
         )));
     }
     let now = utc_now();
-    let mut lifts = parse_lifts(&run.read(LIFTS)).map_err(refused)?;
+    let mut lifts = read_ledger(&run.path(LIFTS))
+        .and_then(|text| parse_lifts(&text))
+        .map_err(refused)?;
     put_lift(
         &mut lifts,
         Lift {
@@ -409,7 +411,7 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
         head,
     } = *place;
     let no_answer = format!("no answer is recorded for {reference}");
-    let mut lifts = parse_lifts(&run.read(LIFTS))?;
+    let mut lifts = parse_lifts(&read_ledger(&run.path(LIFTS))?)?;
     let mut bound = parse_bound(&read_ledger(&dir.join(BOUND))?)?;
     let grants = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
     let mut granted = parse_granted(&read_ledger(&dir.join(GRANTED))?)?;
