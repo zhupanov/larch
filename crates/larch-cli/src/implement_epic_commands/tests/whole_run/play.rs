@@ -225,12 +225,17 @@ impl Owner<'_> {
         self.session.verb(verb, &argv)
     }
 
+    /// The step's first PR, where its round files are posted.
+    fn first_pr(&self) -> &str {
+        self.pr.split(',').next().unwrap_or(self.pr)
+    }
+
     pub fn log(&self, phase: &str, text: &str) {
         self.verb("log", &["--phase", phase, "--text", text]);
     }
 
     pub fn post(&self, file: &str) {
-        self.verb("round-post", &["--file", file, "--pr", self.pr]);
+        self.verb("round-post", &["--file", file, "--pr", self.first_pr()]);
     }
 
     /// Step 1 and 2: the clone and the PR closing `issue`, written from a
@@ -310,7 +315,7 @@ impl Owner<'_> {
                 "--prs",
                 self.pr,
                 "--post",
-                self.pr,
+                self.first_pr(),
             ];
             argv.extend_from_slice(extra);
             let outcome = self
@@ -436,7 +441,8 @@ impl Owner<'_> {
 
     /// Step 7: agreed at `head`, the landing, and the hand-back: `merged`
     /// after the clean, or `review-required` when the PR still owes an
-    /// approval nothing lifted.
+    /// approval nothing lifted. A step of several PRs names them all in
+    /// `pr`, and their heads in `head`, each list comma-separated.
     pub fn land(&self, head: &str, counts: &Counts) {
         self.log_agreed(head, counts);
         let landed = self.verb("land", &["--prs", self.pr, "--heads", head]);
@@ -447,10 +453,15 @@ impl Owner<'_> {
         }
         assert!(landing.starts_with("merged"), "{landed:?}");
         self.verb("clean", &["--prs", self.pr]);
-        let merged = self.session.harness.world.forge.state().changes[self.pr]
-            .merge_commit
-            .clone()
-            .expect("merged");
+        // Each PR's merge commit, in the order of `mr`.
+        let state = self.session.harness.world.forge.state();
+        let merged = self
+            .pr
+            .split(',')
+            .map(|pr| state.changes[pr].merge_commit.clone().expect("merged"))
+            .collect::<Vec<_>>()
+            .join(",");
+        drop(state);
         self.hand_back("merged", head, &merged, &landing, counts);
     }
 

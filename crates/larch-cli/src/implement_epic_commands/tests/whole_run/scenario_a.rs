@@ -12,8 +12,9 @@ use super::{
     served::{bare_of, default_green, git, green, serve},
 };
 use larch_core::implement_epic::{
+    blocks,
     forge::{Branch, ChangeState, ChildStatus, ForgeKind},
-    table::STATE_COLUMNS,
+    table::{STATE_COLUMNS, Step},
 };
 use serde_json::json;
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
@@ -114,17 +115,28 @@ impl<'a> Acts<'a> {
         match line.split(' ').collect::<Vec<_>>().as_slice() {
             ["start", step, "issue"] => self.own(session, step),
             ["start", step, "skill"] => self.skill(session, step),
+            ["review", step] => self.review(session, step),
             ["land", step] => {
-                let handback = fs::read_to_string(session.step_dir(step).join("handback.md"))
-                    .expect("hand-back");
-                let field = |key: &str| {
-                    handback
-                        .lines()
-                        .find_map(|line| line.strip_prefix(&format!("{key}: ")))
-                        .expect("field")
-                        .to_owned()
-                };
-                self.land(session, step, &field("mr"), &field("head"));
+                // The owner's hand-back, or, for a step agreed before this
+                // run (a migrated one), the PRs and heads the state gives.
+                let (prs, heads) = fs::read_to_string(session.step_dir(step).join("handback.md"))
+                    .map_or_else(
+                        |_| {
+                            let row = self.row(step);
+                            (row.mr.join(","), row.head.join(","))
+                        },
+                        |handback| {
+                            let field = |key: &str| {
+                                handback
+                                    .lines()
+                                    .find_map(|line| line.strip_prefix(&format!("{key}: ")))
+                                    .expect("field")
+                                    .to_owned()
+                            };
+                            (field("mr"), field("head"))
+                        },
+                    );
+                self.land(session, step, &prs, &heads);
             }
             // A split step closes only once every part has merged.
             ["close", step] => {
@@ -193,6 +205,45 @@ impl<'a> Acts<'a> {
             );
             self.harness.reviewers(Path::new(&session.run));
         }
+    }
+
+    /// `step`'s row in the epic's state, as `show` prints it.
+    fn row(&self, step: &str) -> Step {
+        let body = self.harness.world.forge.state().issues[self.harness.epic]
+            .body
+            .clone();
+        blocks::read_state(&body, 2)
+            .expect("state")
+            .expect("state block")
+            .state
+            .table
+            .get(step)
+            .cloned()
+            .expect("the step's row")
+    }
+
+    /// `review <step>`: a review owner `--why other` on the PRs the state
+    /// gives the step, one clean review round at their heads, then its
+    /// landing (or agreement, when its brief leaves the landing to the
+    /// session agent) and its hand-back.
+    fn review(&self, session: &Session, step: &str) {
+        let brief = session.start_review_owner(step, "other");
+        // The step's every PR, merged ones too, at the heads the state gives.
+        let row = self.row(step);
+        let (prs, heads) = (row.mr.join(","), row.head.join(","));
+        let owner = Owner {
+            session,
+            step,
+            pr: &prs,
+        };
+        owner.log("risk", "easy one new file");
+        let counts = Counts::clean(owner.review_clean(&heads));
+        if brief.contains("The session agent lands this step") {
+            owner.agree(&heads, &counts);
+        } else {
+            owner.land(&heads, &counts);
+        }
+        session.record_handback(step);
     }
 
     /// Landing what no owner landed: `land` once, `land-record` on its
