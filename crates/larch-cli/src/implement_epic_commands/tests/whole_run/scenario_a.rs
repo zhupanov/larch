@@ -126,9 +126,20 @@ impl<'a> Acts<'a> {
                 };
                 self.land(session, step, &field("mr"), &field("head"));
             }
+            // A split step closes only once every part has merged.
             ["close", step] => {
-                session.verb("step", &["close", step]);
-                session.checkpoint();
+                match self
+                    .harness
+                    .run(&["step", "--run", &session.run, "close", step])
+                {
+                    Err(why) if why.starts_with("close refused: parts ") => {
+                        self.done.push(format!("later {step}"));
+                    }
+                    closed => {
+                        assert_eq!(closed.map(|outcome| outcome.code), Ok(0), "close {step}");
+                        session.checkpoint();
+                    }
+                }
             }
             ["reformat", step] => self.reformat(session, step),
             ["chore", step] => {

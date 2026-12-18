@@ -10,6 +10,7 @@ use super::{
     scenario_b::scenario_b,
     scenario_c::scenario_c,
     scenario_d::scenario_d,
+    scenario_e::scenario_e,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
 use std::{
@@ -31,6 +32,7 @@ const SCENARIOS: &[Scenario] = &[
     ("b. review paths", scenario_b),
     ("c. a conflict round", scenario_c),
     ("d. a lift by each authorization", scenario_d),
+    ("e. a split", scenario_e),
 ];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a
@@ -43,7 +45,6 @@ const NOT_YET_CALLED: &[&str] = &[
     "move",
     "reopen",
     "split",
-    "split-start",
     "tripwire",
     "wait",
     "waiting-show",

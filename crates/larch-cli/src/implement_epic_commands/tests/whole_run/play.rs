@@ -40,17 +40,15 @@ impl Session<'_> {
     /// `start <step> issue`: the owner's brief, `step start`, its deadline
     /// and the pass's checkpoint, then the Agent call. The brief's text.
     pub fn start_owner(&self, step: &str) -> String {
-        let printed = self.verb(
-            "brief",
-            &[
-                "--step",
-                step,
-                "--role",
-                "owner",
-                "--template",
-                &reference("owner.md"),
-            ],
-        );
+        self.start_owner_with(step, &[])
+    }
+
+    /// [`Self::start_owner`] with `extra` arguments to `brief` (`--size`).
+    pub fn start_owner_with(&self, step: &str, extra: &[&str]) -> String {
+        let template = reference("owner.md");
+        let mut argv = vec!["--step", step, "--role", "owner", "--template", &template];
+        argv.extend_from_slice(extra);
+        let printed = self.verb("brief", &argv);
         let description = printed[1]
             .strip_prefix("description ")
             .expect("description");
@@ -60,6 +58,33 @@ impl Session<'_> {
         self.harness.agent(description, "opus");
         let path = printed[0].strip_prefix("brief ").expect("brief");
         fs::read_to_string(path).expect("owner brief")
+    }
+
+    /// A successor owner of `step`, started `--why why`: its brief, its
+    /// deadline, the pass's checkpoint, then the Agent call. Its
+    /// description.
+    pub fn start_successor(&self, step: &str, why: &str) -> String {
+        let printed = self.verb(
+            "brief",
+            &[
+                "--step",
+                step,
+                "--role",
+                "owner",
+                "--template",
+                &reference("owner.md"),
+                "--why",
+                why,
+            ],
+        );
+        let description = printed[1]
+            .strip_prefix("description ")
+            .expect("description")
+            .to_owned();
+        self.verb("deadline", &["--step", step, "--ci"]);
+        self.checkpoint();
+        self.harness.agent(&description, "opus");
+        description
     }
 
     /// A review owner of `step` in `review` or `agreed`, started `--why

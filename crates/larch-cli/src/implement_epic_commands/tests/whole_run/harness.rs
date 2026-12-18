@@ -24,6 +24,7 @@ use clap::Parser;
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
     forge::ForgeKind,
+    is_token,
     panel_pins::report_lines,
     settings::Settings,
     table::{StateTable, Step},
@@ -384,8 +385,7 @@ pub fn input(brief: &str, label: &str) -> String {
         .to_owned()
 }
 
-/// Whether `text` is a step's name or a question's ref: lower-case letters
-/// and digits, starting with a letter or digit.
+/// Whether `text` is a role's name: lower-case letters and digits.
 fn word(text: &str) -> bool {
     !text.is_empty()
         && text
@@ -405,8 +405,8 @@ pub fn description_ok(description: &str) -> bool {
     let qref = |text: &str| text.strip_prefix('q').is_some_and(number);
     match words.as_slice() {
         ["session", n] => number(n),
-        [step, "own" | "skill"] | [step, "skill", "2"] => word(step),
-        [step, "own" | "fix", k] => word(step) && number(k),
+        [step, "own" | "skill"] | [step, "skill", "2"] => is_token(step),
+        [step, "own" | "fix", k] => is_token(step) && number(k),
         [reference, role] => qref(reference) && word(role),
         [reference, role, k] => qref(reference) && word(role) && number(k),
         _ => false,
@@ -451,6 +451,7 @@ fn the_description_grammar_takes_each_form_and_nothing_else() {
         "session 1",
         "9210 own",
         "9210 own 2",
+        "e1-p2 own",
         "b9329 fix 1",
         "s1 skill",
         "s1 skill 2",
@@ -462,7 +463,7 @@ fn the_description_grammar_takes_each_form_and_nothing_else() {
     for bad in [
         "session",
         "session 0",
-        "S1 own",
+        "-s1 own",
         "s1 own 0",
         "s1 fix",
         "s1 skill 3",
