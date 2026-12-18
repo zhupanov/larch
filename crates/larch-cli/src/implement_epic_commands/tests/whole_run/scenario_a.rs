@@ -21,7 +21,7 @@ use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
 /// The epic's plan: step, kind, the issue's project (`-` for none) and
 /// number, `blocked_by`, `merge_after` and note.
-const PLAN: [(&str, &str, &str, u32, &str, &str, &str); 9] = [
+pub const PLAN: [(&str, &str, &str, u32, &str, &str, &str); 9] = [
     ("s1", "issue", "app", 5, "-", "-", "-"),
     ("s2", "issue", "lib", 6, "s1", "-", "-"),
     ("s3", "issue", "app", 7, "-", "s2", "-"),
@@ -81,6 +81,9 @@ pub struct Acts<'a> {
     pub reviews: BTreeMap<&'static str, Review>,
     /// Each bound lift question asked: its step, ref and PR.
     pub questions: Vec<(String, String, String)>,
+    /// A version-58 run (protocol 1): owners and the skill step play
+    /// version 58's briefs.
+    pub v58: bool,
 }
 
 impl<'a> Acts<'a> {
@@ -97,6 +100,7 @@ impl<'a> Acts<'a> {
             done: Vec::new(),
             reviews,
             questions: Vec::new(),
+            v58: false,
         }
     }
 
@@ -113,6 +117,9 @@ impl<'a> Acts<'a> {
     pub fn act(&mut self, session: &Session, line: &str) {
         self.done.push(line.to_owned());
         match line.split(' ').collect::<Vec<_>>().as_slice() {
+            ["start", step, "issue"] if self.v58 => {
+                super::protocol_one::own(session, self.kind, step, &self.issues[step]);
+            }
             ["start", step, "issue"] => self.own(session, step),
             ["start", step, "skill"] => self.skill(session, step),
             ["review", step] => self.review(session, step),
@@ -249,7 +256,12 @@ impl<'a> Acts<'a> {
     /// Landing what no owner landed: `land` once, `land-record` on its
     /// output, `post-merge` for each landing and `clean`.
     fn land(&mut self, session: &Session, step: &str, prs: &str, heads: &str) {
-        let printed = session.verb("land", &["--step", step, "--prs", prs, "--heads", heads]);
+        // Version 58's `land` takes the step's PRs and heads from the state.
+        let printed = if self.v58 {
+            session.verb("land", &["--step", step])
+        } else {
+            session.verb("land", &["--step", step, "--prs", prs, "--heads", heads])
+        };
         let dir = session.step_dir(step);
         let k = (1..100)
             .find(|k| !dir.join(format!("land-{k}.out")).exists())
@@ -442,7 +454,11 @@ impl<'a> Acts<'a> {
                 "--role",
                 "skill",
                 "--template",
-                &reference("v2/skill-step.md"),
+                &reference(if self.v58 {
+                    "skill-step.md"
+                } else {
+                    "v2/skill-step.md"
+                }),
             ],
         );
         let description = printed[1]
@@ -549,7 +565,7 @@ pub fn end_drained(harness: &Harness, session: &Session, n: u32) -> String {
 
 /// The epic's children, the chore's superseded PR and branch, and the served
 /// repositories. Each step's issue.
-fn children(harness: &Harness, kind: ForgeKind) -> BTreeMap<&'static str, String> {
+pub fn children(harness: &Harness, kind: ForgeKind) -> BTreeMap<&'static str, String> {
     let n = names(kind);
     serve(harness, n.app);
     serve(harness, n.lib);
@@ -602,7 +618,7 @@ fn children(harness: &Harness, kind: ForgeKind) -> BTreeMap<&'static str, String
 }
 
 /// The state the session agent writes from the plan.
-fn draft(issues: &BTreeMap<&'static str, String>) -> String {
+pub fn draft(issues: &BTreeMap<&'static str, String>) -> String {
     let mut text = STATE_COLUMNS.join("\t") + "\n";
     for (step, kind, _, _, blocked_by, merge_after, note) in PLAN {
         let issue = issues.get(step).map_or("-", String::as_str);

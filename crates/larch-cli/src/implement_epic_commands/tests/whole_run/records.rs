@@ -76,7 +76,8 @@ fn tables(harness: &Harness, body: &str) {
     let read = blocks::read_state(body, 2)
         .expect("the state block reads")
         .expect("the epic has a state block");
-    assert_eq!(read.protocol, 2, "the epic's records are protocol 2");
+    let protocol = if harness.protocol == Some("2") { 2 } else { 1 };
+    assert_eq!(read.protocol, protocol, "the epic's records' protocol");
     let Some((table, waiting, found)) = harness.synced() else {
         return;
     };

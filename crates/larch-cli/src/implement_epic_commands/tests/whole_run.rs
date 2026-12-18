@@ -23,6 +23,8 @@ mod plan_to_done;
 #[cfg(test)]
 mod play;
 #[cfg(test)]
+mod protocol_one;
+#[cfg(test)]
 mod records;
 #[cfg(test)]
 mod review_calls;
