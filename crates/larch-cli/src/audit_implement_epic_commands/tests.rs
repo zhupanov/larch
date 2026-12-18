@@ -358,6 +358,40 @@ mod audit_implement_epic_tests {
         }
     }
 
+    /// #9396: a checkpoint skips an empty timeline comment, so collect reads
+    /// a session that checkpointed but logged nothing with no fault: one
+    /// that only drains and one that ends blocked.
+    #[test]
+    fn checkpointed_sessions_that_logged_nothing_have_no_fault() {
+        for kind in KINDS {
+            let mut world = World::new(kind);
+            world.post("costs", K1, &costs(K1, 1, "2026-12-01T08:30:00Z", true));
+            world.post("costs", K2, &costs(K2, 2, "2026-12-01T10:30:00Z", false));
+            world.post(
+                "timeline",
+                K3,
+                &timeline("2026-12-01T12:05:00Z", 3, "stale"),
+            );
+            world.post("costs", K3, &costs(K3, 3, "2026-12-01T12:30:00Z", false));
+            let outcome = world.collect();
+            assert!(
+                outcome.lines.contains(&"sessions 3".to_owned()),
+                "{:?}",
+                outcome.lines
+            );
+            assert!(
+                outcome.lines.contains(&"faults 0".to_owned()),
+                "{:?}",
+                outcome.lines
+            );
+            let summary = read(&world.out().join("summary.md"));
+            assert!(!summary.contains("no timeline comment"), "{summary}");
+            assert!(!summary.contains("- Ended: broken"), "{summary}");
+            assert_eq!(summary.matches("- Ended: drained").count(), 1, "{summary}");
+            assert_eq!(summary.matches("- Ended: blocked").count(), 2, "{summary}");
+        }
+    }
+
     #[test]
     fn an_epic_with_no_sessions_has_nothing_to_audit() {
         for kind in KINDS {

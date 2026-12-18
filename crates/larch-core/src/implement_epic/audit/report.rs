@@ -76,7 +76,8 @@ fn trip_words(which: &str, figure: &str) -> String {
 /// Decide how one session ended. Evidence rules, first match wins:
 ///
 /// 1. `broken`: a block is missing or unreadable (every finished session's
-///    last checkpoint writes its timeline and costs).
+///    last checkpoint writes its costs, and its timeline when it logged
+///    anything).
 /// 2. `done`: the last session of a closed epic.
 /// 3. `tripwire`: the costs block records a tripped tripwire.
 /// 4. `drained`: the costs block records the session agent over its context
