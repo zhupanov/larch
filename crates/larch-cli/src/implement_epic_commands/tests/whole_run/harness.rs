@@ -8,6 +8,7 @@
 use super::{
     super::{World, block_on, names},
     panel::FakePanel,
+    records::files_named,
 };
 use crate::audit_implement_epic_commands::{CollectArgs, collect};
 use crate::gitlab_service::with_test_gitlab;
@@ -28,15 +29,17 @@ use larch_adapters::forge::GitLabOrigin;
 use larch_core::gitlab::{GitLabHost, GitLabProjectPath};
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
+    cost::cli::USAGE_FILE,
     forge::ForgeKind,
     is_token,
     panel_pins::report_lines,
     settings::Settings,
-    table::{StateTable, Step},
+    table::{FoundRow, StateTable, Step, WaitingRow},
     utc_now,
 };
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -111,7 +114,14 @@ pub struct Harness {
     pub transcript: PathBuf,
     verbs: RefCell<Vec<String>>,
     agents: RefCell<Vec<AgentCall>>,
+    runs: RefCell<Vec<PathBuf>>,
+    synced: RefCell<Option<Synced>>,
+    priced: RefCell<BTreeMap<PathBuf, String>>,
 }
+
+/// A run's state, waiting and found tables as its last checkpoint or sync
+/// wrote them into the epic.
+pub type Synced = (StateTable, Vec<WaitingRow>, Vec<FoundRow>);
 
 impl Harness {
     /// A protocol-2 run of an open epic with no description yet, the fake
@@ -134,6 +144,9 @@ impl Harness {
             transcript,
             verbs: RefCell::new(Vec::new()),
             agents: RefCell::new(Vec::new()),
+            runs: RefCell::new(Vec::new()),
+            synced: RefCell::new(None),
+            priced: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -223,6 +236,7 @@ impl Harness {
             .strip_prefix("run ")
             .expect("run line")
             .to_owned();
+        self.runs.borrow_mut().push(PathBuf::from(&run));
         (run, brief, started)
     }
 
@@ -238,6 +252,23 @@ impl Harness {
 
     fn record(&self, verb: &str) {
         self.verbs.borrow_mut().push(verb.to_owned());
+    }
+
+    /// Every session's run directory, in the order they started.
+    pub fn runs(&self) -> Vec<PathBuf> {
+        self.runs.borrow().clone()
+    }
+
+    /// The tables the last checkpoint or sync wrote into the epic, as its
+    /// run held them; `None` before any.
+    pub fn synced(&self) -> Option<Synced> {
+        self.synced.borrow().clone()
+    }
+
+    /// Each panel usage file as the last checkpoint that priced it read it,
+    /// by its path.
+    pub fn priced(&self) -> BTreeMap<PathBuf, String> {
+        self.priced.borrow().clone()
     }
 
     /// Every verb called, in order.
@@ -258,7 +289,7 @@ impl Harness {
             Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
                 .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
         self.record(argv[0]);
-        match line.verb {
+        let outcome = match line.verb {
             ImplementEpicCommand::Brief(brief) => {
                 steps::brief_at(&brief, Some(&plugin_root().display().to_string()))
             }
@@ -270,7 +301,30 @@ impl Harness {
                 })
             }
             verb => dispatch(verb),
+        };
+        if matches!(argv[0], "checkpoint" | "sync")
+            && matches!(&outcome, Ok(outcome) if outcome.code == 0)
+        {
+            let run = argv
+                .iter()
+                .position(|arg| *arg == "--run")
+                .and_then(|index| argv.get(index + 1))
+                .expect("--run");
+            if argv[0] == "checkpoint" {
+                let mut priced = self.priced.borrow_mut();
+                for path in files_named(Path::new(run), USAGE_FILE) {
+                    let text = std::fs::read_to_string(&path).expect("usage file");
+                    priced.insert(path, text);
+                }
+            }
+            let run = Run::open(Path::new(run)).expect("run");
+            *self.synced.borrow_mut() = Some((
+                run.table().expect("table"),
+                run.waiting().expect("waiting"),
+                run.found().expect("found"),
+            ));
         }
+        outcome
     }
 
     /// [`Self::run`], which must exit 0: its lines.
@@ -409,8 +463,8 @@ impl Harness {
     /// The checks every scenario ends with (rules 2 and 12, and #9329
     /// acceptance 3): each Agent call's description in the grammar, each a
     /// new agent (the harness has no `TaskStop` to play), the epic read by
-    /// `audit-implement-epic collect` with no fault, and no build output
-    /// outside the step clones.
+    /// `audit-implement-epic collect` with no fault and read back as a fresh
+    /// session reads it, and no build output outside the step clones.
     pub fn finish(&self) {
         let agents = self.agents();
         for (index, call) in agents.iter().enumerate() {
@@ -441,6 +495,7 @@ impl Harness {
                 audited.lines
             );
         }
+        super::records::read_back(self);
         let outside = builds_outside_clones(self.world.scratch());
         assert!(
             outside.is_empty(),
