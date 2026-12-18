@@ -7,6 +7,8 @@
 #[cfg(test)]
 mod admission;
 #[cfg(test)]
+mod children;
+#[cfg(test)]
 mod coverage;
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod harness;
