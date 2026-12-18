@@ -3,8 +3,10 @@
 
 use super::{
     CiWaitArgs, LandArgs, LandRecordArgs, Outcome, PostMergeArgs, Run, Verb,
+    authorizing::{Authorized, authorize},
     binding::{Pace, with_forge},
     gating::gated_wait,
+    land_check::check_one,
     locks::{Taken, alive, lock_dir, take, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, MergeInFailure, Workspace, merge_target_in},
@@ -13,18 +15,19 @@ use super::{
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
     forge::{
-        Approvals, ChangeRequest, ChangeState, DefaultCi, FailureKind, ForgeKind, MergeResult,
-        Mergeability, RebaseWait, RunForge, RunFuture, UpdateResult,
+        Approvals, Authorization, ChangeRequest, ChangeState, DefaultCi, FailureKind, ForgeKind,
+        LiftMerge, LiftRequest, MergeResult, Mergeability, RebaseWait, Review, ReviewKind,
+        RunForge, RunFuture, StillAuthorized, UpdateResult,
     },
     identity::{StackResult, StepPr, stack_change},
     landing::{
-        AfterRebase, BringUp, KeptSquash, Outcome as Landing, SETTLE_POLL_SECONDS, Settle, Ticket,
-        after_rebase, ahead, bring_up, check_given, kept_commit_merged, kept_commit_methods,
-        kept_commit_project, kept_commit_squash, kept_commit_squash_step, lock_line, lock_name,
-        lock_pid, merge_methods, same_change, settle, ticket_holder, ticket_line, tickets_name,
-        wants_approvals,
+        AfterRebase, BringUp, Checked, KeptSquash, Outcome as Landing, SETTLE_POLL_SECONDS, Settle,
+        Ticket, after_rebase, ahead, bring_up, check_given, kept_commit_merged,
+        kept_commit_methods, kept_commit_project, kept_commit_squash, kept_commit_squash_step,
+        lift_log_note, lock_line, lock_name, lock_pid, may_lift, merge_methods, printed_lift_lines,
+        same_change, settle, ticket_holder, ticket_line, tickets_name, wants_approvals,
     },
-    lift::{self, left},
+    lift::{self, left, lift_settings},
     ops::{Op, write_heads},
     reviewed::Verdict,
     settings::{MergeMethod, Settings, limits},
@@ -679,6 +682,30 @@ struct Lander<'a> {
     protocol: u8,
     /// The merge commit of each PR of the step merged in this landing.
     merged: BTreeMap<String, String>,
+    /// Whether an owed approval may be lifted (#9204): protocol 2, and an
+    /// `issue` or `reformat` step.
+    lifts: bool,
+    /// Each PR's authorization as read before the project's lock, and the
+    /// head it was read at: the first lift pass at that head uses it.
+    pre: BTreeMap<String, (String, Authorized)>,
+    /// The `approvals` lines of the lifts made, printed before the heads.
+    approvals: Vec<String>,
+}
+
+/// Why a settled read ends the landing's pass.
+enum Unsettled {
+    /// An approval still owed at the end of the settling wait.
+    Approval(Review),
+    End(Landing),
+}
+
+/// The pass's end for an approval `pr` still owes: `review-required <PR>
+/// <why>`.
+fn required(attempt: &Attempt, why: String) -> Next {
+    Next::Done(Some(Landing::ReviewRequired {
+        pr: attempt.pr.clone(),
+        why,
+    }))
 }
 
 /// One PR's landing state.
@@ -991,13 +1018,13 @@ impl Lander<'_> {
     }
 
     /// Read a change; under protocol 2 on GitLab, settle its merge status
-    /// first (rule 11). `Err` is the landing's end: an approval still owed,
-    /// or a change still not ready after it was marked ready.
+    /// first (rule 11). `Err` ends the pass: an approval still owed, or a
+    /// change still not ready after it was marked ready.
     async fn read_settled(
         &self,
         pr: &str,
         marked_ready: bool,
-    ) -> Result<Result<ChangeRequest, Landing>, String> {
+    ) -> Result<Result<ChangeRequest, Unsettled>, String> {
         if self.protocol != 2 || self.forge.kind() != ForgeKind::GitLab {
             return self
                 .forge
@@ -1008,11 +1035,8 @@ impl Lander<'_> {
         }
         let (change, settled) = settle_change(self.forge, self.pace, pr, marked_ready).await?;
         Ok(match settled {
-            Settle::Approval(review) => Err(Landing::ReviewRequired {
-                pr: pr.to_owned(),
-                why: review.why,
-            }),
-            Settle::NotReady(why) => Err(Landing::Blocked(why)),
+            Settle::Approval(review) => Err(Unsettled::Approval(review)),
+            Settle::NotReady(why) => Err(Unsettled::End(Landing::Blocked(why))),
             Settle::Settled | Settle::Again { .. } => Ok(change),
         })
     }
@@ -1129,26 +1153,8 @@ impl Lander<'_> {
             if let Err(line) = kept_commit_project(&attempt.pr, repo.squash) {
                 return Ok(Next::Done(Some(Landing::Blocked(line))));
             }
-            let mut turned_off = false;
-            loop {
-                let change = self
-                    .forge
-                    .read_change(&attempt.pr)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                match kept_commit_squash_step(&attempt.pr, &change, turned_off) {
-                    KeptSquash::Merge => break,
-                    KeptSquash::TurnOff => {
-                        self.forge
-                            .set_squash(&attempt.pr, false)
-                            .await
-                            .map_err(|error| error.to_string())?;
-                        turned_off = true;
-                    }
-                    KeptSquash::Refuse(line) => {
-                        return Ok(Next::Done(Some(Landing::Blocked(line))));
-                    }
-                }
+            if let Some(end) = self.kept_squash_off(attempt).await? {
+                return Ok(Next::Done(Some(end)));
             }
         }
         let methods = match kept_commit_methods(kind, order, &repo.methods) {
@@ -1185,6 +1191,264 @@ impl Lander<'_> {
         Ok(Next::Done(Some(Landing::Blocked(
             "no merge method was allowed".to_owned(),
         ))))
+    }
+
+    /// Turn a kept-commits MR's own squash off and read it again (rule 11).
+    /// `Some` ends the landing: GitLab would squash it anyway.
+    async fn kept_squash_off(&self, attempt: &Attempt) -> Result<Option<Landing>, String> {
+        let mut turned_off = false;
+        loop {
+            let change = self
+                .forge
+                .read_change(&attempt.pr)
+                .await
+                .map_err(|error| error.to_string())?;
+            match kept_commit_squash_step(&attempt.pr, &change, turned_off) {
+                KeptSquash::Merge => return Ok(None),
+                KeptSquash::TurnOff => {
+                    self.forge
+                        .set_squash(&attempt.pr, false)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    turned_off = true;
+                }
+                KeptSquash::Refuse(line) => return Ok(Some(Landing::Blocked(line))),
+            }
+        }
+    }
+
+    /// An approval the PR owes (#9204). Under protocol 2 an `issue` or
+    /// `reformat` step lifts it when authorized: the authorization read
+    /// (before the project's lock on the first pass at a head), `land
+    /// --check` on the PR, the authorization read again, and the forge's
+    /// privileged call at once. With no authorization the PR is
+    /// `review-required` as before, and the log says why. Anything but an
+    /// owed approval, and any other step or protocol, is `review-required`.
+    async fn lift(&mut self, attempt: &mut Attempt, review: Review) -> Result<Next, String> {
+        if !self.lifts || review.kind != ReviewKind::Approval {
+            return Ok(required(attempt, review.why));
+        }
+        let first = match self.pre.remove(&attempt.pr) {
+            Some((head, read)) if head == attempt.expected => read,
+            _ => {
+                authorize(
+                    self.forge,
+                    self.run,
+                    &self.step,
+                    &attempt.pr,
+                    &attempt.expected,
+                )
+                .await
+            }
+        };
+        match first {
+            Authorized::Yes(_) => {}
+            Authorized::No(why) => {
+                self.log("note", &format!("lift none {}: {why}", attempt.pr))?;
+                return Ok(required(attempt, review.why));
+            }
+            Authorized::NotCarried(record) => {
+                self.log(
+                    "note",
+                    &format!("lift none {}: not carried: {record}", attempt.pr),
+                )?;
+                return Ok(required(attempt, format!("lift not carried: {record}")));
+            }
+        }
+        let line = check_one(
+            self.forge,
+            self.pace,
+            self.run,
+            &self.step,
+            &attempt.pr,
+            &attempt.agreed,
+        )
+        .await?;
+        match Checked::parse(&line) {
+            Checked::Approval => {}
+            Checked::Again => return Ok(Next::Again),
+            Checked::ReviewRequired(why) => return Ok(required(attempt, why)),
+            Checked::BringUp => {
+                let change = self
+                    .forge
+                    .read_change(&attempt.pr)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                return self.bring_up(attempt, &change).await;
+            }
+            Checked::Pipeline => {
+                let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+                let allow_none = self
+                    .forge
+                    .settings(&project)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .merge_without_checks;
+                if let Some(end) = self.ci_settled(attempt, allow_none).await? {
+                    return Ok(Next::Done(Some(end)));
+                }
+                return Ok(Next::Again);
+            }
+            Checked::Conflict => {
+                return Ok(Next::Done(Some(conflict(
+                    attempt,
+                    "the forge reports a conflict",
+                ))));
+            }
+            Checked::Blocked(why) => return Ok(Next::Done(Some(Landing::Blocked(why)))),
+        }
+        let again = authorize(
+            self.forge,
+            self.run,
+            &self.step,
+            &attempt.pr,
+            &attempt.expected,
+        )
+        .await;
+        let authorization = match again {
+            Authorized::Yes(authorization) => authorization,
+            Authorized::No(why) => {
+                self.log("note", &format!("lift withdrawn {}: {why}", attempt.pr))?;
+                return Ok(required(attempt, format!("lift withdrawn: {why}")));
+            }
+            Authorized::NotCarried(record) => {
+                return Ok(required(attempt, format!("lift not carried: {record}")));
+            }
+        };
+        self.privileged(attempt, &authorization).await
+    }
+
+    /// The forge's privileged call for `attempt` at its head (#9204), the
+    /// authorization asked once more just before it. Each report line goes
+    /// into the step's log; `restored`, `merged in the window` and
+    /// `bypassed` are also printed. A lift that left something behind ends
+    /// the landing `blocked left-lifted`.
+    async fn privileged(
+        &mut self,
+        attempt: &mut Attempt,
+        authorization: &Authorization,
+    ) -> Result<Next, String> {
+        let merge = match self.lift_merge(attempt).await? {
+            Ok(merge) => merge,
+            Err(end) => return Ok(Next::Done(Some(end))),
+        };
+        let settings = lift_settings(super::bindings::env)?;
+        let report = {
+            let (forge, run, step) = (self.forge, self.run, &self.step);
+            let (pr, head) = (attempt.pr.as_str(), attempt.expected.as_str());
+            let still = move || -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>,
+            > {
+                Box::pin(async move {
+                    match authorize(forge, run, step, pr, head).await {
+                        Authorized::Yes(now) if now == *authorization => Ok(()),
+                        Authorized::Yes(now) => Err(format!(
+                            "now authorized by {} {} instead",
+                            now.kind.as_str(),
+                            now.reference
+                        )),
+                        Authorized::No(why) => Err(why),
+                        Authorized::NotCarried(record) => Err(format!("not carried: {record}")),
+                    }
+                })
+            };
+            let still: &StillAuthorized<'_> = &still;
+            forge
+                .merge_lifting_approval(LiftRequest {
+                    change: pr,
+                    head,
+                    authorization,
+                    still_authorized: still,
+                    merge: &merge,
+                    settings: &settings,
+                })
+                .await
+                .map_err(|error| error.to_string())?
+        };
+        for line in &report.lines {
+            self.log("note", &lift_log_note(line))?;
+        }
+        self.approvals.extend(printed_lift_lines(&report.lines));
+        let merged = match report.result.clone() {
+            MergeResult::MethodNotAllowed => Next::Done(Some(Landing::Blocked(
+                "no merge method was allowed".to_owned(),
+            ))),
+            result => Next::Done(self.merged(attempt, Ok(result))?).or_again(),
+        };
+        // A step that keeps its commits, merged squashed anyway, is not
+        // landed (rule 11), as in `merge_kept`.
+        let squashed = match &report.result {
+            MergeResult::Merged { squash_commit, .. } => squash_commit.as_deref(),
+            _ => None,
+        };
+        let kept = kept_commit_merged(&attempt.pr, squashed)
+            .err()
+            .filter(|_| self.step.keeps_commits());
+        // The binding's last read found the authorization gone: the same
+        // withdrawal as the second read's (rule 4.4).
+        let withdrawn = match &report.result {
+            MergeResult::ReviewRequired(review) => {
+                review.why.strip_prefix("no longer authorized: ")
+            }
+            _ => None,
+        };
+        let end = match (kept, withdrawn) {
+            (Some(line), _) => Next::Done(Some(Landing::Blocked(line))),
+            (None, Some(why)) => {
+                self.log("note", &format!("lift withdrawn {}: {why}", attempt.pr))?;
+                required(attempt, format!("lift withdrawn: {why}"))
+            }
+            (None, None) => merged,
+        };
+        if let Some(line) =
+            left::end_left_lifted(self.forge, &self.step.name, &attempt.pr, &report).await
+        {
+            let why = line.strip_prefix("blocked ").unwrap_or(&line).to_owned();
+            return Ok(Next::Done(Some(Landing::Blocked(why))));
+        }
+        Ok(end)
+    }
+
+    /// The landing's own merge choice for a lift: the methods it would try,
+    /// in order, and the squash flag it sends. A step that keeps its commits
+    /// has its MR's squash turned off first, as its merge does. `Err` ends
+    /// the landing.
+    async fn lift_merge(&self, attempt: &Attempt) -> Result<Result<LiftMerge, Landing>, String> {
+        let project = project_of(&attempt.pr).unwrap_or_default().to_owned();
+        let repo = self
+            .forge
+            .settings(&project)
+            .await
+            .map_err(|error| error.to_string())?;
+        let kind = self.forge.kind();
+        let order = if kind == ForgeKind::GitLab {
+            repo.methods.clone()
+        } else {
+            self.settings.merge_method.clone()
+        };
+        let blocked = |why: String| Landing::Blocked(why.trim_start_matches("blocked ").to_owned());
+        if !self.step.keeps_commits() {
+            return Ok(merge_methods(&order, &repo.methods, false)
+                .map(|methods| LiftMerge {
+                    methods,
+                    squash: None,
+                })
+                .map_err(blocked));
+        }
+        if kind == ForgeKind::GitLab {
+            if let Err(line) = kept_commit_project(&attempt.pr, repo.squash) {
+                return Ok(Err(Landing::Blocked(line)));
+            }
+            if let Some(end) = self.kept_squash_off(attempt).await? {
+                return Ok(Err(end));
+            }
+        }
+        Ok(kept_commit_methods(kind, &order, &repo.methods)
+            .map(|methods| LiftMerge {
+                methods,
+                squash: kept_commit_squash(kind),
+            })
+            .map_err(blocked))
     }
 
     /// Land one PR: up to `TRIES` attempts.
@@ -1233,7 +1497,8 @@ impl Lander<'_> {
     async fn attempt(&mut self, attempt: &mut Attempt) -> Result<Next, String> {
         let mut change = match self.read_settled(&attempt.pr, false).await? {
             Ok(change) => change,
-            Err(end) => return Ok(Next::Done(Some(end))),
+            Err(Unsettled::Approval(review)) => return self.lift(attempt, review).await,
+            Err(Unsettled::End(end)) => return Ok(Next::Done(Some(end))),
         };
         match change.state {
             ChangeState::Merged => {
@@ -1268,15 +1533,13 @@ impl Lander<'_> {
             if self.protocol == 2 && self.forge.kind() == ForgeKind::GitLab {
                 change = match self.read_settled(&attempt.pr, true).await? {
                     Ok(change) => change,
-                    Err(end) => return Ok(Next::Done(Some(end))),
+                    Err(Unsettled::Approval(review)) => return self.lift(attempt, review).await,
+                    Err(Unsettled::End(end)) => return Ok(Next::Done(Some(end))),
                 };
             }
         }
         match change.mergeable {
-            Mergeability::ReviewRequired(review) => Ok(Next::Done(Some(Landing::ReviewRequired {
-                pr: attempt.pr.clone(),
-                why: review.why,
-            }))),
+            Mergeability::ReviewRequired(review) => self.lift(attempt, review).await,
             Mergeability::Conflict => Ok(Next::Done(Some(conflict(
                 attempt,
                 "the forge reports a conflict",
@@ -1441,9 +1704,19 @@ pub async fn land_given(
     } else {
         None
     };
-    let result = match gate {
-        Some(blocked) => Ok(vec![blocked.line(name)]),
-        None => land_locked(forge, pace, run, workspace, &row, step, &line, waiter).await,
+    let result = if let Some(blocked) = gate {
+        Ok(vec![blocked.line(name)])
+    } else {
+        // Protocol 2 reads what authorizes a lift before the project's lock
+        // (#9204): a PR with none starts no lift.
+        let mut pre = BTreeMap::new();
+        if table.protocol == 2 && may_lift(step.kind) {
+            for (pr, head) in step.mr.iter().zip(&step.head) {
+                let read = authorize(forge, run, &step, pr, head).await;
+                pre.insert(pr.clone(), (head.clone(), read));
+            }
+        }
+        land_locked(forge, pace, run, workspace, &row, step, &line, waiter, pre).await
     };
     unlock(&step_lock, &line);
     result
@@ -1473,6 +1746,7 @@ async fn land_locked(
     step: Step,
     line: &str,
     waiter: Waiter,
+    pre: BTreeMap<String, (String, Authorized)>,
 ) -> Result<Vec<String>, String> {
     let settings = Run::settings()?;
     let first = step.mr.first().cloned().ok_or("the step has no PR")?;
@@ -1491,7 +1765,7 @@ async fn land_locked(
     let lock = locks.join(lock_name(host, &project));
     if run.protocol()? != 2 {
         acquire_v58(pace, run, &step.name, &lock, line).await?;
-        let result = land_held(forge, pace, run, workspace, row, step, settings).await;
+        let result = land_held(forge, pace, run, workspace, row, step, settings, pre).await;
         unlock(&lock, line);
         return result;
     }
@@ -1513,13 +1787,14 @@ async fn land_locked(
     acquire(pace, run, &request, &mut stops).await?;
     // A stop signal after the take ends the landing, and the lock is let go.
     let result = tokio::select! {
-        result = land_held(forge, pace, run, workspace, row, step, settings) => result,
+        result = land_held(forge, pace, run, workspace, row, step, settings, pre) => result,
         signal = stops.next() => Err(format!("stopped by {signal}")),
     };
     unlock(&lock, line);
     result
 }
 
+#[allow(clippy::too_many_arguments)] // the landing's context and its request
 async fn land_held(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -1528,6 +1803,7 @@ async fn land_held(
     row: &Step,
     step: Step,
     settings: Settings,
+    pre: BTreeMap<String, (String, Authorized)>,
 ) -> Result<Vec<String>, String> {
     let name = step.name.clone();
     let table = run.table()?;
@@ -1566,6 +1842,9 @@ async fn land_held(
         red: Vec::new(),
         protocol: table.protocol,
         merged: BTreeMap::new(),
+        lifts: table.protocol == 2 && may_lift(step.kind),
+        pre,
+        approvals: Vec::new(),
     };
     let mut heads = Vec::new();
     let mut outcome = None;
@@ -1613,6 +1892,7 @@ async fn land_held(
         Landing::AlreadyMerged
     });
     let mut lines = lander.red;
+    lines.extend(lander.approvals);
     lines.extend(heads);
     lines.push(last.line(&name));
     Ok(lines)

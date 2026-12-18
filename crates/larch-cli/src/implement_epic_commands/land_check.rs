@@ -52,46 +52,32 @@ pub async fn land_check(
     let mut step = row.clone();
     step.mr = prs.to_vec();
     step.head = heads.to_vec();
-    let unfree = unfreed_blockers(&table, &step);
-    let unmet: Vec<&str> = step
-        .merge_after
-        .iter()
-        .filter(|item| !table.freed(item))
-        .map(String::as_str)
-        .collect();
-    let gate = if !unfree.is_empty() {
-        Some(format!("blocked_by {}", unfree.join(",")))
-    } else if !unmet.is_empty() {
-        Some(format!("merge_after {}", unmet.join(",")))
-    } else {
-        reviewed(forge, run, &step).await
-    };
-    let project = project_of(&prs[0]).unwrap_or_default().to_owned();
-    let repo = forge
-        .settings(&project)
-        .await
-        .map_err(|error| error.to_string())?;
-    let checker = Checker {
-        forge,
-        pace,
-        step: &step,
-        repo: &repo,
-        order: if forge.kind() == ForgeKind::GitLab {
-            repo.methods.clone()
-        } else {
-            Run::settings()?.merge_method
-        },
-    };
+    let checker = Checker::new(forge, pace, run, &step).await?;
     let mut lines = Vec::new();
     for (pr, head) in prs.iter().zip(heads) {
-        let change = checker.read(pr).await?;
-        let line = match &gate {
-            Some(why) => format!("blocked {why} {}", change.url),
-            None => checker.check(pr, head, change).await?,
-        };
-        lines.push(line);
+        lines.push(checker.line(pr, head).await?);
     }
     Ok(lines)
+}
+
+/// `land --check` of one PR of `step`, agreed at `agreed`, as a protocol-2
+/// landing runs it under the project's lock before a lift (#9204): its one
+/// line.
+///
+/// # Errors
+/// A forge or file error.
+pub(super) async fn check_one(
+    forge: &dyn RunForge,
+    pace: &Pace,
+    run: &Run,
+    step: &Step,
+    pr: &str,
+    agreed: &str,
+) -> Result<String, String> {
+    Checker::new(forge, pace, run, step)
+        .await?
+        .line(pr, agreed)
+        .await
 }
 
 /// The landing's `reviewed` gate, with no fetch: `None` when reviewed.
@@ -108,11 +94,67 @@ struct Checker<'a> {
     forge: &'a dyn RunForge,
     pace: &'a Pace,
     step: &'a Step,
-    repo: &'a RepoSettings,
+    repo: RepoSettings,
     order: Vec<MergeMethod>,
+    /// Why the step can't land at all: its blockers, `merge_after`, or its
+    /// review gate.
+    gate: Option<String>,
 }
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
+    /// The checks of `step`: its gate, its project's settings, and the
+    /// merge order the landing would use.
+    async fn new(
+        forge: &'a dyn RunForge,
+        pace: &'a Pace,
+        run: &Run,
+        step: &'a Step,
+    ) -> Result<Self, String> {
+        let table = run.table()?;
+        let unfree = unfreed_blockers(&table, step);
+        let unmet: Vec<&str> = step
+            .merge_after
+            .iter()
+            .filter(|item| !table.freed(item))
+            .map(String::as_str)
+            .collect();
+        let gate = if !unfree.is_empty() {
+            Some(format!("blocked_by {}", unfree.join(",")))
+        } else if !unmet.is_empty() {
+            Some(format!("merge_after {}", unmet.join(",")))
+        } else {
+            reviewed(forge, run, step).await
+        };
+        let first = step.mr.first().ok_or("the step has no PR")?;
+        let project = project_of(first).unwrap_or_default().to_owned();
+        let repo = forge
+            .settings(&project)
+            .await
+            .map_err(|error| error.to_string())?;
+        let order = if forge.kind() == ForgeKind::GitLab {
+            repo.methods.clone()
+        } else {
+            Run::settings()?.merge_method
+        };
+        Ok(Self {
+            forge,
+            pace,
+            step,
+            repo,
+            order,
+            gate,
+        })
+    }
+
+    /// The line of `pr`, agreed at `agreed`.
+    async fn line(&self, pr: &str, agreed: &str) -> Result<String, String> {
+        let change = self.read(pr).await?;
+        match &self.gate {
+            Some(why) => Ok(format!("blocked {why} {}", change.url)),
+            None => self.check(pr, agreed, change).await,
+        }
+    }
+
     /// The PR as the landing reads it: on GitLab its merge status settled,
     /// an approval still owed at the end of the wait standing as owed. On
     /// GitHub the status is settled after CI, as the landing does.

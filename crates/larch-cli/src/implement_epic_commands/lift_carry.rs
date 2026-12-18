@@ -23,7 +23,7 @@ use larch_adapters::{
 use larch_core::{
     RepositoryRead as _, Revision,
     implement_epic::{
-        forge::ForgeKind,
+        forge::{ForgeKind, RunForge},
         is_token,
         lift_carry::{CarryGit, Decision, after_check, decide},
         operator_answers::Carry,
@@ -372,30 +372,70 @@ pub fn lift_carry(args: &LiftCarryArgs) -> Verb {
             return Err(format!("{name} `{head}` is no full commit id"));
         }
     }
-    let project = project_of(&args.pr)
-        .ok_or_else(|| format!("`{}` is no PR", args.pr))?
-        .to_owned();
     let target = with_forge(&run.epic(), async |forge, _| {
-        let (change, url) = change_and_url(forge, &args.pr, &project).await?;
-        Ok(Target {
-            url,
-            branch: change.base,
-            head_ref: head_ref(forge.kind(), &args.pr)?,
-        })
+        target_of(forge, &args.pr).await
     })?;
-    let step_dir = run.step_dir(&args.step)?;
-    let bare = Bare::fetch(&target)?;
+    let (line, _) = carry_to(&run, &args.step, &args.pr, &target, &args.from, &args.to)?;
+    Ok(Outcome::ok(vec![line.to_string()]))
+}
+
+/// The PR's target, as the forge says.
+async fn target_of(forge: &dyn RunForge, pr: &str) -> Result<Target, String> {
+    let project = project_of(pr).ok_or_else(|| format!("`{pr}` is no PR"))?;
+    let (change, url) = change_and_url(forge, pr, project).await?;
+    Ok(Target {
+        url,
+        branch: change.base,
+        head_ref: head_ref(forge.kind(), pr)?,
+    })
+}
+
+/// `lift-carry` as a landing runs it (#9204): the carry line, and the
+/// record it wrote, `None` when a head can't be read.
+///
+/// # Errors
+/// A forge or clone failure before either head could be read.
+pub(super) async fn carry(
+    forge: &dyn RunForge,
+    run: &Run,
+    step: &str,
+    pr: &str,
+    from: &str,
+    to: &str,
+) -> Result<(Carry, Option<PathBuf>), String> {
+    let target = target_of(forge, pr).await?;
+    // The Git work runs runtimes of its own, so it runs on a thread apart
+    // from the landing's.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| carry_to(run, step, pr, &target, from, to))
+            .join()
+            .map_err(|_| "lift-carry's Git work panicked".to_owned())?
+    })
+}
+
+/// Decide whether a lift at `from` carries to `to`, writing the record when
+/// both heads can be read.
+fn carry_to(
+    run: &Run,
+    step: &str,
+    pr: &str,
+    target: &Target,
+    from: &str,
+    to: &str,
+) -> Result<(Carry, Option<PathBuf>), String> {
+    let step_dir = run.step_dir(step)?;
+    let bare = Bare::fetch(target)?;
     let remote = clone::Git::new(&bare.dir);
     let mut line = Carry {
-        pr: args.pr.clone(),
-        from: args.from.clone(),
-        to: args.to.clone(),
+        pr: pr.to_owned(),
+        from: from.to_owned(),
+        to: to.to_owned(),
         not_carried: None,
     };
-    let (Some(from), Some(to)) = (bare.read(&remote, &args.from), bare.read(&remote, &args.to))
-    else {
+    let (Some(from), Some(to)) = (bare.read(&remote, from), bare.read(&remote, to)) else {
         line.not_carried = Some("a head can't be read from the target project".to_owned());
-        return Ok(Outcome::ok(vec![line.to_string()]));
+        return Ok((line, None));
     };
     let repository = bare.repository()?;
     let git = BareGit {
@@ -412,6 +452,6 @@ pub fn lift_carry(args: &LiftCarryArgs) -> Verb {
     });
     line.not_carried = decision.not_carried;
     let record = format!("{line}\n{}", decision.range_diff);
-    write_record(&step_dir, &record)?;
-    Ok(Outcome::ok(vec![line.to_string()]))
+    let path = write_record(&step_dir, &record)?;
+    Ok((line, Some(path)))
 }
