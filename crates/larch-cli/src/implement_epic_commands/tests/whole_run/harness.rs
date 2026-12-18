@@ -9,9 +9,10 @@ use super::{
     super::{World, block_on, names},
     panel::FakePanel,
 };
+use crate::gitlab_service::with_test_gitlab;
 use crate::implement_epic_commands::{
     ImplementEpicCommand, Outcome, Run,
-    binding::Pace,
+    binding::{Pace, normalize_epic, set_test_checkout},
     bindings::{self, set_test_var},
     dispatch,
     fixing::await_file_paced,
@@ -22,6 +23,8 @@ use crate::implement_epic_commands::{
     watching::watch_once,
 };
 use clap::Parser;
+use larch_adapters::forge::GitLabOrigin;
+use larch_core::gitlab::{GitLabHost, GitLabProjectPath};
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
     forge::ForgeKind,
@@ -290,13 +293,57 @@ impl Harness {
     /// `loop-start`, with `--limit` when `limit` is given, run as the verb
     /// runs with the fake panel's probe.
     pub fn loop_start(&self, limit: Option<&str>) -> Result<Vec<String>, String> {
+        self.start_loop_as(self.epic, limit)
+    }
+
+    /// Rule 9: `loop-start` given the epic by its bare number, resolved
+    /// through the checkout's `[larch-epics]` table: `epic_repo` on GitHub,
+    /// `epic_group_url` on GitLab.
+    pub fn loop_start_bare(&self, kind: ForgeKind) -> Result<Vec<String>, String> {
+        let (home, number) = match kind {
+            ForgeKind::GitHub => self.epic.split_once('#'),
+            ForgeKind::GitLab => self.epic.split_once('&'),
+        }
+        .expect("the epic's home and number");
+        let checkout = self.world.scratch().join("checkout");
+        std::fs::create_dir_all(&checkout).expect("checkout");
+        let table = match kind {
+            ForgeKind::GitHub => format!("epic_repo = \"{home}\""),
+            ForgeKind::GitLab => format!("epic_group_url = \"https://{HOST}/{home}\""),
+        };
+        std::fs::write(
+            checkout.join("tools-config.toml"),
+            format!("[larch-epics]\n{table}\n"),
+        )
+        .expect("config");
+        set_test_checkout(Some((checkout, Some("o/elsewhere".to_owned()))));
+        let started = match kind {
+            ForgeKind::GitHub => self.start_loop_as(number, None),
+            ForgeKind::GitLab => {
+                let origin = GitLabOrigin {
+                    host: GitLabHost::parse(HOST).expect("host"),
+                    project: GitLabProjectPath::parse("o/elsewhere").expect("project"),
+                };
+                with_test_gitlab(origin, "https://127.0.0.1:9", || {
+                    self.start_loop_as(number, None)
+                })
+            }
+        };
+        set_test_checkout(None);
+        started
+    }
+
+    /// `loop-start` on the epic argument `epic`, normalized as the verb
+    /// normalizes it.
+    fn start_loop_as(&self, epic: &str, limit: Option<&str>) -> Result<Vec<String>, String> {
         self.record("loop-start");
+        let epic = &normalize_epic(epic)?;
         let scratch = self.scratch();
         let root = plugin_root();
         start_loop(
             &LoopPlace {
                 scratch: &scratch,
-                epic: self.epic,
+                epic,
                 root: &root,
                 workdir: &scratch,
                 limit,

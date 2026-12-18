@@ -5,6 +5,8 @@
 //! `--why stale` goes on from that phase and lands the step. g2's owner's
 //! Agent call returns with no hand-back file but a reply in the hand-back's
 //! form, which `record --reply` records. The end-of-session sweep runs last.
+//! The loop starts on the epic's bare number, resolved through the
+//! checkout's `[larch-epics]` table (rule 9).
 use super::{
     super::{super::watching::EXIT_LATE, names},
     harness::Harness,
@@ -111,7 +113,14 @@ pub fn scenario_g(kind: ForgeKind) -> Harness {
         issues.insert(step, issue);
     }
     harness.plan(steps);
-    harness.loop_start(None).expect("loop-start");
+    // Rule 9: the operator names the epic by its bare number.
+    let started = harness.loop_start_bare(kind).expect("loop-start");
+    assert_eq!(
+        started[1],
+        format!("loop\t{}", harness.loop_dir().display()),
+        "the bare number is {}'s loop",
+        harness.epic
+    );
     let (run, _) = harness.start_session(1);
     harness.reviewers(Path::new(&run));
     let session = Session {
