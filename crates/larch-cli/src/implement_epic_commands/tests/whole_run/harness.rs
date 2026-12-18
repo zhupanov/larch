@@ -9,6 +9,7 @@ use super::{
     super::{World, block_on, names},
     panel::FakePanel,
 };
+use crate::audit_implement_epic_commands::{CollectArgs, collect};
 use crate::gitlab_service::with_test_gitlab;
 use crate::implement_epic_commands::{
     ImplementEpicCommand, Outcome, Run,
@@ -399,10 +400,11 @@ impl Harness {
         self.agents.borrow().clone()
     }
 
-    /// The checks every scenario ends with (rule 2 and #9329 acceptance 3):
-    /// each Agent call's description in the grammar, each a new agent (the
-    /// harness has no `TaskStop` to play), and no build output outside the
-    /// step clones.
+    /// The checks every scenario ends with (rules 2 and 12, and #9329
+    /// acceptance 3): each Agent call's description in the grammar, each a
+    /// new agent (the harness has no `TaskStop` to play), the epic read by
+    /// `audit-implement-epic collect` with no fault, and no build output
+    /// outside the step clones.
     pub fn finish(&self) {
         let agents = self.agents();
         for (index, call) in agents.iter().enumerate() {
@@ -416,6 +418,19 @@ impl Harness {
                 index + 1,
                 "an Agent call resumed agent {}",
                 call.id
+            );
+        }
+        // Rule 12: the audit reads the epic with no fault.
+        let audited = collect(&CollectArgs {
+            epic: self.epic.to_owned(),
+            out: self.world.scratch().join("audit"),
+        })
+        .expect("audit-implement-epic collect");
+        for line in ["ignored 0", "faults 0"] {
+            assert!(
+                audited.lines.contains(&line.to_owned()),
+                "{:?}",
+                audited.lines
             );
         }
         let outside = builds_outside_clones(self.world.scratch());
