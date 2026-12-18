@@ -11,6 +11,7 @@
 //! lifted ends the session `blocked`.
 #[cfg(test)]
 mod scripted_session_tests {
+    use super::super::approvals_restore::approvals_restore_tests::killed_lift;
     use super::super::{World, block_on, names, reviewed_for};
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome,
@@ -580,7 +581,7 @@ mod scripted_session_tests {
     fn left_lifted(kind: ForgeKind) {
         let rule = bullet("- `landing blocked left-lifted …`");
         assert!(
-            rule.contains("End the session `blocked`") && rule.contains("land nothing more"),
+            rule.contains("Wind the session down `blocked`") && rule.contains("land nothing more"),
             "{rule}"
         );
         let session = Session::new(kind, &[("s4", 4)]);
@@ -617,6 +618,83 @@ mod scripted_session_tests {
     fn an_owners_left_lifted_landing_ends_the_session_blocked_on_both_forges() {
         for kind in KINDS {
             left_lifted(kind);
+        }
+    }
+
+    /// Finding 15 of #9391's review: the pass's checkpoint before its Agent
+    /// calls prints `approvals left …`. The session winds down `blocked`:
+    /// each step briefed is given up, a review owner's too, with no Agent
+    /// call, and the continuation it then writes passes the check, which
+    /// refuses it while those steps are still on the running list.
+    fn left_at_launch(kind: ForgeKind) {
+        let wind = bullet("- **Winding down `blocked`.**");
+        for said in [
+            "Run `step --run $RUN give-up <step>` for each step briefed but not yet given its Agent call",
+            "Let the owners under way hand back",
+            "Then end `blocked`, the line in its why.",
+        ] {
+            assert!(wind.contains(said), "{said}: {wind}");
+        }
+        let launch = bullet("- A limited run");
+        assert!(
+            launch.contains("`step start`s and `step review`s are made")
+                && launch.contains("or winds the session down `blocked`"),
+            "{launch}"
+        );
+        let session = Session::new(kind, &[("s4", 4), ("s5", 5)]);
+        session.in_review("s5", 51);
+        assert_eq!(session.next(), ["start s4 issue", "review s5", "go"]);
+        assert_eq!(session.start_owner("s4", None), "s4 own");
+        assert_eq!(session.review_owner("s5", "other"), "s5 own");
+
+        // A lift a killed landing left, which the checkpoint can't restore.
+        let file = killed_lift(&session.world);
+        session
+            .world
+            .forge
+            .state()
+            .failing
+            .insert("write_approval".to_owned());
+        let checkpoint = verb(&["checkpoint", "--run", &session.run]);
+        let left = format!("approvals\tleft {} rule Security", file.display());
+        assert!(checkpoint.lines.contains(&left), "{:?}", checkpoint.lines);
+
+        // Ending at once leaves both steps running: the check refuses it.
+        let continuation = session.world.run.dir.join("continue.md");
+        fs::write(
+            &continuation,
+            "#### Where the run stands\nblocked: a lift left behind.\n#### First\nRestore the rule.\n#### Instructions\nnone.\n",
+        )
+        .expect("continuation");
+        let continuation = continuation.display().to_string();
+        let keep = [
+            "continuation",
+            "--run",
+            &session.run,
+            "--file",
+            &continuation,
+        ];
+        let why = refused(&keep);
+        assert!(
+            why.contains("s4 is still running") && why.contains("s5 is still running"),
+            "{why}"
+        );
+
+        // The wind-down: each step briefed is given up, no Agent call.
+        for step in ["s4", "s5"] {
+            ok(&["step", "--run", &session.run, "give-up", step]);
+        }
+        assert_eq!(ok(&keep), ["continuation ok"]);
+        let table = session.world.run.table().expect("table");
+        for step in ["s4", "s5"] {
+            assert_eq!(table.get(step).expect("step").state, StepState::Todo);
+        }
+    }
+
+    #[test]
+    fn approvals_left_at_a_pass_checkpoint_give_its_steps_up_on_both_forges() {
+        for kind in KINDS {
+            left_at_launch(kind);
         }
     }
 }
