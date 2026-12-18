@@ -170,6 +170,23 @@ mod recording_tests {
         let blocked = parsed("agreed", &[("landing", "blocked tries 5")]);
         let lines = finish(&mut table, &mut lists, &blocked).expect("finished");
         assert_eq!(lines, ["landing blocked tries 5", "next agreed"]);
+        // #9398: a review-required names its PR, as `land-record` does.
+        let required = parsed(
+            "review-required",
+            &[("landing", "review-required o/r#10 needs a person")],
+        );
+        let lines = finish(&mut table, &mut lists, &required).expect("finished");
+        assert_eq!(lines, ["approval o/r#10", "next review-required"]);
+        // A withdrawn lift keeps its row and asks no lift question again.
+        let withdrawn = parsed(
+            "review-required",
+            &[(
+                "landing",
+                "review-required o/r#10 lift withdrawn: the grant ended",
+            )],
+        );
+        let lines = finish(&mut table, &mut lists, &withdrawn).expect("finished");
+        assert_eq!(lines, ["next review-required"]);
     }
 
     #[test]
