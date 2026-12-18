@@ -429,12 +429,16 @@ pub fn create(arguments: &[OsString]) -> ExitCode {
         }
         Err(error) => return emit_pr_error(&title, &error),
     }
+    // Neither refusal tries a push, but both keep `push_failed` so callers
+    // that match on PR_STATUS still work; stderr says which one it was.
     if branch != current {
         emit_pr_result(0, "", &title, "push_failed");
+        eprintln!("{}", wrong_branch_reason(&branch, &current));
         return ExitCode::from(2);
     }
-    if !clean_worktree() {
+    if let Some(reason) = unclean_worktree_reason() {
         emit_pr_result(0, "", &title, "push_failed");
+        eprintln!("{reason}");
         return ExitCode::from(1);
     }
     let head = github_head(&repo, &branch);
@@ -443,16 +447,18 @@ pub fn create(arguments: &[OsString]) -> ExitCode {
         Err(error) => return emit_pr_error(&title, &error),
     };
     if let Some(existing) = existing {
-        if !crate::push_network::push_for_pr(&branch, true) {
+        if let Err(diagnostic) = crate::push_network::push_for_pr(&branch, true) {
             emit_pr_result(0, "", &title, "push_failed");
+            eprintln!("create-pr.sh: push failed: {}", diagnostic.trim_end());
             return ExitCode::from(1);
         }
         let url = pull_request_url(&repo, existing.number());
         emit_pr_result(existing.number(), &url, existing.title(), "existing");
         return ExitCode::SUCCESS;
     }
-    if !crate::push_network::push_for_pr(&branch, false) {
+    if let Err(diagnostic) = crate::push_network::push_for_pr(&branch, false) {
         emit_pr_result(0, "", &title, "push_failed");
+        eprintln!("create-pr.sh: push failed: {}", diagnostic.trim_end());
         return ExitCode::from(1);
     }
     let body = match redact_pr_body(&body) {
@@ -475,10 +481,32 @@ pub fn create(arguments: &[OsString]) -> ExitCode {
     }
 }
 
-fn clean_worktree() -> bool {
-    GixRepository::discover(".")
+fn wrong_branch_reason(branch: &str, current: &str) -> String {
+    let current = if current.is_empty() {
+        "no branch"
+    } else {
+        current
+    };
+    format!(
+        "create-pr.sh: --branch {branch} is not the current directory's branch ({current}); \
+         run pr create inside the clone that has {branch} checked out"
+    )
+}
+
+fn unclean_worktree_reason() -> Option<String> {
+    match GixRepository::discover(".")
         .and_then(|repository| repository.local_status(&StatusOptions::default()))
-        .is_ok_and(|status| !status.is_dirty())
+    {
+        Ok(status) if !status.is_dirty() => None,
+        Ok(_) => Some(
+            "create-pr.sh: the worktree has uncommitted changes; commit or remove them, \
+             then run pr create again"
+                .to_owned(),
+        ),
+        Err(error) => Some(format!(
+            "create-pr.sh: cannot read the worktree status: {error}"
+        )),
+    }
 }
 
 fn scope_gate() -> Result<PrMutationScopeGate, String> {
