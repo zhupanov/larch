@@ -643,8 +643,11 @@ pub fn parse_session(key: &str, blocks: &BTreeMap<String, Joined>, faults: &[Fau
             session.timeline = Some(entries);
         }
         // A checkpoint skips an empty timeline comment, so a session whose
-        // readable costs show it checkpointed logged nothing (#9396).
-        None if matches!(costs_read, Some(Ok(_))) => session.timeline = Some(Vec::new()),
+        // readable costs show it checkpointed logged nothing (#9396). A
+        // timeline `gather` could not read stays unread.
+        None if !unreadable("timeline") && matches!(costs_read, Some(Ok(_))) => {
+            session.timeline = Some(Vec::new());
+        }
         None if !unreadable("timeline") => session.faults.push(Fault::new(
             key,
             "timeline",
