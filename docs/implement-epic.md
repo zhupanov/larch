@@ -1676,7 +1676,7 @@ Status names follow whatever Open question 2 settles.
 | `merged` | agreed → merged | unchanged |
 | `close` | merged / agreed → done; a skill or person step also from todo or doing | closed, completed |
 | `already-done <PR>` | todo / doing → done; the PR must be merged and the step has no PR of its own | comment naming the PR and its merge commit, then closed |
-| `give-up` | doing / review → todo | To do, or In progress while the step has a PR |
+| `give-up` | doing → todo; review stays review, off the running list, so its next owner starts at its round | To do, or In progress while the step has a PR |
 | `drop` | anything but done → dropped | closed as not planned |
 
 A step's head is immutable once agreed. To move it, take the step back to `review`.

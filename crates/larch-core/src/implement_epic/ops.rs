@@ -202,7 +202,9 @@ pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
     );
     let to = match (op, from) {
         (Op::Start, Todo | Doing) => Doing,
-        (Op::Review, Doing | InReview | Agreed) => InReview,
+        // A step in review given up keeps its PR and round: it only leaves
+        // the running list, so its next owner is a review owner.
+        (Op::Review, Doing | InReview | Agreed) | (Op::GiveUp, InReview) => InReview,
         (Op::Agreed, InReview) if !step.mr.is_empty() && !step.head.is_empty() => Agreed,
         (Op::Agreed, InReview) => return Err(format!("`{}` has no PR or head", step.name)),
         (Op::Merged, Agreed) => Merged,
@@ -225,7 +227,7 @@ pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
         (Op::AlreadyDone(_), Todo | Doing) => {
             return Err(format!("`{}` has a PR of its own", step.name));
         }
-        (Op::GiveUp, Doing | InReview) => Todo,
+        (Op::GiveUp, Doing) => Todo,
         (Op::Drop, state) if state != Done => Dropped,
         _ => return Err(format!("`{}` cannot {} from {from}", step.name, op.name())),
     };
@@ -520,6 +522,18 @@ mod tests {
         assert_eq!(
             effect.expect("done").child,
             Some(("o/r#4".into(), ChildStatus::Done))
+        );
+        // A step in review given up stays in review, off the running list.
+        let mut review = StateTable::new(vec![Step::new("r", StepKind::Issue, Some("o/r#5"))]);
+        apply(&mut review, &mut lists, "r", &Op::Start).expect("start");
+        apply(&mut review, &mut lists, "r", &Op::Review).expect("review");
+        lists.running = vec!["r".to_owned()];
+        let effect = apply(&mut review, &mut lists, "r", &Op::GiveUp).expect("give up");
+        assert_eq!(review.get("r").expect("r").state, StepState::Review);
+        assert_eq!(lists.running.len(), 0);
+        assert_eq!(
+            effect.child,
+            Some(("o/r#5".to_owned(), ChildStatus::InProgress))
         );
         let effect = apply(&mut table, &mut lists, "b", &Op::Drop).expect("drop");
         assert_eq!(effect.kept.as_deref(), Some("kept o/r#1 a"));
