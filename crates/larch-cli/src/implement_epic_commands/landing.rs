@@ -8,7 +8,7 @@ use super::{
     locks::{Taken, alive, lock_dir, take, try_lock, unlock},
     read_file,
     scripted::{GitWorkspace, MergeInFailure, Workspace, merge_target_in},
-    steps::step_op,
+    steps::{question_reads, step_op},
 };
 use larch_core::implement_epic::{
     ci::{self, CiVerdict, Decision},
@@ -1672,6 +1672,10 @@ pub async fn record_landing(
 ) -> Result<Vec<String>, String> {
     let last = last_line(output);
     let landing = Landing::parse(last).ok_or_else(|| format!("`{last}` is no landing line"))?;
+    // The approval row is written after the heads.
+    if matches!(landing, Landing::ReviewRequired { .. }) {
+        question_reads(run)?;
+    }
     let mut table = run.table()?;
     let step = table
         .get(name)

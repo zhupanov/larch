@@ -40,8 +40,19 @@ fn log_text(run: &Run, step: &str) -> String {
     fs::read_to_string(path).unwrap_or_default()
 }
 
+/// Read the run files a protocol-2 add rewrites after its first write,
+/// `adds` and `questions`, and `parked`: the steps parked so far.
+///
+/// # Errors
+/// Names the file that can't be read.
+pub(super) fn add_reads(run: &Run) -> Result<Vec<String>, String> {
+    run.read_kept(ADDS)?;
+    questions_given(run)?;
+    parked(run)
+}
+
 /// Park each step not in `already`, the steps parked before the add.
-fn park_new(run: &Run, already: &[String], steps: &[String]) -> Result<(), String> {
+fn park_new(run: &Run, already: &mut Vec<String>, steps: &[String]) -> Result<(), String> {
     let new: Vec<String> = steps
         .iter()
         .filter(|step| !already.contains(step))
@@ -50,7 +61,7 @@ fn park_new(run: &Run, already: &[String], steps: &[String]) -> Result<(), Strin
     if new.is_empty() {
         return Ok(());
     }
-    park(run, &new)
+    park(run, already, &new)
 }
 
 /// Protocol 2's add: a new question's ref goes into `adds` before its row,
@@ -71,7 +82,7 @@ pub fn add_row(
     let table = run.table()?;
     let mut rows = run.waiting()?;
     let recorded = parse_list(&run.read_kept(ADDS)?);
-    let already = parked(run)?;
+    let mut already = parked(run)?;
     let now = utc_now();
     let request = Request {
         kind,
@@ -93,7 +104,7 @@ pub fn add_row(
             run.save_waiting(&rows)?;
         }
     }
-    park_new(run, &already, &added.row.holds)?;
+    park_new(run, &mut already, &added.row.holds)?;
     for log in &added.logs {
         if added.change == Change::Retried
             && waiting::logged_since_answer(&log_text(run, &log.step), &added.reference, &log.line)
@@ -297,12 +308,14 @@ fn author_closed(run: &Run, rows: &mut Vec<WaitingRow>, index: usize) -> Result<
 /// Settle the row at `index` as `how`, printing its `settled` line: an
 /// approval PR merged writes `merged` into skill steps' heads first, a
 /// closed author PR becomes a question, and a person row closes its step.
+/// Its held steps join `parked`, the steps parked so far.
 async fn settle_row(
     forge: &dyn RunForge,
     run: &Run,
     rows: &mut Vec<WaitingRow>,
     index: usize,
     how: &str,
+    parked: &mut Vec<String>,
 ) -> Result<Vec<String>, String> {
     let row = rows[index].clone();
     if row.kind == WaitingKind::Approval && how == "merged" {
@@ -317,7 +330,7 @@ async fn settle_row(
         rows.remove(index);
         run.save_waiting(rows)?;
     }
-    park(run, &row.holds)?;
+    park(run, parked, &row.holds)?;
     let mut lines = vec![format!(
         "settled {} {} {how} {}",
         row.kind,
@@ -340,9 +353,11 @@ async fn settle_row(
 /// the hold is gone.
 ///
 /// # Errors
-/// Fails on a forge error reading a PR or an issue.
+/// Fails on a forge error reading a PR or an issue, or names a run file a
+/// settle or a release rewrites that can't be read, before any write.
 pub async fn check(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, String> {
     let mut rows = run.waiting()?;
+    let mut parked = add_reads(run)?;
     let mut lines = Vec::new();
     let mut index = 0;
     while index < rows.len() {
@@ -353,13 +368,13 @@ pub async fn check(forge: &dyn RunForge, run: &Run) -> Result<Vec<String>, Strin
             Checked::Release(released) => {
                 rows[index].holds.retain(|step| !released.contains(step));
                 run.save_waiting(&rows)?;
-                park(run, &released)?;
+                park(run, &mut parked, &released)?;
                 lines.push(format!("released {} {}", row.reference, released.join(",")));
                 index += 1;
             }
             Checked::Settle(how) => {
                 let before = rows.len();
-                lines.extend(settle_row(forge, run, &mut rows, index, how).await?);
+                lines.extend(settle_row(forge, run, &mut rows, index, how, &mut parked).await?);
                 // A closed author row's question took its place.
                 if rows.len() == before {
                     index += 1;

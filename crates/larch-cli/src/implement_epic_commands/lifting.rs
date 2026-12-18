@@ -264,7 +264,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     let mut lifts = read_ledger(&run.path(LIFTS))
         .and_then(|text| parse_lifts(&text))
         .map_err(refused)?;
-    settle_reads(run).map_err(refused)?;
+    let mut already = settle_reads(run).map_err(refused)?;
     put_lift(
         &mut lifts,
         Lift {
@@ -287,7 +287,7 @@ pub fn settle(run: &Run, reference: &str, pr: &str, pace: &Pace) -> Verb {
     run.save_waiting(&rows)?;
     keep_count(run, reference)?;
     write_logs(run, &logs)?;
-    park(run, &parked)?;
+    park(run, &mut already, &parked)?;
     now.clone_into(&mut answered[index].used);
     write_atomic(&dir.join(ANSWERED), &render_answered(&answered))?;
     mark_used(&mut bound, &binding, &now);
@@ -415,7 +415,7 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
     let mut bound = parse_bound(&read_ledger(&dir.join(BOUND))?)?;
     let grants = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
     let mut granted = parse_granted(&read_ledger(&dir.join(GRANTED))?)?;
-    let already = settle_reads(run)?;
+    let mut already = settle_reads(run)?;
     let earlier = lifts
         .iter()
         .find(|lift| lift.pr == pr && lift.head == head && lift.question == reference)
@@ -494,7 +494,7 @@ fn settle_on_grant(place: &Settling, mut rows: Vec<WaitingRow>, row: &WaitingRow
     write_logs(run, &fresh)?;
     keep_count(run, reference)?;
     parked.retain(|step| !already.contains(step));
-    park(run, &parked)?;
+    park(run, &mut already, &parked)?;
     run.save_waiting(&rows)?;
     Ok(Outcome::ok(lines))
 }
