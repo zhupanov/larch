@@ -375,6 +375,9 @@ mod panel_tests {
             }
         );
         assert_eq!(classify(&ended(1, true, "", "")), Outcome::SessionLost);
+        let first = classify(&ended(1, false, "", ""));
+        assert_eq!(first.reason(), "exit 1");
+        assert!(!first.starts_new_session());
         let empty_answer = CallEnd {
             usage: PanelUsage {
                 input: 888,

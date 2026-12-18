@@ -436,6 +436,44 @@ fn a_failed_codex_first_call_says_why() {
     );
 }
 
+/// #9400: a Cursor ask that exits 1 with no output, in the chat its
+/// `create-chat` just made, is a failed call; resuming a chat, it is a lost
+/// session.
+#[test]
+fn a_failed_cursor_first_call_is_failed_and_a_failed_resume_is_session_lost() {
+    let temp = tempfile::tempdir().expect("temp");
+    let dir = temp.path().canonicalize().expect("canonical");
+    fake(
+        &dir.join("bin"),
+        "cursor",
+        &format!("if [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\nexit 1"),
+    );
+    let limits = limits("30", "0.2");
+    let (first, _elapsed) = call(&dir, Cli::Cursor, &limits, &Cancellation::new());
+    assert_eq!(
+        first.outcome,
+        Outcome::Failed {
+            status: Some(1),
+            detail: String::new(),
+        },
+        "{first:?}"
+    );
+    assert_eq!(first.outcome.reason(), "exit 1");
+    assert!(!first.outcome.starts_new_session());
+    assert_eq!(first.session_id.as_deref(), Some(CHAT));
+
+    let chat = VendorSessionHandle::create("cursor", CHAT).expect("chat");
+    let (resumed, _elapsed) = call_with(
+        &dir,
+        Cli::Cursor,
+        None,
+        Some(&chat),
+        &limits,
+        &Cancellation::new(),
+    );
+    assert_eq!(resumed.outcome, Outcome::SessionLost, "{resumed:?}");
+}
+
 const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 
 /// A fake `claude` that records its argv, standard input and working

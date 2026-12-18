@@ -317,10 +317,11 @@ impl Outcome {
     pub fn reason(&self) -> String {
         match self {
             Self::TimedOut { seconds } => format!("timed out after {seconds}s"),
-            Self::Failed { status, detail } => status.map_or_else(
-                || format!("killed by a signal: {detail}"),
-                |code| format!("exit {code}: {detail}"),
-            ),
+            Self::Failed { status, detail } => match (status, detail.is_empty()) {
+                (None, _) => format!("killed by a signal: {detail}"),
+                (Some(code), true) => format!("exit {code}"),
+                (Some(code), false) => format!("exit {code}: {detail}"),
+            },
             Self::RunnerError { detail } => format!("not run: {detail}"),
             other => other.as_str().to_owned(),
         }
