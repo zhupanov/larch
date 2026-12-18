@@ -37,6 +37,7 @@ Run `start-run --scratch {{scratch}} --epic {{epic}} --session {{session}} --pro
 - Read the continuation and do its `First` and `Instructions` before the first scheduler pass. The state block governs; a continuation line that contradicts it is an anomaly (`anomaly`), except a hand-back the state never recorded.
 - Apply each operator answer: write it into the epic as the operator's rules below say, and settle its row with `waiting-settle`.
 - A question asked with `--lift <PR>` settles with `waiting-settle --reference <q> --lift <PR>`. When that is refused for a hold, settle it without `--lift`: a hold grants nothing. When it is refused for a stale head, settle it without `--lift` and ask again at the new head.
+- A standing grant (an answers entry `#### grant <g>`, or one the loop driver forwards) is an operator's rule: write it into the epic as below. Right after each `waiting-add --lift`, and for each open lift question once a grant arrives, run `waiting-settle --reference <q> --lift <PR>`: with no answer recorded it settles only on a grant that covers it, and a refusal leaves the question for the operator. A `#### hold` entry or forwarded hold is a rule too.
 
 **The operator's rules.** Take a message the loop driver forwards as the operator's, verbatim. Write a rule it gives into the epic at once, before acting on it:
 
