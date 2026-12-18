@@ -12,7 +12,7 @@ mod grants_tests {
         Outcome, Run, WaitingAddArgs, WaitingSettleArgs,
         binding::Pace,
         granting::{end_all, give},
-        looping::{loop_dir, record_answer},
+        looping::{end_loop, loop_dir, record_answer},
         steps::{waiting_add, waiting_settle},
     };
     use larch_core::implement_epic::{
@@ -100,6 +100,12 @@ mod grants_tests {
 
     /// Hand back session `n` from `run` with `verdict`, and end it.
     fn end_session(looped: &Loop, n: u32, verdict: &str, run: &Path) -> Vec<String> {
+        hand_back(looped, n, verdict, run);
+        looped.end()
+    }
+
+    /// Hand back session `n` from `run` with `verdict`.
+    fn hand_back(looped: &Loop, n: u32, verdict: &str, run: &Path) {
         let continuation = run.join("continue.md");
         fs::write(&continuation, CONTINUATION).expect("continuation");
         let summary = run.join("summary.md");
@@ -110,7 +116,6 @@ mod grants_tests {
             (continuation.display().to_string(), "none".to_owned())
         };
         looped.hand_back(n, verdict, run, &continuation, &summary);
-        looped.end()
     }
 
     fn grants(looped: &Loop) -> Vec<larch_core::implement_epic::grants::Grant> {
@@ -648,6 +653,49 @@ mod grants_tests {
             grant(&looped, app(kind), "lift app").expect("g1");
             end_session(&looped, 1, "next", &run);
             assert!(grants(&looped)[0].open());
+        }
+    }
+
+    /// A `grants.tsv` that is there but can't be read, or is malformed,
+    /// refuses `loop-end` at `next`, `blocked` and `done`, naming it, before
+    /// any write: `sessions.tsv`, `asked.tsv`, `answers.md` and `tripwire`
+    /// keep their bytes.
+    #[test]
+    fn an_unreadable_grant_ledger_refuses_the_end_before_any_write() {
+        for kind in KINDS {
+            for verdict in ["next", "blocked", "done"] {
+                for text in [NOT_UTF8, b"junk\n".as_slice()] {
+                    let (looped, run) = running(kind);
+                    add(&run, kind).expect("bound");
+                    let dir = looped.dir();
+                    fs::write(dir.join(GRANTS), text).expect("grants");
+                    fs::write(dir.join("asked.tsv"), "an earlier end's rows\n").expect("asked");
+                    fs::write(dir.join("answers.md"), "#### q0\n\nAnswer: go\n\n")
+                        .expect("answers");
+                    fs::write(dir.join("tripwire"), "100\n").expect("tripwire");
+                    hand_back(&looped, 1, verdict, &run);
+                    let paths: Vec<PathBuf> = [
+                        GRANTS,
+                        "sessions.tsv",
+                        "asked.tsv",
+                        "answers.md",
+                        "tripwire",
+                    ]
+                    .iter()
+                    .map(|name| dir.join(name))
+                    .collect();
+                    let before = bytes(&paths);
+                    let pid = std::process::id().to_string();
+                    let error = end_loop(
+                        &dir,
+                        &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
+                        &Pace::fake(0),
+                    )
+                    .expect_err(verdict);
+                    assert!(error.contains(GRANTS), "{verdict}: {error}");
+                    assert_eq!(bytes(&paths), before, "{verdict}");
+                }
+            }
         }
     }
 

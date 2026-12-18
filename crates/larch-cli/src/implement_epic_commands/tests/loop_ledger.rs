@@ -10,7 +10,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         binding::Pace,
         bindings::bindings_dir,
         checkpoint::start_run,
-        ledger::{RUN_TSV, read_pairs, v2_loop_dir},
+        ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
         looping::{LoopPlace, Stops, end_loop, loop_dir, record_answer, start_loop},
         steps::{settle_two, waiting_settle},
     };
@@ -1141,27 +1141,54 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     }
 
     /// A loop end that keeps questions refuses an `answers.md` that is there
-    /// but can't be read, naming it, before it writes `asked.tsv`: the file
-    /// keeps its bytes and the session's ledger line its verdict `-`.
+    /// but can't be read, or a malformed `answered.tsv`, naming it, before
+    /// it writes `asked.tsv`: the file keeps its bytes and the session's
+    /// ledger line its verdict `-`.
     #[test]
     fn the_end_refuses_an_unreadable_answers_md() {
         const NOT_UTF8: &[u8] = b"\xff\xfe\n";
         for kind in KINDS {
-            let looped = Loop::new(kind);
-            session_with(&looped, 1, "next", &[("question", "q1", "Which way?")]);
-            let path = looped.dir().join("answers.md");
-            fs::write(&path, NOT_UTF8).expect("unreadable");
-            let pid = std::process::id().to_string();
-            let error = end_loop(
-                &looped.dir(),
-                &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
-                &Pace::fake(0),
-            )
-            .expect_err("unreadable answers.md");
-            assert!(error.contains("answers.md"), "{error}");
-            assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8);
-            assert!(!looped.dir().join("asked.tsv").exists());
-            assert_eq!(looped.ledger()[0].1, "-");
+            for (name, text) in [("answers.md", NOT_UTF8), (ANSWERED, b"junk\n".as_slice())] {
+                let looped = Loop::new(kind);
+                session_with(&looped, 1, "next", &[("question", "q1", "Which way?")]);
+                let path = looped.dir().join(name);
+                fs::write(&path, text).expect("unreadable");
+                let pid = std::process::id().to_string();
+                let error = end_loop(
+                    &looped.dir(),
+                    &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
+                    &Pace::fake(0),
+                )
+                .expect_err(name);
+                assert!(error.contains(name), "{error}");
+                assert_eq!(fs::read(&path).expect("kept"), text, "{name}");
+                assert!(!looped.dir().join("asked.tsv").exists(), "{name}");
+                assert_eq!(looped.ledger()[0].1, "-", "{name}");
+            }
+        }
+    }
+
+    /// A stop whose resume line needs the epic's description refuses the
+    /// end when it can't be read, before `asked.tsv` or `answers.md` is
+    /// written: the session's ledger line keeps its verdict `-`.
+    #[test]
+    fn the_end_refuses_an_unreadable_epic_before_any_write() {
+        for kind in KINDS {
+            for verdict in ["blocked", "tripwire"] {
+                let looped = Loop::new(kind);
+                session_with(&looped, 1, verdict, &[("question", "q1", "Which way?")]);
+                let error = ledger::conclude(
+                    &looped.dir(),
+                    &|_| Err("the forge is down".to_owned()),
+                    &Pace::fake(0),
+                    None,
+                )
+                .expect_err(verdict);
+                assert!(error.contains("the forge is down"), "{verdict}: {error}");
+                assert!(!looped.dir().join("asked.tsv").exists(), "{verdict}");
+                assert!(!looped.dir().join("answers.md").exists(), "{verdict}");
+                assert_eq!(looped.ledger()[0].1, "-", "{verdict}");
+            }
         }
     }
 

@@ -201,16 +201,31 @@ pub(super) fn end_for_hold(
         .collect())
 }
 
-/// The loop's end with no next session (#9203): under the ledger lock the
-/// caller holds, end every open grant with `<time> loop ended: <verdict>`.
+/// The loop's grants, read before `loop-end` writes anything (#9203):
+/// `None` when `grants.tsv` is not there.
 ///
 /// # Errors
-/// Refuses an unreadable `grants.tsv`, or a write that fails.
-pub(super) fn end_at_loop_end(dir: &Path, verdict: &str) -> Result<(), String> {
-    if !dir.join(GRANTS).exists() {
+/// Names `grants.tsv` when it is there but can't be read, or is malformed.
+pub(super) fn read_grants(dir: &Path) -> Result<Option<Vec<Grant>>, String> {
+    read_optional(&dir.join(GRANTS))?
+        .map(|text| parse_grants(&text))
+        .transpose()
+}
+
+/// The loop's end with no next session (#9203): under the ledger lock the
+/// caller holds, end every open grant of `grants`, the rows `read_grants`
+/// gave, with `<time> loop ended: <verdict>`. It reads nothing.
+///
+/// # Errors
+/// Fails on a write that fails.
+pub(super) fn end_at_loop_end(
+    dir: &Path,
+    grants: Option<Vec<Grant>>,
+    verdict: &str,
+) -> Result<(), String> {
+    let Some(mut rows) = grants else {
         return Ok(());
-    }
-    let mut rows = parse_grants(&read_ledger(&dir.join(GRANTS))?)?;
+    };
     let ended = end_grants(
         &mut rows,
         |_| true,

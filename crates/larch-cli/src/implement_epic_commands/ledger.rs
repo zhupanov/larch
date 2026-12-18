@@ -829,8 +829,8 @@ fn keep_questions(
     if let (Some(run), false) = (&run, asked.is_empty()) {
         let kept = asked_rows(&asked, &run.display().to_string());
         let answers = super::granting::read_ledger(&dir.join("answers.md"))?;
-        write_atomic(&dir.join(ASKED), &render_asked(&kept))?;
         let answered = parse_answered(&read(dir, ANSWERED))?;
+        write_atomic(&dir.join(ASKED), &render_asked(&kept))?;
         let carried = carried_entries(&answered, &kept, &answers);
         if !carried.is_empty() {
             write_atomic(&dir.join("answers.md"), &format!("{answers}{carried}"))?;
@@ -881,6 +881,8 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 
 /// `loop-end` under protocol 2: read the last session's hand-back, record
 /// its verdict in the ledger, and print the loop's next move. It first
+/// reads the loop's `grants.tsv` (#9203) and, for an end that names a
+/// continuation, the epic's description, before any write; then it
 /// removes the last end's `asked.tsv`; at every end but `done` it keeps the
 /// session's question rows there for the operator's answers (#9159), and
 /// only `ask` prints them. It adds to `answers.md` each open answer
@@ -894,7 +896,9 @@ pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
 ///
 /// # Errors
 /// Fails on a ledger lock that can't be taken, a malformed or empty
-/// ledger, a malformed `answered.tsv`, or a file error.
+/// ledger, a `grants.tsv` that is there but can't be read or is malformed,
+/// a malformed `answered.tsv`, an epic description that can't be read, or
+/// a file error. Each but a failed write refuses before any write.
 pub fn conclude(
     dir: &Path,
     body_now: &dyn Fn(&str) -> Result<String, String>,
@@ -912,6 +916,7 @@ pub fn conclude(
     let id = rows[at].id.clone();
     let previous_broken = broke_before(&rows, at);
     let limited = loop_limit(dir);
+    let grants = super::granting::read_grants(dir)?;
     remove_asked(dir)?;
     let keep = |own: Option<&Path>| keep_questions(dir, own, &epic, n, &id);
     let resume = format!("resume\t/implement-epic {epic}");
@@ -937,16 +942,16 @@ pub fn conclude(
             let run = Path::new(&handback.run);
             let left_own = left(Some(run));
             // A stop before the limit names what is left of it; the end at
-            // the limit names none.
-            let resume_with = |lines: &mut Vec<String>, limit: bool| -> Result<(), String> {
+            // the limit names none. Built before `keep` writes, so an epic
+            // that can't be read refuses the end with nothing written.
+            let resume_line = |limit: bool| -> Result<String, String> {
                 let named = match &file {
                     Some(file) => unwritten(run, &epic, n, &id, Path::new(file), &body_now(&epic)?)
                         .then(|| format!(" {file}")),
                     None => None,
                 };
                 let limit = if limit { left_own.as_str() } else { "" };
-                lines.push(format!("{resume}{}{limit}", named.unwrap_or_default()));
-                Ok(())
+                Ok(format!("{resume}{}{limit}", named.unwrap_or_default()))
             };
             let mut lines = Vec::new();
             match handback.verdict {
@@ -959,6 +964,7 @@ pub fn conclude(
                     lines.extend(done_output(&handback));
                 }
                 SessionVerdict::Blocked => {
+                    let resumed = resume_line(true)?;
                     let asked = keep(Some(Path::new(&handback.run)))?;
                     if asked.is_empty() {
                         lines.push(format!("stop\tblocked\t{why}"));
@@ -966,35 +972,33 @@ pub fn conclude(
                         lines.push(format!("ask\tblocked\t{why}"));
                         lines.extend(asked.iter().map(tab_question_line));
                     }
-                    resume_with(&mut lines, true)?;
+                    lines.push(resumed);
                 }
                 SessionVerdict::Limit => {
+                    let resumed = resume_line(false)?;
                     keep(Some(run))?;
                     let limit = limited.as_ref().map_or(0, |limit| limit.n);
                     lines.push(format!("limit\t{limit}\t{why}"));
-                    resume_with(&mut lines, false)?;
+                    lines.push(resumed);
                     lines.extend(limit_table(dir, &rows, &handback.run));
                 }
                 verdict => {
+                    let resumed = resume_line(true)?;
                     keep(Some(Path::new(&handback.run)))?;
                     lines.push(format!("stop\t{}\t{why}", verdict.as_str()));
                     if verdict == SessionVerdict::Tripwire {
                         let run = session_run(dir, Some(Path::new(&handback.run)), &epic, n, &id);
                         lines.extend(trip_lines(run.as_deref(), n, root));
                     }
-                    resume_with(&mut lines, true)?;
+                    lines.push(resumed);
                 }
             }
             (lines, handback.verdict.as_str().to_owned(), why, file)
         }
     };
     // The loop's end with no next session ends its standing grants (#9203).
-    let goes_on = lines
-        .first()
-        .and_then(|line| line.split(['\t', ' ']).next())
-        .is_some_and(|word| word == "start" || word == "ask");
-    if !goes_on {
-        super::granting::end_at_loop_end(dir, &verdict)?;
+    if !goes_on(&lines) {
+        super::granting::end_at_loop_end(dir, grants, &verdict)?;
     }
     let row = &mut rows[at];
     row.verdict = verdict;
@@ -1004,6 +1008,15 @@ pub fn conclude(
     }
     write_atomic(&dir.join(LEDGER), &render_ledger(&rows))?;
     Ok(lines)
+}
+
+/// Whether `loop-end`'s `lines` go on to a next session: they start with
+/// `start` or `ask`.
+fn goes_on(lines: &[String]) -> bool {
+    lines
+        .first()
+        .and_then(|line| line.split(['\t', ' ']).next())
+        .is_some_and(|word| word == "start" || word == "ask")
 }
 
 /// The run a malformed hand-back of session `n` names on a `run:` line, if
