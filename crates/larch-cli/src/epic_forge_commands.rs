@@ -984,8 +984,13 @@ fn create_with_paths(
         &format!("{}.creating", values["--output"]),
         PathIntent::Write,
     )?;
+    let lift_path = values
+        .get("--approvals-lift")
+        .map(|path| root.confine(path, PathIntent::Read))
+        .transpose()?;
     let mut paths: Vec<&Path> = vec![snapshot.path(), batch.path()];
     paths.extend(deps.iter().map(ConfinedPath::path));
+    paths.extend(lift_path.iter().map(ConfinedPath::path));
     for output in &outputs {
         if paths.contains(&output.path()) {
             return Err(Refusal::new("invalid-standard-path"));
