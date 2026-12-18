@@ -592,11 +592,17 @@ fn the_fourth_lift_of_one_mr_is_refused_and_a_refused_first_note_counts_none() {
     }
     world.forge.state().changes.get_mut(PR).expect("pr").state = ChangeState::Open;
     world.forge.state().owed.insert(PR.to_owned(), true);
+    world.add_other(13, "main");
+    let calls = world.calls().len();
+    let notes = world.notes(PR).len();
     let report = world.lift();
-    assert!(
-        lines(&report).contains(&"lifted none\tthe lifts-per-PR cap (3) is used".to_owned())
-    );
+    assert_eq!(lines(&report), ["lifted none\tthe lifts-per-PR cap (3) is used"]);
     assert!(!world.merged());
+    // Nothing is paused, noted or written before the cap is read.
+    assert_eq!(world.notes(PR).len(), notes);
+    assert_eq!(world.notes("g/p!13"), Vec::<String>::new());
+    let after = &world.calls()[calls..];
+    assert_eq!(after, ["lift g/p!12"], "{after:?}");
 }
 
 #[test]

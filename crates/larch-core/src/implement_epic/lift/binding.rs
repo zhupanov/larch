@@ -585,11 +585,10 @@ impl Lifting<'_, '_> {
             .await
             .map_err(|failure| format!("the first note was refused: {failure}"))?;
         self.state.noted = true;
-        if lifts_used(&self.count())? >= run.settings.lifts {
-            return Err(cap(run.settings));
-        }
         self.state.window_opened = Some(run.clock.now());
         self.save()?;
+        // The cap was read under the lock before anything was published; the
+        // lift is taken just before the first settings write.
         count_lift(&self.count(), head)?;
         for setting in &chosen {
             if (run.signalled)() {
@@ -706,8 +705,9 @@ async fn merge(forge: &dyn RunForge, request: &LiftRequest<'_>) -> Result<MergeR
     answer
 }
 
-/// Rule 5: take the project's lock, check for an earlier run's leftover,
-/// and write the state file before any change. Why not, with nothing written and the lock let go.
+/// Rule 5 and 7: take the project's lock, read the MR's lift count against
+/// the cap, check for an earlier run's leftover, and write the state file
+/// before any change. Why not, with nothing written and the lock let go.
 async fn start<'r, 'a>(
     run: &'r LiftRun<'a>,
     pr: &str,
@@ -732,6 +732,9 @@ async fn start<'r, 'a>(
     let Some(lock) = ApprovalsLock::take(&place.lock(dir), &line, run.alive)? else {
         return Err("another lift holds the project's lock".to_owned());
     };
+    if lifts_used(&place.count(dir, iid))? >= run.settings.lifts {
+        return Err(cap(run.settings));
+    }
     if let Some(earlier) = disk::unrestored(dir, Some((&place.host, project_id))).first() {
         return Err(format!(
             "left lifted by an earlier run: {}",
@@ -768,7 +771,8 @@ fn texts(lines: &[ReportLine]) -> Vec<String> {
 /// The merge is the landing's own (`request.merge`), at `request.head`. A
 /// rule-4 refusal sends that merge as it is and returns its answer;
 /// anything else that stops the lift before the merge is `lifted none`.
-/// `still_authorized` is asked under the lock, before any change. The caller calls this only after `land --check` said `approval`
+/// `still_authorized` is asked under the lock, after the cap, before any
+/// change. The caller calls this only after `land --check` said `approval`
 /// for that MR at that head.
 ///
 /// # Errors
