@@ -587,6 +587,113 @@ impl fmt::Display for Requirement {
     }
 }
 
+/// What authorizes a lift (#9198, #9199), as its first note names it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LiftKind {
+    /// The approvals-lift section of the step's issue.
+    Section,
+    /// The operator's answer `lift` to a question.
+    Answer,
+    /// The operator's standing grant.
+    Grant,
+}
+
+impl LiftKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Section => "section",
+            Self::Answer => "answer",
+            Self::Grant => "grant",
+        }
+    }
+}
+
+/// The authorization of one lift.
+///
+/// Only `kind` and `reference` are ever published; `words`, such as a standing grant's text, stay in the run's
+/// own records, since a grant may name other, private projects.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Authorization {
+    pub kind: LiftKind,
+    /// The issue for a section (`acme/widgets#7`), the question id for an
+    /// answer (`q3`), the grant's id for a grant (`g1`).
+    pub reference: String,
+    /// The operator's own words, never published.
+    pub words: String,
+}
+
+impl Authorization {
+    /// What the first note says authorized the lift.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let reference = &self.reference;
+        match self.kind {
+            LiftKind::Section => format!("the approvals-lift section of {reference}"),
+            LiftKind::Answer => format!("the operator's answer \"lift\" to {reference}"),
+            LiftKind::Grant => format!("the operator's standing grant {reference}"),
+        }
+    }
+}
+
+/// The landing's own merge choice for a lift.
+///
+/// The methods are in the order it tries them (`MERGE_METHOD`'s order among those the repository allows, or
+/// a merge commit alone for a step that keeps its commits), and the squash
+/// flag it sends.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiftMerge {
+    pub methods: Vec<MergeMethod>,
+    pub squash: Option<bool>,
+}
+
+/// The caller's check that a lift is still authorized: `Ok` while it is,
+/// else why not (a hold, a revoked section, an ended grant).
+pub type StillAuthorized<'a> =
+    dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> + Send + Sync + 'a;
+
+/// One call of [`RunForge::merge_lifting_approval`].
+///
+/// The PR at its agreed head, what authorizes the lift, the check made again
+/// just before the privileged call, the landing's merge choice, and the lift
+/// settings.
+#[derive(Clone, Copy)]
+pub struct LiftRequest<'a> {
+    pub change: &'a str,
+    pub head: &'a str,
+    pub authorization: &'a Authorization,
+    pub still_authorized: &'a StillAuthorized<'a>,
+    pub merge: &'a LiftMerge,
+    pub settings: &'a super::lift::LiftSettings,
+}
+
+/// What a lift did (#9198, #9199).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiftReport {
+    /// The merge's answer, as the landing reads any merge's answer. A lift
+    /// that sent no merge is `ReviewRequired`, its why the `lifted none`
+    /// reason.
+    pub result: MergeResult,
+    /// The report lines, tab-separated: `bypassed\t<what>\t<PR URL>` or
+    /// `lifted none\t<why>` on GitHub.
+    pub lines: Vec<String>,
+    /// Whether anything was left lifted (GitLab). GitHub changes no setting.
+    pub left_lifted: bool,
+}
+
+impl LiftReport {
+    /// A lift that lifted nothing, for `why`.
+    #[must_use]
+    pub fn none(why: impl Into<String>) -> Self {
+        let why = why.into();
+        Self {
+            lines: vec![format!("lifted none\t{why}")],
+            result: MergeResult::ReviewRequired(Review::new(ReviewKind::Approval, why)),
+            left_lifted: false,
+        }
+    }
+}
+
 /// Where a change's branch lives: its source project's clone URL (the fork,
 /// for a fork PR) and that project's default branch.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1033,6 +1140,15 @@ pub trait RunForge: Send + Sync {
     /// owed is [`RunForge::approval_owed`]'s answer, read no other way.
     fn approval_requirement<'a>(&'a self, target: ApprovalTarget<'a>)
     -> RunFuture<'a, Requirement>;
+    /// Merge a PR that owes only an approval, at its agreed head, past
+    /// that approval (#9198, #9199).
+    ///
+    /// The caller calls it only after `land
+    /// --check` said `approval` for that PR at that head. GitHub sends one
+    /// admin merge and changes no setting ([`super::lift::admin_merge`]).
+    /// Anything that stops the lift before a merge is sent, a failed forge
+    /// read included, is a report of `lifted none`, never an error.
+    fn merge_lifting_approval<'a>(&'a self, request: LiftRequest<'a>) -> RunFuture<'a, LiftReport>;
     /// The clone URL and default branch of the project a change's branch
     /// lives in.
     fn source_clone<'a>(&'a self, change: &'a str) -> RunFuture<'a, SourceClone>;
@@ -1262,6 +1378,9 @@ macro_rules! impl_run_forge {
             }
             fn approval_requirement<'a>(&'a self, target: $crate::implement_epic::forge::ApprovalTarget<'a>) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Requirement> {
                 Box::pin(self.approval_requirement(target))
+            }
+            fn merge_lifting_approval<'a>(&'a self, request: $crate::implement_epic::forge::LiftRequest<'a>) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::LiftReport> {
+                Box::pin(self.merge_lifting_approval(request))
             }
 
             fn source_clone<'a>(&'a self, change: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::SourceClone> {

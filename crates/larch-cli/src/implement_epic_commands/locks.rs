@@ -80,11 +80,7 @@ pub(super) fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>,
 
 /// Create `path` holding `line`, whole. Returns whether it was made.
 pub(super) fn create(path: &Path, line: &str) -> Result<bool, String> {
-    match link_whole(path, line)? {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
+    larch_core::implement_epic::lift::create(path, line)
 }
 
 /// What one try at a lock did.

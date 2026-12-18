@@ -16,6 +16,8 @@
 //! * [`rounds`]: round numbering and round files on the PR (section 4.5).
 //! * [`ci`]: CI on one commit (section 9.1).
 //! * [`landing`]: same-change, merge methods, locks, and landing lines (section 9).
+//! * [`lift`]: a lift of an owed approval: its settings, lock, count and
+//!   notes, and GitHub's admin merge (#9198, #9199).
 //! * [`identity`]: a change's identity and the stacked-head rule (#9147).
 //! * [`reformat`] and [`chore`]: script-only steps (sections 10 and 11).
 //! * [`clone`]: a fresh clone of a step per agent (#9169).
@@ -81,6 +83,7 @@ pub mod handback;
 pub mod identity;
 pub mod landing;
 pub mod ledger;
+pub mod lift;
 pub mod lift_carry;
 pub mod limit;
 pub mod looping;
@@ -111,6 +114,20 @@ pub mod version;
 pub mod waiting;
 pub mod watch;
 pub mod work;
+
+/// Read a file that may be absent: an absent file reads as empty.
+///
+/// # Errors
+/// Names the file when any other read failure occurs.
+pub fn read_optional_file(path: &std::path::Path) -> Result<String, String> {
+    std::fs::read_to_string(path).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Ok(String::new())
+        } else {
+            Err(format!("{}: {error}", path.display()))
+        }
+    })
+}
 
 /// The current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
 #[must_use]
