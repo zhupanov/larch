@@ -377,7 +377,7 @@ mod migration_tests {
                 .clone_from(&broken);
             let refused = looped.start_limited(&looped.scratch(), Some("2"), &[], None, None);
             let why = refused.expect_err("refused");
-            assert!(why.starts_with("refused migration: "), "{why}");
+            assert!(why.starts_with("migration: "), "{why}");
             assert_eq!(body(&looped), broken);
             set_test_histories(None);
         }
@@ -569,7 +569,7 @@ mod migration_tests {
             assert!(
                 crashed
                     .as_ref()
-                    .is_err_and(|why| why.starts_with("refused migration: ")),
+                    .is_err_and(|why| why.starts_with("migration: ")),
                 "{crashed:?}"
             );
             let filed = titled(&looped, "b102: ");
