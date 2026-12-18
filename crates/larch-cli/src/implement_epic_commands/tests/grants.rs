@@ -356,6 +356,53 @@ mod grants_tests {
         }
     }
 
+    /// The newest carry record of the step that can't be read, or whose
+    /// first line is no carry, refuses the settle on a grant and
+    /// `waiting-add --lift`, naming it: the older `carried` record never
+    /// stands in for it, and nothing is written.
+    #[test]
+    fn an_unreadable_newest_carry_record_refuses_and_writes_nothing() {
+        for kind in KINDS {
+            let carried = format!(
+                "carry {} {} {}: carried\n",
+                pr(kind, 5),
+                head('c'),
+                head('a')
+            );
+            let records = |run: &Path, newest: &[u8]| {
+                let dir = run.join("steps/s1");
+                fs::create_dir_all(&dir).expect("step");
+                fs::write(dir.join("carry-1.txt"), &carried).expect("carried");
+                fs::write(dir.join("carry-2.txt"), newest).expect("newest");
+            };
+            for newest in [b"\xff\xfe\n".as_slice(), b"junk\n".as_slice()] {
+                // The settle on a grant.
+                let (looped, run) = running(kind);
+                add(&run, kind).expect("bound");
+                grant(&looped, app(kind), "lift app").expect("granted");
+                records(&run, newest);
+                let bound = file(&looped.dir().join("bound.tsv"));
+                assert_refused(&run, kind, "an unreadable newest record", "carry-2.txt");
+                assert_eq!(file(&looped.dir().join("bound.tsv")), bound);
+                assert!(!looped.dir().join("granted.tsv").exists());
+                assert_eq!(
+                    fs::read(run.join("steps/s1/carry-2.txt")).expect("kept"),
+                    newest
+                );
+                // The add.
+                let (looped, run) = running(kind);
+                records(&run, newest);
+                let waiting = file(&run.join("waiting.tsv"));
+                let error = add(&run, kind).expect_err("an unreadable newest record");
+                assert!(error.starts_with("waiting-add refused: "), "{error}");
+                assert!(error.contains("carry-2.txt"), "{error}");
+                assert_eq!(file(&run.join("waiting.tsv")), waiting);
+                assert!(!run.join("bound").exists());
+                assert!(!looped.dir().join("bound.tsv").exists());
+            }
+        }
+    }
+
     /// Acceptance 3: a binding that says not carried refuses the grant in a
     /// later session's run, where the carry record is not.
     #[test]

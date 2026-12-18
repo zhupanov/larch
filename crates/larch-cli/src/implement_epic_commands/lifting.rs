@@ -83,27 +83,47 @@ pub(super) fn agreed_head(
 
 /// The newest carry record of `step` for `pr` (`carry-<i>.txt`, the
 /// highest `<i>`), with its path.
-pub(super) fn newest_carry(run: &Run, step: &str, pr: &str) -> Option<(Carry, PathBuf)> {
+///
+/// # Errors
+/// Names the step directory when it can't be listed, and a record newer
+/// than the PR's newest that can't be read or whose first line is no carry:
+/// it may be the PR's own, so no older one stands in for it.
+pub(super) fn newest_carry(
+    run: &Run,
+    step: &str,
+    pr: &str,
+) -> Result<Option<(Carry, PathBuf)>, String> {
     let dir = run.dir.join("steps").join(step);
-    let mut found: Option<(u32, Carry, PathBuf)> = None;
-    for entry in fs::read_dir(&dir).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(number) = name
-            .strip_prefix("carry-")
-            .and_then(|rest| rest.strip_suffix(".txt"))
-            .and_then(|number| number.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let text = read(&entry.path());
-        let Some(carry) = text.lines().next().and_then(Carry::parse) else {
-            continue;
-        };
-        if carry.pr == pr && found.as_ref().is_none_or(|(best, _, _)| number > *best) {
-            found = Some((number, carry, entry.path()));
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", dir.display())),
+    };
+    let mut records: Vec<(u32, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let number = name
+                .strip_prefix("carry-")?
+                .strip_suffix(".txt")?
+                .parse::<u32>()
+                .ok()?;
+            Some((number, entry.path()))
+        })
+        .collect();
+    records.sort_unstable_by_key(|record| std::cmp::Reverse(record.0));
+    for (_, path) in records {
+        let text = read_ledger(&path)?;
+        let carry = text
+            .lines()
+            .next()
+            .and_then(Carry::parse)
+            .ok_or_else(|| format!("{}: its first line is no carry", path.display()))?;
+        if carry.pr == pr {
+            return Ok(Some((carry, path)));
         }
     }
-    found.map(|(_, carry, path)| (carry, path))
+    Ok(None)
 }
 
 /// `waiting-add --kind question --lift <PR>` under protocol 2: the question
@@ -131,7 +151,9 @@ pub fn add(run: &Run, kind: WaitingKind, args: &WaitingAddArgs, pr: &str, pace: 
         "waiting-add refused: --lift needs the run's loop, which holds its bindings".to_owned()
     })?;
     let mut why = format!("{}{}", one_line(&args.why), lift_suffix(pr, &head));
-    if let Some((carry, file)) = newest_carry(run, &step, pr)
+    let newest =
+        newest_carry(run, &step, pr).map_err(|why| format!("waiting-add refused: {why}"))?;
+    if let Some((carry, file)) = newest
         && carry.not_carried.is_some()
         && carry.to == head
     {
@@ -336,7 +358,7 @@ fn check_binding(place: &Settling, binding: &Bound, no_answer: &str) -> Result<(
             "{no_answer}, and its binding says not carried: the operator answers it"
         ));
     }
-    if let Some((carry, file)) = newest_carry(run, step, pr)
+    if let Some((carry, file)) = newest_carry(run, step, pr)?
         && carry.to == head
         && carry.not_carried.is_some()
     {
