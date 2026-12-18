@@ -15,8 +15,8 @@ mod lifts_landing_tests {
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
         ci::Conclusion,
         forge::{
-            AccessTier, Account, ApprovalSetting, ForgeKind, Mergeability, Review, ReviewKind,
-            RunForge as _,
+            AccessTier, Account, ApprovalSetting, ForgeKind, MergeResult, Mergeability, Review,
+            ReviewKind, RunForge as _,
         },
         grants::{Grant, Granted, render_granted, render_grants},
         landing::parse_unified,
@@ -715,6 +715,36 @@ mod lifts_landing_tests {
                 assert!(!lifting.lifted());
             }
         }
+    }
+
+    /// A step that keeps its commits, its lifted merge squashed by GitLab
+    /// anyway, is not landed (rule 11), as the landing's own merge is not.
+    #[test]
+    fn a_kept_commits_step_s_lifted_merge_squashed_anyway_is_blocked() {
+        let lifting = Lifting::new(ForgeKind::GitLab, StepKind::Issue, By::Section);
+        let mut table = lifting.world.run.table().expect("table");
+        "commits kept".clone_into(&mut table.get_mut("s1").expect("s1").note);
+        lifting.world.run.save_table(&table).expect("table");
+        lifting.world.forge.state().merges.insert(
+            lifting.pr.clone(),
+            [MergeResult::Merged {
+                commit: "a1".to_owned(),
+                squash_commit: Some("5a".to_owned()),
+            }]
+            .into(),
+        );
+        let lines = lifting.land();
+        assert_eq!(
+            last(&lines),
+            format!(
+                "blocked {}: GitLab merged it squashed, so its commits' SHAs aren't on its target branch",
+                lifting.pr
+            ),
+            "{lines:?}"
+        );
+        assert!(lifting.lifted(), "{:?}", lifting.calls());
+        let log = lifting.log();
+        assert!(log.contains(&format!(" merged: {} ", lifting.pr)), "{log}");
     }
 
     /// A skill step's PR, its head a PR state under protocol 2, is never

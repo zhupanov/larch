@@ -1369,12 +1369,22 @@ impl Lander<'_> {
             self.log("note", &lift_log_note(line))?;
         }
         self.approvals.extend(printed_lift_lines(&report.lines));
-        let end = match report.result.clone() {
+        let merged = match report.result.clone() {
             MergeResult::MethodNotAllowed => Next::Done(Some(Landing::Blocked(
                 "no merge method was allowed".to_owned(),
             ))),
             result => Next::Done(self.merged(attempt, Ok(result))?).or_again(),
         };
+        // A step that keeps its commits, merged squashed anyway, is not
+        // landed (rule 11), as in `merge_kept`.
+        let squashed = match &report.result {
+            MergeResult::Merged { squash_commit, .. } => squash_commit.as_deref(),
+            _ => None,
+        };
+        let kept = kept_commit_merged(&attempt.pr, squashed)
+            .err()
+            .filter(|_| self.step.keeps_commits());
+        let end = kept.map_or(merged, |line| Next::Done(Some(Landing::Blocked(line))));
         if let Some(line) =
             left::end_left_lifted(self.forge, &self.step.name, &attempt.pr, &report).await
         {
