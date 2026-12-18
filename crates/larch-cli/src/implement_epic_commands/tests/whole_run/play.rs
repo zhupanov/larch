@@ -183,13 +183,29 @@ impl Session<'_> {
 
 impl Session<'_> {
     /// Session `n`'s end with `verdict` other than `done`: its
-    /// continuation, the sweep, the last checkpoint and its hand-back.
+    /// continuation, the sweep, which finds nothing left, the last
+    /// checkpoint and its hand-back.
     pub fn end_with(&self, n: u32, verdict: &str, why: &str) {
+        assert_eq!(self.end_swept(n, verdict, why, &[]), Vec::<String>::new());
+    }
+
+    /// [`Self::end_with`], the continuation naming the directories of the
+    /// steps `under_way`, and the sweep's lines returned unchecked.
+    pub fn end_swept(&self, n: u32, verdict: &str, why: &str, under_way: &[&str]) -> Vec<String> {
         let continuation = Path::new(&self.run).join("continue.md");
+        let named: Vec<String> = under_way
+            .iter()
+            .map(|step| format!("- {}", self.step_dir(step).display()))
+            .collect();
+        let named = if named.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nUnder way:\n\n{}", named.join("\n"))
+        };
         fs::write(
             &continuation,
             format!(
-                "#### Where the run stands\n\nEnded {verdict}: {why}.\n\n#### First\n\nRun `next`.\n\n#### Instructions\n\nnone.\n"
+                "#### Where the run stands\n\nEnded {verdict}: {why}.{named}\n\n#### First\n\nRun `next`.\n\n#### Instructions\n\nnone.\n"
             ),
         )
         .expect("continuation");
@@ -198,7 +214,7 @@ impl Session<'_> {
             self.verb("continuation", &["--file", &file]),
             ["continuation ok"]
         );
-        assert_eq!(self.verb("stop-jobs", &[]), Vec::<String>::new());
+        let swept = self.verb("stop-jobs", &[]);
         self.checkpoint();
         fs::write(
             self.harness.loop_dir().join(format!("session-{n}.md")),
@@ -208,6 +224,7 @@ impl Session<'_> {
             ),
         )
         .expect("session hand-back");
+        swept
     }
 }
 
