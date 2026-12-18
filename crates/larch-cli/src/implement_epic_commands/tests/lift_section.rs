@@ -297,6 +297,23 @@ mod lift_section_tests {
                 .add_issue(&format!("{}#9", names(kind).lib), "A leak", "Open.\n");
             let (what, body) = filed_body(&world, kind, 2);
             assert_eq!((what.as_str(), body.as_str()), ("commented", "Found.\n"));
+            // `--issue <n>` names the issue to comment on.
+            let world = found_world(kind, 1, 2, AccessTier::Maintain);
+            let named = format!("{}#9", names(kind).lib);
+            world.forge.add_issue(&named, "A leak", "Open.\n");
+            let printed = lines(steps::found(&FoundArgs {
+                issue: Some(9),
+                ..bug(&world, kind, 2)
+            }));
+            let words: Vec<&str> = printed[0].split_whitespace().take(2).collect();
+            assert_eq!(words, ["commented", named.as_str()], "{kind:?}");
+            let comment = world.forge.state().issues[&named]
+                .comments
+                .last()
+                .expect("comment")
+                .body
+                .clone();
+            assert_eq!(comment, "Found.\n", "{kind:?}");
             let world = found_world(kind, 1, 1, AccessTier::Maintain);
             let (what, body) = filed_body(&world, kind, 1);
             assert_eq!((what.as_str(), body.as_str()), ("filed", "Found.\n"));
