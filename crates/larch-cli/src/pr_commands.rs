@@ -447,16 +447,18 @@ pub fn create(arguments: &[OsString]) -> ExitCode {
         Err(error) => return emit_pr_error(&title, &error),
     };
     if let Some(existing) = existing {
-        if !crate::push_network::push_for_pr(&branch, true) {
+        if let Err(diagnostic) = crate::push_network::push_for_pr(&branch, true) {
             emit_pr_result(0, "", &title, "push_failed");
+            eprintln!("create-pr.sh: push failed: {}", diagnostic.trim_end());
             return ExitCode::from(1);
         }
         let url = pull_request_url(&repo, existing.number());
         emit_pr_result(existing.number(), &url, existing.title(), "existing");
         return ExitCode::SUCCESS;
     }
-    if !crate::push_network::push_for_pr(&branch, false) {
+    if let Err(diagnostic) = crate::push_network::push_for_pr(&branch, false) {
         emit_pr_result(0, "", &title, "push_failed");
+        eprintln!("create-pr.sh: push failed: {}", diagnostic.trim_end());
         return ExitCode::from(1);
     }
     let body = match redact_pr_body(&body) {

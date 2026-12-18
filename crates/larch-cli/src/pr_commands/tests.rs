@@ -34,11 +34,11 @@ fn spawn_child() {
 
 fn run_scenarios() {
     assert_eq!(create_branch(&args(&["--branch", BRANCH])), ExitCode::SUCCESS); assert_eq!(create_branch(&args(&["--check"])), ExitCode::SUCCESS);
-    assert!(push_network::push_for_pr(BRANCH, false)); assert_eq!(create_branch(&args(&["--branch", BRANCH])), ExitCode::from(1)); assert_eq!(create_branch(&args(&["--branch", "wrong/issue-8790"])), ExitCode::from(2)); assert_eq!(create_branch(&args(&["--branch", "ada-lovelace/fetch-fail", "--base-remote", "missing"])), ExitCode::from(2));
+    assert_eq!(push_network::push_for_pr(BRANCH, false), Ok(())); assert_eq!(create_branch(&args(&["--branch", BRANCH])), ExitCode::from(1)); assert_eq!(create_branch(&args(&["--branch", "wrong/issue-8790"])), ExitCode::from(2)); assert_eq!(create_branch(&args(&["--branch", "ada-lovelace/fetch-fail", "--base-remote", "missing"])), ExitCode::from(2));
     let competing = TempDir::new().expect("competing clone"); git(competing.path(), &["clone", "-q", &env::var("LARCH_PR_TEST_REMOTE").expect("remote"), "."]);
     git(competing.path(), &["config", "user.name", "Remote User"]); git(competing.path(), &["config", "user.email", "remote@example.test"]); git(competing.path(), &["checkout", "-q", BRANCH]);
     git(competing.path(), &["commit", "--allow-empty", "-q", "-m", "remote"]); git(competing.path(), &["push", "-q", "origin", BRANCH]);
-    assert!(!push_network::push_for_pr(BRANCH, false)); assert!(push_network::push_for_pr(BRANCH, true)); assert!(!push_network::push_for_pr("other/branch", false));
+    assert!(push_network::push_for_pr(BRANCH, false).is_err_and(|diagnostic| !diagnostic.trim().is_empty())); assert_eq!(push_network::push_for_pr(BRANCH, true), Ok(())); assert!(push_network::push_for_pr("other/branch", false).is_err());
     let body_dir = TempDir::new().expect("body fixture"); let body_file = body_dir.path().join("body.md"); fs::write(&body_file, "Body\n\nCloses #12\n").expect("body file");
     exercise_create(&body_file); exercise_update(&body_file); exercise_checks(); exercise_closes(&body_file);
 }
