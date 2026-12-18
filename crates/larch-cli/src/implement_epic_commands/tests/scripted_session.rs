@@ -531,7 +531,7 @@ mod scripted_session_tests {
             .replace("set --run $RUN <step> ", "")
             .replace("<its note>", &note.replace('\'', "'\\''"))
             .replace("<what you add>", "left: the docs");
-        let printed = std::process::Command::new("/bin/sh")
+        let printed = std::process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only shell oracle for the brief's quoting
             .arg("-c")
             .arg(format!("printf '%s\\n' {line}"))
             .output()
