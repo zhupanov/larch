@@ -865,6 +865,14 @@ pub struct LiftState {
     /// The other MRs paused.
     #[serde(default)]
     pub paused: Vec<PausedMr>,
+    /// The other MRs whose auto-merge was cancelled and noted, as the
+    /// second note lists them.
+    #[serde(default)]
+    pub paused_iids: Vec<u64>,
+    /// Whether the first note was posted, so the second one is owed once the
+    /// restore finishes.
+    #[serde(default)]
+    pub noted: bool,
     /// Unix seconds of the first settings write.
     #[serde(default)]
     pub window_opened: Option<u64>,
@@ -889,6 +897,8 @@ impl LiftState {
             pid,
             settings: Vec::new(),
             paused: Vec::new(),
+            paused_iids: Vec::new(),
+            noted: false,
             window_opened: None,
             window_closed: None,
             restored: false,

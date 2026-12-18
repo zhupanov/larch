@@ -478,6 +478,8 @@ fn a_failed_restore_is_left_lifted_and_approvals_restore_finishes_it() {
     assert_eq!(world.value("rule Security"), "0");
     // The paused MR stays paused until every setting reads back.
     assert!(!world.calls().iter().any(|call| call.starts_with("set auto-merge")));
+    // No second note claims a restore while a setting is still lifted.
+    assert_eq!(world.notes(PR).len(), 1, "{:?}", world.notes(PR));
     // A later process: the lifting one is gone.
     let (restored, _) = world.restore_as(&left[0], PID + 1, &nobody_alive);
     assert_eq!(restored, RestoreWord::Restored);
@@ -485,10 +487,16 @@ fn a_failed_restore_is_left_lifted_and_approvals_restore_finishes_it() {
     assert!(world.calls().iter().any(|call| call.starts_with("set auto-merge !13")));
     assert_eq!(world.unrestored().len(), 0);
     assert!(!world.lock().exists());
+    // The restore that finished posts the second note, naming the paused MR.
+    let notes = world.notes(PR);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[1].starts_with("larch restored the approval settings"));
+    assert!(notes[1].contains("Auto-merge paused meanwhile: !13."), "{notes:?}");
     assert_eq!(
         world.restore_as(&left[0], PID + 1, &nobody_alive).0,
         RestoreWord::AlreadyRestored
     );
+    assert_eq!(world.notes(PR).len(), 2);
 }
 
 fn in_window(world: &World, operation: &str, edit: fn(&mut FakeLiftProject)) {

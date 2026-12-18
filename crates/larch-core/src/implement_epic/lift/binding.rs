@@ -156,10 +156,6 @@ struct Lifting<'r, 'a> {
     /// leaves something lifted.
     lock: Option<ApprovalsLock>,
     lines: Vec<ReportLine>,
-    /// The first note was posted, so the second one is owed.
-    noted: bool,
-    /// Every paused MR's note was posted this window.
-    paused_list: Vec<u64>,
     /// Other MRs GitLab merged while the settings were lifted.
     merged_window: Vec<u64>,
 }
@@ -249,7 +245,8 @@ impl Lifting<'_, '_> {
                 self.iid
             );
             self.note(&self.reference(iid), &body).await;
-            self.paused_list.push(iid);
+            self.state.paused_iids.push(iid);
+            let _ = self.save();
         }
         Ok(())
     }
@@ -483,7 +480,8 @@ impl Lifting<'_, '_> {
                 seconds: self.state.seconds_lifted().unwrap_or(0),
             });
         }
-        if self.noted {
+        // Only a finished restore says so; `approvals restore` posts it later.
+        if self.state.noted && !left {
             let body = self.second_note();
             self.note(&self.change.clone(), &body).await;
         }
@@ -511,11 +509,11 @@ impl Lifting<'_, '_> {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        if !self.paused_list.is_empty() {
+        if !self.state.paused_iids.is_empty() {
             let _ = writeln!(
                 note,
                 "Auto-merge paused meanwhile: {}.",
-                named(&self.paused_list)
+                named(&self.state.paused_iids)
             );
         }
         if !self.merged_window.is_empty() {
@@ -586,7 +584,7 @@ impl Lifting<'_, '_> {
             .post_comment(&self.change, &note)
             .await
             .map_err(|failure| format!("the first note was refused: {failure}"))?;
-        self.noted = true;
+        self.state.noted = true;
         if lifts_used(&self.count())? >= run.settings.lifts {
             return Err(cap(run.settings));
         }
@@ -755,8 +753,6 @@ async fn start<'r, 'a>(
         path,
         lock: Some(lock),
         lines: Vec::new(),
-        noted: false,
-        paused_list: Vec::new(),
         merged_window: Vec::new(),
     })
 }
@@ -813,8 +809,8 @@ pub async fn merge_lifting_approval(
         },
     };
     let mut lines = Vec::new();
-    if !lifting.paused_list.is_empty() {
-        lines.push(ReportLine::Paused(lifting.paused_list.clone()));
+    if !lifting.state.paused_iids.is_empty() {
+        lines.push(ReportLine::Paused(lifting.state.paused_iids.clone()));
     }
     let answer = outcome.inspect_err(|why| {
         lines.push(ReportLine::LiftedNone(why.clone()));
@@ -839,7 +835,8 @@ pub struct Restored {
     pub lines: Vec<ReportLine>,
 }
 
-/// Restore one state file, as rule 10 does: skipped as `under way` while a live process holds its project's lock.
+/// Restore one state file, as rule 10 does, its second note included:
+/// skipped as `under way` while a live process holds its project's lock.
 ///
 /// # Errors
 /// When the state file can't be read or records no MR.
@@ -879,8 +876,6 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         path: path.to_path_buf(),
         lock: Some(lock),
         lines: Vec::new(),
-        noted: false,
-        paused_list: Vec::new(),
         merged_window: Vec::new(),
     };
     let left = lifting.restore().await;
