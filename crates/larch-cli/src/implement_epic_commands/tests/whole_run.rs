@@ -12,3 +12,7 @@ mod coverage;
 pub(in crate::implement_epic_commands::tests) mod harness;
 #[cfg(test)]
 mod panel;
+#[cfg(test)]
+mod review_calls;
+#[cfg(test)]
+mod served;

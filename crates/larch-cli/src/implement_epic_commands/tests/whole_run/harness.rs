@@ -84,6 +84,15 @@ pub fn plugin_root() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("plugin root")
 }
 
+/// A shipped reference brief's path, `references/<name>`.
+pub fn reference(name: &str) -> String {
+    plugin_root()
+        .join("skills/implement-epic/references")
+        .join(name)
+        .display()
+        .to_string()
+}
+
 /// A whole run on one fake forge: its world, its panel, and what it called.
 pub struct Harness {
     pub world: World,

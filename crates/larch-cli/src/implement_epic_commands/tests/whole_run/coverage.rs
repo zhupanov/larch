@@ -4,6 +4,7 @@
 use super::{
     admission::admission,
     harness::{Harness, plugin_root},
+    review_calls::review_calls,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
 use std::{collections::BTreeSet, fs};
@@ -12,7 +13,7 @@ use std::{collections::BTreeSet, fs};
 type Scenario = (&'static str, fn(ForgeKind) -> Harness);
 
 /// Every scenario the gate counts.
-const SCENARIOS: &[Scenario] = &[("admission", admission)];
+const SCENARIOS: &[Scenario] = &[("admission", admission), ("review calls", review_calls)];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a
 /// scenario still to be written (#9210). The gate fails when a verb outside
@@ -21,13 +22,11 @@ const SCENARIOS: &[Scenario] = &[("admission", admission)];
 const NOT_YET_CALLED: &[&str] = &[
     "add",
     "await-file",
-    "brief",
     "check-worker",
     "checkpoint",
     "chore",
     "ci-wait",
     "clean",
-    "clone",
     "context",
     "continuation",
     "continuation-read",
@@ -54,7 +53,6 @@ const NOT_YET_CALLED: &[&str] = &[
     "reformat-record",
     "reopen",
     "reports",
-    "review-cli",
     "round",
     "round-fetch",
     "round-post",
@@ -65,7 +63,6 @@ const NOT_YET_CALLED: &[&str] = &[
     "skill-record",
     "split",
     "split-start",
-    "step",
     "stop-jobs",
     "tripwire",
     "wait",

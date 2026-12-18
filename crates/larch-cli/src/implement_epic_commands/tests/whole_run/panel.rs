@@ -3,7 +3,10 @@
 //! scenario's script. Each records its calls in `panel/calls` and reads its
 //! mode from `panel/<program>.mode`; its models are the shipped
 //! `reviewers.tsv` pins, and it reports "logged in" unless its mode is
-//! `logged-out`.
+//! `logged-out`. A review call runs `fixtures/review.sh`: it reads its
+//! staging directory, prints a session id on its first call and resumes it
+//! later, answers between the markers, and does what the program's script
+//! says: fail, time out past the watchdog, or lose its session.
 use crate::{external_agent::platform_name, implement_epic_commands::bindings};
 use larch_adapters::{
     NoopProcessObserver, PanelProbeContext, TemporaryRoot, TokioProcessRunner, probe_panel,
@@ -41,6 +44,24 @@ const PROGRAMS: [(&str, &str); 3] = [
     ("claude", "auth status"),
 ];
 
+/// The review call every fake program runs.
+const REVIEW: &str = include_str!("fixtures/review.sh");
+
+/// One review call of a fake program, in the order the scenario scripts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Call<'a> {
+    /// An answer in form for the staged role.
+    Answer,
+    /// An answer whose body (after the `heads:` line) is this text.
+    Says(&'a str),
+    /// An error, exit 1.
+    Fail,
+    /// A sleep past the watchdog.
+    TimeOut,
+    /// A resumed session that is gone.
+    Lose,
+}
+
 /// A program's mode, set by the scenario.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -71,10 +92,49 @@ impl FakePanel {
                 );
             }
         }
+        fs::write(panel.dir("panel").join("review.sh"), REVIEW).expect("review call");
         for (program, status) in PROGRAMS {
             panel.write_program(program, status);
         }
         panel
+    }
+
+    /// `program`'s next review calls, after any still scripted.
+    pub fn script(&self, program: &str, calls: &[Call<'_>]) {
+        let dir = self.dir("panel");
+        let path = dir.join(format!("{program}.script"));
+        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        for call in calls {
+            let line = match call {
+                Call::Answer => "answer".to_owned(),
+                Call::Says(body) => {
+                    let count = fs::read_dir(&dir)
+                        .expect("panel")
+                        .flatten()
+                        .filter(|entry| entry.file_name().to_string_lossy().starts_with("says-"))
+                        .count();
+                    let name = format!("says-{}.md", count + 1);
+                    fs::write(dir.join(&name), body).expect("answer body");
+                    format!("answer {name}")
+                }
+                Call::Fail => "fail".to_owned(),
+                Call::TimeOut => "timeout".to_owned(),
+                Call::Lose => "lose".to_owned(),
+            };
+            text.push_str(&line);
+            text.push('\n');
+        }
+        fs::write(path, text).expect("script");
+    }
+
+    /// Every review call, one `<program> <resumed session or new> <call>
+    /// <staging directory>` line each.
+    pub fn reads(&self) -> Vec<String> {
+        fs::read_to_string(self.dir("panel").join("reads"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
     }
 
     fn dir(&self, name: &str) -> PathBuf {
@@ -164,7 +224,10 @@ impl FakePanel {
         if let Some((arguments, script)) = listing {
             let _ = write!(body, "\"{arguments}\")\n{script}\n;;\n");
         }
-        body.push_str("*) echo \"unexpected $*\" >&2; exit 64;;\nesac\n");
+        let _ = write!(
+            body,
+            "*) exec sh '{panel}/review.sh' {program} '{panel}' \"$@\";;\nesac\n"
+        );
         let path = self.dir("bin").join(program);
         fs::write(&path, body).expect("fake program");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("fake mode");
