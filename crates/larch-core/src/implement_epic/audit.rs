@@ -568,7 +568,9 @@ pub struct Session {
     pub key: String,
     /// The session's number, from its agent rows.
     pub number: Option<u32>,
-    /// `None` when the block is missing or unreadable.
+    /// `None` when the block is unreadable, or missing with no readable
+    /// costs comment. A session whose costs read and that logged nothing
+    /// has an empty timeline.
     pub timeline: Option<Vec<Entry>>,
     pub anomalies: Vec<Anomaly>,
     pub costs: Option<Costs>,
@@ -633,6 +635,7 @@ pub fn parse_session(key: &str, blocks: &BTreeMap<String, Joined>, faults: &[Fau
             .comments
             .insert(name.clone(), joined.comments.clone());
     }
+    let costs_read = blocks.get("costs").map(|joined| parse_costs(&joined.text));
     match blocks.get("timeline") {
         Some(joined) => {
             let (entries, bad) = parse_timeline(&joined.text);
@@ -640,6 +643,12 @@ pub fn parse_session(key: &str, blocks: &BTreeMap<String, Joined>, faults: &[Fau
                 .faults
                 .extend(bad_lines_fault(key, "timeline", &bad));
             session.timeline = Some(entries);
+        }
+        // A checkpoint skips an empty timeline comment, so a session whose
+        // readable costs show it checkpointed logged nothing (#9396). A
+        // timeline `gather` could not read stays unread.
+        None if !unreadable("timeline") && matches!(costs_read, Some(Ok(_))) => {
+            session.timeline = Some(Vec::new());
         }
         None if !unreadable("timeline") => session.faults.push(Fault::new(
             key,
@@ -656,33 +665,31 @@ pub fn parse_session(key: &str, blocks: &BTreeMap<String, Joined>, faults: &[Fau
             .extend(bad_lines_fault(key, "anomalies", &bad));
         session.anomalies = entries;
     }
-    match blocks.get("costs") {
-        Some(joined) => match parse_costs(&joined.text) {
-            Ok((costs, bad)) => {
-                session.faults.extend(bad_lines_fault(key, "costs", &bad));
-                session.number = costs
-                    .rows
-                    .iter()
-                    .find_map(|row| {
-                        row.key
-                            .strip_prefix(&format!("{key}."))
-                            .and_then(|n| n.parse().ok())
-                    })
-                    .or_else(|| {
-                        costs
-                            .rows
-                            .iter()
-                            .find(|row| row.role == "session")
-                            .and_then(|row| row.item.parse().ok())
-                    });
-                session.costs = Some(costs);
-            }
-            Err(why) => {
-                session
-                    .faults
-                    .push(Fault::new(key, "costs", format!("malformed: {why}"), true));
-            }
-        },
+    match costs_read {
+        Some(Ok((costs, bad))) => {
+            session.faults.extend(bad_lines_fault(key, "costs", &bad));
+            session.number = costs
+                .rows
+                .iter()
+                .find_map(|row| {
+                    row.key
+                        .strip_prefix(&format!("{key}."))
+                        .and_then(|n| n.parse().ok())
+                })
+                .or_else(|| {
+                    costs
+                        .rows
+                        .iter()
+                        .find(|row| row.role == "session")
+                        .and_then(|row| row.item.parse().ok())
+                });
+            session.costs = Some(costs);
+        }
+        Some(Err(why)) => {
+            session
+                .faults
+                .push(Fault::new(key, "costs", format!("malformed: {why}"), true));
+        }
         None if !unreadable("costs") => session.faults.push(Fault::new(
             key,
             "costs",

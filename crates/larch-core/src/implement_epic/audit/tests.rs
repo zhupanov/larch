@@ -607,6 +607,112 @@ mod audit_tests {
         assert!(report.contains("| owner | 1 | 10 | 2.00 |"), "{report}");
     }
 
+    /// #9396: a checkpoint skips an empty timeline comment, so a session
+    /// that checkpointed but logged nothing (one that only drains, or one
+    /// that ends blocked) reads with no fault and keeps its own ending.
+    #[test]
+    fn a_checkpointed_session_that_logged_nothing_has_no_fault() {
+        let mut comments = Vec::new();
+        let mut drained = blocks(K1, 1, &[], &[]);
+        drained.timeline.clear();
+        drained.costs.push_str(&context_line("250000", true));
+        drained.costs.push('\n');
+        post(&mut comments, K1, &drained);
+        let mut blocked = blocks(K2, 2, &[], &[]);
+        blocked.timeline.clear();
+        post(&mut comments, K2, &blocked);
+        post(
+            &mut comments,
+            K3,
+            &blocks(K3, 3, &[("s1", &[("own 1", "new")])], &[]),
+        );
+        let sessions = parse_sessions(&gather(&comments));
+        assert_eq!(sessions.len(), 3);
+        for session in &sessions {
+            assert!(
+                session.faults.is_empty(),
+                "{}: {:?}",
+                session.key,
+                session.faults
+            );
+        }
+        assert_eq!(sessions[0].timeline, Some(Vec::new()));
+        assert_eq!(sessions[1].timeline, Some(Vec::new()));
+        assert_eq!(
+            ending(&sessions[0], false, true, 200_000).0,
+            Ending::Drained
+        );
+        assert_eq!(
+            ending(&sessions[1], false, true, 200_000).0,
+            Ending::Blocked
+        );
+        let report = render(&comments, &facts(true));
+        assert!(report.contains("Faults: 0."), "{report}");
+    }
+
+    /// #9396: only a missing timeline reads as empty when the costs read. A
+    /// timeline `gather` could not read (a missing part, or a marked comment
+    /// with no fenced block) stays unread, so the session stays broken and
+    /// the redone section cannot tell.
+    #[test]
+    fn an_unreadable_timeline_with_readable_costs_stays_unread() {
+        let long: String = (0..2_000).fold(String::new(), |mut text, n| {
+            let _ = writeln!(text, "- 2026-12-01T08:00:00Z note: {n} {}", "y".repeat(40));
+            text
+        });
+        let marker = compose_comments("timeline", K1, "### run\n")[0]
+            .lines()
+            .next()
+            .expect("a marker line")
+            .to_owned();
+        for missing_part in [true, false] {
+            let mut comments = Vec::new();
+            let mut first = blocks(K1, 1, &[], &[]);
+            if missing_part {
+                first.timeline = format!("### run\n{long}");
+                post(&mut comments, K1, &first);
+                assert!(comments.iter().any(|c| c.id == format!("timeline-{K1}-2")));
+                comments.retain(|comment| comment.id != format!("timeline-{K1}-1"));
+            } else {
+                first.timeline.clear();
+                post(&mut comments, K1, &first);
+                comments.push(comment("bare", true, &format!("{marker}\nno block")));
+            }
+            post(
+                &mut comments,
+                K2,
+                &blocks(K2, 2, &[("s1", &[("own 1", "new")])], &[]),
+            );
+            let sessions = parse_sessions(&gather(&comments));
+            assert_eq!(sessions[0].timeline, None, "{missing_part}");
+            assert!(sessions[0].costs.is_some(), "{missing_part}");
+            assert!(
+                sessions[0]
+                    .faults
+                    .iter()
+                    .any(|fault| fault.block == "timeline" && fault.unreadable),
+                "{missing_part}: {:?}",
+                sessions[0].faults
+            );
+            assert_eq!(
+                ending(&sessions[0], false, true, 200_000).0,
+                Ending::Broken,
+                "{missing_part}"
+            );
+            let report = render(&comments, &facts(true));
+            assert!(
+                report.contains(&format!(
+                    "- After S1 (broken): cannot tell, its timeline is missing or unreadable (`timeline:{K1}`)."
+                )),
+                "{report}"
+            );
+            assert!(
+                !report.contains("None: no step got a new owner"),
+                "{report}"
+            );
+        }
+    }
+
     /// #9183 acceptance 8: a protocol-2 costs comment with the panel's
     /// `cli:` rows reads without fault, and the report gives each call's
     /// role its own line beside the agents and counts its panel reviews.
@@ -880,7 +986,8 @@ mod audit_tests {
 
         // A broken session with no timeline: the section cannot tell.
         let mut comments = Vec::new();
-        let broken = blocks(K1, 1, &[("s1", &[("own 1", "new")])], &[]);
+        let mut broken = blocks(K1, 1, &[("s1", &[("own 1", "new")])], &[]);
+        broken.costs = "not a header\n".to_owned();
         post(&mut comments, K1, &broken);
         comments.retain(|comment| !comment.id.starts_with("timeline-"));
         post(
@@ -891,7 +998,7 @@ mod audit_tests {
         let report = render(&comments, &facts(true));
         assert!(
             report.contains(&format!(
-                "- After S1 (broken): cannot tell, its timeline is missing or unreadable (`timeline:{K1}`)."
+                "- After {K1} (broken): cannot tell, its timeline is missing or unreadable (`timeline:{K1}`)."
             )),
             "{report}"
         );
