@@ -323,7 +323,7 @@ fn run_limit(args: &StartRunArgs) -> Result<Option<RunLimit>, String> {
             if args.protocol == 2 {
                 RunLimit::parse(value)
             } else {
-                Err("refused --limit needs protocol 2".to_owned())
+                Err("--limit needs protocol 2".to_owned())
             }
         })
         .transpose()

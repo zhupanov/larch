@@ -399,7 +399,7 @@ pub fn start_loop(
     })?;
     let host = epic_host(site.epic)?;
     match ledger::locate(site.scratch, &host, site.epic, &body, lookup)? {
-        Located::One(_) if limit.is_some() => Err("refused --limit needs protocol 2".to_owned()),
+        Located::One(_) if limit.is_some() => Err("--limit needs protocol 2".to_owned()),
         Located::One(dir) => {
             let (protocol, template_path, new) = decide_protocol(&dir, site.root, lookup)?;
             debug_assert_eq!(protocol, 1, "protocol 2 has its own directory");

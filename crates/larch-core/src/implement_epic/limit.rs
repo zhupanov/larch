@@ -27,7 +27,7 @@ pub fn parse_count(value: &str) -> Result<usize, String> {
     well_formed
         .then(|| value.parse::<usize>().ok())
         .flatten()
-        .ok_or_else(|| format!("refused --limit is {value}: want a number of steps, 1 or more"))
+        .ok_or_else(|| format!("--limit is {value}: want a number of steps, 1 or more"))
 }
 
 /// Whether `text` is a start time `YYYYMMDDTHHMMSSZ`.
@@ -42,7 +42,7 @@ impl RunLimit {
     /// # Errors
     /// Names the value and the form it wants.
     pub fn parse(value: &str) -> Result<Self, String> {
-        let refused = || format!("refused --limit is {value}: want <n>/<since>");
+        let refused = || format!("--limit is {value}: want <n>/<since>");
         let (count, since) = value.split_once('/').ok_or_else(refused)?;
         let n = parse_count(count).map_err(|_| refused())?;
         if !is_since(since) {
@@ -591,7 +591,7 @@ mod tests {
             assert_eq!(
                 parse_count(bad),
                 Err(format!(
-                    "refused --limit is {bad}: want a number of steps, 1 or more"
+                    "--limit is {bad}: want a number of steps, 1 or more"
                 ))
             );
         }
@@ -610,7 +610,7 @@ mod tests {
         ] {
             assert_eq!(
                 RunLimit::parse(bad),
-                Err(format!("refused --limit is {bad}: want <n>/<since>"))
+                Err(format!("--limit is {bad}: want <n>/<since>"))
             );
         }
     }

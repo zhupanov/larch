@@ -43,13 +43,13 @@ mod limited_run_tests {
                 assert_eq!(
                     start_limited(&looped, bad),
                     Err(format!(
-                        "refused --limit is {bad}: want a number of steps, 1 or more"
+                        "--limit is {bad}: want a number of steps, 1 or more"
                     ))
                 );
             }
             assert_eq!(
                 looped.start_limited(&looped.scratch(), Some("1"), &[], None, Some("2")),
-                Err("refused --limit needs protocol 2".to_owned())
+                Err("--limit needs protocol 2".to_owned())
             );
             assert!(!looped.dir().exists(), "nothing was written");
         }
