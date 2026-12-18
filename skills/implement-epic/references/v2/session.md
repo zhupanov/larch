@@ -63,7 +63,7 @@ Run `start-run --scratch {{scratch}} --epic "{{epic}}" --session {{session}} --p
 **The operator's rules.** Write a rule a message or an answer gives into the epic at once, before acting on it, in the operator's words, quoted, dated, with its scope and the question it answers:
 
 - A rule for one step, with no `|` and no line break, goes in that step's note, quoted and dated: `"merge acme/widgets#12 by hand" (2026-01-02, step s4, answering q3)`.
-- `set` replaces the whole note, so every note write appends to the step's current note as `show --run $RUN` prints it: `set --run $RUN <step> "note=<its note>; <what you add>"`. A split's note and a rule already there stay, and `close` reads a split's parts from it.
+- `set` replaces the whole note, so every note write appends to the step's current note as `show --run $RUN` prints it: `set --run $RUN <step> 'note=<its note>; <what you add>'`, in single quotes because a rule note holds double quotes, each `'` in the note written `'\''`. A split's note and a rule already there stay, and `close` reads a split's parts from it.
 - Any other rule, or one with `|` or a line break, goes through `rule --epic "{{epic}}" --scope <scope> --question <q or -> --file <file>` (Bash `timeout` 310000: it can wait for the epic's lock), and the step's note cites it: `the operator's rule of 2026-01-02 for step s4, answering q3, in the epic's description`. On `refused the rule isn't read back`, run `rule` again.
 - When the rule answers a question, pass that question's ref, so the rule and the question's `waiting-settle` name the same ref.
 
@@ -82,7 +82,7 @@ Run `next --run $RUN` whenever a step changes state, and act on every line in or
 - A successor starts as its step's state says: by `start <step> issue` from `todo` or `doing`, as a review owner from `review` or `agreed`.
 - `start <step> skill`: *A skill step*.
 - `land <step>`: *Landing what no owner landed*.
-- `close <step>`: close it once its Done-when holds (`step --run $RUN close <step>`); else append to its note: `set --run $RUN <step> "note=<its note>; left: <what>"`. `next` prints it again each pass, as no act.
+- `close <step>`: close it once its Done-when holds (`step --run $RUN close <step>`); else append to its note: `set --run $RUN <step> 'note=<its note>; left: <what>'`. `next` prints it again each pass, as no act.
 - `person <step>`: `waiting-add --run $RUN --kind person --reference <step> --why <why>`. It is done on the operator's word or once its issue is closed.
 - `chore <step>`: `chore --run $RUN --step <step>`; on a refusal nothing was done and a question row holds the step. Close the step with `step --run $RUN close <step>` once its Done-when holds, else ask a question.
 - `reformat <step>`: the reformat commands as version 58 runs them, and no agent reads the formatter's output. Start each scripted job once; while it runs, its `script.lock` holds the step (no agent slot) and `next` does not print it again; recording a `held ...` output changes nothing. `reformat-do --run $RUN --step <step>`, then `reformat-record --run $RUN --step <step> --file <its output>`: `next check <step>` run `reformat-check --run $RUN --step <step>` and `reformat-record` again; `next land <step>` land it; `fallback <step> <why>` the step is now an issue step (in review with its PR, else todo) for the next `next`; `held <ref> ...` a question row holds it.

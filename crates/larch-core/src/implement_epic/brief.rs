@@ -1033,24 +1033,33 @@ const BGJOB_REQUIRED: [(&str, &[&str]); 2] = [
 const LARCH_SH: &str = "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh";
 
 /// A code span's words as a shell would pass them, near enough: a
-/// double-quoted string, and a placeholder `<...>` with its spaces, is one
-/// word, and the quotes are dropped.
+/// double- or single-quoted string, and a placeholder `<...>` with its
+/// spaces, is one word, and the quotes are dropped; outside quotes a `\`
+/// passes the next character as it is, so `'\''` is a `'` in a
+/// single-quoted word.
 fn span_words(span: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
-    let (mut quoted, mut angled) = (false, false);
+    let (mut quoted, mut single, mut angled, mut escaped) = (false, false, false, false);
     for c in span.chars() {
+        if escaped {
+            escaped = false;
+            word.push(c);
+            continue;
+        }
         match c {
-            '"' => quoted = !quoted,
-            '<' if !quoted => {
+            '\\' if !quoted && !single => escaped = true,
+            '"' if !single => quoted = !quoted,
+            '\'' if !quoted => single = !single,
+            '<' if !quoted && !single => {
                 angled = true;
                 word.push(c);
             }
-            '>' if !quoted => {
+            '>' if !quoted && !single => {
                 angled = false;
                 word.push(c);
             }
-            c if c.is_whitespace() && !quoted && !angled => {
+            c if c.is_whitespace() && !quoted && !single && !angled => {
                 if !word.is_empty() {
                     words.push(std::mem::take(&mut word));
                 }
@@ -2131,6 +2140,11 @@ mod tests {
             --step <job> --tmpdir <step dir> --budget-s 7500 -- \"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" \
             implement-epic land --run r` and `bgjob wait --step <job> --tmpdir=<step dir>`.";
         assert_eq!(check(good), Vec::<String>::new());
+        // A single-quoted note, a `'` in it written `'\''`, is one word.
+        assert_eq!(
+            span_words("set --run r s4 'note=a; b'\\''s \"c\"'"),
+            ["set", "--run", "r", "s4", "note=a; b's \"c\""]
+        );
         assert_eq!(
             check("Then `land-record --run $RUN --file <f>`."),
             vec![
@@ -2195,7 +2209,11 @@ mod tests {
             "Never stop the owner, even with TaskStop.",
         ] {
             let text = format!("{SESSION}\n{good}\n");
-            assert_eq!(lint_v2(Role::Session, &text), Vec::<String>::new(), "{good}");
+            assert_eq!(
+                lint_v2(Role::Session, &text),
+                Vec::<String>::new(),
+                "{good}"
+            );
         }
     }
 

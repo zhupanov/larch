@@ -485,7 +485,7 @@ mod scripted_session_tests {
         // left to the note, which keeps the split, so `close` still waits
         // for part 2.
         assert!(
-            bullet("- `close <step>`").contains("\"note=<its note>; left: <what>\""),
+            bullet("- `close <step>`").contains("'note=<its note>; left: <what>'"),
             "the close line appends"
         );
         let mut table = session.world.run.table().expect("table");
@@ -508,6 +508,37 @@ mod scripted_session_tests {
         for kind in KINDS {
             split(kind);
         }
+    }
+
+    /// Finding 17 of #9391's review: the brief's note-append form, filled
+    /// in with a rule note that holds double quotes and a `'`, reaches
+    /// `set` through a shell as one word.
+    #[test]
+    fn the_note_append_form_passes_a_rule_note_through_a_shell_whole() {
+        let rules = bullet("- `set` replaces the whole note");
+        let form = rules
+            .split('`')
+            .find(|span| span.starts_with("set --run $RUN <step> '"))
+            .expect("the note-append form");
+        assert!(
+            rules.contains("each `'` in the note written `'\\''`"),
+            "{rules}"
+        );
+        let note =
+            "\"merge acme/widgets#12 by hand, it's urgent\" (2026-01-02, step s4, answering q3)";
+        let line = form
+            .replace("set --run $RUN <step> ", "")
+            .replace("<its note>", &note.replace('\'', "'\\''"))
+            .replace("<what you add>", "left: the docs");
+        let printed = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("printf '%s\\n' {line}"))
+            .output()
+            .expect("sh");
+        assert_eq!(
+            String::from_utf8_lossy(&printed.stdout),
+            format!("note={note}; left: the docs\n")
+        );
     }
 
     /// Finding 1 of #9391's review: `review <step>` gets an owner at its
