@@ -634,7 +634,7 @@ mod scripted_session_tests {
             "one whose `record` was refused (`blocked no review of <head>`)",
             "one whose reply out of form leaves it running (`successor <step> why=stale`)",
             "one a stop question holds",
-            "a step with a PR stays where it is, `doing` at its branch or `review` at its round, one with none goes back to `todo`, and a row that holds it still does",
+            "`give-up` takes the step off the running list and changes nothing else: the step keeps its state, PR and round, a `doing` step with no PR recorded too, since its owner may have opened one, and a row that holds it still does",
             "Name each one's directory in the continuation",
             "`tripwire`, or `blocked`, the line in its why.",
         ] {
@@ -723,7 +723,7 @@ mod scripted_session_tests {
         assert!(checkpoint.lines.contains(&left), "{:?}", checkpoint.lines);
 
         // Ending at once leaves both steps running: the check refuses it.
-        let keep = continuation_naming(&session, &["s5"]);
+        let keep = continuation_naming(&session, &["s4", "s5"]);
         let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
         let why = refused(&keep);
         assert!(
@@ -736,7 +736,7 @@ mod scripted_session_tests {
             ok(&["step", "--run", &session.run, "give-up", step]);
         }
         assert_eq!(ok(&keep), ["continuation ok"]);
-        assert_eq!(state(&session, "s4"), StepState::Todo);
+        assert_eq!(state(&session, "s4"), StepState::Doing);
         assert_eq!(state(&session, "s5"), StepState::Review);
         // The next pass gives s5 a review owner at its round, no `step start`.
         assert!(
@@ -838,9 +838,9 @@ mod scripted_session_tests {
         ]);
         assert_eq!(tripped.code, 3, "{:?}", tripped.lines);
 
-        // Ending early: s4 and s5 are given up, with no Agent call. s3 keeps
-        // its PR, so the continuation names it too.
-        let keep = continuation_naming(&session, &["s3", "s5"]);
+        // Ending early: s4 and s5 are given up, with no Agent call, each
+        // staying under way, so the continuation names them and s3.
+        let keep = continuation_naming(&session, &["s3", "s4", "s5"]);
         let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
         for step in ["s4", "s5"] {
             ok(&["step", "--run", &session.run, "give-up", step]);
@@ -864,7 +864,7 @@ mod scripted_session_tests {
         ok(&["step", "--run", &session.run, "give-up", "s3"]);
         assert_eq!(ok(&keep), ["continuation ok"]);
         assert_eq!(state(&session, "s3"), StepState::Doing);
-        assert_eq!(state(&session, "s4"), StepState::Todo);
+        assert_eq!(state(&session, "s4"), StepState::Doing);
         assert_eq!(state(&session, "s5"), StepState::Review);
         assert!(!session.dir("s3").join("brief-own-2.md").exists());
         let next = session.next();
@@ -978,6 +978,161 @@ mod scripted_session_tests {
     fn a_late_owner_held_by_a_stop_question_in_a_drain_is_given_up_on_both_forges() {
         for kind in KINDS {
             late_in_a_drain(kind);
+        }
+    }
+
+    /// Finding 25 of #9391's review, round 10: an owner late again in a
+    /// drain has usually never handed back, so no PR is recorded for its
+    /// step. Given up, the step stays `doing` all the same, off the running
+    /// list: the next owner's brief looks for the PR the stopped owner may
+    /// have opened rather than starting at the default branch, and the
+    /// stopped owner's late `agreed` hand-back, naming that PR, records.
+    fn late_with_no_pr_in_a_drain(kind: ForgeKind) {
+        let session = Session::new(kind, &[("s4", 4)]);
+        assert_eq!(session.start_owner("s4", None), "s4 own");
+        session
+            .world
+            .run
+            .write("draining", "t\t1\n")
+            .expect("draining");
+        assert_eq!(session.next(), ["drain 1"]);
+        let late = session.watch(3 * 3600);
+        assert_eq!(late.code, EXIT_LATE, "{:?}", late.lines);
+        ok(&[
+            "deadline",
+            "--run",
+            &session.run,
+            "--step",
+            "s4",
+            "--minutes",
+            "10",
+        ]);
+        let again = session.watch(4 * 3600);
+        assert_eq!(again.code, EXIT_LATE, "{:?}", again.lines);
+        ok(&["stop-jobs", "--run", &session.run, "--step", "s4"]);
+        ok(&[
+            "waiting-add",
+            "--run",
+            &session.run,
+            "--kind",
+            "question",
+            "--holds",
+            "s4",
+            "--why",
+            "Stop s4 own and say when it has.",
+        ]);
+
+        let keep = continuation_naming(&session, &["s4"]);
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        ok(&["step", "--run", &session.run, "give-up", "s4"]);
+        assert_eq!(ok(&keep), ["continuation ok"]);
+        assert_eq!(state(&session, "s4"), StepState::Doing);
+        let table = session.world.run.table().expect("table");
+        assert_eq!(table.get("s4").expect("s4").mr, Vec::<String>::new());
+        assert_eq!(session.next().last().map(String::as_str), Some("drain 0"));
+
+        // The successor `--why stale`, once the operator confirms the stop,
+        // looks for the stopped owner's PR.
+        let template = owner_template();
+        let printed = ok(&[
+            "brief",
+            "--run",
+            &session.run,
+            "--step",
+            "s4",
+            "--role",
+            "owner",
+            "--template",
+            &template,
+            "--why",
+            "stale",
+        ]);
+        let path = printed[0].strip_prefix("brief ").expect("brief line");
+        let brief = fs::read_to_string(path).expect("brief");
+        assert!(
+            brief.contains("An earlier session left the step under way with no PR recorded: look for an open PR and branch of the issue."),
+            "{brief}"
+        );
+        assert!(
+            !brief.contains("New step: start at the default branch."),
+            "{brief}"
+        );
+
+        // The stopped owner's late `agreed` hand-back names the PR it
+        // opened, and records.
+        let n = names(kind);
+        let pr = format!("{}{}41", n.app, n.change);
+        session.world.forge.add_change(&pr, "leaf", HEAD);
+        let text = Session::handback(
+            "s4",
+            "agreed",
+            &[
+                ("mr", &pr),
+                ("head", HEAD),
+                ("risk", "moderate the parser"),
+                ("reviewers", "review 1 codex cursor"),
+                ("rounds", "2"),
+                ("blocking", "1"),
+                ("other", "0"),
+            ],
+        );
+        reviewed_for(&session.dir("s4"), &text);
+        session.hand_back("s4", &text);
+        let recorded = ok(&["record", "--run", &session.run, "--step", "s4"]);
+        assert_eq!(
+            recorded.last().map(String::as_str),
+            Some("next agreed"),
+            "{recorded:?}"
+        );
+        assert_eq!(state(&session, "s4"), StepState::Agreed);
+        let table = session.world.run.table().expect("table");
+        assert_eq!(table.get("s4").expect("s4").mr, [pr]);
+    }
+
+    #[test]
+    fn a_late_owner_with_no_pr_recorded_given_up_in_a_drain_stays_resumable_on_both_forges() {
+        for kind in KINDS {
+            late_with_no_pr_in_a_drain(kind);
+        }
+    }
+
+    /// Finding 28 of #9391's review: under protocol 1, `step give-up` is
+    /// version 58's: a step `doing` with a PR and one in review go back to
+    /// `todo`, and an agreed step is refused.
+    fn give_up_under_protocol_1(kind: ForgeKind) {
+        let n = names(kind);
+        let world = World::new(kind, n.epic);
+        let mut doing = Step::new("p", StepKind::Issue, Some(&format!("{}#4", n.app)));
+        doing.state = StepState::Doing;
+        doing.mr = vec![format!("{}{}41", n.app, n.change)];
+        let mut review = Step::new("r", StepKind::Issue, Some(&format!("{}#5", n.app)));
+        review.state = StepState::Review;
+        review.mr = vec![format!("{}{}51", n.app, n.change)];
+        review.head = vec![HEAD.to_owned()];
+        let mut agreed = review.clone();
+        agreed.name = "g".to_owned();
+        agreed.issue = Some(format!("{}#6", n.app));
+        agreed.state = StepState::Agreed;
+        world
+            .run
+            .save_table(&StateTable::new(vec![doing, review, agreed]))
+            .expect("table");
+        let run = world.run.dir.display().to_string();
+        for step in ["p", "r"] {
+            ok(&["step", "--run", &run, "give-up", step]);
+        }
+        let table = world.run.table().expect("table");
+        assert_eq!(table.protocol, 1);
+        assert_eq!(table.get("p").expect("p").state, StepState::Todo);
+        assert_eq!(table.get("r").expect("r").state, StepState::Todo);
+        let why = refused(&["step", "--run", &run, "give-up", "g"]);
+        assert!(why.contains("cannot give-up from agreed"), "{why}");
+    }
+
+    #[test]
+    fn give_up_under_protocol_1_is_version_58s_on_both_forges() {
+        for kind in KINDS {
+            give_up_under_protocol_1(kind);
         }
     }
 
