@@ -318,7 +318,8 @@ impl Outcome {
         match self {
             Self::TimedOut { seconds } => format!("timed out after {seconds}s"),
             Self::Failed { status, detail } => match (status, detail.is_empty()) {
-                (None, _) => format!("killed by a signal: {detail}"),
+                (None, true) => "killed by a signal".to_owned(),
+                (None, false) => format!("killed by a signal: {detail}"),
                 (Some(code), true) => format!("exit {code}"),
                 (Some(code), false) => format!("exit {code}: {detail}"),
             },
