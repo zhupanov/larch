@@ -23,6 +23,8 @@ mod gating;
 mod land_check;
 mod landing;
 mod ledger;
+mod lift_carry;
+mod lifting;
 mod locks;
 mod loop_driver;
 mod looping;
@@ -314,6 +316,12 @@ pub enum ImplementEpicCommand {
     /// round's `findings-<n>.md` and records a `conflict` note.
     #[command(name = "merge-target")]
     MergeTarget(MergeTargetArgs),
+    /// Decide whether the operator's lift of a PR at `--from` carries to a
+    /// conflict round's head `--to` (#9202); print `carry <PR> <from> <to>:
+    /// carried` or `...: not carried: <why>`, and record it in the step's
+    /// `carry-<i>.txt` whenever both heads can be read.
+    #[command(name = "lift-carry")]
+    LiftCarry(lift_carry::LiftCarryArgs),
     /// Write an operator's rule into the epic's description, quoted, under
     /// `### The operator's rules` (#9160).
     ///
@@ -1243,6 +1251,10 @@ pub struct WaitingAddArgs {
     holds: String,
     #[arg(long)]
     why: String,
+    /// Protocol 2: bind the question to this PR of an agreed step it holds,
+    /// at the head the step is agreed at (#9202).
+    #[arg(long)]
+    lift: Option<String>,
 }
 
 #[derive(Args)]
@@ -1256,6 +1268,10 @@ pub struct WaitingSettleArgs {
     /// words recorded by `loop-answer`.
     #[arg(long)]
     answer: Option<String>,
+    /// Protocol 2: settle a question bound to this PR on the operator's
+    /// recorded `lift`, writing the run's lift of it (#9202).
+    #[arg(long)]
+    lift: Option<String>,
 }
 
 #[derive(Args)]
@@ -1307,6 +1323,10 @@ pub struct LoopAnswerArgs {
     reference: String,
     #[arg(long)]
     answer: String,
+    /// `lift` or `hold`: required for a question bound to a PR's head
+    /// (protocol 2), refused for any other.
+    #[arg(long, value_parser = ["lift", "hold"])]
+    grant: Option<String>,
 }
 
 /// A verb's result: its output lines and exit code.
@@ -1421,6 +1441,7 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
         C::Migrate(args) => migrating::migrate(&args),
         C::Rows(args) => rows::rows(&args),
         C::MergeTarget(args) => merge_target::merge_target_verb(&args),
+        C::LiftCarry(args) => lift_carry::lift_carry(&args),
         C::Rule(args) => rule::rule(&args),
         C::Reviewers(args) => reviewers::reviewers(args.run.as_deref()),
         C::Panel(args) => steps::panel(&args),

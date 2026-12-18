@@ -299,6 +299,7 @@ pub(in crate::implement_epic_commands::tests) mod v58_fixture_tests {
             reference: "p1".to_owned(),
             holds: "-".to_owned(),
             why: "sign the release".to_owned(),
+            lift: None,
         }));
 
         // s1 lands and is done.

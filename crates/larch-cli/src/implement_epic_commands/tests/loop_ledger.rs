@@ -20,7 +20,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         cost::{AGENTS_HEADER, SESSION_HEADER},
         forge::{Comment, ForgeKind},
         ledger::{LEDGER_HEADER, parse_ledger},
-        operator_answers::{ANSWERED_HEADER, ASKED_HEADER},
+        operator_answers::{ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
     };
     use std::{
         fmt::Write as _,
@@ -1026,7 +1026,16 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     }
 
     fn answer(looped: &Loop, reference: &str, text: &str) -> Result<Vec<String>, String> {
-        record_answer(&looped.dir(), reference, text, &Pace::fake(0))
+        record_answer(&looped.dir(), reference, text, None, &Pace::fake(0))
+    }
+
+    fn grant(
+        looped: &Loop,
+        reference: &str,
+        text: &str,
+        grant: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        record_answer(&looped.dir(), reference, text, grant, &Pace::fake(0))
     }
 
     fn file(dir: &Path, name: &str) -> String {
@@ -1034,6 +1043,62 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     }
 
     const MERGE: &str = "Merge acme/widgets#12 before s5?  go ahead or hold";
+
+    /// #9202 acceptance 2: a question bound to a PR's head records `lift`
+    /// only on `--grant lift` and the word `lift`; other words, and
+    /// `--grant hold`, are holds; `--grant` on an unbound question, a bound
+    /// question with no `--grant`, and a second answer are refused.
+    #[test]
+    fn a_bound_question_records_its_grant() {
+        let head = "c".repeat(40);
+        for kind in KINDS {
+            for (words, asked, recorded) in [
+                ("lift", "lift", "lift"),
+                ("LIFT.", "lift", "lift"),
+                (" Lift! ", "lift", "lift"),
+                ("Lift only after I confirm", "lift", "hold"),
+                ("lift it", "lift", "hold"),
+                ("lift", "hold", "hold"),
+            ] {
+                let looped = Loop::new(kind);
+                let rows = [("question", "q1", "Lift o/r#5?"), ("question", "q2", MERGE)];
+                let (run, _) = session_with(&looped, 1, "next", &rows);
+                looped.end();
+                let shown = run.display().to_string();
+                fs::write(
+                    looped.dir().join(BOUND),
+                    format!("{BOUND_HEADER}\n{shown}\tq1\to/r#5\t{head}\tLift o/r#5?\t-\n"),
+                )
+                .expect("bound");
+                assert!(answer(&looped, "q1", words).is_err(), "no --grant");
+                assert!(grant(&looped, "q2", "go", Some("lift")).is_err(), "unbound");
+                assert_eq!(
+                    grant(&looped, "q1", words, Some(asked)),
+                    Ok(vec![
+                        "answered\tq1".to_owned(),
+                        format!("{recorded}\to/r#5\t{head}")
+                    ])
+                );
+                let answered = file(&looped.dir(), "answered.tsv");
+                let row = format!("{shown}\tq1\t{recorded}\to/r#5\t{head}\t-\t");
+                assert!(
+                    answered.starts_with(&format!("{ANSWERED_HEADER}\n{row}")),
+                    "{answered}"
+                );
+                assert!(answered.ends_with("\tLift o/r#5?\n"), "{answered}");
+                assert!(grant(&looped, "q1", "lift", Some("lift")).is_err(), "twice");
+            }
+        }
+    }
+
+    /// #9202 acceptance 7: under protocol 1 `--grant` is refused.
+    #[test]
+    fn protocol_one_refuses_a_grant() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("asked.tsv"), "q1\tWhich?\n").expect("asked");
+        assert!(record_answer(dir.path(), "q1", "lift", Some("lift"), &Pace::fake(0)).is_err());
+        assert!(!dir.path().join("answers.md").exists());
+    }
 
     /// Acceptance 1 and 7: a `next` end keeps its questions unprinted; an
     /// answer before the next start is recorded with its run and question,
@@ -1344,6 +1409,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             run: run.clone(),
             reference: "q1".to_owned(),
             answer: Some("go".to_owned()),
+            lift: None,
         }));
         assert_eq!(settled, ["settled q1"]);
         assert!(file(&run, "log.md").ends_with(" answer: q1: go\n"));

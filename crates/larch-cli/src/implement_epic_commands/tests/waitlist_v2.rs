@@ -66,6 +66,7 @@ mod waitlist_v2_tests {
             reference: reference.to_owned(),
             holds: holds.to_owned(),
             why: why.to_owned(),
+            lift: None,
         })
     }
 

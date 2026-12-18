@@ -405,6 +405,7 @@ mod scheduler_v2_tests {
                 reference: approval,
                 holds: "b".to_owned(),
                 why: "review".to_owned(),
+                lift: None,
             }));
             world.run.write("draining", "t\t1\n").expect("draining");
             let lock = world.run.step_dir("c").expect("dir").join("script.lock");
