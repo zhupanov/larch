@@ -3,6 +3,7 @@
 //! run takes.
 use super::{
     admission::admission,
+    body_cap::body_cap,
     children::children,
     harness::{Harness, plugin_root},
     plan_to_done::plan_to_done,
@@ -43,6 +44,7 @@ const SCENARIOS: &[Scenario] = &[
     ("g. owners in trouble", scenario_g),
     ("h. work outside steps", scenario_h),
     ("child issues", children),
+    ("6. the body cap's worst case", body_cap),
 ];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a

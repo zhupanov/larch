@@ -37,7 +37,7 @@ const CREATED_HEAD: &str = "c0ffee1";
 
 /// Session `n`'s own transcript at `tokens` of context, where `context
 /// --driver` reads it: a sub-agent of the loop driver's transcript.
-fn at_context(harness: &Harness, n: u32, tokens: u64) {
+pub fn at_context(harness: &Harness, n: u32, tokens: u64) {
     let dir = harness.transcript.with_extension("").join("subagents");
     fs::create_dir_all(&dir).expect("subagents");
     let request = json!({
@@ -456,10 +456,10 @@ impl<'a> Acts<'a> {
     }
 }
 
-/// Session 1's end at `drain 0`: its continuation, naming every step's
+/// Session `n`'s end at `drain 0`: its continuation, naming every step's
 /// directory, kept; the sweep, the last checkpoint and its hand-back
 /// `next`. The continuation's path.
-fn end_drained(harness: &Harness, session: &Session) -> String {
+pub fn end_drained(harness: &Harness, session: &Session, n: u32) -> String {
     let mut dirs: Vec<String> = fs::read_dir(Path::new(&session.run).join("steps"))
         .expect("steps")
         .flatten()
@@ -486,9 +486,9 @@ fn end_drained(harness: &Harness, session: &Session) -> String {
     assert_eq!(session.verb("stop-jobs", &[]), Vec::<String>::new());
     session.checkpoint();
     fs::write(
-        harness.loop_dir().join("session-1.md"),
+        harness.loop_dir().join(format!("session-{n}.md")),
         format!(
-            "session: 1\nverdict: next\nrun: {}\ncontinuation: {file}\nsummary: none\nwhy: drained at the driver's context limit\n",
+            "session: {n}\nverdict: next\nrun: {}\ncontinuation: {file}\nsummary: none\nwhy: drained at the driver's context limit\n",
             session.run
         ),
     )
@@ -596,7 +596,7 @@ fn session_one(acts: &mut Acts) -> String {
         "{checked:?}"
     );
     while acts.pass(&session) != "drain 0" {}
-    let continuation = end_drained(harness, &session);
+    let continuation = end_drained(harness, &session, 1);
     drop(session);
     assert_eq!(
         harness.loop_end().expect("loop-end"),

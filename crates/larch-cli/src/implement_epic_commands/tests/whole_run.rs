@@ -7,6 +7,8 @@
 #[cfg(test)]
 mod admission;
 #[cfg(test)]
+mod body_cap;
+#[cfg(test)]
 mod children;
 #[cfg(test)]
 mod coverage;

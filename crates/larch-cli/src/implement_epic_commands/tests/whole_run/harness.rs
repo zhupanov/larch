@@ -139,18 +139,19 @@ impl Harness {
 
     /// Put a protocol-2 state block of `steps` into the epic's description.
     pub fn plan(&self, steps: Vec<Step>) {
+        self.plan_under("Plan.\n", steps);
+    }
+
+    /// [`Self::plan`] under the epic's own `text`.
+    pub fn plan_under(&self, text: &str, steps: Vec<Step>) {
         let mut table = StateTable::new(steps);
         table.protocol = 2;
         let state = DurableState {
             table,
             ..DurableState::default()
         };
-        let body = blocks::write_block(
-            "Plan.\n",
-            "state",
-            Some(&blocks::render_state_for(&state, 2)),
-        )
-        .expect("state block");
+        let body = blocks::write_block(text, "state", Some(&blocks::render_state_for(&state, 2)))
+            .expect("state block");
         self.world
             .forge
             .state()
@@ -426,10 +427,12 @@ impl Harness {
             out: self.world.scratch().join("audit"),
         })
         .expect("audit-implement-epic collect");
+        let summary = std::fs::read_to_string(self.world.scratch().join("audit/summary.md"))
+            .unwrap_or_default();
         for line in ["ignored 0", "faults 0"] {
             assert!(
                 audited.lines.contains(&line.to_owned()),
-                "{:?}",
+                "{:?}\n{summary}",
                 audited.lines
             );
         }
