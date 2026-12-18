@@ -815,6 +815,7 @@ fn left_report(lines: &[&str]) -> LiftReport {
         },
         lines: lines.iter().map(|line| (*line).to_owned()).collect(),
         left_lifted: true,
+        merge_failure: None,
     }
 }
 
@@ -847,6 +848,31 @@ fn a_setting_left_lifted_files_an_issue_and_a_second_comments_on_it() {
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!(issues[0].2.len(), 1, "one comment: {issues:?}");
     assert!(issues[0].2[0].contains("(step `s2`)"));
+}
+
+#[test]
+fn a_merge_call_that_fails_after_the_lift_keeps_the_report_and_blocks() {
+    let world = world();
+    // The lift's write passes, the merge call fails, and the restore's write
+    // is refused.
+    world.forge.state().failing.insert("merge".to_owned());
+    world.forge.state().pass_first.insert("write_approval".to_owned(), 1);
+    world.forge.state().fail_times.insert("write_approval".to_owned(), 1);
+    let report = world.lift();
+    assert!(report.left_lifted, "{report:?}");
+    assert!(report.merge_failure.is_some(), "{report:?}");
+    assert!(not_sent(&report), "{report:?}");
+    assert!(!world.merged());
+    assert!(lines(&report).contains(&
+        "left lifted\trule Security\t0\tset `rule Security` back to 2".to_owned()));
+    let line = block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+    assert!(
+        line.starts_with(&format!(
+            "blocked left-lifted {PR}: rule Security 0 set `rule Security` back to 2; issue https://"
+        )),
+        "{line}"
+    );
+    assert_eq!(filed(&world, SETTING_TITLE).len(), 1);
 }
 
 #[test]

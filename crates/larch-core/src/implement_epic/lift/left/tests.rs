@@ -8,6 +8,7 @@ mod left_tests {
             result: MergeResult::ReviewRequired(Review::new(ReviewKind::Approval, "x")),
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             left_lifted,
+            merge_failure: None,
         }
     }
 
