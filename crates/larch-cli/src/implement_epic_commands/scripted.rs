@@ -139,6 +139,15 @@ impl Clone {
         cli.clone_repository(request, &clone.cancellation)
             .await
             .map_err(git_error)?;
+        // A test machine may have no git identity (CI runners don't): the
+        // clone's commits name a test committer.
+        #[cfg(test)]
+        for (key, value) in [
+            ("user.name", "larch test"),
+            ("user.email", "test@larch.invalid"),
+        ] {
+            clone.set_config(key, value).await?;
+        }
         Ok(clone)
     }
 

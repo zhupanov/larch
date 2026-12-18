@@ -476,6 +476,10 @@ impl Owner<'_> {
         let cloned = self.verb("clone", &["--prs", self.pr]);
         let clone = PathBuf::from(cloned[0].split('\t').nth(1).expect("clone"));
         git(&clone, &["checkout", "--quiet", &branch]);
+        // The owner's git identity, which `merge-target` commits under.
+        for (key, value) in [("user.name", "Owner"), ("user.email", "owner@test")] {
+            git(&clone, &["config", key, value]);
+        }
         let clone_text = clone.display().to_string();
         let merged = self.verb(
             "merge-target",

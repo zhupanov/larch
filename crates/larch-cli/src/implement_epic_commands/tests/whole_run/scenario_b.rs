@@ -203,9 +203,10 @@ pub fn scenario_b(kind: ForgeKind) -> Harness {
     harness
 }
 
-#[test]
-fn scenario_b_takes_every_review_path_to_done() {
-    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-        scenario_b(kind);
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn scenario_b_takes_every_review_path_to_done() {
+        super::super::coverage::passes("b. review paths");
     }
 }

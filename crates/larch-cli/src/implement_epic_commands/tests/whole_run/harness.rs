@@ -518,54 +518,60 @@ pub fn builds_outside_clones(root: &Path) -> Vec<PathBuf> {
     found
 }
 
-#[test]
-fn the_description_grammar_takes_each_form_and_nothing_else() {
-    for good in [
-        "session 1",
-        "9210 own",
-        "9210 own 2",
-        "e1-p2 own",
-        "b9329 fix 1",
-        "s1 skill",
-        "s1 skill 2",
-        "q6 review",
-        "q6 review 2",
-    ] {
-        assert!(description_ok(good), "{good}");
-    }
-    for bad in [
-        "session",
-        "session 0",
-        "-s1 own",
-        "s1 own 0",
-        "s1 fix",
-        "s1 skill 3",
-        "s1 review",
-        "q6",
-        "s1  own",
-        "s1 own 2 more",
-    ] {
-        assert!(!description_ok(bad), "{bad}");
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::{builds_outside_clones, description_ok};
+    use std::path::PathBuf;
 
-#[test]
-fn a_build_outside_a_step_clone_is_found() {
-    let temp = tempfile::tempdir().expect("tmp"); // lint-tempfile-dir: ok a disposable tree per test
-    let root = temp.path();
-    let clone = root.join("run/steps/s1/clone-s1-implement-1");
-    std::fs::create_dir_all(clone.join("target/debug")).expect("clone build");
-    std::fs::create_dir_all(root.join("run/steps/s1/notes")).expect("step dir");
-    assert_eq!(builds_outside_clones(root), Vec::<PathBuf>::new());
-    std::fs::create_dir_all(root.join("run/target/debug")).expect("outside");
-    std::fs::write(root.join("run/steps/s1/notes/libx.rlib"), "").expect("rlib");
-    let mut found = builds_outside_clones(root);
-    found.sort();
-    assert_eq!(
-        found,
-        [
-            root.join("run/steps/s1/notes/libx.rlib"),
-            root.join("run/target")
-        ]
-    );
+    #[test]
+    fn the_description_grammar_takes_each_form_and_nothing_else() {
+        for good in [
+            "session 1",
+            "9210 own",
+            "9210 own 2",
+            "e1-p2 own",
+            "b9329 fix 1",
+            "s1 skill",
+            "s1 skill 2",
+            "q6 review",
+            "q6 review 2",
+        ] {
+            assert!(description_ok(good), "{good}");
+        }
+        for bad in [
+            "session",
+            "session 0",
+            "-s1 own",
+            "s1 own 0",
+            "s1 fix",
+            "s1 skill 3",
+            "s1 review",
+            "q6",
+            "s1  own",
+            "s1 own 2 more",
+        ] {
+            assert!(!description_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_build_outside_a_step_clone_is_found() {
+        let temp = tempfile::tempdir().expect("tmp"); // lint-tempfile-dir: ok a disposable tree per test
+        let root = temp.path();
+        let clone = root.join("run/steps/s1/clone-s1-implement-1");
+        std::fs::create_dir_all(clone.join("target/debug")).expect("clone build");
+        std::fs::create_dir_all(root.join("run/steps/s1/notes")).expect("step dir");
+        assert_eq!(builds_outside_clones(root), Vec::<PathBuf>::new());
+        std::fs::create_dir_all(root.join("run/target/debug")).expect("outside");
+        std::fs::write(root.join("run/steps/s1/notes/libx.rlib"), "").expect("rlib");
+        let mut found = builds_outside_clones(root);
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                root.join("run/steps/s1/notes/libx.rlib"),
+                root.join("run/target")
+            ]
+        );
+    }
 }

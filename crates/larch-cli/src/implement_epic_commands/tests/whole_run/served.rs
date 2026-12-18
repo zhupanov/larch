@@ -15,6 +15,7 @@ use std::{
 };
 
 /// `git` in `dir`, which must exit 0: its output, trimmed.
+#[cfg(test)]
 pub fn git(dir: &Path, arguments: &[&str]) -> String {
     let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only git in the whole run's local clones
         .arg("-C")
@@ -167,27 +168,36 @@ pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
 /// history `main...head`.
 fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
     git(clone, &["fetch", "--quiet", "origin", "main"]);
-    let main = git(clone, &["rev-parse", "origin/main"]);
+    // Each commit oldest first, then its parents.
     let listed = git(
         clone,
-        &["rev-list", "--reverse", &format!("{main}..{head}")],
+        &[
+            "rev-list",
+            "--reverse",
+            "--parents",
+            &format!("origin/main..{head}"),
+        ],
     );
-    let commits: Vec<String> = listed.lines().map(str::to_owned).collect();
+    let mut commits = Vec::new();
     let mut known = Vec::new();
-    for commit in &commits {
-        let parents = git(clone, &["rev-parse", &format!("{commit}^@")]);
-        let parents: Vec<String> = parents.lines().map(str::to_owned).collect();
+    for line in listed.lines() {
+        let mut ids = line.split(' ').map(str::to_owned);
+        let commit = ids.next().expect("commit");
+        let parents: Vec<String> = ids.collect();
+        let base = git(clone, &["merge-base", "origin/main", &commit]);
         let mut compared = vec![(
             format!("{project}:main...{commit}"),
-            compare(clone, &main, commit),
+            compare(clone, &base, &commit),
         )];
+        // A parent is its own merge base with the commit.
         if let Some(parent) = parents.first() {
             compared.push((
                 format!("{project}:{parent}...{commit}"),
-                compare(clone, parent, commit),
+                compare(clone, parent, &commit),
             ));
         }
         known.push((format!("{project}@{commit}"), parents, compared));
+        commits.push(commit);
     }
     let mut state = harness.world.forge.state();
     for (key, parents, compared) in known {
@@ -200,32 +210,34 @@ fn register(harness: &Harness, clone: &Path, project: &str, head: &str) {
     drop(state);
 }
 
-/// `head` against its merge base with `from`, as a forge's comparison
-/// gives it: each file's paths, modes, kind and patch from its first hunk.
-fn compare(clone: &Path, from: &str, head: &str) -> Comparison {
-    let base = git(clone, &["merge-base", from, head]);
-    let raw = git(
+/// `head` against `base`, its merge base, as a forge's comparison gives
+/// it: each file's paths, modes, kind and patch from its first hunk, all
+/// read by one `git diff`.
+fn compare(clone: &Path, base: &str, head: &str) -> Comparison {
+    let diff = git(
         clone,
-        &["diff", "--raw", "--no-renames", "--no-abbrev", &base, head],
+        &[
+            "diff",
+            "--patch-with-raw",
+            "--no-color",
+            "--no-renames",
+            "--no-abbrev",
+            base,
+            head,
+        ],
     );
+    let (raw, patches) = diff.split_once("\n\n").unwrap_or((&diff, ""));
+    let mut sections = patches.split("\ndiff --git ").map(|section| {
+        section
+            .find("@@")
+            .map_or("", |start| section[start..].trim_end())
+    });
     let files = raw
         .lines()
         .map(|line| {
             let (meta, path) = line.split_once('\t').expect("raw line");
             let fields: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
-            let diff = git(
-                clone,
-                &[
-                    "diff",
-                    "--no-color",
-                    "--no-renames",
-                    &base,
-                    head,
-                    "--",
-                    path,
-                ],
-            );
-            let hunks = diff.find("@@").map_or("", |start| &diff[start..]);
+            let hunks = sections.next().expect("a patch for each file");
             CompareFile {
                 old_path: path.to_owned(),
                 new_path: path.to_owned(),
@@ -240,7 +252,7 @@ fn compare(clone: &Path, from: &str, head: &str) -> Comparison {
         })
         .collect();
     Comparison {
-        merge_base: Some(base),
+        merge_base: Some(base.to_owned()),
         files,
     }
 }

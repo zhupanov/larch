@@ -110,9 +110,10 @@ pub fn admission(kind: ForgeKind) -> Harness {
     harness
 }
 
-#[test]
-fn a_run_needs_codex_or_cursor_and_goes_on_with_one() {
-    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-        admission(kind);
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_run_needs_codex_or_cursor_and_goes_on_with_one() {
+        super::super::coverage::passes("admission");
     }
 }

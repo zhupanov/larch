@@ -204,9 +204,10 @@ pub fn children(kind: ForgeKind) -> Harness {
     harness
 }
 
-#[test]
-fn child_issues_follow_the_operators_word() {
-    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-        children(kind);
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn child_issues_follow_the_operators_word() {
+        super::super::coverage::passes("child issues");
     }
 }

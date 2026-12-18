@@ -94,9 +94,10 @@ pub fn plan_to_done(kind: ForgeKind) -> Harness {
     harness
 }
 
-#[test]
-fn an_epic_of_one_step_runs_from_its_plan_to_done() {
-    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-        plan_to_done(kind);
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_epic_of_one_step_runs_from_its_plan_to_done() {
+        super::super::coverage::passes("plan to done");
     }
 }

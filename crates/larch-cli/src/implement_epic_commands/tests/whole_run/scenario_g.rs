@@ -163,9 +163,10 @@ pub fn scenario_g(kind: ForgeKind) -> Harness {
     harness
 }
 
-#[test]
-fn scenario_g_stops_a_late_owner_and_records_a_reply() {
-    for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-        scenario_g(kind);
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn scenario_g_stops_a_late_owner_and_records_a_reply() {
+        super::super::coverage::passes("g. owners in trouble");
     }
 }
