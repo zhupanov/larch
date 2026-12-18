@@ -6,8 +6,10 @@
 //! with exactly the lines step 1 names; a protocol-1 loop takes no branch
 //! and reads nothing under `references/v2/`; `--limit` under protocol 1
 //! stops the driver; a bound lift question records `--grant lift` only for
-//! the answer "lift"; a grant naming no project gets one follow-up; and a
-//! tripwire, limit, limited stop and done end are relayed whole.
+//! the answer "lift", mid-session too, where a refused `loop-answer` is
+//! relayed and the loop goes on; a grant naming no project gets one
+//! follow-up; and a tripwire, limit, limited stop and done end are relayed
+//! whole.
 #[cfg(test)]
 mod scripted_driver_tests {
     use super::super::{
@@ -66,17 +68,20 @@ mod scripted_driver_tests {
             .then_some("references/v2/driver.md")
     }
 
-    /// What the driver does with a helper's result: go on with its lines, or
-    /// stop and report the refusal.
+    /// What the driver does with a helper's result: go on with its lines,
+    /// stop and report a refusal of `loop-start` or `loop-end`, or relay any
+    /// other verb's refusal and go on.
     enum Act {
         Go(Vec<String>),
         Stop(String),
+        Relay(String),
     }
 
-    fn act(result: Result<Vec<String>, String>) -> Act {
+    fn act(verb: &str, result: Result<Vec<String>, String>) -> Act {
         match result {
             Ok(printed) => Act::Go(printed),
-            Err(why) => Act::Stop(why),
+            Err(why) if matches!(verb, "loop-start" | "loop-end") => Act::Stop(why),
+            Err(why) => Act::Relay(why),
         }
     }
 
@@ -111,6 +116,11 @@ mod scripted_driver_tests {
         question.contains("(lift ") && question.contains(" at ")
     }
 
+    /// Whether a plain `loop-answer`'s refusal names the question's binding.
+    fn refused_as_bound(why: &str) -> bool {
+        why.contains(" is bound to ") && why.contains("--grant lift or --grant hold")
+    }
+
     /// The choices a question gets.
     fn choices(question: &str) -> Vec<&'static str> {
         if bound(question) {
@@ -123,7 +133,13 @@ mod scripted_driver_tests {
     /// `loop-answer`'s `--grant` for an answer: on a bound question alone,
     /// `lift` only for the choice "lift" alone.
     fn grant_for(question: &str, answer: &str) -> Option<&'static str> {
-        bound(question).then_some(if answer == "lift" { "lift" } else { "hold" })
+        bound(question).then_some(grant_of(answer))
+    }
+
+    /// The `--grant` of an answer to a bound question: `lift` only for the
+    /// choice "lift" alone.
+    fn grant_of(answer: &str) -> &'static str {
+        if answer == "lift" { "lift" } else { "hold" }
     }
 
     /// Whether the operator's words name `project`: its path, or its last
@@ -215,9 +231,10 @@ mod scripted_driver_tests {
         );
         for kind in KINDS {
             let looped = Loop::new(kind);
-            let Act::Go(printed) =
-                act(looped.start_limited(&looped.scratch(), Some("2"), &["cursor"], None, None))
-            else {
+            let Act::Go(printed) = act(
+                "loop-start",
+                looped.start_limited(&looped.scratch(), Some("2"), &["cursor"], None, None),
+            ) else {
                 panic!("loop-start refused");
             };
             assert_eq!(printed[0], "protocol\t2");
@@ -257,15 +274,19 @@ mod scripted_driver_tests {
     /// `--limit 3` under protocol 1 is refused, and the driver stops on it.
     #[test]
     fn a_limit_under_protocol_one_stops_the_driver() {
-        assert!(driver_text().contains("When one of them refuses (exit 1, `refused <why>` on stderr), stop and report the message to the operator as it stands."));
+        assert!(driver_text().contains("When `loop-start` or `loop-end` refuses (exit 1, `refused <why>` on stderr), stop and report the message to the operator as it stands: the loop ends."));
         assert!(
             shipped("SKILL.md").contains("stop and report a refusal of `loop-start` or `loop-end`")
         );
         for kind in KINDS {
             let looped = Loop::new(kind);
-            match act(looped.start_limited(&looped.scratch(), None, &[], None, Some("3"))) {
+            match act(
+                "loop-start",
+                looped.start_limited(&looped.scratch(), None, &[], None, Some("3")),
+            ) {
                 Act::Stop(why) => assert_eq!(why, "refused --limit needs protocol 2"),
                 Act::Go(printed) => panic!("loop-start ran: {printed:?}"),
+                Act::Relay(why) => panic!("a refused loop-start went on: {why}"),
             }
         }
     }
@@ -325,6 +346,67 @@ mod scripted_driver_tests {
         }
         assert_eq!(grant_for("Ship it?", "lift"), None);
         assert_eq!(choices("Ship it?"), ["go ahead", "hold"]);
+    }
+
+    /// The operator answers "lift" to a bound lift question while its session
+    /// runs. A plain `loop-answer` is refused as bound; the driver relays the
+    /// refusal and goes on, and records the answer with `--grant lift`.
+    #[test]
+    fn a_mid_session_lift_answer_is_recorded_with_its_grant() {
+        let text = driver_text();
+        assert!(text.contains("When `loop-answer`, `loop-grant` or `loop-hold` refuses, relay the message to the operator as it stands, and the loop goes on."));
+        let rule = bullet("- **The operator's words while a session runs.**");
+        assert!(
+            rule.contains(
+                "is recorded with `--grant lift` or `--grant hold`, by the rule of *Questions*"
+            ),
+            "{rule}"
+        );
+        for kind in KINDS {
+            let looped = Loop::new(kind);
+            let printed = looped.start();
+            let run = session(&looped, 1, &printed);
+            let n = names(kind);
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.app)));
+            step.state = StepState::Agreed;
+            step.mr = vec![pr(kind, 5)];
+            step.head = vec![head('a')];
+            table(&run, step);
+            let added = lines(waiting_add(&WaitingAddArgs {
+                run: run.clone(),
+                kind: "question".to_owned(),
+                reference: "-".to_owned(),
+                holds: "s1".to_owned(),
+                why: "Lift it?".to_owned(),
+                lift: Some(pr(kind, 5)),
+            }));
+            let reference = added[0]
+                .strip_prefix("waiting ")
+                .and_then(|rest| rest.strip_suffix(" added"))
+                .unwrap_or_else(|| panic!("{added:?}"))
+                .to_owned();
+            let answer = "lift";
+            let plain = record_answer(&looped.dir(), &reference, answer, None, &Pace::fake(0));
+            let Act::Relay(why) = act("loop-answer", plain) else {
+                panic!("a refused loop-answer stopped the driver or was taken");
+            };
+            assert!(refused_as_bound(&why), "{why}");
+            let recorded = record_answer(
+                &looped.dir(),
+                &reference,
+                answer,
+                Some(grant_of(answer)),
+                &Pace::fake(0),
+            )
+            .expect("loop-answer --grant lift");
+            assert_eq!(
+                recorded,
+                [
+                    format!("answered\t{reference}"),
+                    format!("lift\t{}\t{}", pr(kind, 5), head('a')),
+                ]
+            );
+        }
     }
 
     // ---- acceptance 4 ----------------------------------------------------
