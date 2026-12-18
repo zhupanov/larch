@@ -514,7 +514,8 @@ pub fn lift_refusal(answer: &Answered, bound: &Bound, pr: &str) -> Option<String
     None
 }
 
-fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> String {
+/// Render a table: `header`, then each row's cells on one line.
+pub(super) fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> String {
     let mut text = format!("{header}\n");
     for row in rows {
         let cells: Vec<String> = row.into_iter().map(|cell| cell_text(cell)).collect();
@@ -523,7 +524,8 @@ fn render<'a>(header: &str, rows: impl Iterator<Item = Vec<&'a String>>) -> Stri
     text
 }
 
-fn cells(text: &str, name: &str, header: &str) -> Result<Vec<Vec<String>>, String> {
+/// The rows of the table `name` read from `text`, after its `header`.
+pub(super) fn cells(text: &str, name: &str, header: &str) -> Result<Vec<Vec<String>>, String> {
     let mut lines = text.lines();
     match lines.next() {
         None => return Ok(Vec::new()),

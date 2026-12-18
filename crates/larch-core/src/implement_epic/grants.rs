@@ -7,7 +7,7 @@
 //! owns the files and the ledger lock.
 
 use super::ledger::{BROKEN, LedgerRow, broke_before, cell_text};
-use std::fmt::Write as _;
+use super::operator_answers::{cells, render};
 
 /// Every grant of the loop directory.
 pub const GRANTS: &str = "grants.tsv";
@@ -75,21 +75,20 @@ pub fn split_projects(text: &str) -> Vec<&str> {
 /// Render `grants.tsv`.
 #[must_use]
 pub fn render_grants(rows: &[Grant]) -> String {
-    let mut text = format!("{GRANTS_HEADER}\n");
-    for row in rows {
-        let cells = [
-            &row.grant,
-            &row.loop_id,
-            &row.projects,
-            &row.given,
-            &row.ended,
-            &row.words,
-            &row.by,
-        ];
-        let cells: Vec<String> = cells.iter().map(|cell| cell_text(cell)).collect();
-        let _ = writeln!(text, "{}", cells.join("\t"));
-    }
-    text
+    render(
+        GRANTS_HEADER,
+        rows.iter().map(|row| {
+            vec![
+                &row.grant,
+                &row.loop_id,
+                &row.projects,
+                &row.given,
+                &row.ended,
+                &row.words,
+                &row.by,
+            ]
+        }),
+    )
 }
 
 /// Read `grants.tsv`; empty text holds no row.
@@ -97,7 +96,7 @@ pub fn render_grants(rows: &[Grant]) -> String {
 /// # Errors
 /// Refuses another header, a row of another width, or a malformed id.
 pub fn parse_grants(text: &str) -> Result<Vec<Grant>, String> {
-    rows(text, GRANTS, GRANTS_HEADER)?
+    cells(text, GRANTS, GRANTS_HEADER)?
         .into_iter()
         .map(|cells| match &cells[..] {
             [grant, loop_id, projects, given, ended, words, by]
@@ -135,13 +134,11 @@ pub struct Granted {
 /// Render `granted.tsv`.
 #[must_use]
 pub fn render_granted(rows: &[Granted]) -> String {
-    let mut text = format!("{GRANTED_HEADER}\n");
-    for row in rows {
-        let cells = [&row.grant, &row.run, &row.reference, &row.pr, &row.head];
-        let cells: Vec<String> = cells.iter().map(|cell| cell_text(cell)).collect();
-        let _ = writeln!(text, "{}", cells.join("\t"));
-    }
-    text
+    render(
+        GRANTED_HEADER,
+        rows.iter()
+            .map(|row| vec![&row.grant, &row.run, &row.reference, &row.pr, &row.head]),
+    )
 }
 
 /// Read `granted.tsv`; empty text holds no row.
@@ -149,7 +146,7 @@ pub fn render_granted(rows: &[Granted]) -> String {
 /// # Errors
 /// Refuses another header or a row of another width.
 pub fn parse_granted(text: &str) -> Result<Vec<Granted>, String> {
-    rows(text, GRANTED, GRANTED_HEADER)?
+    cells(text, GRANTED, GRANTED_HEADER)?
         .into_iter()
         .map(|cells| match &cells[..] {
             [grant, run, reference, pr, head] if grant_number(grant).is_some() => Ok(Granted {
@@ -346,19 +343,6 @@ pub fn granted_answer(grant: &Grant) -> String {
         "by the operator's standing grant {}: {}",
         grant.grant, grant.words
     )
-}
-
-fn rows(text: &str, name: &str, header: &str) -> Result<Vec<Vec<String>>, String> {
-    let mut lines = text.lines();
-    match lines.next() {
-        None => return Ok(Vec::new()),
-        Some(line) if line == header => {}
-        Some(other) => return Err(format!("{name}: `{other}` is not its header")),
-    }
-    Ok(lines
-        .filter(|line| !line.is_empty())
-        .map(|line| line.split('\t').map(str::to_owned).collect())
-        .collect())
 }
 
 #[cfg(test)]
