@@ -64,9 +64,22 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
     } else {
         Vec::new()
     };
-    let mut outcome = start_run_with(args, &epic, limit.as_ref())?;
-    outcome.lines.extend(restored);
-    Ok(outcome)
+    with_restored(start_run_with(args, &epic, limit.as_ref()), restored)
+}
+
+/// A verb's outcome with the start's or checkpoint's restore lines after
+/// its own. The restore has already acted, so a verb that fails carries
+/// them in its error: a `restored` file is restored once, and its lines
+/// would be lost.
+fn with_restored(verb: Verb, restored: Vec<String>) -> Verb {
+    match verb {
+        Ok(mut outcome) => {
+            outcome.lines.extend(restored);
+            Ok(outcome)
+        }
+        Err(why) if restored.is_empty() => Err(why),
+        Err(why) => Err(format!("{why}\n{}", restored.join("\n"))),
+    }
 }
 
 fn start_run_with(args: &StartRunArgs, epic: &str, limit: Option<&RunLimit>) -> Verb {
@@ -1401,7 +1414,7 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
     } else {
         Vec::new()
     };
-    let mut outcome = with_forge(&run.epic(), async |forge, pace| {
+    let outcome = with_forge(&run.epic(), async |forge, pace| {
         checkpoint_with(
             forge,
             pace,
@@ -1412,9 +1425,8 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
             args.note.as_deref(),
         )
         .await
-    })?;
-    outcome.lines.extend(restored);
-    Ok(outcome)
+    });
+    with_restored(outcome, restored)
 }
 
 /// Sync the epic's child issues (section 18).

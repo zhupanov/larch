@@ -8,7 +8,7 @@
 mod approvals_restore_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        CheckpointArgs, StartRunArgs,
+        CheckpointArgs, StartRunArgs, Verb,
         checkpoint::{checkpoint_verb, start_run},
         landing::record_landing,
     };
@@ -113,6 +113,12 @@ mod approvals_restore_tests {
 
     /// A `checkpoint` of the world's run under `protocol`, through its verb.
     fn checkpoint(world: &World, protocol: u8) -> Vec<String> {
+        lines(checkpoint_of(world, protocol, false))
+    }
+
+    /// The verb's result of a `checkpoint` of the world's run, `--late` or
+    /// not.
+    fn checkpoint_of(world: &World, protocol: u8, late: bool) -> Verb {
         let n = names(world.forge.kind());
         world
             .run
@@ -126,13 +132,13 @@ mod approvals_restore_tests {
         world.run.save_table(&table).expect("table");
         let transcripts = world.scratch().join("transcripts");
         std::fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
-        lines(checkpoint_verb(&CheckpointArgs {
+        checkpoint_verb(&CheckpointArgs {
             run: world.run.dir.clone(),
             transcripts: Some(transcripts),
-            late: false,
+            late,
             epic_closed: false,
             note: None,
-        }))
+        })
     }
 
     fn approvals(lines: &[String]) -> Vec<String> {
@@ -213,6 +219,48 @@ mod approvals_restore_tests {
             assert!(printed[0].starts_with("checkpoint "), "{printed:?}");
             assert!(approvals(&printed).is_empty(), "{printed:?}");
         }
+    }
+
+    #[test]
+    fn a_failing_start_or_checkpoint_still_carries_its_restore_lines() {
+        // A refused checkpoint: `--late` is protocol 1's.
+        let world = lift_world(ForgeKind::GitLab, "0");
+        let file = killed_lift(&world);
+        let why = checkpoint_of(&world, 2, true).expect_err("refused");
+        assert!(
+            why.starts_with("checkpoint --late is protocol 1's"),
+            "{why}"
+        );
+        assert!(
+            why.ends_with(&format!("\napprovals\trestored {}", file.display())),
+            "{why}"
+        );
+        assert_eq!(value(&world), "2");
+        // A start whose epic can't be read.
+        let world = lift_world(ForgeKind::GitLab, "0");
+        world.claude_session("0b6fd1c2");
+        let file = killed_lift(&world);
+        world
+            .forge
+            .state()
+            .issues
+            .remove(names(ForgeKind::GitLab).epic);
+        let why = start_run(&StartRunArgs {
+            scratch: world.scratch().join("first"),
+            epic: names(ForgeKind::GitLab).epic.to_owned(),
+            session: 2,
+            protocol: 2,
+            transcript: None,
+            session_id: None,
+            loop_dir: None,
+            limit: None,
+        })
+        .expect_err("unreadable epic");
+        assert!(
+            why.ends_with(&format!("\napprovals\trestored {}", file.display())),
+            "{why}"
+        );
+        assert_eq!(value(&world), "2");
     }
 
     #[test]
