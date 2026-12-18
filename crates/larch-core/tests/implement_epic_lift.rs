@@ -24,7 +24,7 @@ use std::{
     future::Future,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll, Waker},
@@ -497,6 +497,59 @@ fn a_failed_restore_is_left_lifted_and_approvals_restore_finishes_it() {
         RestoreWord::AlreadyRestored
     );
     assert_eq!(world.notes(PR).len(), 2);
+}
+
+#[test]
+fn a_lift_killed_in_the_window_is_put_back_by_approvals_restore() {
+    let world = world();
+    world.add_other(13, "main");
+    // A KILL inside the window leaves the state file and the lock as they
+    // are at the title save: settings lifted, !13 paused, no outcome yet.
+    let copied: Arc<Mutex<Vec<(PathBuf, String)>>> = Arc::default();
+    let (dir, lock) = (world.settings.state_dir.clone(), world.lock());
+    let keep = Arc::clone(&copied);
+    world.forge.state().before.insert(
+        "save_title".to_owned(),
+        CallHook(Box::new(move || {
+            let mut files = disk::unrestored(&dir, None);
+            files.push(lock.clone());
+            let mut kept = keep.lock().expect("copied");
+            for file in files {
+                let text = std::fs::read_to_string(&file).expect("read");
+                kept.push((file, text));
+            }
+        })),
+    );
+    let report = world.lift();
+    assert!(merged(&report), "{report:?}");
+    let copied = copied.lock().expect("copied").clone();
+    assert_eq!(copied.len(), 2, "{copied:?}");
+    for (file, text) in &copied {
+        std::fs::write(file, text).expect("put back");
+    }
+    world.project(|project| {
+        project.settings[0].value = "0".to_owned();
+        project.auto_merge.get_mut(&13).expect("mr").set = false;
+    });
+    let left = world.unrestored();
+    assert_eq!(left.len(), 1);
+    let notes = world.notes(PR).len();
+    let sets = |world: &World| {
+        world
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("set auto-merge !13"))
+            .count()
+    };
+    let before = sets(&world);
+    // The killed pid is dead.
+    let (restored, _) = world.restore_as(&left[0], PID + 1, &nobody_alive);
+    assert_eq!(restored, RestoreWord::Restored);
+    assert_eq!(world.value("rule Security"), "2");
+    assert_eq!(sets(&world), before + 1);
+    assert!(world.notes(PR)[notes].starts_with("larch restored the approval settings"));
+    assert!(!world.lock().exists());
+    assert_eq!(world.unrestored().len(), 0);
 }
 
 fn in_window(world: &World, operation: &str, edit: fn(&mut FakeLiftProject)) {
