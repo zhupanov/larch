@@ -671,11 +671,14 @@ mod lifts_landing_tests {
             lifting.before("merge_lifting_approval", Revoke::SectionDeleted);
             let lines = lifting.land();
             assert!(
-                last(&lines).starts_with(&format!(
-                    "review-required {} no longer authorized: ",
-                    lifting.pr
-                )),
+                last(&lines)
+                    .starts_with(&format!("review-required {} lift withdrawn: ", lifting.pr)),
                 "{kind:?}: {lines:?}"
+            );
+            let log = lifting.log();
+            assert!(
+                log.contains(&format!("note: lift withdrawn {}: ", lifting.pr)),
+                "{kind:?}: {log}"
             );
             assert_eq!(lifting.notes(), Vec::<String>::new(), "no note, no merge");
             assert!(

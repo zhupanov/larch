@@ -1384,7 +1384,22 @@ impl Lander<'_> {
         let kept = kept_commit_merged(&attempt.pr, squashed)
             .err()
             .filter(|_| self.step.keeps_commits());
-        let end = kept.map_or(merged, |line| Next::Done(Some(Landing::Blocked(line))));
+        // The binding's last read found the authorization gone: the same
+        // withdrawal as the second read's (rule 4.4).
+        let withdrawn = match &report.result {
+            MergeResult::ReviewRequired(review) => {
+                review.why.strip_prefix("no longer authorized: ")
+            }
+            _ => None,
+        };
+        let end = match (kept, withdrawn) {
+            (Some(line), _) => Next::Done(Some(Landing::Blocked(line))),
+            (None, Some(why)) => {
+                self.log("note", &format!("lift withdrawn {}: {why}", attempt.pr))?;
+                required(attempt, format!("lift withdrawn: {why}"))
+            }
+            (None, None) => merged,
+        };
         if let Some(line) =
             left::end_left_lifted(self.forge, &self.step.name, &attempt.pr, &report).await
         {
