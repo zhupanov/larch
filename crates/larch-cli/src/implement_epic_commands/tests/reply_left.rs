@@ -450,8 +450,6 @@ mod reply_left_tests {
         }
     }
 
-    /// Acceptance 9: protocol 1 on a resumed version-58 fixture with its
-    /// owner brief refuses `--reply` and `--check`, and records as before.
     /// #9208 acceptance 5: the end-of-session sweep over a run whose owner
     /// left one job prints `stopped <step> <job>` and notes it in the step's
     /// log; a job that outlives its KILL prints `unanswered <step> <job>
@@ -496,6 +494,8 @@ mod reply_left_tests {
         }
     }
 
+    /// Acceptance 9: protocol 1 on a resumed version-58 fixture with its
+    /// owner brief refuses `--reply` and `--check`, and records as before.
     #[test]
     fn protocol_one_refuses_the_reply_and_the_check() {
         for kind in KINDS {
