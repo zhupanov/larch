@@ -7,7 +7,7 @@
 //! step's records. It follows no symlink, deletes no clone that a running
 //! process works in, and `checkpoint` retries what is left.
 
-use super::{Outcome, Run, StepOnlyArgs, Verb, binding::with_forge};
+use super::{CleanArgs, Outcome, Run, Verb, binding::with_forge};
 use larch_adapters::{
     NoopProcessObserver, TokioProcessRunner, probe_working_directories, runtime::Cancellation,
 };
@@ -196,7 +196,7 @@ pub async fn clean_step(run: &Run, step: &str) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 /// Refuses an unknown step, or one that is neither landed nor merged on the forge.
-pub fn clean(args: &StepOnlyArgs) -> Verb {
+pub fn clean(args: &CleanArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let step = run
         .table()?
@@ -211,12 +211,18 @@ pub fn clean(args: &StepOnlyArgs) -> Verb {
             .map(Outcome::ok);
     }
     // An owner that lands its own step cleans before its hand-back moves the
-    // table: every PR of the step must read merged.
+    // table: every PR of the step must read merged. A new step's PRs are its
+    // owner's `--prs` until the state records them.
+    let prs = if step.mr.is_empty() {
+        &args.prs
+    } else {
+        &step.mr
+    };
     with_forge(&run.epic(), async |forge, _| {
-        if step.mr.is_empty() {
+        if prs.is_empty() {
             return Err(format!("`{}` is {} with no PR", step.name, step.state));
         }
-        for pr in &step.mr {
+        for pr in prs {
             let change = forge
                 .read_change(pr)
                 .await

@@ -793,7 +793,7 @@ mod dry_run_tests {
             // Under protocol 1 the driver lands a step not yet agreed (#9316).
             let land = if protocol == 2 {
                 format!(
-                    "You land this step: `\"{root}/scripts/larch.sh\" implement-epic land --run {} --step s1`.",
+                    "You land this step: `\"{root}/scripts/larch.sh\" implement-epic land --run {} --step s1 --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.",
                     run.dir.display()
                 )
             } else {
@@ -815,7 +815,8 @@ mod dry_run_tests {
     /// and only the session records an owner's `agreed`, so the owner of a
     /// `todo`, `doing` or `review` step is told the driver lands it; an
     /// `agreed` step's owner (a successor after a red or a conflict) lands
-    /// it. Protocol 2's land line is unchanged.
+    /// it. Protocol 2's owner lands in any state, naming its PRs and heads
+    /// (#9207).
     #[test]
     fn protocol_one_owners_land_only_an_agreed_step() {
         for protocol in [1u8, 2] {

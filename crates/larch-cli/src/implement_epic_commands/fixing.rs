@@ -215,11 +215,17 @@ pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
             handback.round
         )]);
     }
-    if handback.heads.len() != step.mr.len() {
+    // A new step's PRs are its owner's until the state records them.
+    let prs = if step.mr.is_empty() {
+        &args.prs
+    } else {
+        &step.mr
+    };
+    if handback.heads.len() != prs.len() {
         return refuse(vec![format!(
             "{name}: it gives {} heads for the step's {} PRs",
             handback.heads.len(),
-            step.mr.len()
+            prs.len()
         )]);
     }
     let candidate_name = format!("candidate-answers-{round}.md");

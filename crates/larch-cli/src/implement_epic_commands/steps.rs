@@ -28,7 +28,11 @@ use larch_core::implement_epic::{
     },
     timeline, utc_now, waiting, watch,
 };
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub fn draft(args: &DraftArgs) -> Verb {
     let run = Run::open(&args.run)?;
@@ -567,15 +571,32 @@ fn land_line(run: &Run, step: &Step, protocol: u8) -> String {
         None
     };
     if let Some(why) = why {
-        return format!("The driver lands this step ({why}): hand back `agreed`.");
+        // #9207: protocol 2's session agent, never a loop driver, lands it.
+        return if protocol == 2 {
+            format!("The session agent lands this step ({why}): at agreement, hand back `agreed`.")
+        } else {
+            format!("The driver lands this step ({why}): hand back `agreed`.")
+        };
     }
     let keep = if step.keeps_commits() {
         " The step keeps its commits."
     } else {
         ""
     };
+    // #9207: protocol 2's owner lands before the session records its PRs,
+    // so it names them and their agreed heads.
+    let prs = if protocol == 2 {
+        " --prs <PRs> --heads <heads>"
+    } else {
+        ""
+    };
+    let which = if protocol == 2 {
+        ", the step's PRs in order and each one's agreed head, 40 hex digits"
+    } else {
+        ""
+    };
     format!(
-        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --run {} --step {}`.{keep}",
+        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --run {} --step {}{prs}`{which}.{keep}",
         run.dir.display(),
         step.name
     )
@@ -598,7 +619,7 @@ fn builtins(
     (round, next): (u32, u32),
     context: Option<&str>,
     protocol: u8,
-) -> [(&'static str, String); 15] {
+) -> [(&'static str, String); 17] {
     let context_line = context.map_or_else(String::new, |text| {
         format!("\n**Context**: {}", one_line(text))
     });
@@ -624,6 +645,16 @@ fn builtins(
                 .unwrap_or("-")
                 .to_owned(),
         ),
+        (
+            "project",
+            step.issue
+                .as_deref()
+                .and_then(project_of)
+                .unwrap_or("-")
+                .to_owned(),
+        ),
+        // The session whose transcript `context` reads for the step's owner.
+        ("session", run.session().0.to_string()),
         ("prs", dashed(&step.mr)),
         ("heads", dashed(&step.head)),
         ("description", description.to_owned()),
@@ -671,11 +702,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     } else {
         None
     };
-    let template = read_file(&args.template)?;
-    let template = match root {
-        Some(root) => brief::fill_root(&template, root)?,
-        None => template,
-    };
+    let template = template_text(&args.template, role, root)?;
     let table = run.table()?;
     let step = named_step(&table, &args.step)?;
     let dir = run.step_dir(&args.step)?;
@@ -739,6 +766,9 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         let clone = super::cleaning::new_clone_dir(&dir, role.word())?;
         values.insert("clone".to_owned(), clone.display().to_string());
     }
+    if protocol == 2 && role == brief::Role::Owner {
+        owner_values(run, step, &template, &mut values)?;
+    }
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
     let suffix = if number > 1 {
         format!("-{number}")
@@ -764,6 +794,62 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         &description,
         !(protocol == 2 && role.is_panel()),
     )))
+}
+
+/// Protocol 2's owner brief's values beyond the built-ins (#9207): the
+/// issue's URL, read from the forge, and `<clone>` for the clone the owner
+/// makes with `clone` after its brief.
+///
+/// # Errors
+/// Refuses a step with no issue, and an issue the forge cannot read.
+fn owner_values(
+    run: &Run,
+    step: &Step,
+    template: &str,
+    values: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    // #9207: the owner makes its clones with `clone`, after its brief, so
+    // its clone-call sentence names the one `clone` printed.
+    if template.contains("{{clone}}") {
+        values.insert("clone".to_owned(), "<clone>".to_owned());
+    }
+    if template.contains("{{issue_url}}") {
+        values.insert(
+            "issue_url".to_owned(),
+            super::panel_briefs::issue_url(run, step)?,
+        );
+    }
+    Ok(())
+}
+
+/// The template's text, its plugin root filled under protocol 2 (`root`
+/// given), from [`owner_template`]'s file.
+///
+/// # Errors
+/// Names a file that can't be read, and a root the brief cannot quote.
+fn template_text(template: &Path, role: brief::Role, root: Option<&str>) -> Result<String, String> {
+    let text = read_file(&owner_template(template, role, root.is_some()))?;
+    match root {
+        Some(root) => brief::fill_root(&text, root),
+        None => Ok(text),
+    }
+}
+
+/// The template an owner's brief is filled from: under protocol 2 (`v2`),
+/// the shipped `references/owner.md` gives way to its `references/v2/owner.md`
+/// (#9207), so a run pinned to protocol 2 never fills version 58's brief.
+/// Any other template, and every template under protocol 1, is used as given.
+fn owner_template(template: &Path, role: brief::Role, v2: bool) -> PathBuf {
+    let parent = template.parent();
+    let shipped = template.file_name().is_some_and(|name| name == "owner.md")
+        && parent
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "references");
+    let newer = parent.map(|parent| parent.join("v2/owner.md"));
+    match newer {
+        Some(newer) if v2 && role == brief::Role::Owner && shipped && newer.is_file() => newer,
+        _ => template.to_path_buf(),
+    }
 }
 
 /// What `brief` prints: the brief's path and description, then, for a brief

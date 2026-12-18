@@ -142,6 +142,25 @@ fn check_round(names: &[String], number: u32) -> Result<u32, String> {
     }
 }
 
+/// The step's issue's URL, read from the forge: protocol 2's owner brief's
+/// `{{issue_url}}` (#9207).
+///
+/// # Errors
+/// Refuses a step with no issue, and an issue the forge cannot read.
+pub(super) fn issue_url(run: &Run, step: &Step) -> Result<String, String> {
+    let issue = step
+        .issue
+        .clone()
+        .ok_or_else(|| format!("step {} has no issue", step.name))?;
+    with_forge(&run.epic(), async |forge, _| {
+        Ok(forge
+            .read_issue(&issue)
+            .await
+            .map_err(|error| format!("cannot read {issue}: {error}"))?
+            .url)
+    })
+}
+
 /// The issue's URL and `{{pr_lines}}`, read from the forge: the PRs are
 /// `--set prs`'s, else the step's.
 ///

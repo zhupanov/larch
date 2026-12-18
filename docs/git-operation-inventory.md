@@ -149,6 +149,7 @@ scripts/check-stale-plugin.sh	later-domain	#7674	rev-parse
 skills/implement/references/checks-repair-loop.md	later-domain	#7681	rev-parse
 skills/implement/references/codex-manifest-schema.md	later-domain	#7681	commit
 skills/implement/references/step2-dispatch.md	later-domain	#7681	commit
+skills/implement-epic/references/v2/owner.md	later-domain	#7681	rev-parse
 skills/implement/scripts/oos-disposition-gate.md	later-domain	#7681	merge-base
 ```
 <!-- git-ownership-matrix:end -->

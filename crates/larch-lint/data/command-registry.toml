@@ -7334,6 +7334,11 @@ kind = "skill"
 rust = ["implement-epic check-worker", "implement-epic log"]
 
 [[callers]]
+path = "skills/implement-epic/references/v2/owner.md"
+kind = "skill"
+rust = ["bgjob start", "pr create"]
+
+[[callers]]
 path = "skills/implement-epic/references/v2/skill-step.md"
 kind = "skill"
 rust = ["implement-epic reports"]

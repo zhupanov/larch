@@ -358,6 +358,7 @@ mod fixer_limit_tests {
             run: world.run.dir.clone(),
             step: "s4".to_owned(),
             round: 3,
+            prs: Vec::new(),
         })
         .expect("fixer-check")
     }
@@ -532,6 +533,7 @@ mod fixer_limit_tests {
                 run: run.dir.clone(),
                 step: step.clone(),
                 round: 2,
+                prs: Vec::new(),
             }),
             block_on(await_file_paced(
                 &AwaitFileArgs {

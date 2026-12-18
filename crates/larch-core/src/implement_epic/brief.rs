@@ -898,6 +898,195 @@ pub fn lint(role: Role, text: &str) -> Vec<String> {
     problems
 }
 
+// ---- protocol 2: the owner's brief and the lint over `references/v2/` (#9207)
+
+/// The keys of protocol 2's owner hand-back, in the order its brief's form
+/// gives them.
+pub const HANDBACK_KEYS: [&str; 22] = [
+    "step",
+    "verdict",
+    "mr",
+    "head",
+    "merged",
+    "landing",
+    "approvals",
+    "done_by",
+    "red_after",
+    "risk",
+    "reviewers",
+    "contested",
+    "settled",
+    "rounds",
+    "blocking",
+    "other",
+    "capped",
+    "decided_alone",
+    "escalate",
+    "found",
+    "next",
+    "left",
+];
+
+/// The verbs that write the state tables, which only the session agent
+/// runs: an owner's brief names none of them.
+pub const STATE_VERBS: [&str; 15] = [
+    "add",
+    "checkpoint",
+    "continuation",
+    "draft",
+    "finish",
+    "land-record",
+    "move",
+    "record",
+    "reformat-record",
+    "reopen",
+    "set",
+    "skill-record",
+    "split",
+    "step",
+    "waiting-settle",
+];
+
+/// Programs other than larch's verbs that a brief's code spans run.
+const PROGRAMS: [&str; 8] = ["bgjob", "cargo", "cd", "gh", "git", "glab", "kill", "make"];
+
+/// Whether `word` has a verb's shape: lower-case letters, digits and `-`,
+/// starting with a letter.
+fn verb_shaped(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_lowercase())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The verbs a brief names.
+///
+/// They are each word after `implement-epic ` (not the skill's name
+/// `/implement-epic`), and the first word of each code span whose next word
+/// is a `--` flag (`` `ci-wait --run <run>` ``), other programs
+/// ([`PROGRAMS`]) left out.
+#[must_use]
+pub fn verbs_named(text: &str) -> Vec<String> {
+    let mut verbs = Vec::new();
+    for (at, _) in text.match_indices("implement-epic ") {
+        if text[..at].ends_with('/') {
+            continue;
+        }
+        let word: String = text[at + "implement-epic ".len()..]
+            .chars()
+            .take_while(|c| !c.is_whitespace() && *c != '`')
+            .collect();
+        if verb_shaped(&word) {
+            verbs.push(word);
+        }
+    }
+    let parts: Vec<&str> = text.split('`').collect();
+    for (index, part) in parts.iter().enumerate() {
+        if index % 2 == 0 || index + 1 == parts.len() {
+            continue;
+        }
+        let mut words = part.split_whitespace();
+        if let (Some(first), Some(second)) = (words.next(), words.next())
+            && second.starts_with("--")
+            && verb_shaped(first)
+            && !PROGRAMS.contains(&first)
+        {
+            verbs.push(first.to_owned());
+        }
+    }
+    verbs
+}
+
+/// The verb check of a protocol-2 brief: every verb it names is one of
+/// `known` (what `larch implement-epic --help` lists), and an owner's brief
+/// names no verb that writes the state tables ([`STATE_VERBS`]).
+#[must_use]
+pub fn check_verbs(role: Role, text: &str, known: &[&str]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for verb in verbs_named(text) {
+        let problem = if !known.contains(&verb.as_str()) {
+            format!(
+                "names `implement-epic {verb}`, which `larch implement-epic --help` doesn't list"
+            )
+        } else if role == Role::Owner && STATE_VERBS.contains(&verb.as_str()) {
+            format!("an owner's brief names `{verb}`, which writes the state tables")
+        } else {
+            continue;
+        };
+        if !problems.contains(&problem) {
+            problems.push(problem);
+        }
+    }
+    problems
+}
+
+/// A brief's clauses, lower case: each paragraph made one line, then cut
+/// after each `.`, `;` or `:` that a space follows.
+fn clauses(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for paragraph in text.split("\n\n") {
+        let flat = paragraph
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        let bytes = flat.as_bytes();
+        let mut start = 0;
+        for (at, byte) in bytes.iter().enumerate() {
+            if matches!(byte, b'.' | b';' | b':') && bytes.get(at + 1) == Some(&b' ') {
+                out.push(flat[start..at].to_owned());
+                start = at + 1;
+            }
+        }
+        out.push(flat[start..].to_owned());
+    }
+    out
+}
+
+/// Whether a clause says no: it holds `never`, `not`, `no` or `refuses`.
+fn negated(clause: &str) -> bool {
+    clause
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .any(|word| matches!(word, "never" | "not" | "no" | "refuses"))
+}
+
+/// Lint a protocol-2 brief shipped under `references/v2/` as `role`.
+///
+/// It is the section-21 lint ([`lint`]) and rule 23 of #9207. The owner's
+/// brief carries the clone-call sentence, since the owner works in a clone
+/// too; no session agent's or owner's brief tells its agent to stop an owner
+/// or an agent by `TaskStop`; and the owner waits for its fixer on the
+/// hand-back file (`await-file`), never on the Agent call.
+#[must_use]
+pub fn lint_v2(role: Role, text: &str) -> Vec<String> {
+    let mut problems = lint(role, text);
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if role == Role::Owner && !flat.contains(CLONE_CALL_SENTENCE) {
+        problems.push("missing the clone-call sentence".to_owned());
+    }
+    if matches!(role, Role::Session | Role::Owner) {
+        for clause in clauses(text) {
+            if clause.contains("taskstop") && !negated(&clause) {
+                problems.push(format!("tells its agent to stop by TaskStop: `{clause}`"));
+            }
+        }
+    }
+    if role == Role::Owner {
+        if !text.contains("await-file") {
+            problems.push("the owner waits for its fixer with no `await-file`".to_owned());
+        }
+        for clause in clauses(text) {
+            let waits = clause
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .any(|word| matches!(word, "wait" | "waits" | "waited" | "waiting"));
+            if clause.contains("agent call") && waits && !negated(&clause) {
+                problems.push(format!("waits on the fixer's Agent call: `{clause}`"));
+            }
+        }
+    }
+    problems
+}
+
 // ---- protocol 2: the reviewers' and the fixer's briefs (#9192) ---------
 
 /// The answer form `references/v2/review.md` carries verbatim.
@@ -1525,7 +1714,7 @@ mod tests {
     }
 
     /// The shipped skill and briefs, with the role each is linted as.
-    const SHIPPED: [(Role, &str, &str); 11] = [
+    const SHIPPED: [(Role, &str, &str); 12] = [
         (
             Role::Session,
             "SKILL.md",
@@ -1545,6 +1734,11 @@ mod tests {
             Role::Owner,
             "owner.md",
             include_str!("../../../../skills/implement-epic/references/owner.md"),
+        ),
+        (
+            Role::Owner,
+            "v2/owner.md",
+            include_str!("../../../../skills/implement-epic/references/v2/owner.md"),
         ),
         (
             Role::Implementer,
@@ -1586,24 +1780,34 @@ mod tests {
     #[test]
     fn the_shipped_skill_and_briefs_pass_the_section_21_lint() {
         for (role, name, text) in SHIPPED {
-            assert_eq!(lint(role, text), Vec::<String>::new(), "{name}");
+            // #9207: a protocol-2 brief takes the lint over `references/v2/`.
+            let lint_of = |role, text: &str| {
+                if name.starts_with("v2/") {
+                    lint_v2(role, text)
+                } else {
+                    lint(role, text)
+                }
+            };
+            assert_eq!(lint_of(role, text), Vec::<String>::new(), "{name}");
             if role.is_worker() {
                 let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
                 assert_eq!(
-                    lint(role, &spawning).len(),
+                    lint_of(role, &spawning).len(),
                     1,
                     "{name} must fail when it spawns"
                 );
             }
             let stripped = text.replace(NO_DECISION_SENTENCE, "");
             assert!(
-                lint(role, &stripped).len() == 1,
+                lint_of(role, &stripped).len() == 1,
                 "{name} must fail without the sentence"
             );
-            if role.is_worker() {
+            // #9329: protocol 2's owner works in a clone, as a worker does.
+            if role.is_worker() || name == "v2/owner.md" {
                 let stripped = text.replace(CLONE_CALL_SENTENCE, "");
+                assert_ne!(stripped, text, "{name}");
                 assert_eq!(
-                    lint(role, &stripped),
+                    lint_of(role, &stripped),
                     vec!["missing the clone-call sentence".to_owned()],
                     "{name} must fail without the clone-call sentence"
                 );
@@ -1636,7 +1840,7 @@ mod tests {
                 assert_eq!(lint_panel(role, &spawning).len(), 1, "v2/{name}");
                 continue;
             }
-            assert_eq!(lint(role, &text), Vec::<String>::new(), "v2/{name}");
+            assert_eq!(lint_v2(role, &text), Vec::<String>::new(), "v2/{name}");
             if role.is_worker() {
                 let spawning = format!("{text}\nWhen stuck, spawn an agent to help.");
                 assert_eq!(
@@ -1647,6 +1851,109 @@ mod tests {
             }
         }
         assert_eq!(lint(Role::Fixer, "Then start an agent.").len(), 6);
+    }
+
+    const OWNER: &str = include_str!("../../../../skills/implement-epic/references/v2/owner.md");
+    const SESSION: &str =
+        include_str!("../../../../skills/implement-epic/references/v2/session.md");
+    const FIXER: &str = include_str!("../../../../skills/implement-epic/references/v2/fix.md");
+
+    /// #9207 acceptance 3: the lint over `references/v2/` fails a `TaskStop`
+    /// of an owner, a fixer's brief that starts an agent, a wait on the
+    /// fixer's Agent call and a missing heredoc sentence, and passes the
+    /// shipped briefs.
+    #[test]
+    fn the_v2_lint_fails_each_bad_copy() {
+        assert_eq!(lint_v2(Role::Owner, OWNER), Vec::<String>::new());
+        assert_eq!(lint_v2(Role::Session, SESSION), Vec::<String>::new());
+        assert_eq!(lint_v2(Role::Fixer, FIXER), Vec::<String>::new());
+        for (role, text) in [(Role::Owner, OWNER), (Role::Session, SESSION)] {
+            let stopping = format!("{text}\nWhen it is late, stop the owner (TaskStop).\n");
+            let problems = lint_v2(role, &stopping);
+            assert_eq!(problems.len(), 1, "{role:?}: {problems:?}");
+            assert!(problems[0].contains("TaskStop"), "{problems:?}");
+        }
+        let spawning = format!("{FIXER}\nWhen stuck, start an agent to help.\n");
+        assert_eq!(
+            lint_v2(Role::Fixer, &spawning),
+            vec!["a level-4 brief says `start an agent`".to_owned()]
+        );
+        let waiting = format!("{OWNER}\nThen wait for the fixer's Agent call to return.\n");
+        let problems = lint_v2(Role::Owner, &waiting);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("Agent call"), "{problems:?}");
+        assert_eq!(
+            lint_v2(Role::Owner, &OWNER.replace("await-file", "a wait")),
+            vec!["the owner waits for its fixer with no `await-file`".to_owned()]
+        );
+        for (role, text) in [(Role::Owner, OWNER), (Role::Fixer, FIXER)] {
+            assert_eq!(
+                lint_v2(role, &text.replace(HEREDOC_SENTENCE, "")),
+                vec!["missing the heredoc sentence".to_owned()],
+                "{role:?}"
+            );
+        }
+    }
+
+    /// #9207 acceptance 2: the verb check, on a small list of known verbs.
+    #[test]
+    fn the_verb_check_names_unknown_and_state_verbs() {
+        let known = ["ci-wait", "log", "set", "step"];
+        let text = "In /implement-epic session 2, run `\"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh\" implement-epic log --run r`, \
+            then `ci-wait --run r`, `git merge --abort`, `bgjob wait --step j` and `more`.";
+        assert_eq!(verbs_named(text), vec!["log", "ci-wait"]);
+        assert_eq!(check_verbs(Role::Owner, text, &known), Vec::<String>::new());
+        assert_eq!(
+            check_verbs(Role::Owner, "`implement-epic no-such-verb`", &known),
+            vec!["names `implement-epic no-such-verb`, which `larch implement-epic --help` doesn't list".to_owned()]
+        );
+        for verb in ["set", "step"] {
+            let text = format!("Then `{verb} --run r`.");
+            assert_eq!(
+                check_verbs(Role::Owner, &text, &known),
+                vec![format!(
+                    "an owner's brief names `{verb}`, which writes the state tables"
+                )]
+            );
+            assert_eq!(
+                check_verbs(Role::Session, &text, &known),
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    /// #9207 acceptance 6: the owner's hand-back form has the keys `record`
+    /// reads, in rule 21's order, `mr` written with its project, and notes
+    /// as log lines.
+    #[test]
+    fn the_owner_brief_hands_back_rule_21s_keys_in_order() {
+        let form = OWNER
+            .split("## Hand-back")
+            .nth(1)
+            .and_then(|rest| rest.split("```text\n").nth(1))
+            .and_then(|rest| rest.split("```").next())
+            .expect("the hand-back form");
+        let keys: Vec<&str> = form
+            .lines()
+            .filter_map(|line| line.split_once(": ").map(|(key, _)| key))
+            .collect();
+        assert_eq!(keys, HANDBACK_KEYS);
+        let mut read: Vec<&str> = super::super::handback::v2::SINGLE_KEYS
+            .iter()
+            .chain(super::super::handback::v2::REPEATED_KEYS.iter())
+            .copied()
+            .collect();
+        read.sort_unstable();
+        let mut given = HANDBACK_KEYS.to_vec();
+        given.sort_unstable();
+        assert_eq!(given, read);
+        assert!(
+            form.contains(
+                "\nmr: <the step's PRs in order, each with its project (<owner>/<repo>#<n>;"
+            ),
+            "{form}"
+        );
+        assert!(OWNER.contains("Notes are log lines (`log --phase note`), never hand-back lines."));
     }
 
     #[test]
