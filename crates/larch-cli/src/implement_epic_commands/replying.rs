@@ -31,8 +31,13 @@ use std::{
 const STOP_GRACE_S: f64 = 60.0;
 /// A test's shorter grace.
 const ENV_TEST_STOP_GRACE_S: &str = "LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S";
-/// Why a job is stopped, in its note and its kill log.
-const STOP_REASON: &str = "left running at the hand-back";
+/// Why `record` stops a job, in its note and its kill log.
+pub(super) const HANDBACK_STOP_REASON: &str = "left running at the hand-back";
+/// Why the end-of-session sweep (`stop-jobs` with no step) stops a job.
+const SWEEP_STOP_REASON: &str = "left running when the session ended";
+/// Why `stop-jobs --step`, run when the session gives up on an owner, stops
+/// a job.
+const GIVE_UP_STOP_REASON: &str = "left running by an owner the session gave up on";
 
 /// `record`, with protocol 2's `--reply` and `--check`.
 ///
@@ -134,6 +139,7 @@ fn no_handback(run: &Run, step: &str, dir: &Path, owner: &str, why: &str) -> Ver
     lines.extend(stop_step_jobs(
         run,
         &[(step.to_owned(), dir.to_path_buf())],
+        HANDBACK_STOP_REASON,
     )?);
     let _ = fs::remove_file(dir.join("deadline"));
     steps::log_anomaly(
@@ -157,9 +163,15 @@ pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
     if run.protocol()? != 2 {
         return Err("stop-jobs is protocol 2's: under protocol 1 no job is stopped".to_owned());
     }
+    let reason = if args.step.is_some() {
+        GIVE_UP_STOP_REASON
+    } else {
+        SWEEP_STOP_REASON
+    };
     Ok(Outcome::ok(stop_step_jobs(
         &run,
         &swept(&run, args.step.as_deref())?,
+        reason,
     )?))
 }
 
@@ -189,15 +201,16 @@ pub(super) fn swept(run: &Run, step: Option<&str>) -> Result<Vec<(String, PathBu
 }
 
 /// Stop the jobs left running in each step directory, side by side: print
-/// `stopped <step> <job>` and log the note `stopped <job>: left running at
-/// the hand-back` for each job stopped, and `unanswered <step> <job> <pid>`
-/// for each that outlived its KILL.
+/// `stopped <step> <job>` and log the note `stopped <job>: <reason>` for
+/// each job stopped, and `unanswered <step> <job> <pid>` for each that
+/// outlived its KILL.
 ///
 /// # Errors
 /// Refuses a malformed grace override; names a log that could not be written.
 pub(super) fn stop_step_jobs(
     run: &Run,
     steps: &[(String, PathBuf)],
+    reason: &str,
 ) -> Result<Vec<String>, String> {
     let grace = larch_core::parse_timing_override(
         &bindings::env(ENV_TEST_STOP_GRACE_S).unwrap_or_default(),
@@ -208,8 +221,8 @@ pub(super) fn stop_step_jobs(
     .map_err(|error| error.to_string())?;
     let grace = Duration::from_secs_f64(grace);
     let registry = bindings::bgjob_registry_root();
-    stop_step_jobs_with(run, steps, |dir| {
-        stop_jobs_under(dir, &registry, grace, "implement-epic", STOP_REASON)
+    stop_step_jobs_with(run, steps, reason, |dir| {
+        stop_jobs_under(dir, &registry, grace, "implement-epic", reason)
     })
 }
 
@@ -221,6 +234,7 @@ pub(super) fn stop_step_jobs(
 pub(super) fn stop_step_jobs_with(
     run: &Run,
     steps: &[(String, PathBuf)],
+    reason: &str,
     stop: impl Fn(&Path) -> Vec<(String, JobStop)> + Sync,
 ) -> Result<Vec<String>, String> {
     let stop = &stop;
@@ -242,7 +256,7 @@ pub(super) fn stop_step_jobs_with(
         for (job, stop) in jobs {
             match stop {
                 JobStop::Stopped => {
-                    let note = format!("stopped {job}: {STOP_REASON}");
+                    let note = format!("stopped {job}: {reason}");
                     run.log(step, &waiting::log_line(&utc_now(), "note", &note))?;
                     lines.push(format!("stopped {step} {job}"));
                 }

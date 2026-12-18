@@ -196,7 +196,28 @@ mod left_jobs_tests {
             world
                 .run
                 .read("steps/s4/log.md")
-                .contains(" note: stopped ci: left running at the hand-back")
+                .contains(" note: stopped ci: left running when the session ended")
+        );
+    }
+
+    /// `stop-jobs --step`, run when the session gives up on an owner, logs
+    /// its own reason, neither the hand-back's nor the session end's (#9409).
+    #[test]
+    fn stop_jobs_for_one_step_logs_the_give_up_reason() {
+        let (world, registry) = world();
+        let dir = world.run.step_dir("s4").expect("dir");
+        let _left = leave(&dir, &registry, "ci");
+        let lines = stop_jobs(&StopJobsArgs {
+            run: world.run.dir.clone(),
+            step: Some("s4".to_owned()),
+        })
+        .expect("stop-jobs")
+        .lines;
+        assert_eq!(lines, ["stopped s4 ci"]);
+        let log = world.run.read("steps/s4/log.md");
+        assert!(
+            log.contains(" note: stopped ci: left running by an owner the session gave up on"),
+            "{log}"
         );
     }
 

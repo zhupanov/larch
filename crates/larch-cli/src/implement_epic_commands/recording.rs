@@ -21,7 +21,7 @@ use super::{
     binding::with_forge,
     checkpoint::marked_by_run,
     locks::{try_lock, unlock},
-    replying::stop_step_jobs,
+    replying::{HANDBACK_STOP_REASON, stop_step_jobs},
     reviewing, round_files,
     steps::{keep_next_phase, mark_handed_back, note_once},
     write_atomic,
@@ -123,7 +123,11 @@ pub fn record(run: &Run, step: &str, dir: &Path) -> Verb {
     let recorded = record_anew(run, step, dir, bytes, &resolved, digest);
     // The owner has handed back, refused or not: no job it left running may
     // outlive it.
-    let stopped = stop_step_jobs(run, &[(step.to_owned(), dir.to_path_buf())]);
+    let stopped = stop_step_jobs(
+        run,
+        &[(step.to_owned(), dir.to_path_buf())],
+        HANDBACK_STOP_REASON,
+    );
     match (recorded, stopped) {
         (Ok(mut outcome), Ok(lines)) => {
             outcome.lines.extend(lines);
