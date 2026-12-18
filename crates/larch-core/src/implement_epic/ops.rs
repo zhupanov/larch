@@ -268,9 +268,11 @@ pub fn apply(
     if protocol == 2 && *op == Op::GiveUp {
         // An early end gives up every step left on the running list (#9208).
         // The step keeps its state, PR, branch and round and only leaves the
-        // running list, an issue step `doing` with no PR recorded too: its
-        // owner may have opened one, so its next owner looks for it, and a
-        // late owner's hand-back still records.
+        // running list, a `doing` step with no PR recorded too: its owner may
+        // have opened one, so its next owner looks for it, and a late owner's
+        // hand-back still records; a skill agent that ran may have left its
+        // skill running. [`give_up`] sends a skill step whose agent was never
+        // called back to `todo`.
         if !matches!(
             step.state,
             StepState::Doing | StepState::Review | StepState::Agreed
@@ -279,12 +281,6 @@ pub fn apply(
                 "`{}` cannot give-up from {}",
                 step.name, step.state
             ));
-        }
-        // A skill step with no PR recorded was given up before its Agent
-        // call, and no late-owner path covers a skill agent: it goes back to
-        // `todo`, so the next session's `next` starts it again.
-        if step.kind == StepKind::Skill && step.state == StepState::Doing && step.mr.is_empty() {
-            step.state = StepState::Todo;
         }
     } else {
         transition(step, op)?;
@@ -311,6 +307,36 @@ pub fn apply(
         remove(&mut lists.running, name);
     }
     Ok(child_effect(table, name, op))
+}
+
+/// Protocol 2's `give-up` (#9208), told whether any skill agent of the step
+/// was given its Agent call (`called`, which only the caller's files show).
+///
+/// A skill step `doing` with no PR recorded whose agent was never called goes
+/// back to `todo`, so the next session's `next` starts it again: no late-owner
+/// path covers a skill agent. Any other step is given up as [`apply`] does,
+/// keeping its state: a skill step whose agent ran stays `doing`, since the
+/// skill it started may still be running, and a finish agent goes on with it.
+///
+/// # Errors
+/// Refuses as [`apply`] does; nothing changes.
+pub fn give_up(
+    table: &mut StateTable,
+    lists: &mut RunLists,
+    name: &str,
+    called: bool,
+) -> Result<Effect, String> {
+    let uncalled = table.protocol == 2
+        && !called
+        && table.get(name).is_some_and(|step| {
+            step.kind == StepKind::Skill && step.state == StepState::Doing && step.mr.is_empty()
+        });
+    let effect = apply(table, lists, name, &Op::GiveUp)?;
+    if !uncalled {
+        return Ok(effect);
+    }
+    table.get_mut(name)?.state = StepState::Todo;
+    Ok(child_effect(table, name, &Op::GiveUp))
 }
 
 fn child_effect(table: &StateTable, name: &str, op: &Op) -> Effect {
@@ -648,26 +674,40 @@ mod tests {
     }
 
     #[test]
-    fn give_up_sends_a_skill_step_with_no_pr_back_to_todo_under_protocol_2() {
+    fn give_up_sends_a_skill_step_back_to_todo_only_when_no_agent_of_it_was_called() {
         let mut lists = RunLists::default();
         // Finding 29 of #9391's review: a skill step given up before its
-        // Agent call has no PR recorded and goes back to `todo`; one with a
-        // PR recorded keeps `doing`.
+        // first agent's Agent call goes back to `todo`. Finding 30: one whose
+        // agent was called keeps `doing` with no PR recorded, as does one
+        // with a PR recorded, and `apply` alone keeps every state.
         let mut v2 = StateTable::new(vec![
             Step::new("k", StepKind::Skill, Some("o/r#3")),
+            Step::new("j", StepKind::Skill, Some("o/r#5")),
             Step::new("m", StepKind::Skill, Some("o/r#4")),
         ]);
         v2.protocol = 2;
         apply(&mut v2, &mut lists, "k", &Op::Start).expect("start");
         lists.running = vec!["k".to_owned()];
-        let effect = apply(&mut v2, &mut lists, "k", &Op::GiveUp).expect("give up");
+        let effect = give_up(&mut v2, &mut lists, "k", false).expect("give up");
         assert_eq!(v2.get("k").expect("k").state, StepState::Todo);
         assert_eq!(lists.running.len(), 0);
         assert_eq!(effect.child, Some(("o/r#3".to_owned(), ChildStatus::ToDo)));
+        apply(&mut v2, &mut lists, "j", &Op::Start).expect("start");
+        lists.running = vec!["j".to_owned()];
+        let effect = give_up(&mut v2, &mut lists, "j", true).expect("give up");
+        assert_eq!(v2.get("j").expect("j").state, StepState::Doing);
+        assert_eq!(lists.running.len(), 0);
+        assert_eq!(
+            effect.child,
+            Some(("o/r#5".to_owned(), ChildStatus::InProgress))
+        );
+        lists.running = vec!["j".to_owned()];
+        apply(&mut v2, &mut lists, "j", &Op::GiveUp).expect("give up");
+        assert_eq!(v2.get("j").expect("j").state, StepState::Doing);
         apply(&mut v2, &mut lists, "m", &Op::Start).expect("start");
         v2.get_mut("m").expect("m").mr = vec!["o/r#40".to_owned()];
         lists.running = vec!["m".to_owned()];
-        apply(&mut v2, &mut lists, "m", &Op::GiveUp).expect("give up");
+        give_up(&mut v2, &mut lists, "m", false).expect("give up");
         assert_eq!(v2.get("m").expect("m").state, StepState::Doing);
         assert_eq!(v2.get("m").expect("m").mr, ["o/r#40"]);
     }
