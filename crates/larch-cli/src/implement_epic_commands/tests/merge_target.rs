@@ -536,6 +536,57 @@ mod merge_target_tests {
         }
     }
 
+    /// #9399: an owner's own landing writes no table, so its conflict round
+    /// is accepted while the state lists none of the step's PRs, taking the
+    /// PR from the logged conflict and the heads from the logged `agreed`
+    /// line; and once the state lists the PRs but no head yet.
+    #[test]
+    fn an_owners_landing_is_accepted_before_the_state_lists_its_prs() {
+        for kind in KINDS {
+            let repos = repos(
+                Shape::default(),
+                &[("src/a.rs", "fn a() {}\n// ours\n")],
+                &[("g.txt", "g grew\n")],
+            );
+            let (world, pr, project) = world(kind, &repos, false);
+            let unlisted = |prs: Vec<String>| {
+                let mut table = world.run.table().expect("table");
+                let step = table.get_mut("s1").expect("s1");
+                step.mr = prs;
+                step.head = Vec::new();
+                world.run.save_table(&table).expect("table");
+            };
+            unlisted(Vec::new());
+            reserve_round(&world.run, "s1").expect("round");
+            let refused = merge(&world, &repos, &pr, 1).expect_err("no landing logged");
+            assert!(refused.contains("is none of s1's PRs"), "{refused}");
+            for line in [
+                format!(
+                    "- 2026-01-01T00:00:00Z agreed: {} rounds 1 blocking 0 other 0 capped 0 decided_alone 0",
+                    repos.feature
+                ),
+                format!("- 2026-01-01T00:00:01Z note: landing: ends conflict {pr}: dirty"),
+            ] {
+                world.run.log("s1", &line).expect("log");
+            }
+            let printed = lines(merge(&world, &repos, &pr, 1));
+            let clone = repos.clone();
+            let head = git(&clone, &["rev-parse", "HEAD"]);
+            assert_eq!(
+                printed,
+                ["resolver git".to_owned(), format!("clean {head}")]
+            );
+            let expected = findings(&repos.feature, &project, "main", &repos.tip, "-", "dirty");
+            assert_eq!(step_file(&world, "findings-1.md"), expected);
+
+            git(&clone, &["reset", "-q", "--hard", &repos.feature]);
+            unlisted(vec![pr.clone()]);
+            reserve_round(&world.run, "s1").expect("round");
+            assert_eq!(lines(merge(&world, &repos, &pr, 2)).len(), 2);
+            assert_eq!(step_file(&world, "findings-2.md"), expected);
+        }
+    }
+
     /// Acceptance 6 and 12's protocol-2 side: land-record's conflict round is
     /// one past every round file, earlier ones untouched, and `merge-target`
     /// keeps its why.

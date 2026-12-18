@@ -27,7 +27,7 @@ use larch_core::{
         conflict_round::{ConflictNote, Record, Target, conflict_findings, path_list},
         forge::{ChangeRequest, RunForge},
         table::project_of,
-        timeline::{self, Form as _, LandingNote},
+        timeline::{self, Agreed, Form as _, LandingNote},
         utc_now,
     },
 };
@@ -86,6 +86,18 @@ fn logged_why(dir: &Path, pr: &str) -> Option<String> {
             _ => None,
         }
     })
+}
+
+/// The heads of the step's last logged `agreed` line, the ones an owner's own
+/// landing gave `land`; empty when it logged none.
+fn logged_heads(dir: &Path) -> Vec<String> {
+    let Ok(log) = fs::read_to_string(dir.join("log.md")) else {
+        return Vec::new();
+    };
+    log.lines()
+        .rev()
+        .find_map(|line| Agreed::parse(line.split_once(" agreed: ")?.1))
+        .map_or_default(|agreed| agreed.heads)
 }
 
 /// Refuse a clone that is not on the PR's source branch at the PR's current
@@ -261,6 +273,11 @@ impl Owner {
 /// The step's agreed heads and the landing's why, once the step, the PR and
 /// the round pass: a round `land-record` wrote (its why), or one `round`
 /// reserved.
+///
+/// An owner's own landing writes no table, so the state may list none of the
+/// step's PRs or heads yet. With no PR listed, a PR whose landing the step's
+/// log ends in a conflict is the step's; with no head listed, the heads are
+/// the step's last logged `agreed` line's.
 fn checked_round(
     run: &Run,
     args: &MergeTargetArgs,
@@ -269,13 +286,23 @@ fn checked_round(
     let step = table
         .get(&args.step)
         .ok_or_else(|| format!("no step `{}`", args.step))?;
-    if !step.mr.contains(&args.pr) {
+    let dir = run.step_dir(&args.step)?;
+    let listed = if step.mr.is_empty() {
+        logged_why(&dir, &args.pr).is_some()
+    } else {
+        step.mr.contains(&args.pr)
+    };
+    if !listed {
         return Err(format!("{} is none of {}'s PRs", args.pr, args.step));
     }
-    if step.head.is_empty() {
+    let heads = if step.head.is_empty() {
+        logged_heads(&dir)
+    } else {
+        step.head.clone()
+    };
+    if heads.is_empty() {
         return Err(format!("{} has no agreed head", args.step));
     }
-    let dir = run.step_dir(&args.step)?;
     let round = args.round;
     let why = match fs::read_to_string(dir.join(format!("findings-{round}.md"))) {
         Ok(text) if is_conflict_findings(&text) => findings_why(&text),
@@ -292,7 +319,7 @@ fn checked_round(
             ));
         }
     };
-    Ok((step.head.clone(), why))
+    Ok((heads, why))
 }
 
 /// A PR as the forge reads it, and its target project's clone URL.
