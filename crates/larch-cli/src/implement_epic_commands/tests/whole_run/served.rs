@@ -3,7 +3,7 @@
 //! fixtures in its own clone, pushed, opened as a PR and given a green
 //! pipeline (#9210 rule 2: git in local clones only, never by judgment).
 use super::{super::check, harness::Harness};
-use larch_core::implement_epic::ci::Conclusion;
+use larch_core::implement_epic::{ci::Conclusion, forge::DefaultCi};
 use larch_test_support::FakePipeline;
 use std::{
     fs,
@@ -136,4 +136,22 @@ pub fn push(harness: &Harness, clone: &Path, pr: &str) -> String {
         },
     );
     head
+}
+
+/// The default branch's pipeline at `commit` of `project`, green, as
+/// `post-merge` reads it.
+pub fn default_green(harness: &Harness, project: &str, commit: &str) {
+    let read = DefaultCi {
+        pipeline: "1".to_owned(),
+        status: "success".to_owned(),
+        url: format!("https://ci/{project}/pipelines/1"),
+        checks: vec![check("test", Conclusion::Success)],
+        retries: std::collections::BTreeMap::new(),
+    };
+    harness
+        .world
+        .forge
+        .state()
+        .default_ci
+        .insert(format!("{project}@{commit}"), [Some(read)].into());
 }

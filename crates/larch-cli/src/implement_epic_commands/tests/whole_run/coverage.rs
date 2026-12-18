@@ -4,6 +4,7 @@
 use super::{
     admission::admission,
     harness::{Harness, plugin_root},
+    plan_to_done::plan_to_done,
     review_calls::review_calls,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
@@ -13,7 +14,11 @@ use std::{collections::BTreeSet, fs};
 type Scenario = (&'static str, fn(ForgeKind) -> Harness);
 
 /// Every scenario the gate counts.
-const SCENARIOS: &[Scenario] = &[("admission", admission), ("review calls", review_calls)];
+const SCENARIOS: &[Scenario] = &[
+    ("admission", admission),
+    ("review calls", review_calls),
+    ("plan to done", plan_to_done),
+];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a
 /// scenario still to be written (#9210). The gate fails when a verb outside
@@ -22,32 +27,19 @@ const SCENARIOS: &[Scenario] = &[("admission", admission), ("review calls", revi
 const NOT_YET_CALLED: &[&str] = &[
     "add",
     "await-file",
-    "check-worker",
-    "checkpoint",
     "chore",
-    "ci-wait",
-    "clean",
     "context",
     "continuation",
-    "continuation-read",
-    "deadline",
     "decide",
     "draft",
-    "finish",
     "fixer-check",
     "found",
-    "land",
     "land-record",
-    "log",
     "loop-answer",
     "loop-grant",
     "loop-hold",
     "merge-target",
     "move",
-    "next",
-    "panel",
-    "post-merge",
-    "record",
     "reformat-check",
     "reformat-do",
     "reformat-record",
@@ -55,22 +47,17 @@ const NOT_YET_CALLED: &[&str] = &[
     "reports",
     "round",
     "round-fetch",
-    "round-post",
-    "round-review",
     "rule",
     "set",
     "show",
     "skill-record",
     "split",
     "split-start",
-    "stop-jobs",
     "tripwire",
     "wait",
     "waiting-add",
-    "waiting-check",
     "waiting-settle",
     "waiting-show",
-    "watch",
     "work-round",
 ];
 
