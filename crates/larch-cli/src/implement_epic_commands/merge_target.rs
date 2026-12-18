@@ -270,48 +270,74 @@ impl Owner {
     }
 }
 
-/// The step's agreed heads and the landing's why, once the step, the PR and
-/// the round pass: a round `land-record` wrote (its why), or one `round`
-/// reserved.
+/// The PRs `round --prs` listed in reservation `round-<round>`; none for a
+/// round not reserved or reserved with no PR (`-`).
+fn reserved_prs(dir: &Path, round: u32) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(dir.join(format!("round-{round}"))) else {
+        return Vec::new();
+    };
+    text.lines()
+        .next()
+        .and_then(|line| line.split_once('\t'))
+        .map_or_default(|(_, prs)| {
+            prs.split(',')
+                .map(str::trim)
+                .filter(|pr| !pr.is_empty() && *pr != "-")
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// A round that passed `checked_round`.
+struct Checked {
+    /// The step's PRs, in order: the state's, else the reservation's, else
+    /// the PR whose landing the log ends in a conflict.
+    prs: Vec<String>,
+    /// The agreed heads, or `None` before any agreement: then the PRs'
+    /// current heads are the record's.
+    heads: Option<Vec<String>>,
+    /// The why of a round `land-record` wrote.
+    why: Option<String>,
+}
+
+/// The step's PRs and agreed heads and the landing's why, once the step,
+/// the PR and the round pass: a round `land-record` wrote (its why), or one
+/// `round` reserved.
 ///
-/// An owner's own landing writes no table, so the state may list none of the
-/// step's PRs or heads yet. With no PR listed, a PR whose landing the step's
-/// log ends in a conflict is the step's; with no head listed, the heads are
-/// the step's last logged `agreed` line's.
-fn checked_round(
-    run: &Run,
-    args: &MergeTargetArgs,
-) -> Result<(Vec<String>, Option<String>), String> {
+/// An owner's own landing, and its CI wait, write no table, so the state may
+/// list none of the step's PRs or heads yet. With no PR listed, a PR the
+/// round's reservation lists (`round --prs`), or whose landing the step's log
+/// ends in a conflict, is the step's. A round `land-record` wrote takes the
+/// state's heads, which the session's landing used; a round `round` reserved
+/// takes the step's last logged `agreed` line's, which the owner gave `land`.
+/// Either falls back to the other, and with neither (a conflict before
+/// agreement) to the PRs' current heads.
+fn checked_round(run: &Run, args: &MergeTargetArgs) -> Result<Checked, String> {
     let table = run.table()?;
     let step = table
         .get(&args.step)
         .ok_or_else(|| format!("no step `{}`", args.step))?;
     let dir = run.step_dir(&args.step)?;
-    let listed = if step.mr.is_empty() {
-        logged_why(&dir, &args.pr).is_some()
-    } else {
-        step.mr.contains(&args.pr)
-    };
-    if !listed {
-        return Err(format!("{} is none of {}'s PRs", args.pr, args.step));
-    }
-    let heads = if step.head.is_empty() {
-        logged_heads(&dir)
-    } else {
-        step.head.clone()
-    };
-    if heads.is_empty() {
-        return Err(format!("{} has no agreed head", args.step));
-    }
     let round = args.round;
-    let why = match fs::read_to_string(dir.join(format!("findings-{round}.md"))) {
-        Ok(text) if is_conflict_findings(&text) => findings_why(&text),
+    let mut prs = if step.mr.is_empty() {
+        reserved_prs(&dir, round)
+    } else {
+        step.mr.clone()
+    };
+    if !prs.contains(&args.pr) {
+        if !step.mr.is_empty() || logged_why(&dir, &args.pr).is_none() {
+            return Err(format!("{} is none of {}'s PRs", args.pr, args.step));
+        }
+        prs.push(args.pr.clone());
+    }
+    let (written, why) = match fs::read_to_string(dir.join(format!("findings-{round}.md"))) {
+        Ok(text) if is_conflict_findings(&text) => (true, findings_why(&text)),
         Ok(_) => {
             return Err(format!(
                 "findings-{round}.md is no conflict round's file: reserve a round with `round`"
             ));
         }
-        Err(_) if dir.join(format!("round-{round}")).exists() => None,
+        Err(_) if dir.join(format!("round-{round}")).exists() => (false, None),
         Err(_) => {
             return Err(format!(
                 "round {round} of {} is not reserved: reserve it with `round`",
@@ -319,7 +345,13 @@ fn checked_round(
             ));
         }
     };
-    Ok((heads, why))
+    let order = if written {
+        [step.head.clone(), logged_heads(&dir)]
+    } else {
+        [logged_heads(&dir), step.head.clone()]
+    };
+    let heads = order.into_iter().find(|heads| !heads.is_empty());
+    Ok(Checked { prs, heads, why })
 }
 
 /// A PR as the forge reads it, and its target project's clone URL.
@@ -343,6 +375,28 @@ pub(super) async fn change_and_url(
     Ok((change, url))
 }
 
+/// The current heads of `prs`, in order; `change` is `read`'s, already read.
+async fn current_heads(
+    forge: &dyn RunForge,
+    prs: &[String],
+    read: &str,
+    change: &ChangeRequest,
+) -> Result<Vec<String>, String> {
+    let mut heads = Vec::new();
+    for pr in prs {
+        heads.push(if pr == read {
+            change.head.clone()
+        } else {
+            forge
+                .read_change(pr)
+                .await
+                .map_err(|error| format!("cannot read {pr}: {error}"))?
+                .head
+        });
+    }
+    Ok(heads)
+}
+
 /// The `merge-target` verb: print `resolver <git|rows>` and
 /// `clean <new head>`, or `conflicts <paths>` with the merge left in
 /// progress; write the round's findings file and log a `conflict` note.
@@ -353,12 +407,17 @@ pub(super) async fn change_and_url(
 /// its current head, with uncommitted changes, or on the target branch.
 pub fn merge_target_verb(args: &MergeTargetArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    let (heads, written) = checked_round(&run, args)?;
+    let checked = checked_round(&run, args)?;
     let project = project_of(&args.pr)
         .ok_or_else(|| format!("`{}` names no project", args.pr))?
         .to_owned();
-    let (change, url) = with_forge(&run.epic(), async |forge, _| {
-        change_and_url(forge, &args.pr, &project).await
+    let (change, url, heads) = with_forge(&run.epic(), async |forge, _| {
+        let (change, url) = change_and_url(forge, &args.pr, &project).await?;
+        let heads = match checked.heads {
+            Some(heads) => heads,
+            None => current_heads(forge, &checked.prs, &args.pr, &change).await?,
+        };
+        Ok((change, url, heads))
     })?;
     let clone = fs::canonicalize(&args.clone)
         .map_err(|error| format!("{}: {error}", args.clone.display()))?;
@@ -377,7 +436,8 @@ pub fn merge_target_verb(args: &MergeTargetArgs) -> Verb {
     let (conflicted, outcome) =
         owner.merge(&clone, &target, message, (&run, args.step.as_str()))?;
     let dir = run.step_dir(&args.step)?;
-    let why = written
+    let why = checked
+        .why
         .or_else(|| logged_why(&dir, &args.pr))
         .unwrap_or_else(|| format!("{} conflicts with {} at landing", args.pr, change.base));
     let record = Record {

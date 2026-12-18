@@ -5,11 +5,11 @@
 mod merge_target_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        MergeTargetArgs, Verb,
+        MergeTargetArgs, RoundArgs, Verb,
         checks::{self, ChecksArgs},
         landing::record_landing,
         merge_target::merge_target_verb,
-        round_files::reserve_round,
+        round_files::{reserve_round, round},
     };
     use clap::Parser;
     use larch_core::implement_epic::{
@@ -584,6 +584,83 @@ mod merge_target_tests {
             reserve_round(&world.run, "s1").expect("round");
             assert_eq!(lines(merge(&world, &repos, &pr, 2)).len(), 2);
             assert_eq!(step_file(&world, "findings-2.md"), expected);
+        }
+    }
+
+    /// #9399: an owner's conflict round from its own CI wait, before
+    /// agreement: the state lists no PR or head, and nothing logs a landing
+    /// or an `agreed` line. The PR the round's reservation lists
+    /// (`round --prs`) is the step's, and the record names its current head.
+    #[test]
+    fn a_conflict_before_agreement_takes_the_reserved_pr_and_its_head() {
+        for kind in KINDS {
+            let repos = repos(
+                Shape::default(),
+                &[("src/a.rs", "fn a() {}\n// ours\n")],
+                &[("g.txt", "g grew\n")],
+            );
+            let (world, pr, project) = world(kind, &repos, false);
+            let mut table = world.run.table().expect("table");
+            let step = table.get_mut("s1").expect("s1");
+            step.mr = Vec::new();
+            step.head = Vec::new();
+            world.run.save_table(&table).expect("table");
+            let reserved = lines(round(&RoundArgs {
+                dir: None,
+                run: Some(world.run.dir.clone()),
+                step: Some("s1".to_owned()),
+                prs: vec![pr.clone()],
+            }));
+            assert_eq!(reserved.last(), Some(&"round 1".to_owned()), "{reserved:?}");
+            assert_eq!(lines(merge(&world, &repos, &pr, 1)).len(), 2);
+            assert_eq!(
+                step_file(&world, "findings-1.md"),
+                findings(
+                    &repos.feature,
+                    &project,
+                    "main",
+                    &repos.tip,
+                    "-",
+                    &format!("{pr} conflicts with main at landing")
+                )
+            );
+        }
+    }
+
+    /// #9399: the state lists the PR at an earlier owner's head; the
+    /// successor agrees at a newer head and gives it to `land`. Its conflict
+    /// round, reserved by `round`, names the logged `agreed` head, not the
+    /// state's.
+    #[test]
+    fn a_reserved_round_takes_the_logged_agreed_head_over_the_states() {
+        for kind in KINDS {
+            let repos = repos(
+                Shape::default(),
+                &[("src/a.rs", "fn a() {}\n// ours\n")],
+                &[("g.txt", "g grew\n")],
+            );
+            let (world, pr, project) = world(kind, &repos, false);
+            let older = "1".repeat(40);
+            let mut table = world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").head = vec![older.clone()];
+            world.run.save_table(&table).expect("table");
+            for line in [
+                format!(
+                    "- 2026-01-01T00:00:00Z agreed: {} rounds 2 blocking 0 other 0 capped 0 decided_alone 0",
+                    repos.feature
+                ),
+                format!("- 2026-01-01T00:00:01Z note: landing: ends conflict {pr}: dirty"),
+            ] {
+                world.run.log("s1", &line).expect("log");
+            }
+            reserve_round(&world.run, "s1").expect("round");
+            assert_eq!(lines(merge(&world, &repos, &pr, 1)).len(), 2);
+            let written = step_file(&world, "findings-1.md");
+            assert_eq!(
+                written,
+                findings(&repos.feature, &project, "main", &repos.tip, "-", "dirty")
+            );
+            assert!(!written.contains(&older), "{written}");
         }
     }
 
