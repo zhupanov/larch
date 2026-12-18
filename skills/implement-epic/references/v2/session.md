@@ -76,7 +76,7 @@ When a command fails, log an anomaly with `anomaly --run $RUN --what <what faile
 
 Run `next --run $RUN` whenever a step changes state, and act on every line in order.
 
-- `start <step> issue`: `step --run $RUN start <step>`, then `brief --run $RUN --step <step> --role owner --template ${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/owner.md`, with `--size <size>` where the plan gives one, and for a successor `--why <reason>`, one of `more stale stuck answered conflict red session other`. Then `deadline --run $RUN --step <step> --ci` (`--minutes <m>`, 10 at least, when the step waits on no CI), and the Agent call. `brief` puts the step on the running list; its hand-back takes it off.
+- `start <step> issue`: `brief --run $RUN --step <step> --role owner --template ${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/owner.md` first, with `--size <size>` where the plan gives one, and for a successor `--why <reason>`, one of `more stale stuck answered conflict red session other` (a step that is not `todo` has a predecessor, so `brief` comes before `step start`). Then `step --run $RUN start <step>`, `deadline --run $RUN --step <step> --ci` (`--minutes <m>`, 10 at least, when the step waits on no CI), and the Agent call. `brief` puts the step on the running list; its hand-back takes it off.
 - `review <step>`: `step --run $RUN review <step>`, `round-fetch --run $RUN --step <step>`, then an owner as above with `--why`, which starts at its round.
 - `start <step> skill`: *A skill step*.
 - `land <step>`: *Landing what no owner landed*.
@@ -125,7 +125,7 @@ By `next <verdict>`:
 
 ### A split
 
-On `stuck split <file>`, run `split-start --run $RUN --step <step>`. On `split refused <why>` the split goes back to a successor (`--why stuck`, the refusal in its context) to write again. Otherwise it has posted the split, filed parts two onward once each, re-pointed the step's dependents in both dependency columns, and set the note (`split: part 1 of the split posted on <issue>; parts <steps>; left: parts <steps>`): start a successor `--why stuck` on part 1, the split in its context. `close <step>` closes the issue only once every part has merged.
+On `stuck split <file>`, run `split-start --run $RUN --step <step>`. On `split refused <why>` the split goes back to a successor (`--why "stuck split"`, the refusal in its context) to write again. Otherwise it has posted the split, filed parts two onward once each, re-pointed the step's dependents in both dependency columns, and set the note (`split: part 1 of the split posted on <issue>; parts <steps>; left: parts <steps>`): start a successor `--why "stuck split"` on part 1, the step itself. `close <step>` closes the issue only once every part has merged.
 
 ### An owner's call that returned with no hand-back
 
@@ -133,12 +133,12 @@ Only the newest owner's call counts. An Agent call that returns at once with its
 
 - A newer `handback.md` is recorded instead: act on it as above.
 - `form <step> <verdict>`: the reply became `handback.md` and is recorded: act on it as above.
-- `no-handback <step>: <why>` with `fixer <step> fix <n> may run`: a fixer may still push, so follow the late-owner path (*Watch, and a late owner*).
+- `no-handback <step>: <why>` with `fixer <step> fix <n> may run`: a fixer may still push, so follow the late-owner path (*Watch, and a late owner*). Once each named fixer's `<step dir>/fixer-<n>.md` is there, run the same `record` with its `--reply` again.
 - `no-handback <step>: <why>` with `successor <step> why=stale`: the jobs are stopped and the anomaly logged. Settle any stop question for the step and start a successor `--why stale` at once (none while draining).
 
 ## A skill step
 
-`step --run $RUN start <step>`, then `brief --run $RUN --step <step> --role skill --template ${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/v2/skill-step.md` and one Agent call (`<step> skill`), the operator's answer passed only through its arguments and context. A sub-agent's report that reaches you after its parent ended goes, unchanged, to `<run>/steps/<step>/relayed.md`, then `reports --step-dir <step dir> --relayed <target> --file <step dir>/relayed.md`. Then, and whenever a row of it settles, run `skill-record --run $RUN --step <step>`, which reads its PRs' states from the forge: `next stopped` an anomaly, and no agent finishes it; `next finish` a finish agent (`<step> skill 2`); `next wait` an approval row per open PR holds the step and the later steps of that project; `next close` `step --run $RUN close <step>`.
+`brief --run $RUN --step <step> --role skill --template ${CLAUDE_PLUGIN_ROOT}/skills/implement-epic/references/v2/skill-step.md`, then `step --run $RUN start <step>` and one Agent call (`<step> skill`), the operator's answer passed only through its arguments and context. A sub-agent's report that reaches you after its parent ended goes, unchanged, to `<run>/steps/<step>/relayed.md`, then `reports --step-dir <step dir> --relayed <target> --file <step dir>/relayed.md`. Then, and whenever a row of it settles, run `skill-record --run $RUN --step <step>`, which reads its PRs' states from the forge: `next stopped` an anomaly, and no agent finishes it; `next finish` a finish agent (`<step> skill 2`); `next wait` an approval row per open PR holds the step and the later steps of that project; `next close` `step --run $RUN close <step>`.
 
 ## Landing what no owner landed
 

@@ -65,6 +65,7 @@ mod rows;
 mod same;
 mod scheduler_v2;
 mod scripted_owner;
+mod scripted_session;
 mod set_builtins;
 mod settle;
 mod show;

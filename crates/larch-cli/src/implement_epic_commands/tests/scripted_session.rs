@@ -1,0 +1,401 @@
+//! A scripted protocol-2 session agent (#9208 acceptances 3, 4 and 6) on
+//! both fake forges: it follows `references/v2/session.md`, each step through
+//! the verbs as their command lines, the session agent's judgment and the
+//! owners' hand-backs played by the test. A late owner is asked to stop and
+//! its `more` recorded, with no second owner while its call runs; a reply
+//! with no file is recorded in form, or gets a successor `--why stale` once
+//! its fixer's file is there; and a `stuck split` hand-back ends with the
+//! parts filed once each and a successor on part 1.
+#[cfg(test)]
+mod scripted_session_tests {
+    use super::super::{World, block_on, names};
+    use crate::implement_epic_commands::{
+        ImplementEpicCommand, Outcome,
+        binding::Pace,
+        dispatch, steps,
+        watching::{EXIT_LATE, watch_once},
+    };
+    use clap::Parser;
+    use larch_core::implement_epic::{
+        forge::ForgeKind,
+        settings::Settings,
+        table::{StateTable, Step, StepKind},
+    };
+    use std::{fmt::Write as _, fs, path::Path};
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    const ROOT: &str = "/plugins/larch/59.0.0";
+    const SENTENCE: &str = "I ran out of room before writing the hand-back.";
+
+    /// One command line of `implement-epic`.
+    #[derive(Parser)]
+    struct Line {
+        #[command(subcommand)]
+        verb: ImplementEpicCommand,
+    }
+
+    fn owner_template() -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references/owner.md")
+            .display()
+            .to_string()
+    }
+
+    /// One verb as its command line.
+    fn verb(argv: &[&str]) -> Outcome {
+        let line =
+            Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
+                .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+        let result = match line.verb {
+            ImplementEpicCommand::Brief(brief) => steps::brief_at(&brief, Some(ROOT)),
+            verb => dispatch(verb),
+        };
+        result.unwrap_or_else(|error| panic!("{argv:?}: {error}"))
+    }
+
+    /// [`verb`], which must exit 0.
+    fn ok(argv: &[&str]) -> Vec<String> {
+        let outcome = verb(argv);
+        assert_eq!(outcome.code, 0, "{argv:?}: {:?}", outcome.lines);
+        outcome.lines
+    }
+
+    /// A protocol-2 run of `steps`, each a `todo` issue step on its own issue
+    /// `<app>#<n>`, a child of the epic.
+    struct Session {
+        world: World,
+        run: String,
+    }
+
+    impl Session {
+        fn new(kind: ForgeKind, steps: &[(&str, u32)]) -> Self {
+            let n = names(kind);
+            let world = World::new(kind, n.epic);
+            world.forge.add_project(n.app);
+            world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+            let mut table = Vec::new();
+            for (name, number) in steps {
+                let issue = format!("{}#{number}", n.app);
+                world
+                    .forge
+                    .add_issue(&issue, &format!("Leaf {number}"), "A leaf.\n");
+                world
+                    .forge
+                    .state()
+                    .issues
+                    .get_mut(&issue)
+                    .expect("child")
+                    .parent = Some(n.epic.to_owned());
+                table.push(Step::new(name, StepKind::Issue, Some(&issue)));
+            }
+            world.run.write("protocol", "2\n").expect("protocol");
+            let mut table = StateTable::new(table);
+            table.protocol = 2;
+            world.run.save_table(&table).expect("table");
+            let run = world.run.dir.display().to_string();
+            Self { world, run }
+        }
+
+        fn next(&self) -> Vec<String> {
+            ok(&["next", "--run", &self.run])
+        }
+
+        fn dir(&self, step: &str) -> std::path::PathBuf {
+            self.world.run.step_dir(step).expect("step dir")
+        }
+
+        /// `start <step> issue`, as the brief says: `brief` (with `--why` for
+        /// a successor), `step start`, `deadline`, and the Agent call's
+        /// description, which this returns.
+        fn start_owner(&self, step: &str, why: Option<&str>) -> String {
+            let template = owner_template();
+            let mut argv = vec![
+                "brief",
+                "--run",
+                &self.run,
+                "--step",
+                step,
+                "--role",
+                "owner",
+                "--template",
+                &template,
+            ];
+            if let Some(why) = why {
+                argv.extend(["--why", why]);
+            }
+            let printed = ok(&argv);
+            assert!(printed[0].starts_with("brief "), "{printed:?}");
+            assert_eq!(printed[2], "model opus", "{printed:?}");
+            ok(&["step", "--run", &self.run, "start", step]);
+            ok(&["deadline", "--run", &self.run, "--step", step, "--ci"]);
+            printed[1]
+                .strip_prefix("description ")
+                .expect("description")
+                .to_owned()
+        }
+
+        /// `watch --run $RUN` once, at `ahead` seconds from now.
+        fn watch(&self, ahead: i64) -> Outcome {
+            let now = jiff::Timestamp::now().as_second();
+            block_on(watch_once(
+                &self.world.run,
+                &Pace::fake(now + ahead),
+                &Settings {
+                    await_seconds: 0,
+                    ..Settings::default()
+                },
+                None,
+                false,
+            ))
+            .expect("watch")
+        }
+
+        /// A full protocol-2 hand-back of `verdict` for `step` with no PR,
+        /// `extra` replacing the form's lines of the same keys.
+        fn handback(step: &str, verdict: &str, extra: &[(&str, &str)]) -> String {
+            let mut fields = vec![
+                ("step", step),
+                ("verdict", verdict),
+                ("mr", "-"),
+                ("head", "-"),
+                ("merged", "-"),
+                ("landing", "-"),
+                ("approvals", "none"),
+                ("done_by", "-"),
+                ("red_after", "0"),
+                ("risk", "-"),
+                ("reviewers", "-"),
+                ("contested", "0"),
+                ("settled", "-"),
+                ("rounds", "0"),
+                ("blocking", "-"),
+                ("other", "-"),
+                ("capped", "0"),
+                ("decided_alone", "0"),
+                ("escalate", "none"),
+                ("found", "none"),
+                ("next", "-"),
+                ("left", "none"),
+            ];
+            for (key, value) in extra {
+                if let Some(field) = fields.iter_mut().find(|(k, _)| k == key) {
+                    field.1 = value;
+                }
+            }
+            let mut text = String::new();
+            for (key, value) in fields {
+                let _ = writeln!(text, "{key}: {value}");
+            }
+            text
+        }
+
+        fn more(step: &str) -> String {
+            Self::handback(step, "more", &[("next", "first review")])
+        }
+
+        /// The owner writes its hand-back file, as its brief says.
+        fn hand_back(&self, step: &str, text: &str) {
+            fs::write(self.dir(step).join("handback.md"), text).expect("handback");
+        }
+
+        /// The reply of an owner's Agent call that came with no hand-back,
+        /// written unchanged to `<run>/reply-<step>.md`, then `record
+        /// --reply`.
+        fn record_reply(&self, step: &str, reply: &str) -> Vec<String> {
+            let path = self.world.run.dir.join(format!("reply-{step}.md"));
+            fs::write(&path, reply).expect("reply");
+            let path = path.display().to_string();
+            ok(&[
+                "record", "--run", &self.run, "--step", step, "--reply", &path,
+            ])
+        }
+    }
+
+    /// Acceptance 3: a late owner is asked to stop by a message, never by
+    /// `TaskStop`; no second owner starts while its call runs; its `more`
+    /// is recorded and only then does a successor start.
+    fn late_owner(kind: ForgeKind) {
+        let session = Session::new(kind, &[("s4", 4)]);
+        assert_eq!(session.next(), ["start s4 issue", "go"]);
+        assert_eq!(session.start_owner("s4", None), "s4 own");
+        assert_eq!(session.next(), ["wait"]);
+
+        // Past its deadline with no hand-back: `late`.
+        let late = session.watch(3 * 3600);
+        assert_eq!(late.code, EXIT_LATE, "{:?}", late.lines);
+        assert!(late.lines[0].starts_with("late s4 "), "{:?}", late.lines);
+        // The brief's stop: a `stop:` message to `s4 own` (the harness's
+        // SendMessage, outside this test) and 10 more minutes.
+        assert!(!session.dir("s4").join("handback.md").exists());
+        ok(&[
+            "deadline",
+            "--run",
+            &session.run,
+            "--step",
+            "s4",
+            "--minutes",
+            "10",
+        ]);
+        // No successor while the first owner's call runs.
+        assert_eq!(session.next(), ["wait"]);
+        assert!(!session.dir("s4").join("brief-own-2.md").exists());
+
+        // The stopped owner hands back `more`; the watcher sees it.
+        session.hand_back("s4", &Session::more("s4"));
+        let seen = session.watch(0);
+        assert_eq!(seen.lines, ["handback s4"]);
+        let recorded = ok(&["record", "--run", &session.run, "--step", "s4"]);
+        assert_eq!(
+            recorded.last().map(String::as_str),
+            Some("next more"),
+            "{recorded:?}"
+        );
+        // Only now a successor, `--why stale` for one asked to stop.
+        assert_eq!(session.next(), ["start s4 issue", "go"]);
+        assert_eq!(session.start_owner("s4", Some("stale")), "s4 own 2");
+        assert_eq!(session.next(), ["wait"]);
+    }
+
+    #[test]
+    fn a_late_owner_is_asked_to_stop_and_its_more_recorded_on_both_forges() {
+        for kind in KINDS {
+            late_owner(kind);
+        }
+    }
+
+    /// Acceptance 4: a reply in form is recorded from `reply-<step>.md`; one
+    /// out of form, with a fixer still able to push, waits for the fixer's
+    /// file, then gets a successor `--why stale`.
+    fn replies(kind: ForgeKind) {
+        let session = Session::new(kind, &[("s4", 4), ("s5", 5)]);
+        assert_eq!(session.next(), ["start s4 issue", "start s5 issue", "go"]);
+        assert_eq!(session.start_owner("s4", None), "s4 own");
+        assert_eq!(session.start_owner("s5", None), "s5 own");
+
+        // s4's call returned with its hand-back as the reply, no file.
+        let printed = session.record_reply("s4", &Session::more("s4"));
+        assert_eq!(printed, ["form s4 more", "next more"]);
+        assert_eq!(
+            fs::read_to_string(session.dir("s4").join("handback.md")).expect("file"),
+            Session::more("s4")
+        );
+
+        // s5's call returned a sentence while its fixer may still push.
+        // The owner logged its fixer's start, as its brief says.
+        ok(&[
+            "log",
+            "--run",
+            &session.run,
+            "--step",
+            "s5",
+            "--phase",
+            "start",
+            "--text",
+            "s5 fix 2",
+        ]);
+        assert_eq!(
+            session.record_reply("s5", SENTENCE),
+            [
+                format!("no-handback s5: `{SENTENCE}` is not `key: value`"),
+                "fixer s5 fix 2 may run".to_owned(),
+            ]
+        );
+        // The late-owner path: no successor yet.
+        assert!(!session.dir("s5").join("brief-own-2.md").exists());
+        // Once the fixer's file is there, the same record starts one.
+        fs::write(session.dir("s5").join("fixer-2.md"), "fixed: 2\n").expect("fixer file");
+        assert_eq!(
+            session.record_reply("s5", SENTENCE),
+            [
+                format!("no-handback s5: `{SENTENCE}` is not `key: value`"),
+                "successor s5 why=stale".to_owned(),
+            ]
+        );
+        assert_eq!(session.start_owner("s5", Some("stale")), "s5 own 2");
+    }
+
+    #[test]
+    fn a_reply_with_no_file_is_recorded_or_waits_for_its_fixer_on_both_forges() {
+        for kind in KINDS {
+            replies(kind);
+        }
+    }
+
+    /// Acceptance 6: a `stuck split` hand-back with a valid file ends with
+    /// the parts filed once each and a successor on part 1.
+    fn split(kind: ForgeKind) {
+        let session = Session::new(kind, &[("s4", 4)]);
+        assert_eq!(session.start_owner("s4", None), "s4 own");
+        let dir = session.dir("s4");
+        fs::write(
+            dir.join("split.md"),
+            "## 1. The parser\nneeds: -\n- it parses\n\n## 2. The verb\nneeds: 1\n- it files\n",
+        )
+        .expect("split");
+        fs::write(
+            dir.join("part-2.md"),
+            "Part 2 of #4, split at its start (over the plan's size: 900 lines against 400 changed lines)\n\nIt changes one thing.\n",
+        )
+        .expect("part 2");
+        let file = dir.join("split.md").display().to_string();
+        let escalate = format!("stuck split {file}");
+        session.hand_back(
+            "s4",
+            &Session::handback("s4", "escalate", &[("escalate", &escalate)]),
+        );
+        assert_eq!(session.watch(0).lines, ["handback s4"]);
+        let recorded = ok(&["record", "--run", &session.run, "--step", "s4"]);
+        assert!(
+            recorded.contains(&format!("escalate {escalate}")),
+            "{recorded:?}"
+        );
+        assert_eq!(recorded.last().map(String::as_str), Some("next escalate"));
+
+        let created = |session: &Session| {
+            session
+                .world
+                .forge
+                .state()
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("create-issue "))
+                .count()
+        };
+        let split = ok(&["split-start", "--run", &session.run, "--step", "s4"]);
+        assert_eq!(
+            split.last().map(String::as_str),
+            Some("split s4 2 parts"),
+            "{split:?}"
+        );
+        assert_eq!(created(&session), 1);
+        // A run again files nothing more.
+        let again = ok(&["split-start", "--run", &session.run, "--step", "s4"]);
+        assert_eq!(
+            again.last().map(String::as_str),
+            Some("split s4 2 parts"),
+            "{again:?}"
+        );
+        assert_eq!(created(&session), 1);
+        // The successor works part 1, the step itself.
+        assert_eq!(session.start_owner("s4", Some("stuck split")), "s4 own 2");
+        // Part 2 waits for part 1, whose owner is under way.
+        assert_eq!(session.next(), ["wait"]);
+        let note = session
+            .world
+            .run
+            .table()
+            .expect("table")
+            .get("s4")
+            .expect("s4")
+            .note
+            .clone();
+        assert!(note.contains("left: parts s4-p2"), "{note}");
+    }
+
+    #[test]
+    fn a_stuck_split_files_its_parts_once_and_a_successor_works_part_one_on_both_forges() {
+        for kind in KINDS {
+            split(kind);
+        }
+    }
+}

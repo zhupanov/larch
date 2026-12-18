@@ -6,8 +6,11 @@
 #[cfg(test)]
 mod reply_left_tests {
     use super::super::{World, lines, names, v58_fixtures::v58_fixture_tests};
-    use crate::implement_epic_commands::{
-        Outcome, RecordArgs, Run, StopJobsArgs, checkpoint::start_run, replying,
+    use crate::{
+        bgjob_commands::JobStop,
+        implement_epic_commands::{
+            Outcome, RecordArgs, Run, StopJobsArgs, checkpoint::start_run, replying,
+        },
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -449,6 +452,50 @@ mod reply_left_tests {
 
     /// Acceptance 9: protocol 1 on a resumed version-58 fixture with its
     /// owner brief refuses `--reply` and `--check`, and records as before.
+    /// #9208 acceptance 5: the end-of-session sweep over a run whose owner
+    /// left one job prints `stopped <step> <job>` and notes it in the step's
+    /// log; a job that outlives its KILL prints `unanswered <step> <job>
+    /// <pid>` and is noted nowhere. The stop of one directory is played, as
+    /// a real process that outlives a KILL can't be made.
+    fn swept(kind: ForgeKind) {
+        let world = world(kind, Vec::new());
+        let dirs = replying::swept(&world.run, None).expect("swept");
+        let names: Vec<&str> = dirs.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["s3", "s4"]);
+        let s4 = dir(&world, "s4");
+        let printed = replying::stop_step_jobs_with(&world.run, &dirs, |dir| {
+            if dir == s4 {
+                vec![
+                    ("ci-wait".to_owned(), JobStop::Stopped),
+                    ("land".to_owned(), JobStop::Unanswered(4242)),
+                ]
+            } else {
+                Vec::new()
+            }
+        })
+        .expect("sweep");
+        assert_eq!(printed, ["stopped s4 ci-wait", "unanswered s4 land 4242"]);
+        let log = world.run.read("steps/s4/log.md");
+        assert!(
+            log.contains(" note: stopped ci-wait: left running at the hand-back"),
+            "{log}"
+        );
+        assert!(!log.contains("land"), "{log}");
+        assert_eq!(
+            replying::swept(&world.run, Some("s3"))
+                .expect("one step")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_sweep_prints_each_job_stopped_and_each_unanswered_on_both_forges() {
+        for kind in KINDS {
+            swept(kind);
+        }
+    }
+
     #[test]
     fn protocol_one_refuses_the_reply_and_the_check() {
         for kind in KINDS {
