@@ -186,33 +186,39 @@ pub fn force_recovery(
 
 /// Push the current branch for `pr create`, optionally applying the legacy
 /// force-with-lease recovery used when an open PR already exists.
-pub fn push_for_pr(branch: &str, recover_existing: bool) -> bool {
-    if current_branch().as_deref() != Some(branch) || !clean_tree() {
-        return false;
+///
+/// On failure, returns the sanitized diagnostic of the last attempt.
+pub fn push_for_pr(branch: &str, recover_existing: bool) -> Result<(), String> {
+    if current_branch().as_deref() != Some(branch) {
+        return Err(format!("not on branch {branch}"));
     }
-    let Ok(request) = push_request(branch, None, true) else {
-        return false;
+    if !clean_tree() {
+        return Err("the worktree has uncommitted changes".to_owned());
+    }
+    let request = push_request(branch, None, true).map_err(safe_input)?;
+    let first = match run_push(request) {
+        Ok(()) => return Ok(()),
+        Err(failure) => failure,
     };
-    if run_push(request).is_ok() {
-        return true;
-    }
     if !recover_existing {
-        return false;
+        return Err(first.diagnostic);
     }
     let _ignored = fetch_branch(branch);
     let _ignored = set_upstream(branch);
-    let Ok(force_request) = push_request(branch, None, false) else {
-        return false;
-    };
+    let force_request = push_request(branch, None, false).map_err(safe_input)?;
     if run_push(force_request.clone()).is_ok() {
-        return true;
+        return Ok(());
     }
     let _ignored = fetch_branch(branch);
     if remote_matches_head(branch) {
-        return true;
+        return Ok(());
     }
     thread::sleep(Duration::from_secs(5));
-    run_push(force_request).is_ok()
+    run_push(force_request).map_err(|failure| failure.diagnostic)
+}
+
+fn safe_input(error: String) -> String {
+    SafeText::from_untrusted(error).as_str().to_owned()
 }
 
 fn push_request(
