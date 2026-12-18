@@ -6,6 +6,7 @@
 
 use super::{
     binding::Pace,
+    granting::read_ledger,
     ledger::{self, questions, session_run},
     locks::{try_lock, unlock},
     write_atomic,
@@ -139,8 +140,10 @@ fn find_question(dir: &Path, reference: &str) -> Result<Found, String> {
 ///
 /// # Errors
 /// Refuses a blank answer, a ref not asked, a second open answer, a
-/// `grant` on an unbound question or none on a bound one, and a ledger
-/// lock that can't be taken; each leaves both files unchanged.
+/// `grant` on an unbound question or none on a bound one, an
+/// `answered.tsv`, `answers.md` or `bound.tsv` that is there but can't be
+/// read, and a ledger lock that can't be taken; each leaves both files
+/// unchanged.
 pub fn record(
     dir: &Path,
     reference: &str,
@@ -153,15 +156,15 @@ pub fn record(
     }
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing recorded"))?;
     let found = find_question(dir, reference)?;
-    let before = read(dir, ANSWERED);
+    let before = read_ledger(&dir.join(ANSWERED))?;
     let mut rows = parse_answered(&before)?;
-    let answers = read(dir, "answers.md");
+    let answers = read_ledger(&dir.join("answers.md"))?;
     if answered_already(&rows, &found.run, reference)
         || (!found.running && in_answers_md(&answers, reference))
     {
         return Err(format!("{reference} is answered already"));
     }
-    let bindings = parse_bound(&read(dir, BOUND))?;
+    let bindings = parse_bound(&read_ledger(&dir.join(BOUND))?)?;
     let mut row = Answered::new(&found.run, reference, answer, &found.question);
     let mut lines = vec![format!("answered\t{reference}")];
     let mut ended = Vec::new();
@@ -219,7 +222,8 @@ pub fn record(
 /// `now`. With no loop directory there is no recorded answer.
 ///
 /// # Errors
-/// A ledger lock that can't be taken, a malformed `answered.tsv`, or
+/// A ledger lock that can't be taken, an unreadable or malformed
+/// `answered.tsv`, or
 /// `settle`'s error; nothing is marked used on an error.
 pub fn settle_question<T>(
     pace: &Pace,
@@ -233,7 +237,7 @@ pub fn settle_question<T>(
         return settle(None);
     };
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing settled"))?;
-    let mut rows = parse_answered(&read(dir, ANSWERED))?;
+    let mut rows = parse_answered(&read_ledger(&dir.join(ANSWERED))?)?;
     let Some(index) = answer_for(&rows, reference, question) else {
         return settle(None);
     };
