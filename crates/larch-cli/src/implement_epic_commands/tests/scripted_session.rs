@@ -621,26 +621,73 @@ mod scripted_session_tests {
         }
     }
 
-    /// Finding 15 of #9391's review: the pass's checkpoint before its Agent
-    /// calls prints `approvals left …`. The session winds down `blocked`:
-    /// each step briefed is given up, a review owner's too, with no Agent
-    /// call, and the continuation it then writes passes the check, which
-    /// refuses it while those steps are still on the running list.
-    fn left_at_launch(kind: ForgeKind) {
-        let wind = bullet("- **Winding down `blocked`.**");
+    /// The brief's one rule for a session that ends early, and the
+    /// pre-launch checkpoint's pointer to it.
+    fn ending_early_rule() {
+        let rule = bullet("- **Ending early.**");
         for said in [
-            "Run `step --run $RUN give-up <step>` for each step briefed but not yet given its Agent call",
+            "A drain, the tripwire (exit 3 or 4) and a wind-down `blocked`",
+            "Run `step --run $RUN give-up <step>` for each step briefed but not yet given its Agent call, a review owner's too",
             "Let the owners under way hand back",
-            "Then end `blocked`, the line in its why.",
+            "starting no successor",
+            "one whose reply out of form leaves it running (`successor <step> why=stale`) is given up first",
+            "`tripwire`, or `blocked`, the line in its why.",
         ] {
-            assert!(wind.contains(said), "{said}: {wind}");
+            assert!(rule.contains(said), "{said}: {rule}");
         }
         let launch = bullet("- A limited run");
         assert!(
             launch.contains("`step start`s and `step review`s are made")
-                && launch.contains("or winds the session down `blocked`"),
+                && launch.contains("exits 3 or 4, or winds the session down `blocked`")
+                && launch.contains("*Ending early*"),
             "{launch}"
         );
+        let trip = bullet("- Exit 3 or 4 from `watch` or `checkpoint`");
+        assert!(trip.contains("end early (*Ending early*)"), "{trip}");
+    }
+
+    /// A continuation of a session that ended early, naming `under_way`'s
+    /// directories, and its `continuation` command line.
+    fn continuation_naming(session: &Session, under_way: &[&str]) -> Vec<String> {
+        let mut stands = "The session ended early.".to_owned();
+        for step in under_way {
+            let _ = write!(stands, " {} is under way.", session.dir(step).display());
+        }
+        let path = session.world.run.dir.join("continue.md");
+        fs::write(
+            &path,
+            format!("#### Where the run stands\n{stands}\n#### First\nSee what holds the run.\n#### Instructions\nnone.\n"),
+        )
+        .expect("continuation");
+        vec![
+            "continuation".to_owned(),
+            "--run".to_owned(),
+            session.run.clone(),
+            "--file".to_owned(),
+            path.display().to_string(),
+        ]
+    }
+
+    fn state(session: &Session, step: &str) -> StepState {
+        session
+            .world
+            .run
+            .table()
+            .expect("table")
+            .get(step)
+            .expect("step")
+            .state
+    }
+
+    /// Finding 15 of #9391's review: the pass's checkpoint before its Agent
+    /// calls prints `approvals left …`. The session winds down `blocked`:
+    /// each step briefed is given up, a review owner's too, with no Agent
+    /// call, and the continuation it then writes passes the check, which
+    /// refuses it while those steps are still on the running list. Finding
+    /// 21: the review step given up stays in review, and `next` gives it a
+    /// review owner at its round.
+    fn left_at_launch(kind: ForgeKind) {
+        ending_early_rule();
         let session = Session::new(kind, &[("s4", 4), ("s5", 5)]);
         session.in_review("s5", 51);
         assert_eq!(session.next(), ["start s4 issue", "review s5", "go"]);
@@ -660,20 +707,8 @@ mod scripted_session_tests {
         assert!(checkpoint.lines.contains(&left), "{:?}", checkpoint.lines);
 
         // Ending at once leaves both steps running: the check refuses it.
-        let continuation = session.world.run.dir.join("continue.md");
-        fs::write(
-            &continuation,
-            "#### Where the run stands\nblocked: a lift left behind.\n#### First\nRestore the rule.\n#### Instructions\nnone.\n",
-        )
-        .expect("continuation");
-        let continuation = continuation.display().to_string();
-        let keep = [
-            "continuation",
-            "--run",
-            &session.run,
-            "--file",
-            &continuation,
-        ];
+        let keep = continuation_naming(&session, &["s5"]);
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
         let why = refused(&keep);
         assert!(
             why.contains("s4 is still running") && why.contains("s5 is still running"),
@@ -685,16 +720,143 @@ mod scripted_session_tests {
             ok(&["step", "--run", &session.run, "give-up", step]);
         }
         assert_eq!(ok(&keep), ["continuation ok"]);
-        let table = session.world.run.table().expect("table");
-        for step in ["s4", "s5"] {
-            assert_eq!(table.get(step).expect("step").state, StepState::Todo);
-        }
+        assert_eq!(state(&session, "s4"), StepState::Todo);
+        assert_eq!(state(&session, "s5"), StepState::Review);
+        // The next pass gives s5 a review owner at its round, no `step start`.
+        assert!(
+            session.next().contains(&"review s5".to_owned()),
+            "{:?}",
+            session.next()
+        );
     }
 
     #[test]
     fn approvals_left_at_a_pass_checkpoint_give_its_steps_up_on_both_forges() {
         for kind in KINDS {
             left_at_launch(kind);
+        }
+    }
+
+    /// Step `step`'s owner in `transcripts`, with one Opus request of
+    /// `output` tokens, and the session agent's Agent call that started it.
+    fn costly_owner(transcripts: &Path, step: &str, output: u64) {
+        let subagents = transcripts.join("subagents");
+        fs::create_dir_all(&subagents).expect("subagents");
+        let call =
+            serde_json::json!({"type": "tool_use", "name": "Agent", "id": format!("t-{step}")});
+        fs::write(
+            subagents.join("agent-root.jsonl"),
+            serde_json::json!({"type": "assistant", "message": {"content": [call]}}).to_string()
+                + "\n",
+        )
+        .expect("session agent");
+        fs::write(
+            subagents.join("agent-root.meta.json"),
+            serde_json::json!({"description": "session 1"}).to_string(),
+        )
+        .expect("meta");
+        let request = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-01-01T00:01:00Z",
+            "message": {
+                "id": format!("m-{step}"),
+                "model": "claude-opus-5-5",
+                "content": [],
+                "usage": {"input_tokens": 0, "output_tokens": output},
+            },
+        });
+        fs::write(
+            subagents.join(format!("agent-{step}.jsonl")),
+            format!("{request}\n"),
+        )
+        .expect("owner");
+        fs::write(
+            subagents.join(format!("agent-{step}.meta.json")),
+            serde_json::json!({"description": format!("{step} own"), "toolUseId": format!("t-{step}")})
+                .to_string(),
+        )
+        .expect("meta");
+    }
+
+    /// Findings 20 to 22 of #9391's review: s3's owner is under way when a
+    /// later pass briefs s4 and a review owner for s5, and the checkpoint
+    /// before their Agent calls exits 3, the tripwire. The session ends
+    /// early: s4 and s5 are given up with no Agent call, s5 staying in
+    /// review. s3's call then returns out of form, and `record --reply`
+    /// leaves it running with `successor s3 why=stale`: no successor, s3 is
+    /// given up too. The continuation, refused while any of them runs, then
+    /// passes.
+    fn tripped_at_launch(kind: ForgeKind) {
+        ending_early_rule();
+        let session = Session::new(kind, &[("s3", 3), ("s4", 4), ("s5", 5)]);
+        // s4 and s5 join the plan after s3's owner starts.
+        let mut table = session.world.run.table().expect("table");
+        let later: Vec<Step> = table.steps.drain(1..).collect();
+        session.world.run.save_table(&table).expect("table");
+        assert_eq!(session.next(), ["start s3 issue", "go"]);
+        assert_eq!(session.start_owner("s3", None), "s3 own");
+        let mut table = session.world.run.table().expect("table");
+        table.steps.extend(later);
+        session.world.run.save_table(&table).expect("table");
+        session.in_review("s5", 51);
+
+        // The next pass: s4's start and s5's review owner, briefed.
+        assert_eq!(session.next(), ["start s4 issue", "review s5", "go"]);
+        assert_eq!(session.start_owner("s4", None), "s4 own");
+        assert_eq!(session.review_owner("s5", "other"), "s5 own");
+
+        // s3's owner has cost 25 dollars, over the 20-dollar tripwire.
+        let transcripts = session.world.scratch().join("transcripts");
+        costly_owner(&transcripts, "s3", 1_250_000);
+        let transcripts = transcripts.display().to_string();
+        let tripped = verb(&[
+            "checkpoint",
+            "--run",
+            &session.run,
+            "--transcripts",
+            &transcripts,
+        ]);
+        assert_eq!(tripped.code, 3, "{:?}", tripped.lines);
+
+        // Ending early: s4 and s5 are given up, with no Agent call.
+        let keep = continuation_naming(&session, &["s5"]);
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        for step in ["s4", "s5"] {
+            ok(&["step", "--run", &session.run, "give-up", step]);
+        }
+        let why = refused(&keep);
+        assert!(why.contains("s3 is still running"), "{why}");
+        assert!(
+            !why.contains("s4 is still") && !why.contains("s5 is still"),
+            "{why}"
+        );
+
+        // s3's call returns out of form: no successor, s3 is given up.
+        assert_eq!(
+            session.record_reply("s3", SENTENCE),
+            [
+                format!("no-handback s3: `{SENTENCE}` is not `key: value`"),
+                "successor s3 why=stale".to_owned(),
+            ]
+        );
+        assert_eq!(refused(&keep), why, "still running after the reply");
+        ok(&["step", "--run", &session.run, "give-up", "s3"]);
+        assert_eq!(ok(&keep), ["continuation ok"]);
+        assert_eq!(state(&session, "s3"), StepState::Todo);
+        assert_eq!(state(&session, "s4"), StepState::Todo);
+        assert_eq!(state(&session, "s5"), StepState::Review);
+        assert!(!session.dir("s3").join("brief-own-2.md").exists());
+        assert!(
+            session.next().contains(&"review s5".to_owned()),
+            "{:?}",
+            session.next()
+        );
+    }
+
+    #[test]
+    fn a_tripwire_at_a_pass_checkpoint_gives_its_steps_up_on_both_forges() {
+        for kind in KINDS {
+            tripped_at_launch(kind);
         }
     }
 }
