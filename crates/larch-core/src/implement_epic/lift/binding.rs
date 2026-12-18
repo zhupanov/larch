@@ -612,12 +612,6 @@ impl Lifting<'_, '_> {
         self.pause_covered(&chosen)
             .await
             .map_err(|why| format!("review-required: {why}"))?;
-        if self.left() == 0 {
-            return Err("the window's cap passed before the merge".to_owned());
-        }
-        if (run.signalled)() {
-            return Err("interrupted by a signal".to_owned());
-        }
         let now = run
             .forge
             .read_change(&self.change)
@@ -625,6 +619,13 @@ impl Lifting<'_, '_> {
             .map_err(|failure| format!("the MR can't be read: {failure}"))?;
         if now.head != head || now.base != base || now.state != ChangeState::Open {
             return Err("the MR changed in the window".to_owned());
+        }
+        // Rule 9: the deadline and the signals, again just before the call.
+        if self.left() == 0 {
+            return Err("the window's cap passed before the merge".to_owned());
+        }
+        if (run.signalled)() {
+            return Err("interrupted by a signal".to_owned());
         }
         Ok(merge(run.forge, request).await)
     }
