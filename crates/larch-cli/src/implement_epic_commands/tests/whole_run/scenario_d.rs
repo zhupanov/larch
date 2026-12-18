@@ -50,36 +50,6 @@ fn rule(session: &Session, text: &str) {
     ]);
 }
 
-/// The session's end `blocked`: its continuation, the sweep, the last
-/// checkpoint and its hand-back; then `loop-end`'s lines.
-fn end_blocked(session: &Session, why: &str) -> Vec<String> {
-    let harness = session.harness;
-    let continuation = Path::new(&session.run).join("continue.md");
-    fs::write(
-        &continuation,
-        format!(
-            "#### Where the run stands\n\nBlocked: {why}.\n\n#### First\n\nRun `next`.\n\n#### Instructions\n\nnone.\n"
-        ),
-    )
-    .expect("continuation");
-    let file = continuation.display().to_string();
-    assert_eq!(
-        session.verb("continuation", &["--file", &file]),
-        ["continuation ok"]
-    );
-    assert_eq!(session.verb("stop-jobs", &[]), Vec::<String>::new());
-    session.checkpoint();
-    fs::write(
-        harness.loop_dir().join("session-1.md"),
-        format!(
-            "session: 1\nverdict: blocked\nrun: {}\ncontinuation: {file}\nsummary: none\nwhy: {why}\n",
-            session.run
-        ),
-    )
-    .expect("session hand-back");
-    harness.loop_end().expect("loop-end")
-}
-
 /// The epic: d1, whose issue carries the lift section `ann` wrote at
 /// filing, and d2 to d4, which merge after it, so the session agent lands
 /// them and only its landing asks a lift question. Each step's issue.
@@ -295,7 +265,8 @@ pub fn scenario_d(kind: ForgeKind) -> Harness {
     let verdict = land_with_hold(&mut acts, &session);
     assert_eq!(verdict, "blocked", "{:?}", acts.done);
     let (_, held) = question(&acts, "d4");
-    let ended = end_blocked(&session, &format!("{held} owes an approval"));
+    session.end_with(1, "blocked", &format!("{held} owes an approval"));
+    let ended = harness.loop_end().expect("loop-end");
     assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
     assert!(
         ended

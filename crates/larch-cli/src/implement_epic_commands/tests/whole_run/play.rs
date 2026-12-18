@@ -160,6 +160,36 @@ impl Session<'_> {
     }
 }
 
+impl Session<'_> {
+    /// Session `n`'s end with `verdict` other than `done`: its
+    /// continuation, the sweep, the last checkpoint and its hand-back.
+    pub fn end_with(&self, n: u32, verdict: &str, why: &str) {
+        let continuation = Path::new(&self.run).join("continue.md");
+        fs::write(
+            &continuation,
+            format!(
+                "#### Where the run stands\n\nEnded {verdict}: {why}.\n\n#### First\n\nRun `next`.\n\n#### Instructions\n\nnone.\n"
+            ),
+        )
+        .expect("continuation");
+        let file = continuation.display().to_string();
+        assert_eq!(
+            self.verb("continuation", &["--file", &file]),
+            ["continuation ok"]
+        );
+        assert_eq!(self.verb("stop-jobs", &[]), Vec::<String>::new());
+        self.checkpoint();
+        fs::write(
+            self.harness.loop_dir().join(format!("session-{n}.md")),
+            format!(
+                "session: {n}\nverdict: {verdict}\nrun: {}\ncontinuation: {file}\nsummary: none\nwhy: {why}\n",
+                self.run
+            ),
+        )
+        .expect("session hand-back");
+    }
+}
+
 /// An owner of one step on one PR, as `owner.md` orders its work.
 pub struct Owner<'a> {
     pub session: &'a Session<'a>,

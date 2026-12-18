@@ -31,4 +31,6 @@ mod scenario_d;
 #[cfg(test)]
 mod scenario_e;
 #[cfg(test)]
+mod scenario_f;
+#[cfg(test)]
 mod served;
