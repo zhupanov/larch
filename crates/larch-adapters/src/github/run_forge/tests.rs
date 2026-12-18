@@ -1020,7 +1020,7 @@ mod github_run_forge_tests {
     /// A service answering each request with the first unused scripted answer
     /// for its method and path (404 when none is left), logging every
     /// request as `METHOD path body`. A status of 0 drops the connection
-    /// with no answer.
+    /// with no answer. A `null` answer is a comment's ([`echo`]).
     fn scripted(
         answers: Vec<(&'static str, &'static str, u16, Value)>,
     ) -> (
@@ -1032,11 +1032,13 @@ mod github_run_forge_tests {
         let answers = Arc::new(Mutex::new(answers));
         let log = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&log);
+        let posted = Arc::new(Mutex::new(Vec::new()));
         let client = octocrab::OctocrabBuilder::new_empty()
             .with_service(tower::service_fn(
                 move |request: http::Request<octocrab::OctoBody>| {
                     let answers = Arc::clone(&answers);
                     let seen = Arc::clone(&seen);
+                    let posted = Arc::clone(&posted);
                     async move {
                         let method = request.method().as_str().to_owned();
                         let path = request.uri().path().to_owned();
@@ -1045,13 +1047,13 @@ mod github_run_forge_tests {
                             .uri()
                             .path_and_query()
                             .map_or_else(|| path.clone(), |full| full.as_str().to_owned());
-                        let body = request.into_body().collect().await.map_or_else(
+                        let sent = request.into_body().collect().await.map_or_else(
                             |_| String::new(),
                             |body| String::from_utf8_lossy(&body.to_bytes()).into_owned(),
                         );
                         seen.lock()
                             .expect("log")
-                            .push(format!("{method} {path} {body}"));
+                            .push(format!("{method} {path} {sent}"));
                         let mut answers = answers.lock().expect("answers");
                         let (status, body) = answers
                             .iter()
@@ -1069,6 +1071,11 @@ mod github_run_forge_tests {
                                 "connection reset by peer".into(),
                             );
                         }
+                        let body = if body.is_null() {
+                            echo(&posted, &method, &path, &sent)
+                        } else {
+                            body
+                        };
                         Ok(http::Response::builder()
                             .status(status)
                             .header("content-type", "application/json")
@@ -1458,24 +1465,49 @@ mod github_run_forge_tests {
     /// Comment rows in GitHub's REST shape whose bodies hold `bytes` bytes
     /// each, ids from `first`.
     fn sized_comments(first: u64, count: u64, bytes: usize) -> Value {
+        Value::Array(
+            (first..first + count)
+                .map(|id| comment_answer(id, "5", &format!("c{id}{}", "x".repeat(bytes))))
+                .collect(),
+        )
+    }
+
+    /// Comment `id` on `o/r#<issue>`, as GitHub answers it.
+    fn comment_answer(id: u64, issue: &str, body: &str) -> Value {
         let user =
             serde_json::from_str::<Value>(include_str!("../../../fixtures/github_issue.json"))
                 .expect("issue fixture")["user"]
                 .clone();
-        Value::Array(
-            (first..first + count)
-                .map(|id| {
-                    json!({
-                        "id": id, "node_id": format!("C_{id}"),
-                        "url": format!("https://api.github.com/repos/o/r/issues/comments/{id}"),
-                        "html_url": format!("https://github.com/o/r/issues/5#issuecomment-{id}"),
-                        "body": format!("c{id}{}", "x".repeat(bytes)),
-                        "user": user, "author_association": "MEMBER",
-                        "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z",
-                    })
-                })
-                .collect(),
-        )
+        json!({
+            "id": id, "node_id": format!("C_{id}"),
+            "url": format!("https://api.github.com/repos/o/r/issues/comments/{id}"),
+            "html_url": format!("https://github.com/o/r/issues/{issue}#issuecomment-{id}"),
+            "body": body,
+            "user": user, "author_association": "MEMBER",
+            "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z",
+        })
+    }
+
+    /// A comment answer for a `null` scripted one: a POST to
+    /// `.../issues/<n>/comments` posts a comment of the body `sent`, and a GET
+    /// lists those posted so far, so a comment's read-back finds it.
+    fn echo(posted: &std::sync::Mutex<Vec<Value>>, method: &str, path: &str, sent: &str) -> Value {
+        let mut posted = posted.lock().expect("posted");
+        if method == "GET" {
+            return Value::Array(posted.clone());
+        }
+        let issue = path
+            .trim_end_matches("/comments")
+            .rsplit('/')
+            .next()
+            .unwrap_or("0");
+        let body = serde_json::from_str::<Value>(sent)
+            .ok()
+            .and_then(|sent| sent.get("body").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        let comment = comment_answer(posted.len() as u64 + 1, issue, &body);
+        posted.push(comment.clone());
+        comment
     }
 
     /// Bytes in one comment body: 100 such comments pass the 2 MiB response
@@ -2415,6 +2447,169 @@ mod github_run_forge_tests {
             line,
             "lift protection on main: 1 approving review(s), last push approval"
         );
+    }
+
+    #[test]
+    fn a_lift_is_one_admin_merge_at_the_agreed_head_between_two_notes() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(admin_merge_sends());
+    }
+
+    /// The answers of one lift of `o/r#7` on a `main` owing one review: the
+    /// repository's id, the PR read before and after its requirement, the
+    /// requirement's reads, two notes with their read-backs, and the merge.
+    fn lift_answers() -> Vec<(&'static str, &'static str, u16, Value)> {
+        let mut answers = approval_pull("main");
+        answers.extend([
+            (
+                "GET",
+                "/repos/o/r",
+                200,
+                json!({"id": 99, "full_name": "o/r"}),
+            ),
+            no_keep("/repos/o/r/git/trees/main"),
+            (
+                "GET",
+                "/repos/o/r/branches/main/protection",
+                200,
+                json!({
+                    "enforce_admins": {"enabled": false},
+                    "required_pull_request_reviews": {"required_approving_review_count": 1}
+                }),
+            ),
+            ("GET", "/repos/o/r/rules/branches/main", 200, json!([])),
+            ("POST", "/repos/o/r/issues/7/comments", 201, Value::Null),
+            ("GET", "/repos/o/r/issues/7/comments", 200, Value::Null),
+            (
+                "PUT",
+                "/repos/o/r/pulls/7/merge",
+                200,
+                json!({"sha": "m1", "merged": true, "message": "Pull Request successfully merged"}),
+            ),
+            ("POST", "/repos/o/r/issues/7/comments", 201, Value::Null),
+            ("GET", "/repos/o/r/issues/7/comments", 200, Value::Null),
+        ]);
+        // The PR is read before and after its requirement.
+        let pull = answers[0].clone();
+        let graphql = answers[1].clone();
+        let compare = answers
+            .iter()
+            .find(|answer| answer.1.contains("/compare/"))
+            .cloned()
+            .expect("compare");
+        for _ in 0..4 {
+            answers.push(pull.clone());
+            answers.push(graphql.clone());
+            answers.push(compare.clone());
+        }
+        answers
+    }
+
+    /// One lift of `o/r#7` at [`APPROVAL_HEAD`] against `answers`, its
+    /// state in `state`: the report and the calls sent.
+    async fn lift_o_r_7(
+        answers: Vec<(&'static str, &'static str, u16, Value)>,
+        state: &std::path::Path,
+    ) -> (LiftReport, Vec<String>) {
+        use larch_core::implement_epic::{
+            forge::{Authorization, LiftKind, LiftMerge, StillAuthorized},
+            lift::LiftSettings,
+        };
+        let cancellation = crate::runtime::Cancellation::new();
+        let (service, log) = scripted(answers);
+        let mut forge = GitHubRunForge::new(&service, &cancellation);
+        forge.read_poll = Duration::ZERO;
+        let settings = LiftSettings {
+            state_dir: state.to_owned(),
+            lifts: 3,
+        };
+        let authorization = Authorization {
+            kind: LiftKind::Answer,
+            reference: "q3".to_owned(),
+            words: "lift it".to_owned(),
+        };
+        let still: &StillAuthorized<'_> = &|| Box::pin(std::future::ready(Ok(())));
+        let merge = LiftMerge {
+            methods: vec![MergeMethod::Squash],
+            squash: None,
+        };
+        let report = forge
+            .merge_lifting_approval(LiftRequest {
+                change: "o/r#7",
+                head: APPROVAL_HEAD,
+                authorization: &authorization,
+                still_authorized: still,
+                merge: &merge,
+                settings: &settings,
+            })
+            .await
+            .expect("lift");
+        let log = log.lock().expect("log").clone();
+        (report, log)
+    }
+
+    /// #9199: the lift's reads, then the first note, the merge with the
+    /// agreed head as `sha`, and the second note; no setting is written.
+    async fn admin_merge_sends() {
+        let state = tempfile::tempdir().expect("state"); // lint-tempfile-dir: ok a disposable lift state directory
+        let (report, log) = lift_o_r_7(lift_answers(), state.path()).await;
+        assert_eq!(
+            report.lines,
+            ["bypassed\tprotection on main: 1 approving review(s)\tu"]
+        );
+        // The requirement's GraphQL calls are reads: none is a mutation.
+        let graphql: Vec<&String> = log
+            .iter()
+            .filter(|line| line.starts_with("POST /graphql "))
+            .collect();
+        assert!(!graphql.is_empty(), "{log:#?}");
+        assert!(
+            graphql.iter().all(|line| !line.contains("mutation")),
+            "{graphql:#?}"
+        );
+        let writes: Vec<&String> = log
+            .iter()
+            .filter(|line| !line.starts_with("GET ") && !line.starts_with("POST /graphql "))
+            .collect();
+        assert_eq!(writes.len(), 3, "{writes:#?}");
+        assert!(writes[0].starts_with("POST /repos/o/r/issues/7/comments "));
+        assert!(writes[0].contains(&format!(
+            "<!-- larch:approval-lift answer q3 o/r#7 {APPROVAL_HEAD} -->"
+        )));
+        let sent: Value = serde_json::from_str(
+            writes[1]
+                .strip_prefix("PUT /repos/o/r/pulls/7/merge ")
+                .expect("the merge"),
+        )
+        .expect("merge body");
+        assert_eq!(
+            sent,
+            json!({"sha": APPROVAL_HEAD, "merge_method": "squash"})
+        );
+        assert!(writes[2].starts_with("POST /repos/o/r/issues/7/comments "));
+        assert!(writes[2].contains("merged it as `m1`"), "{}", writes[2]);
+        assert!(state.path().join("github.com_99_7.lifts").exists());
+        assert!(!state.path().join("github.com_99.lock").exists());
+    }
+
+    /// #9199: a repository read that fails before anything is sent is
+    /// `lifted none`, never an error, and sends nothing.
+    #[test]
+    fn a_failed_repository_read_lifts_nothing() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(async {
+                let state = tempfile::tempdir().expect("state"); // lint-tempfile-dir: ok a disposable lift state directory
+                let answers = vec![("GET", "/repos/o/r", 502, json!({}))];
+                let (report, log) = lift_o_r_7(answers, state.path()).await;
+                assert_eq!(report.lines.len(), 1);
+                assert!(
+                    report.lines[0].starts_with("lifted none\ta read failed: "),
+                    "{report:?}"
+                );
+                assert!(log.iter().all(|line| line.starts_with("GET ")), "{log:#?}");
+            });
     }
 
     #[test]

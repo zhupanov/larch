@@ -149,6 +149,15 @@ pub fn make(
             if handback.decided_alone > row.decided_alone.unwrap_or(0) {
                 row.decided_alone = Some(handback.decided_alone);
             }
+            // A lift that bypassed the review rules says so in the note
+            // (#9199).
+            for added in handback
+                .approvals
+                .iter()
+                .filter_map(|line| super::super::lift::bypassed_note(line))
+            {
+                row.note = super::super::lift::with_note(&row.note, &added);
+            }
             copy.validate()?;
             *table = copy;
             return Ok(true);

@@ -3,6 +3,7 @@
 
 mod add_guard;
 mod answers_check;
+mod approvals_lift;
 mod approvals_read;
 mod caps;
 mod checks;

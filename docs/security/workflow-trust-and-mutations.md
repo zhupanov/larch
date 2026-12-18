@@ -1168,6 +1168,15 @@ command follows the normal queue path, then resolves and tags GitHub's recorded
 post-merge commit. It does not request an admin merge, a queue bypass, or a
 repository or ruleset change.
 
+Under protocol 2, `/implement-epic` may merge a GitHub PR that owes only an
+approval with one admin merge at the agreed head (#9199). It first reads the
+PR and its base branch's requirement again, and refuses a required merge queue
+or a token without the bypass right. Under the project's approvals lock it
+caps lifts at `APPROVALS_LIFTS` per PR (3 by default) and asks the caller's
+authorization once more. It sends the agreed head as the merge's expected
+`sha` and changes no repository, protection, or ruleset setting. Its PR notes
+name only the authorization's kind and reference, never the operator's words.
+
 The active Rust `ship pr` path reads repository state through `gix`,
 executes fetch, rebase, and push only through the closed Git CLI adapter, and
 pushes with an exact observed remote-tip lease. Its GitHub owner reconciles an

@@ -40,9 +40,9 @@ use larch_core::{
         forge::{
             AccessTier, Account, ApprovalTarget, Approvals, Branch, ChangeRequest, ChangeSize,
             ChangeState, Closer, Comment, Commit, DefaultCi, EpicView, Failure, FailureKind,
-            ForgeKind, Gate, Issue, MergeResult, Mergeability, Pipeline, RebaseResult, RebaseWait,
-            RepoSettings, Requirement, Resolution, Review, ReviewKind, SourceClone, SquashPolicy,
-            StartResult, UpdateResult, cached_account,
+            ForgeKind, Gate, Issue, LiftReport, LiftRequest, MergeResult, Mergeability, Pipeline,
+            RebaseResult, RebaseWait, RepoSettings, Requirement, Resolution, Review, ReviewKind,
+            SourceClone, SquashPolicy, StartResult, UpdateResult, cached_account,
         },
         identity::{CompareFile, Comparison, Patch, base64_content},
         landing::{Change, parse_patch},
@@ -2326,6 +2326,18 @@ impl GitLabRunForge<'_> {
         target: ApprovalTarget<'_>,
     ) -> Result<Requirement, Failure> {
         self.requirement(target).await
+    }
+
+    /// GitLab's lift of its approval settings (#9198) is not in this
+    /// version: every lift lifts nothing, and the MR waits for a person.
+    #[allow(clippy::unused_self)] // `impl_run_forge!` calls it on `self`
+    fn merge_lifting_approval(
+        &self,
+        _request: LiftRequest<'_>,
+    ) -> std::future::Ready<Result<LiftReport, Failure>> {
+        std::future::ready(Ok(LiftReport::none(
+            "GitLab's approval lift is not in this larch version",
+        )))
     }
 
     /// Whether an approval is still owed: the merge request's
