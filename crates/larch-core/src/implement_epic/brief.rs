@@ -1174,7 +1174,7 @@ fn clauses(text: &str) -> Vec<String> {
 /// condition (`if`, `when`, `unless`, `once`) cut again after its first `,`
 /// that a space follows, so the `no` of "if no hand-back arrives, stop it"
 /// does not excuse the order after the comma (#9208). Any other comma keeps
-/// its clause whole, so "never stop the owner, even with TaskStop" stays
+/// its clause whole, so "never stop the owner, even with `TaskStop`" stays
 /// one phrase with its `never`.
 fn phrases(text: &str) -> Vec<String> {
     let mut out = Vec::new();
