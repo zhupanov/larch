@@ -141,13 +141,14 @@ fn flag(row: &Value, key: &str) -> bool {
 }
 
 /// An MR row as the lift reads it; `None` when its state or a field it
-/// needs is missing.
+/// needs is missing. GitLab's `locked`, a merge under way that may still
+/// fail back to `opened`, is no state either: it reads as unresolved.
 #[must_use]
 pub fn auto_merge_row(row: &Value) -> Option<AutoMerge> {
     let state = match row.get("state")?.as_str()? {
         "opened" => ChangeState::Open,
         "merged" => ChangeState::Merged,
-        "closed" | "locked" => ChangeState::Closed,
+        "closed" => ChangeState::Closed,
         _ => return None,
     };
     Some(AutoMerge {
@@ -531,6 +532,13 @@ mod tests {
         );
         assert!(mr.squash && !mr.should_remove_source_branch && mr.force_remove_source_branch);
         assert_eq!(auto_merge_row(&json!({"iid": 13, "state": "?"})), None);
+    }
+
+    #[test]
+    fn a_locked_mr_shows_no_state() {
+        let row = json!({"iid": 13, "state": "locked", "target_branch": "main",
+            "sha": "abc", "merge_when_pipeline_succeeds": false});
+        assert_eq!(auto_merge_row(&row), None);
     }
 
     #[test]
