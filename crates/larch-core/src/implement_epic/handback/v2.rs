@@ -16,7 +16,7 @@ use super::{OwnerHandback, Verdict, check_landing, refs, split_keys, step_verdic
 /// the step, so `disputed` is not one of them.
 pub const ESCALATION_KINDS: [&str; 3] = ["question", "infra", "stuck"];
 
-const SINGLE_KEYS: [&str; 19] = [
+pub(crate) const SINGLE_KEYS: [&str; 19] = [
     "step",
     "verdict",
     "mr",
@@ -38,7 +38,7 @@ const SINGLE_KEYS: [&str; 19] = [
     "left",
 ];
 
-const REPEATED_KEYS: [&str; 3] = ["approvals", "escalate", "found"];
+pub(crate) const REPEATED_KEYS: [&str; 3] = ["approvals", "escalate", "found"];
 
 const DISPUTED: &str =
     "a review item is never escalated: the step's panel decides it, then its owner";
