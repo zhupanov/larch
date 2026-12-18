@@ -2116,6 +2116,66 @@ fi
         }
     }
 
+    /// #9400: a first Cursor call whose ask fails in the chat it just made
+    /// is a failed call with its exit status, and marks nothing lost; a
+    /// resumed chat that fails the same way is a lost session.
+    #[test]
+    fn a_failed_first_cursor_call_is_failed_and_a_resumed_one_is_lost() {
+        for kind in KINDS {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let path = setup.bin.join("cursor");
+            fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\nexit 1\n"
+                ),
+            )
+            .expect("failing cursor");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            let mut args = ReviewCliArgs {
+                cli: Some("cursor".to_owned()),
+                ..setup.args(&clone, "review", "1")
+            };
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert_eq!(last(&outcome), "failed exit 1", "{:?}", outcome.lines);
+            assert!(!setup.dir().join(".session-cursor.lost").exists());
+            assert!(!setup.dir().join("session-cursor.md").exists());
+
+            setup.fake_cursor(&format!(
+                "{}\nresult: none\nblocking: 0   not blocking: 0",
+                setup.heads_line()
+            ));
+            args.attempt = Some("2".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(
+                last(&outcome),
+                "wrote findings-1-cursor.md",
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(read(&setup.dir(), "session-cursor.md"), format!("{CHAT}\n"));
+
+            fs::write(&path, "#!/bin/sh\nexit 1\n").expect("lost cursor");
+            args.round = Some("2".to_owned());
+            args.attempt = Some("1".to_owned());
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+            assert!(
+                last(&outcome).contains(&format!(
+                    "session-lost (cursor): session-cursor.md {CHAT} is lost"
+                )),
+                "{:?}",
+                outcome.lines
+            );
+            assert_eq!(
+                read(&setup.dir(), ".session-cursor.lost"),
+                format!("{CHAT}\n")
+            );
+        }
+    }
+
     /// #9181 acceptance 3: of two first calls ending together in two
     /// clones, one session is kept; the other call keeps the winner's
     /// answer, or fails on its session with nothing written.
