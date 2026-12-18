@@ -3,6 +3,7 @@
 //! run takes.
 use super::{
     admission::admission,
+    drained::drained,
     harness::{Harness, plugin_root},
     plan_to_done::{plan_to_done, two_repositories},
     review_calls::review_calls,
@@ -19,6 +20,7 @@ const SCENARIOS: &[Scenario] = &[
     ("review calls", review_calls),
     ("plan to done", plan_to_done),
     ("two repositories", two_repositories),
+    ("drained", drained),
 ];
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a
@@ -29,8 +31,6 @@ const NOT_YET_CALLED: &[&str] = &[
     "add",
     "await-file",
     "chore",
-    "context",
-    "continuation",
     "decide",
     "draft",
     "fixer-check",

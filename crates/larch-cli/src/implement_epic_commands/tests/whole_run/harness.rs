@@ -100,7 +100,7 @@ pub struct Harness {
     pub panel: FakePanel,
     /// `LARCH_IMPLEMENT_EPIC_PROTOCOL` for new loops; `None` is unset.
     pub protocol: Option<&'static str>,
-    transcript: PathBuf,
+    pub transcript: PathBuf,
     verbs: RefCell<Vec<String>>,
     agents: RefCell<Vec<AgentCall>>,
 }
