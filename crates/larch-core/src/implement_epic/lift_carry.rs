@@ -89,14 +89,44 @@ pub struct Decision {
 
 /// The pairs of a range-diff output that are not `=`, each as its pair
 /// line: a changed (`!`), dropped (`<`) or added (`>`) commit.
+///
+/// A pair line is told by its shape, `<n|->:  <hex|dashes> <marker> <n|->:`,
+/// not by its first column: `git range-diff` right-aligns the pair numbers,
+/// so with 9 or more commits on a side every pair line starts with a space.
+/// Only a leading run shorter than the 4-space indent of the diff body is
+/// trimmed.
 #[must_use]
 pub fn unequal_pairs(output: &str) -> Vec<String> {
     output
         .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with(' '))
-        .filter(|line| line.split_whitespace().nth(2) != Some("="))
+        .filter(|line| pair_marker(line).is_some_and(|marker| marker != "="))
         .map(str::to_owned)
         .collect()
+}
+
+/// A range-diff pair line's marker (`=`, `!`, `<` or `>`); `None` for any
+/// other line.
+fn pair_marker(line: &str) -> Option<&str> {
+    let rest = line.trim_start_matches(' ');
+    if line.len() - rest.len() >= 4 {
+        return None;
+    }
+    let numbered = |token: &str| {
+        token.strip_suffix(':').is_some_and(|number| {
+            number == "-" || (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    let mut tokens = rest.split_whitespace();
+    let (left, commit, marker, right) = (
+        tokens.next()?,
+        tokens.next()?,
+        tokens.next()?,
+        tokens.next()?,
+    );
+    let commit_shaped = !commit.is_empty()
+        && (commit.bytes().all(|b| b.is_ascii_hexdigit()) || commit.bytes().all(|b| b == b'-'));
+    (numbered(left) && commit_shaped && numbered(right) && matches!(marker, "=" | "!" | "<" | ">"))
+        .then_some(marker)
 }
 
 /// Rule 4 over the step's round files; `None` when it holds, else why not.
@@ -237,6 +267,25 @@ mod tests {
         assert_eq!(
             unequal_pairs("1:  aaaaaaa = 1:  aaaaaaa one\n"),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn padded_pair_lines_are_read_by_their_shape() {
+        let output = concat!(
+            " 1:  562024d =  1:  562024d c1\n",
+            " 2:  1234abc !  2:  4321cba c2\n",
+            "    @@ Metadata\n",
+            "     1:  aaaaaaa >  2:  bbbbbbb a body line shaped like a pair\n",
+            " 9:  9999999 =  9:  9999999 c9\n",
+            " -:  ------- > 10:  210676d extra\n",
+        );
+        assert_eq!(
+            unequal_pairs(output),
+            [
+                " 2:  1234abc !  2:  4321cba c2",
+                " -:  ------- > 10:  210676d extra"
+            ]
         );
     }
 

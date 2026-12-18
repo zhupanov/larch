@@ -256,6 +256,36 @@ mod lift_carry_tests {
         assert!(record(&world.run.dir).starts_with(&printed[0]));
     }
 
+    /// Rule 1 with 9 or more PR commits, where `git range-diff` pads every
+    /// pair line: a commit added on top of a clean merge of the target does
+    /// not carry, even with a clean check after agreement at the new head.
+    #[test]
+    fn an_added_commit_does_not_carry_past_nine_pr_commits() {
+        for kind in KINDS {
+            let world = World::new(kind, names(kind).epic);
+            let mut repos = repos();
+            for i in 2..=9 {
+                commit(
+                    &repos.work,
+                    &[(&format!("h{i}"), LINES)],
+                    &format!("pr {i}"),
+                );
+            }
+            repos.from = git(&repos.work, &["rev-parse", "HEAD"]);
+            merge_main(&repos.work);
+            let to = commit(&repos.work, &[("h10", LINES)], "extra");
+            let pr = serve(&world, kind, &repos, &to);
+            after_check(&world.run.dir, &to, false, false);
+            let printed = carry(&world.run.dir, &pr, &repos.from, &to);
+            assert!(
+                printed[0].contains(": not carried: the PR's own commits changed"),
+                "{printed:?}"
+            );
+            let written = record(&world.run.dir);
+            assert!(written.contains(" > 10:  "), "{written}");
+        }
+    }
+
     /// A conflict on `f` resolved with both lines: its resolution changes
     /// the agreed change, so only the check after agreement can carry it.
     fn conflicted(kind: ForgeKind) -> (World, Repos, String, String) {
