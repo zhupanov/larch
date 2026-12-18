@@ -33,7 +33,8 @@ fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
 }
 
-/// A grant ledger (`grants.tsv` or `granted.tsv`): empty when missing.
+/// A loop file that writes build on (`grants.tsv`, `granted.tsv`,
+/// `answers.md`): empty when missing.
 ///
 /// # Errors
 /// Names the file when it is there but can't be read.
@@ -78,13 +79,15 @@ fn under_way(dir: &Path) -> Result<String, String> {
     Ok(id)
 }
 
-/// Append `entry` to the loop's `answers.md`; on failure put `grants.tsv`
-/// back to `before`.
+/// Append `entry` to the loop's `answers.md`; when it can't be read or
+/// written, put `grants.tsv` back to `before`.
 fn add_answer(dir: &Path, entry: &str, before: &str) -> Result<(), String> {
-    let answers = read(dir, "answers.md");
-    write_atomic(&dir.join("answers.md"), &format!("{answers}{entry}")).inspect_err(|_| {
-        let _ = write_atomic(&dir.join(GRANTS), before);
-    })
+    let path = dir.join("answers.md");
+    read_ledger(&path)
+        .and_then(|answers| write_atomic(&path, &format!("{answers}{entry}")))
+        .inspect_err(|_| {
+            let _ = write_atomic(&dir.join(GRANTS), before);
+        })
 }
 
 pub fn grant(args: &LoopGrantArgs) -> Verb {

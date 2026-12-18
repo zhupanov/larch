@@ -314,6 +314,14 @@ mod grants_tests {
             let error = end_all(&looped.dir(), "wait", &Pace::fake(0)).expect_err("loop-hold");
             assert!(error.contains("nothing ended"), "{error}");
             assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8);
+            // Between sessions, an unreadable answers.md puts grants.tsv back.
+            let (looped, run) = running(kind);
+            end_session(&looped, 1, "next", &run);
+            let answers = looped.dir().join("answers.md");
+            fs::write(&answers, NOT_UTF8).expect("answers");
+            assert!(grant(&looped, app(kind), "lift app").is_err());
+            assert_eq!(fs::read(&answers).expect("kept"), NOT_UTF8);
+            assert_eq!(grants(&looped).len(), 0);
         }
     }
 
