@@ -766,6 +766,20 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .merge_commit
             .clone()
             .expect("merged");
+        // The landing merged: the step's clones go before the hand-back.
+        let clones = owner
+            .world
+            .run
+            .step_dir("s1")
+            .expect("step dir")
+            .join("clones");
+        assert!(fs::read_dir(&clones).expect("clones").next().is_some());
+        let cleaned = owner.s1("clean", &["--prs", &owner.pr]);
+        assert_eq!(
+            last(&cleaned).split(' ').take(2).collect::<Vec<_>>(),
+            ["freed", "s1"],
+            "{cleaned:?}"
+        );
         let approvals: Vec<String> = landed
             .iter()
             .filter(|line| line.starts_with("approvals"))

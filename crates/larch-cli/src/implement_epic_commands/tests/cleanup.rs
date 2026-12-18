@@ -3,7 +3,7 @@
 mod cleanup_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names};
     use crate::implement_epic_commands::{
-        BriefArgs, Run, StepOnlyArgs,
+        BriefArgs, CleanArgs, Run, StepOnlyArgs,
         checkpoint::checkpoint,
         cleaning::{self, clean_step},
         clone::claim,
@@ -67,10 +67,11 @@ mod cleanup_tests {
         clone
     }
 
-    fn args(world: &World) -> StepOnlyArgs {
-        StepOnlyArgs {
+    fn args(world: &World) -> CleanArgs {
+        CleanArgs {
             run: world.run.dir.clone(),
             step: "s1".to_owned(),
+            prs: Vec::new(),
         }
     }
 
@@ -97,7 +98,10 @@ mod cleanup_tests {
                 "step: s1\nverdict: merged\nmr: {pr}\nhead: abcdef1\nmerged: 0123abc\nlanding: merged s1\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n"
             );
             fs::write(dir.join("handback.md"), handback).expect("handback");
-            let recorded = lines(steps::record(&args(&world)));
+            let recorded = lines(steps::record(&StepOnlyArgs {
+                run: world.run.dir.clone(),
+                step: "s1".to_owned(),
+            }));
             assert_eq!(recorded.last().map(String::as_str), Some("next merged"));
             let cleaned = lines(cleaning::clean(&args(&world)));
             assert!(
@@ -236,9 +240,10 @@ mod cleanup_tests {
             "mine"
         );
         assert!(dir.join("notes").is_dir());
-        let bad = StepOnlyArgs {
+        let bad = CleanArgs {
             run: world.run.dir.clone(),
             step: "../s1".to_owned(),
+            prs: Vec::new(),
         };
         assert!(cleaning::clean(&bad).is_err());
     }

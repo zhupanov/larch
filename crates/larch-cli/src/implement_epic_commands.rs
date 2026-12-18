@@ -212,7 +212,7 @@ pub enum ImplementEpicCommand {
     #[command(name = "land-record")]
     LandRecord(LandRecordArgs),
     /// Delete a merged step's clones and their build output.
-    Clean(StepOnlyArgs),
+    Clean(CleanArgs),
     /// Wait for the default branch's CI on a merge commit (section 9.4).
     #[command(name = "post-merge")]
     PostMerge(PostMergeArgs),
@@ -475,6 +475,18 @@ pub struct StepOnlyArgs {
     run: PathBuf,
     #[arg(long)]
     step: String,
+}
+
+#[derive(Args)]
+pub struct CleanArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// Protocol 2: PRs of the step the state does not list yet,
+    /// comma-separated, read while the state lists none.
+    #[arg(long, value_delimiter = ',')]
+    prs: Vec<String>,
 }
 
 /// The `approvals` verbs.
