@@ -149,7 +149,7 @@ fn worker(owner: &Owner, role: &str, sets: &[String]) {
 /// Version 58's loop driver and session `n`'s start: `loop-start`'s eight
 /// lines from the version-58 loop directory `old`, the Agent call and
 /// `start-run` as version 58's brief calls it. What both printed.
-fn start_v58(harness: &Harness, old: &Path, n: u32) -> (Vec<String>, Vec<String>) {
+pub fn start_v58(harness: &Harness, old: &Path, n: u32) -> (Vec<String>, Vec<String>) {
     let printed = harness.loop_start(None).expect("loop-start");
     assert_eq!(printed.len(), 8, "{printed:?}");
     assert_eq!(printed[0], format!("loop {}", old.display()));

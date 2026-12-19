@@ -9,49 +9,31 @@
 //! loop beside the old directory: it records that hand-back, migrates, and
 //! runs a first protocol-2 session.
 use super::{
-    harness::{Harness, input},
-    migrated::live_loaded,
-    play::Session,
+    harness::Harness, migrated::live_loaded, play::Session, protocol_one::start_v58,
     scenario_a::Acts,
 };
 use crate::implement_epic_commands::{looping::loop_dir, migrating::set_test_histories};
-use larch_core::implement_epic::forge::ForgeKind;
+use larch_core::implement_epic::{blocks, forge::ForgeKind};
 use std::{collections::BTreeMap, fs, path::Path};
 
 /// The owner's hand-back the last version-58 session leaves unrecorded.
 const B102: &str = "step: b102\nverdict: escalate\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 1\nother: 0\ncapped: 0\nescalate: disputed findings-1.md 1\nfound: none\n";
 
-/// One version-58 session `n`: `loop-start`'s eight lines, `start-run` as
-/// version 58's brief calls it, and `next`, none of it protocol-2 output.
-/// The run directory.
-fn v58_session(harness: &Harness, n: u32) -> String {
+/// One version-58 session `n`, started as version 58's loop driver and
+/// session brief start it (`loop-start`'s eight lines, the Agent call
+/// `session <n>`, its transcript and `start-run`), then its first `next`.
+/// The session and every line printed.
+fn v58_session(harness: &Harness, n: u32) -> (Session<'_>, Vec<String>) {
     let old = loop_dir(&harness.scratch(), harness.epic);
-    let printed = harness.loop_start(None).expect("loop-start");
-    assert_eq!(printed.len(), 8, "{printed:?}");
-    assert_eq!(printed[0], format!("loop {}", old.display()));
-    assert_eq!(printed[1], format!("session {n}"));
-    // Version 58's session brief gives `start-run` its scratch.
-    let brief = fs::read_to_string(old.join(format!("session-{n}-brief.md"))).expect("brief");
-    let scratch = input(&brief, "Scratch");
-    let session = n.to_string();
-    let started = harness.ok(&[
-        "start-run",
-        "--scratch",
-        &scratch,
-        "--epic",
-        harness.epic,
-        "--session",
-        &session,
-    ]);
+    let (mut printed, started) = start_v58(harness, &old, n);
     let run = started[0]
         .strip_prefix("run ")
         .expect("run line")
         .to_owned();
-    let next = harness.ok(&["next", "--run", &run]);
-    for line in printed.iter().chain(&started).chain(&next) {
-        assert!(!line.starts_with("protocol"), "{line}");
-    }
-    run
+    printed.extend(started);
+    let session = Session { harness, run };
+    printed.extend(session.next());
+    (session, printed)
 }
 
 /// Session `n`'s hand-back in the version-58 loop directory, and
@@ -73,23 +55,39 @@ pub fn across_the_switch(kind: ForgeKind) -> Harness {
     let mut harness = Harness::new(kind);
     harness.protocol = None;
     live_loaded(&harness, kind);
+    let (session, mut printed) = v58_session(&harness, 1);
+    printed.extend(session.checkpoint());
+    let ended = v58_end(&harness, 1, &session.run, "next");
+    drop(session);
+    assert_eq!(ended, ["start epic"]);
+    printed.extend(ended);
+    // The installed larch is refreshed here: the loop directory pins
+    // protocol 1, so the second session runs as version 58's. It starts
+    // b102's owner, as `next` says, with protocol 1's `brief`, `step start`
+    // and checkpoint, and leaves the owner's hand-back unrecorded.
+    let (session, more) = v58_session(&harness, 2);
+    assert!(more.contains(&"start b102 issue".to_owned()), "{more:?}");
+    printed.extend(more);
+    session.start_owner("b102");
+    let dir = session.step_dir("b102");
+    fs::create_dir_all(&dir).expect("b102");
+    fs::write(dir.join("handback.md"), B102).expect("hand-back");
+    printed.extend(session.checkpoint());
+    let ended = v58_end(&harness, 2, &session.run, "blocked");
+    drop(session);
+    assert_eq!(ended[0], "stop blocked the operator's message", "{ended:?}");
+    printed.extend(ended);
+    for line in &printed {
+        assert!(!line.starts_with("protocol"), "{line}");
+    }
     let body = harness.world.forge.state().issues[harness.epic]
         .body
         .clone();
-    let run = v58_session(&harness, 1);
-    let ended = v58_end(&harness, 1, &run, "next");
-    assert_eq!(ended, ["start epic"]);
-    // The installed larch is refreshed here: the loop directory pins
-    // protocol 1, so the second session runs as version 58's.
-    let run = v58_session(&harness, 2);
-    let dir = Path::new(&run).join("steps/b102");
-    fs::create_dir_all(&dir).expect("b102");
-    fs::write(dir.join("handback.md"), B102).expect("hand-back");
-    let ended = v58_end(&harness, 2, &run, "blocked");
-    assert_eq!(ended[0], "stop blocked the operator's message", "{ended:?}");
+    let read = blocks::read_state(&body, 1)
+        .expect("protocol-1 records")
+        .expect("state");
     assert_eq!(
-        harness.world.forge.state().issues[harness.epic].body,
-        body,
+        read.protocol, 1,
         "the protocol-1 sessions leave the epic unmigrated"
     );
     // A fresh `/implement-epic` under protocol 2: a new loop.
