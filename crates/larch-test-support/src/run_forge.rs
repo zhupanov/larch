@@ -923,7 +923,8 @@ impl FakeRunForge {
                     || item.squash_on_merge.or(item.squash).unwrap_or(false)
             }
         };
-        let commit = format!("{:07x}", 0x0a00_0000 + state.calls.len());
+        // A full commit id, as a real forge reports a merge.
+        let commit = format!("{:040x}", 0x0a00_0000 + state.calls.len());
         let item = state
             .changes
             .get_mut(change)

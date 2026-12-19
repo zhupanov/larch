@@ -5,7 +5,7 @@
 //! body lists it and deleted only after a body that no longer lists it is
 //! confirmed. Protocol 1 keeps version 58's cap.
 #[cfg(test)]
-mod overflow_parts_tests {
+pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
     use super::super::{Names, Pace, World, block_on, lines, names};
     use crate::audit_implement_epic_commands::{CollectArgs, collect};
     use crate::implement_epic_commands::{
@@ -258,7 +258,7 @@ mod overflow_parts_tests {
 
     /// The epic body as `/epic` leaves it: the text, then its record of 100
     /// filed leaves and 150 edges.
-    fn epic_record(text: &str, n: &Names) -> String {
+    pub(in crate::implement_epic_commands::tests) fn epic_record(text: &str, n: &Names) -> String {
         let identity = |index: usize| hash(&format!("leaf {index}"));
         let leaves = (1..=100)
             .map(|index| ExpectedLeaf {
@@ -305,7 +305,7 @@ mod overflow_parts_tests {
 
     /// 100 open steps under review, each with two PRs, two 40-character
     /// heads and a 200-character note, blocked as [`edges`] says.
-    fn worst_table(n: &Names) -> StateTable {
+    pub(in crate::implement_epic_commands::tests) fn worst_table(n: &Names) -> StateTable {
         let mut table = table(n, 100, 196);
         for (index, step) in table.steps.iter_mut().enumerate() {
             let number = index + 1;
