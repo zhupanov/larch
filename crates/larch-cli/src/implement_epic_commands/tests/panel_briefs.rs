@@ -344,21 +344,22 @@ mod panel_brief_tests {
         }
     }
 
-    // Acceptance 6: protocol 1 refuses protocol 2's flags. Version 58's
-    // reviewer and checker briefs went with protocol 1 (#9212).
+    // Acceptance 6: protocol 1's briefs went with it (#9212): a run pinned
+    // to 1 is refused any brief, protocol 2's flags or not.
     #[test]
-    fn protocol_one_refuses_protocol_twos_flags() {
+    fn protocol_one_refuses_every_brief() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let world = world(kind, 1, "commits kept");
-            let refused = brief(&world, &Call::new("review", "v2/review.md", Some("codex")))
-                .expect_err("p1 reviewer");
-            assert_eq!(
-                refused,
-                "brief --reviewer is protocol 2's, for --role review, discuss or check"
-            );
-            let refused = brief(&world, &Call::new("discuss", "v2/discuss.md", None))
-                .expect_err("p1 discuss");
-            assert_eq!(refused, "brief --role discuss is protocol 2's");
+            for call in [
+                Call::new("review", "v2/review.md", Some("codex")),
+                Call::new("discuss", "v2/discuss.md", None),
+            ] {
+                let refused = brief(&world, &call).expect_err("p1 brief");
+                assert!(
+                    refused.starts_with("protocol 1 was removed in larch "),
+                    "{refused}"
+                );
+            }
         }
     }
 }
