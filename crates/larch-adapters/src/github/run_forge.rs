@@ -314,6 +314,22 @@ pub fn child_limit(refusal: Failure, parent: &Value) -> Failure {
     }
 }
 
+/// A refused job rerun, typed as still running when GitHub's 403 says the
+/// workflow run that holds the job is already running.
+#[must_use]
+fn still_running(refusal: Failure) -> Failure {
+    if refusal.kind == FailureKind::Denied
+        && refusal
+            .detail
+            .to_ascii_lowercase()
+            .contains("already running")
+    {
+        Failure::new(FailureKind::StillRunning, refusal.detail)
+    } else {
+        refusal
+    }
+}
+
 /// A refused sub-issue add, typed as another parent when GitHub's refusal
 /// (`body`) says a sub-issue may only have one parent, in its message or in
 /// one of its errors' messages.
@@ -2560,7 +2576,8 @@ impl GitHubRunForge<'_> {
             &format!("/repos/{project}/actions/jobs/{job}/rerun"),
             None,
         )
-        .await?;
+        .await
+        .map_err(still_running)?;
         Ok(self.rerun_job_id(project, job).await.ok().flatten())
     }
 
