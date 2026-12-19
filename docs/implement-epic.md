@@ -21,7 +21,7 @@ Version 58's agents went with protocol 1 ([Epics run by larch 58](#epics-run-by-
 
 An agent is never resumed. Briefs are filled into files by `brief`, and an Agent call's prompt is one line pointing at the file. Level-4 briefs never ask for an agent and say `You have no Agent tool`; a unit test in `crates/larch-core/src/implement_epic/brief.rs` lints the shipped briefs for that and for the required sentences, and protocol 2's reviewer CLIs' briefs for their answer forms ([The reviewers' and fixer's briefs](#the-reviewers-and-fixers-briefs)).
 
-`brief` never drops a given file. `--context-file` (and protocol 2's `--size`) needs a template with `{{context}}`, `{{note_line}}`, or `{{context_line}}`: of the shipped ones, the step owner's, the skill-step agent's, the implementer's, and protocol 2's reviewers' and fixer's. A template without the slot is refused (exit 1) with a message naming the flag, the role, and the missing slot, and no brief is written (#9321).
+`brief` never drops a given file. `--context-file` (and `--size`) needs a template with `{{context}}`, `{{note_line}}`, or `{{context_line}}`: of the shipped ones, the step owner's, the skill-step agent's, and the reviewers' and fixer's. A template without the slot is refused (exit 1) with a message naming the flag, the role, and the missing slot, and no brief is written (#9321).
 
 ## Forge reads
 
@@ -1559,7 +1559,7 @@ Work the operator orders that belongs to no step, such as rewriting issues or a 
 
 ## How protocol 2 is tested
 
-Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_epic_commands/tests/whole_run/` (#9210). Each scenario runs on the fake GitHub forge and on the fake GitLab forge. A scripted harness plays the loop driver, the session agent and each owner as the v2 briefs say. It calls `implement-epic` verbs by their command lines and records each Agent call's description and model, and every description must match the agents' grammar. The harness runs with `LARCH_IMPLEMENT_EPIC_PROTOCOL` unset. No scenario runs protocol 1: rule 8's scenario and scenario 9, a version-58 session that drains, leave a version-58 loop as version 58 left it, with the protocol check off for the steps version 58 ran, then run this larch with the setting unset. Fake `codex`, `cursor` and `claude` programs stand first on the run's `PATH`, with no real one reachable. They list the shipped `reviewers.tsv` pins and report "logged in" unless a scenario logs them out. `loop-start`, `loop-end` and `reviewers` run their own code with that panel's probe. Every wait, poll and watchdog runs on `LARCH_IMPLEMENT_EPIC_<NAME>` values shortened to seconds. `watch` and `await-file` run on a clock only the harness moves, so an owner can go past its deadline with no sleep. Each scenario ends by checking that no build output (`target/` or an `.rlib`) exists outside the step clones. A coverage gate fails when a verb the v2 briefs or `SKILL.md` name is called by no scenario. While scenarios are still being written, the gate lists the verbs they owe, and that list may only shrink. Each scenario runs once per forge in a test process, shared by its own test and the gate. The gate runs every scenario on the fake GitHub forge side by side and fails past 100 seconds, so the suite stays under five minutes on CI. Protocol 2 became the default once every scenario passed (#9211).
+Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_epic_commands/tests/whole_run/` (#9210). Each scenario runs on the fake GitHub forge and on the fake GitLab forge. A scripted harness plays the loop driver, the session agent and each owner as the v2 briefs say. It calls `implement-epic` verbs by their command lines and records each Agent call's description and model, and every description must match the agents' grammar. The harness sets no protocol. No scenario runs protocol 1: rule 8's scenario and scenario 9, a version-58 session that drains, leave a version-58 loop as version 58 left it, with the protocol check off for the steps version 58 ran, then run this larch. Fake `codex`, `cursor` and `claude` programs stand first on the run's `PATH`, with no real one reachable. They list the shipped `reviewers.tsv` pins and report "logged in" unless a scenario logs them out. `loop-start`, `loop-end` and `reviewers` run their own code with that panel's probe. Every wait, poll and watchdog runs on `LARCH_IMPLEMENT_EPIC_<NAME>` values shortened to seconds. `watch` and `await-file` run on a clock only the harness moves, so an owner can go past its deadline with no sleep. Each scenario ends by checking that no build output (`target/` or an `.rlib`) exists outside the step clones. A coverage gate fails when a verb the v2 briefs or `SKILL.md` name is called by no scenario. While scenarios are still being written, the gate lists the verbs they owe, and that list may only shrink. Each scenario runs once per forge in a test process, shared by its own test and the gate. The gate runs every scenario on the fake GitHub forge side by side and fails past 100 seconds, so the suite stays under five minutes on CI. Protocol 2 became the default once every scenario passed (#9211).
 
 ## Commands
 
@@ -1594,16 +1594,7 @@ This part holds sections 3 to 21 of #9096 as version 58 shipped them, with their
 
 ### 3. Agent topology
 
-| Level | Role | Default model | Started by | Lives |
-|---|---|---|---|---|
-| 1 | loop driver | Sonnet | the person | the whole run |
-| 2 | session agent (driver) | Opus | loop driver | one session |
-| 3 | step owner, `<step> own[ n]` | Opus | session agent | one step, until hand-back |
-| 3 | skill-step agent, `<step> skill[ 2]` | Opus | session agent | one skill run |
-| 4 | implementer `<step> implement[ n]` | Opus | owner | one pass |
-| 4 | reviewer `<step> review` | Fable | owner | one review |
-| 4 | fixer `<step> fix <n>` | Opus | owner | one round's fix |
-| 4 | checker `<step> check <n>` | Opus | owner | one round's check |
+The agents, their levels, models and descriptions are the table of [Agents](#agents).
 
 Rules:
 
@@ -1613,7 +1604,7 @@ Rules:
 - **Nesting stops at level 4, and level 4 has no Agent tool** (a measured Claude Code harness limit). So no level-4 brief may tell its agent to start an agent. A lint test enforces this (see §21).
 - **Briefs are passed by file.** A helper fills the brief template into a file, and the Agent call's whole prompt is one line pointing at it. A brief inlined in the call costs its starter the whole text on every later turn.
 - **One writer of state.** Only the session agent writes the state tables. Owners, landings and background jobs write no table; they print outputs that the driver records in one foreground call.
-- **Separation.** An owner implements, reviews and fixes nothing itself, and reads hand-backs and helper output, not diffs. The reviewer and the checker are never the fixer.
+- **The owner writes its code.** A step owner writes the step's code and its fixes itself; the reviewers are command-line calls of the panel, never agents, and a fixer past the limit is the only agent below an owner.
 
 ### 4. Durable state
 
@@ -1756,47 +1747,11 @@ Output: action lines in table order, then one `waiting …` line per waiting row
 
 ### 8. The step owner
 
-Inputs (filled into the brief): issue, step, epic, repo, run and step directory, its own description, the session transcript path, a **note line**, a **start line** and a **land line**.
-
-- The **note line** is `**The step's note**: <note>`, plus `**Context**: <sentences>` from the driver.
-- The **start line** is one of:
-  - new step, at the default branch;
-  - an earlier session left the step under way with no PR recorded: look for an open PR and branch of the issue;
-  - branch X with PR Y: continue the implementation;
-  - PR ready at a head: wait for CI, then the first review;
-  - in review at round n: continue at that round. A findings file of a red CI's failed jobs has no checker of its own: the checker still due is the last other round's, or, with none, the first review;
-  - agreed at a head, then red or in conflict: a fixer at round n with those findings.
-- The **land line** is either "you land this step" (with the landing command, plus the keep-commits flag when the note says `never rebased` or `commits kept`), or "the driver lands this step (why)". The driver lands when the step has a `merge_after` or a check around the merge (see [Protocols](#protocols)).
-
-The brief-filling helper **refuses** any context or findings text that asks for a rebase or a force-push (the words rebase, rebased, rebasing, force-push, force push, `push -f`, `--force`, in any case). The landing helpers' own names for rebasing are exempt. So are words that name a file path (#9302): after trimming quotes, brackets and end punctuation, a word that holds only path characters (ASCII letters, digits, `/`, `.`, `_`, `-`, `:`), holds a `/` whose last part holds a `.`, and does not start with `-`. So `rebase/force-push`, `--force-with-lease=origin/v1.2`, and a word joined to a path inside a Markdown link, such as `[rebase](docs/x.md)`, are still judged. A findings file's `heads:` and `read:` lines before its first finding are not judged either, since they list what the review read. A rebase that is only named is not judged either (#9370), so a review of code that calls the forge's rebase reaches the fixer. Outside a `Fix:` line, two forms count as named: the bare word `rebase` as `the <word> rebase`, with one word of letters and `-` between (`the typed rebase`), and a code span `` `rebase` `` followed directly by `call` or `calls` (`` a `rebase` call ``). Anywhere, a code span whose first word is `rebase`, whose other words are all `<placeholders>`, and which directly follows `that` counts as named (`` assert that `rebase <pr> <head>` appears ``). A `Fix:` line is a line holding the word `Fix:` (also `**Fix:**`), or one that, after list marks and emphasis, starts with the word `Fix`, optionally followed by words, then a separator (`Fix it:`, `Fix --`, #9377), plus the lines after it up to a blank line or a heading. A separator is `:` or an em dash right after `Fix`, also glued to the next word (`Fix:the`), a word ending in `:` or an em dash, or a standalone `-`, `--` or em dash; a colon or em dash inside a word, as in `brief.rs:12`, is none (#9379). There, only that placeholder form counts as named, because the line asks for changes. None of these is exempt when another word in its sentence asks for a rebase or names where it goes: do, run, perform, need, needs, needed, require, requires, required, want, wants, please, onto, or a word starting with `origin/`. On a `Fix:` line, main, master, branch, branches and PR also count. A sentence runs on across a line break up to a blank line or a heading, a line that opens with the Fix phrase (not one holding `Fix:` partway along) also starts a sentence (#9379), and when the rebase word ends its sentence or its line, the next sentence or line is read too (#9377), so `Please give the PR` then `the usual rebase.` on the next line, and `the typed rebase. Do it.`, are judged. So `do a rebase`, `a rebase is needed`, `the rebase onto main`, `` `rebase` it ``, `` run `rebase <pr> <head>` ``, `` Fix: `rebase` first. ``, `Fix: resolve the conflict with a rebase.`, `` `rebase origin/main` ``, `rebased` and `rebasing` are still judged, in code spans too. An owner's brief needs `why=<reason>` whenever the step has a predecessor in this run: `more`, `stale`, `stuck`, `answered`, `conflict`, `red`, `session` or `other`. The reason is logged as `own <n>: <reason>`.
-
-Owner procedure:
-
-Before it starts, the owner reads the `note` lines of the step's `log.md`: an earlier owner leaves there what comes next.
-
-1. **Implementer.** On `more`, start a successor at the branch. On `stuck`, a question for the issue's owner is escalated as `question`; anything else goes into the next implementer's context. On `already-done`, check that its `done_by` PR is merged and that every Done-when item is met on the default branch, then hand back `already-done`; otherwise treat it as `stuck`.
-2. **CI.** Log `wait`, then wait for the CI check (§9) on the exact head:
-   - **green**: go to the review, or to a round's checker, passing on any `slow` lines;
-   - **none** (the repo has no CI yet): treat it as green;
-   - **manual** (a run waits on an approval gate): escalate `question` naming the gate, since nothing an agent pushes passes it;
-   - **red**: start a fixer, with the failed jobs as findings. This is a round of its own, numbered by `round`;
-   - **red where every failure is infrastructure**: escalate `infra <url>`.
-3. **First review** by the reviewer model, in a fresh clone, at round `round` (1, or one past a red fix). Validate its hand-back (§8.2). `agreed` means no blocking finding.
-4. **Round n.** A fixer, its answers validated; CI on the new head; then a checker, which writes `findings-<next>.md`, `next` coming from `round`. Validate it.
-5. **Cap: at most 2 rounds per finding.** A blocking finding still open after its second fix escalates as `disputed <file> <numbers>` and counts in `capped`. A finding a checker marks `later`, or a non-blocking one that needs more than a few lines, becomes a `found` line.
-6. **Before agreeing, fix the small things.** A non-blocking finding gets a round if its fix is a few lines in files the PR changes, or in a doc line the repo's rules tie to those files, and it has had fewer than 2 rounds. A non-blocking finding still open after 2 rounds becomes `found`, never an escalation.
-7. **Landing** (if the owner lands): log `agreed <heads> rounds n blocking n other n capped n`, run the landing (§9.3) with the PRs and agreed heads, and wait for it. By its last line:
-   - `merged` / `already-merged`: hand back `merged`;
-   - `review-required`: hand back `review-required`;
-   - `blocked`: hand back `agreed` with the line;
-   - `conflict`: a round whose findings are the conflict. The fixer merges the default branch in, never rebasing. Then step 6 at the new head, and land again;
-   - `red`: add 1 to `red_after` and run a round on the failed jobs.
-
-   The cap holds across all of these.
-
-Each owner keeps its context small: every 30 tool calls it measures its context (§15) and at 150k hands back `more`. It logs every phase to `log.md`. The phases are `start`, `handback`, `wait`, `pipeline`, `escalate`, `agreed`, `merged`, `end`, `note`, `ask` and `answer`, one line each: `- <UTC ISO-8601> <phase>: <text>`.
+The step owner's brief is `references/v2/owner.md`. Its inputs, its land line and how it works a step are [The step owner under protocol 2](#the-step-owner-under-protocol-2); its review is [Protocol 2 review: triage and settle](#protocol-2-review-triage-and-settle) and the sections after it; its hand-back is [The owner's hand-back](#the-owners-hand-back).
 
 #### 8.1 Owner hand-back (≤20 lines, also written to `handback.md`)
+
+This is version 58's form. `record` still reads it for a run pinned to 1 ([Epics run by larch 58](#epics-run-by-larch-58)); every other run's owner hands back the form of [The owner's hand-back](#the-owners-hand-back).
 
 ```text
 step: <step>
@@ -1837,68 +1792,11 @@ Then it:
 
 #### 8.2 Worker hand-back validation
 
-Each reviewer's and checker's hand-back is checked against its file before anything of it is recorded: `findings <file> <blocking> <not-blocking>`. Each fixer's is checked the same way: `answers <file> <fixed> <disputed> <later>`. The file must exist and its numbered headings `## <n>. …` must match the counts kind by kind, with no duplicates and no unknown kinds. Any other line is text, a `## Summary` or `## Notes` heading included, as in protocol 2's answers grammar (#9363). An answers file may be empty. A findings file may not (#9302): before its first numbered heading it needs a `heads:` line naming one or more commit SHAs the worker read and a `read:` line listing one or more files it read, each list separated by spaces or commas, even with no finding, so a worker that read nothing cannot pass as one that found nothing. A refused findings file is not a review. On a mismatch or a refusal, record nothing: log an anomaly and start a new agent of the same role at the same head. A successor fixer starts from the pushed branch and answers every finding.
+`check-worker` checks the panel's files by the kinds `findings`, `answers`, `compiled` and `checked`, as [Answers and decisions](#answers-and-decisions), [The compiled list](#the-compiled-list) and [Checks of fixes](#checks-of-fixes) say.
 
 #### 8.3 Worker briefs
 
-All workers:
-
-- use a fresh clone at the PR branch, with the other stacked PRs' branches fetched in;
-- start every call that builds, tests, lints, runs git or gh, or runs the repo's scripts with `cd <clone> &&` and keep build output in the clone;
-- read by range and send long output to files;
-- wait as §13 says;
-- write their report files with a shell heredoc, because the Write tool refuses subagent report files in Claude Code.
-
-**Implementer** (≤30-line hand-back: `step`, `state: ready|more|stuck|already-done`, `branch`, `head`, `mr`, `done_by`, `ran`, `left`, `found`)
-
-- Read the issue, then the repo's AGENTS.md, CLAUDE.md and CONTRIBUTING.md.
-- Work in commits that each pass their own checks, and push after each one.
-- Open the PR as the repo's rules say. A closing keyword (close, fix or resolve, in any form, before `#N`) goes only in the description of the PR that completes the Done-when, and in no commit message. On GitHub a keyword in a commit message closes the issue whenever that commit reaches the default branch, and a squash merge copies commit messages into its body. Every other PR, and every commit, says `part of #N`. Fixers follow the same rule.
-- Keep a **What is left** list at the end of the PR description, current at every push.
-- Run locally only the targets that check the diff, in the foreground, each with a 170 s timeout set through the Bash tool's `timeout` parameter (there is no `timeout` command on macOS). Leave the full check suite to CI.
-- A bug found on the way goes into `found:`. Fix it in this PR only if the fix is under 10 lines in files the PR already changes.
-- Secrets: CI scans every commit, so a later commit that removes a secret doesn't help and a rewrite would be a force-push. Write test secrets so that no rule matches them. Clear a fake one with an ignore entry. A real one makes the implementer `stuck`, with a question asking for it to be revoked.
-- `already-done` means the Done-when already holds by a merged PR: push nothing.
-
-**Reviewer** (≤15 lines: `verdict agreed|findings`, `head`, counts, `findings:` path)
-
-- Read the issue, the repo's rules, and each PR's diff against its target. Judge against:
-  - the Done-when;
-  - each rule the diff touches;
-  - every case the code can meet, failing ones included;
-  - whether the tests would fail if the change were wrong;
-  - whether the docs moved with the change;
-  - whether it stays inside the issue.
-- **Run nothing CI runs.** At most one small probe for a claim it doubts.
-- A `slow` job is a blocking finding unless the PR description justifies it.
-- The findings file opens with `heads: <sha> ...`, the head of each PR read, and `read: <path> ...`, every changed file read in full, even when there is no finding.
-- Each finding is written as:
-
-  ```text
-  ## <n>. <blocking|not blocking>: <what>
-  <file>:<line>
-  <why>
-  Fix: <proposal>
-  ```
-
-- A finding blocks when the PR must not merge with it. Leave taste aside; each finding costs a round.
-
-**Fixer** (≤15 lines: `head`, fixed/disputed/later/open counts, `answers:` path, `ran`, `found`)
-
-- For each finding, choose one:
-  - fix it, in its own commit where natural;
-  - dispute it with evidence;
-  - if it is non-blocking, fix it when that takes a few lines, else mark it `later`.
-- Answers go to `answers-<round>.md` as `## <n>. fixed in <sha> | disputed | later`, one per finding. Failed jobs are numbered in order, and a conflict is finding 1.
-- Conflicts: merge the default branch in. With stacked PRs, merge each branch into the next one up.
-- Change nothing a finding doesn't ask for.
-
-**Checker** (≤15 lines: `verdict`, `head`, settled/open/new counts, blocking/not-blocking counts, `later`, `findings:` path)
-
-- Read the findings, the answers, and only the fix's commits (the diff from `before` to the head).
-- For each finding: is a `fixed` one fixed in every named case? Is a `disputed` one's evidence right? If not, it is withdrawn. Is a `later` one really non-blocking?
-- Only problems the fix introduced count as new findings, each with the next free number. A `slow` job on the fix's head is a new blocking finding unless the PR description justifies it.
-- Write what is still open to `findings-<next>.md`, opening with its `heads:` and `read:` lines (the files read: the findings and answers files by file name only, since the file is posted on the PR, and each file of the fix's diff, so the line is never empty when the fix pushed no commit), each finding keeping its number with `(open after round <r>)`.
+The reviewers' and the fixer's briefs are [The reviewers' and fixer's briefs](#the-reviewers-and-fixers-briefs).
 
 ### 9. CI, landing, post-merge
 
@@ -2219,34 +2117,9 @@ A session that died without its last checkpoint can be recorded afterwards from 
 
 ### 19. The loop driver
 
-Invocation: `/implement-epic <epic> [<continuation file>]`. `<epic>` is `<owner>/<repo>#<n>` or `<n>` in the current repo (GitHub), `<group>&<iid>` (GitLab), or its URL. The reference picks the forge.
+Invocation: `/implement-epic <epic> [<continuation file>] [--limit <n>]`. `<epic>` is `<owner>/<repo>#<n>` or `<n>` in the current repo (GitHub), `<group>&<iid>` (GitLab), or its URL. The reference picks the forge.
 
-It keeps its context tiny. It runs one helper, reads its output and one hand-back per session, and never reads a state table, a diff or a log.
-
-1. **start** `<scratch> <epic> [<continuation file>]` prints:
-
-   ```text
-   loop <dir>
-   session <n>
-   continuation <file|epic>
-   answers <file|none>
-   steps <…>
-   spend <$> <avg finished> <avg started>
-   description session <n>
-   prompt <whole Agent prompt>
-   ```
-
-   `n` is one more than any earlier session agent's number. The continuation is the file given on the first pass. After that it is the one the last session handed back with `next`, or with `blocked` once answered. Otherwise it is `epic`, meaning the epic's continuation block. The driver reports those lines to the operator in a few lines.
-2. Make the Agent call: general-purpose, model Opus, description `session <n>`, and the prompt verbatim.
-3. **end** `<loop dir>` reads `session-<n>.md` and prints one of:
-   - `start <continuation>`: relay the report and loop;
-   - `start broken <why>`: the hand-back is missing or malformed; start one more session from the epic;
-   - `stop broken`: a second malformed hand-back in a row;
-   - `ask blocked <why>` followed by `question <ref> <holds> <question>` lines (the blocked run's question rows, kept in `asked.tsv`). Put each to the operator, one at a time, with AskUserQuestion: the row's own options, or "go ahead" and "hold", with free text allowed. Record each answer verbatim with **answer** `<loop dir> <ref> <answer>`. With one or more answers, loop; the next start moves `answers.md` to `answers-<n>.md` and names it in the prompt. With none, the run ends with the resume line;
-   - `stop <blocked|tripwire|denied> <why>`, then `resume /implement-epic <epic>`;
-   - `done`, then the summary (§20). Print it for the operator to post.
-4. An operator message sent while a session runs is forwarded to that session agent verbatim with SendMessage. The loop driver acts on none of it itself.
-5. A wait notice from the session agent should never come. If one does, take it with no tool call and no text.
+The loop driver's text is `SKILL.md` ([The loop driver under protocol 2](#the-loop-driver-under-protocol-2)). It keeps its context tiny: it runs `loop-start`, makes the one Agent call `loop-start` prints, runs `loop-end` on the session's hand-back, and acts on its words. What `loop-start` and `loop-end` print, and what each word asks of the driver, is [The loop's ledger](#the-loops-ledger). An operator message sent while a session runs is forwarded to that session agent verbatim with SendMessage; the loop driver acts on none of it itself.
 
 ### 20. The session agent
 
@@ -2259,7 +2132,6 @@ It keeps its context tiny. It runs one helper, reads its output and one hand-bac
    - `agreed`: land it;
    - `more`: start a successor;
    - `already-done`: nothing more;
-   - `escalate disputed`: a person step holding this one, with both readings;
    - `escalate question`: an issue for the issue's owner, put on the waiting list as a `decision` row holding the step;
    - `escalate infra`: a question row;
    - `escalate stuck`: a successor with the reason in its context;
