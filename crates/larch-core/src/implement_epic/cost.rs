@@ -1,4 +1,4 @@
-//! Context measurement (section 15), pricing, and the tripwire (section 16).
+//! Context measurement (section 1, Context limits), pricing, and the tripwire (section 3, Cost accounting and the tripwire).
 //!
 //! Pricing reads Claude Code transcripts: one `.jsonl` per agent plus its
 //! `.meta.json` (description and the tool-use id that started it). Each

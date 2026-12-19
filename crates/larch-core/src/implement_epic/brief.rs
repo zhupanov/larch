@@ -1,4 +1,4 @@
-//! Briefs (sections 3, 8, 13, and 21): fill a template into a file, refuse
+//! Briefs (sections 1 and 3): fill a template into a file, refuse
 //! text that asks for a rebase or a force-push, and lint the shipped briefs.
 //!
 //! A brief is passed by file: the Agent call's whole prompt is one line that
@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-/// The sentence every brief, the skill, and the session brief carry (section 13).
+/// The sentence every brief, the skill, and the session brief carry (section 3, Waiting without turns).
 pub const NO_DECISION_SENTENCE: &str = "Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.";
 /// The sentence every brief whose agent writes a report file carries.
 pub const HEREDOC_SENTENCE: &str = "Write every report file with a shell heredoc, because the Write tool refuses subagent report files.";
@@ -841,7 +841,7 @@ const SPAWN_WORDS: [&str; 6] = [
     "spawn a subagent",
 ];
 
-/// Lint one brief or skill file (section 21). Returns every violation.
+/// Lint one brief or skill file (section 3, The waiting list). Returns every violation.
 #[must_use]
 pub fn lint(role: Role, text: &str) -> Vec<String> {
     let mut problems = Vec::new();

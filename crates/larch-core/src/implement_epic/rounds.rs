@@ -1,4 +1,4 @@
-//! Round files (section 4.5): their numbering, and their copies on the PR.
+//! Round files (section 4, Round files on a PR): their numbering, and their copies on the PR.
 //!
 //! Once a findings or answers file is final, the owner posts it on the step's
 //! first PR as a marked comment whose body fences the file in a backtick run

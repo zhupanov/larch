@@ -1,4 +1,4 @@
-//! The landing rules (section 9.3) on both forges.
+//! The landing rules (section 6, The landing's course) on both forges.
 #[cfg(test)]
 mod landing_rules_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};

@@ -1,5 +1,5 @@
 //! Starting a session's run, checkpoints, child sync, the waiting check, and
-//! finishing the epic (sections 17, 18, 20, and 21).
+//! finishing the epic (section 3, Checkpoints, Child issue sync and The waiting list; section 1, The session agent).
 
 use super::{
     CheckpointArgs, FileArgs, Outcome, ReopenArgs, Run, RunArgs, StartRunArgs, Verb,
@@ -1218,7 +1218,7 @@ fn keep_body(run: &Run, body: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Run one checkpoint (section 17) on the wall clock, as version 58's tests
+/// Run one checkpoint (section 3, Checkpoints) on the wall clock, as version 58's tests
 /// call it.
 ///
 /// # Errors
@@ -1243,7 +1243,7 @@ pub async fn checkpoint(
     .await
 }
 
-/// Run one checkpoint (section 17), waiting for the epic's write lock on
+/// Run one checkpoint (section 3, Checkpoints), waiting for the epic's write lock on
 /// `pace` under protocol 2.
 ///
 /// # Errors
@@ -1433,7 +1433,7 @@ pub fn checkpoint_verb(args: &CheckpointArgs) -> Verb {
     with_restored(outcome, restored)
 }
 
-/// Sync the epic's child issues (section 18).
+/// Sync the epic's child issues (section 3, Child issue sync).
 ///
 /// # Errors
 /// Fails on a forge error reading the children.
@@ -1800,7 +1800,7 @@ pub fn sync_verb(args: &RunArgs) -> Verb {
     })
 }
 
-/// Ask the forge which waiting rows are settled (section 21).
+/// Ask the forge which waiting rows are settled (section 3, The waiting list).
 ///
 /// # Errors
 /// Fails on a forge error.
@@ -1895,7 +1895,7 @@ pub fn waiting_check(args: &RunArgs) -> Verb {
     })
 }
 
-/// Finish the epic (section 20, `done`): close it only when every step is
+/// Finish the epic (section 1, The session agent, `done`): close it only when every step is
 /// done or dropped, every child is closed, and the waiting list is empty;
 /// then write the summary with its header.
 ///

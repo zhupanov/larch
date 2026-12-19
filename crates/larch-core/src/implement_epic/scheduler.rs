@@ -1,4 +1,4 @@
-//! The scheduler (section 7): a pure function of the run's state. It calls no
+//! The scheduler (section 3, The scheduler): a pure function of the run's state. It calls no
 //! API and prints action lines in table order, one `waiting` line per waiting
 //! row, then a verdict.
 //!

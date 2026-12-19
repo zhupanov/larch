@@ -1,4 +1,4 @@
-//! The run's tables (section 4.2): `state.tsv`, `waiting.tsv`, `found.tsv`,
+//! The run's tables (section 3, State table): `state.tsv`, `waiting.tsv`, `found.tsv`,
 //! `moved.tsv`, and the plain step lists.
 //!
 //! Every table is tab-separated with a header line and `-` for an empty
@@ -151,7 +151,7 @@ macro_rules! word_enum {
 }
 
 word_enum!(
-    /// A step's kind (section 5.2).
+    /// A step's kind (section 3, Kinds).
     StepKind {
         Issue => "issue",
         Skill => "skill",

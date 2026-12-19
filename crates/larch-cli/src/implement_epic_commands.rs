@@ -79,10 +79,10 @@ use std::{
 /// The `implement-epic` verbs.
 #[derive(Subcommand)]
 pub enum ImplementEpicCommand {
-    /// Create a session's run directory and load the epic's state (section 20).
+    /// Create a session's run directory and load the epic's state (section 1, The session agent).
     #[command(name = "start-run")]
     StartRun(StartRunArgs),
-    /// Validate a drafted state table and keep it (section 6).
+    /// Validate a drafted state table and keep it (section 3, Plan drafting).
     Draft(DraftArgs),
     /// Print the plan table and the state block exactly as the next
     /// checkpoint writes them, from the run directory alone (#9164).
@@ -92,7 +92,7 @@ pub enum ImplementEpicCommand {
     /// an empty line, then the state block. Exits 1 with `show: the steps
     /// wait for each other in a cycle` on stderr when they do.
     Show(RunArgs),
-    /// File one part of a cross-repo step as its own sub-issue (section 6).
+    /// File one part of a cross-repo step as its own sub-issue (section 3, Plan drafting).
     Split(SplitArgs),
     /// Protocol 2: record an owner's split of its step at the start (#9165).
     ///
@@ -104,21 +104,21 @@ pub enum ImplementEpicCommand {
     /// step, and notes the split on the step. Safe to run again.
     #[command(name = "split-start")]
     SplitStart(StepOnlyArgs),
-    /// Move a step through one transition and sync its child issue (section 5.1).
+    /// Move a step through one transition and sync its child issue (section 3, Transitions).
     Step(StepArgs),
-    /// Set columns of a step (section 4.2).
+    /// Set columns of a step (section 3, State table).
     Set(SetArgs),
-    /// Add a step (section 4.2).
+    /// Add a step (section 3, State table).
     Add(AddArgs),
-    /// Run the scheduler (section 7).
+    /// Run the scheduler (section 3, The scheduler).
     Next(RunArgs),
-    /// Fill a brief into a file and print the one-line Agent prompt (sections 3 and 8).
+    /// Fill a brief into a file and print the one-line Agent prompt (section 1, Agent topology and The step owner).
     Brief(BriefArgs),
-    /// Append one phase line to a step's log (section 8).
+    /// Append one phase line to a step's log (section 1, The step owner).
     Log(LogArgs),
-    /// Set an owner's deadline (section 13).
+    /// Set an owner's deadline (section 3, Waiting without turns).
     Deadline(DeadlineArgs),
-    /// Record an owner hand-back in one operation (section 8.1). Under
+    /// Record an owner hand-back in one operation (section 1, The owner's hand-back). Under
     /// protocol 2 a replay changes nothing, and a forge failure exits 3 with
     /// an `unrecorded` line, to run again; `--reply` records an owner's reply
     /// that came with no hand-back file, when it is in the hand-back's form.
@@ -127,16 +127,16 @@ pub enum ImplementEpicCommand {
     /// or in every step directory of the run, by their registry entries.
     #[command(name = "stop-jobs")]
     StopJobs(StopJobsArgs),
-    /// Check a worker hand-back's counts against its file (section 8.2).
+    /// Check a worker hand-back's counts against its file (section 5, Checks of fixes).
     #[command(name = "check-worker")]
     CheckWorker(CheckWorkerArgs),
-    /// Print the next round number of a step directory (section 4.5); under
+    /// Print the next round number of a step directory (section 4, Round files on a PR); under
     /// protocol 2 fetch, then reserve it under the step's round lock.
     Round(RoundArgs),
-    /// Post a round file on a PR of the step (section 4.5).
+    /// Post a round file on a PR of the step (section 4, Round files on a PR).
     #[command(name = "round-post")]
     RoundPost(RoundPostArgs),
-    /// Restore round files from the step's PRs (section 4.5).
+    /// Restore round files from the step's PRs (section 4, Round files on a PR).
     #[command(name = "round-fetch")]
     RoundFetch(RoundFetchArgs),
     /// Protocol 2: make one reviewer's file the one comment of it that counts.
@@ -193,7 +193,7 @@ pub enum ImplementEpicCommand {
     /// Stage a step for one reviewer call and call it (#9179).
     #[command(name = "review-cli")]
     ReviewCli(ReviewCliArgs),
-    /// Wait for CI on one commit (section 9.1).
+    /// Wait for CI on one commit (section 6, Wait for CI on one commit).
     #[command(name = "ci-wait")]
     CiWait(CiWaitArgs),
     /// Read what a PR owes before it may merge (#9197).
@@ -206,42 +206,42 @@ pub enum ImplementEpicCommand {
     /// Exits 1 with the reason on stderr when a read fails.
     #[command(name = "lift-section")]
     LiftSection(LiftSectionArgs),
-    /// Land a step's PRs at their agreed heads (section 9.3).
+    /// Land a step's PRs at their agreed heads (section 6, The landing's course).
     Land(LandArgs),
-    /// Record a landing's outcome (section 9.3).
+    /// Record a landing's outcome (section 6, The landing's course).
     #[command(name = "land-record")]
     LandRecord(LandRecordArgs),
     /// Delete a merged step's clones and their build output.
     Clean(CleanArgs),
-    /// Wait for the default branch's CI on a merge commit (section 9.4).
+    /// Wait for the default branch's CI on a merge commit (section 6, Post-merge).
     #[command(name = "post-merge")]
     PostMerge(PostMergeArgs),
-    /// Make a reformat step's PR by script (section 10).
+    /// Make a reformat step's PR by script (section 3, Reformat steps).
     #[command(name = "reformat-do")]
     ReformatDo(StepOnlyArgs),
-    /// Check a reformat PR against the formatters (section 10).
+    /// Check a reformat PR against the formatters (section 3, Reformat steps).
     #[command(name = "reformat-check")]
     ReformatCheck(StepOnlyArgs),
-    /// Record a reformat verdict, or fall back to the full path (section 10).
+    /// Record a reformat verdict, or fall back to the full path (section 3, Reformat steps).
     #[command(name = "reformat-record")]
     ReformatRecord(ReformatRecordArgs),
-    /// Run a chore step's guarded actions (section 11).
+    /// Run a chore step's guarded actions (section 3, Chore steps).
     Chore(StepOnlyArgs),
-    /// Record a skill step's hand-back (section 12).
+    /// Record a skill step's hand-back (section 3, Skill steps).
     #[command(name = "skill-record")]
     SkillRecord(StepOnlyArgs),
     /// Gather a skill step's reports into `reports.md`; wait for targets,
     /// move an answered report aside, or record a relayed one (#9205).
     Reports(ReportsArgs),
-    /// The session agent's watcher wait (section 13).
+    /// The session agent's watcher wait (section 3, Waiting without turns).
     Watch(WatchArgs),
-    /// File what a run found and make it a step (section 14).
+    /// File what a run found and make it a step (section 3, What a run finds).
     Found(FoundArgs),
-    /// Move a todo step's issue out of the run (section 14).
+    /// Move a todo step's issue out of the run (section 3, What a run finds).
     Move(MoveArgs),
-    /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 14).
+    /// Log an anomaly, and file it when `SKILL_BUGS_REPO` is set (section 3, What a run finds).
     Anomaly(AnomalyArgs),
-    /// Measure an agent's last-request context (section 15); under protocol 2,
+    /// Measure an agent's last-request context (section 1, Context limits); under protocol 2,
     /// `--step` measures the step's owner and logs the reading (#9170).
     Context(ContextArgs),
     /// Protocol 2: an owner's foreground `bgjob` wait, with its context
@@ -267,49 +267,49 @@ pub enum ImplementEpicCommand {
     /// every fault, exits 1, and renames nothing.
     #[command(name = "fixer-check")]
     FixerCheck(FixerCheckArgs),
-    /// Price the session and check the tripwire (section 16).
+    /// Price the session and check the tripwire (section 3, Cost accounting and the tripwire).
     Price(PriceArgs),
     /// Protocol 2: set the run's tripwire limit, kept for its loop, or read
     /// the last pricing's tripwire lines (#9155).
     Tripwire(TripwireArgs),
-    /// Write the run's state into the epic and sync its children (section 17).
+    /// Write the run's state into the epic and sync its children (section 3, Checkpoints).
     Checkpoint(CheckpointArgs),
     /// Record a session that ended without its last checkpoint from its
     /// transcripts (protocol 2).
     #[command(name = "record-session")]
     RecordSession(RecordSessionArgs),
-    /// Sync the epic's child issues (section 18).
+    /// Sync the epic's child issues (section 3, Child issue sync).
     Sync(RunArgs),
     /// Reopen an issue a person or a push closed while its step was
     /// unfinished, on the operator's word.
     Reopen(ReopenArgs),
-    /// Add a waiting row (section 21).
+    /// Add a waiting row (section 3, The waiting list).
     #[command(name = "waiting-add")]
     WaitingAdd(WaitingAddArgs),
-    /// Ask the forge which waiting rows are settled (section 21).
+    /// Ask the forge which waiting rows are settled (section 3, The waiting list).
     #[command(name = "waiting-check")]
     WaitingCheck(RunArgs),
-    /// Settle a waiting row (section 21).
+    /// Settle a waiting row (section 3, The waiting list).
     #[command(name = "waiting-settle")]
     WaitingSettle(WaitingSettleArgs),
     /// Print each waiting row in full; calls no forge and writes nothing.
     #[command(name = "waiting-show")]
     WaitingShow(RunArgs),
-    /// Check a continuation's form and keep it (section 20).
+    /// Check a continuation's form and keep it (section 1, The session agent).
     Continuation(FileArgs),
     /// Carry the step files a protocol-2 continuation names and print
-    /// `ahead` hand-backs (section 20).
+    /// `ahead` hand-backs (section 1, The session agent).
     #[command(name = "continuation-read")]
     ContinuationRead(ContinuationReadArgs),
-    /// Close the epic when everything is done and write the summary (section 20).
+    /// Close the epic when everything is done and write the summary (section 1, The session agent).
     Finish(FileArgs),
-    /// Start the next session of the loop (section 19).
+    /// Start the next session of the loop (section 7, The loop driver).
     #[command(name = "loop-start")]
     LoopStart(LoopStartArgs),
-    /// Read a session's hand-back and tell the loop what to do (section 19).
+    /// Read a session's hand-back and tell the loop what to do (section 7, The loop driver).
     #[command(name = "loop-end")]
     LoopEnd(LoopDirArgs),
-    /// Record the operator's answer to one question (section 19). Under
+    /// Record the operator's answer to one question (section 7, The loop driver). Under
     /// protocol 2 it also takes the operator's word on a person step: the
     /// ref is the person row's step (#9408).
     #[command(name = "loop-answer")]

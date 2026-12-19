@@ -1,4 +1,4 @@
-//! Hand-backs (section 8): the owner's report and its recording in one
+//! Hand-backs (section 1, The step owner): the owner's report and its recording in one
 //! operation, and the workers' counts checked against their files.
 //!
 //! A hand-back is untrusted text in a fixed `key: value` form. It is checked

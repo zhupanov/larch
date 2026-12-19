@@ -1,4 +1,4 @@
-//! The loop driver's helpers (section 19): `start`, `end`, and `answer`.
+//! The loop driver's helpers (section 7, The loop driver): `start`, `end`, and `answer`.
 //!
 //! The loop directory keeps what links sessions: each session's brief and
 //! hand-back, the next continuation, the questions asked, and the answers.
@@ -304,7 +304,7 @@ pub fn loop_process(
     loop_pid_setting(lookup)?.map_or_else(|| find_loop_process(std::process::id(), processes), Ok)
 }
 
-/// `loop-start` (section 19). It reads the epic, then finds the loop this
+/// `loop-start` (section 7, The loop driver). It reads the epic, then finds the loop this
 /// start belongs to (#9157): a version-58 loop still running is refused and
 /// marked ended (#9212 rule 6); a protocol-2 one takes its own directory,
 /// ledger and lines.
@@ -640,7 +640,7 @@ pub fn end(args: &LoopDirArgs) -> Verb {
     Ok(Outcome::ok(end_loop(&args.dir, &lookup, &Pace::real())?))
 }
 
-/// `loop-end` (section 19). Under protocol 2 every end but `start` lets go
+/// `loop-end` (section 7, The loop driver). Under protocol 2 every end but `start` lets go
 /// of the loop's lock when it holds this loop's process.
 ///
 /// # Errors

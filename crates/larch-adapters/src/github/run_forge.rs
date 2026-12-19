@@ -72,7 +72,7 @@ pub struct GitHubRunForge<'a> {
 }
 
 /// The operator invoked `/implement-epic`; being given the epic is approval
-/// of its plan (section 1), so its writes run in operator mode.
+/// of its plan, so its writes run in operator mode.
 const AUTHORIZATION: LiveMutationRequest<'static> = LiveMutationRequest {
     context_file: None,
     operator_mode: true,

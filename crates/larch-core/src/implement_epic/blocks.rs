@@ -1,4 +1,4 @@
-//! The epic's blocks and per-session comments (sections 4.1, 4.3, 17, 20).
+//! The epic's blocks and per-session comments (section 3, Blocks in the epic body and comments, Plan table and Checkpoints; section 1, The session agent).
 //!
 //! Only three bounded blocks live in the epic body: `plan`, `state`, and
 //! `continuation`, each between `<!-- implement-epic:<name>:begin -->` and

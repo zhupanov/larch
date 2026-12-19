@@ -1,4 +1,4 @@
-//! The configuration (section 22). Each setting is read from a
+//! The configuration (section 2). Each setting is read from a
 //! `LARCH_IMPLEMENT_EPIC_<NAME>` environment variable; unset or blank keeps
 //! the default, and a malformed value is refused rather than guessed.
 
