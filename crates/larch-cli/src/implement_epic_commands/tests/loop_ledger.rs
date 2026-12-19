@@ -1553,8 +1553,21 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 &[
                     ("person", "p1", "Sign the release."),
                     ("person", "p2", "Tag it."),
+                    ("approval", "o/r#5", "a review"),
                 ],
             );
+            let listed = file(&next, "waiting.tsv");
+            let recorded = file(&looped.dir(), "answered.tsv");
+            assert_eq!(
+                settle(&next, "p1", Some("x")),
+                Err("--answer: a question's answer is the operator's recorded words".to_owned())
+            );
+            assert_eq!(
+                settle(&next, "o/r#5", Some("x")),
+                Err("--answer: approval rows take no answer under protocol 2".to_owned())
+            );
+            assert_eq!(file(&next, "waiting.tsv"), listed);
+            assert_eq!(file(&looped.dir(), "answered.tsv"), recorded);
             assert_eq!(
                 settle(&next, "p1", None),
                 Ok(vec!["settled\tp1".to_owned()])

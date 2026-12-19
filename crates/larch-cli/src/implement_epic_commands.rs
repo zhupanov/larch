@@ -1307,8 +1307,9 @@ pub struct WaitingSettleArgs {
     #[arg(long)]
     reference: String,
     /// Protocol 1: the answer to log (`-` when not given). Protocol 2
-    /// refuses it for a question row: the answer logged is the operator's
-    /// words recorded by `loop-answer`.
+    /// refuses it for every row: a question or person row's answer is the
+    /// operator's words recorded by `loop-answer`, and no other row takes
+    /// one.
     #[arg(long)]
     answer: Option<String>,
     /// Protocol 2: settle a question bound to this PR on the operator's
