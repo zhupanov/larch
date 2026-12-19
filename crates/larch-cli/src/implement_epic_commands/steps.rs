@@ -520,25 +520,13 @@ fn fix_round(dir: &Path) -> Option<u32> {
         .ok()
 }
 
-fn start_line(step: &Step, round: u32, fix_round: Option<u32>, protocol: u8) -> String {
+fn start_line(step: &Step, round: u32, fix_round: Option<u32>) -> String {
     let pr = step.mr.first().map_or("-", String::as_str);
     let head = step.head.first().map_or("-", String::as_str);
-    if protocol == 2 {
-        // Protocol 2's owner makes each round's fixes itself.
-        if let Some(fix) = fix_round {
-            return format!(
-                "Agreed at {head}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (on a conflict, merge-target merges the PR's target branch in)."
-            );
-        }
-        if step.state == StepState::Agreed {
-            return format!(
-                "Agreed at {head}, then red or in conflict: round {round} is next, its fix on those findings first."
-            );
-        }
-    }
+    // The owner makes each round's fixes itself.
     if let Some(fix) = fix_round {
         return format!(
-            "Agreed at {head}, then red or in conflict at landing: start a fixer at round {fix} with findings-{fix}.md (merge the default branch in on a conflict)."
+            "Agreed at {head}, then red or in conflict at landing: round {fix} is next, its fix on findings-{fix}.md first (on a conflict, merge-target merges the PR's target branch in)."
         );
     }
     match step.state {
@@ -552,17 +540,15 @@ fn start_line(step: &Step, round: u32, fix_round: Option<u32>, protocol: u8) -> 
         StepState::Doing if step.head.is_empty() => format!("PR {pr}: continue the implementation on its branch."),
         StepState::Doing => format!("PR {pr} ready at {head}: wait for CI, then the first review."),
         StepState::Agreed => format!(
-            "Agreed at {head}, then red or in conflict: start a fixer at round {round} with those findings."
+            "Agreed at {head}, then red or in conflict: round {round} is next, its fix on those findings first."
         ),
         _ => format!("In review at round {round}: continue at that round."),
     }
 }
 
-/// The owner brief's land line. Under protocol 1, `land` refuses a step that
-/// is not `agreed`, and only the session agent records an owner's `agreed`
-/// hand-back, so the driver lands such a step; an owner lands only a step
-/// already `agreed` (a successor after a red or a conflict).
-fn land_line(run: &Run, step: &Step, protocol: u8) -> String {
+/// The owner brief's land line: the session agent lands a step that merges
+/// after others or has a check around its merge; the owner lands any other.
+fn land_line(run: &Run, step: &Step) -> String {
     let note = step.note.to_ascii_lowercase();
     let check = ["before the merge", "after the merge", "around the merge"]
         .iter()
@@ -571,38 +557,24 @@ fn land_line(run: &Run, step: &Step, protocol: u8) -> String {
         Some("it merges after other steps")
     } else if check {
         Some("a check runs around the merge")
-    } else if protocol == 1 && step.state != StepState::Agreed {
-        Some("it is not agreed yet")
     } else {
         None
     };
     if let Some(why) = why {
-        // #9207: protocol 2's session agent, never a loop driver, lands it.
-        return if protocol == 2 {
-            format!("The session agent lands this step ({why}): at agreement, hand back `agreed`.")
-        } else {
-            format!("The driver lands this step ({why}): hand back `agreed`.")
-        };
+        // #9207: the session agent, never a loop driver, lands it.
+        return format!(
+            "The session agent lands this step ({why}): at agreement, hand back `agreed`."
+        );
     }
     let keep = if step.keeps_commits() {
         " The step keeps its commits."
     } else {
         ""
     };
-    // #9207: protocol 2's owner lands before the session records its PRs,
-    // so it names them and their agreed heads.
-    let prs = if protocol == 2 {
-        " --prs <PRs> --heads <heads>"
-    } else {
-        ""
-    };
-    let which = if protocol == 2 {
-        ", the step's PRs in order and each one's agreed head, 40 hex digits"
-    } else {
-        ""
-    };
+    // #9207: the owner lands before the session records its PRs, so it
+    // names them and their agreed heads.
     format!(
-        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --run {} --step {}{prs}`{which}.{keep}",
+        "You land this step: `\"${{CLAUDE_PLUGIN_ROOT}}/scripts/larch.sh\" implement-epic land --run {} --step {} --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.{keep}",
         run.dir.display(),
         step.name
     )
@@ -624,7 +596,6 @@ fn builtins(
     description: &str,
     (round, next): (u32, u32),
     context: Option<&str>,
-    protocol: u8,
 ) -> [(&'static str, String); 17] {
     let context_line = context.map_or_else(String::new, |text| {
         format!("\n**Context**: {}", one_line(text))
@@ -671,11 +642,8 @@ fn builtins(
             format!("**The step's note**: {note}{context_line}"),
         ),
         ("context_line", context_line),
-        (
-            "start_line",
-            start_line(step, next, fix_round(dir), protocol),
-        ),
-        ("land_line", land_line(run, step, protocol)),
+        ("start_line", start_line(step, next, fix_round(dir))),
+        ("land_line", land_line(run, step)),
     ]
 }
 
@@ -705,16 +673,20 @@ const NO_IMPLEMENTER: &str = "no implementer under protocol 2: the owner writes 
 fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let role =
         brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
-    let root = if run.protocol()? == 2 {
-        if role == brief::Role::Implementer {
-            return Err(NO_IMPLEMENTER.to_owned());
-        }
-        let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
-        brief::check_root(root)?;
-        Some(root)
-    } else {
-        None
-    };
+    // #9212: version 58's briefs went with protocol 1; the protocol check
+    // before each command refuses a run pinned to it before this.
+    let protocol = run.protocol()?;
+    if protocol != 2 {
+        return Err(larch_core::implement_epic::settings::protocol_1_removed(
+            &super::version::Identity::running().version,
+        ));
+    }
+    if role == brief::Role::Implementer {
+        return Err(NO_IMPLEMENTER.to_owned());
+    }
+    let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
+    brief::check_root(root)?;
+    let root = Some(root);
     let template = template_text(&args.template, role, root)?;
     let table = run.table()?;
     let step = named_step(&table, &args.step)?;
@@ -725,7 +697,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         values.insert(key, value);
     }
     let context = args.context_file.as_deref().map(read_file).transpose()?;
-    let context = sized_context(run, args.size.as_deref(), context)?;
+    let context = sized_context(args.size.as_deref(), context)?;
     let findings = args.findings_file.as_deref().map(read_file).transpose()?;
     place_files(
         args,
@@ -734,10 +706,9 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         findings.as_deref(),
         &mut values,
     )?;
-    let protocol = run.protocol()?;
     let names = super::file_names(&dir);
     let (number, own_line) = if role == brief::Role::Owner {
-        owner_number(args, step, &dir, &names, protocol, &template, &mut values)?
+        owner_number(args, step, &dir, &names, &template, &mut values)?
     } else {
         (args.number.unwrap_or(1), None)
     };
@@ -753,7 +724,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     )?;
     // Protocol 2's fixer starts only past the fixer limit, bound by the
     // owner's decisions, at most twice a round (#9175).
-    let fixer_path = (protocol == 2 && role == brief::Role::Fixer)
+    let fixer_path = (role == brief::Role::Fixer)
         .then(|| super::fixing::fixer_brief(&dir, &names, args.number))
         .transpose()?;
     let description = panel
@@ -772,14 +743,13 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
         &description,
         (round, next),
         context.as_deref(),
-        protocol,
     );
     place_builtins(&template, root, builtins, panel.values, &mut values)?;
     if role.is_worker() && template.contains("{{clone}}") {
         let clone = super::cleaning::new_clone_dir(&dir, role.word())?;
         values.insert("clone".to_owned(), clone.display().to_string());
     }
-    if protocol == 2 && role == brief::Role::Owner {
+    if role == brief::Role::Owner {
         owner_values(run, step, &template, &mut values)?;
     }
     let filled = brief::fill(&template, &values, &["context", "findings"])?;
@@ -805,7 +775,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     Ok(Outcome::ok(brief_lines(
         &path,
         &description,
-        !(protocol == 2 && role.is_panel()),
+        !role.is_panel(),
     )))
 }
 
@@ -969,22 +939,15 @@ fn place_files(
     Ok(())
 }
 
-/// The context text with protocol 2's `size: <words>` line first when
-/// `--size` is given.
+/// The context text with its `size: <words>` line first when `--size` is
+/// given.
 ///
 /// # Errors
-/// Refuses `--size` under protocol 1, and a size `brief::size_line` refuses.
-fn sized_context(
-    run: &Run,
-    size: Option<&str>,
-    context: Option<String>,
-) -> Result<Option<String>, String> {
+/// Refuses a size `brief::size_line` refuses.
+fn sized_context(size: Option<&str>, context: Option<String>) -> Result<Option<String>, String> {
     let Some(words) = size else {
         return Ok(context);
     };
-    if run.protocol()? != 2 {
-        return Err("brief --size is protocol 2's".to_owned());
-    }
     let line = brief::size_line(words)?;
     Ok(Some(context.map_or_else(
         || format!("{line}\n"),
@@ -992,9 +955,8 @@ fn sized_context(
     )))
 }
 
-/// A new owner's number and its `own` log line, by the run's protocol.
-/// Under protocol 2 a `next-phase` file's start line also fills
-/// `{{start_line}}`, and a `--set start_line` is refused.
+/// A new owner's number and its `own` log line. A `next-phase` file's start
+/// line also fills `{{start_line}}`, and a `--set start_line` is refused.
 ///
 /// # Errors
 /// Refuses a reason the protocol refuses, a `--set start_line` beside a
@@ -1004,17 +966,10 @@ fn owner_number(
     step: &Step,
     dir: &Path,
     names: &[String],
-    protocol: u8,
     template: &str,
     values: &mut BTreeMap<String, String>,
 ) -> Result<(u32, Option<String>), String> {
     let log = fs::read_to_string(dir.join("log.md")).unwrap_or_default();
-    if protocol != 2 {
-        let predecessor = step.state != StepState::Todo;
-        let (number, line) =
-            brief::owner_reason(&log, predecessor, args.why.as_deref(), &utc_now())?;
-        return Ok((number, Some(line)));
-    }
     let (number, line, start) = owner_v2(step, dir, names, &log, args.why.as_deref())?;
     if let Some(start) = start {
         if values.contains_key("start_line") {

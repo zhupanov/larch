@@ -434,30 +434,6 @@ pub fn owners_logged(log: &str) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// The owner number and log line for a new owner. A step with a predecessor
-/// needs one of [`OWNER_REASONS`].
-///
-/// # Errors
-/// Refuses a missing or unknown reason.
-pub fn owner_reason(
-    log: &str,
-    has_predecessor: bool,
-    why: Option<&str>,
-    now: &str,
-) -> Result<(u32, String), String> {
-    let number = owners_logged(log) + 1;
-    let predecessor = has_predecessor || number > 1;
-    let reason = match why {
-        Some(why) if OWNER_REASONS.contains(&why) => why,
-        Some(why) => return Err(format!("unknown owner reason `{why}`")),
-        None if predecessor => {
-            return Err("this step has a predecessor: pass why=<reason>".to_owned());
-        }
-        None => "new",
-    };
-    Ok((number, format!("- {now} own {number}: {reason}")))
-}
-
 // ---- protocol 2: reasons, the next phase, and start lines -------------
 
 /// The number of an owner's brief file: `brief-own.md` is 1,
@@ -1674,16 +1650,9 @@ mod tests {
     }
 
     #[test]
-    fn owners_need_a_reason_after_the_first() {
-        let (number, line) = owner_reason("", false, None, "t").expect("first");
-        assert_eq!((number, line.as_str()), (1, "- t own 1: new"));
+    fn owners_logged_descriptions_and_prompt_lines() {
         let log = "- t start: x\n- t own 1: new\n";
         assert_eq!(owners_logged(log), 1);
-        assert!(owner_reason(log, false, None, "t").is_err());
-        assert!(owner_reason("", true, None, "t").is_err());
-        assert!(owner_reason(log, false, Some("bored"), "t").is_err());
-        let (number, line) = owner_reason(log, false, Some("stale"), "t").expect("second");
-        assert_eq!((number, line.as_str()), (2, "- t own 2: stale"));
         assert_eq!(description("7b", Role::Owner, 2), "7b own 2");
         assert_eq!(description("7b", Role::Fixer, 1), "7b fix");
         assert!(prompt_line("/x/brief.md").contains("/x/brief.md"));

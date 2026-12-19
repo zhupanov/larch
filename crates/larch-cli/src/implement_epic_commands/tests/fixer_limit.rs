@@ -1,6 +1,6 @@
 //! The fixer past the limit (#9175): `brief --role fixer` under protocol 2
 //! (the fixer limit, the decisions file, two fixers a round), `await-file`,
-//! and `fixer-check`; protocol 1's fixer unchanged. On both forges.
+//! and `fixer-check`; protocol 1's fixer refused (#9212). On both forges.
 #[cfg(test)]
 mod fixer_limit_tests {
     use super::super::{World, block_on, lines, names};
@@ -463,7 +463,7 @@ mod fixer_limit_tests {
         checking_the_fixer(ForgeKind::GitLab);
     }
 
-    // Acceptance 8: protocol 1 on the resumed version-58 fixture.
+    // Acceptance 8: protocol 1 on the resumed version-58 fixture: refused.
     fn protocol_one(kind: ForgeKind) {
         use super::super::v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58};
         let n = names(kind);
@@ -481,37 +481,30 @@ mod fixer_limit_tests {
         assert_eq!(run.protocol(), Ok(1));
         let step = run.table().expect("table").steps[0].name.clone();
         let step_dir = run.step_dir(&step).expect("step dir");
-        // A fixer brief in version 58's shape (#9212 removed its file).
+        // #9212: version 58's fixer brief went with protocol 1, so `brief`
+        // refuses its run.
         let template = world.scratch().join("fixer.md");
-        fs::write(
-            &template,
-            "{{description}}: fix {{prs}} at {{heads}}.\n{{findings}}\n",
-        )
-        .expect("template");
-        let findings = world.scratch().join("findings.md");
-        fs::write(&findings, "## 1. blocking: a\n").expect("findings");
-        // No context reading, no decisions file: a fixer brief every round.
-        for (round, file) in [
-            (1, "brief-fix.md"),
-            (2, "brief-fix-2.md"),
-            (2, "brief-fix-2.md"),
-        ] {
-            let brief = lines(steps::brief(&BriefArgs {
-                run: run.dir.clone(),
-                step: step.clone(),
-                work: None,
-                role: "fixer".to_owned(),
-                template: template.clone(),
-                why: None,
-                number: Some(round),
-                context_file: None,
-                findings_file: Some(findings.clone()),
-                values: vec!["heads=-".to_owned()],
-                size: None,
-                reviewer: None,
-            }));
-            assert_eq!(brief[0], format!("brief {}", step_dir.join(file).display()));
-        }
+        fs::write(&template, "{{description}}: fix {{prs}}.\n").expect("template");
+        let refused = steps::brief(&BriefArgs {
+            run: run.dir.clone(),
+            step: step.clone(),
+            work: None,
+            role: "fixer".to_owned(),
+            template,
+            why: None,
+            number: Some(1),
+            context_file: None,
+            findings_file: None,
+            values: Vec::new(),
+            size: None,
+            reviewer: None,
+        })
+        .expect_err("protocol 1's brief");
+        assert!(
+            refused.starts_with("protocol 1 was removed in larch "),
+            "{refused}"
+        );
+        assert!(!step_dir.join("brief-fix.md").exists());
         for refused in [
             fixer_check(&FixerCheckArgs {
                 run: run.dir.clone(),
@@ -537,12 +530,12 @@ mod fixer_limit_tests {
     }
 
     #[test]
-    fn protocol_one_keeps_version_58s_fixer_on_github() {
+    fn protocol_one_refuses_version_58s_fixer_on_github() {
         protocol_one(ForgeKind::GitHub);
     }
 
     #[test]
-    fn protocol_one_keeps_version_58s_fixer_on_gitlab() {
+    fn protocol_one_refuses_version_58s_fixer_on_gitlab() {
         protocol_one(ForgeKind::GitLab);
     }
 }
