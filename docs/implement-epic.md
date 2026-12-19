@@ -88,7 +88,7 @@ A run has a protocol number. Protocol 1 was version 58's behavior and is removed
 
 - **The loop's pin.** `loop-start` decides the loop's protocol before it writes anything else into the loop directory. A `protocol` file (`1` or `2`, one line) pins it, and any other content is refused. A loop directory with a `sessions` file and no `protocol` file was made by version 58: it is protocol 1, and no `protocol` file is written into it. A new loop is pinned to 2 when the epic's state block records protocol 2, whatever the setting, since a protocol-1 session can't read protocol 2's records; else it takes the setting. A new protocol-1 loop writes `1` to `protocol` once its session brief is found, before taking a session number, so a `loop-start` refused for want of that brief leaves no pin. The pin never changes afterwards, whatever the setting or the installed larch says. Which loop directory a start takes is in [The loop's ledger](#the-loops-ledger).
 - **What `loop-start` prints.** The tab-separated lines of [The loop's ledger](#the-loops-ledger).
-- **The session brief.** `loop-start` fills `references/v2/session.md`, with the values `{{protocol}}`, `{{transcript}}`, `{{id}}`, `{{loop_id}}`, `{{limit}}`, `{{tripwire}}` and `{{panel}}` besides version 58's. That file is the session agent's own brief ([The session agent under protocol 2](#the-session-agent-under-protocol-2)), and its `start-run` passes `--protocol`, `--session-id`, `--loop` and `--transcript`. When the installed skill has no such file, `loop-start` refuses with `protocol 2 has no session brief in this larch` before taking a session number.
+- **The session brief.** `loop-start` fills `references/v2/session.md`, with the values `{{protocol}}`, `{{transcript}}`, `{{id}}`, `{{loop_id}}`, `{{limit}}`, `{{tripwire}}` and `{{panel}}` besides version 58's. That file is the session agent's own brief ([The session agent](#the-session-agent)), and its `start-run` passes `--protocol`, `--session-id`, `--loop` and `--transcript`. When the installed skill has no such file, `loop-start` refuses with `protocol 2 has no session brief in this larch` before taking a session number.
 - **The plugin root.** The agents' Bash has no `CLAUDE_PLUGIN_ROOT`. So under protocol 2, `brief` and `loop-start` replace every `${CLAUDE_PLUGIN_ROOT}` of the template they fill, and of the land line, with the absolute plugin root `scripts/larch.sh` exports to them. The values filled in, such as findings, context and `--set` values, are data and keep the variable as written. A root holding anything but ASCII letters, digits, and `/._-+@~:` is refused, with a message naming it, so each command stays one shell word, quoted or not.A unit test in `crates/larch-core/src/implement_epic/brief.rs` lints that each shipped template, filled under protocol 2, holds no `${CLAUDE_PLUGIN_ROOT}`.
 - **The owner's land line.** The owner lands in any state: its land line is ``You land this step: `<root>/scripts/larch.sh implement-epic land --run <run> --step <step> --prs <PRs> --heads <heads>`, the step's PRs in order and each one's agreed head, 40 hex digits.``, or, for a step that merges after others or has a check around its merge, ``The session agent lands this step (<why>): at agreement, hand back `agreed`.`` (#9207). The owner brief forbids the owner any command that writes the state tables.
 - **The run's protocol.** `start-run --protocol 2` writes `<run>/protocol`. A run directory without that file is protocol 1, a version-58 session's, whose verbs [Epics run by larch 58](#epics-run-by-larch-58) lists.
@@ -440,8 +440,8 @@ The tables record more.
 
 - **`state.tsv`** is `step kind issue blocked_by merge_after state mr head review rounds blocking other capped red_after note decided_alone`. `decided_alone` counts the step's findings its owner settled alone after the review cap, or is `-`, unknown. A new step (`draft`, `add`, a found step) gets `0`. A version-58 table lacks the column and reads it as `-`, since a step version 58 worked may have had findings decided alone that nobody counted. `set <step> decided_alone=<n>` takes a count; `-` can't be set.
 - **`found.tsv`** is `issue found_in against filed adopt`. `found_in` is the step the issue was found in, or `-` for none. `against` is the merged step it is a bug of, `none` for a bug of no merged step, or `-` for unknown. `filed` is the UTC date of filing, `YYYY-MM-DD`, or `-`. `adopt` is `-`, or exactly `no: child limit` when the forge refused to make the issue a child for its child limit. Version 58's `step` reads as `found_in` and its `bug_of` as `against` (a `bug_of` of `-` stays unknown, never `none`); its missing `filed` and `adopt` read as `-`. The reader checks form only, since a found row outlives a re-planned step; `found` names steps of the table.
-- **`waiting.tsv`** also takes the kind `author`: an agreed step whose PR its author is to merge. Its `ref` is a PR reference (`owner/repo#<n>` on GitHub, `group/project!<n>` on GitLab) and `holds` names the steps whose PR it is. `waiting-add --kind author` refuses any other ref, including an issue the run knows (the epic, a step's issue, a found or moved row's issue), which on GitHub has a PR's form. Only its PR's merge or close settles it ([The waiting list under protocol 2](#the-waiting-list-under-protocol-2)), so the run never lands a step it holds.
-- **References.** Each `blocked_by` and `merge_after` item is a step or `<step>:agreed`, never the row's own step. Anything else after a `:` is refused, and so is a step named both plain and with `:agreed` in one cell. Each step has two events, its agreement and its merge. Its agreement waits for each plain `blocked_by` step's merge and each `blocked_by` `<step>:agreed`'s agreement. Its merge waits for its own agreement, each plain `merge_after` step's merge, and each `merge_after` `<step>:agreed`'s agreement. An agreement is freed by `agreed`, `merged` or `done`; a merge by `merged` or `done`; a `dropped` step frees neither. The cycle check runs over these events and refuses a table whose steps wait for each other in a circle, naming one. So "A merges after B:agreed" with "B merges after A" is accepted, while two steps each blocked by the other, plain or `:agreed`, are refused. `next` and `land` read these items as [The scheduler under protocol 2](#the-scheduler-under-protocol-2) says.
+- **`waiting.tsv`** also takes the kind `author`: an agreed step whose PR its author is to merge. Its `ref` is a PR reference (`owner/repo#<n>` on GitHub, `group/project!<n>` on GitLab) and `holds` names the steps whose PR it is. `waiting-add --kind author` refuses any other ref, including an issue the run knows (the epic, a step's issue, a found or moved row's issue), which on GitHub has a PR's form. Only its PR's merge or close settles it ([The waiting list](#the-waiting-list)), so the run never lands a step it holds.
+- **References.** Each `blocked_by` and `merge_after` item is a step or `<step>:agreed`, never the row's own step. Anything else after a `:` is refused, and so is a step named both plain and with `:agreed` in one cell. Each step has two events, its agreement and its merge. Its agreement waits for each plain `blocked_by` step's merge and each `blocked_by` `<step>:agreed`'s agreement. Its merge waits for its own agreement, each plain `merge_after` step's merge, and each `merge_after` `<step>:agreed`'s agreement. An agreement is freed by `agreed`, `merged` or `done`; a merge by `merged` or `done`; a `dropped` step frees neither. The cycle check runs over these events and refuses a table whose steps wait for each other in a circle, naming one. So "A merges after B:agreed" with "B merges after A" is accepted, while two steps each blocked by the other, plain or `:agreed`, are refused. `next` and `land` read these items as [The scheduler](#the-scheduler) says.
 - **A skill step's `head`** holds the state of each of its PRs, in its `mr` order: `merged`, `open`, `closed`, or `-` for not read yet; the whole cell is `-` when nothing has been read. The table check accepts this form, and only this form, in a skill step's `head`; every other step's `head` stays one commit SHA per PR. `step start` on a skill step sets its `head` to `-` and keeps its `mr`, since PR states an earlier attempt read are not confirmed by the new one.
 
 ### Round files on a PR
@@ -770,7 +770,7 @@ A landing that ends `conflict` or `red` after the panel agreed gets a round of i
 - **The record.** The posted `findings-<n>.md` (`heads:`, `target:`, `paths:`), `answers-<n>.md` (the merge commit and the resolver), and the check's files (none when `checks same` said `same`, which a reader can run again from the two heads) are the round's record. Carrying an operator's lift across the round reads the check's files from the run's own step directory, not from the PR: when they are not there, the lift does not carry.
 - **Both forges.** Only where the target is fetched from differs. The push goes to the PR's source project, which may be a fork. On GitHub the landing has already tried the non-rewriting update-branch call; on GitLab its merge of the target in met the conflict first.
 
-## The scheduler under protocol 2
+## The scheduler
 
 `next` is still a pure function of the run directory: the state and waiting tables, the `running` list, the `draining` marker, the saved `Parallel:` lines in `parallel.tsv` ([Pacing](#pacing-parallel-project-n)), and two per-step files, a step's `script.lock` and the `handback-recorded` marker. It calls no forge, so it behaves the same on GitHub and GitLab. (#9162):
 
@@ -851,7 +851,7 @@ A run whose epic has no `Parallel:` line schedules as it did before pacing.
 - **`--limit <left>` on another stop.** A `stop` or `ask` end of a limited run, and a second break in a row whose hand-back names its run on a `run:` line, end the resume line with a space and `--limit <left>`: `n` less the lines of the `counted` list of that session's own run of this limit, the run whose `run.tsv` names this epic, session and session id, the loop's `<n>/<since>` as `limit`, and `session <n>` as `agent`. With no such run, or none left, the line names no limit, and the operator gives one.
 - **Both forges.** The count lives in the run, the loop directory and the epic's state block, the same on GitHub and GitLab; the table reads PR sizes through the forge layer.
 
-## The waiting list under protocol 2
+## The waiting list
 
 (#9166):
 
@@ -870,7 +870,7 @@ A run whose epic has no `Parallel:` line schedules as it did before pacing.
 - **Log lines**, under the first step the row holds that the run still has, else in the run's own log: a question's add `ask: <q> holds <holds>: <why>`; its settle `answer: <q> holds <holds>`, then `: <answer>` when an answer is given; a `decision` or `person` row's add `escalate: held for <ref>: <why>` under each step it holds, except a `person` row's own step.
 - **An owner's question.** When an owner hands back `escalate question <text>` about the scope of the operator's order (what the epic's plan, or a rule the operator gave, covers) or about merge order or a merge window, the session agent adds a question row holding only the steps the answer affects, which may be fewer than the owner's step, or `-`. Any other question still becomes an issue for the issue's owner and a `decision` row holding the step. Which kind it is, is the session agent's judgment.
 
-## Skill steps under protocol 2
+## Skill steps
 
 A skill step runs another skill whose own agents do the work, one per target (#9205). Its brief is `references/v2/skill-step.md`, for the step's first agent and for a finish agent (`<step> skill 2` and later).
 
@@ -925,7 +925,7 @@ An issue can carry a section that says its PR may merge without the approval its
 - **What `found` copies.** `found` reads `lift-section` for the project of each **new** issue it files. When the requirement is `lift` and some child of the epic in that project is honoured there, the new body is the given body, a blank line, the section, and `<!-- larch:filed-by implement-epic <epic> <step or -> -->`. Otherwise the body is filed as given; when the requirement is neither `none` nor `kept`, one stderr line says why: no child carries an honoured section, or a read failed. A comment never gets a section, since the landing reads only the description, and protocol 1's `found` files what it filed before.
 - **`/issue` and `/epic`.** `--approvals-lift` is the operator's consent at filing, so a skill never sets it on its own. The skill saves `lift-section`'s output for the project it files in and hands it to its helper, which adds it after each new body: nothing for `none`, the note for `kept`, and for `lift` the section and `<!-- larch:filed-by issue|epic <run> <ordinal> -->`, the ordinal counting the batch's items from 1. `/issue` adds it in `issue create-one` and `issue create-batch`. `/epic` adds it in `epic persist-proposal` and `epic gitlab-create`, before the leaves are composed, so the recorded bodies, the approval question and in-flight recovery all carry it.
 
-## What a run finds under protocol 2
+## What a run finds
 
 `found` takes, checks, prints and writes what follows.
 
@@ -1000,7 +1000,7 @@ In a `rows:` note each path is percent-encoded (`%` as `%25`, space `%20`, tab `
 
 **Today's writers under protocol 2.** `land` writes its CI wait as `wait: <PR> <head>` and its wait for a project's lock as the lock-wait notes, so a `wait` line always means CI and a reader can time a pipeline from it. Its `merged` line is `<PR> <merge commit>`. The other writers of these forms use the module as they arrive.
 
-**The timeline comment.** Each checkpoint copies the run's log under `### run` and every step's log under `### <step>`, without filtering: a line not of the line's form (one written by hand) is copied as is, and a reader reports it as a fault. A heading of more than one word (no step name holds a space) opens a section of another kind, such as `### skill steps` with its fenced tables ([Skill steps under protocol 2](#skill-steps-under-protocol-2)); the timeline reader passes over its lines to the next heading, and the section's own reader, `SkillSteps::parse` in `implement_epic::reports`, reads it.
+**The timeline comment.** Each checkpoint copies the run's log under `### run` and every step's log under `### <step>`, without filtering: a line not of the line's form (one written by hand) is copied as is, and a reader reports it as a fault. A heading of more than one word (no step name holds a space) opens a section of another kind, such as `### skill steps` with its fenced tables ([Skill steps](#skill-steps)); the timeline reader passes over its lines to the next heading, and the section's own reader, `SkillSteps::parse` in `implement_epic::reports`, reads it.
 
 ## Same change
 
@@ -1028,7 +1028,7 @@ A head that a forge update or a merge-in left after review lands without a new r
 
 Exit codes are unchanged: 0 with the verdict lines, 1 with the reason on stderr.
 
-## Post-merge under protocol 2
+## Post-merge
 
 `post-merge --run <run> --project <project> --commit <sha>` waits for the default branch's CI on a merge commit (#9196):
 
@@ -1068,7 +1068,7 @@ Exit codes are unchanged: 0 with the verdict lines, 1 with the reason on stderr.
 - **In `land`.** After the step's `landing.lock` and before the project's lock, `land` runs the gate with a fetch on the PRs and heads it lands: the owner's `--prs` and `--heads`, or else the state's. A `blocked` gate prints `blocked no review of <head>: <why>`; a gate that cannot read prints `blocked its review unread: <why>`. Either way nothing is merged and no state changes.
 - **Forge calls.** Reused: `merge_base`, `change_identity`, `same_change` and `stack_change`. New on the run's forge interface: the PRs that contain a commit (GitHub `GET /repos/{owner}/{repo}/commits/{sha}/pulls`, every page; GitLab the commit's merge requests, every page), a commit by a possibly short id with its full id and parents (GitHub `GET /repos/{owner}/{repo}/commits/{sha}`; GitLab the repository commit), and the commits between two refs (GitHub's compare, paged; GitLab's compare). An answer that is not one object, or has no commits list, or an entry with no id, fails the call: the forge unread, never a verdict.
 
-## Landing under protocol 2
+## Landing
 
 A step's owner lands its own step as soon as the panel agrees, before the session agent records its hand-back, and landings of one project take its lock in the order they asked.
 
@@ -1086,7 +1086,7 @@ larch implement-epic land --run <dir> --step <step> [--prs <PR>,<PR>... --heads 
 
 ## Forge calls for protocol 2's landing
 
-These calls and rules are protocol 2's landing's: `land` uses them as [Landing under protocol 2](#landing-under-protocol-2) says.
+These calls and rules are protocol 2's landing's: `land` uses them as [Landing](#landing) says.
 
 - **Squash policy.** Repository settings carry `squash`: `always`, `default_on`, `default_off`, or `never`. On GitLab it is the project's `squash_option`. On GitHub it is `never` without squash merging, `always` when squash is the only method, and otherwise `default_off`, since GitHub squashes only when the merge's method is squash. A GitLab MR carries its own `squash` and, where the version gives it, `squash_on_merge`.
 - **Kept commits.** On GitLab a step that keeps its commits keeps the project's own merge method, and every bring-up of its base merges the target in. A project whose policy is `always` is refused once per project. An MR whose own squash is on is set off once and read again; one GitLab would still squash is refused. The merge is sent with `squash=false`, because GitLab applies the parameter only when it is true. A merge that comes back with a squash commit prints its `merged` line, then fails. On GitHub only the merge-commit method keeps commits, as before.
@@ -1291,7 +1291,7 @@ Every session's start and every checkpoint put back what a killed or failed land
 - **Commands from issue text** (question 4): reformat and chore blocks stay behind the write-access guard above.
 - **A companion audit skill** (question 5): built as [`/audit-implement-epic`](skills.md#audit-implement-epic) (#9128). It reads every session's `timeline`, `anomalies`, and `costs` comments under the same trust rule, reports each session and the patterns across sessions, and proposes changes to this skill.
 
-## The step owner under protocol 2
+## The step owner
 
 The step owner is the step's implementor: one Opus agent that writes the code and its fixes itself, has each PR reviewed by the panel's command-line calls, triages and argues the findings, and lands the step where its land line says so. Its brief is `references/v2/owner.md`, which puts the commands of [Context tiers and the next phase](#context-tiers-and-the-next-phase) to [Lifts in a landing](#lifts-in-a-landing) in the order a step needs them and says what the owner does at each output.
 
@@ -1304,7 +1304,7 @@ The step owner is the step's implementor: one Opus agent that writes the code an
 - **The hand-back.** The brief's form has the keys of [The owner's hand-back](#the-owners-hand-back) in its order, `mr` written with each PR's project (`<owner>/<repo>#<n>`), and notes go in the step log, never in the hand-back.
 - **The scripted owner.** A `larch-cli` test (`tests/scripted_owner.rs`) follows the brief in order on both fake forges, each step a command line of the verbs: a new step implemented in a clone, its pipeline, risk and panel, a fake Codex's and Cursor's review, triage with one contested item, its discussion, the compiled list, one fix, its check, `land`, and `clean` of the step's clones. Its `merged` hand-back records, and every round file is on the PR. The same step past the fixer limit at its first fix gives the round to a fixer and checks its `fixer-1.md` with `fixer-check` before anything is handed back; past the hand-back limit it hands back `more` with `next:`, and the successor's brief starts at that phase.
 
-## The loop driver under protocol 2
+## The loop driver
 
 The loop driver follows `SKILL.md`, which is protocol 2's loop driver text (#9209, moved into `SKILL.md` by #9211). Since protocol 1's removal (#9212) it has no branch for a loop pinned to 1: such a loop's next `loop-start` is refused, and the driver stops on it and reports the message as it stands. A loop driver keeps the text it read first for the whole loop.
 
@@ -1317,7 +1317,7 @@ The loop driver follows `SKILL.md`, which is protocol 2's loop driver text (#920
 - **Notices.** The notice of an owner's fixer (described `<step> fix` or `<step> fix <n>`) reaches the loop driver, not the owner, by Claude Code's routing. The owner waits for its fixer on `fixer-<n>.md` with `await-file`, so the notice carries nothing the owner needs, and the loop driver drops it, as it drops any other notice that carries no report. Claude Code routes every such notice, including the "waiting on background work" notice of an agent that ends its turn to wait, to the loop driver; this replaces the "session agent" wording of §12 and the "starter" wording of §13 in [Version 58 contract (sections 3 to 21)](#version-58-contract-sections-3-to-21), which keeps version 58's text. A report from any other agent below the session agent, such as a skill step's sub-agent whose parent agent ended, goes to the session agent under way, verbatim.
 - **The checks.** A unit test in `crates/larch-core/src/implement_epic/brief.rs` lints `SKILL.md` as a protocol-2 session's brief: the no-decision and timeout sentences, and no clause naming TaskStop. A `larch-cli` test runs each command `SKILL.md` names through its clap definition. A scripted loop driver (`tests/scripted_driver.rs`) follows `SKILL.md` on both fake forges: a start, the setting unset, is reported with exactly the lines above; a start asked for protocol 1, with `--limit 3`, is refused as removed and stops it; a lift question answered "lift" records `lift` and one answered "Lift only after I confirm" records `hold`; a mid-session "lift" to a bound question, refused with no `--grant`, is relayed with the loop going on and recorded with `--grant lift`; a grant naming no project gets one follow-up; and a tripwire, limit, limited stop and done end are relayed with their lines.
 
-## The session agent under protocol 2
+## The session agent
 
 The session agent's brief is `references/v2/session.md`, which `loop-start` fills for a loop pinned to protocol 2. The session agent drives one session on Opus and reports to nobody while it works: what the operator should know goes into the epic and into its hand-back, and a message from the loop driver is the operator's, written into the epic as a rule at once.
 
@@ -1392,7 +1392,7 @@ Every reviewer of a panel, from any vendor, reads the same brief for its role, j
 
 **The lint.** A unit test in `brief.rs` lints all four: no text asks for an agent; `fix.md` carries the no-decision, heredoc, timeout and clone-call sentences and `You have no Agent tool`; each reviewer CLI's brief carries its answer markers and form verbatim, and a copy without them fails. Each form, copied into an answer with the staged heads, passes `review-cli`'s check for its role. The three reviewer CLIs' briefs name no forge tool but to forbid `gh` and `glab`, so they read the same on GitHub and GitLab; `fix.md` names `gh` only in its required clone-call sentence.
 
-## Plan drafting under protocol 2
+## Plan drafting
 
 Drafting and adding steps follow these rules.
 
@@ -1507,7 +1507,7 @@ Then it records the hand-back as [Recorded once, or not at all](#recorded-once-o
 - **What it prints and writes.** With steps found, `remainder linked <steps>`, the steps comma-separated. With none, `remainder add <new step> <issue> <step> the rest of <issue> after step <step>: <text>`, the new step being the first of `<step>-rest`, `<step>-rest2`, `<step>-rest3`, … that no step has; the session adds it with `add`, blocked by this step. Either way the step's note gets `left: <text>, in step <steps or new step>` after what it held, separated by a semicolon and a space, once: a note that already holds the entry is left alone. The line comes after `next <verdict>`. The text is written with tabs and line breaks as spaces, and a `|`, which no note may hold, as `/` in the note. `left.tsv` keeps one line `<text>\t<steps>` per text, replacing an earlier line of the same text, written when the hand-back is recorded whole, so the record of who holds the rest survives a note the session replaces.
 - **On a replay.** After its one `replay` line, a replay prints the `remainder add` line again while no issue step of the state on the issue is the recorded target, no other step holds the rest and no split part does, so a session that broke before adding the step still adds it. When another issue's step has taken the recorded name since, the next free name is recorded in `left.tsv` first and printed.
 
-## The continuation under protocol 2
+## The continuation
 
 `continuation --run <run> --file <f>`, the checkpoint, and `loop-end`'s check of a hand-back's file check the continuation more strictly.
 
@@ -1588,9 +1588,50 @@ Protocol 2 is the skill. Protocol 1, version 58's behavior, was removed one rele
 - **The new loop.** The operator's next `/implement-epic` on the epic is a new loop on protocol 2, under the new directory name, with the old directory left on disk. Its first start records each owner hand-back the old loop's last run left unrecorded, a `disputed` escalation among them, by version 58's rules, and then migrates the epic ([Moving a protocol-1 epic to protocol 2](#moving-a-protocol-1-epic-to-protocol-2)).
 - **The audit.** `/audit-implement-epic` reads both protocols' records.
 
+### Version 58's hand-back form
+
+A version-58 owner hands back at most 20 lines, also written to `handback.md`. `record` reads this form only for a run pinned to 1; every other run's owner hands back the form of [The owner's hand-back](#the-owners-hand-back).
+
+```text
+step: <step>
+verdict: merged | review-required | agreed | escalate | more | already-done
+mr: <PRs comma-separated, or ->
+head: <one SHA per PR, or ->
+merged: <merge commit per PR, for merged; else ->
+landing: <landing's last line, for merged / review-required / agreed-blocked; else ->
+done_by: <PR, for already-done; else ->
+red_after: <n>
+rounds: <n>
+blocking: <n | ->   (first review only)
+other: <n | ->
+capped: <n>
+escalate: disputed <file> <nums> | question <text> | infra <url> | stuck <why>   (one per line, or none)
+found: <text>   (one per line, or none)
+```
+
+The counts cover the step's earlier owners too (from the log's last `end` or `agreed` line).
+
+`record` takes it in **one** operation. It checks the whole file first and changes nothing on any of these faults:
+
+- a missing or duplicate key, another step's hand-back, an unknown verdict or escalation kind, a count that is not a number;
+- `agreed`, `merged` or `review-required` without a PR, a head or a review, or with an escalation;
+- merge commits that are not one per PR;
+- a `review-required` whose landing line names no PR of the step;
+- an `agreed` whose landing line is neither `-` nor `blocked`;
+- an `escalate` verdict with no escalation line;
+- an `already-done` with no `done_by`, a PR of its own, a review run, or an escalation.
+
+Then it:
+
+- sets the fields, keeping the state's `rounds`, `blocking` and `other` where those are higher, and adding to `red_after`;
+- sets `review=disputed` on a disputed escalation;
+- moves the step: to review, then agreed, then merged; or puts the PR on the waiting list for `review-required`; or marks it already-done;
+- removes the deadline;
+- prints `landed <repo> <merge commit>` lines (to run the post-merge check in the background), `escalate …`, `found …`, and `next <verdict>`.
+
 ## Version 58 contract (sections 3 to 21)
 
-This part keeps the numbers of sections 3 to 21 of #9096, because the session brief and `SKILL.md` cite them by number. Where a section above says otherwise, that section holds. Section 8.1 is version 58's hand-back form, which `record` still reads for a run pinned to 1 ([Epics run by larch 58](#epics-run-by-larch-58)). A `§` reference inside this part names one of its numbered sections.
+This part keeps the numbers of sections 3 to 21 of #9096, because the session brief and `SKILL.md` cite them by number. Where a section above says otherwise, that section holds. A `§` reference inside this part names one of its numbered sections.
 
 ### 3. Agent topology
 
@@ -1744,48 +1785,7 @@ Output: action lines in table order, then one `waiting …` line per waiting row
 
 ### 8. The step owner
 
-The step owner's brief is `references/v2/owner.md`. Its inputs, its land line and how it works a step are [The step owner under protocol 2](#the-step-owner-under-protocol-2); its review is [Protocol 2 review: triage and settle](#protocol-2-review-triage-and-settle) and the sections after it; its hand-back is [The owner's hand-back](#the-owners-hand-back).
-
-#### 8.1 Owner hand-back (≤20 lines, also written to `handback.md`)
-
-This is version 58's form. `record` still reads it for a run pinned to 1 ([Epics run by larch 58](#epics-run-by-larch-58)); every other run's owner hands back the form of [The owner's hand-back](#the-owners-hand-back).
-
-```text
-step: <step>
-verdict: merged | review-required | agreed | escalate | more | already-done
-mr: <PRs comma-separated, or ->
-head: <one SHA per PR, or ->
-merged: <merge commit per PR, for merged; else ->
-landing: <landing's last line, for merged / review-required / agreed-blocked; else ->
-done_by: <PR, for already-done; else ->
-red_after: <n>
-rounds: <n>
-blocking: <n | ->   (first review only)
-other: <n | ->
-capped: <n>
-escalate: disputed <file> <nums> | question <text> | infra <url> | stuck <why>   (one per line, or none)
-found: <text>   (one per line, or none)
-```
-
-The counts cover the step's earlier owners too (from the log's last `end` or `agreed` line).
-
-The driver records it in **one** operation. It checks the whole file first and changes nothing on any of these faults:
-
-- a missing or duplicate key, another step's hand-back, an unknown verdict or escalation kind, a count that is not a number;
-- `agreed`, `merged` or `review-required` without a PR, a head or a review, or with an escalation;
-- merge commits that are not one per PR;
-- a `review-required` whose landing line names no PR of the step;
-- an `agreed` whose landing line is neither `-` nor `blocked`;
-- an `escalate` verdict with no escalation line;
-- an `already-done` with no `done_by`, a PR of its own, a review run, or an escalation.
-
-Then it:
-
-- sets the fields, keeping the state's `rounds`, `blocking` and `other` where those are higher, and adding to `red_after`;
-- sets `review=disputed` on a disputed escalation;
-- moves the step: to review, then agreed, then merged; or puts the PR on the waiting list for `review-required`; or marks it already-done;
-- removes the deadline;
-- prints `landed <repo> <merge commit>` lines (to run the post-merge check in the background), `escalate …`, `found …`, and `next <verdict>`.
+The step owner's brief is `references/v2/owner.md`. Its inputs, its land line and how it works a step are [The step owner](#the-step-owner); its review is [Protocol 2 review: triage and settle](#protocol-2-review-triage-and-settle) and the sections after it; its hand-back is [The owner's hand-back](#the-owners-hand-back).
 
 #### 8.2 Worker hand-back validation
 
@@ -1819,7 +1819,7 @@ This runs with no clone and no model request. It uses a 30 s poll and a 2 h limi
 
 #### 9.2 Locks
 
-There is one landing per repo at a time, **across every run on the machine**, not just per run. The lock file is `<LAND_LOCKS>/<host>_<repo>.lock`, where `LAND_LOCKS` defaults to `$TMPDIR/implement-epic-locks.<uid>` (`/tmp` when `TMPDIR` is unset). Every run must agree on it, or the lock does nothing. Its line holds the landing's PID and `<step> of <epic>`. A lock whose process is gone is taken over by one landing at a time, under `<lock>.takeover`, an advisory lock the system lets go when its holder's process ends. Holding it, a landing reads the lock again and replaces it by an atomic rename only while it still holds the dead holder's line, so a successor's live lock is never replaced or removed. Each lock is removed only by its own landing. There is also a per-step `landing.lock`: a second landing of the same step ends at once with `blocked`. Landings that wait take the lock in the order they asked, through tickets beside it, as [Landing under protocol 2](#landing-under-protocol-2) says.
+There is one landing per repo at a time, **across every run on the machine**, not just per run. The lock file is `<LAND_LOCKS>/<host>_<repo>.lock`, where `LAND_LOCKS` defaults to `$TMPDIR/implement-epic-locks.<uid>` (`/tmp` when `TMPDIR` is unset). Every run must agree on it, or the lock does nothing. Its line holds the landing's PID and `<step> of <epic>`. A lock whose process is gone is taken over by one landing at a time, under `<lock>.takeover`, an advisory lock the system lets go when its holder's process ends. Holding it, a landing reads the lock again and replaces it by an atomic rename only while it still holds the dead holder's line, so a successor's live lock is never replaced or removed. Each lock is removed only by its own landing. There is also a per-step `landing.lock`: a second landing of the same step ends at once with `blocked`. Landings that wait take the lock in the order they asked, through tickets beside it, as [Landing](#landing) says.
 
 #### 9.3 Landing
 
@@ -1865,7 +1865,7 @@ A check the step's note asks for before or after the merge runs around the landi
 
 #### 9.4 Post-merge
 
-Wait for the default branch's CI on the merge commit (1 h limit) and print `pipeline <green|red|manual|none> <status> <url>` and one `tag <name>` per tag on the commit. The wait retries jobs that stopped before their script, diagnoses failed fetches, and exits 3 at its limit; see [Post-merge under protocol 2](#post-merge-under-protocol-2). A red on the default branch is a bug (§14); a run stopped at a manual job is not.
+Wait for the default branch's CI on the merge commit (1 h limit) and print `pipeline <green|red|manual|none> <status> <url>` and one `tag <name>` per tag on the commit. The wait retries jobs that stopped before their script, diagnoses failed fetches, and exits 3 at its limit; see [Post-merge](#post-merge). A red on the default branch is a bug (§14); a run stopped at a manual job is not.
 
 ### 10. Reformat steps
 
@@ -2099,7 +2099,7 @@ A session that died without its last checkpoint can be recorded afterwards from 
 
 Invocation: `/implement-epic <epic> [<continuation file>] [--limit <n>]`. `<epic>` is `<owner>/<repo>#<n>` or `<n>` in the current repo (GitHub), `<group>&<iid>` (GitLab), or its URL. The reference picks the forge.
 
-The loop driver's text is `SKILL.md` ([The loop driver under protocol 2](#the-loop-driver-under-protocol-2)). It keeps its context tiny: it runs `loop-start`, makes the one Agent call `loop-start` prints, runs `loop-end` on the session's hand-back, and acts on its words. What `loop-start` and `loop-end` print, and what each word asks of the driver, is [The loop's ledger](#the-loops-ledger). An operator message sent while a session runs is forwarded to that session agent verbatim with SendMessage; the loop driver acts on none of it itself.
+The loop driver's text is `SKILL.md` ([The loop driver](#the-loop-driver)). It keeps its context tiny: it runs `loop-start`, makes the one Agent call `loop-start` prints, runs `loop-end` on the session's hand-back, and acts on its words. What `loop-start` and `loop-end` print, and what each word asks of the driver, is [The loop's ledger](#the-loops-ledger). An operator message sent while a session runs is forwarded to that session agent verbatim with SendMessage; the loop driver acts on none of it itself.
 
 ### 20. The session agent
 
