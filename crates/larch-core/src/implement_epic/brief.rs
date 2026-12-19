@@ -2376,12 +2376,12 @@ mod tests {
             cited += cited_sections(text).len();
             assert_eq!(missing_sections(PAGE, text), Vec::<String>::new(), "{name}");
         }
-        assert!(cited >= 2, "the shipped files cite sections 3 to 21 and 19");
-        let without_19 = PAGE.replace("### 19. The loop driver", "### The loop driver");
-        assert_ne!(without_19, PAGE);
+        assert!(cited >= 2, "the shipped files cite sections 1 to 9 and 7");
+        let without_7 = PAGE.replace("## 7. The loop driver", "## The loop driver");
+        assert_ne!(without_7, PAGE);
         for (_, name, text) in SHIPPED {
             if name == "SKILL.md" {
-                assert_eq!(missing_sections(&without_19, text), vec!["19"], "{name}");
+                assert_eq!(missing_sections(&without_7, text), vec!["7"], "{name}");
             }
         }
         assert_eq!(
