@@ -1,7 +1,7 @@
 ---
 # larch-run-lifecycle: shared-v1 skill=implement-epic
 name: implement-epic
-description: "Use when driving one epic's plan of steps (an [EPIC] GitHub issue or a GitLab group epic, children possibly cross-repo) to merged PRs across fresh sessions: each step's owner writes the code, a panel of reviewer CLIs (Codex and Cursor, Claude on risky steps) reviews every PR, a cost tripwire guards spend, and --limit caps the run's steps."
+description: "Use when driving one epic's plan of steps (an [EPIC] GitHub issue or a GitLab group epic, children possibly cross-repo) to merged PRs that reviewer CLIs review, with a cost tripwire and --limit."
 argument-hint: "<owner/repo#N | N | #N | &IID | group&IID | epic URL> [<continuation file>] [--limit <n>]"
 allowed-tools: Bash, Agent, AskUserQuestion, SendMessage
 ---
